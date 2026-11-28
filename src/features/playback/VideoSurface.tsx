@@ -282,8 +282,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         maxBufferHole: 0.5,
         nudgeOffset: 0.25,
         nudgeMaxRetry: 6,
-        manifestLoadingTimeOut: 20000,
-        manifestLoadingMaxRetry: 4,
+        manifestLoadingTimeOut: 24000,
+        manifestLoadingMaxRetry: 0,
         fragLoadingTimeOut: 25000,
         fragLoadingMaxRetry: 6,
         fragLoadingRetryDelay: 400,
@@ -297,7 +297,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onFatal: data => {
           const detail = `${data.type}/${data.details}/${data.response?.code ?? ""}/${String(data.reason ?? "").slice(0, 80)}`;
           (window as unknown as { __hlsErr?: string }).__hlsErr = detail;
-          const readable = hlsErrorMessage(data.type, data.response?.code);
+          const readable = hlsErrorMessage(data.type, data.response?.code, data.details);
           onError?.(readable);
           if (data.type !== Hls.ErrorTypes.NETWORK_ERROR && data.type !== Hls.ErrorTypes.MEDIA_ERROR) {
             hls.destroy(); hlsRef.current = null;

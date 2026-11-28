@@ -54,6 +54,7 @@ pub fn apply_cache_limits(l: &crate::cache::CacheBucketLimits) {
 }
 
 fn proxy_err_status(err: &str) -> u16 {
+    if err.contains("超时") || err.to_ascii_lowercase().contains("timeout") || err.to_ascii_lowercase().contains("timed out") { return 504; }
     match err.strip_prefix("HTTP ").and_then(|s| s.split_whitespace().next()) { Some("403") => 403, Some("404") => 404, Some("410") => 410, Some("451") => 451, _ => 502 }
 }
 

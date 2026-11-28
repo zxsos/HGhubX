@@ -1030,6 +1030,7 @@ const en: Record<string, string> = {
   "尚无诊断日志，请开启后复现问题": "No diagnostic log yet. Turn it on and reproduce the issue",
   "{0} 秒后跳过片尾": "Skipping outro in {0}s",
   "立即下一集": "Next now",
+  "视频源连接超时，可能存在地区或网络限制，请切换网络或视频源": "Media source timed out (possible region or network restriction); switch network or source",
 };
 
 export default en;
