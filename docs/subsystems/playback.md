@@ -127,6 +127,7 @@
   手动重试走同一个 `useProxyPlaybackRecovery` 路径。
 - 移动端「平衡音量」（`balanceVolume.ts`，`hghubx_app_v1.balanceVolume`，默认 `false`）：仅在支持 MSE + Web Audio 的移动端环境展示入口并启用；首次显式手势解锁 `AudioContext` 后挂接输入侧原始 RMS 分析、扣除 `video.volume` 偏移的慢速 AGC 与峰值限幅器；跨源无 CORS / 原生非 `blob:` 源不挂接 `MediaElementAudioSourceNode`（标记 `unsupported`），页面失活或暂停时停止采样定时器并在无在播元素时挂起 `AudioContext`。
 - 自定义「跳过片头 / 跳过片尾」（仅在设置页 [`SkipIntroOutroSetting.tsx`](../../src/features/settings/SkipIntroOutroSetting.tsx) 与 TV 端 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 调整，分别持久化于 `hghubx_app_v1` 与 `hghubx_tv_playback_v1` 的 `skipIntroSecs` / `skipOutroSecs`，范围 `0–600` 秒、默认 `0`）：标准版 `Feed` 通过 `VideoSurface` 的 `skipTiming`（单集/末集 `"intro"`，有下一集 `"both"`）驱动，TV 端由 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 驱动；历史续播、代理/切页恢复或用户手动拖动优先于自动跳过，且仅在总时长至少比跳过区间多 15 秒时触发；无下一集时片尾跳过不提前中断播放（TV 端片尾跳过还需同时开启「作品内自动续集」`autoplayNext`）；到达片尾窗口时先展示 5 秒可取消倒计时提示（支持「取消」或「立即下一集」，TV 端按返回键也可直接取消；暂停、拖动或失活时自动取消倒计时），取消后本集不再重复触发。
+- 「OLED 防烧屏」（[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx)，默认关闭，标准版存于 `hghubx_app_v1.oledGuard`、TV 端存于 `hghubx_tv_playback_v1.oledGuard`）：开启后提供三层防护——① 标准版正常播放视频且 15 秒无操作自动将非全屏静态 HUD/底栏降亮至约 38% 不透明度（任意交互立刻恢复）；② 每 60 秒对静态导航/操作栏做 `±2px` CSS `translate` 微像素位移（不作用于 `<video>` 本体，尊重 `prefers-reduced-motion`）；③ 仅在无活跃在播 `<video>`（暂停/播完或静止页）持续无操作 3 分钟（TV 端 2 分钟）时渐入纯黑暗屏遮罩与低亮度漂移唤醒提示，正常播放期间绝不黑屏，轻触或按任意键即刻唤醒并消费本次输入。
 
 ## 约束与失败行为
 

@@ -35,7 +35,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
   const [localeBusy, setLocaleBusy] = useState(false);
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, fsIdleSecs, setFsIdleSecs, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, holdSlowEnabled, setHoldSlowEnabled, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, fsIdleSecs, setFsIdleSecs, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, holdSlowEnabled, setHoldSlowEnabled, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -309,6 +309,14 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               </div>
               <Toggle desktop on={holdSlowEnabled} onChange={setHoldSlowEnabled} label={tr("长按左半屏减速")} />
             </div>}
+            <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IMoon size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("OLED 防烧屏")}</div>
+                <div className="text-[12px] text-mut">{tr("播放时自动淡化静态控件并微移像素，暂停或静止 3 分钟后暗屏护眼（正常播放绝不黑屏）")}</div>
+              </div>
+              <Toggle desktop on={oledGuard} onChange={setOledGuard} label={tr("OLED 防烧屏")} />
+            </div>
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><ICompress size={16} /></span>
               <div className="flex-1 min-w-0">

@@ -148,6 +148,13 @@ export default function SettingsPage(){
             <button data-tv-focus="skip-outro-plus" disabled={playback.skipOutroSecs>=600} aria-label="增加跳过片尾秒数" onClick={()=>{try{setPlaybackPreferences({skipOutroSecs:Math.min(600,playback.skipOutroSecs+5)});}catch(e){setMessage(String(e));}}}>＋5秒</button>
           </div>
         </div>
+        <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="oled-guard-toggle">
+          <div className="tv-pref-toggle-copy">
+            <h3>OLED 防烧屏</h3>
+            <p>微移静态控件防残影；暂停或静止 2 分钟进入纯黑暗屏保护（正常播放绝不黑屏）</p>
+          </div>
+          <button role="switch" aria-checked={playback.oledGuard} data-tv-focus="oled-guard" onClick={()=>{try{setPlaybackPreferences({oledGuard:!playback.oledGuard});}catch(e){setMessage(String(e));}}}>{playback.oledGuard?"开启":"关闭"}</button>
+        </div>
       </>}
       {group==="画面边距"&&<><p>背景和视频始终铺满屏幕。边距只作用于文字与控件。</p>{([['horizontal','左右'],['top','顶部'],['bottom','底部']] as const).map(([key,label])=><div className="tv-setting-row" data-tv-region={`margin-${key}`} key={key}><span>{label} {display[key]}%</span><button data-tv-focus={`margin-${key}-minus`} disabled={display[key]<=0} aria-label={`减少${label}边距`} onClick={()=>{if(!setTvDisplay({...display,[key]:display[key]-1}))setMessage("边距已生效，保存失败，请重试");}}>−</button><button data-tv-focus={`margin-${key}-plus`} disabled={display[key]>=12} aria-label={`增加${label}边距`} onClick={()=>{if(!setTvDisplay({...display,[key]:display[key]+1}))setMessage("边距已生效，保存失败，请重试");}}>＋</button></div>)}<button data-tv-focus="margin-reset" onClick={()=>{if(!setTvDisplay({horizontal:3,top:3,bottom:3}))setMessage("边距已生效，保存失败，请重试");}}>恢复 3% 边距</button></>}
       {group==="启动密码"&&<><p>开启后，每次打开软件都需输入 4 位数字 PIN 码后才能进入。</p><div data-tv-region="pin-options" data-tv-columns="1"><button role="switch" aria-checked={pin.enabled} data-tv-focus="pin-toggle" onClick={()=>{setMessage("");setPinModal(pin.enabled?"disable":"setup");}}>启动密码锁：{pin.enabled?"开启":"关闭"}</button>{pin.enabled&&<button data-tv-focus="pin-change" onClick={()=>{setMessage("");setPinModal("change");}}>修改 4 位密码</button>}{pin.enabled&&<button data-tv-focus="pin-lock-now" onClick={()=>lockTvSession()}>立即锁定软件</button>}</div></>}

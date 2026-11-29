@@ -1042,6 +1042,10 @@ const en: Record<string, string> = {
   "长按屏幕任意位置加速": "Hold anywhere to speed up",
   "全屏任意位置 · 按住倍速": "Hold anywhere · Speed up",
   "按住不松手 · 左右滑可在 1.5× ~ 6× 间无感切换": "Keep holding · Slide left/right seamlessly across 1.5×–6×",
+  "OLED 防烧屏": "OLED Burn-in Protection",
+  "播放时自动淡化静态控件并微移像素，暂停或静止 3 分钟后暗屏护眼（正常播放绝不黑屏）": "Dims static controls and shifts pixels during playback; darkens screen after 3 min paused/idle (never while playing)",
+  "OLED 防烧屏保护中": "OLED Burn-in Protection",
+  "轻触或按任意键唤醒": "Tap or press any key to wake",
 };
 
 export default en;

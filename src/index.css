@@ -681,4 +681,57 @@ html.theme-light .article-body blockquote { background: rgba(43, 40, 36, .045); 
   .mobile-hold-speed-chevrons > span { animation: none; }
 }
 
+/* OLED burn-in protection: HUD fade during active playback, subtle ±2px pixel shift on static chrome, and black curtain on paused/idle. */
+html[data-oled-guard="on"] .ios-mobile-nav .hg-glass,
+html[data-oled-guard="on"] .mobile-video-action-rail,
+html[data-oled-guard="on"] .desktop-social,
+html[data-oled-guard="on"] .win-sidebar {
+  translate: var(--oled-shift-x, 0px) var(--oled-shift-y, 0px);
+  transition: translate 1.2s ease, opacity .45s ease;
+}
+html[data-oled-hud-dim="true"] .mobile-video-action-rail,
+html[data-oled-hud-dim="true"] .mobile-feed-bottom-chrome,
+html[data-oled-hud-dim="true"] .feed-position-pill,
+html[data-oled-hud-dim="true"] .ios-mobile-nav[data-over-video="true"] {
+  opacity: .38;
+  transition: opacity .6s ease;
+}
+.oled-dim-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, .92);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: oled-curtain-in .6s ease both;
+}
+.oled-dim-hint {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, .36);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: .04em;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: left 1.4s ease, top 1.4s ease;
+}
+.oled-dim-hint > small {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, .24);
+}
+@keyframes oled-curtain-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oled-dim-curtain,
+  .oled-dim-hint { animation: none; transition: none; }
+}
+
 }

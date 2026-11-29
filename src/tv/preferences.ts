@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-type PlaybackPreferences = { rate: number; quality: "main" | "hevc"; autoplayNext: boolean; skipIntroSecs: number; skipOutroSecs: number };
+type PlaybackPreferences = { rate: number; quality: "main" | "hevc"; autoplayNext: boolean; skipIntroSecs: number; skipOutroSecs: number; oledGuard: boolean };
 const KEY = "hghubx_tv_playback_v1";
 const LEGACY_KEY = "hghubx-tv-playback-v1";
 function clampSkipSecs(raw: unknown): number {
@@ -28,9 +28,10 @@ function read(): PlaybackPreferences {
       autoplayNext: value.autoplayNext !== false,
       skipIntroSecs: clampSkipSecs(value.skipIntroSecs),
       skipOutroSecs: clampSkipSecs(value.skipOutroSecs),
+      oledGuard: value.oledGuard === true,
     };
   }
-  catch { return { rate: 1, quality: "hevc", autoplayNext: true, skipIntroSecs: 0, skipOutroSecs: 0 }; }
+  catch { return { rate: 1, quality: "hevc", autoplayNext: true, skipIntroSecs: 0, skipOutroSecs: 0, oledGuard: false }; }
 }
 let state = read();
 const listeners = new Set<() => void>();

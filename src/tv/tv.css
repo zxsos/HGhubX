@@ -179,3 +179,7 @@ html[data-legacy-flex-gap] .tv-detail-cover{margin-right:1.5rem}
 html[data-legacy-flex-gap] .tv-player-control-row>button+button,html[data-legacy-flex-gap] .tv-player-options-row>button+button{margin-left:.8rem}
 html[data-legacy-flex-gap] .tv-pin-dots>.tv-pin-dot+.tv-pin-dot{margin-left:.75rem}
 html[data-legacy-flex-gap] .tv-pin-brand>div{margin-left:.75rem}
+html[data-oled-guard="on"] .tv-nav,html[data-oled-guard="on"] .tv-player-controls{translate:var(--oled-shift-x,0px) var(--oled-shift-y,0px);transition:translate 1.2s ease}
+.oled-dim-curtain{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.94);user-select:none}
+.oled-dim-hint{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:.4rem;color:rgba(255,255,255,.34);font-size:1.25rem;pointer-events:none;white-space:nowrap;transition:left 1.4s ease,top 1.4s ease}
+.oled-dim-hint>small{font-size:1rem;color:rgba(255,255,255,.22)}

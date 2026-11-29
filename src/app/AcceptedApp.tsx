@@ -13,6 +13,7 @@ import { initAutoLine } from "../shared/network/autoLine";
 import { tr, useLocale } from "../shared/i18n";
 import { Button } from "../shared/ui/ios/controls";
 import { Modal, ToastHost } from "../shared/ui/ui";
+import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
 
 const Settings = lazy(() => import("../features/settings/Settings"));
 
@@ -134,7 +135,7 @@ function DeepLinkImportPrompt({ onImported }: { onImported: () => void }) {
 
 function SourceGate() {
   useLocale();
-  const { sourceState, activeSource, refreshSourceState } = useStore();
+  const { sourceState, activeSource, refreshSourceState, oledGuard } = useStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [wide, setWide] = useState(() => window.innerWidth >= 860);
 
@@ -224,6 +225,7 @@ function SourceGate() {
         )}
         <DeepLinkImportPrompt onImported={refreshSourceState} />
         <ToastHost />
+        <OledBurnInGuard enabled={oledGuard} />
       </div>
     );
   }
@@ -231,6 +233,7 @@ function SourceGate() {
     <>
       <App />
       <DeepLinkImportPrompt onImported={refreshSourceState} />
+      <OledBurnInGuard enabled={oledGuard} />
     </>
   );
 }
