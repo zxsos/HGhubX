@@ -10,7 +10,7 @@ import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
 import { PlaybackSettingsPanel } from "./PlaybackSettingsPanel";
 import { PanelSwipeArea } from "./PanelSwipeArea";
-import { HOLD_SPEED_STEPS } from "./mobileHold";
+import { holdSpeedSteps } from "./mobileHold";
 import {
   IBack, IBoltF, IClose, ICompress, IList, IPauseF, IPlayF, ISearch,
 } from "../../shared/ui/icons";
@@ -104,7 +104,7 @@ export function FeedPlayerShellChrome({
   pickEp, go, togglePip, lockControls, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast,
 }: Omit<Props, "clean">) {
-  const { capabilities } = useStore();
+  const { capabilities, holdSlowEnabled } = useStore();
   const playbackDisabled = kind === "video" && !hasPlaybackCapability(capabilities);
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
@@ -171,9 +171,10 @@ export function FeedPlayerShellChrome({
         />
       )}
 
-      {/* 移动端长按临时倍速指示条（0.5×~6× 连续加减速滑轨，无 1× 停顿，松手即恢复） */}
+      {/* 移动端长按临时倍速指示条（默认 1.5×~6×，开启长按左半屏减速后为 0.5×~6×，松手即恢复） */}
       {!isDesktop && active && holdRate > 0 && (() => {
         const holdMode = holdRate < 1 ? "slow" : "fast";
+        const steps = holdSpeedSteps(holdSlowEnabled);
         return (
           <div
             role="status"
@@ -187,10 +188,10 @@ export function FeedPlayerShellChrome({
               <span /><span />
             </span>
             <span className="mobile-hold-speed-steps" aria-hidden="true">
-              {HOLD_SPEED_STEPS.map((step, idx) => (
+              {steps.map((step, idx) => (
                 <span
                   key={step}
-                  data-zone-gap={idx === 2 || undefined}
+                  data-zone-gap={(holdSlowEnabled && idx === 2) || undefined}
                   data-active={step === holdRate || undefined}
                 />
               ))}

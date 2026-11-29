@@ -1,7 +1,9 @@
 import { triggerHaptic } from "../../shared/lib/haptics";
 
 export const HOLD_DELAY_MS = 260;
-/** 统一连续长按调速滑轨：去掉 1× 停顿档，左半屏起手 0.5×、右半屏起手 2×，不松手跨区直拖零停顿切换。 */
+/** 默认全屏加速滑轨（1.5×~6×），全屏任意位置长按起手 2×。 */
+export const HOLD_FAST_STEPS = [1.5, 2, 3, 4, 6] as const;
+/** 开启「长按左半屏减速」后的连续加减速滑轨：去掉 1× 停顿档，左半屏起手 0.5×、右半屏起手 2×。 */
 export const HOLD_SPEED_STEPS = [0.5, 0.75, 1.5, 2, 3, 4, 6] as const;
 export const HOLD_SLOW_START = 0.5;
 export const HOLD_FAST_START = 2;
@@ -17,6 +19,10 @@ export type HoldMenuBounds = { left: number; top: number; size: number };
 export type HoldRotation = 0 | 90;
 export type HoldRect = { left: number; top: number; width: number; height: number };
 
+export function holdSpeedSteps(allowSlow: boolean): readonly number[] {
+  return allowSlow ? HOLD_SPEED_STEPS : HOLD_FAST_STEPS;
+}
+
 /** Invert the player's clockwise CSS rotation. Native landscape is already in
  * player coordinates and uses rotation=0. Use this for both gestures and guides.
  */
@@ -25,17 +31,16 @@ export function getHoldPoint(clientX: number, clientY: number, rect: HoldRect, r
     ? { x: clientY - rect.top, y: rect.left + rect.width - clientX, width: rect.height, height: rect.width }
     : { x: clientX - rect.left, y: clientY - rect.top, width: rect.width, height: rect.height };
 }
-/** 一次长按内的换挡状态：当前档位 + 增量滑动余量。 */
-export type HoldSpeed = { rate: number; lastX: number; travel: number };
+/** 一次长按内的换挡状态：当前档位 + 增量滑动余量 + 本次是否允许减速。 */
+export type HoldSpeed = { rate: number; lastX: number; travel: number; allowSlow: boolean };
 
-export function createHoldSpeed(x: number, initialRate: number = HOLD_FAST_START): HoldSpeed {
-  const rate = HOLD_SPEED_STEPS.includes(initialRate as typeof HOLD_SPEED_STEPS[number])
-    ? initialRate
-    : HOLD_FAST_START;
-  return { rate, lastX: x, travel: 0 };
+export function createHoldSpeed(x: number, initialRate: number = HOLD_FAST_START, allowSlow = false): HoldSpeed {
+  const steps = holdSpeedSteps(allowSlow);
+  const rate = steps.includes(initialRate) ? initialRate : HOLD_FAST_START;
+  return { rate, lastX: x, travel: 0, allowSlow };
 }
 
-/** 累计横向增量并在跨过屏幕中线时无感跨区切入减速/加速；档位变化时震动一次并返回新档位，否则返回 null。 */
+/** 累计横向增量换挡；开启减速时跨过屏幕中线无感跨区切入减速/加速；档位变化时震动一次并返回新档位，否则返回 null。 */
 export function shiftHoldSpeed(s: HoldSpeed, x: number, width = 0): number | null {
   if (!Number.isFinite(x)) return null;
   const prevX = s.lastX;
@@ -43,7 +48,7 @@ export function shiftHoldSpeed(s: HoldSpeed, x: number, width = 0): number | nul
   s.lastX = x;
 
   const w = dimension(width);
-  if (w > 0) {
+  if (s.allowSlow && w > 0) {
     const mid = w * 0.5;
     const slowLine = mid - HOLD_ZONE_HYSTERESIS;
     const fastLine = mid + HOLD_ZONE_HYSTERESIS;
@@ -70,12 +75,13 @@ export function shiftHoldSpeed(s: HoldSpeed, x: number, width = 0): number | nul
   }
 
   s.travel += dx;
-  const steps = Math.trunc(s.travel / HOLD_STEP_DISTANCE);
-  if (!steps) return null;
-  s.travel -= steps * HOLD_STEP_DISTANCE;
-  const i = HOLD_SPEED_STEPS.indexOf(s.rate as typeof HOLD_SPEED_STEPS[number]);
-  const base = i === -1 ? HOLD_SPEED_STEPS.indexOf(HOLD_FAST_START) : i;
-  const next = HOLD_SPEED_STEPS[Math.min(HOLD_SPEED_STEPS.length - 1, Math.max(0, base + steps))];
+  const stepsDelta = Math.trunc(s.travel / HOLD_STEP_DISTANCE);
+  if (!stepsDelta) return null;
+  s.travel -= stepsDelta * HOLD_STEP_DISTANCE;
+  const stepsList = holdSpeedSteps(s.allowSlow);
+  const i = stepsList.indexOf(s.rate);
+  const base = i === -1 ? stepsList.indexOf(HOLD_FAST_START) : i;
+  const next = stepsList[Math.min(stepsList.length - 1, Math.max(0, base + stepsDelta))];
   if (next === s.rate) { s.travel = 0; return null; }
   s.rate = next;
   triggerHaptic("tick");
@@ -93,10 +99,12 @@ export function getHoldMenuBounds(width: number, height: number): HoldMenuBounds
 }
 
 /** x/y are in player coordinates (after getHoldPoint), including in landscape.
- * Right half starts at 2x and left half starts at 0.5x; horizontal slide shifts seamlessly across 0.5x..6x.
+ * Default (allowSlow=false): whole screen starts at 2x fast hold across 1.5x..6x.
+ * Optional (allowSlow=true): right half starts at 2x and left half starts at 0.5x across 0.5x..6x.
  */
-export function getHoldZone(x: number, y: number, width: number, height: number): HoldZone {
+export function getHoldZone(x: number, y: number, width: number, height: number, allowSlow = false): HoldZone {
   const w = dimension(width), h = dimension(height);
   if (!w || !h || !Number.isFinite(x) || !Number.isFinite(y)) return "menu";
+  if (!allowSlow) return "fast";
   return x >= w * 0.5 ? "fast" : "slow";
 }

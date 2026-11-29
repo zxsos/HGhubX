@@ -347,10 +347,10 @@ export default function Feed({
   useLayoutEffect(() => (rotated ? registerRotatedToastHost(playerRootRef.current) : undefined), [rotated, allowed, blocked, effectiveVideoIds.length]);
 
   const {
-    zoom, setZoom, holdSpeed, holdSlow,
+    zoom, setZoom, holdSpeed,
     scrub, barRef, barPct, onDown, onMove, onUp, onBarDown, onBarMove, onBarUp,
   } = useFeedTouchGestures({
-    boxRef, videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, showHoldGuide,
+    boxRef, videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, showHoldGuide, holdSlowEnabled: store.holdSlowEnabled,
     rotated, fs, clean, setClean, idle, setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap,
     episodesLength: episodes.length, effectiveLength: effectiveVideoIds.length, go,
     duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
@@ -368,8 +368,8 @@ export default function Feed({
     isLiked, isFav, setLiked, setCollected, setFollowing, toggleFollowLocal, actionPending, toast,
   });
 
-  /* 倍速：右上长按临时加速、左右滑换挡，左下长按 0.5x；松手恢复持久倍速。 */
-  const effRate = holdSpeed || (holdSlow ? 0.5 : rate);
+  /* 倍速：默认全屏长按 2× 临时加速、左右滑换挡（可选开启左半屏 0.5× 减速）；松手恢复持久倍速。 */
+  const effRate = holdSpeed || rate;
   /* The pinch-zoom reset capsule fades in place without unmounting (issue #19). */
   const capsuleOn = !fs && !clean && !isDesktop && zoom.s > 1.05;
 
@@ -724,7 +724,7 @@ export default function Feed({
           videoRef={videoRef} barRef={barRef} playbackClock={playbackClock}
           isDesktop={isDesktop} active={active} fs={fs} idle={idle} rotated={rotated} vpLandscape={vpLandscape}
           theater={theater} setTheater={setTheater} fullscreen={fullscreen} controlsLocked={controlsLocked}
-          paused={paused} duration={duration} rate={rate} setRate={setRate} effRate={effRate} holdRate={holdSpeed || (holdSlow ? 0.5 : 0)}
+          paused={paused} duration={duration} rate={rate} setRate={setRate} effRate={effRate} holdRate={holdSpeed}
           muted={muted} setMuted={setMuted} volume={volume} setVolume={setVolume} swipeEp={swipeEp} setSwipeEp={setSwipeEp}
           preferHevc={preferHevc} setPreferHevc={setPreferHevc} portraitFit={portraitFit} setPortraitFit={setPortraitFit}
           playKey={playKey} curId={curId} curEp={curEp} index={index} effectiveLength={effectiveVideoIds.length}

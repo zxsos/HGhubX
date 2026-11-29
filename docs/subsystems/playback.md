@@ -114,20 +114,20 @@
   落到空白首屏或切到别的剧（#180、#270）。移动端 Feed 底部信息容器保持 `pointer-events: none`
   （仅对详情按钮与进度条显式开启命中），避免跨宽布局盒遮挡右侧操作栏（如「全屏」）与画面手势。CSS 旋转舞台（`.fs-landscape`）上
   的分区判定/横拖定位/上下划切集/长按换挡都先经 `getHoldPoint` 把屏幕坐标换算回
-  播放器坐标（rotate(90deg)：播放器 x=屏幕 dy、y=屏幕 -dx）。长按触发延迟 260ms，按播放器坐标
-  左右半屏切分：左半屏起手 0.5× 减速、右半屏（`x >= w * 0.5`）起手 2× 加速，两者共享同一条
-  连续加减速滑轨（`HOLD_SPEED_STEPS = [0.5, 0.75, 1.5, 2, 3, 4, 6]`，去掉中间 `1×` 停顿档，每 52px 换一档）；
-  从加速区一直向左拖跨过屏幕中线（`w * 0.5 - 12px` 迟滞带）即刻无感切入减速区（`0.75×`→`0.5×`），
-  反向从减速区一直向右拖跨过中线（`w * 0.5 + 12px`）即刻无感切入加速区（`1.5×`→`2×`→`3×`→`4×`→`6×`），
-  全程无需松手或停顿。长按期间顶部显示无 `backdrop-filter` 的只读倍速胶囊指示当前倍速与 7 档轨道
-  （慢放/加速两态平滑过渡色标与箭头方向）。长按加速/减速只临时改变倍速，松手恢复原速度；不提供拖动到顶部胶囊
+  播放器坐标（rotate(90deg)：播放器 x=屏幕 dy、y=屏幕 -dx）。长按触发延迟 260ms，默认（`holdSlowEnabled=false`）
+  全屏任意位置长按均起手 `2×` 加速并沿 `HOLD_FAST_STEPS = [1.5, 2, 3, 4, 6]`（每 52px 换一档）左右滑调速；
+  移动端「设置 → 播放 → 长按左半屏减速」（`holdSlowEnabled`，默认关闭）开启后恢复左右半屏切分：左半屏起手 `0.5×` 减速、
+  右半屏（`x >= w * 0.5`）起手 `2×` 加速，共享连续滑轨 `HOLD_SPEED_STEPS = [0.5, 0.75, 1.5, 2, 3, 4, 6]`
+  （去掉 `1×` 停顿档，跨中线 `±12px` 迟滞带无感切区）。长按期间顶部显示无 `backdrop-filter` 的只读倍速胶囊指示当前倍速与当前档位轨道
+  （开启减速时慢放/加速两态平滑过渡色标与箭头方向）。长按调速只临时改变倍速，松手恢复原速度；不提供拖动到顶部胶囊
   的持久锁定，持久倍速统一通过全屏倍速按钮或「更多」里的倍速选项设置。全屏 overlay 的 touch-action
-  固定为 none，避免原生 pan-y 把视觉横滑取消掉。移动端/平板横屏全屏仅在播放页活跃期间由竖屏真实旋转至横屏时自动触发（横屏旋回竖屏自动退出；过滤输入法导致的纯高度收缩）；横屏冷启动、从其他页面切回首页或点开视频时仅同步视口方向基线而不默认进全屏，退出全屏时也仅在进入时曾主动旋转竖屏的情况下才恢复竖屏方向（`useFeedViewport.ts` / `useFsOrientation.ts`）。首次播放的长按倍速引导层（`MobileHoldGuide`）通过 `max-width: none` 全幅铺满宽屏/平板视口，仅在高度 `<= 520px` 时启用紧凑横排底部布局。
+  固定为 none，避免原生 pan-y 把视觉横滑取消掉。移动端/平板横屏全屏仅在播放页活跃期间由竖屏真实旋转至横屏时自动触发（横屏旋回竖屏自动退出；过滤输入法导致的纯高度收缩）；横屏冷启动、从其他页面切回首页或点开视频时仅同步视口方向基线而不默认进全屏，退出全屏时也仅在进入时曾主动旋转竖屏的情况下才恢复竖屏方向（`useFeedViewport.ts` / `useFsOrientation.ts`）。`useFeedViewport` 在横竖屏旋转、进出全屏与 `ResizeObserver` 监听到容器高度变化时，通过同步 `fsRef`、滚动抑制窗口与按 `idxRef.current * clientHeight`（全屏为 `0`）立即重锚 `scrollTop`，绝不在旋转回调中用 `scrollTop / clientHeight` 反算 `index`，防止非首条视频自动或手动切横屏时跳到其他视频（#337）。首次播放的长按倍速引导层（`MobileHoldGuide`）通过 `max-width: none` 全幅铺满宽屏/平板视口，仅在高度 `<= 520px` 时启用紧凑横排底部布局。
 - 媒体错误：hls fatal 与原生 `mediaErrorMessage` 均经 `formatErrorWithCode` 输出统一媒体代号
   （`MEDIA_NET`/`MEDIA_DECODE`/`MEDIA_UNSUPPORTED`/`MEDIA_ERR`），诊断细节写入 `window.__hlsErr` 与日志；
   手动重试走同一个 `useProxyPlaybackRecovery` 路径。
 - 移动端「平衡音量」（`balanceVolume.ts`，`hghubx_app_v1.balanceVolume`，默认 `false`）：仅在支持 MSE + Web Audio 的移动端环境展示入口并启用；首次显式手势解锁 `AudioContext` 后挂接输入侧原始 RMS 分析、扣除 `video.volume` 偏移的慢速 AGC 与峰值限幅器；跨源无 CORS / 原生非 `blob:` 源不挂接 `MediaElementAudioSourceNode`（标记 `unsupported`），页面失活或暂停时停止采样定时器并在无在播元素时挂起 `AudioContext`。
 - 自定义「跳过片头 / 跳过片尾」（仅在设置页 [`SkipIntroOutroSetting.tsx`](../../src/features/settings/SkipIntroOutroSetting.tsx) 与 TV 端 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 调整，分别持久化于 `hghubx_app_v1` 与 `hghubx_tv_playback_v1` 的 `skipIntroSecs` / `skipOutroSecs`，范围 `0–600` 秒、默认 `0`）：标准版 `Feed` 通过 `VideoSurface` 的 `skipTiming`（单集/末集 `"intro"`，有下一集 `"both"`）驱动，TV 端由 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 驱动；历史续播、代理/切页恢复或用户手动拖动优先于自动跳过，且仅在总时长至少比跳过区间多 15 秒时触发；无下一集时片尾跳过不提前中断播放（TV 端片尾跳过还需同时开启「作品内自动续集」`autoplayNext`）；到达片尾窗口时先展示 5 秒可取消倒计时提示（支持「取消」或「立即下一集」，TV 端按返回键也可直接取消；暂停、拖动或失活时自动取消倒计时），取消后本集不再重复触发。
+- 「OLED 防烧屏」（[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx)，默认关闭，标准版存于 `hghubx_app_v1.oledGuard`、TV 端存于 `hghubx_tv_playback_v1.oledGuard`）：开启后提供三层防护——① 标准版正常播放视频且 15 秒无操作自动将非全屏静态 HUD/底栏降亮至约 38% 不透明度（任意交互立刻恢复）；② 每 60 秒对静态导航/操作栏做 `±2px` CSS `translate` 微像素位移（不作用于 `<video>` 本体，尊重 `prefers-reduced-motion`）；③ 仅在无活跃在播 `<video>`（暂停/播完或静止页）持续无操作 3 分钟（TV 端 2 分钟）时渐入纯黑暗屏遮罩与低亮度漂移唤醒提示，正常播放期间绝不黑屏，轻触或按任意键即刻唤醒并消费本次输入。
 
 ## 约束与失败行为
 
