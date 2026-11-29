@@ -280,10 +280,10 @@ async function gestureChecks(page) {
     surface.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 92, pointerType: 'touch', button: 0, clientX: bounds.x + 220, clientY: bounds.y + 220 }));
   });
   await page.waitForFunction(() => !document.querySelector('[data-seek-bar]')?.dataset.scrubbing);
-  // 长按只保留临时加速；拖动到顶部胶囊锁定 2x 的旧交互必须消失。
+  // 默认关闭「长按左半屏减速」时，长按屏幕左侧同样触发临时加速（2x），且无锁定胶囊。
   const holdBox = await page.locator('[data-mobile-hold-target]').first().boundingBox();
   assert(holdBox, 'Gesture surface must expose a hold target');
-  const holdPoint = { x: holdBox.x + holdBox.width * .78, y: holdBox.y + holdBox.height * .28 };
+  const holdPoint = { x: holdBox.x + holdBox.width * .22, y: holdBox.y + holdBox.height * .28 };
   await page.evaluate(({ x, y }) => {
     const surface = document.querySelector('[data-mobile-hold-target]');
     surface.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 94, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }));

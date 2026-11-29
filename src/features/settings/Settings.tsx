@@ -35,7 +35,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
   const [localeBusy, setLocaleBusy] = useState(false);
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, fsIdleSecs, setFsIdleSecs, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, fsIdleSecs, setFsIdleSecs, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, holdSlowEnabled, setHoldSlowEnabled, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -300,6 +300,14 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
                 <div className="text-[12px] text-mut">{tr("自动压低突然变大的音效，让台词更稳；音乐和现场内容可能被轻微压缩")}</div>
               </div>
               <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("平衡音量")} />
+            </div>}
+            {isMobile && <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IBoltF size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("长按左半屏减速")}</div>
+                <div className="text-[12px] text-mut">{tr("关闭时全屏长按均为加速（1.5×–6×）；开启后左半屏长按 0.5× 慢放")}</div>
+              </div>
+              <Toggle desktop on={holdSlowEnabled} onChange={setHoldSlowEnabled} label={tr("长按左半屏减速")} />
             </div>}
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><ICompress size={16} /></span>

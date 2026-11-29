@@ -20,6 +20,7 @@ type Args = {
   active: boolean;
   controlsLocked: boolean;
   showHoldGuide: boolean;
+  holdSlowEnabled: boolean;
   rotated: boolean;
   fs: boolean;
   clean: boolean;
@@ -47,12 +48,11 @@ type Args = {
 };
 
 export function useFeedTouchGestures({
-  boxRef, videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, showHoldGuide,
+  boxRef, videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, showHoldGuide, holdSlowEnabled,
   rotated, fs, clean, setClean, idle, setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap,
   episodesLength, effectiveLength, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast,
 }: Args) {
   const [holdSpeed, setHoldSpeed] = useState(0);
-  const [holdSlow, setHoldSlow] = useState(false);
   const holdRef = useRef(false);
   const [scrub, setScrub] = useState<{ pct: number; target: number } | null>(null);
   const scrubTarget = useRef<number | null>(null);
@@ -107,14 +107,15 @@ export function useFeedTouchGestures({
         if (gesture.current.playing && active) videoRef.current?.play();
       }
       gesture.current = null;
-      if (holdRef.current) { holdRef.current = false; setHoldSpeed(0); setHoldSlow(false); }
+      if (holdRef.current) { holdRef.current = false; setHoldSpeed(0); }
       setZoom((z) => ({ ...z, g: true }));
       return;
     }
     if (gesture.current || e.button !== 0) return;
     const width = point.width || 1;
     // 分区/引导共用播放器坐标：CSS 旋转横屏下「视频右上」不再是「屏幕右上」。
-    const zone = getHoldZone(point.x, point.y, point.width, point.height);
+    const allowSlow = holdSlowEnabled;
+    const zone = getHoldZone(point.x, point.y, point.width, point.height, allowSlow);
     const g = {
       x: point.x, y: point.y, startY: point.y, t: Date.now(), base: videoRef.current?.el()?.currentTime ?? playbackClock.getSnapshot(), width,
       mode: "idle" as "idle" | "hold" | "scrub" | "pan",
@@ -130,8 +131,7 @@ export function useFeedTouchGestures({
         }
         holdRef.current = true;
         const startRate = cur.zone === "slow" ? HOLD_SLOW_START : HOLD_FAST_START;
-        cur.speed = createHoldSpeed(cur.x, startRate);
-        setHoldSlow(false);
+        cur.speed = createHoldSpeed(cur.x, startRate, allowSlow);
         setHoldSpeed(cur.speed.rate);
         triggerHaptic("medium");
       }, HOLD_DELAY_MS) as unknown as number,
@@ -203,14 +203,13 @@ export function useFeedTouchGestures({
     /* 长按状态必须无条件复位：切集 / 组件重建会把手势对象清掉，
        但 holdRef 若留在 true，下面的 touchmove 会一直 preventDefault，
        整个列表就再也滑不动（表现为「播放后不能上滑」）。 */
-    if (holdRef.current) { holdRef.current = false; setHoldSpeed(0); setHoldSlow(false); }
+    if (holdRef.current) { holdRef.current = false; setHoldSpeed(0); }
     if (!g) return;
     if (g.timer) window.clearTimeout(g.timer);
 
     if (g.mode === "hold") {
       holdRef.current = false;
       setHoldSpeed(0);
-      setHoldSlow(false);
       return;
     }
     if (g.mode === "scrub") {
@@ -369,7 +368,6 @@ export function useFeedTouchGestures({
     zoom,
     setZoom,
     holdSpeed,
-    holdSlow,
     scrub,
     barRef,
     barPct,

@@ -1037,6 +1037,11 @@ const en: Record<string, string> = {
   "代理连接异常，无法拉取远程视频源，请检查代理配置后重试": "Proxy connection error while fetching remote source; check proxy settings and retry",
   "无法连接远程视频源地址，当前网络可能不通，请检查网络或开启代理后重试；也可改用本地文件或直接粘贴口令导入": "Cannot reach the remote source URL; check your network or enable a proxy and retry, or import via local file or share code",
   "网络与代理设置": "Network & Proxy Settings",
+  "长按左半屏减速": "Hold left half for slow-mo",
+  "关闭时全屏长按均为加速（1.5×–6×）；开启后左半屏长按 0.5× 慢放": "When off, holding anywhere speeds up (1.5×–6×); when on, holding the left half plays at 0.5×",
+  "长按屏幕任意位置加速": "Hold anywhere to speed up",
+  "全屏任意位置 · 按住倍速": "Hold anywhere · Speed up",
+  "按住不松手 · 左右滑可在 1.5× ~ 6× 间无感切换": "Keep holding · Slide left/right seamlessly across 1.5×–6×",
 };
 
 export default en;
