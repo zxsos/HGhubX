@@ -3,6 +3,7 @@
   --tv-border:rgba(255,255,255,.1);--tv-muted:#9aa3ad;--tv-text:#f2f4f6;--tv-accent:#60cdff;--tv-focus-bg:#f5f7fa;--tv-focus-fg:#0b0d10;--tv-ease:cubic-bezier(.2,.8,.2,1);
   --p-canvas:#0b0d10;--p-bg:#0b0d10;--p-on:#f2f4f6;--p-mut:#9aa3ad;--p-primary:#60cdff;--p-s1:#171a1f;--p-s2:#1d2127;
   --font-sans:"Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif}
+:root.use-system-font{--font-sans:system-ui,-apple-system,BlinkMacSystemFont,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji"}
 *{box-sizing:border-box}
 html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}
 body{background:var(--tv-bg);color:var(--tv-text);font-family:var(--font-sans);font-size:1rem;line-height:1.5;-webkit-font-smoothing:antialiased}

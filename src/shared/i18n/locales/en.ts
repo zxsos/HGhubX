@@ -1046,6 +1046,10 @@ const en: Record<string, string> = {
   "播放时自动淡化静态控件并微移像素，暂停或静止 3 分钟后暗屏护眼（正常播放绝不黑屏）": "Dims static controls and shifts pixels during playback; darkens screen after 3 min paused/idle (never while playing)",
   "OLED 防烧屏保护中": "OLED Burn-in Protection",
   "轻触或按任意键唤醒": "Tap or press any key to wake",
+  "系统字体": "System font",
+  "使用系统字体": "Use system font",
+  "开启后优先跟随系统默认界面字体，停用应用内置字体回退链": "Follow the OS default UI font and skip built-in named font fallbacks",
+  "字体已生效，保存失败，请重试": "Font applied, but failed to save — please retry",
 };
 
 export default en;

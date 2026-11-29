@@ -8,6 +8,7 @@ export const STORAGE_KEYS = {
   homePages: "hghubx_home_pages_v1",
   tagsCache: "hghubx_tags_cache_v1",
   sourceLibrary: "hghubx_source_library_v1",
+  systemFont: "hghubx_system_font",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];

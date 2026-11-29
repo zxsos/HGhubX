@@ -5,12 +5,14 @@ import StartupGate from "../app/startup/LaunchAnimation";
 import { installPlaybackPageEvents, initPlaybackLog } from "../shared/diagnostics/playbackDiagnostics";
 import { installRemoteController, registerStartupBack } from "./remote";
 import { installTvDisplay } from "./display";
+import { initSystemFont } from "../shared/ui/systemFont";
 import { TvProvider } from "./TvProvider";
 import TvPinGate from "./TvPinGate";
 import TvApp from "./TvApp";
 import "./tv.css";
 installRemoteController();
 installTvDisplay();
+initSystemFont();
 document.documentElement.classList.remove("theme-light");
 installPlaybackPageEvents();
 function TvStartup(){

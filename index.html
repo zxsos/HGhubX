@@ -14,6 +14,7 @@
         var dark = preference === "dark" || (preference !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
         if (!dark) document.documentElement.classList.add("theme-light");
         document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        if (localStorage.getItem("hghubx_system_font") === "1") document.documentElement.classList.add("use-system-font");
       } catch (e) {}
     </script>
     <script>

@@ -35,6 +35,10 @@
   --color-on-danger: var(--p-on-danger);
 }
 
+:root.use-system-font {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+}
+
 @layer legacy {
 html, body, #root { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
 body {
