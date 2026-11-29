@@ -55,6 +55,7 @@ const portraitFitTest = new URLSearchParams(location.search).has("portrait-fit")
 // 2.2.0 反馈回归：多集详情 + 下一集地址延迟解析，制造切集过渡期窗口。
 // 延迟闸门由测试脚本在页面初始化时注入（window.__playGate）， harness 只消费。
 const swipeEpTest = new URLSearchParams(location.search).has("swipe-ep");
+const rotationKeepTest = new URLSearchParams(location.search).has("rotation-keep");
 // Preview fixture: ambient glow is a player prop, so opt in without changing the store.
 const ambientGlow = new URLSearchParams(location.search).get("ambient") === "on";
 if (diagnosticTest) {
@@ -94,19 +95,22 @@ document.addEventListener("seeking", (e) => {
 }, true);
 window.addEventListener("error", (e) => fixture.errors.push(e.message));
 api.boot = async () => ({ user: null, logged_in: false, base: "https://fixture.invalid", strict_security: true });
+const titleFor = (id: number) => rotationKeepTest
+  ? (id === 992 ? "Rotation target" : id === 993 ? "Third fixture" : "Seek fixture")
+  : (id === 991 ? "Seek fixture" : "Other fixture");
 api.play = async (id = 991, ep = 1) => {
   if (fixture.rejectPlaybackApi) throw new Error("fixture playback API unavailable");
-  if (swipeEpTest) {
+  if (swipeEpTest || rotationKeepTest) {
     fixture.playCalls.push([id, ep]);
     const w = window as typeof window & { __playGate?: Promise<void>; __playGates?: Record<number, Promise<void>> };
     const gate = w.__playGates?.[ep] ?? (ep > 1 ? w.__playGate : undefined);
     if (gate) await gate;
   }
   const url = swipeEpTest ? `https://media.fixture.invalid/list.m3u8?ep=${ep}` : "https://media.fixture.invalid/list.m3u8";
-  return { id, ep_num: ep, title: "Seek fixture", duration: 90, video_url: url };
+  return { id, ep_num: ep, title: rotationKeepTest ? titleFor(id) : "Seek fixture", duration: 90, video_url: url };
 };
 api.video = async (id = 991) => ({
-  id, title: id === 991 ? "Seek fixture" : "Other fixture", description: "", cover: "", tags: [], score: 0,
+  id, title: titleFor(id), description: "", cover: "", tags: [], score: 0,
   episode_count: swipeEpTest && id === 991 ? 3 : 1, total_episodes: swipeEpTest && id === 991 ? 3 : 1,
   episodes: (swipeEpTest && id === 991 ? [1, 2, 3] : [1]).map(ep_num => ({ ep_num, title: `ep${ep_num}`, duration: 90, status: 1 })),
   counts: { like: 0, collect: 0, comment: 0, hot: 0 },
@@ -120,13 +124,13 @@ function Fixture() {
   fixture.setMounted = setMounted;
   return <AppProvider>
     <div data-player-fixture data-active={active} style={portraitFitTest
-      ? { position: "relative", width: window.innerWidth, height: window.innerHeight }
+      ? { position: "relative", width: "100vw", height: "100vh" }
       : { position: "relative", width: 900, height: 540 }}>
       {mounted && (legacyTest
         ? <Player src="https://media.fixture.invalid/list.m3u8" autoPlay active={active} ambientGlow={ambientGlow} className="w-full h-full" diagnosticContext={{ video_id: 991, active }} />
         : delayedMount
           ? <VideoSurface src="https://media.fixture.invalid/list.m3u8" autoPlay active={active} ambientGlow={ambientGlow} className="w-full h-full" diagnosticContext={{ video_id: 991, active }} />
-          : <Feed videoIds={swipeEpTest ? [991, 992] : [991]} mode="home" active={active} bottomInset={0} />)}
+          : <Feed videoIds={rotationKeepTest ? [991, 992, 993] : swipeEpTest ? [991, 992] : [991]} startIndex={rotationKeepTest ? 1 : 0} mode="home" active={active} bottomInset={0} />)}
     </div>
     <button onClick={() => setActive((v) => !v)}>切换播放页激活状态</button>
     {diagnosticTest && <button onClick={() => setSettings(v => !v)}>诊断设置</button>}

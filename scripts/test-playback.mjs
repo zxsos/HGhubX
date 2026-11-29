@@ -225,6 +225,7 @@ async function gestureChecks(page) {
     const { promise, resolve } = Promise.withResolvers();
     window.__playGate = promise;
     window.__releasePlay = resolve;
+    window.__TAURI_INTERNALS__ = { invoke: async () => null };
   });
   await page.goto(`${report.ui}/tests/player-seek.html?diagnostics=1&swipe-ep=1&proxy=${encodeURIComponent(report.media)}`);
   const guide = page.getByRole("dialog", { name: "视频长按操作提示", exact: true });
@@ -324,7 +325,38 @@ async function gestureChecks(page) {
   await page.waitForFunction(() => document.querySelectorAll(".a-toast").length === 1);
   assert.equal(await page.locator(".a-toast").count(), 1, "Rapid swipe-toggle taps must keep one toast card");
   assert.match(await page.locator(".a-toast").innerText(), /上下划切集/);
-  return { singleTapMs, bottomOnlyScrub: true, temporaryHoldRestored: 1, fastSwipeEpisodes: [2, 3], sameVideo: true, swipeToggleToastCards: 1 };
+
+  // issue #337 回归：非首条视频（index=1，video 992）在竖屏下无论是自动旋转还是手动全屏切横屏，
+  // 都不能因 scrollTop/clientHeight 失配或全屏归零 scrollTop 跳到 991 / 993。
+  await page.goto(`${report.ui}/tests/player-seek.html?diagnostics=1&portrait-fit=1&rotation-keep=1&proxy=${encodeURIComponent(report.media)}`);
+  await page.locator(".mobile-video-meta-copy").filter({ hasText: "Rotation target" }).first().waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.2 && !document.querySelector("video").paused);
+  await page.evaluate(() => window.playerSeekFixture.setLogging(true));
+  const activeVideoIds = () => page.evaluate(() => window.playerSeekFixture.logs
+    .filter(e => e.event === "page.active" || e.event === "play.resolve")
+    .map(e => e.data.video_id));
+  // 1) 自动旋转：竖屏 390x844 → 横屏 844x390 → 竖屏 390x844
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(350);
+  const afterAutoLand = await activeVideoIds();
+  assert.equal(afterAutoLand.some(id => id !== 992), false, `Auto-rotate to landscape must stay on video 992, got active ids ${JSON.stringify(afterAutoLand)}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(350);
+  await page.locator(".mobile-video-meta-copy").filter({ hasText: "Rotation target" }).first().waitFor({ state: "visible", timeout: 3000 });
+  // 2) 手动点全屏后再发生系统横屏旋转：不能因全屏 scrollTop=0 跳回首条 991
+  await page.getByRole("button", { name: "全屏", exact: true }).click();
+  await page.waitForTimeout(60);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(350);
+  const afterManualLand = await activeVideoIds();
+  assert.equal(afterManualLand.some(id => id !== 992), false, `Manual fullscreen + landscape rotation must stay on video 992, got active ids ${JSON.stringify(afterManualLand)}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(350);
+  await page.locator(".mobile-video-meta-copy").filter({ hasText: "Rotation target" }).first().waitFor({ state: "visible", timeout: 3000 });
+  const afterReturnPortrait = await activeVideoIds();
+  assert.equal(afterReturnPortrait.some(id => id !== 992), false, `Returning to portrait must stay on video 992, got active ids ${JSON.stringify(afterReturnPortrait)}`);
+
+  return { singleTapMs, bottomOnlyScrub: true, temporaryHoldRestored: 1, fastSwipeEpisodes: [2, 3], sameVideo: true, swipeToggleToastCards: 1, rotationKeptVideo: 992 };
 }
 
 // issue #142 回归：手机竖屏视口 + 真实竖屏源（360x640，高>宽）。
