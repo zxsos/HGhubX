@@ -1,7 +1,7 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, catalogSortDefaultKey, fmt, type CatalogSort } from "../../shared/api/api";
+import { api, catalogSortDefaultKey, fmt, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
@@ -11,13 +11,17 @@ import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/us
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { InplaceSearch } from "../search/InplaceSearch";
 import { Empty } from "../../shared/ui/ui";
-import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
+import { IAward, IBack, IChevR, IClock, IFileText, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 
 export const CHANNELS: readonly { cate: string; name: string; Icon: typeof IFilm }[] = [];
+
+/** Video previews mirror the official homepage slots; posts keep their existing eight-card preview. */
+const DEFAULT_PREVIEW_LIMIT = 6;
+const POST_PREVIEW_LIMIT = 8;
 
 function resolveCatalogIcon(icon?: string, fallback: typeof IFilm = IFilm): typeof IFilm {
   switch (icon?.trim().toLowerCase()) {
@@ -33,12 +37,12 @@ function resolveCatalogIcon(icon?: string, fallback: typeof IFilm = IFilm): type
   }
 }
 
-/** Half-width shortcut used to fit two destinations in one collection cell. */
+/** Compact utility shortcut paired with a double-width primary shortcut. */
 function CompactCollectionLink({ icon, title, onClick }: { icon: ReactNode; title: string; onClick: () => void }) {
   return <Button onClick={onClick} aria-label={title}
-    className="ios-collection-link ios-compact-collection-link flex w-full h-full min-w-0 items-center justify-center gap-1.5 rounded-[20px] px-2 py-2 text-center overflow-hidden pressable">
-    <span aria-hidden="true" className="ios-collection-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-pc text-on-pc">{icon}</span>
-    <span className="ios-collection-title inline-flex items-center whitespace-nowrap text-[12.5px] font-semibold leading-[1.2] text-on">{title}</span>
+    className="ios-collection-link ios-category-entry-small flex w-full min-w-0 items-center justify-center text-center overflow-hidden pressable">
+    <span aria-hidden="true" className="ios-collection-icon flex items-center justify-center bg-pc text-on-pc">{icon}</span>
+    <span className="ios-collection-title inline-flex items-center whitespace-nowrap font-semibold leading-[1.2] text-on">{title}</span>
   </Button>;
 }
 
@@ -91,15 +95,15 @@ function ShelfRow({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** Section heading with a dedicated "all" hit target; the row itself must stay inert for vertical scrolling. */
-function ChannelHeading({ icon, label, onOpenAll }: { icon: ReactNode; label: string; onOpenAll: () => void }) {
+function ChannelHeading({ icon, label, allLabel = tr("全部"), onOpenAll }: { icon: ReactNode; label: string; allLabel?: string; onOpenAll: () => void }) {
   return <div className="flex items-center gap-3 mb-3">
     <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0">{icon}</span>
     <span className="flex-1 min-w-0">
       <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{label}</span>
     </span>
-    <Button onClick={onOpenAll} aria-label={`${tr("全部")} · ${label}`}
+    <Button onClick={onOpenAll} aria-label={`${allLabel} · ${label}`}
       className="inline-flex items-center gap-0.5 text-[13px] font-medium leading-none text-mut hover:text-primary transition-colors shrink-0 pressable">
-      <span>{tr("全部")}</span><IChevR size={14} />
+      <span>{allLabel}</span><IChevR size={14} />
     </Button>
   </div>;
 }
@@ -109,6 +113,7 @@ type ResolvedChannel = {
   label: string;
   kind: "video" | "post" | "feed";
   sorts?: readonly CatalogSort[];
+  preview?: CatalogPreview;
   Icon: typeof IFilm;
 };
 
@@ -143,6 +148,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         label: ch.label,
         kind: ch.kind === "post" ? "post" : "video",
         sorts: ch.sorts,
+        preview: ch.preview,
         Icon: resolveCatalogIcon(ch.icon, ch.kind === "post" ? IFlame : idx === 0 ? IFilm : idx === 1 ? ISpark : IAward),
       }));
     }
@@ -152,7 +158,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     }
     return list;
   }, [declaredChannels, capabilities.posts, capabilities.catalog.categories, capabilities.home]);
-  const showDefaultPosts = capabilities.posts && !channels.some((c) => c.kind === "post");
+  const showDefaultPosts = capabilities.posts && capabilities.catalog.showDefaultPosts !== false && !channels.some((c) => c.kind === "post");
 
   useEffect(() => {
     mounted.current = true;
@@ -166,20 +172,22 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     setLoading(m => ({ ...m, [key]: true }));
     setErrors(m => ({ ...m, [key]: "" }));
     try {
+      const previewLimit = Math.max(1, ch?.preview?.limit ?? (ch?.kind === "post" ? POST_PREVIEW_LIMIT : DEFAULT_PREVIEW_LIMIT));
       if (key === "__posts__") {
-        const result = await api.posts(1, 8, "latest");
+        const result = await api.posts(1, POST_PREVIEW_LIMIT, "latest");
         if (requestEpoch !== lineEpochRef.current) { retryKeys.current.add(key); return; }
         if (mounted.current) setPostRows(m => ({ ...m, [key]: result?.items || [] }));
       } else if (ch?.kind === "post") {
-        const result = await api.postCategory(ch.id, 1, 8, catalogSortDefaultKey(ch.sorts) || undefined);
+        const result = await api.postCategory(ch.id, 1, previewLimit, catalogSortDefaultKey(ch.sorts) || undefined);
         if (requestEpoch !== lineEpochRef.current) { retryKeys.current.add(key); return; }
         if (mounted.current) setPostRows(m => ({ ...m, [key]: result?.items || [] }));
       } else if (ch?.kind === "feed" || key === "__feed__") {
-        const result = await api.feed(1, 8);
+        const result = await api.feed(1, previewLimit);
         if (requestEpoch !== lineEpochRef.current) { retryKeys.current.add(key); return; }
         if (mounted.current) setRows(m => ({ ...m, [key]: result?.items || [] }));
       } else {
-        const result = await api.category(key, 1, 8, catalogSortDefaultKey(ch?.sorts) || undefined);
+        const previewCate = ch?.preview?.cate?.trim() || key;
+        const result = await api.category(previewCate, 1, previewLimit, catalogSortDefaultKey(ch?.sorts) || undefined);
         if (requestEpoch !== lineEpochRef.current) { retryKeys.current.add(key); return; }
         if (mounted.current) setRows(m => ({ ...m, [key]: result?.items || [] }));
       }
@@ -226,7 +234,12 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   }, [lineEpoch, channels, showDefaultPosts, loadPreview]);
 
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
-  const hasShortcuts = declaredShortcuts.length > 0 || capabilities.catalog.topics || capabilities.catalog.tags || capabilities.catalog.authors;
+  const hasShortcuts = declaredShortcuts.length > 0 || capabilities.catalog.topics || capabilities.posts || capabilities.catalog.tags || capabilities.catalog.authors;
+  const topUtilities: { key: string; title: string; icon: ReactNode; onClick: () => void }[] = [];
+  if (capabilities.posts) topUtilities.push({ key: "posts", title: tr("博客"), icon: <IFileText size={15} />, onClick: () => push({ kind: "posts" }) });
+  if (capabilities.catalog.topics) topUtilities.push({ key: "topics", title: tr("专题"), icon: <ILayers size={15} />, onClick: () => push({ kind: "topics" }) });
+  if (capabilities.catalog.tags) topUtilities.push({ key: "tags", title: tr("标签"), icon: <ITag size={15} />, onClick: () => push({ kind: "tags" }) });
+  if (capabilities.catalog.authors) topUtilities.push({ key: "authors", title: tr("作者"), icon: <IUser size={15} />, onClick: () => push({ kind: "authors" }) });
   const [scrolled, setScrolled] = useState(false);
 
   return (
@@ -240,32 +253,17 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
       <div className="flex-1 scroll-y pb-24 pt-2" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         {hasShortcuts && (
-          <CollectionLinks className="ios-category-links mb-6">
+          <CollectionLinks className="ios-category-entry-grid mb-6">
             {declaredShortcuts.map((sc, idx) => {
               const ShortcutIcon = resolveCatalogIcon(sc.icon, idx === 0 ? IClock : IStar);
               return (
-                <CollectionLink key={sc.id} icon={<ShortcutIcon size={18} />} title={sc.label}
+                <CollectionLink key={`shortcut-${sc.id}`} className="ios-category-entry-main" icon={<ShortcutIcon size={18} />} title={sc.label}
                   onClick={() => push({ kind: "channel", cate: sc.id, name: sc.label })} />
               );
             })}
-            {capabilities.catalog.topics && (
-              <CollectionLink icon={<ILayers size={18} />} title={tr("专题")}
-                onClick={() => push({ kind: "topics" })} />
-            )}
-            {capabilities.catalog.tags && capabilities.catalog.authors ? (
-              <div className="ios-compact-collection-group grid min-w-0 h-full grid-cols-2 gap-2">
-                <CompactCollectionLink icon={<ITag size={15} />} title={tr("标签")}
-                  onClick={() => push({ kind: "tags" })} />
-                <CompactCollectionLink icon={<IUser size={15} />} title={tr("作者")}
-                  onClick={() => push({ kind: "authors" })} />
-              </div>
-            ) : capabilities.catalog.tags ? (
-              <CollectionLink icon={<ITag size={18} />} title={tr("标签")}
-                onClick={() => push({ kind: "tags" })} />
-            ) : capabilities.catalog.authors ? (
-              <CollectionLink icon={<IUser size={18} />} title={tr("作者")}
-                onClick={() => push({ kind: "authors" })} />
-            ) : null}
+            {topUtilities.map(item => (
+              <CompactCollectionLink key={item.key} icon={item.icon} title={item.title} onClick={item.onClick} />
+            ))}
           </CollectionLinks>
         )}
 
@@ -291,7 +289,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           return (
             <section key={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
               <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
-                onOpenAll={() => push({ kind: "channel", cate: c.id, name: c.label })} />
+                allLabel={c.preview?.moreLabel}
+                onOpenAll={() => c.preview?.moreKind === "ranks"
+                  ? push({ kind: "ranks" })
+                  : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
               <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("{0}影片预览", c.label)}>
                 {visible.map((v) => (
                   <RowCard key={v.id} v={v} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />

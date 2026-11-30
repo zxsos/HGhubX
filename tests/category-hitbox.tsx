@@ -5,12 +5,15 @@ import "../src/index.css";
 
 function StackProbe() {
   const { stack } = useStore();
-  return <div data-test-stack={stack.map(page => page.kind).join("|")} />;
+  const names = stack.map(page => "name" in page ? page.name : page.kind).join("|");
+  return <div data-test-stack={stack.map(page => page.kind).join("|")} data-test-stack-names={names} />;
 }
+
+const wide = new URLSearchParams(window.location.search).has("wide");
 
 createRoot(document.querySelector("#root")!).render(
   <AppProvider>
-    <Category wide={false} active={true} />
+    <Category wide={wide} active={true} />
     <StackProbe />
   </AppProvider>,
 );

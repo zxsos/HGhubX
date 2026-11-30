@@ -94,6 +94,7 @@ mod tests {
                         tags: true,
                         rankings: false,
                         authors: false,
+                        show_default_posts: None,
                     },
                     detail: DetailCapabilities {
                         episodes: true,

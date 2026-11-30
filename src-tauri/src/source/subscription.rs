@@ -423,6 +423,7 @@ fn extract_maccms_channels(classes: &[Value]) -> Option<SourceCatalogConfig> {
                 kind: Some("video".into()),
                 icon: None,
                 sorts: vec![],
+                preview: None,
             },
             pid,
         ));
@@ -992,6 +993,7 @@ pub(crate) fn build_maccms_package(
                     tags: false,
                     rankings: false,
                     authors: false,
+                    show_default_posts: None,
                 },
                 detail: DetailCapabilities {
                     episodes: true,

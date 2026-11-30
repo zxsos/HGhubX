@@ -321,7 +321,7 @@ type Store = {
 export type ResolvedSourceCapabilities = {
   home: boolean;
   search: boolean;
-  catalog: { categories: boolean; topics: boolean; tags: boolean; rankings: boolean; authors: boolean };
+  catalog: { categories: boolean; topics: boolean; tags: boolean; rankings: boolean; authors: boolean; showDefaultPosts?: boolean };
   detail: { episodes: boolean; related: boolean; comments: boolean };
   playback: { hls: boolean; mp4: boolean; subtitles: boolean };
   posts: boolean;
@@ -608,6 +608,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tags: !!c.catalog?.tags,
         rankings: !!c.catalog?.rankings,
         authors: !!c.catalog?.authors,
+        showDefaultPosts: c.catalog?.showDefaultPosts !== false,
       },
       detail: {
         episodes: !!c.detail?.episodes,

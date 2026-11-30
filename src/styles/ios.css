@@ -657,6 +657,14 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
   .ios-score-badge { padding:0 6px; font-size:11px; }
   .ios-poster-art.has-score-badge .ios-poster-badge { max-width:calc(100% - 64px); }
 }
+/* Category shortcuts: one double-width primary + two compact utilities per row. */
+.ios-collection-links.ios-category-entry-grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; align-items:stretch; }
+.ios-collection-links.ios-category-entry-grid > .ios-category-entry-main { grid-column:span 2; min-width:0; }
+.ios-collection-links.ios-category-entry-grid > .ios-category-entry-main .ios-collection-title { font-size:15px; line-height:1.25; }
+.ios-collection-links.ios-category-entry-grid > .ios-category-entry-small { min-height:60px; padding:8px 6px; gap:5px; border-radius:18px; }
+.ios-collection-links.ios-category-entry-grid > .ios-category-entry-small .ios-collection-icon { width:24px; height:24px; border-radius:8px; }
+.ios-collection-links.ios-category-entry-grid > .ios-category-entry-small .ios-collection-icon svg { width:15px; height:15px; }
+.ios-collection-links.ios-category-entry-grid > .ios-category-entry-small .ios-collection-title { font-size:14px; line-height:1.2; }
 .ios-page-body { scrollbar-gutter:auto; }
 /* Settings uses one width from its persistent back action through all groups.
    Hidden panels stay mounted to retain drafts without leaving tabbable controls. */

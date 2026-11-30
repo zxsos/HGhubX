@@ -35,7 +35,7 @@ try {
   });
   await context.addInitScript(installFixture, {
     theme: "dark",
-    titles: ["Alpha", "Beta", "Gamma", "Delta"],
+    titles: ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta"],
   });
   await context.addInitScript(() => {
     const channels = [
@@ -46,6 +46,13 @@ try {
     ];
     const original = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      if (command === "api_category") {
+        const result = await original(command, args);
+        if (result && Array.isArray(result.items)) {
+          result.items = result.items.slice(0, Number(args.size) || result.items.length);
+        }
+        return result;
+      }
       if (command === "source_state") {
         const state = await original(command, args);
         state.sources[0].catalog.channels = channels;
@@ -68,6 +75,8 @@ try {
 
   const section = page.locator('section[aria-label="Category A"]');
   const heading = page.getByRole("heading", { name: "Category A", exact: true });
+  assert.equal(await section.locator(".ios-row-card").count(), 6, "category preview shows six cards");
+  report.checks.push("category preview shows six cards");
   const header = section.locator("div").first();
   const buttons = header.getByRole("button");
   assert.equal(await buttons.count(), 1, "each section header exposes exactly one actionable control");
