@@ -57,6 +57,10 @@ Windows / macOS / Linux / Android / iOS · iOS 圆角与玻璃材质 · 沉浸�
 - 环境变量统一使用 `HGHUBX_PROXY`、`HGHUBX_STRICT`、`HGHUBX_TEST_COVER_URL`、`HGHUBX_TEST_MEDIA_URL` 和 `HGHUBX_TEST_MEDIA_OUTPUT`。旧 `HGHUB_*` 名称继续兼容；新变量未设置时才回退旧变量，显式设置的新值（包括空值）优先。安全模式的命令行参数仍优先于环境变量。
 - 网络诊断中的显式代理字段统一为 `HGHUBX_PROXY`，展示兼容读取后的有效值并保持脱敏。
 
+## 视频源插件开发
+
+编写、检查和分发视频源插件，见 [HGhubX 视频源插件开发指南](docs/source-plugins/README.md)。
+
 ## 工程入口
 
 开发者和 coding agent 先读 [`AGENTS.md`](AGENTS.md)，再按

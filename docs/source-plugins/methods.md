@@ -1,0 +1,164 @@
+# 视频源插件方法参考
+
+[插件开发入口](README.md) · [宿主 API 与限额](host.md) · [插件类型声明](../../sdk/source-plugin/v1/index.d.ts)
+
+本页描述 `apiVersion: "1"` 已有的插件方法。它们是 `source.js` 的 JavaScript 导出方法，不是
+客户端的 `api_*` IPC 命令名，也不是插件上游服务的 HTTP 接口。方法的输入以 Rust 委托为准，
+常用返回结构以客户端实际读取字段为准；不要把源站原始 JSON 信封直接返回给客户端。
+
+## 调用与返回约定
+
+- 用 `module.exports = { ... }` 暴露方法。宿主以 `fn.call(source, input, host)` 调用：
+  第一个参数是表格中的对象，第二个参数与脚本环境中的 `host` 相同，`this` 指向导出对象。
+- 同步返回可 JSON 序列化的结果，不返回 `Promise`、函数或循环引用。宿主不会等待异步方法，
+  未返回值会被转换成 `null`，不能当作有效的列表响应。
+- `init({})` 可省略，缺省由宿主视为成功。导入和更新会先加载代码并执行它；实现时返回
+  `{ ok: true }`，失败用 `throw`，不要在初始化时清空旧数据。其余方法未导出时，宿主报
+  「当前视频源未实现该方法」；不要为不支持的操作伪造成功。
+- 只有成功查询且确实没有条目时才返回空数组。网络超时、鉴权失效、限流、服务器故障、数据格式错误、
+  依赖的映射写入失败应报告错误；不要在通用 `catch` 中一律返回空列表。使用不带敏感信息的错误文字；
+  宿主识别 `HTTP 401`/状态 `401` 和以 `HTTP 三位状态码` 开头的错误。不要使用以 `__` 开头的宿主内部错误标记。
+- 影片、帖子、作者和记录的 ID 用正的 JavaScript 安全整数。不同影片不能共用同一 ID，
+  同一影片从首页、搜索、排行、历史及收藏进入时应有同一 ID；不要用临时列表下标、标题或随版本
+  变化的随机值。设备重启、插件升级或历史／收藏在未刷列表时打开，都应能用原数字 ID 解析。
+  详情和播放必须按传入 ID 查找，找不到就明确报错，不要回退到列表第一条。若依赖编号映射，
+  映射不能只在浏览列表时临时建立，也不能每条占一个无限增长的键。
+- 下面 `Page<T>` 表示 `{ items: T[], pagination: { page, pages, size, total } }`。
+  `page` 从 1 开始，并与实际服务页匹配；`pages` 是总页数，`total` 是整个结果集的条目数，
+  不要把本页条目数当作总数。分页字段都是数值整数，`size`、`page` 为正；确定没有结果可以返回
+  `{ items: [], pagination: { page: 1, pages: 0, size: 20, total: 0 } }`。
+  对于超出范围的请求，返回该请求页对应的空结果以及实际页数，不要把第一页重复返回。
+
+## 核心方法
+
+JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 `true`；
+联网源还须启用 `capabilities.playback.hls` 或 `capabilities.playback.mp4`。三类网络声明均为空的
+离线源可以不提供播放能力。能力声明通过包校验，不等于方法已实现；要在壳里走通声明的每条路径。
+
+| 导出方法 | 输入 | 成功响应 |
+| --- | --- | --- |
+| `init` | `{}` | `{ ok: true }`；选配，只在对应的安装与更新流程调用，不应依赖它提供永久内存。 |
+| `home` | `{ page, size }` | `Page<VideoCard>`；启用 `home` 时实现。未实现线路探活时，宿主另可能调用此方法，见下文。 |
+| `search` | `{ q, page, size, kind }` | `{ items, pagination, keyword }`；按 `kind` 返回 `VideoCard[]` 或 `Post[]`。 |
+| `detail` | `{ id }` | `Detail`；返回该影片及实际可供选择的集数。 |
+| `playback` | `{ id, ep }` | `PlayInfo`；`ep` 是实际集号，不是数组索引。 |
+
+### 搜索
+
+`q` 是客户端提交给插件的搜索文字，`kind: "video"` 或 `null` 对应视频，`kind: "post"` 对应图文帖子。
+只有声明 `posts` 的源才会在标准版展示帖子搜索入口。无论是否命中，`keyword` 都回传本次请求的
+`q`；正常空结果仍必须带 `items` 和 `pagination`。
+
+目前 `capabilities.search` 只是布尔值，不表示标题、题材或精确编号匹配范围；没有已投产的
+`searchMode` 声明。只支持编号的源应在自己的介绍里写明范围；支持关键词的源要实际匹配，
+不要把任意文字一概当成编号查询。客户端不会替源做远端搜索、转换编号或合并不同源的结果。
+[离线示例](../../examples/sources/demo-offline/source.js)提供标题与标签的本地搜索示范。
+
+### 详情与播放
+
+- [VideoCard / Detail / Episode](../../src/shared/api/types.ts)：卡片常用字段为
+  `id`、`title`、`cover`、`tags`、`episode_count`、`total_episodes`、`score`、
+  `hot`、`like_count`、`collect_count`、`comment_count`、`is_finished`、`is_original`。
+  没有标签时返回 `tags: []`。详情另外提供 `description`、`author`、`counts` 和 `episodes`；
+  `episodes` 的条目是 `{ ep_num, title, duration, status }`。集号用唯一的正整数并按实际选集
+  顺序返回；不要为了填齐缺号伪造不存在的集。时长数值用秒。
+- `PlayInfo` 提供 `id`、`ep`、`title`、`duration` 和 `video_url`，可附
+  `video_url_hevc`。返回 `streams.main` / `streams.hevc` 也可由客户端归一化为相应地址；
+  只返回 HEVC 时宿主会用它补主地址。旧包的 `ep_num` 仍可读取，新包优先用 `ep`。
+  播放地址必须符合 [宿主媒体规则](host.md)；不要把本机代理地址、凭据或内部请求写入日志。
+
+## 分类、标签、榜单与作者
+
+这里的请求由已声明的能力或目录配置触发。未启用的功能可以不实现，已启用则要实现使用的整条链路。
+例如，标准版 `catalog.rankings` 同时启用排行榜和搜索页热搜，不能只实现 `rank`；
+`catalog.topics` 省略时，客户端按 `catalog.categories` 兼容旧包。
+
+| 导出方法 | 输入 | 成功响应及使用条件 |
+| --- | --- | --- |
+| `category` | `{ cate, page, size, sort, jsonOnly }` | `Page<VideoCard>`；`cate` 为频道或分类键，`sort` 是声明的排序键或 `null`，`jsonOnly` 为布尔值。 |
+| `originalVideos` | `{ cate, page, size, sort, jsonOnly }` | `Page<VideoCard>`；由使用独立原创视频入口的目录触发，不需要站点提供该入口时可省略。 |
+| `topics` | `{}` | `{ items: TopicCard[] }`。 |
+| `topic` | `{ slug, page, size }` | `{ topic: TopicCard, videos: Page<VideoCard>, related?: TopicCard[] }`；`slug` 来自专题列表。 |
+| `tags` | `{}` | `{ categories: TagGroup[] }`。 |
+| `hotTags` | `{}` | `{ items: { name, slug }[] }`；按源返回的顺序展示。 |
+| `tagVideos` | `{ tag, page, size, sort }` | `Page<VideoCard>`；`tag` 是标签标识或由标签界面传入的名称，`sort` 可为 `"latest"`、`"hot"` 或 `null`。 |
+| `rank` | `{ kind }` | `{ type, items: RankItem[] }`；`kind` 为 `"hot"`、`"recommend"` 或 `"potential"`。 |
+| `searchHot` | `{}` | `{ items: { video_id, title, plays }[] }`；`plays` 为展示文本。 |
+| `related` | `{ id }` | `{ items: VideoCard[] }`；`detail.related` 启用时在影片详情链路使用。 |
+| `popularAuthors` | `{ page, size }` | `{ items: UserProfile[], pagination? }`；作者目录分页应提供 `pagination`，单页列表可以省略。未实现时宿主会标为 `supported: false`。 |
+| `user` | `{ id }` | `UserProfile`；返回作者资料。 |
+| `userStats` | `{ id }` | `{ user_id, like_count, following, followers, video_count, post_count }`。 |
+| `userVideos` | `{ id, page, size }` | `Page<VideoCard>`。 |
+
+参见 [TopicCard、TagGroup、RankItem 与 UserProfile](../../src/shared/api/types.ts)：
+专题卡片至少给 `id`、`slug`、`title` 和 `cover`；标签组含 `name` 和 `tags`；
+榜单中的 `video_id` 必须与详情 ID 一致，不是榜单排行号。
+
+## 帖子与评论
+
+声明 `posts` 才会启用图文入口；帖子视频可来自详情的 `video_url`，也可由 `postPlayback`
+给出分段。评论的入口还受 `detail.comments` 控制。没有上游评论功能就不启用该能力。
+
+| 导出方法 | 输入 | 成功响应 |
+| --- | --- | --- |
+| `posts` | `{ page, size, sort }` | `Page<Post>`；`sort` 可为 `null`。 |
+| `post` | `{ id }` | `Post`；详情可附 `content`、`video_url`。 |
+| `postPlayback` | `{ id }` | `{ mode?, videos?: { index, url }[] }`；有独立播放请求时提供，上游分段使用稳定的数值 `index`。 |
+| `postCategories` | `{}` | `{ items: PostCategory[] }`；有帖子分类时提供。 |
+| `postCategory` | `{ route, page, size, sort }` | `Page<Post>`；`route` 为分类路由或声明的频道键，`sort` 可为 `null`。 |
+| `postTag` | `{ tag, page, size }` | `Page<Post>`；按标签获取帖子。 |
+| `comments` | `{ id, ep, page, size }` | `CommentPage`；影片评论。 |
+| `postComments` | `{ id, page, size }` | `CommentPage`；帖子评论。 |
+| `commentSend` | `{ id, ep, text, replyId }` | 需要登录；`replyId` 可为 `null`。成功响应无固定业务字段，失败抛错。 |
+
+`CommentPage` 为 `{ ep, items: Comment[], pagination, revision?, reset? }`。
+帖子、分类和评论条目的完整字段见 [前端契约类型](../../src/shared/api/types.ts)。
+
+## 账号与互动
+
+只在上游已有账号体系时声明 `account`。宿主管理凭据绑定的线路和会话代次；普通输入对象不附
+`expectedUserId`、`expectedOrigin`，这些是客户端与宿主间的参数，不是插件方法入参。
+需登录的插件调用从 [`host.auth`](host.md) 获取宿主允许的凭据；不要另存一份、不写入日志，
+也不要通过任意扩展线路或外部域名转发凭据。
+
+| 导出方法 | 输入 | 成功响应 |
+| --- | --- | --- |
+| `login` | `{ username, password }` | `{ token, user, interactions? }`；`user.id` 必须是正整数。 |
+| `register` | `{ username, password, email }` | 同 `login`，`email` 可能是空字符串。 |
+| `logout` | `{}` | 宿主尝试调用后清理当前会话，不读取插件返回值。 |
+| `me` | `{}` | `{ user, interactions? }`；无须返回 token。 |
+| `accountHistory` | `{ page, size }` | `Page<HistoryItem>`，四个分页字段必须有效。行结构为 `{ id, video_id, target_type: "video", last_ep, updated_at }`；`id` 是历史记录行 ID，不是影片 ID。 |
+| `accountHistoryRecord` | `{ videoId, ep }` | 记录观看集号，成功响应无固定业务字段。 |
+| `accountHistoryDelete` | `{ ids }` | 删除历史记录行；`ids` 为 1～200 个正整数，使用记录行 ID。成功响应无固定业务字段。 |
+| `following` | `{ page, size }` | `Page<VideoCard>`；关注账号的视频列表。 |
+| `like` | `{ id, ep, on }` | 设置视频点赞状态，成功响应无固定业务字段。 |
+| `collect` | `{ id, on }` | 设置视频收藏状态，成功响应无固定业务字段。 |
+| `follow` | `{ uid, on }` | 设置作者关注状态，成功响应无固定业务字段。 |
+| `postLike` | `{ id, on }` | 设置帖子点赞状态，成功响应无固定业务字段。 |
+| `postCollect` | `{ id, on }` | 设置帖子收藏状态，成功响应无固定业务字段。 |
+
+账号资料优先按表中的 `user` 对象返回，宿主也兼容资料字段直接放在根对象。
+`interactions` 可包含 `favorite_video_ids`、`like_video_ids`、`follow_user_ids`、
+`like_video_episodes`、`favorite_post_ids`、`like_post_ids`。
+缺字段表示没有取得状态，不是已查到空数组；如果没有读到收藏，不要返回 `favorite_video_ids: []`。
+互动是把状态设为 `on`，不是无条件翻转；失败抛错，避免客户端把失败当成状态已提交。
+
+## 线路
+
+| 导出方法 | 输入 | 成功响应及约定 |
+| --- | --- | --- |
+| `discoverMirrors` | `{}` | `{ items: { url, name? }[], source?, script?, errors? }`；提供镜像的 HTTPS origin。宿主去重并取最多 20 条，勿返回用户自定义地址或媒体地址。 |
+| `probeLine` | `{ baseUrl }` | `{ ok: true }` 或有效的 `Page<VideoCard>`，表示候选线路的业务服务可达；探测未通过应返回失败或抛错。宿主给这次调用设置候选 `host.info.baseUrl`，不传账号凭据。 |
+
+固定线路由 `manifest.network.origins` 声明；`lines` 控制线路入口。没有实现 `probeLine`
+时，宿主使用候选线路调用 `home({ page: 1, size: 1 })`，因此仅凭站点首页能打开不能证明
+视频接口可用。镜像发布地址、API 线路和媒体地址的职责见 [上游线路](../subsystems/upstream-lines.md)。
+
+## 事实来源
+
+- [Feed、搜索和帖子委托](../../src-tauri/src/api/feed.rs) · [详情与播放委托](../../src-tauri/src/api/video.rs) ·
+  [作者目录](../../src-tauri/src/authors.rs)。
+- [账号委托与归一化](../../src-tauri/src/api/account.rs) · [互动委托](../../src-tauri/src/api/interact.rs)。
+- [镜像发现](../../src-tauri/src/lines/mirror.rs) · [线路探测](../../src-tauri/src/lines/probe.rs)。
+- [脚本加载与执行](../../src-tauri/src/source/runtime.rs) · [能力声明校验](../../src-tauri/src/source/manifest.rs) ·
+  [前端接口](../../src/shared/api/api.ts)。
