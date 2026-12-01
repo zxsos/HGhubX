@@ -85,6 +85,14 @@ jobs:
             V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           fi
 
+          # Job outputs are interpolated into build scripts and asset names. Only semantic-version
+          # characters are allowed through, including the existing +hg.N and pre-release forms.
+          VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "$V" =~ $VERSION_PATTERN ]]; then
+            echo "::error::发布构建版本须是有效版本号（如 3.3.0、3.3.0+hg.1）"
+            exit 1
+          fi
+
           # Tag pushes publish as before. All manual runs need explicit full-release inputs.
           RELEASE_TAG=""
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]] ||
