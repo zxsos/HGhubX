@@ -93,3 +93,4 @@
 1. 在对应子系统页确认这是当前行为变化，不是提案。
 2. 加一条能让旧代码失败的测试，并在本表新增一行。
 3. 来源列写真实 commit/PR 或代码路径；不确定的写“待核实”，不要猜编号。
+| 2026-12-01 | 桌面更新依赖阻断 HarmonyOS 打包 | 鸿蒙预览构建因 `links = "Tauri"` 冲突退出 | Cargo 会解析不参与当前目标编译的依赖；桌面更新器引入的 crates.io Tauri 与鸿蒙分支冲突 | HarmonyOS 临时构建配置须同步剥离桌面专属 Tauri 插件及其配置，不改正式桌面依赖或自签流程 | [预览 Actions 46624840753](https://github.com/zxsos/HGhubX/actions/runs/46624840753/job/142563890446)、[`scripts/patch-ohos-cargo.mjs`](../scripts/patch-ohos-cargo.mjs) |

@@ -111,8 +111,11 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 2. Windows 仅给已安装的 NSIS 版启动已验签的安装程序，便携版仍打开发布页；macOS 已安装的应用使用
    匹配架构的签名应用归档。Linux 按当前安装格式使用 `.deb` 或 `.rpm`，需要提权时交给系统授权，
    应用不收集管理员密码。安装失败保留原下载入口，不改用其它平台或格式的包。
-3. 更新由用户主动发起；交给安装器之前可取消，交接后由系统控制。Windows 由安装器接管退出和重启；
-   macOS 和 Linux 安装成功后提示用户重启，自动检查不会关闭窗口或打断播放。
+3. 更新由用户主动发起。原生端先登记本次下载，取消只影响这一笔任务；交给安装器之前可以取消，
+   交接后由系统控制。应用内安装还会按实际安装版本防止降级：Windows 的更新模式在写入前复核版本，
+   macOS 复核磁盘上的应用版本，DEB／RPM 不允许覆盖更高版本。普通手动安装保持原有策略。
+   Windows 由安装器接管退出和重启；macOS 和 Linux 安装成功后提示用户重启。
+   自动检查不会关闭窗口或打断播放。
 
 ### Android
 
@@ -192,7 +195,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 
 1. Rust 侧通过 `#[cfg(all(target_os = "linux", not(target_env = "ohos")))]` 排除桌面 WebKitGTK、GStreamer loopback、GNOME `gsettings` 代理与桌面深链/单实例依赖，通过 `#[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]` 注册入口并在 `api/update.rs` 的 `open_url` 中 `await` 异步 opener；媒体 `LOCAL_ORIGIN` 与前端 `LOCAL` 对齐为 `hg://localhost`，更新检查 `asset_rank` 匹配 `.hap`。在 `src-tauri/src/lib.rs` 中注册 `OpenHarmonyApp::on_back_press_intercept`，并经 `set_back_intercept` 命令按前端导航/弹层状态动态开关拦截：有弹窗、全屏、子页或非首页时拦截并向 WebView 派发 `hg:ohos-back`，位于首页根层级且无覆层时返回 `false` 交回鸿蒙系统退后台。
 2. 前端 `src/shared/api/api.ts` 按 `OpenHarmony|HarmonyOS|ArkWeb` 识别 `isHarmony` / `platform = "harmony"`，手持设备共用移动端触屏界面，且首启协议页隐藏退出按钮（与 iOS 一致）；`src/shared/lib/back.ts` 统一订阅 Android `app:back-button` 与 HarmonyOS `hg:ohos-back`，同时移动壳所有非 `feed` 子页与无源设置页经 `useEdgeSwipeBack` 支持左缘右滑跟手返回；启用时该层带 `data-edge-back-active`，页内 `useTabSwipe` 在其左缘 36px 热区内起手时让出手势，避免返回与切换分类同时触发，且拖动锁定时临时为紧邻下层的 `.ios-layer-hidden` 节点附加 `data-edge-reveal` 露出上一页预览，松手提交或回弹结束后立即清除（保持被覆盖层 `pointer-events: none` 与 `inert` 不变）。
-3. 主线 `src-tauri/Cargo.toml` 与 `Cargo.lock` 保持官方 crates.io Tauri 2 稳定依赖；仅在 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 的 `harmonyos` job 中由 [`scripts/patch-ohos-cargo.mjs`](../../scripts/patch-ohos-cargo.mjs) 临时切换 OpenHarmony Tauri 分支与锁定 `ohos-*` 绑定 crate，构建未签名 `HGhubX_<ver>_ohos_arm64_unsigned.hap` 随标准版 Release 一并发布（由用户自签侧载安装）。
+3. 主线 `src-tauri/Cargo.toml` 与 `Cargo.lock` 保持官方 crates.io Tauri 2 稳定依赖；仅在 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 的 `harmonyos` job 中由 [`scripts/patch-ohos-cargo.mjs`](../../scripts/patch-ohos-cargo.mjs) 临时切换 OpenHarmony Tauri 分支、剥离桌面更新器并锁定 `ohos-*` 绑定 crate，构建未签名 `HGhubX_<ver>_ohos_arm64_unsigned.hap` 随标准版 Release 一并发布（由用户自签侧载安装）。
 
 ### 共享页面壳几何
 

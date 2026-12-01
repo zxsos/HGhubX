@@ -299,9 +299,10 @@ export const api = {
     invoke<{ ok: boolean }>("download_android_update", { expectedTag, onProgress }),
   cancelAndroidUpdate: () => invoke<void>("cancel_android_update"),
   desktopUpdateCapability: () => invoke<DesktopUpdateCapability | null>("desktop_update_capability"),
-  installDesktopUpdate: (expectedTag: string, onProgress: Channel<DesktopUpdateProgress>) =>
-    invoke<{ ok: boolean; restartRequired: boolean }>("install_desktop_update", { expectedTag, onProgress }),
-  cancelDesktopUpdate: () => invoke<boolean>("cancel_desktop_update"),
+  reserveDesktopUpdate: () => invoke<{ attemptId: number }>("reserve_desktop_update"),
+  installDesktopUpdate: (expectedTag: string, attemptId: number, onProgress: Channel<DesktopUpdateProgress>) =>
+    invoke<{ ok: boolean; restartRequired: boolean }>("install_desktop_update", { expectedTag, attemptId, onProgress }),
+  cancelDesktopUpdate: (attemptId: number) => invoke<boolean>("cancel_desktop_update", { attemptId }),
   openUrl: (url: string) => call<void>("open_url", { url }),
 };
 
@@ -314,7 +315,7 @@ export type UpdateAsset = {
   sha256?: string | null;
 };
 
-export type DesktopUpdateCapability = { kind: "nsis" | "app" | "deb" | "rpm" };
+export type DesktopUpdateCapability = { kind: "nsis" | "app" | "deb" | "rpm" } | { pendingRestart: true };
 export type DesktopUpdateProgress = {
   phase: "connecting" | "downloading" | "verifying" | "installing" | "ready";
   percent: number | null;

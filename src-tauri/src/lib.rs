@@ -366,6 +366,7 @@ pub fn run() {
             updater::download_android_update,
             updater::cancel_android_update,
             updater::desktop_update_capability,
+            updater::reserve_desktop_update,
             updater::install_desktop_update,
             updater::cancel_desktop_update,
             api::update::open_url,

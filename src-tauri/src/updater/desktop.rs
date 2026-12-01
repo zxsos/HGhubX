@@ -15,9 +15,82 @@ const SOURCE: &str = "github.com";
 const MANIFEST: &str = "latest.json";
 const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
+const RESERVATION_TTL: Duration = Duration::from_secs(30);
+const CANCELED: &str = "desktop_update_canceled";
+const PENDING_RESTART: &str = "desktop_update_pending_restart";
 static DOWNLOAD: Lazy<DownloadControl> = Lazy::new(DownloadControl::new);
-static SINGLE_UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static INSTALLING: Mutex<bool> = Mutex::new(false);
+static ATTEMPTS: Mutex<Attempts> = Mutex::new(Attempts {
+    next_id: 0,
+    active: None,
+    pending_restart: false,
+});
+
+struct Attempts {
+    next_id: u32,
+    active: Option<(u32, Phase)>,
+    pending_restart: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Reserved(Instant),
+    Running,
+    Installing,
+}
+
+impl Attempts {
+    fn expire_reservation(&mut self) {
+        if matches!(self.active, Some((_, Phase::Reserved(deadline))) if Instant::now() >= deadline) {
+            self.active = None;
+        }
+    }
+}
+
+struct Attempt(u32);
+
+impl Attempt {
+    fn start(id: u32) -> Result<(Self, u64), String> {
+        let mut state = ATTEMPTS.lock().map_err(|_| "更新状态不可用")?;
+        state.expire_reservation();
+        if state.pending_restart {
+            return Err(PENDING_RESTART.into());
+        }
+        if !matches!(state.active, Some((reserved, Phase::Reserved(_))) if reserved == id) {
+            return Err(CANCELED.into());
+        }
+        state.active = Some((id, Phase::Running));
+        Ok((Self(id), DOWNLOAD.begin()))
+    }
+
+    fn handoff(&self, seq: u64) -> Result<(), String> {
+        let mut state = ATTEMPTS.lock().map_err(|_| "更新状态不可用")?;
+        if !matches!(state.active, Some((id, Phase::Running)) if id == self.0)
+            || DOWNLOAD.ensure_active(seq).is_err()
+        {
+            return Err(CANCELED.into());
+        }
+        state.active = Some((self.0, Phase::Installing));
+        Ok(())
+    }
+
+    fn installed(&self) {
+        if let Ok(mut state) = ATTEMPTS.lock() {
+            if matches!(state.active, Some((id, Phase::Installing)) if id == self.0) {
+                state.pending_restart = true;
+            }
+        }
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if let Ok(mut state) = ATTEMPTS.lock() {
+            if state.active.is_some_and(|(id, _)| id == self.0) {
+                state.active = None;
+            }
+        }
+    }
+}
 
 pub(crate) fn public_key() -> Option<&'static str> {
     option_env!("TAURI_UPDATER_PUBLIC_KEY").map(str::trim).filter(|key| !key.is_empty())
@@ -31,17 +104,46 @@ async fn installed_kind(app: &tauri::AppHandle) -> Option<Kind> {
 }
 
 pub(super) async fn capability(app: tauri::AppHandle) -> Option<Value> {
+    if ATTEMPTS.lock().ok()?.pending_restart {
+        return Some(json!({"pendingRestart": true}));
+    }
     let kind = installed_kind(&app).await?;
     Some(json!({"kind": kind.name()}))
 }
 
-pub(super) fn cancel() -> bool {
-    let Ok(installing) = INSTALLING.lock() else { return false };
-    if *installing {
-        return false;
+pub(super) fn reserve(app: &tauri::AppHandle) -> Result<Value, String> {
+    if app.config().identifier != "com.hghubx.app" || public_key().is_none() {
+        return Err("当前安装方式不支持应用内更新".into());
     }
-    DOWNLOAD.begin();
-    true
+    let mut state = ATTEMPTS.lock().map_err(|_| "更新状态不可用")?;
+    state.expire_reservation();
+    if state.pending_restart {
+        return Err(PENDING_RESTART.into());
+    }
+    if state.active.is_some() {
+        return Err("已有更新正在进行".into());
+    }
+    // IDs are never reused in this process; stale IPC cannot affect a retry.
+    let id = state.next_id.checked_add(1).ok_or("请重启应用后再试")?;
+    state.next_id = id;
+    state.active = Some((id, Phase::Reserved(Instant::now() + RESERVATION_TTL)));
+    Ok(json!({"attemptId": id}))
+}
+
+pub(super) fn cancel(attempt_id: u32) -> bool {
+    let Ok(mut state) = ATTEMPTS.lock() else { return false };
+    state.expire_reservation();
+    match state.active {
+        Some((id, Phase::Reserved(_))) if id == attempt_id => {
+            state.active = None;
+            true
+        }
+        Some((id, Phase::Running)) if id == attempt_id => {
+            DOWNLOAD.begin();
+            true
+        }
+        _ => false,
+    }
 }
 
 struct ReleaseAsset {
@@ -151,54 +253,45 @@ async fn prepare(
 pub(super) async fn install(
     app: tauri::AppHandle,
     expected_tag: String,
+    attempt_id: u32,
     on_progress: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
+    let (attempt, seq) = Attempt::start(attempt_id)?;
     if !expected_tag.strip_prefix('v').is_some_and(stable_version) {
         return Err("仅支持下载安装正式版".into());
     }
-    let kind = installed_kind(&app).await.ok_or("当前安装方式不支持应用内更新")?;
-    let _update = SINGLE_UPDATE.try_lock().map_err(|_| "已有更新正在进行")?;
-    let seq = {
-        let installing = INSTALLING.lock().map_err(|_| "更新状态不可用")?;
-        if *installing {
-            return Err("更新已完成，请重启应用".into());
-        }
-        DOWNLOAD.begin()
-    };
     let progress = ApkTransfer {
         control: &DOWNLOAD, seq, source: SOURCE, attempt: 1, total_attempts: 1,
         expected_size: None, expected_sha256: None, on_progress: &on_progress,
     };
     progress.progress("connecting", 0, None, Some(0));
-    let (update, bytes) = tokio::select! {
-        _ = DOWNLOAD.cancelled(seq) => return Err("下载已取消".into()),
-        result = tokio::time::timeout(Duration::from_secs(260), prepare(&app, kind, &expected_tag, &progress)) => {
-            result.map_err(|_| "更新下载超时")??
-        }
+    let (kind, update, bytes) = tokio::select! {
+        biased;
+        _ = DOWNLOAD.cancelled(seq) => return Err(CANCELED.into()),
+        result = async {
+            let kind = installed_kind(&app).await.ok_or("当前安装方式不支持应用内更新")?;
+            let (update, bytes) = tokio::time::timeout(
+                Duration::from_secs(260), prepare(&app, kind, &expected_tag, &progress),
+            ).await.map_err(|_| "更新下载超时")??;
+            // Recheck provenance immediately before handoff, e.g. after local removal.
+            if installed_kind(&app).await != Some(kind) {
+                return Err("应用安装方式已变化，请重新检查更新".into());
+            }
+            Ok::<_, String>((kind, update, bytes))
+        } => result?,
     };
-    // Recheck provenance immediately before handoff, e.g. after local removal.
-    if installed_kind(&app).await != Some(kind) {
-        return Err("应用安装方式已变化，请重新检查更新".into());
-    }
-    {
-        let mut installing = INSTALLING.lock().map_err(|_| "更新状态不可用")?;
-        DOWNLOAD.ensure_active(seq)?;
-        *installing = true;
-    }
+    attempt.handoff(seq)?;
     let size = bytes.len() as u64;
     progress.progress("installing", size, Some(size), Some(100));
-    let result = tauri::async_runtime::spawn_blocking(move || installed::install(kind, update, bytes)).await;
-    match result {
-        Ok(Ok(())) => {
-            progress.progress("ready", size, Some(size), Some(100));
-            Ok(json!({"ok": true, "restartRequired": kind.name() != "nsis"}))
+    let restart_required = kind.name() != "nsis";
+    tauri::async_runtime::spawn_blocking(move || {
+        // The native installer keeps ownership of the slot if IPC disconnects.
+        installed::install(kind, update, bytes)?;
+        if restart_required {
+            attempt.installed();
         }
-        outcome => {
-            if let Ok(mut installing) = INSTALLING.lock() { *installing = false; }
-            Err(match outcome {
-                Ok(Err(error)) => error,
-                _ => "系统安装未完成".into(),
-            })
-        }
-    }
+        Ok::<_, String>(())
+    }).await.map_err(|_| "系统安装未完成")??;
+    progress.progress("ready", size, Some(size), Some(100));
+    Ok(json!({"ok": true, "restartRequired": restart_required}))
 }

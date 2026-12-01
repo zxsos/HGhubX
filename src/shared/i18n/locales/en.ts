@@ -1091,6 +1091,8 @@ const en: Record<string, string> = {
   "已打开更新安装程序。": "The update installer is open.",
   "更新未安装，请重试或前往下载。": "The update wasn’t installed. Try again or visit the release page.",
   "正在安装更新…": "Installing the update…",
+  "重新检查": "Check again",
+  "最新版本已变化，请重新检查更新": "The latest version changed. Check again for updates.",
 };
 
 export default en;

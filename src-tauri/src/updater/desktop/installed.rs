@@ -95,6 +95,7 @@ pub(super) fn detect() -> Option<Kind> {
     let info = info.as_dictionary()?;
     if info.get("CFBundleIdentifier")?.as_string()? == "com.hghubx.app"
         && info.get("CFBundleExecutable")?.as_string()? == exe.file_name()?.to_str()?
+        && info.get("CFBundleShortVersionString")?.as_string()? == env!("CARGO_PKG_VERSION")
     {
         Some(Kind::App)
     } else {
@@ -157,6 +158,12 @@ pub(super) fn install(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = kind;
+        // Another installer may have replaced the on-disk bundle while this
+        // process still runs its original Mach-O image.
+        #[cfg(target_os = "macos")]
+        if detect() != Some(Kind::App) {
+            return Err("应用安装版本已变化，请重新打开应用后再检查更新".into());
+        }
         update.install(bytes).map_err(|_| "系统安装未完成")
             .map_err(str::to_string)
     }
@@ -166,9 +173,11 @@ pub(super) fn install(
 fn install_linux(kind: Kind, bytes: &[u8]) -> Result<(), String> {
     use std::{fs::File, io::Write, os::fd::{AsRawFd, FromRawFd}, process::{Command, Stdio}};
 
-    let (program, verb) = match kind {
-        Kind::Deb => (DPKG, "--install"),
-        Kind::Rpm => (RPM, "--upgrade"),
+    let (program, options): (&str, &[&str]) = match kind {
+        // The package database can change while polkit awaits authorization.
+        Kind::Deb => (DPKG, &["--refuse-downgrade", "--install"]),
+        // rpm --upgrade rejects an older EVR unless explicitly overridden.
+        Kind::Rpm => (RPM, &["--upgrade"]),
         _ => return Err("当前安装方式不支持应用内更新".into()),
     };
     // A sealed anonymous file ensures the system package manager sees the
@@ -183,7 +192,8 @@ fn install_linux(kind: Kind, bytes: &[u8]) -> Result<(), String> {
         return Err("更新文件无法固定为只读".into());
     }
     let path = format!("/proc/{}/fd/{}", std::process::id(), payload.as_raw_fd());
-    let status = Command::new(PKEXEC).args(["--disable-internal-agent", program, verb, "--", &path])
+    let status = Command::new(PKEXEC).args(["--disable-internal-agent", program])
+        .args(options).args(["--", &path])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .status().map_err(|_| "无法打开系统授权窗口")?;
     if status.success() {

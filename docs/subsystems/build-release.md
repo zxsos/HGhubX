@@ -94,7 +94,7 @@ ad-hoc 签名都不应进入仓库或本机脚本输出。
    - iOS：`pnpm tauri ios init --ci`，用 PlistBuddy 补横竖屏与相机权限（同时由 `Info.ios.plist` 提供本地网络权限与 `hghubx://` 深链），再跑
      `scripts/build-ios-unsigned.sh <version>`；Xcode `CODE_SIGNING_ALLOWED=NO` 编译后执行 `xattr -cr`、`codesign --force --deep --sign - --timestamp=none`、`otool -l` 校验 `LC_CODE_SIGNATURE` 并以 `zip -qrX` 产出 `HGhubX_<version>_ios.ipa`。
    - Linux：`pnpm tauri build` 按 `src-tauri/tauri.linux.conf.json` 同时产出 deb 与 rpm，文件名 `HGhubX_<version>_amd64.deb` 与 `HGhubX_<version>_x86_64.rpm`。
-   - HarmonyOS：`harmonyos` job 先执行 `node scripts/patch-ohos-cargo.mjs`（仅在 CI 临时切换 `richerfu/tauri` `feat-openharmony` 依赖、剥离桌面端 `deep-link`/`single-instance` 与 `core:app:allow-exit` 权限），再通过 OpenHarmony SDK 与 `cargo tauri ohos build --target aarch64` 产出未签名包 `HGhubX_<version>_ohos_arm64_unsigned.hap`。
+   - HarmonyOS：`harmonyos` job 先执行 `node scripts/patch-ohos-cargo.mjs`（仅在 CI 临时切换 `richerfu/tauri` `feat-openharmony` 依赖、剥离桌面端 `deep-link`／`single-instance`／`updater` 与 `core:app:allow-exit` 权限），再通过 OpenHarmony SDK 与 `cargo tauri ohos build --target aarch64` 产出未签名包 `HGhubX_<version>_ohos_arm64_unsigned.hap`。
 7. 标准版 `release` job（`release.yml`）依赖六个标准版平台构建 job（不含 TV），在 `!cancelled()` 且
    `windows`、`android`、`macos`、`linux` 全部成功（`ios` 与 `harmonyos` 允许成功或失败）时执行；发布条件是 `v*` tag ref，
    或手动触发且 `tag` 非空、`platforms=all`、`quick=false`。它下载已有 artifact，用
@@ -130,6 +130,7 @@ ad-hoc 签名都不应进入仓库或本机脚本输出。
   可点「下载并安装」。只下载与当前安装方式、架构匹配的签名包，安装前校验签名及其绑定的版本。
   Windows 由安装程序接管，macOS／Linux 安装完成后提示重启。没有签名清单、没有内置公钥或无法确认
   安装方式时，仍打开官方发布页；Windows 便携版、iOS／HarmonyOS 自签包沿用原来的下载流程。
+  更新弹窗始终提供「重新检查」入口；所选版本已被更新的正式版替代时明确提示，不自动安装其他版本。
   旧版首次接入桌面更新能力需手动覆盖安装一次。
 
 ### 桌面更新签名
@@ -158,8 +159,9 @@ ad-hoc 签名都不应进入仓库或本机脚本输出。
 - CI：PR 或推送 `main` 触发 `frontend`/`rust`/`smoke`/`playback`，不打包。
   `v*` tag 触发全平台构建；手动打包用 `mode=package` 和 `platforms` 选范围，
   `tag` 留空只上传 Actions 产物，不进入发布任务。
-- 发布：满足上述 tag 条件 → 等待平台 job 结束 → release job 下载已有 artifact 并合并 →
-  读取版本说明 → 创建/更新 GitHub Release。在分支上手动运行且 `tag` 留空不进入发布 job。
+- 发布：预检产生唯一的 `release_tag` 与预发布标记 → 构建与签名 → release job 读取同一标签的
+  版本说明并创建或更新 GitHub Release。手动填写的标签与触发引用中的标签冲突时预检失败；
+  手动运行须明确提供 `v*` 标签、选择全平台并关闭 `quick` 才进入发布任务。
 
 ## 约束与失败行为
 

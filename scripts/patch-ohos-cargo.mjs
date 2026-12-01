@@ -52,12 +52,15 @@ if (!cargo.includes('git = "https://github.com/richerfu/tauri"')) {
   );
 }
 
-// Cargo 解析锁文件时会求值全部 target 依赖；桌面端 deep-link / single-instance 依赖 crates.io tauri ^2.12，
-// 与 OpenHarmony 分支的 tauri v2.10.3 触发 native links = "Tauri" 冲突，且 OHOS 构建不编译该段。
+// Cargo 解析锁文件时会求值全部 target 依赖；桌面端 deep-link / single-instance / updater
+// 会引入 crates.io 的 Tauri，与 OpenHarmony 分支的 Tauri 触发 native links = "Tauri" 冲突。
 cargo = cargo.replace(
   /\n?\[target\.'cfg\(not\(any\(target_os = "android", target_os = "ios", target_env = "ohos"\)\)\)'\.dependencies\][\s\S]*?(?=\n\[)/,
   "",
 );
+
+// 只剥离 updater 这一项，不删除同一个 target 段的其他依赖。
+cargo = cargo.replace(/^[ \t]*tauri-plugin-updater[ \t]*=[^\r\n]*(?:\r?\n|$)/gm, "");
 
 if (!cargo.includes('[target.\'cfg(target_env = "ohos")\'.dependencies]')) {
   const ohosDeps = `[target.'cfg(target_env = "ohos")'.dependencies]
@@ -87,8 +90,10 @@ if (Array.isArray(cap.permissions)) {
 }
 
 const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
-if (conf.plugins && typeof conf.plugins === "object" && "deep-link" in conf.plugins) {
+if (conf.plugins && typeof conf.plugins === "object" &&
+    ("deep-link" in conf.plugins || "updater" in conf.plugins)) {
   delete conf.plugins["deep-link"];
+  delete conf.plugins.updater;
   if (Object.keys(conf.plugins).length === 0) delete conf.plugins;
   fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
 }

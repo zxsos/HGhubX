@@ -51,6 +51,14 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
   </>;
 }
 
+function updateErrorCode(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function releaseChanged(code: string): boolean {
+  return code === "desktop_update_stale_release" || code === "最新版本已变化，请重新检查更新";
+}
+
 function UpdateDialog({ info, checking, onRecheck, onClose }: {
   info: UpdateInfo; checking: boolean; onRecheck: () => void; onClose: () => void;
 }) {
@@ -64,6 +72,7 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
   const active = useRef(false);
   const canceled = useRef(false);
   const downloading = useRef<"android" | "desktop" | null>(null);
+  const desktopAttempt = useRef<number | null>(null);
   const tag = info.tag;
   const androidSupported = platform === "android" && typeof window.__HG_ANDROID__?.installCachedUpdate === "function"
     && Boolean(tag && !tag.includes("+") && info.asset?.size && info.asset.sha256);
@@ -71,13 +80,17 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
   const desktopEligible = Boolean(info.desktop_update && tag && !tag.includes("+")) &&
     (platform === "windows" || platform === "macos" || platform === "linux");
   const desktopPending = desktopEligible && desktop === undefined;
-  const desktopSupported = desktopEligible && !!desktop;
+  const desktopSupported = desktopEligible && !!desktop && "kind" in desktop;
 
   useEffect(() => {
     if (!desktopEligible) return;
     let active = true;
     void api.desktopUpdateCapability().then(
-      capability => { if (active) setDesktop(capability); },
+      capability => {
+        if (!active) return;
+        setDesktop(capability);
+        if (capability && "pendingRestart" in capability) setResult("restart_required");
+      },
       () => { if (active) setDesktop(null); },
     );
     return () => { active = false; };
@@ -87,7 +100,11 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     const kind = downloading.current;
     if (!kind) return;
     canceled.current = true;
-    void (kind === "desktop" ? api.cancelDesktopUpdate() : api.cancelAndroidUpdate()).catch(() => {});
+    if (kind === "android") {
+      void api.cancelAndroidUpdate().catch(() => {});
+    } else if (desktopAttempt.current !== null) {
+      void api.cancelDesktopUpdate(desktopAttempt.current).catch(() => {});
+    }
   }, []);
 
   function install() {
@@ -117,8 +134,8 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
         setCached(true);
         install();
       }
-    } catch {
-      if (!canceled.current) setResult("download_failed");
+    } catch (error) {
+      if (!canceled.current) setResult(releaseChanged(updateErrorCode(error)) ? "release_changed" : "download_failed");
     } finally {
       if (canceled.current) setResult("canceled");
       active.current = false;
@@ -136,13 +153,28 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     setAction("desktop");
     setProgress(null);
     setResult("");
-    const onProgress = new Channel<DesktopUpdateProgress>(setProgress);
     try {
-      const outcome = await api.installDesktopUpdate(tag, onProgress);
+      const { attemptId } = await api.reserveDesktopUpdate();
+      desktopAttempt.current = attemptId;
+      if (canceled.current) {
+        // Cancel clicked (or the dialog closed) before the reservation arrived.
+        // The install command must never be dispatched for this attempt.
+        await api.cancelDesktopUpdate(attemptId).catch(() => {});
+        setResult("canceled");
+        return;
+      }
+      const onProgress = new Channel<DesktopUpdateProgress>(event => {
+        if (desktopAttempt.current === attemptId) setProgress(event);
+      });
+      const outcome = await api.installDesktopUpdate(tag, attemptId, onProgress);
       setResult(outcome.ok ? (outcome.restartRequired ? "restart_required" : "installer_opened") : "desktop_failed");
-    } catch {
-      setResult(canceled.current ? "canceled" : "desktop_failed");
+    } catch (error) {
+      const code = updateErrorCode(error);
+      setResult(code === "desktop_update_pending_restart" ? "restart_required"
+        : code === "desktop_update_canceled" || (desktopAttempt.current === null && canceled.current) ? "canceled"
+        : releaseChanged(code) ? "release_changed" : "desktop_failed");
     } finally {
+      desktopAttempt.current = null;
       downloading.current = null;
       active.current = false;
       setCanceling(false);
@@ -155,18 +187,14 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     canceled.current = true;
     setCanceling(true);
     if (downloading.current === "desktop") {
-      void api.cancelDesktopUpdate().then(
-        accepted => {
-          if (!accepted) {
-            canceled.current = false;
-            setCanceling(false);
-          }
-        },
-        () => {
-          canceled.current = false;
-          setCanceling(false);
-        },
-      );
+      const attemptId = desktopAttempt.current;
+      if (attemptId === null) return; // startDesktopUpdate handles early cancellation.
+      const resetCancel = () => {
+        if (desktopAttempt.current !== attemptId) return;
+        canceled.current = false;
+        setCanceling(false);
+      };
+      void api.cancelDesktopUpdate(attemptId).then(accepted => { if (!accepted) resetCancel(); }, resetCancel);
     } else {
       void api.cancelAndroidUpdate().catch(() => {});
     }
@@ -195,6 +223,7 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     result === "restart_required" ? tr("更新已安装，重启应用后生效。")
     : result === "installer_opened" ? tr("已打开更新安装程序。")
     : result === "desktop_failed" ? tr("更新未安装，请重试或前往下载。")
+    : result === "release_changed" ? tr("最新版本已变化，请重新检查更新")
     : result === "launched" ? tr("请在系统安装界面确认更新。")
     : result === "permission_requested" ? tr("请允许安装未知应用，返回后将打开系统安装界面。")
     : result === "canceled" ? tr("已取消下载。")
@@ -236,12 +265,17 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
         </Button>}
       </div>
       <div className="mt-2.5">
+        <div className="flex flex-wrap gap-2 mb-2">
+          <Button variant="secondary" className="min-h-11 px-3" aria-busy={checking}
+            disabled={!!action || checking || desktopDone}
+            onClick={() => { setResult(""); onRecheck(); }}>
+            {checking ? tr("检查中…") : tr("重新检查")}
+          </Button>
+          {["download_failed", "desktop_failed", "failed", "missing", "invalid_package"].includes(result) &&
+            <Button variant="secondary" className="min-h-11 px-3" disabled={!!action || checking}
+              onClick={() => void openRelease()}>{tr("前往下载")}</Button>}
+        </div>
         <SettingsDisclosure title={tr("下载地址")} icon={<ILink size={16} />}>{info.url}</SettingsDisclosure>
-        {["download_failed", "desktop_failed", "failed", "missing", "invalid_package"].includes(result) && <div className="flex flex-wrap gap-2 mt-2">
-          <Button variant="secondary" className="min-h-11 px-3" disabled={!!action || checking}
-            onClick={() => void openRelease()}>{tr("前往下载")}</Button>
-          <Button variant="secondary" className="min-h-11 px-3" disabled={!!action || checking} onClick={onRecheck}>{tr("检查更新")}</Button>
-        </div>}
       </div>
     </div>
   </Modal>;

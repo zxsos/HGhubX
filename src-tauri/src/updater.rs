@@ -584,26 +584,38 @@ pub async fn desktop_update_capability(app: tauri::AppHandle) -> Option<Value> {
 }
 
 #[tauri::command]
-pub async fn install_desktop_update(
-    app: tauri::AppHandle,
-    expected_tag: String,
-    on_progress: tauri::ipc::Channel<Value>,
-) -> Result<Value, String> {
+pub fn reserve_desktop_update(app: tauri::AppHandle) -> Result<Value, String> {
     #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
-    { desktop::install(app, expected_tag, on_progress).await }
+    { desktop::reserve(&app) }
     #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
     {
-        let _ = (app, expected_tag, on_progress);
+        let _ = app;
         Err("当前安装方式不支持应用内更新".into())
     }
 }
 
 #[tauri::command]
-pub fn cancel_desktop_update() -> bool {
+pub async fn install_desktop_update(
+    app: tauri::AppHandle,
+    expected_tag: String,
+    attempt_id: u32,
+    on_progress: tauri::ipc::Channel<Value>,
+) -> Result<Value, String> {
     #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
-    { desktop::cancel() }
+    { desktop::install(app, expected_tag, attempt_id, on_progress).await }
     #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
-    { false }
+    {
+        let _ = (app, expected_tag, attempt_id, on_progress);
+        Err("当前安装方式不支持应用内更新".into())
+    }
+}
+
+#[tauri::command]
+pub fn cancel_desktop_update(attempt_id: u32) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+    { desktop::cancel(attempt_id) }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+    { let _ = attempt_id; false }
 }
 
 struct ApkTransfer<'a> {
