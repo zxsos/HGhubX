@@ -105,7 +105,7 @@ async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::Reque
         return Ok((kind.to_string(), hit));
     }
     let (_, bytes) = fetch_bytes(url).await?;
-    let plain = if image_kind(&bytes).is_some() {
+    let plain = if bytes.is_empty() { return Err("封面内容为空".into()); } else if image_kind(&bytes).is_some() {
         bytes
     } else if let Some((key, iv)) = crate::source::active_image_decrypt() {
         tokio::task::spawn_blocking(move || aes_cbc_decrypt(&bytes, &key, &iv).map(strip_padding))

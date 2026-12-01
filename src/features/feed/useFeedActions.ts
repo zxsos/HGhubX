@@ -8,6 +8,7 @@ import { tr } from "../../shared/i18n";
 export type FeedMeta = {
   title: string;
   cover: string;
+  cover_fallbacks?: string[];
   desc: string;
   author: string;
   authorId: number;

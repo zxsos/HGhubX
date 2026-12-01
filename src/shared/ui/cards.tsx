@@ -33,8 +33,8 @@ function ScoreBadge({ score }: { score: number }) {
   </span> : null;
 }
 
-export function MediaCard({ title, cover, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, onOpen, blockedReason, onLongPress, selectionMode = false, selected = false }: {
-  title: string; cover: string; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; onOpen: () => void; blockedReason?: string | null;
+export function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, onOpen, blockedReason, onLongPress, selectionMode = false, selected = false }: {
+  title: string; cover: string; coverFallbacks?: readonly string[]; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; onOpen: () => void; blockedReason?: string | null;
   onLongPress?: () => void; selectionMode?: boolean; selected?: boolean;
 }) {
   const pressTimer = useRef<number | undefined>(undefined);
@@ -95,7 +95,7 @@ export function MediaCard({ title, cover, subtitle, badge, badgeTone = "default"
   const hasBottomMeta = Boolean(episode || progress);
   return <Button onClick={open} className={className} aria-label={ariaLabel} aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
     <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}`}>
-      <Img src={cover} alt="" eager={priority} />
+      <Img src={cover} fallbacks={coverFallbacks} alt="" eager={priority} />
       {hasCornerBadges ? (
         <span className="ios-poster-badges">
           {cornerBadges!.map((item) => (
@@ -130,7 +130,7 @@ function completedEpisodeLabel(v: VideoCard): string {
 }
 
 export function WaterfallCard({ v, onOpen, priority = false }: { v: VideoCard; onOpen: () => void; priority?: boolean }) {
-  return <MediaCard title={v.title} cover={v.cover} onOpen={onOpen} priority={priority} score={v.score}
+  return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={onOpen} priority={priority} score={v.score}
     cornerBadges={videoCornerBadges(v)}
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("更新至 {0} 集", v.episode_count)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""}
@@ -148,7 +148,7 @@ export function Masonry({ videos, onOpen, wide = false, scopeKey }: {
 
 export function RowCard({ v, onOpen }: { v: VideoCard; onOpen: () => void }) {
   const views = fmt(v.hot);
-  return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} score={v.score} onOpen={onOpen}
+  return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} onOpen={onOpen}
     cornerBadges={videoCornerBadges(v)}
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("更新至 {0} 集", v.episode_count)}
     progress={views}
@@ -158,12 +158,12 @@ export function RowCard({ v, onOpen }: { v: VideoCard; onOpen: () => void }) {
 }
 
 export function RankRow({ item, onOpen, metricMax }: {
-  item: { rank: number; video_id: number; title: string; cover: string; tags: string[]; score: number; metric_value: number; metric_label: string };
+  item: { rank: number; video_id: number; title: string; cover: string; cover_fallbacks?: readonly string[]; tags: string[]; score: number; metric_value: number; metric_label: string };
   onOpen: () => void; metricMax: number;
 }) {
   return <Button className="ios-rank-row" onClick={onOpen}>
     <span className={`ios-rank-number ${item.rank < 4 ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
-    <span className="ios-rank-cover"><Img src={item.cover} />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
+    <span className="ios-rank-cover"><Img src={item.cover} fallbacks={item.cover_fallbacks} />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
     <span className="ios-rank-copy"><strong>{item.title}</strong><span>{item.tags?.slice(0, 2).join(" · ")}</span>
       <span className="ios-rank-meter" aria-hidden="true"><span style={{ width: `${Math.max(6, item.metric_value / Math.max(1, metricMax) * 100)}%` }} /></span>
     </span>

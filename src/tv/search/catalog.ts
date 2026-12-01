@@ -164,11 +164,15 @@ export function useCatalogStatus(origin: string) {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 function videoMetadata(video: VideoCard): TvContent {
-  return { kind: "video", id: video.id, title: video.title, cover: video.cover, tags: video.tags || [], hot: video.hot || 0,
+  return { kind: "video", id: video.id, title: video.title, cover: video.cover,
+    ...(video.cover_fallbacks?.length ? { coverFallbacks: video.cover_fallbacks } : {}),
+    tags: video.tags || [], hot: video.hot || 0,
     score: video.score, description: video.description, episodeCount: video.episode_count };
 }
 function postMetadata(post: Post): TvContent {
-  return { kind: "post", id: post.id, title: post.title, cover: post.cover, tags: post.tags || [], hot: post.hot ?? post.counts?.hot ?? 0, description: post.desc };
+  return { kind: "post", id: post.id, title: post.title, cover: post.cover,
+    ...(post.cover_fallbacks?.length ? { coverFallbacks: post.cover_fallbacks } : {}),
+    tags: post.tags || [], hot: post.hot ?? post.counts?.hot ?? 0, description: post.desc };
 }
 async function sync() {
   if (running || !canRun()) return;

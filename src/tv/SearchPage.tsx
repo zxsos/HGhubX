@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { cover } from "../shared/api/api";
+import { TvCoverImg } from "./ui";
 import { blockReason, useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { qualifyVisiblePosts } from "./postEligibility";
@@ -109,7 +109,7 @@ export default function SearchPage({ source, paused, allowVideos = true, allowPo
         {visible.error && <p role="alert">{visible.error}</p>}
         <div className="tv-search-grid" data-tv-region="search-results" data-tv-columns="3" aria-busy={visible.loading}>
           {visible.items.filter(item => !preferences.blockReason(item.tags)).map(item => <button key={contentKey(item)} type="button" className={`tv-card ${item.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={`search:${contentKey(item)}`} onClick={() => onOpen(item)}>
-            {item.cover && <img src={cover(item.cover)} alt="" loading="lazy" />}
+            <TvCoverImg src={item.cover} fallbacks={item.coverFallbacks} loading="lazy" />
             <span className="tv-card-title">{item.title}</span>
             <span className="tv-muted">{item.kind === "post" ? "帖子" : `${item.episodeCount ?? "—"} 集`}</span>
           </button>)}

@@ -50,6 +50,22 @@ const SAFE_INLINE_IMAGE = /^data:image\/(?:svg\+xml|png|jpeg|webp|gif)(?:;charse
 export const cover = (url?: string, _w = 480) =>
   !url ? "" : SAFE_INLINE_IMAGE.test(url) ? url : `${LOCAL}/img?u=${encodeURIComponent(url)}`;
 
+/** 按优先顺序生成去重后的封面候选 URL 列表，主地址失败时依次尝试备选地址。 */
+export function coverCandidates(src?: string, fallbacks?: readonly string[], raw = false): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of [src, ...(fallbacks ?? [])]) {
+    const trimmed = typeof item === "string" ? item.trim() : "";
+    if (!trimmed) continue;
+    const resolved = raw ? trimmed : cover(trimmed);
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
+
 /** 播放列表：经本地协议改写分片地址，规避 CORS 与防盗链。 */
 export const playlist = (url: string) => `${LOCAL}/hls?u=${encodeURIComponent(url)}`;
 

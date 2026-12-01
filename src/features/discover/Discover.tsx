@@ -148,7 +148,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
               <Button key={t.id} onClick={() => push({ kind: "topic", slug: t.slug, name: t.title })}
                 title={t.title} className="ios-topic-card min-w-0 text-left pressable a-rise">
                 <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
-                  <Img src={t.cover} />
+                  <Img src={t.cover} fallbacks={t.cover_fallbacks} />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
                   <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/62 border border-white/15 backdrop-blur-sm text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", t.video_count ?? 0)}</span>
                 </div>
@@ -300,7 +300,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
                 <Button key={r.id} onClick={() => push({ kind: "topic", slug: r.slug, name: r.title })}
                   className="ios-topic-card w-[156px] shrink-0 text-left snap-start pressable">
                   <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
-                    <Img src={r.cover} />
+                    <Img src={r.cover} fallbacks={r.cover_fallbacks} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
                     <span className="absolute bottom-1.5 left-2 inline-flex items-center h-5 px-2 rounded-full bg-black/62 border border-white/15 text-[11px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", r.video_count ?? 0)}</span>
                   </div>
@@ -879,7 +879,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
               <span className="text-[12px] text-mut tabular-nums">{postTotal}</span>
             </div>
             <FilteredContent items={visiblePosts} scopeKey={`tag-post:${tag}`}>{shownPosts => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-              {shownPosts.map(post => <MediaCard key={post.id} title={post.title} cover={post.cover} subtitle={post.tags?.slice(0, 2).join(" · ")} onOpen={() => push({ kind: "post", id: post.id })} />)}
+              {shownPosts.map(post => <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={post.tags?.slice(0, 2).join(" · ")} onOpen={() => push({ kind: "post", id: post.id })} />)}
             </div>}</FilteredContent>
           </section>}
           <div ref={postSentinel} className="h-2" aria-hidden="true" />

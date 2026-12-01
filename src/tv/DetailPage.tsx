@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { api, cover } from "../shared/api/api";
+import { api } from "../shared/api/api";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
 import { useTv } from "./TvProvider";
 import { focusElement, useRemoteScope } from "./remote";
-import { TvModal } from "./ui";
+import { TvCoverImg, TvModal } from "./ui";
 import { detailContent, failureMessage, postParts, videoParts, type TvPart } from "./player/content";
 import { hasPlaybackCapability } from "../shared/lib/demoSource";
 import "./player/player.css";
@@ -126,7 +126,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
     {blocked ? <div className="tv-detail-message" role="status"><h1>内容已屏蔽</h1><p>{blocked}</p><p>你可以在设置中调整标签偏好。</p></div> : <>
       <div className="tv-detail-hero">
         <div className={`tv-detail-cover ${content.kind === "post" ? "tv-detail-cover-wide" : ""}`}>
-          {displayed && item.cover ? <img src={cover(item.cover)} alt={`${item.title}封面`} /> : <span>暂无封面</span>}
+          {displayed && item.cover ? <TvCoverImg src={item.cover} fallbacks={item.coverFallbacks} alt={`${item.title}封面`} fallback={<span>暂无封面</span>} /> : <span>暂无封面</span>}
         </div>
         <div className="tv-detail-copy">
           <h1>{item.title}</h1>

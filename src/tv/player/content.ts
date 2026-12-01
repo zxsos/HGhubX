@@ -5,9 +5,11 @@ export type TvPart = { id: string; label: string; duration?: number };
 export type TvStreams = { main: string; hevc?: string };
 
 export function detailContent(base: TvContent, value: Detail | Post): TvContent {
+  const coverFallbacks = value.cover_fallbacks?.length ? value.cover_fallbacks : base.coverFallbacks;
   return {
     kind: base.kind, id: base.id, title: value.title || base.title, metadataState: "ready",
-    cover: value.cover || base.cover, tags: Array.isArray(value.tags) ? value.tags : [],
+    cover: value.cover || base.cover, ...(coverFallbacks?.length ? { coverFallbacks } : {}),
+    tags: Array.isArray(value.tags) ? value.tags : [],
     description: base.kind === "video" ? (value as Detail).description : (value as Post).desc,
     hot: base.kind === "video" ? (value as Detail).counts?.hot ?? base.hot : (value as Post).hot ?? (value as Post).counts?.hot ?? base.hot,
     ...(base.kind === "video" ? { score: (value as Detail).score, episodeCount: (value as Detail).episode_count } : {}),

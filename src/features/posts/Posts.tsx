@@ -117,7 +117,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
           <FilteredContent items={items} scopeKey="posts">{visible => (
           <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
             {visible.map((p) => (
-              <MediaCard key={p.id} title={p.title} cover={p.cover} subtitle={tr("{0} 次浏览", fmt(p.hot))} onOpen={() => push({ kind: "post", id: p.id })} />
+              <MediaCard key={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} subtitle={tr("{0} 次浏览", fmt(p.hot))} onOpen={() => push({ kind: "post", id: p.id })} />
             ))}
           </div>
           )}</FilteredContent>
@@ -299,7 +299,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                   }} />
               ) : src ? (
                 <Button aria-label={tr("播放视频")} onClick={() => setPlay(true)} className="absolute inset-0">
-                  <Img src={currentPost.cover} eager />
+                  <Img src={currentPost.cover} fallbacks={currentPost.cover_fallbacks} eager />
                     <span className="absolute inset-0 flex items-center justify-center">
                       <span className="w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center elev-2">
                         <IPlayF size={24} className="text-white ml-0.5" />
@@ -307,7 +307,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                     </span>
                 </Button>
               ) : (
-                <div className="absolute inset-0"><Img src={currentPost.cover} eager /></div>
+                <div className="absolute inset-0"><Img src={currentPost.cover} fallbacks={currentPost.cover_fallbacks} eager /></div>
               )}
               {resolving && !src && <div className="absolute inset-0 flex items-center justify-center gap-3 pointer-events-none bg-black/40 text-white"><Loader label={tr("正在解析视频")} /><span>{tr("正在解析视频…")}</span></div>}
             </div>

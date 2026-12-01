@@ -1,15 +1,39 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { cover } from "../shared/api/api";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { coverCandidates } from "../shared/api/api";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { focusElement, focusables, useRemoteScope } from "./remote";
+
+function TvCoverImageLoad({ urls, alt, loading, fallback }: {
+  urls: string[]; alt: string; loading?: "lazy" | "eager"; fallback?: ReactNode;
+}) {
+  const [index, setIndex] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const url = urls[index] ?? "";
+  if (!url || failed) return <>{fallback ?? null}</>;
+  return (
+    <img src={url} alt={alt} loading={loading} onError={() => {
+      if (index < urls.length - 1) setIndex(index + 1);
+      else setFailed(true);
+    }} />
+  );
+}
+
+/** 渲染 TV 端封面，主地址加载失败时按顺序尝试源声明的备选封面。 */
+export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; loading?: "lazy" | "eager"; fallback?: ReactNode;
+}) {
+  const urls = coverCandidates(src, fallbacks);
+  if (!urls.length) return <>{fallback ?? null}</>;
+  return <TvCoverImageLoad key={urls.join("\n")} urls={urls} alt={alt} loading={loading} fallback={fallback} />;
+}
 
 export function TvCard({ content, onOpen, placeholder = false }: { content: TvContent; onOpen: (content: TvContent) => void; placeholder?: boolean }) {
   const { blockReason } = useContentPreferences();
   const blocked = blockReason(content.tags);
   if (blocked && !placeholder) return null;
   return <button className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={contentKey(content)} onClick={() => onOpen(content)} aria-label={blocked ? "已屏蔽的内容" : content.title}>
-    <div className="tv-card-art">{blocked ? <span className="tv-neutral">已屏蔽</span> : content.cover ? <img src={cover(content.cover)} alt="" loading="lazy" /> : <span className="tv-neutral">暂无封面</span>}
+    <div className="tv-card-art">{blocked ? <span className="tv-neutral">已屏蔽</span> : <TvCoverImg src={content.cover} fallbacks={content.coverFallbacks} loading="lazy" fallback={<span className="tv-neutral">暂无封面</span>} />}
       {!blocked && !!content.score && <span className="tv-score">{content.score.toFixed(1)}</span>}</div>
     <strong>{blocked ? "已屏蔽的内容" : content.title}</strong><small>{blocked ? "记录已保留" : content.kind === "post" ? "帖子" : content.episodeCount ? `${content.episodeCount} 集` : "查看详情"}</small>
   </button>;

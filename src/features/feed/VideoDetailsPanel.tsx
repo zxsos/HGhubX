@@ -11,7 +11,7 @@ import "../../styles/video-details.css";
 import { tr } from "../../shared/i18n";
 
 type VideoMeta = {
-  title: string; cover: string; score: number; like: number; collect: number; comment: number;
+  title: string; cover: string; cover_fallbacks?: readonly string[]; score: number; like: number; collect: number; comment: number;
   author: string; authorId: number; tags: readonly string[]; desc: string;
 };
 
@@ -31,7 +31,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
     </div>}
     <div className="video-details-scroll scroll-y">
       <div className="video-details-overview">
-        <Surface className="video-details-cover"><Img src={meta.cover} eager loadingIndicator alt={meta.title} /></Surface>
+        <Surface className="video-details-cover"><Img src={meta.cover} fallbacks={meta.cover_fallbacks} eager loadingIndicator alt={meta.title} /></Surface>
         <div className="video-details-copy">
           <h3>{meta.title}</h3>
           <div className="video-details-stats">

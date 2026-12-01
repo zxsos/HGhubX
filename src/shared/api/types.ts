@@ -4,6 +4,7 @@ export type VideoCard = {
   id: number;
   title: string;
   cover: string;
+  cover_fallbacks?: string[];
   description?: string;
   tags: string[];
   score: number;
@@ -33,6 +34,7 @@ export type Detail = {
   title: string;
   description: string;
   cover: string;
+  cover_fallbacks?: string[];
   tags: string[];
   tag_links?: { name: string; url: string }[];
   score: number;
@@ -72,6 +74,7 @@ export type RankItem = {
   video_id: number;
   title: string;
   cover: string;
+  cover_fallbacks?: string[];
   tags: string[];
   score: number;
   cate_name: string;
@@ -114,6 +117,7 @@ export type Post = {
   desc?: string;
   content?: string;
   cover: string;
+  cover_fallbacks?: string[];
   tags: string[];
   hot: number;
   video_url?: string;
@@ -133,6 +137,7 @@ export type TopicCard = {
   title: string;
   slug: string;
   cover: string;
+  cover_fallbacks?: string[];
   intro?: string;
   video_count?: number;
 };

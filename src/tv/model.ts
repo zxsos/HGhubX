@@ -3,6 +3,7 @@ export type ContentRef = { kind: "video" | "post"; id: number };
 export type TvContent = ContentRef & {
   title: string;
   cover: string;
+  coverFallbacks?: string[];
   tags: string[];
   hot: number;
   score?: number;
@@ -41,6 +42,12 @@ export function metadataOnly(content: TvContent): TvContent {
     kind: content.kind, id: content.id,
     title: typeof content.title === "string" ? content.title : "",
     cover: typeof content.cover === "string" ? content.cover : "",
+    ...(Array.isArray(content.coverFallbacks)
+      ? (() => {
+          const list = content.coverFallbacks.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 4);
+          return list.length ? { coverFallbacks: list } : {};
+        })()
+      : {}),
     tags: Array.isArray(content.tags) ? content.tags.filter((tag): tag is string => typeof tag === "string") : [],
     hot: Number.isFinite(content.hot) ? content.hot : 0,
     ...(Number.isFinite(content.score) ? { score: content.score } : {}),

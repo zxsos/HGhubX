@@ -309,7 +309,7 @@ export default function Feed({
   const meta: FeedMeta = kind === "post"
     ? {
         title: post?.title || "",
-        cover: post?.cover || "",
+        cover: post?.cover || "", cover_fallbacks: post?.cover_fallbacks,
         desc: post?.content || post?.desc || "",
         author: post?.author?.name || "",
         authorId: post?.author?.id || -1,
@@ -322,7 +322,7 @@ export default function Feed({
       }
     : {
         title: detail?.title || "",
-        cover: detail?.cover?.trim() || "",
+        cover: detail?.cover?.trim() || "", cover_fallbacks: detail?.cover_fallbacks,
         desc: detail?.description || "",
         author: detail?.author?.name || "",
         authorId: detail?.author?.id || -1,
@@ -674,7 +674,7 @@ export default function Feed({
                     ) : (
                       <div className="absolute inset-0">
                         {(!filtering || checked[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`]) &&
-                          <Img src={details[vid]?.cover || posts[vid]?.cover || ""} eager />}
+                          <Img src={details[vid]?.cover || posts[vid]?.cover || ""} fallbacks={details[vid]?.cover_fallbacks || posts[vid]?.cover_fallbacks} eager />}
                         <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                       </div>
                     )}
@@ -682,7 +682,7 @@ export default function Feed({
                 ) : (
                   <div className="absolute inset-0">
                     {(!filtering || checked[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`]) &&
-                      <Img src={details[vid]?.cover || posts[vid]?.cover || ""} eager={Math.abs(i - index) <= 1} />}
+                      <Img src={details[vid]?.cover || posts[vid]?.cover || ""} fallbacks={details[vid]?.cover_fallbacks || posts[vid]?.cover_fallbacks} eager={Math.abs(i - index) <= 1} />}
                     <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                   </div>
                 )}

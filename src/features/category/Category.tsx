@@ -276,7 +276,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                   onOpenAll={() => push({ kind: "posts" })} />
                 <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("{0}内容预览", c.label)}>
                   {visible.map((post) => (
-                    <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover}
+                    <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
                       subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
                   ))}
                   {!list.length && <PreviewStatus name={c.label} loading={preview?.loading !== false} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />}
@@ -308,7 +308,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               onOpenAll={() => push({ kind: "posts" })} />
             <FilteredContent items={defaultPostPreview?.posts || []} scopeKey="posts">{visible => <ShelfRow label={tr("帖子内容预览")}>
               {visible.map((post) => (
-                <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover}
+                <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
                   subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
               ))}
               {!defaultPostPreview?.posts?.length && <PreviewStatus name={tr("图文帖子")} loading={defaultPostPreview?.loading !== false} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />}
