@@ -376,6 +376,25 @@ pub(crate) fn parse_subscription(
 }
 
 fn append_query(base: &str, suffix: &str) -> String {
+    if let Ok(mut outer) = Url::parse(base) {
+        let pairs: Vec<(String, String)> = outer
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if pairs.len() == 1
+            && pairs[0].0 == "url"
+            && (pairs[0].1.starts_with("https://") || pairs[0].1.starts_with("http://"))
+        {
+            let inner = &pairs[0].1;
+            let merged = if inner.contains('?') {
+                format!("{inner}&{suffix}")
+            } else {
+                format!("{inner}?{suffix}")
+            };
+            outer.query_pairs_mut().clear().append_pair("url", &merged);
+            return outer.to_string();
+        }
+    }
     if base.contains('?') {
         format!("{base}&{suffix}")
     } else {
@@ -665,22 +684,58 @@ function buildUrl(params) {
     .map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(String(params[k])))
     .join("&");
   if (!qs) return API_URL;
-  return API_URL + (API_URL.indexOf("?") >= 0 ? "&" : "?") + qs;
+  const qPos = API_URL.indexOf("?");
+  if (qPos >= 0) {
+    const query = API_URL.slice(qPos + 1);
+    if (query.indexOf("url=") === 0) {
+      let inner = query.slice(4);
+      if (/^https?%3a/i.test(inner) && inner.indexOf("&") < 0) {
+        try { inner = decodeURIComponent(inner); } catch (e) {}
+      }
+      if (/^https?:\/\//i.test(inner)) {
+        const merged = inner + (inner.indexOf("?") >= 0 ? "&" : "?") + qs;
+        return API_URL.slice(0, qPos + 1) + "url=" + encodeURIComponent(merged);
+      }
+    }
+    return API_URL + "&" + qs;
+  }
+  return API_URL + "?" + qs;
 }
 
-function fetchJson(params) {
+function fetchJson(params, timeoutMs) {
   const res = host.fetch({
     url: buildUrl(params),
     method: "GET",
     headers: { Accept: "application/json" },
-    timeoutMs: 10000,
+    timeoutMs: timeoutMs || 10000,
   });
   if (!res || !res.ok) {
     throw new Error("接口请求失败（HTTP " + (res ? res.status : 0) + "）");
   }
   const clean = String(res.text || "").replace(/^\uFEFF/, "").trim();
   if (!clean) throw new Error("接口返回空响应");
-  return JSON.parse(clean);
+  if (clean.charAt(0) === "<") {
+    throw new Error("接口返回网页而非 JSON（可能触发风控或站点异常）");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(clean);
+  } catch (e) {
+    throw new Error("接口返回内容不是有效 JSON");
+  }
+  if (
+    parsed &&
+    parsed.code !== undefined &&
+    parsed.code !== null &&
+    parsed.code !== "" &&
+    Number(parsed.code) !== 1 &&
+    !Array.isArray(parsed.list) &&
+    !Array.isArray(parsed.class)
+  ) {
+    const msg = String(parsed.msg || "").trim();
+    throw new Error(msg || ("接口返回错误码：" + parsed.code));
+  }
+  return parsed;
 }
 
 function stripHtml(text) {

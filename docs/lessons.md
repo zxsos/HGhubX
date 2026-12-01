@@ -87,11 +87,12 @@
 | 2026-12-01 | 移动端长按后折返不易锁倍速 | 用户在手机上长按后先下移拇指再向上滑，仍难以进入窄锁定区，感觉上滑被挡住 | 旧方案既要求命中局部小目标，又以最后一次横向调速的高度判定上滑；近似直线下移不会更新该高度，掉头后需先返回原高度附近 | 锁定区改为可见播放面顶部 36% 的全宽区域；区外滑入立即待锁，区内起手需主动上移，区内抬手才锁定，滑出恢复调速 | [`src/features/feed/mobileHold.ts`](../src/features/feed/mobileHold.ts)、[`scripts/test-playback.mjs`](../scripts/test-playback.mjs)（现有 `gesture` 场景） |
 | 2026-12-01 | 桌面切集误跳到下一部（#361） | 开启「上下划切集」时，集号缺号或详情尚未返回会误切到另一部 | 底栏按集号加一匹配，其他入口按集数推算；未取得列表被视为空 | 所有桌面入口按实际相邻集判定；列表未知不跨剧 | `src/features/feed/useFeedViewport.ts`；常驻回归待核实 |
 | 2026-12-01 | Android 重建后侧滑返回退出子页（#361） | Android 15 重建 Activity 后从「设置」左边缘侧滑会退到桌面，页内返回箭头正常 | Tauri 插件的系统返回回调绑定首次 Activity，重建后新实例可能未收到前端返回事件 | 为每个标准版 Activity 注册系统返回并转发给当前 WebView，输入法可见时先收键盘，忽略过期的退出结果 | [`scripts/patch-android-splash.mjs`](../scripts/patch-android-splash.mjs)、[`src/shared/lib/back.ts`](../src/shared/lib/back.ts)；常驻回归待核实 |
+| 2026-12-01 | 桌面更新依赖阻断 HarmonyOS 打包 | 鸿蒙预览构建因 `links = "Tauri"` 冲突退出 | Cargo 会解析不参与当前目标编译的依赖；桌面更新器引入的 crates.io Tauri 与鸿蒙分支冲突 | HarmonyOS 临时构建配置须同步剥离桌面专属 Tauri 插件及其配置，不改正式桌面依赖或自签流程 | [预览 Actions 46624840753](https://github.com/zxsos/HGhubX/actions/runs/46624840753/job/142563890446)、[`scripts/patch-ohos-cargo.mjs`](../scripts/patch-ohos-cargo.mjs) |
 | 2026-12-02 | 部分封面显示 HG 且无备选地址回退（#369） | 同一批作品在首页与搜索页均只显示 HG 占位 | 上游旧图床对新资源返回空响应或主图地址失效时，壳端只在单 URL 内原样重试，且视频源缺少可声明的 `cover_fallbacks` 回退通道 | 媒体代理在解密分支前拒绝空 body；标准版 `Img` 与 TV 端 `TvCoverImg` 支持按 `coverCandidates` 依次切换源附带的 `cover_fallbacks` 再落占位，由源插件下发真实备选 CDN 而不硬编码域名；若问题可由外置源插件单独解决，扩改 HGhubX 软件本体前须先向维护者确认范围 | [`src-tauri/src/media/image.rs`](../src-tauri/src/media/image.rs)、[`src/shared/ui/ui.tsx`](../src/shared/ui/ui.tsx)、[`src/tv/ui.tsx`](../src/tv/ui.tsx)、[`AGENTS.md`](../AGENTS.md)；常驻回归待核实 |
+| 2026-12-02 | MacCMS 订阅接口吞掉禁搜报错及 `url=` 代理地址拼参失效 | 部分站点搜索返回 `code: 1002`（禁止关键词搜索）时界面误显示“没有找到相关内容”；订阅内单 `url=` 包装的接口请求首页与搜索均返回 404 HTML | `MACCMS_ADAPTER_BODY_JS` 的 `fetchJson`/`mapPaged` 未校验 `code != 1` 且缺少 `list`，HTML 落地页缺少明确错误提示；`append_query` 与 `buildUrl` 直接在外层附加 `&ac=` 而不是写入内层 `url=` 并编码 | MacCMS 适配器拒绝网页响应及无列表的 `code != 1` 错误包并透传 `msg`；Rust 探测与 JS 适配器均对单 `url=` 包装地址把查询参数合并编码进内层目标 | [`src-tauri/src/source/subscription.rs`](../src-tauri/src/source/subscription.rs)（常驻回归待核实） |
 
 新回归的追加方式：
 
 1. 在对应子系统页确认这是当前行为变化，不是提案。
 2. 加一条能让旧代码失败的测试，并在本表新增一行。
 3. 来源列写真实 commit/PR 或代码路径；不确定的写“待核实”，不要猜编号。
-| 2026-12-01 | 桌面更新依赖阻断 HarmonyOS 打包 | 鸿蒙预览构建因 `links = "Tauri"` 冲突退出 | Cargo 会解析不参与当前目标编译的依赖；桌面更新器引入的 crates.io Tauri 与鸿蒙分支冲突 | HarmonyOS 临时构建配置须同步剥离桌面专属 Tauri 插件及其配置，不改正式桌面依赖或自签流程 | [预览 Actions 46624840753](https://github.com/zxsos/HGhubX/actions/runs/46624840753/job/142563890446)、[`scripts/patch-ohos-cargo.mjs`](../scripts/patch-ohos-cargo.mjs) |
