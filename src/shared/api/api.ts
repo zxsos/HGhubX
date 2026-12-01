@@ -298,6 +298,10 @@ export const api = {
   downloadAndroidUpdate: (expectedTag: string, onProgress: Channel<{ phase: string; percent: number | null }>) =>
     invoke<{ ok: boolean }>("download_android_update", { expectedTag, onProgress }),
   cancelAndroidUpdate: () => invoke<void>("cancel_android_update"),
+  desktopUpdateCapability: () => invoke<DesktopUpdateCapability | null>("desktop_update_capability"),
+  installDesktopUpdate: (expectedTag: string, onProgress: Channel<DesktopUpdateProgress>) =>
+    invoke<{ ok: boolean; restartRequired: boolean }>("install_desktop_update", { expectedTag, onProgress }),
+  cancelDesktopUpdate: () => invoke<boolean>("cancel_desktop_update"),
   openUrl: (url: string) => call<void>("open_url", { url }),
 };
 
@@ -310,12 +314,19 @@ export type UpdateAsset = {
   sha256?: string | null;
 };
 
+export type DesktopUpdateCapability = { kind: "nsis" | "app" | "deb" | "rpm" };
+export type DesktopUpdateProgress = {
+  phase: "connecting" | "downloading" | "verifying" | "installing" | "ready";
+  percent: number | null;
+};
+
 export type UpdateInfo = {
   /** 当前平台对应的安装包；没有就是这次 release 没给本平台出包 */
   asset?: UpdateAsset | null;
   current: string;
   latest: string;
   tag?: string;
+  desktop_update?: boolean;
   has_update: boolean;
   url: string;
   name?: string;

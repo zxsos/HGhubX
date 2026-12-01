@@ -83,7 +83,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    的 `enter-fullscreen`/`leave-fullscreen` 信号桥接到 `tauri::Window::set_fullscreen`（对齐
    Windows `ContainsFullScreenElementChanged` 行为）。`media::LOCAL_ORIGIN` 在这里等于
    `http://127.0.0.1:17650`，与前端 `LOCAL` 必须同步修改。
-4. Linux bundling 只发布 deb，依赖 GStreamer base/good/bad/ugly/libav/vaapi 和
+4. Linux bundling 发布 deb 与 rpm，依赖 GStreamer base/good/bad/ugly/libav/vaapi 和
    `intel-media-va-driver`。
 
 ### Windows
@@ -101,6 +101,18 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `tauri-plugin-single-instance`（`features = ["deep-link"]`）与 `tauri-plugin-deep-link`：
    Windows 与 Linux 启动时调用 `register_all()` 自动注册协议（兼容便携包与解压版），已运行实例
    收到二次启动或 macOS `OpenURL` 时聚焦主窗口并经 `hg:deep-link` / `source_take_deep_link` 弹出导入确认框。
+
+### 桌面应用内更新
+
+1. [`updater/desktop.rs`](../../src-tauri/src/updater/desktop.rs) 在新版含正式更新清单且本机安装形态
+   可确认时启用「下载并安装」。原生更新入口只接受
+   已展示的版本标签，不接收任意链接、路径或命令。更新源限本仓库正式发布，下载完成后使用编入
+   客户端的公钥验签，并校验签名绑定的版本与所选版本一致。
+2. Windows 仅给已安装的 NSIS 版启动已验签的安装程序，便携版仍打开发布页；macOS 已安装的应用使用
+   匹配架构的签名应用归档。Linux 按当前安装格式使用 `.deb` 或 `.rpm`，需要提权时交给系统授权，
+   应用不收集管理员密码。安装失败保留原下载入口，不改用其它平台或格式的包。
+3. 更新由用户主动发起；交给安装器之前可取消，交接后由系统控制。Windows 由安装器接管退出和重启；
+   macOS 和 Linux 安装成功后提示用户重启，自动检查不会关闭窗口或打断播放。
 
 ### Android
 

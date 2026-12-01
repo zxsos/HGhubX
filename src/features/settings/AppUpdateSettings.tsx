@@ -1,6 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { api, APP_VERSION, platform, type UpdateInfo } from "../../shared/api/api";
+import { api, APP_VERSION, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { copyText } from "../../shared/lib/clipboard";
 import { checkAppUpdate } from "../../shared/model/appUpdater";
@@ -55,22 +55,39 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
   info: UpdateInfo; checking: boolean; onRecheck: () => void; onClose: () => void;
 }) {
   const { toast } = useStore();
-  const [action, setAction] = useState<"download" | "browser" | null>(null);
+  const [action, setAction] = useState<"android" | "desktop" | "browser" | null>(null);
   const [progress, setProgress] = useState<{ phase: string; percent: number | null } | null>(null);
   const [canceling, setCanceling] = useState(false);
   const [cached, setCached] = useState(false);
+  const [desktop, setDesktop] = useState<DesktopUpdateCapability | null | undefined>();
   const [result, setResult] = useState("");
   const active = useRef(false);
   const canceled = useRef(false);
-  const downloading = useRef(false);
+  const downloading = useRef<"android" | "desktop" | null>(null);
   const tag = info.tag;
-  const native = platform === "android" && typeof window.__HG_ANDROID__?.installCachedUpdate === "function"
+  const androidSupported = platform === "android" && typeof window.__HG_ANDROID__?.installCachedUpdate === "function"
     && Boolean(tag && !tag.includes("+") && info.asset?.size && info.asset.sha256);
 
+  const desktopEligible = Boolean(info.desktop_update && tag && !tag.includes("+")) &&
+    (platform === "windows" || platform === "macos" || platform === "linux");
+  const desktopPending = desktopEligible && desktop === undefined;
+  const desktopSupported = desktopEligible && !!desktop;
+
+  useEffect(() => {
+    if (!desktopEligible) return;
+    let active = true;
+    void api.desktopUpdateCapability().then(
+      capability => { if (active) setDesktop(capability); },
+      () => { if (active) setDesktop(null); },
+    );
+    return () => { active = false; };
+  }, [desktopEligible]);
+
   useEffect(() => () => {
-    if (!downloading.current) return;
+    const kind = downloading.current;
+    if (!kind) return;
     canceled.current = true;
-    void api.cancelAndroidUpdate().catch(() => {});
+    void (kind === "desktop" ? api.cancelDesktopUpdate() : api.cancelAndroidUpdate()).catch(() => {});
   }, []);
 
   function install() {
@@ -88,10 +105,10 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     }
     active.current = true;
     canceled.current = false;
-    downloading.current = true;
+    downloading.current = "android";
     setResult("");
     setProgress(null);
-    setAction("download");
+    setAction("android");
     const onProgress = new Channel<{ phase: string; percent: number | null }>(setProgress);
     try {
       const downloaded = await api.downloadAndroidUpdate(tag, onProgress);
@@ -105,7 +122,29 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     } finally {
       if (canceled.current) setResult("canceled");
       active.current = false;
-      downloading.current = false;
+      downloading.current = null;
+      setCanceling(false);
+      setAction(null);
+    }
+  }
+
+  async function startDesktopUpdate() {
+    if (active.current || !desktopSupported || !tag) return;
+    active.current = true;
+    canceled.current = false;
+    downloading.current = "desktop";
+    setAction("desktop");
+    setProgress(null);
+    setResult("");
+    const onProgress = new Channel<DesktopUpdateProgress>(setProgress);
+    try {
+      const outcome = await api.installDesktopUpdate(tag, onProgress);
+      setResult(outcome.ok ? (outcome.restartRequired ? "restart_required" : "installer_opened") : "desktop_failed");
+    } catch {
+      setResult(canceled.current ? "canceled" : "desktop_failed");
+    } finally {
+      downloading.current = null;
+      active.current = false;
       setCanceling(false);
       setAction(null);
     }
@@ -115,7 +154,22 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     if (canceled.current) return;
     canceled.current = true;
     setCanceling(true);
-    void api.cancelAndroidUpdate().catch(() => {});
+    if (downloading.current === "desktop") {
+      void api.cancelDesktopUpdate().then(
+        accepted => {
+          if (!accepted) {
+            canceled.current = false;
+            setCanceling(false);
+          }
+        },
+        () => {
+          canceled.current = false;
+          setCanceling(false);
+        },
+      );
+    } else {
+      void api.cancelAndroidUpdate().catch(() => {});
+    }
   }
 
   async function openRelease() {
@@ -134,13 +188,20 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
     }
   }
 
+  const desktopDone = result === "restart_required" || result === "installer_opened";
+  const fetching = action === "android" || action === "desktop";
+  const installing = action === "desktop" && (progress?.phase === "installing" || progress?.phase === "ready");
   const message =
-    result === "launched" ? tr("请在系统安装界面确认更新。")
+    result === "restart_required" ? tr("更新已安装，重启应用后生效。")
+    : result === "installer_opened" ? tr("已打开更新安装程序。")
+    : result === "desktop_failed" ? tr("更新未安装，请重试或前往下载。")
+    : result === "launched" ? tr("请在系统安装界面确认更新。")
     : result === "permission_requested" ? tr("请允许安装未知应用，返回后将打开系统安装界面。")
     : result === "canceled" ? tr("已取消下载。")
     : result === "download_failed" ? tr("更新包下载或校验失败，请重试。")
     : result ? tr("未能打开系统安装界面，请重试或前往下载。") : "";
-  const progressLabel = canceling ? tr("正在取消…")
+  const progressLabel = installing ? tr("正在安装更新…")
+    : canceling ? tr("正在取消…")
     : progress?.phase === "verifying" || progress?.phase === "ready" ? tr("正在校验更新包…")
     : tr("正在下载更新包…");
 
@@ -156,23 +217,27 @@ function UpdateDialog({ info, checking, onRecheck, onClose }: {
       {!!info.asset && (platform === "ios" || platform === "harmony") &&
         <p className="text-[13px] text-mut mt-3">{tr("安装包需自行签名后安装。")}</p>}
       {message && <p role="status" className="text-[13px] text-on mt-3">{message}</p>}
-      {action === "download" && <div className="mt-3 text-[13px] text-on">
+      {fetching && <div className="mt-3 text-[13px] text-on">
         <p role="status">{progressLabel}</p>
         <progress className="w-full mt-1" aria-label={tr("更新下载进度")} max={100} value={progress?.percent ?? undefined} />
       </div>}
       <div className="flex gap-2 mt-4">
-        <Button variant="secondary" onClick={action === "download" ? cancelDownload : onClose}
-          disabled={action === "browser" || canceling || checking} className="flex-1 min-h-11">
-          {action === "download" ? tr("取消下载") : tr("稍后")}
+        <Button variant={desktopDone ? "primary" : "secondary"} onClick={fetching ? cancelDownload : onClose}
+          disabled={action === "browser" || installing || canceling || checking} className="flex-1 min-h-11">
+          {fetching ? tr("取消下载") : desktopDone ? tr("完成") : tr("稍后")}
         </Button>
-        <Button variant="primary" onClick={() => void (native ? startDownload() : openRelease())}
-          disabled={!!action || checking} className="flex-1 min-h-11 font-semibold">
-          {action === "browser" ? tr("打开中…") : native ? (cached ? tr("安装已下载更新") : tr("下载并安装")) : tr("前往下载")}
-        </Button>
+        {!desktopDone && <Button variant="primary" onClick={() => void (desktopSupported ? startDesktopUpdate() : androidSupported ? startDownload() : openRelease())}
+          disabled={!!action || checking || desktopPending} className="flex-1 min-h-11 font-semibold">
+          {action === "browser" ? tr("打开中…")
+            : desktopPending ? tr("检查中…")
+            : desktopSupported ? tr("下载并安装")
+            : androidSupported ? (cached ? tr("安装已下载更新") : tr("下载并安装"))
+            : tr("前往下载")}
+        </Button>}
       </div>
       <div className="mt-2.5">
         <SettingsDisclosure title={tr("下载地址")} icon={<ILink size={16} />}>{info.url}</SettingsDisclosure>
-        {["download_failed", "failed", "missing", "invalid_package"].includes(result) && <div className="flex flex-wrap gap-2 mt-2">
+        {["download_failed", "desktop_failed", "failed", "missing", "invalid_package"].includes(result) && <div className="flex flex-wrap gap-2 mt-2">
           <Button variant="secondary" className="min-h-11 px-3" disabled={!!action || checking}
             onClick={() => void openRelease()}>{tr("前往下载")}</Button>
           <Button variant="secondary" className="min-h-11 px-3" disabled={!!action || checking} onClick={onRecheck}>{tr("检查更新")}</Button>

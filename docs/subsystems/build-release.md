@@ -126,9 +126,25 @@ ad-hoc 签名都不应进入仓库或本机脚本输出。
 - 标准 Android 点「下载并安装」后，按本机 ABI 下载仓库正式 APK，校验通过后交给 Android 安装器。
   TV 在「设置 → 关于」保留「一键更新」与自身的 APK 下载策略。用户须在系统安装界面确认覆盖，
   无安装权限时先走系统授权。更新不使用 `test-pre`，TV Release 不抢占标准版 `Latest`。
-- Windows、macOS、Linux 在发现新版后提供官方发布页，保留便携包和各发行版安装格式的选择；
-  当前桌面产物未配置应用内自更新签名，仍由用户安装。iOS 和 HarmonyOS 同样自动检查，
-  现行 IPA/HAP 仍需用户自行签名后安装。未提供本平台产物时显示提示，不挑选其他平台的安装包。
+- Windows NSIS 安装版、macOS 应用及 Linux `.deb`／`.rpm` 在新版提供正式更新清单且本机支持时，
+  可点「下载并安装」。只下载与当前安装方式、架构匹配的签名包，安装前校验签名及其绑定的版本。
+  Windows 由安装程序接管，macOS／Linux 安装完成后提示重启。没有签名清单、没有内置公钥或无法确认
+  安装方式时，仍打开官方发布页；Windows 便携版、iOS／HarmonyOS 自签包沿用原来的下载流程。
+  旧版首次接入桌面更新能力需手动覆盖安装一次。
+
+### 桌面更新签名
+
+- 正式更新公钥用仓库 Actions 变量 `TAURI_UPDATER_PUBLIC_KEY` 配置并编入正式桌面安装包。
+  正式签名私钥 `TAURI_SIGNING_PRIVATE_KEY` 及可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+  放在 `desktop-updater-release` 环境的 secrets；该环境应限制为受保护的正式发版来源，私钥需离线备份。
+  只在获准的标准版正式发布流程签名；未设置公钥时不启用应用内更新，设置公钥后签名或清单失败不得发布。
+- 发布仍保留 Windows 安装包和便携包、macOS DMG、Linux `.deb`／`.rpm`。正式签名另上传 macOS
+  应用更新归档、各安装格式的签名和 `latest.json`；清单按安装格式与架构匹配，同一标准版标签同时覆盖
+  Windows x64 NSIS、macOS Intel／Apple 芯片、Linux x64 DEB／RPM。TV 与 `test-pre` 不参与。打包和
+  签名分离，清单由 [`desktop-updater-release.mjs`](../../scripts/desktop-updater-release.mjs) 生成。
+- 验证用 Actions 的 `release.yml`，选 `platforms=desktop`、`verify_desktop_updater=true`，
+  `quick=false` 且 `tag` 留空。验证任务使用临时签名密钥，只上传 Actions 产物，不发布、不使用正式签名密钥。
+  打包和签名验证不等于实机覆盖验证。
 
 ## 状态转换
 

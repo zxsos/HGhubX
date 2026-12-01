@@ -56,6 +56,7 @@ hyper-util = { version = "0.1.21", features = ["client-proxy", "client-proxy-sys
 # the app WebView's local-media transport (see linux_webview.rs).
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
+libc = "0.2"
 
 [dev-dependencies]
 getrandom = "=0.3.4"
@@ -63,6 +64,7 @@ getrandom = "=0.3.4"
 # macOS 红绿灯垂直居中需要读取 AppKit 按钮尺寸（见 src/macos_titlebar.rs）。
 # 三者均已是 tao/wry 的间接依赖，版本与 Cargo.lock 一致；只开启用到的 feature。
 [target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",
@@ -97,6 +99,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 # 桌面端系统协议（hghubx://）注册、macOS OpenURL 回调与单实例转发（移动端仍由各自 Manifest/Info.plist 承接）。
 tauri-plugin-deep-link = "=2.6.3"
 tauri-plugin-single-instance = { version = "=2.5.5", features = ["deep-link"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+tauri-plugin-updater = "=2.14.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # 读 HKCU Internet Settings 判断系统代理是否启用（只报 bool，地址交给 reqwest system-proxy）。

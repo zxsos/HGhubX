@@ -21,6 +21,10 @@ const TV_MIRROR_PREFIXES: &[&str] = &[
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+pub(crate) mod desktop;
+#[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+mod github;
 
 struct DownloadControl {
     sequence: AtomicU64,
@@ -160,6 +164,13 @@ fn no_standard_update(current: &str) -> Value {
         "url": format!("https://github.com/{REPO}/releases") })
 }
 
+fn official_release_asset<'a>(release: &'a Value, tag: &str, name: &str) -> Option<&'a Value> {
+    let expected = format!("https://github.com/{REPO}/releases/download/{tag}/{name}");
+    release.get("assets")?.as_array()?.iter().find(|asset|
+        asset.get("name").and_then(Value::as_str) == Some(name)
+            && asset.get("browser_download_url").and_then(Value::as_str) == Some(expected.as_str()))
+}
+
 fn parse_sha256_digest(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let hex = trimmed
@@ -243,7 +254,7 @@ where
         })
         .max_by_key(|(score, _, _, _, _)| *score);
     let cmp_target = if tag.contains("+hg.") { &tag } else { &latest };
-    json!({
+    let mut payload = json!({
         "current": current,
         "latest": tag.strip_prefix('v').filter(|version| version.contains("+hg.")).unwrap_or(&latest),
         "tag": tag,
@@ -258,7 +269,13 @@ where
         "name": v.get("name").and_then(Value::as_str).unwrap_or(""),
         "published_at": v.get("published_at").and_then(Value::as_str).unwrap_or(""),
         "notes": notes.chars().take(800).collect::<String>(),
-    })
+    });
+    if standard_release_version(v).is_some_and(stable_version)
+        && official_release_asset(v, &tag, "latest.json").is_some()
+    {
+        payload["desktop_update"] = Value::Bool(true);
+    }
+    payload
 }
 
 /// 对比 GitHub Release 的 tag 与当前版本（未认证 60 次/小时/IP，够用）。
@@ -556,6 +573,37 @@ pub async fn download_android_update(
 pub fn cancel_android_update() {
     #[cfg(target_os = "android")]
     android::cancel();
+}
+
+#[tauri::command]
+pub async fn desktop_update_capability(app: tauri::AppHandle) -> Option<Value> {
+    #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+    { desktop::capability(app).await }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+    { let _ = app; None }
+}
+
+#[tauri::command]
+pub async fn install_desktop_update(
+    app: tauri::AppHandle,
+    expected_tag: String,
+    on_progress: tauri::ipc::Channel<Value>,
+) -> Result<Value, String> {
+    #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+    { desktop::install(app, expected_tag, on_progress).await }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+    {
+        let _ = (app, expected_tag, on_progress);
+        Err("当前安装方式不支持应用内更新".into())
+    }
+}
+
+#[tauri::command]
+pub fn cancel_desktop_update() -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+    { desktop::cancel() }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+    { false }
 }
 
 struct ApkTransfer<'a> {

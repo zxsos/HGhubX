@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: "打包范围：all 标准版全平台，或指定单一平台"
+        description: "打包范围：all 标准版全平台、desktop 桌面三端，或指定单一平台"
         type: choice
         default: all
-        options: [all, android-arm64, android, harmonyos, linux, windows, macos, ios]
+        options: [all, desktop, android-arm64, android, harmonyos, linux, windows, macos, ios]
       quick:
         description: "快速编译：thin LTO + 4 个 codegen 单元，快一倍（勾选时不发布 Release）"
         type: boolean
@@ -23,6 +23,10 @@ on:
         default: ""
       prerelease:
         description: "标记为 Pre-release（预发布，不出正式版）"
+        type: boolean
+        default: false
+      verify_desktop_updater:
+        description: "用临时密钥验证桌面更新（范围 desktop、关闭 quick、留空 tag，不发布）"
         type: boolean
         default: false
 
@@ -43,13 +47,22 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      updater_mode: ${{ steps.ver.outputs.updater_mode }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
       - name: 校验版本号与发布说明
         id: ver
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          QUICK: ${{ inputs.quick }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          VERIFY_UPDATER: ${{ inputs.verify_desktop_updater }}
+          UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="$GITHUB_REF_NAME"
@@ -61,6 +74,36 @@ jobs:
             TAG=""
             V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           fi
+          MODE=off
+          if [[ "$VERIFY_UPDATER" == true ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/* ||
+                  "$INPUT_PLATFORMS" != desktop || "$QUICK" == true || -n "$TAG" ]]; then
+              echo "::error::桌面更新验证仅支持分支手动触发、desktop 范围、关闭 quick 且不传 tag"
+              exit 1
+            fi
+            MODE=verify
+          elif [[ "$GITHUB_REPOSITORY" == zxsos/HGhubX && -n "$UPDATER_PUBLIC_KEY" &&
+                  "$PRERELEASE" != true && "$QUICK" != true &&
+                  "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* &&
+                  ( "$GITHUB_EVENT_NAME" == push || "$INPUT_PLATFORMS" == all ) ]]; then
+              if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+                echo "::error::正式桌面更新签名要求 tag 指向 main 历史"
+                exit 1
+              fi
+              MODE=release
+            elif [[ "$GITHUB_REF" == refs/heads/main && "$INPUT_PLATFORMS" == all ]]; then
+              if git show-ref --verify --quiet "refs/tags/$TAG" &&
+                 [[ "$(git rev-parse "refs/tags/${TAG}^{commit}")" != "$GITHUB_SHA" ]]; then
+                echo "::error::发版 tag 已指向另一提交，拒绝签名"
+                exit 1
+              fi
+              MODE=release
+            elif [[ "$INPUT_PLATFORMS" == all ]]; then
+              echo "::error::配置桌面公钥后，正式标准版必须从 main 或指向 main 历史的正式 tag 发布"
+              exit 1
+            fi
+          fi
           node scripts/set-version.mjs "$V"
           node scripts/check-i18n.mjs
           node scripts/check-doc-links.mjs
@@ -68,6 +111,7 @@ jobs:
             echo "::notice::未找到 docs/release-notes/${TAG}.md，发布时将回退自动生成说明"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "updater_mode=$MODE" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows (setup + portable)
@@ -77,6 +121,7 @@ jobs:
     if: >-
       github.event_name != 'workflow_dispatch' ||
       inputs.platforms == 'all' ||
+      inputs.platforms == 'desktop' ||
       inputs.platforms == 'windows'
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.quick && 'thin' || 'true' }}
@@ -93,6 +138,13 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
+      - name: 配置桌面更新公钥
+        if: needs.preflight.outputs.updater_mode != 'off'
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
+        shell: bash
+        run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
       - name: 构建（NSIS 安装包）
         run: pnpm tauri build --bundles nsis
       - name: 收集产物（安装包 + 便携包）
@@ -109,6 +161,14 @@ jobs:
           Compress-Archive -Path "artifacts/HGhubX.exe" -DestinationPath "artifacts/HGhubX_${v}_x64_portable.zip" -Force
           Remove-Item "artifacts/HGhubX.exe"
           Get-ChildItem artifacts | Select-Object Name, Length
+      - name: 使用临时密钥验证 NSIS 更新签名
+        if: needs.preflight.outputs.updater_mode == 'verify'
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        shell: bash
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --prefix "$RUNNER_TEMP/hghubx-updater-signer" @tauri-apps/cli@2.12.0
+          node scripts/desktop-updater-release.mjs sign verify "$VERSION" windows
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -206,6 +266,7 @@ jobs:
     if: >-
       github.event_name != 'workflow_dispatch' ||
       inputs.platforms == 'all' ||
+      inputs.platforms == 'desktop' ||
       inputs.platforms == 'macos'
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.quick && 'thin' || 'true' }}
@@ -225,6 +286,13 @@ jobs:
         with:
           workspaces: src-tauri -> target
           key: macos
+      - name: 配置桌面更新公钥
+        if: needs.preflight.outputs.updater_mode != 'off'
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
+        shell: bash
+        run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
       - name: 构建（Universal dmg）
         run: |
           if [ "${{ inputs.quick }}" = "true" ]; then
@@ -243,6 +311,29 @@ jobs:
           cp "src-tauri/target/$DIR/release/bundle/dmg/"*.dmg \
              "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_${SUFFIX}.dmg"
           ls -lh artifacts
+      - name: 归档 Universal 更新包
+        if: needs.preflight.outputs.updater_mode != 'off'
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE="src-tauri/target/universal-apple-darwin/release/bundle/macos"
+          UPDATE="artifacts/HGhubX_${VERSION}_universal.app.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "$UPDATE" -C "$BUNDLE" HGhubX.app
+          # Verify the archived bundle still carries its platform signature.
+          staging="$(mktemp -d)"
+          trap 'rm -rf "$staging"' EXIT
+          tar -xzf "$UPDATE" -C "$staging"
+          codesign --verify --deep --strict "$staging/HGhubX.app"
+      - name: 使用临时密钥验证 macOS 更新签名
+        if: needs.preflight.outputs.updater_mode == 'verify'
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        shell: bash
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --prefix "$RUNNER_TEMP/hghubx-updater-signer" @tauri-apps/cli@2.12.0
+          node scripts/desktop-updater-release.mjs sign verify "$VERSION" macos
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -297,6 +388,7 @@ jobs:
     if: >-
       github.event_name != 'workflow_dispatch' ||
       inputs.platforms == 'all' ||
+      inputs.platforms == 'desktop' ||
       inputs.platforms == 'linux'
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.quick && 'thin' || 'true' }}
@@ -317,6 +409,13 @@ jobs:
         with:
           workspaces: src-tauri -> target
           key: linux
+      - name: 配置桌面更新公钥
+        if: needs.preflight.outputs.updater_mode != 'off'
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
+        shell: bash
+        run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
       - name: 构建（deb / rpm）
         run: pnpm tauri build
       - name: 收集产物
@@ -327,6 +426,14 @@ jobs:
           cp src-tauri/target/release/bundle/deb/*.deb "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb"
           cp src-tauri/target/release/bundle/rpm/*.rpm "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm"
           ls -lh artifacts
+      - name: 使用临时密钥验证 Linux 更新签名
+        if: needs.preflight.outputs.updater_mode == 'verify'
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        shell: bash
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --prefix "$RUNNER_TEMP/hghubx-updater-signer" @tauri-apps/cli@2.12.0
+          node scripts/desktop-updater-release.mjs sign verify "$VERSION" linux
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -502,13 +609,84 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
+  verify-desktop-update:
+    name: Verify desktop update manifest
+    needs: [preflight, windows, macos, linux]
+    if: needs.preflight.outputs.updater_mode == 'verify'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: '@(windows|macos|linux)'
+          merge-multiple: true
+      - name: 验证五个桌面目标与版本对应关系
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: node scripts/desktop-updater-release.mjs manifest verify "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-updater-verification
+          path: artifacts/desktop-updater-verification.json
+          if-no-files-found: error
+
+  sign-desktop-update:
+    name: Sign formal desktop updates
+    needs: [preflight, windows, macos, linux]
+    if: needs.preflight.outputs.updater_mode == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: desktop-updater-release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: '@(windows|macos|linux)'
+          merge-multiple: true
+      - name: 准备支持绑定版本的 Tauri signer
+        run: npm install --ignore-scripts --no-audit --no-fund --package-lock=false --prefix "$RUNNER_TEMP/hghubx-updater-signer" @tauri-apps/cli@2.12.0
+      - name: 签名并复核正式桌面更新产物
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/desktop-updater-release.mjs sign release "$VERSION"
+      - name: 生成正式桌面更新清单
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/desktop-updater-release.mjs manifest release "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-desktop-update
+          path: |
+            artifacts/latest.json
+            artifacts/*.sig
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [windows, android, macos, linux, ios, harmonyos]
+    needs: [preflight, windows, android, macos, linux, ios, harmonyos, sign-desktop-update]
     # iOS 与 HarmonyOS 未签包失败时不阻断其余正式平台，成功时随同一 Release 一并发布
     if: >-
       always() &&
       !cancelled() &&
+      !inputs.verify_desktop_updater &&
+      (needs.preflight.outputs.updater_mode != 'release' || needs.sign-desktop-update.result == 'success') &&
       needs.windows.result == 'success' &&
       needs.android.result == 'success' &&
       needs.macos.result == 'success' &&

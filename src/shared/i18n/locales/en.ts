@@ -1087,6 +1087,10 @@ const en: Record<string, string> = {
   "安装已下载更新": "Install downloaded update",
   "下载并安装": "Download and install",
   "此版本暂未提供适用于本机的安装包。": "No installer for this device is available in this release.",
+  "更新已安装，重启应用后生效。": "The update is installed. Restart the app to finish.",
+  "已打开更新安装程序。": "The update installer is open.",
+  "更新未安装，请重试或前往下载。": "The update wasn’t installed. Try again or visit the release page.",
+  "正在安装更新…": "Installing the update…",
 };
 
 export default en;
