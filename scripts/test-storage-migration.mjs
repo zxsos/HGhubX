@@ -16,7 +16,7 @@ const state = {
   muteOnStartup: false, swipeEp: false, preferHevc: true,
 };
 // Migration fills defaults for new fields (idle-hide seconds, startup tab, ambient glow, balance volume, picture enhancement, skip intro/outro): the old seed omits them and persistence must add them.
-const migrated = { ...state, balanceVolume: false, fsIdleSecs: 3, idleControlsTransparency: 60, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard", skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, iosDuoExperimental: false };
+const migrated = { ...state, balanceVolume: false, fsIdleSecs: 3, idleControlsTransparency: 60, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard", skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, iosDuoExperimental: true };
 const oldData = {
   hghub_app_v1: JSON.stringify(state), hghub_swipe_ep_v2: "1", hghub_theme: "light",
 };

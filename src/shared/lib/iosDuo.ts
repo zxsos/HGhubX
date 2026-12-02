@@ -128,6 +128,17 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     splitEdge = (native.winX ?? 0) < native.screenW * 0.25 ? "left" : "right";
   }
 
+  // Real iOS 27 iPhone Duo places the system status bar vertically along one outer side edge
+  // (asymmetric safe-area inset ~64–84pt on one side and ~0pt on the opposite side).
+  // Standard slab iPhones have 0/0 in portrait and symmetric insets in landscape.
+  const natL = typeof native?.leftInset === "number" && Number.isFinite(native.leftInset) ? native.leftInset : 0;
+  const natR = typeof native?.rightInset === "number" && Number.isFinite(native.rightInset) ? native.rightInset : 0;
+  const inferredSideEdge: "left" | "right" | null =
+    natR >= 44 && natL <= 24 ? "right"
+      : natL >= 44 && natR <= 24 ? "left"
+        : null;
+  const sideEdge = splitEdge ?? inferredSideEdge;
+
   // Tier 1/2: Vertical fold segments -> Seated / Laptop flex mode (top video + bottom deck).
   const hasVertSegments = segments.length >= 2 && segments[1].top >= segments[0].top + segments[0].height - 1;
   if (hasVertSegments || matchMediaSafe("(vertical-viewport-segments: 2)") || native?.foldAxis === "horizontal") {
@@ -168,7 +179,7 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     return {
       active: true,
       pose: "inner-book",
-      barEdge: splitEdge ?? "right",
+      barEdge: sideEdge ?? "right",
       splitMode: "side-half",
       dockWidth,
       topStageHeight: "100%",
@@ -194,12 +205,12 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     };
   }
 
-  // Tier 3: Unfolded inner display landscape (~890x626 / 951x669 pt, ~4:3) -> 2/3 video + 1/3 dock.
-  if (w >= 740 && h >= 500 && w > h && w / h <= 1.8) {
+  // Tier 3: Unfolded inner display landscape (~890x626 / ~924x650 pt, ~4:3) -> 2/3 video + 1/3 dock.
+  if (w >= 720 && h >= 480 && w > h && w / h <= 1.85) {
     return {
       active: true,
       pose: "inner-open",
-      barEdge: splitEdge ?? "right",
+      barEdge: sideEdge ?? "right",
       splitMode: "side-third",
       dockWidth: "clamp(300px, 36%, 390px)",
       topStageHeight: "100%",
@@ -209,12 +220,13 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     };
   }
 
-  // Tier 3: Unfolded inner display portrait (~626x890 / 669x951 pt) -> reverts to horizontal bottom bar per HIG.
-  if (w >= 560 && h >= 740 && h > w && h / w <= 1.8) {
+  // Tier 3: Unfolded inner display portrait (~626x890 / ~650x924 pt).
+  // Reverts to horizontal bottom bar per HIG unless iOS 27 reports a side vertical bar edge.
+  if (w >= 560 && h >= 720 && h > w && h / w <= 1.85) {
     return {
       active: true,
       pose: "inner-port",
-      barEdge: "bottom",
+      barEdge: sideEdge ?? "bottom",
       splitMode: "none",
       dockWidth: "0px",
       topStageHeight: "100%",
@@ -224,12 +236,12 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     };
   }
 
-  // Tier 3: Closed outer display portrait (~466x678 pt, wide ~3:4 passport; excludes narrow slab iPhones >= 2.0).
-  if (w >= 410 && w < 560 && h >= 580 && h < 760 && h > w && h / w <= 1.65) {
+  // Tier 3: Closed outer display portrait (~466x678 / ~470x650 pt, wide ~3:4 passport; excludes narrow slab iPhones >= 1.78).
+  if (w >= 380 && w < 560 && h >= 500 && h < 780 && h > w && h / w <= 1.68) {
     return {
       active: true,
       pose: "outer-port",
-      barEdge: splitEdge ?? "right",
+      barEdge: sideEdge ?? "right",
       splitMode: "none",
       dockWidth: "0px",
       topStageHeight: "100%",
@@ -239,12 +251,12 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     };
   }
 
-  // Tier 3: Closed outer display landscape (~678x466 pt) -> vertical bar compressed on right edge above camera.
-  if (h >= 410 && h < 560 && w >= 580 && w < 760 && w > h && w / h <= 1.65) {
+  // Tier 3: Closed outer display landscape (~650x470 / ~678x466 pt) -> vertical bar compressed on right edge above camera.
+  if (h >= 380 && h < 560 && w >= 500 && w < 780 && w > h && w / h <= 1.68) {
     return {
       active: true,
       pose: "outer-land",
-      barEdge: splitEdge ?? "right",
+      barEdge: sideEdge ?? "right",
       splitMode: "none",
       dockWidth: "0px",
       topStageHeight: "100%",
@@ -254,19 +266,20 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     };
   }
 
-  // Explicit iOS 27 native verticalBarEdge signal on unexpected dimensions.
-  if (native?.verticalBarEdge === "left" || native?.verticalBarEdge === "right") {
+  // Explicit iOS 27 native verticalBarEdge or asymmetric side status-bar inset on unexpected Display Zoom scales.
+  if (sideEdge && Math.max(w, h) / Math.min(w, h) <= 1.85) {
     const isLand = w > h;
+    const isWideInner = w >= 700 && isLand;
     return {
       active: true,
-      pose: isLand ? "outer-land" : "outer-port",
-      barEdge: native.verticalBarEdge,
-      splitMode: "none",
-      dockWidth: "0px",
+      pose: isWideInner ? "inner-open" : isLand ? "outer-land" : "outer-port",
+      barEdge: sideEdge,
+      splitMode: isWideInner ? "side-third" : "none",
+      dockWidth: isWideInner ? "clamp(300px, 36%, 390px)" : "0px",
       topStageHeight: "100%",
       hingeGap: 0,
-      outerLandscapeCompressed: isLand,
-      isInner: false,
+      outerLandscapeCompressed: isLand && !isWideInner,
+      isInner: isWideInner,
     };
   }
 

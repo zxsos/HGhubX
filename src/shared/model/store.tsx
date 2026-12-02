@@ -139,7 +139,7 @@ const DEFAULTS: Persist = {
   muted: true, muteOnStartup: true, volume: 0.7, searchHist: [], swipeEp: true, preferHevc: true,
   balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard",
   idleControlsTransparency: 60,
-  skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, iosDuoExperimental: false,
+  skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, iosDuoExperimental: true,
 };
 
 function clampSkipSecs(raw: unknown): number {
@@ -212,7 +212,7 @@ function loadPersist(): Persist {
     const skipOutroSecs = clampSkipSecs(p.skipOutroSecs);
     const holdSlowEnabled = p.holdSlowEnabled === true;
     const oledGuard = p.oledGuard === true;
-    const iosDuoExperimental = p.iosDuoExperimental === true;
+    const iosDuoExperimental = p.iosDuoExperimental !== false;
     const idleControlsTransparency = normalizeIdleControlsTransparency(p.idleControlsTransparency);
     return { ...p, swipeEp, muteOnStartup, muted: muteOnStartup || p.muted === true, balanceVolume, fsIdleSecs, idleControlsTransparency, startupTab, ambientGlow, enhanceMode, enhanceStrength, skipIntroSecs, skipOutroSecs, holdSlowEnabled, oledGuard, iosDuoExperimental, history: normalizeHistory(p.history) };
   } catch {

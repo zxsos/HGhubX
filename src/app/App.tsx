@@ -909,8 +909,8 @@ function MobileShell() {
   const { platform, iosDuoExperimental } = useStore();
   const duo = useIosDuoLayout(platform === "ios" && iosDuoExperimental);
   const duoSide = duo.active && duo.barEdge !== "bottom";
-  const minTop = duoSide ? "4px" : "12px";
-  const minBottom = platform === "android" ? "24px" : duoSide ? "8px" : "16px";
+  const minTop = "12px";
+  const minBottom = platform === "android" ? "24px" : duoSide ? "10px" : "16px";
   const safeStyle = supportsCssMax
     ? {
         "--sat": `max(var(--native-sat, 0px), env(safe-area-inset-top, 0px), ${minTop})`,
