@@ -142,20 +142,28 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
             } else {
                 "null"
             };
+            let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
             let js = format!(
                 "window.__HG_IOS_DUO__={{winW:{:.2},winH:{:.2},winX:{:.2},screenW:{:.2},screenH:{:.2},topInset:{:.2},bottomInset:{:.2},leftInset:{:.2},rightInset:{:.2},verticalBarEdge:{}}};window.dispatchEvent(new Event('hg:ios-duo-metrics'));",
-                wf.size.width,
-                wf.size.height,
-                wf.origin.x,
-                screen_bounds.size.width,
-                screen_bounds.size.height,
-                safe.top,
-                safe.bottom,
-                safe.left,
-                safe.right,
+                finite(wf.size.width),
+                finite(wf.size.height),
+                finite(wf.origin.x),
+                finite(screen_bounds.size.width),
+                finite(screen_bounds.size.height),
+                finite(safe.top),
+                finite(safe.bottom),
+                finite(safe.left),
+                finite(safe.right),
                 bar_edge,
             );
-            let _ = eval_wv.eval(&js);
+            // Do not call `eval()` synchronously inside `with_webview`: on the main thread
+            // (e.g. `on_page_load`, `sync_ios_layout`), `tauri-runtime-wry` holds the
+            // temporary `MutexGuard` for `self.window_id` across the synchronous
+            // `send_user_message` call, so re-entering `eval()` on the same `Webview`
+            // deadlocks the iOS main thread.
+            tauri::async_runtime::spawn(async move {
+                let _ = eval_wv.eval(&js);
+            });
         }
 
         let message = format!(
