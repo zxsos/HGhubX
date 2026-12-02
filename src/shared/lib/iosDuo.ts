@@ -290,19 +290,38 @@ let cachedLayout: IosDuoLayout = OFF_DUO_LAYOUT;
 const listeners = new Set<() => void>();
 let nativeSyncTimer = 0;
 
+function syncNativeSafeAreaVars(enabled: boolean, active: boolean) {
+  if (typeof document === "undefined" || !enabled || !active) return;
+  const native = (window as DuoWindow).__HG_IOS_DUO__;
+  if (!native) return;
+  const root = document.documentElement;
+  if (typeof native.topInset === "number" && Number.isFinite(native.topInset)) {
+    root.style.setProperty("--native-sat", `${Math.max(0, Math.round(native.topInset))}px`);
+  }
+  if (typeof native.bottomInset === "number" && Number.isFinite(native.bottomInset)) {
+    root.style.setProperty("--native-sab", `${Math.max(0, Math.round(native.bottomInset))}px`);
+  }
+  if (typeof native.leftInset === "number" && Number.isFinite(native.leftInset)) {
+    root.style.setProperty("--native-sal", `${Math.max(0, Math.round(native.leftInset))}px`);
+  }
+  if (typeof native.rightInset === "number" && Number.isFinite(native.rightInset)) {
+    root.style.setProperty("--native-sar", `${Math.max(0, Math.round(native.rightInset))}px`);
+  }
+}
+
 function recomputeAndNotify(enabled: boolean, triggerNativeSync = false) {
-  const prevPose = cachedLayout.pose;
   const next = resolveIosDuoLayout(enabled);
   if (cachedEnabled !== enabled || !sameDuoLayout(cachedLayout, next)) {
     cachedEnabled = enabled;
     cachedLayout = next;
     listeners.forEach((fn) => fn());
   }
-  if (triggerNativeSync && enabled && isIos && prevPose !== next.pose) {
+  syncNativeSafeAreaVars(enabled, next.active);
+  if (triggerNativeSync && enabled && isIos) {
     window.clearTimeout(nativeSyncTimer);
     nativeSyncTimer = window.setTimeout(() => {
       void invoke("sync_ios_layout").catch(() => {});
-    }, 60);
+    }, 120);
   }
 }
 
@@ -311,29 +330,30 @@ let teardownGlobals: (() => void) | null = null;
 
 function ensureGlobalListeners() {
   if (teardownGlobals || typeof window === "undefined") return;
-  const onChange = () => recomputeAndNotify(cachedEnabled, true);
+  const onViewportChange = () => recomputeAndNotify(cachedEnabled, true);
+  const onNativeMetrics = () => recomputeAndNotify(cachedEnabled, false);
   const vv = window.visualViewport;
   const mqlH = typeof window.matchMedia === "function" ? window.matchMedia("(horizontal-viewport-segments: 2)") : null;
   const mqlV = typeof window.matchMedia === "function" ? window.matchMedia("(vertical-viewport-segments: 2)") : null;
   const posture = (navigator as DuoNavigator).devicePosture;
 
-  window.addEventListener("resize", onChange);
-  window.addEventListener("orientationchange", onChange);
-  window.addEventListener("hg:ios-duo-metrics", onChange);
-  vv?.addEventListener("resize", onChange);
-  mqlH?.addEventListener?.("change", onChange);
-  mqlV?.addEventListener?.("change", onChange);
-  posture?.addEventListener?.("change", onChange);
+  window.addEventListener("resize", onViewportChange);
+  window.addEventListener("orientationchange", onViewportChange);
+  window.addEventListener("hg:ios-duo-metrics", onNativeMetrics);
+  vv?.addEventListener("resize", onViewportChange);
+  mqlH?.addEventListener?.("change", onViewportChange);
+  mqlV?.addEventListener?.("change", onViewportChange);
+  posture?.addEventListener?.("change", onViewportChange);
 
   teardownGlobals = () => {
     window.clearTimeout(nativeSyncTimer);
-    window.removeEventListener("resize", onChange);
-    window.removeEventListener("orientationchange", onChange);
-    window.removeEventListener("hg:ios-duo-metrics", onChange);
-    vv?.removeEventListener("resize", onChange);
-    mqlH?.removeEventListener?.("change", onChange);
-    mqlV?.removeEventListener?.("change", onChange);
-    posture?.removeEventListener?.("change", onChange);
+    window.removeEventListener("resize", onViewportChange);
+    window.removeEventListener("orientationchange", onViewportChange);
+    window.removeEventListener("hg:ios-duo-metrics", onNativeMetrics);
+    vv?.removeEventListener("resize", onViewportChange);
+    mqlH?.removeEventListener?.("change", onViewportChange);
+    mqlV?.removeEventListener?.("change", onViewportChange);
+    posture?.removeEventListener?.("change", onViewportChange);
     teardownGlobals = null;
   };
 }
@@ -399,13 +419,7 @@ export function useIosDuoRootSync(layout: IosDuoLayout, enabled: boolean) {
     root.style.setProperty("--duo-top-h", layout.topStageHeight);
     root.style.setProperty("--duo-hinge-gap", `${layout.hingeGap}px`);
     root.style.setProperty("--duo-bar-clearance", layout.barEdge === "bottom" ? "0px" : "64px");
-    const native = (window as DuoWindow).__HG_IOS_DUO__;
-    if (native) {
-      if (typeof native.topInset === "number" && Number.isFinite(native.topInset)) root.style.setProperty("--native-sat", `${Math.max(0, Math.round(native.topInset))}px`);
-      if (typeof native.bottomInset === "number" && Number.isFinite(native.bottomInset)) root.style.setProperty("--native-sab", `${Math.max(0, Math.round(native.bottomInset))}px`);
-      if (typeof native.leftInset === "number" && Number.isFinite(native.leftInset)) root.style.setProperty("--native-sal", `${Math.max(0, Math.round(native.leftInset))}px`);
-      if (typeof native.rightInset === "number" && Number.isFinite(native.rightInset)) root.style.setProperty("--native-sar", `${Math.max(0, Math.round(native.rightInset))}px`);
-    }
+    syncNativeSafeAreaVars(enabled, layout.active);
     return clear;
   }, [enabled, layout]);
 
