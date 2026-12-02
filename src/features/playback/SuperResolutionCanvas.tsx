@@ -449,6 +449,7 @@ const MAX_DETAIL_SOURCE_PIXELS = 1_500_000;
 const MAX_FRAME_LAG_SECONDS = 0.35;
 const MAX_RENDER_WAIT_MS = 200;
 const SLOW_RENDER_RETRY_MS = 1000;
+const MAX_SLOW_DETAIL_FRAMES = 2;
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string) {
   const shader = gl.createShader(type);
@@ -599,6 +600,8 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     let pendingMediaTime: number | null = null;
     let visibleMediaTime: number | null = null;
     let retryAfter = 0;
+    let useDetail = variant === "detail";
+    let slowDetailFrames = 0;
     let width = 0;
     let height = 0;
     let frames = 0;
@@ -722,6 +725,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       if (pendingMediaTime !== null && now - renderStarted > MAX_RENDER_WAIT_MS) {
         invalidateFrame();
         retryAfter = now + SLOW_RENDER_RETRY_MS;
+        if (useDetail && ++slowDetailFrames >= MAX_SLOW_DETAIL_FRAMES) useDetail = false;
       }
       if (status === gl.TIMEOUT_EXPIRED) {
         renderCheck = window.requestAnimationFrame(checkRender);
@@ -729,6 +733,11 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
       gl.deleteSync(renderFence);
       renderFence = null;
+      if (reportDiagnostics) canvas.dataset.renderMs = (now - renderStarted).toFixed(2);
+      if (!useDetail && detailUpscaler) {
+        detailUpscaler.dispose();
+        detailUpscaler = null;
+      }
       const mediaTime = pendingMediaTime;
       pendingMediaTime = null;
       if (mediaTime === null || document.hidden || video.seeking || !frameMatchesClock(mediaTime)) {
@@ -736,6 +745,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         return;
       }
       visibleMediaTime = mediaTime;
+      slowDetailFrames = 0;
       if (canvas.style.display !== "block") canvas.style.display = "block";
       if (canvas.dataset.active !== "on") canvas.dataset.active = "on";
       frames += 1;
@@ -759,7 +769,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         throw new Error("Incomplete framebuffer");
       }
-      if (variant === "detail") {
+      if (useDetail) {
         if (!detailFramebuffer) detailFramebuffer = gl.createFramebuffer();
         if (!detailFramebuffer) throw new Error("Unable to create detail resample framebuffer");
         gl.bindFramebuffer(gl.FRAMEBUFFER, detailFramebuffer);
@@ -806,7 +816,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       const now = performance.now();
       if (renderFence || now < retryAfter || !frameMatchesClock(mediaTime)) return;
       if (!programEasu || !vertexArray || !videoTexture) return;
-      if (variant === "detail" && (!detailUpscaler || !programComposite)) return;
+      if (useDetail && (!detailUpscaler || !programComposite)) return;
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       const sourceResized = videoTexWidth !== vw || videoTexHeight !== vh;
@@ -845,7 +855,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
 
       if (!intermediate || !framebuffer) return;
       const params = paramsRef.current;
-      if (variant === "detail") {
+      if (useDetail) {
         if (!detailUpscaler || !programComposite) return;
         const baseTexture: WebGLTexture = videoTexture;
         let sourceTexture = baseTexture;
@@ -942,9 +952,10 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         gl.uniform1f(rcasStrengthLoc, variant === "cas" ? 0.90 : 1.0);
         gl.uniform1f(rcasModeLoc, variant === "cas" ? 1.0 : 0.0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (reportDiagnostics) canvas.dataset.detailPasses = "0";
       }
 
-      if (visibleMediaTime === null && gl.getError() !== gl.NO_ERROR) {
+      if (gl.getError() !== gl.NO_ERROR) {
         throw new Error("Unable to draw enhanced frame");
       }
       // Keep at most one enhanced frame in flight so slow rendering leaves room for native video.
