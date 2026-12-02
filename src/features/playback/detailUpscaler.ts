@@ -129,7 +129,10 @@ export class DetailUpscaler {
 
   private createRenderTarget(width: number, height: number, label: string): TextureTarget {
     const gl = this.gl;
+    // Texture allocation changes the active unit's binding. Restore the cached sampler before drawing.
+    gl.activeTexture(gl.TEXTURE0);
     const texture = createTexture(gl, width, height, this.textureFormat, this.filter);
+    gl.bindTexture(gl.TEXTURE_2D, this.boundUnits[0]);
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
       gl.deleteTexture(texture);

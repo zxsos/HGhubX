@@ -49,11 +49,6 @@ type Props = {
   faceMask?: SuperResolutionTestFaceMask;
 };
 
-type FrameVideo = HTMLVideoElement & {
-  requestVideoFrameCallback?: (callback: (now: number, metadata: unknown) => void) => number;
-  cancelVideoFrameCallback?: (handle: number) => void;
-};
-
 const VERTEX_SHADER = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aPosition;
@@ -451,6 +446,9 @@ const MAX_OUTPUT_PIXELS = 2_500_000;
 // reject oversized sources instead of allocating an 8 MP detail pipeline.
 const MAX_DETAIL_OUTPUT_PIXELS = 2_500_000;
 const MAX_DETAIL_SOURCE_PIXELS = 1_500_000;
+const MAX_FRAME_LAG_SECONDS = 0.35;
+const MAX_RENDER_WAIT_MS = 200;
+const SLOW_RENDER_RETRY_MS = 1000;
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string) {
   const shader = gl.createShader(type);
@@ -566,7 +564,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
 
   useEffect(() => {
     if (!enabled || !active || failed) return;
-    const video = videoRef.current as FrameVideo | null;
+    const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return;
     const reportDiagnostics = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sr");
@@ -595,6 +593,12 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     let disposed = false;
     let frameHandle = 0;
     let fallbackTimer = 0;
+    let renderCheck = 0;
+    let renderFence: WebGLSync | null = null;
+    let renderStarted = 0;
+    let pendingMediaTime: number | null = null;
+    let visibleMediaTime: number | null = null;
+    let retryAfter = 0;
     let width = 0;
     let height = 0;
     let frames = 0;
@@ -627,6 +631,22 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     let resampleDetailSizeLoc: WebGLUniformLocation | null = null;
     let resampleOutputLoc: WebGLUniformLocation | null = null;
 
+    const hideCanvas = () => {
+      visibleMediaTime = null;
+      if (canvas.dataset.active === "off") return;
+      canvas.dataset.active = "off";
+      canvas.style.display = "none";
+    };
+    const invalidateFrame = () => {
+      pendingMediaTime = null;
+      hideCanvas();
+    };
+    const frameMatchesClock = (mediaTime: number) =>
+      Math.abs(video.currentTime - mediaTime) <= MAX_FRAME_LAG_SECONDS * Math.max(1, video.playbackRate);
+    const checkVisibleFrame = () => {
+      if (visibleMediaTime !== null && !frameMatchesClock(visibleMediaTime)) hideCanvas();
+    };
+
     const onContextLost = (event: Event) => {
       event.preventDefault();
       setFailed(true);
@@ -634,11 +654,14 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     };
 
     const stop = () => {
+      if (disposed) return;
       disposed = true;
       if (frameHandle && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
       if (fallbackTimer) window.clearInterval(fallbackTimer);
+      if (renderCheck) window.cancelAnimationFrame(renderCheck);
       resizeObserver?.disconnect();
       if (gl) {
+        if (renderFence) gl.deleteSync(renderFence);
         if (videoTexture) gl.deleteTexture(videoTexture);
         if (filteredTexture) gl.deleteTexture(filteredTexture);
         if (intermediate) gl.deleteTexture(intermediate);
@@ -657,17 +680,66 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
       video.removeEventListener("loadeddata", drawOnce);
       video.removeEventListener("playing", drawOnce);
+      video.removeEventListener("seeking", invalidateFrame);
       video.removeEventListener("seeked", drawOnce);
+      video.removeEventListener("emptied", invalidateFrame);
+      video.removeEventListener("timeupdate", checkVisibleFrame);
       video.removeEventListener("resize", onSizeDirty);
       window.removeEventListener("resize", onSizeDirty);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       canvas.removeEventListener("webglcontextlost", onContextLost);
-      canvas.style.display = "none";
+      hideCanvas();
     };
 
-    const drawOnce = () => safeDraw(true);
+    const drawOnce = () => {
+      if (!video.requestVideoFrameCallback || video.paused) {
+        safeDraw(video.currentTime, true);
+      }
+    };
     const onSizeDirty = () => {
       sizeDirty = true;
-      safeDraw(true);
+      const size = width && height ? outputSize(video, fit, variant, forceScale) : null;
+      if (!size || size.width !== width || size.height !== height ||
+          video.videoWidth !== videoTexWidth || video.videoHeight !== videoTexHeight) {
+        invalidateFrame();
+      }
+      drawOnce();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) invalidateFrame();
+      else drawOnce();
+    };
+
+    const checkRender = (now: number) => {
+      renderCheck = 0;
+      if (!gl || !renderFence) return;
+      const status = gl.clientWaitSync(renderFence, 0, 0);
+      if (status === gl.WAIT_FAILED) {
+        setFailed(true);
+        stop();
+        return;
+      }
+      if (pendingMediaTime !== null && now - renderStarted > MAX_RENDER_WAIT_MS) {
+        invalidateFrame();
+        retryAfter = now + SLOW_RENDER_RETRY_MS;
+      }
+      if (status === gl.TIMEOUT_EXPIRED) {
+        renderCheck = window.requestAnimationFrame(checkRender);
+        return;
+      }
+      gl.deleteSync(renderFence);
+      renderFence = null;
+      const mediaTime = pendingMediaTime;
+      pendingMediaTime = null;
+      if (mediaTime === null || document.hidden || video.seeking || !frameMatchesClock(mediaTime)) {
+        if (sizeDirty || video.paused) drawOnce();
+        return;
+      }
+      visibleMediaTime = mediaTime;
+      if (canvas.style.display !== "block") canvas.style.display = "block";
+      if (canvas.dataset.active !== "on") canvas.dataset.active = "on";
+      frames += 1;
+      if (reportDiagnostics || frames === 1) canvas.dataset.frames = String(frames);
     };
 
     const resize = (nextWidth: number, nextHeight: number) => {
@@ -680,9 +752,6 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       intermediate = createTexture(gl, width, height);
       if (detailScaledTexture) gl.deleteTexture(detailScaledTexture);
       detailScaledTexture = createTexture(gl, width, height, detailScaledFormat);
-      if (detailUpscaler && video.videoWidth && video.videoHeight) {
-        detailUpscaler.resize(video.videoWidth, video.videoHeight, width, height);
-      }
       if (!framebuffer) framebuffer = gl.createFramebuffer();
       if (!framebuffer) throw new Error("Unable to create framebuffer");
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -727,27 +796,36 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       return true;
     };
 
-    const draw = (force = false) => {
-      if (disposed || !gl || !video) return;
-      if (video.readyState < 2 || !video.videoWidth) return;
-      if (force || sizeDirty || !measuredSize) {
+    const draw = (mediaTime: number, force = false) => {
+      if (disposed || !gl || document.hidden || video.seeking) return;
+      if (video.readyState < 2 || !video.videoWidth) {
+        invalidateFrame();
+        return;
+      }
+      checkVisibleFrame();
+      const now = performance.now();
+      if (renderFence || now < retryAfter || !frameMatchesClock(mediaTime)) return;
+      if (!programEasu || !vertexArray || !videoTexture) return;
+      if (variant === "detail" && (!detailUpscaler || !programComposite)) return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const sourceResized = videoTexWidth !== vw || videoTexHeight !== vh;
+      if (!force && video.paused && !sizeDirty && !sourceResized && visibleMediaTime === mediaTime) return;
+      if (force || sizeDirty || sourceResized || !measuredSize) {
         measuredSize = outputSize(video, fit, variant, forceScale);
         sizeDirty = false;
       }
       const size = measuredSize;
       if (!size) {
-        canvas.dataset.active = "off";
-        canvas.style.display = "none";
+        hideCanvas();
         return;
       }
-      if (canvas.style.display !== "block") canvas.style.display = "block";
-      if (canvas.dataset.active !== "on") canvas.dataset.active = "on";
       if (reportDiagnostics || frames === 0) canvas.dataset.scale = size.scale.toFixed(2);
-      if (size.width !== width || size.height !== height) resize(size.width, size.height);
-      if (!force && frames > 0 && video.paused) return;
-
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
+      if (size.width !== width || size.height !== height) {
+        hideCanvas();
+        resize(size.width, size.height);
+      }
+      detailUpscaler?.resize(vw, vh, width, height);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, videoTexture);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -765,11 +843,10 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         return;
       }
 
-      if (!programEasu || !intermediate || !framebuffer || !vertexArray) return;
-      const started = reportDiagnostics ? performance.now() : 0;
+      if (!intermediate || !framebuffer) return;
       const params = paramsRef.current;
       if (variant === "detail") {
-        if (!detailUpscaler || !programComposite || !videoTexture) return;
+        if (!detailUpscaler || !programComposite) return;
         const baseTexture: WebGLTexture = videoTexture;
         let sourceTexture = baseTexture;
         if (params.deblock > 0 && programDeblock && ensureFilterTarget() && filteredTexture) {
@@ -867,16 +944,22 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
-      frames += 1;
-      if (reportDiagnostics || frames === 1) {
-        canvas.dataset.frames = String(frames);
-        if (reportDiagnostics) canvas.dataset.cpuMs = (performance.now() - started).toFixed(2);
+      if (visibleMediaTime === null && gl.getError() !== gl.NO_ERROR) {
+        throw new Error("Unable to draw enhanced frame");
       }
+      // Keep at most one enhanced frame in flight so slow rendering leaves room for native video.
+      renderFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!renderFence) throw new Error("Unable to track enhanced frame");
+      gl.flush();
+      renderStarted = now;
+      pendingMediaTime = mediaTime;
+      if (reportDiagnostics) canvas.dataset.cpuMs = (performance.now() - now).toFixed(2);
+      renderCheck = window.requestAnimationFrame(checkRender);
     };
 
-    const safeDraw = (force = false) => {
+    const safeDraw = (mediaTime: number, force = false) => {
       try {
-        draw(force);
+        draw(mediaTime, force);
       } catch (error) {
         console.error("[super-resolution] draw failed", error);
         setFailed(true);
@@ -887,18 +970,20 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     const schedule = () => {
       if (disposed) return;
       if (video.requestVideoFrameCallback) {
-        frameHandle = video.requestVideoFrameCallback(() => {
-          safeDraw();
-          if (!disposed) schedule();
+        frameHandle = video.requestVideoFrameCallback((_, { mediaTime }) => {
+          safeDraw(mediaTime);
+          schedule();
         });
         return;
       }
-      fallbackTimer = window.setInterval(() => safeDraw(), 33);
+      fallbackTimer = window.setInterval(() => safeDraw(video.currentTime), 33);
     };
 
     try {
+      hideCanvas();
       gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: "high-performance" });
       if (!gl) throw new Error("WebGL2 unavailable");
+      canvas.addEventListener("webglcontextlost", onContextLost);
       programEasu = link(gl, VERTEX_SHADER, EASU_SHADER);
       programRcas = link(gl, VERTEX_SHADER, RCAS_SHADER);
       if (variant === "detail") {
@@ -916,11 +1001,9 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
             ]);
             if (disposed || !gl) return;
             detailUpscaler = new runner.DetailUpscaler(gl, VERTEX_SHADER, shader.default);
-            if (video.videoWidth && video.videoHeight && width && height) {
-              detailUpscaler.resize(video.videoWidth, video.videoHeight, width, height);
-            }
             drawOnce();
           } catch (error) {
+            if (disposed) return;
             console.error("[super-resolution] detail shader load failed", error);
             setFailed(true);
             stop();
@@ -978,11 +1061,16 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       return;
     }
 
+    if (disposed) return;
     video.addEventListener("loadeddata", drawOnce);
     video.addEventListener("playing", drawOnce);
+    video.addEventListener("seeking", invalidateFrame);
     video.addEventListener("seeked", drawOnce);
+    video.addEventListener("emptied", invalidateFrame);
+    video.addEventListener("timeupdate", checkVisibleFrame);
     video.addEventListener("resize", onSizeDirty);
     window.addEventListener("resize", onSizeDirty);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(onSizeDirty);
       resizeObserver.observe(video);
