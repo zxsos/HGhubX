@@ -138,7 +138,7 @@
   CSS 旋转舞台（`.fs-landscape`）上的分区和滑动判定统一经 `getHoldPoint` 换算到播放器坐标
   （rotate(90deg)：播放器 x=屏幕 dy、y=屏幕 -dx），真实横屏直接使用播放器坐标；转屏取消未完成的手势。
   首次播放时显示一次「播放手势」引导。
-- 移动端/平板横屏全屏仅在播放页活跃期间由竖屏真实旋转至横屏时自动触发（横屏旋回竖屏自动退出；过滤输入法导致的纯高度收缩）；横屏冷启动、从其他页面切回首页或点开视频时仅同步视口方向基线而不默认进全屏，退出全屏时也仅在进入时曾主动旋转竖屏的情况下才恢复竖屏方向（`useFeedViewport.ts` / `useFsOrientation.ts`）。`useFeedViewport` 在横竖屏旋转、进出全屏与 `ResizeObserver` 监听到容器高度变化时，通过同步 `fsRef`、滚动抑制窗口与按 `idxRef.current * clientHeight`（全屏为 `0`）立即重锚 `scrollTop`，绝不在旋转回调中用 `scrollTop / clientHeight` 反算 `index`，防止非首条视频自动或手动切横屏时跳到其他视频（#337）。
+- 移动端/平板横屏全屏仅在播放页活跃期间由竖屏真实旋转至横屏时自动触发（横屏旋回竖屏自动退出；过滤输入法导致的纯高度收缩）；横屏冷启动、从其他页面切回首页或点开视频时仅同步视口方向基线而不默认进全屏，退出全屏时也仅在进入时曾主动旋转竖屏的情况下才恢复竖屏方向（[`useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts) / [`useFsOrientation.ts`](../../src/features/playback/useFsOrientation.ts) / [`mobileOrientation.ts`](../../src/shared/lib/mobileOrientation.ts)）。`useFeedViewport` 同时监听 `resize`、`orientationchange`（附下一帧及 80ms 补采）、`visualViewport.resize` 与 `matchMedia("(orientation: landscape)")`，并在 `ResizeObserver` / `syncScroll` 中补采未入账的视口尺寸变化以防快速同帧反转被 `resize` 合并漏检；在横竖屏旋转、进出全屏与容器高度变化时，通过 `orientTransition`（`enter-landscape` / `settling`）在稳定窗口内暂停列表 `scroll-snap`、以 `[data-playback-surface]` 的 `kf-stage-rotate-in` / `kf-fs-settle` 及非阻塞控件淡入 `kf-chrome-settle` 消除 0ms 跳变（同时保持 `.player-root.fs-landscape` 旋转几何框即刻就位），并在绘制前经 `useLayoutEffect` 与 `fsRef`/滚动抑制窗口按 `idxRef.current * clientHeight`（全屏为 `0`）立即重锚 `scrollTop`，绝不在旋转回调中用 `scrollTop / clientHeight` 反算 `index`，防止非首条视频自动或手动切横屏时跳到其他视频（#337）。方向与沉浸系统栏同步经 `setMobileOrientation()` / `setMobileImmersive()` 统一调度。
 - 手动点「全屏」与系统旋转都以已经激活的剧集为锚点，不提交旋转、回弹或尚未落定的列表滑动
   （#350、#337）。进出移动沉浸全屏与桌面窗口全屏都会取消待定切剧；Windows 仍走原生窗口全屏，
   只展示当前条目（#270）。全屏以外，几何和目标条目都稳定的列表滑动仍可切剧。

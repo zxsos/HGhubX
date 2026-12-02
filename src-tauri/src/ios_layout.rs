@@ -160,8 +160,8 @@ pub(crate) fn request_orientation(landscape: bool) {
 
         // iOS 16+ UIWindowScene.requestGeometryUpdateWithPreferences:errorHandler:
         // UIInterfaceOrientationMaskPortrait = 1 << 1 = 2
-        // UIInterfaceOrientationMaskLandscapeRight = 1 << 3 = 8
-        let mask: usize = if landscape { 8 } else { 2 };
+        // UIInterfaceOrientationMaskLandscape = (1 << 3) | (1 << 4) = 24
+        let mask: usize = if landscape { 24 } else { 2 };
         let prefs_cls = objc_getClass(b"UIWindowSceneGeometryPreferencesIOS\0".as_ptr() as *const c_char);
         let app_cls = objc_getClass(b"UIApplication\0".as_ptr() as *const c_char);
         if !prefs_cls.is_null() && !app_cls.is_null() {

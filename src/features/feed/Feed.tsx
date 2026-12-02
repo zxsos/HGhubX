@@ -134,7 +134,7 @@ export default function Feed({
   }, [filtering, accountScope, store.lineEpoch, kind, checked, posts, details, blockReason]);
 
   const {
-    idsRef, index, renderIndex, fullscreen, vpLandscape, portraitFit, setPortraitFit,
+    idsRef, index, renderIndex, fullscreen, vpLandscape, orientTransition, portraitFit, setPortraitFit,
     onScroll, go, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
@@ -608,6 +608,7 @@ export default function Feed({
       ref={playerRootRef}
       className={`hg-player-ui ${rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")} overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${isDesktop ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${isDesktop && chromeIdle ? "is-idle" : ""}`}
       data-clean={clean}
+      data-orient-transition={orientTransition !== "idle" ? orientTransition : undefined}
       inert={!active || undefined}
       aria-hidden={!active || undefined}
       {...stageProps}>
@@ -620,7 +621,7 @@ export default function Feed({
         )}
 
         <div ref={boxRef} onScroll={onScroll}
-          className={`absolute inset-y-0 left-0 no-bar ${fs || fullscreen ? "overflow-hidden" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}
+          className={`absolute inset-y-0 left-0 no-bar ${fs || fullscreen ? "overflow-hidden" : orientTransition !== "idle" ? "overflow-y-scroll overscroll-y-contain" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}
           style={{ right: isDesktop && panel ? 372 : 0, transition: "right .3s cubic-bezier(.2,0,0,1)" }}>
           {effectiveVideoIds.map((vid, i) => {
             const isActive = i === index;

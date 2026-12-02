@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { registerOverlayBack } from "../../shared/lib/back";
+import { setMobileImmersive, setMobileOrientation } from "../../shared/lib/mobileOrientation";
 import {
   exitDocumentFullscreen, getFullscreenElement, onFullscreenChange,
   preferTauriWindowFullscreen, requestElementFullscreen, setTauriWindowFullscreen,
@@ -95,6 +95,23 @@ export function useFeedViewport({
     isLand: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
   });
   const forcedOrientationRef = useRef(false);
+  const onViewportChangeRef = useRef<(() => void) | null>(null);
+  const syncViewportIfChanged = useCallback(() => {
+    if (isDesktop) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw > 0 && vh > 0 && (Math.abs(vw - viewportRef.current.w) > 1 || Math.abs(vh - viewportRef.current.h) > 1)) {
+      onViewportChangeRef.current?.();
+    }
+  }, [isDesktop]);
+  const [orientTransition, setOrientTransition] = useState<"idle" | "enter-landscape" | "settling">("idle");
+  const orientTimerRef = useRef(0);
+  const startOrientTransition = useCallback((kind: "enter-landscape" | "settling", ms: number) => {
+    if (isDesktop) return;
+    window.clearTimeout(orientTimerRef.current);
+    setOrientTransition(kind);
+    orientTimerRef.current = window.setTimeout(() => setOrientTransition("idle"), ms);
+  }, [isDesktop]);
   /* 进出全屏过渡期多次续播，防止 iOS 把播放打断 */
   const keepAliveTimers = useRef<number[]>([]);
   /* 竖屏下看横屏视频：contain = 完整显示，cover = 放大铺满 */
@@ -145,7 +162,7 @@ export function useFeedViewport({
         boxRef.current.scrollTop = top;
       }
     }
-  }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen]);
+  }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen, vpLandscape]);
 
   /* 容器高度变化（横竖屏旋转、进出全屏、地址栏/分屏缩放）时立刻按当前 index 重锚 scrollTop，
      防止浏览器在布局重排期间派发的 scroll 事件拿旧 scrollTop / 新 clientHeight 错切视频（#337）。 */
@@ -154,6 +171,7 @@ export function useFeedViewport({
     if (!el || typeof ResizeObserver === "undefined") return undefined;
     if (el.clientHeight > 0) lastBoxHeightRef.current = el.clientHeight;
     const ro = new ResizeObserver(() => {
+      syncViewportIfChanged();
       const box = boxRef.current;
       if (!box || box.clientHeight <= 0) return;
       const h = box.clientHeight;
@@ -168,7 +186,7 @@ export function useFeedViewport({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [boxRef, suppressScroll, allowed, active]);
+  }, [boxRef, syncViewportIfChanged, suppressScroll, allowed, active]);
 
   const resolveSwipe = useCallback((target: number) => {
     const prev = idxRef.current;
@@ -434,10 +452,7 @@ export function useFeedViewport({
   const requestLandscapeOrientation = useCallback(() => {
     if (isDesktop || viewportRef.current.isLand) return;
     forcedOrientationRef.current = true;
-    try { void invoke("set_orientation", { landscape: true }).catch(() => {}); } catch { /* ignore */ }
-    try {
-      (screen.orientation as unknown as { lock?: (o: string) => Promise<void> })?.lock?.("landscape")?.catch(() => {});
-    } catch { /* ignore */ }
+    setMobileOrientation(true);
   }, [isDesktop]);
 
   const enterFs = useCallback((landscape: boolean) => {
@@ -447,19 +462,28 @@ export function useFeedViewport({
     suppressScroll(500);
     setClean(false);
     setFs(true);
+    if (!isDesktop) {
+      const cssRotate = landscape && !viewportRef.current.isLand;
+      startOrientTransition(cssRotate ? "enter-landscape" : "settling", cssRotate ? 300 : 180);
+      setMobileImmersive(true);
+    }
     wake();
     keepAlive();
     if (!isDesktop && landscape) requestLandscapeOrientation();
-  }, [isDesktop, keepAlive, suppressScroll, setClean, setFs, wake, requestLandscapeOrientation]);
+  }, [isDesktop, keepAlive, suppressScroll, setClean, setFs, wake, requestLandscapeOrientation, startOrientTransition]);
 
   const exitFs = useCallback(() => {
     fsRef.current = false;
     suppressScroll(500);
     setClean(false);
     setFs(false);
+    if (!isDesktop) {
+      startOrientTransition("settling", 200);
+      setMobileImmersive(false);
+    }
     keepAlive();
     wake();
-  }, [setClean, setFs, keepAlive, suppressScroll, wake]);
+  }, [isDesktop, setClean, setFs, keepAlive, suppressScroll, wake, startOrientTransition]);
 
   useFsOrientation(fs, isDesktop, keepAlive, active, forcedOrientationRef);
 
@@ -471,7 +495,10 @@ export function useFeedViewport({
        反算 index，只清掉待定防抖并锁住滚动抑制窗口（#337）。 */
   useEffect(() => {
     if (isDesktop) return undefined;
-    const onViewportChange = (ev?: Event) => {
+    let followUpRaf = 0;
+    let followUpTimer = 0;
+    let blockedNarrowLand = false;
+    const onViewportChange = (ev?: Event | MediaQueryListEvent) => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (w <= 0 || h <= 0) return;
@@ -483,11 +510,33 @@ export function useFeedViewport({
       const el = document.activeElement as HTMLElement | null;
       const editing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
       const isOrientationEvent = ev?.type === "orientationchange";
+      const isMediaOrientationChange = ev?.type === "change";
+      const mediaMatchesLand = ev && "matches" in ev ? ev.matches : isLand;
+      if (!isLand || (widthChanged && !editing)) blockedNarrowLand = false;
+      const coalescedMediaFlip =
+        isMediaOrientationChange
+        && !orientationFlipped
+        && !blockedNarrowLand
+        && !editing
+        && mediaMatchesLand === isLand
+        && fsRef.current !== isLand;
+      if (isOrientationEvent) {
+        cancelAnimationFrame(followUpRaf);
+        window.clearTimeout(followUpTimer);
+        followUpRaf = requestAnimationFrame(() => onViewportChange());
+        followUpTimer = window.setTimeout(() => onViewportChange(), 80);
+      }
       viewportRef.current = { w, h, isLand };
-      if (orientationFlipped || heightChanged) suppressScroll(500);
+      if (orientationFlipped || coalescedMediaFlip || heightChanged || isOrientationEvent) suppressScroll(550);
+      if (active && (orientationFlipped || coalescedMediaFlip || isOrientationEvent) && !editing) {
+        startOrientTransition("settling", 180);
+      }
       setVpLandscape(isLand);
-      if (!orientationFlipped || !active) return;
-      if (isLand && !isOrientationEvent && (!widthChanged || editing)) return;
+      if ((!orientationFlipped && !coalescedMediaFlip) || !active) return;
+      if (isLand && !isOrientationEvent && !coalescedMediaFlip && (!widthChanged || editing)) {
+        blockedNarrowLand = true;
+        return;
+      }
       if (isLand) {
         fsRef.current = true;
         setClean(false);
@@ -499,13 +548,29 @@ export function useFeedViewport({
       keepAlive();
       wake();
     };
+    onViewportChangeRef.current = () => onViewportChange();
+    const vv = window.visualViewport;
+    const mql = typeof window.matchMedia === "function" ? window.matchMedia("(orientation: landscape)") : null;
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("orientationchange", onViewportChange);
+    vv?.addEventListener("resize", onViewportChange);
+    if (mql) {
+      if (typeof mql.addEventListener === "function") mql.addEventListener("change", onViewportChange);
+      else mql.addListener?.(onViewportChange);
+    }
     return () => {
+      onViewportChangeRef.current = null;
+      cancelAnimationFrame(followUpRaf);
+      window.clearTimeout(followUpTimer);
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("orientationchange", onViewportChange);
+      vv?.removeEventListener("resize", onViewportChange);
+      if (mql) {
+        if (typeof mql.removeEventListener === "function") mql.removeEventListener("change", onViewportChange);
+        else mql.removeListener?.(onViewportChange);
+      }
     };
-  }, [isDesktop, active, suppressScroll, setClean, setFs, keepAlive, wake]);
+  }, [isDesktop, active, suppressScroll, startOrientTransition, setClean, setFs, keepAlive, wake]);
 
   /* 页面重新变为活跃时仅同步视口方向基线，不自动切换全屏，
      确保横屏进入或从其他页面切回首页时保持常规界面，同时为后续旋转提供准确基线。 */
@@ -526,7 +591,7 @@ export function useFeedViewport({
      - 进入全屏时非当前项已隐藏，当前项位于顶部 scrollTop = 0；
      - 退出全屏回到竖屏列表时，立即把 scrollTop 对齐到 index * clientHeight，
        防止错位到其它视频封面（「横屏播放变成别的剧集」的根因）。 */
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el || !active) return undefined;
     if (fs || fullscreen) {
@@ -536,6 +601,7 @@ export function useFeedViewport({
     }
     suppressScroll(400);
     const syncScroll = () => {
+      syncViewportIfChanged();
       const box = boxRef.current;
       if (!box || !active || fsRef.current || fullscreenRef.current || box.clientHeight <= 0) return;
       lastBoxHeightRef.current = box.clientHeight;
@@ -552,13 +618,14 @@ export function useFeedViewport({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [boxRef, active, fs, fullscreen, vpLandscape, index, suppressScroll]);
+  }, [boxRef, active, fs, fullscreen, vpLandscape, index, suppressScroll, syncViewportIfChanged]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       closeFallbackFs();
+      window.clearTimeout(orientTimerRef.current);
       window.clearTimeout(swipeTimer.current);
       for (const t of keepAliveTimers.current) window.clearTimeout(t);
       keepAliveTimers.current = [];
@@ -571,6 +638,7 @@ export function useFeedViewport({
     renderIndex,
     fullscreen,
     vpLandscape,
+    orientTransition,
     portraitFit,
     setPortraitFit,
     onScroll,

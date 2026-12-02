@@ -49,6 +49,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `viewport-fit=cover` 提交前的 47+34pt 空白带。
 2. 默认关闭 WKWebView 的文本交互和链接预览，消除长按快进时的系统放大镜/预览；输入框聚焦时
    前端调 `set_text_interaction(true)`，失焦再关闭。这个开关是 UIKit 级别的，不能用 CSS 替代。
+   `ios_layout::request_orientation(landscape)` 使用 `UIInterfaceOrientationMaskLandscape`（`24`）请求横屏左右双向适配，退出恢复竖屏（`2`）。
 3. `VideoSurface` 在 iOS 上不使用 `hg://`，而是先调 `media_http_origin()`。后端在第一次请求时
    绑定 `127.0.0.1:0`，生成 32 字节随机 capability，返回
    `http://127.0.0.1:<port>/<capability>`；URL 必须带这个前缀，Host 必须精确等于该端口，
@@ -190,6 +191,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `HGhubXTvInstaller.installCachedUpdate()`，Android 8.0+ 未授权时跳转 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`
    并在 `onResume` 返回后自动调起系统安装器。前端状态与交互见 [`src/tv/updater.ts`](../../src/tv/updater.ts)、
    [`src/tv/TvApp.tsx`](../../src/tv/TvApp.tsx) 与 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx)「关于」分组。
+11. Android 标准版屏幕方向与系统栏沉浸同步：[`patch-android-splash.mjs`](../../scripts/patch-android-splash.mjs) 在 `AppBridge` 提供 `setOrientation(landscape)`（`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`；退出全屏短暂锁定竖屏后于 450ms 恢复 `SCREEN_ORIENTATION_UNSPECIFIED` 以允许自动旋转）与 `setImmersive(enabled)`（通过 `WindowInsetsControllerCompat` 随全屏收放系统栏），并覆写 `onConfigurationChanged` 在转屏后立即及延迟 80ms 重发 `--native-sat/sar/sab/sal` 安全区变量。
 
 ### HarmonyOS（自签版）
 
