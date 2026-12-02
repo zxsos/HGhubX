@@ -144,7 +144,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       .catch(() => { /* Native <video> remains the fallback. */ });
     return () => { cancelled = true; };
   }, [active, superResolution, SuperResolutionCanvas]);
-  const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) });
+  const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) }, platform === "ios");
   const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace });
   const proxyRecovery = useProxyPlaybackRecovery(videoRef, src, activity, trace);
 

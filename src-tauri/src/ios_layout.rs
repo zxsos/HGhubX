@@ -6,6 +6,10 @@ use objc2_ui_kit::{UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIV
 use objc2_web_kit::WKWebViewConfiguration;
 use tauri::Manager;
 
+extern "C" {
+    fn hghubx_observe_duo_fold(webview: *mut c_void, refresh: std::ffi::c_int);
+}
+
 /// iOS 14.5+：WKWebView 长按会弹出系统文本选择放大镜（loupe）。
 /// 纯 CSS `-webkit-user-select:none` 挡不住它；唯一可靠开关是
 /// `WKPreferences.isTextInteractionEnabled = false`。代价是它会连 `<input>/<textarea>`
@@ -117,6 +121,8 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                 view.setNeedsLayout();
                 view.layoutIfNeeded();
             }
+
+            hghubx_observe_duo_fold(platform.inner(), nudge_frame as std::ffi::c_int);
 
             // Push live window geometry, asymmetric safe-area insets, and (on iOS 27+)
             // UITraitCollection.verticalBarEdge to JS for experimental iPhone Duo layout.

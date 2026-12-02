@@ -279,7 +279,12 @@ export function mediaSnapshot(v: HTMLVideoElement, hls?: Hls | null) {
     visible: getComputedStyle(v).visibility !== "hidden" && v.getClientRects().length > 0 };
 }
 
-export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null>, hlsRef: RefObject<Hls | null>, context: Data) {
+export function usePlayerDiagnostics(
+  videoRef: RefObject<HTMLVideoElement | null>,
+  hlsRef: RefObject<Hls | null>,
+  context: Data & { active: boolean },
+  sampleVideoFrames: boolean,
+) {
   const id = useRef<string>("");
   if (!id.current) id.current = `player-${++nextPlayer}`;
   const current = useRef(context); current.current = context;
@@ -309,6 +314,13 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
     const v = videoRef.current;
     if (!v) return;
     let frame: number | undefined;
+    let sampledFrame: number | undefined;
+    let lastVideoFrame: { at: number; mediaTime: number; presentedFrames: number } | null = null;
+    const resetVideoFrames = () => {
+      if (sampledFrame != null) v.cancelVideoFrameCallback?.(sampledFrame);
+      sampledFrame = undefined;
+      lastVideoFrame = null;
+    };
     let lastHeartbeat = 0;
     let timeoutReported = 0;
     const emit = (event: string, data: Data = {}) => {
@@ -323,6 +335,7 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
       pending.current = null;
     };
     const onEvent = (e: Event) => {
+      if (e.type === "loadstart" || e.type === "emptied") resetVideoFrames();
       if (!playbackLogEnabled()) return;
       const p = pending.current;
       if (e.type === "seeking" && p) p.seeks++;
@@ -345,22 +358,46 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
     const stateChange = () => { if (playbackLogEnabled()) emit("player.snapshot"); else pending.current = null; };
     const unsubscribe = subscribe(stateChange);
     const heartbeat = setInterval(() => {
-      if (!playbackLogEnabled()) return;
+      const logging = playbackLogEnabled();
+      const sample = sampleVideoFrames && logging && current.current.active && !document.hidden && !v.paused && !v.ended;
+      if (!sample) resetVideoFrames();
+      if (!logging) return;
+      if (sample && sampledFrame == null) {
+        // Keep only one pending sample even if video frames stop arriving.
+        sampledFrame = v.requestVideoFrameCallback?.((at, metadata) => {
+          sampledFrame = undefined;
+          lastVideoFrame = { at, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
+        });
+      }
       const p = pending.current;
       if (p && performance.now() - p.start > 8000 && timeoutReported !== p.id) {
         timeoutReported = p.id;
         emit("seek.timeout", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start) });
       }
-      if (performance.now() - lastHeartbeat >= 5000) { lastHeartbeat = performance.now(); emit("player.heartbeat"); }
+      const now = performance.now();
+      if (now - lastHeartbeat < 5000) return;
+      lastHeartbeat = now;
+      const quality = sample ? v.getVideoPlaybackQuality?.() : undefined;
+      const decoded = sample ? (v as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount : undefined;
+      emit("player.heartbeat", sample ? {
+        frame_callback_supported: typeof v.requestVideoFrameCallback === "function",
+        frame_media_time: lastVideoFrame ? round(lastVideoFrame.mediaTime) : null,
+        frame_presented_count: lastVideoFrame?.presentedFrames ?? null,
+        frame_age_ms: lastVideoFrame ? Math.round(now - lastVideoFrame.at) : null,
+        total_video_frames: quality?.totalVideoFrames ?? null,
+        dropped_video_frames: quality?.droppedVideoFrames ?? null,
+        webkit_decoded_frames: decoded ?? null,
+      } : undefined);
     }, 1000);
     emit("player.mount");
     return () => {
       emit("player.unmount");
       events.forEach(event => v.removeEventListener(event, onEvent));
       clearInterval(heartbeat); unsubscribe();
+      resetVideoFrames();
       if (frame != null) v.cancelVideoFrameCallback?.(frame);
     };
-  }, []);
+  }, [sampleVideoFrames]);
   useEffect(() => { trace("player.context"); }, [context.active, context.view, context.video_id, context.episode, context.resource]);
   return { trace, requestSeek };
 }

@@ -51,7 +51,11 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    inset，清零 content inset/offset，并在 80ms、350ms 再应用一次，避免首帧
    `viewport-fit=cover` 提交前的 47+34pt 空白带；运行期窗口尺寸或朝向变化（`nudge_frame = false`
    且 `frame != target_frame`）时单次直设 `view.setFrame(target_frame)`，不再执行 `-1pt` 缩高再恢复的二次布局，防止旋转或折叠切换瞬时撕裂；同时把窗口尺寸、非对称 `safeAreaInsets` 与（iOS 27+
-   经 `respondsToSelector:` 探测的）`verticalBarEdge` 同步给 `window.__HG_IOS_DUO__`，`request_orientation` 横屏请求掩码为 `UIInterfaceOrientationMaskLandscape`（`24`）。在 iOS 端由 [`iosDuo.ts`](../../src/shared/lib/iosDuo.ts) 按原生几何、`viewport.segments` 与非平板尺寸门自动识别 iPhone Duo 并启用适配（设置页不再提供实验性开关；iPad 与常规直板 iPhone 自动排除，零样式与行为影响）：前端在尺寸变化时防抖调 `sync_ios_layout` 重同步边界，在外屏竖屏／横屏、内屏展开与 Split View 下把悬浮玻璃导航居中嵌入对应侧边安全带（纯图标竖胶囊＋独立搜索圆钮，满屏铺底且不与 `--sar` 二次缩进），播放页点赞／收藏／评论／更多列同步嵌入该侧边安全带并置于竖向胶囊上方（内屏横屏同样保留数值计数与透明风格，外屏横屏维持 36px 紧凑图标）、锁屏／解锁按钮互换至原视频画布内侧锚点，内屏竖屏无侧边状态栏时回归底部横栏；Android `MainActivity` 通过 `__HG_ANDROID__.setOrientation` / `setImmersive` 与 `onConfigurationChanged` 同步系统方向、沉浸栏与安全区。
+   经 `respondsToSelector:` 探测的）`verticalBarEdge` 同步给 `window.__HG_IOS_DUO__`，`request_orientation` 横屏请求掩码为 `UIInterfaceOrientationMaskLandscape`（`24`）。在 iOS 端由 [`iosDuo.ts`](../../src/shared/lib/iosDuo.ts) 先排除 iPad（含使用桌面网站标识的 iPad），再按原生窗口几何、`viewport.segments` 与屏幕比例识别 iPhone Duo。iPad 全屏或窄分屏均使用常规布局。
+   前端在尺寸变化时防抖调 `sync_ios_layout` 重同步边界。Duo 外屏竖屏／横屏、内屏展开与分屏时，悬浮玻璃导航居中嵌入对应侧边安全带（纯图标竖胶囊＋独立搜索圆钮，满屏铺底且不与 `--sar` 二次缩进），播放页点赞／收藏／评论／更多列同步嵌入该侧边安全带并置于竖向胶囊上方（内屏横屏同样保留数值计数与透明风格，外屏横屏维持 36px 紧凑图标）、锁屏／解锁按钮互换至原视频画布内侧锚点，内屏竖屏无侧边状态栏时回归底部横栏；Android `MainActivity` 通过 `__HG_ANDROID__.setOrientation` / `setImmersive` 与 `onConfigurationChanged` 同步系统方向、沉浸栏与安全区。
+   iOS 27.1 起，[`ios_duo_fold.m`](../../src-tauri/src/ios_duo_fold.m) 在 WKWebView 上用透明观察视图读取 UIKit 的活动折痕区域。
+   只把横贯当前视口的折痕及两侧边界传给前端，窗口尺寸不变也能更新。完全展开时清空原生折痕；
+   无原生支持时沿用 WebKit 的视口分段与原有尺寸判断。
 2. 默认关闭 WKWebView 的文本交互和链接预览，消除长按快进时的系统放大镜/预览；输入框聚焦时
    前端调 `set_text_interaction(true)`，失焦再关闭。这个开关是 UIKit 级别的，不能用 CSS 替代。
 3. `VideoSurface` 在 iOS 上不使用 `hg://`，而是先调 `media_http_origin()`。后端在第一次请求时

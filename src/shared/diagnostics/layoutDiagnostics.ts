@@ -1,4 +1,5 @@
 import { logLine, platform } from "../api/api";
+import { resolveIosDuoLayout } from "../lib/iosDuo";
 import { tracePlayback } from "./playbackDiagnostics";
 
 /* 只测量 iOS 视口几何；探针读完立即移除，不修改页面尺寸或滚动位置。 */
@@ -26,7 +27,9 @@ export function installLayoutDiagnostics() {
       probe.style.height = "100dvh";
       const dvh = n(probe.getBoundingClientRect().height);
       const vv = window.visualViewport;
+      const { pose, splitMode, hingeGap } = resolveIosDuoLayout(true);
       const data = {
+        duo: { pose, split_mode: splitMode, hinge_gap: hingeGap },
         screen: { width: screen.width, height: screen.height, available_width: screen.availWidth, available_height: screen.availHeight, angle: screen.orientation?.angle ?? 0 },
         window: { width: innerWidth, height: innerHeight, outer_width: outerWidth, outer_height: outerHeight, dpr: devicePixelRatio, scroll_x: n(scrollX), scroll_y: n(scrollY) },
         visual_viewport: vv ? { width: n(vv.width), height: n(vv.height), offset_top: n(vv.offsetTop), offset_left: n(vv.offsetLeft), page_top: n(vv.pageTop), page_left: n(vv.pageLeft), scale: n(vv.scale) } : null,
@@ -50,6 +53,7 @@ export function installLayoutDiagnostics() {
   window.addEventListener("resize", () => schedule("resize"));
   window.visualViewport?.addEventListener("resize", () => schedule("visualViewport.resize"));
   window.addEventListener("orientationchange", () => schedule("orientationchange"));
+  window.addEventListener("hg:ios-duo-metrics", () => schedule("duo.metrics"));
   window.addEventListener("pageshow", () => schedule("pageshow"));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") schedule("visible");
