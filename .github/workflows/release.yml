@@ -297,7 +297,7 @@ jobs:
   macos:
     name: macOS (universal dmg)
     needs: [preflight]
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     if: >-
       github.event_name != 'workflow_dispatch' ||
@@ -309,6 +309,15 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.quick && '4' || '1' }}
     steps:
       - uses: actions/checkout@v7
+      - name: 切换至最新 Xcode 27 SDK
+        shell: bash
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -E '/Xcode_[0-9]+(\.[0-9]+)?\.app$' | sort -V | tail -1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
       - name: 版本号对齐 tag
         shell: bash
         run: node scripts/set-version.mjs "${{ needs.preflight.outputs.version }}"
@@ -321,7 +330,7 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          key: macos
+          key: macos-xcode27
       - name: 配置桌面更新公钥
         if: needs.preflight.outputs.updater_mode != 'off'
         env:
@@ -379,7 +388,7 @@ jobs:
   ios:
     name: iOS (unsigned ipa)
     needs: [preflight]
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     if: >-
       github.event_name != 'workflow_dispatch' ||
@@ -391,6 +400,15 @@ jobs:
       APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
     steps:
       - uses: actions/checkout@v7
+      - name: 切换至最新 Xcode 27 SDK
+        shell: bash
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -E '/Xcode_[0-9]+(\.[0-9]+)?\.app$' | sort -V | tail -1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
       - name: 版本号对齐 tag
         shell: bash
         run: node scripts/set-version.mjs "${{ needs.preflight.outputs.version }}"
@@ -403,13 +421,21 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          key: ios
+          key: ios-xcode27
       - uses: ./.github/actions/setup-ios-project
       - name: 构建并打包 ipa
         shell: bash
         env:
           APP_VERSION: ${{ needs.preflight.outputs.version }}
-        run: bash scripts/build-ios-unsigned.sh "$APP_VERSION"
+        run: |
+          bash scripts/build-ios-unsigned.sh "$APP_VERSION"
+          TMP_PLIST="$(mktemp)"
+          unzip -p "artifacts/HGhubX_${APP_VERSION}_ios.ipa" "Payload/*.app/Info.plist" > "$TMP_PLIST"
+          echo "=== Packaged IPA Info.plist ==="
+          /usr/libexec/PlistBuddy -c "Print :DTSDKName" "$TMP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :DTXcode" "$TMP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$TMP_PLIST" 2>/dev/null || true
+          rm -f "$TMP_PLIST"
       - uses: actions/upload-artifact@v7
         with:
           name: ios
