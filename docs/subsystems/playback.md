@@ -114,7 +114,10 @@
   DirectComposition MPO 硬件叠加层黑屏（#270）。桌面闲置隐藏（`.player-root.is-idle`）同时淡出
   控制条、社交栏、左下信息、上下切换按钮与上下文页左上角标题栏（`.desktop-context-header`），
   并把媒体容器内的鼠标指针设为 `cursor: none`，移动鼠标由 `wake()` 恢复；锁定
-  （`.player-root.is-locked`）同样隐藏左上角标题栏的按钮与文字。桌面原生/回退全屏由
+  （`.player-root.is-locked`、Feed `chromeIdle` 纳入 `controlsLocked` 及内嵌 `Player`
+  隐藏 `.player-inline-controls`）同样立即隐藏上下切换按钮、顶底遮罩／进度条／全屏控制行
+  与上下文页左上角标题栏，并保持桌面光标可用；`PlaybackLock` 锁定后移动端仍仅在轻触时显示解锁钮，
+  桌面与内嵌播放器则在 2.2 秒无交互后自动隐藏解锁钮并在移动鼠标、点击或键盘聚焦时重新显示。桌面原生/回退全屏由
   `useFeedViewport` 的 `fullscreen` 跟踪（不经过 `store.fs`）：进入全屏前先按当前条目重锚
   `scrollTop` 并清掉待定滚动切换，全屏期间 `Feed` 隐藏非当前 `<section>` 并锁死纵向滚动、
   `onScroll` 与重锚 effect 都认 `fs || fullscreen`，避免容器高度变化或 `scrollTop = 0`
