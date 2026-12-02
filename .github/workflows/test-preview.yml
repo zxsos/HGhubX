@@ -354,14 +354,8 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          key: ios
+          key: ios-xcode27
       - uses: ./.github/actions/setup-ios-project
-      - name: 检查 Xcode / iOS SDK 与 UIVerticalBarEdge 枚举
-        shell: bash
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-          grep -rn -A 8 "UIVerticalBarEdge" "$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/UIKit.framework/Headers/" || true
       - name: 构建并打包 ipa
         shell: bash
         env:
