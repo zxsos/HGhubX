@@ -20,6 +20,7 @@ const SAMPLE_MS = 1400;
 const MIN_COVERAGE = 0.93;
 const WARM_UP_LIMIT_MS = 500;
 const PIXEL_BUDGET = 1920 * 1080;
+const SAMPLE_RESET_EVENTS = ["pause", "seeking", "waiting", "emptied", "resize", "ratechange"];
 const STRENGTH: Record<EnhanceStrength, number> = { standard: 0.12, strong: 0.16, extreme: 0.20 };
 
 const FRAGMENT = `
@@ -87,7 +88,7 @@ function frameCompletion(gl: GL, gl2: WebGL2RenderingContext | null) {
 
 function createRenderer(canvas: HTMLCanvasElement) {
   const options = { alpha: false, antialias: false, depth: false, stencil: false };
-  const gl2 = canvas.getContext("webgl2", options);
+  const gl2 = canvas.getContext("webgl2", options) as WebGL2RenderingContext | null;
   const gl = gl2 ?? (canvas.getContext("webgl", options) as WebGLRenderingContext | null);
   if (!gl) return null;
   const completion = frameCompletion(gl, gl2);
@@ -233,7 +234,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       window.clearInterval(timer);
       renderer?.dispose();
       canvas.removeEventListener("webglcontextlost", contextLost);
-      for (const event of ["seeking", "waiting", "emptied", "resize", "ratechange"]) video.removeEventListener(event, onReset);
+      for (const event of SAMPLE_RESET_EVENTS) video.removeEventListener(event, onReset);
       document.removeEventListener("visibilitychange", onReset);
     };
     const bypass = (reason: string) => {
@@ -339,7 +340,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       try { render(frame); } catch { bypass("graphics-error"); }
     };
     canvas.addEventListener("webglcontextlost", contextLost);
-    for (const event of ["seeking", "waiting", "emptied", "resize", "ratechange"]) video.addEventListener(event, onReset);
+    for (const event of SAMPLE_RESET_EVENTS) video.addEventListener(event, onReset);
     document.addEventListener("visibilitychange", onReset);
     timer = window.setInterval(() => {
       if (video.seeking || video.paused || document.hidden || video.readyState < 3) return;
