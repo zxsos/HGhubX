@@ -11,10 +11,15 @@ API_AVAILABLE(ios(27.1))
 
 @implementation HGDuoFoldObserver
 
+- (void)updateConstraints {
+    // UIKit invalidates constraints when the reserved regions read here change,
+    // even if the hinge moves without changing the view's bounds.
+    [self publishFold:NO];
+    [super updateConstraints];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // UIKit tracks changes to the reserved regions read during layout,
-    // including when the hinge moves without changing the view's bounds.
     [self publishFold:NO];
 }
 
@@ -86,9 +91,15 @@ void hghubx_observe_duo_fold(void *webview, int refresh) {
         observer.webView = view;
         observer.userInteractionEnabled = NO;
         observer.accessibilityElementsHidden = YES;
-        observer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        observer.translatesAutoresizingMaskIntoConstraints = NO;
         [view addSubview:observer];
-        [observer setNeedsLayout];
+        [NSLayoutConstraint activateConstraints:@[
+            [observer.topAnchor constraintEqualToAnchor:view.topAnchor],
+            [observer.bottomAnchor constraintEqualToAnchor:view.bottomAnchor],
+            [observer.leadingAnchor constraintEqualToAnchor:view.leadingAnchor],
+            [observer.trailingAnchor constraintEqualToAnchor:view.trailingAnchor],
+        ]];
+        [observer setNeedsUpdateConstraints];
         [observer publishFold:YES];
     }
 #else
