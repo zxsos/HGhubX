@@ -109,8 +109,8 @@ export function FeedPlayerShellChrome({
   pickEp, desktopNext, onNext, togglePip, lockControls, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast,
 }: Omit<Props, "clean">) {
-  const { capabilities, platform, iosDuoExperimental } = useStore();
-  const duo = useIosDuoLayout(!isDesktop && platform === "ios" && iosDuoExperimental);
+  const { capabilities, platform } = useStore();
+  const duo = useIosDuoLayout(!isDesktop && platform === "ios");
   const duoSideDockCapable = !isDesktop && !fs && (duo.splitMode === "side-third" || duo.splitMode === "side-half");
   const duoDockedPanelOpen = duoSideDockCapable && active && (panel === "detail" || panel === "episodes" || panel === "comments" || panel === "article");
   const duoSeatedActive = !isDesktop && !fs && active && duo.splitMode === "seated";

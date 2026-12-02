@@ -95,6 +95,12 @@ function readDevicePosture(): string | null {
   }
 }
 
+function isIpadLike(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+}
+
 function matchMediaSafe(query: string): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   try {
@@ -205,8 +211,10 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
     };
   }
 
+  const ipad = isIpadLike();
+
   // Tier 3: Unfolded inner display landscape (~890x626 / ~924x650 pt, ~4:3) -> 2/3 video + 1/3 dock.
-  if (w >= 720 && h >= 480 && w > h && w / h <= 1.85) {
+  if (!ipad && w >= 720 && w < 1000 && h >= 480 && h < 760 && w > h && w / h <= 1.85) {
     return {
       active: true,
       pose: "inner-open",
@@ -222,7 +230,7 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
 
   // Tier 3: Unfolded inner display portrait (~626x890 / ~650x924 pt).
   // Reverts to horizontal bottom bar per HIG unless iOS 27 reports a side vertical bar edge.
-  if (w >= 560 && h >= 720 && h > w && h / w <= 1.85) {
+  if (!ipad && w >= 560 && w < 760 && h >= 720 && h < 1000 && h > w && h / w <= 1.85) {
     return {
       active: true,
       pose: "inner-port",
@@ -237,7 +245,7 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
   }
 
   // Tier 3: Closed outer display portrait (~466x678 / ~470x650 pt, wide ~3:4 passport; excludes narrow slab iPhones >= 1.78).
-  if (w >= 380 && w < 560 && h >= 500 && h < 780 && h > w && h / w <= 1.68) {
+  if (!ipad && w >= 380 && w < 560 && h >= 500 && h < 780 && h > w && h / w <= 1.68) {
     return {
       active: true,
       pose: "outer-port",
@@ -252,7 +260,7 @@ export function resolveIosDuoLayout(enabled: boolean): IosDuoLayout {
   }
 
   // Tier 3: Closed outer display landscape (~650x470 / ~678x466 pt) -> vertical bar compressed on right edge above camera.
-  if (h >= 380 && h < 560 && w >= 500 && w < 780 && w > h && w / h <= 1.68) {
+  if (!ipad && h >= 380 && h < 560 && w >= 500 && w < 780 && w > h && w / h <= 1.68) {
     return {
       active: true,
       pose: "outer-land",

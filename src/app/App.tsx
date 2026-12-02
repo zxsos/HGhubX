@@ -620,9 +620,9 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
 }
 
 function AppBody() {
-  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource, iosDuoExperimental } = useStore();
-  const duo = useIosDuoLayout(platform === "ios" && iosDuoExperimental);
-  useIosDuoRootSync(duo, platform === "ios" && iosDuoExperimental);
+  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource } = useStore();
+  const duo = useIosDuoLayout(platform === "ios");
+  useIosDuoRootSync(duo, platform === "ios");
   const availableTabs = useAvailableTabs();
   const mainRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
@@ -906,8 +906,8 @@ const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "fu
 
 /* ============ 移动端（无壳） ============ */
 function MobileShell() {
-  const { platform, iosDuoExperimental } = useStore();
-  const duo = useIosDuoLayout(platform === "ios" && iosDuoExperimental);
+  const { platform } = useStore();
+  const duo = useIosDuoLayout(platform === "ios");
   const duoSide = duo.active && duo.barEdge !== "bottom";
   const minTop = "12px";
   const minBottom = platform === "android" ? "24px" : duoSide ? "10px" : "16px";

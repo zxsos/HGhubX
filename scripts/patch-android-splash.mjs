@@ -278,8 +278,10 @@ class MainActivity : TauriActivity() {
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -301,6 +303,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -319,6 +322,7 @@ class MainActivity : TauriActivity() {
   private var backWebView: WebView? = null
   private var backRequest = 0L
   private var pendingUpdateInstall = false
+  @Volatile private var orientationToken = 0L
 
   private val activityBackCallback = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
@@ -536,6 +540,42 @@ class MainActivity : TauriActivity() {
         "err:" + (e.message ?: e.javaClass.simpleName)
       }
     }
+
+    @JavascriptInterface
+    fun setOrientation(landscape: Boolean) {
+      if (isFinishing || isDestroyed) return
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        if (landscape) {
+          ++orientationToken
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+          val token = ++orientationToken
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+          window.decorView.postDelayed({
+            if (token == orientationToken && !isFinishing && !isDestroyed) {
+              requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+          }, 450L)
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun setImmersive(enabled: Boolean) {
+      if (isFinishing || isDestroyed) return
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (enabled) {
+          controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+          controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -640,6 +680,14 @@ class MainActivity : TauriActivity() {
     super.onPause()
   }
 
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    val content = findViewById<View>(android.R.id.content) ?: return
+    ViewCompat.requestApplyInsets(content)
+    pushInsets(content)
+    content.postDelayed({ pushInsets(content) }, 80L)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -686,6 +734,7 @@ class MainActivity : TauriActivity() {
     "1de92db074a5045a9edeb0e8ad7f452d4ba473f460c4f05e6f251737c74f4a46",
     "a602deded9803687e68df0b522ca7f92b3980b3344ad9ac3f848055c56ef188e",
     "d508057ff67e11981a7e6603602482db454bc18553bcd1a75dd5b96bd3defdbb",
+    "bbf2fd5a04004233234b80b9250049d711200581041d917962eb9da63a30c28d",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

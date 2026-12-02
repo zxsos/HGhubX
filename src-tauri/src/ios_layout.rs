@@ -104,11 +104,13 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                     || vf.origin.y != target_frame.origin.y
                     || vf.size.width != target_frame.size.width
                     || vf.size.height != target_frame.size.height;
-                if nudge_frame || mismatch {
+                if nudge_frame {
                     let mut nudged = target_frame;
                     nudged.size.height = target_frame.size.height - 1.0;
                     view.setFrame(nudged);
                     view.layoutIfNeeded();
+                    view.setFrame(target_frame);
+                } else if mismatch {
                     view.setFrame(target_frame);
                 }
                 scroll.adjustedContentInsetDidChange();

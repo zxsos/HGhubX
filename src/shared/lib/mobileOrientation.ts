@@ -1,0 +1,40 @@
+import { invoke } from "@tauri-apps/api/core";
+
+type AndroidOrientationBridge = {
+  setOrientation?: (landscape: boolean) => void;
+  setImmersive?: (enabled: boolean) => void;
+};
+
+function androidBridge(): AndroidOrientationBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as Window & { __HG_ANDROID__?: AndroidOrientationBridge }).__HG_ANDROID__;
+}
+
+/**
+ * Request or release landscape screen orientation across iOS, Android, and WebViews.
+ * Preserves the Tauri `set_orientation` IPC command on all platforms so iOS native
+ * geometry requests and browser tests observe the same contract.
+ */
+export function setMobileOrientation(landscape: boolean): void {
+  try {
+    void invoke("set_orientation", { landscape }).catch(() => {});
+  } catch { /* ignore */ }
+  const bridge = androidBridge();
+  if (typeof bridge?.setOrientation === "function") {
+    try { bridge.setOrientation(landscape); } catch { /* ignore */ }
+    return;
+  }
+  if (typeof screen === "undefined") return;
+  try {
+    const orientation = screen.orientation as unknown as { lock?: (o: string) => Promise<void>; unlock?: () => void };
+    if (landscape) orientation?.lock?.("landscape")?.catch(() => {});
+    else orientation?.unlock?.();
+  } catch { /* ignore */ }
+}
+
+/** Synchronize native mobile immersive system-bar visibility during fullscreen playback. */
+export function setMobileImmersive(enabled: boolean): void {
+  const bridge = androidBridge();
+  if (typeof bridge?.setImmersive !== "function") return;
+  try { bridge.setImmersive(enabled); } catch { /* ignore */ }
+}

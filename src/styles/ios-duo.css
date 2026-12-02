@@ -188,6 +188,21 @@ html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .m
   gap: 2px;
 }
 
+/* 内屏横屏（924x650 等 <=680pt 高宽屏）保持与竖屏一致的纯文字计数展示，不被通用横屏矮屏规则藏掉计数与加上黑框 */
+html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobile-video-action-rail > .ios-button {
+  width: auto;
+  height: auto;
+  min-width: 44px;
+  min-height: 44px;
+  gap: 2px;
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobile-video-action-rail > .ios-button > span:last-child {
+  display: block;
+}
+
 html[data-ios-duo-pose="outer-land"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button {
   width: 36px;
   height: 36px;
