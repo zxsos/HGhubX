@@ -251,24 +251,32 @@ html[data-ios-duo-bar-edge="left"] .plat-ios .ios-tab-active .ios-page > .scroll
 }
 
 /* —— 3. 内屏展开 2/3+1/3 与书本半折 1/2+1/2 右侧玻璃停靠面板 —— */
+html[data-ios-duo-split^="side-"] .player-root {
+  --duo-dock-motion: .26s cubic-bezier(.22, 1, .36, 1);
+}
+
 .duo-dock-panel {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  width: 0;
   z-index: 38;
   background: color-mix(in srgb, var(--p-s1) 86%, transparent);
   backdrop-filter: blur(26px) saturate(170%);
   -webkit-backdrop-filter: blur(26px) saturate(170%);
   border-left: 1px solid var(--ios-edge);
   overflow: hidden;
-  transition: width .28s cubic-bezier(.22, 1, .36, 1);
+  box-shadow: -12px 0 36px rgb(0 0 0 / .28);
+  transform: translateX(100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--duo-dock-motion), opacity var(--duo-dock-motion);
 }
 
 .duo-dock-panel.is-open {
-  width: var(--duo-panel-w, clamp(300px, 36%, 390px));
-  box-shadow: -12px 0 36px rgb(0 0 0 / .28);
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .duo-dock-inner {
@@ -363,8 +371,62 @@ html[data-ios-duo-pose="inner-book"] .ios-toast-host {
   max-width: min(360px, 44vw);
 }
 
+/* 「更多」挂载在共享弹层宿主；保留原生状态区、侧栏和折痕的空间。 */
+html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay {
+  --duo-more-left: var(--overlay-sal);
+  --duo-more-right: var(--overlay-sar);
+  --duo-more-start: calc(var(--overlay-gap) + var(--duo-more-left));
+  --duo-more-end: calc(var(--overlay-gap) + var(--duo-more-right));
+  padding: calc(var(--overlay-gap) + var(--overlay-sat)) 0 calc(var(--overlay-gap) + var(--sab));
+}
+html[data-ios-duo-bar-edge="left"] .ios-overlay-sheet.playback-settings-overlay {
+  --duo-more-left: max(68px, var(--overlay-sal));
+}
+html[data-ios-duo-bar-edge="right"] .ios-overlay-sheet.playback-settings-overlay {
+  --duo-more-right: max(68px, var(--overlay-sar));
+}
+/* CSS 兜底旋转 90° 时，视觉侧边对应未旋转容器的上／下边。 */
+html[data-ios-duo-pose] .fs-landscape .ios-overlay-sheet.playback-settings-overlay {
+  --duo-more-start: calc(var(--overlay-gap) + var(--overlay-sat));
+  --duo-more-end: calc(var(--overlay-gap) + var(--sab));
+  padding-top: calc(var(--overlay-gap) + var(--duo-more-right));
+  padding-bottom: calc(var(--overlay-gap) + var(--duo-more-left));
+}
+html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay .ios-dialog {
+  margin-left: var(--duo-more-start);
+  margin-right: var(--duo-more-end);
+  max-width: min(640px, 100% - var(--duo-more-start) - var(--duo-more-end));
+}
+html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog {
+  width: 380px;
+  margin-left: auto;
+  padding-right: 0;
+}
+html[data-ios-duo-pose="inner-book"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer:not(.fs-landscape *) .ios-dialog {
+  max-width: min(100% - var(--duo-more-start) - var(--duo-more-end), var(--duo-panel-w) - var(--duo-more-end));
+}
+html[data-ios-duo-pose] .playback-settings-overlay .playback-settings-header {
+  padding-top: 14px;
+}
+html[data-ios-duo-pose] .playback-settings-overlay .playback-settings-list {
+  padding-bottom: 16px;
+}
+html[data-ios-duo-pose] .playback-settings-overlay .playback-setting-row:has(.playback-setting-size) {
+  flex-wrap: wrap;
+}
+html[data-ios-duo-pose] .playback-settings-overlay .playback-setting-row:has(.playback-setting-size) > .flex-1 {
+  flex-basis: 72px;
+}
+html[data-ios-duo-pose] .playback-settings-overlay .playback-setting-size {
+  width: min(152px, 100%);
+  margin-left: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .duo-dock-panel {
-    transition: none;
+  html[data-ios-duo-split^="side-"] .player-root {
+    --duo-dock-motion: 0s;
+  }
+  html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay.is-open .ios-dialog {
+    animation: none;
   }
 }

@@ -626,7 +626,7 @@ export default function Feed({
 
         <div ref={boxRef} onScroll={onScroll}
           className={`absolute inset-y-0 left-0 no-bar ${fs || fullscreen ? "overflow-hidden" : orientTransition !== "idle" ? "overflow-y-scroll overscroll-y-contain" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}
-          style={{ right: isDesktop && panel ? 372 : duoDocked ? (duo.hingeGap > 0 ? `calc(${duo.dockWidth} + ${duo.hingeGap}px)` : duo.dockWidth) : 0, bottom: duoSeated ? `calc(100% - ${duo.topStageHeight})` : 0, transition: orientTransition !== "idle" ? "none" : "right .3s cubic-bezier(.2,0,0,1), bottom .28s cubic-bezier(.22,1,.36,1)" }}>
+          style={{ right: isDesktop && panel ? 372 : duoDocked ? (duo.hingeGap > 0 ? `calc(${duo.dockWidth} + ${duo.hingeGap}px)` : duo.dockWidth) : 0, bottom: duoSeated ? `calc(100% - ${duo.topStageHeight})` : 0, transition: orientTransition !== "idle" ? "none" : "right var(--duo-dock-motion, .3s cubic-bezier(.2,0,0,1)), bottom .28s cubic-bezier(.22,1,.36,1)" }}>
           {effectiveVideoIds.map((vid, i) => {
             const isActive = i === index;
             const sectionClass = `${(fs || fullscreen) && !isActive ? "hidden" : "relative w-full h-full"} snap-start snap-always overflow-hidden`;
