@@ -766,15 +766,9 @@ async function superResolutionChecks(page, dir) {
   assert.equal(on.active, "block", "Super resolution canvas must be visible when active");
   await page.waitForTimeout(1500);
   assert.equal(await page.locator(".hg-super-resolution-canvas").getAttribute("data-picture-enhancement"), "enhanced", "The supported enhancement path must sustain playback");
-  const captureTime = await page.evaluate(() => {
-    const video = document.querySelector("video");
-    video.pause();
-    return video.currentTime;
-  });
-  await page.waitForTimeout(500);
+  const captureTime = await page.locator("video").evaluate(video => video.currentTime);
   await page.screenshot({ path: join(dir, "super-resolution-on.png") });
   await page.evaluate(() => { document.querySelector("video").style.visibility = "hidden"; });
-  await page.waitForTimeout(150);
   await page.screenshot({ path: join(dir, "super-resolution-canvas-only.png") });
   await page.evaluate(() => { document.querySelector("video").style.visibility = ""; });
 
