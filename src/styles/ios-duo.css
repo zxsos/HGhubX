@@ -158,9 +158,64 @@ html[data-ios-duo-bar-edge="left"] .mobile-feed-bottom-chrome {
   padding-left: max(0px, calc(68px - var(--sal, 0px)));
 }
 
-/* 播放页右侧点赞/收藏/评论列与侧边导航胶囊留足防误触间距 */
-html[data-ios-duo-bar-edge="right"] .mobile-video-action-rail {
-  right: calc(max(var(--sar, 0px), 68px) + 16px);
+/* 播放页右侧点赞/收藏/评论/更多列移入侧边安全带（位于状态环下方、竖向胶囊上方），不遮挡视频画面 */
+html[data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail {
+  right: 0 !important;
+  left: auto;
+  width: max(68px, var(--sar, 68px));
+  bottom: calc(max(18px, var(--sab, 0px) + 12px) + 222px) !important;
+  gap: 8px;
+}
+
+html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail {
+  left: 0 !important;
+  right: auto !important;
+  width: max(68px, var(--sal, 68px));
+  bottom: calc(max(18px, var(--sab, 0px) + 12px) + 222px) !important;
+  gap: 8px;
+}
+
+html[data-ios-duo-pose="outer-land"][data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail,
+html[data-ios-duo-pose="outer-land"][data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail {
+  bottom: calc(max(52px, var(--sab, 0px) + 46px) + 214px) !important;
+  gap: 5px;
+}
+
+html[data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button,
+html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button {
+  min-width: 44px;
+  min-height: 44px;
+  gap: 2px;
+}
+
+html[data-ios-duo-pose="outer-land"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+/* 点赞列移入侧边安全带后，释放视频标题与标签区原本为操作列预留的 84px 右侧宽度 */
+html[data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-meta-copy {
+  padding-right: calc(max(var(--sar, 0px), 68px) + 16px);
+}
+
+html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .mobile-video-meta-copy {
+  padding-left: calc(max(var(--sal, 0px), 68px) + 16px);
+  padding-right: calc(var(--sar, 0px) + 16px);
+}
+
+/* 锁屏 / 解锁按钮与原操作列互换位置：移出侧边安全带，置于视频画布右侧原操作列锚点 */
+html[data-ios-duo-bar-edge="right"] .player-root:not(.fs-landscape):not([data-duo-docked="true"]) .mobile-clean-lock.ios-button,
+html[data-ios-duo-bar-edge="right"] .player-root:not(.fs-landscape):not([data-duo-docked="true"]) [data-playback-unlock] {
+  right: calc(max(var(--sar, 0px), 68px) + 16px) !important;
+  left: auto;
+}
+
+html[data-ios-duo-bar-edge="left"] .player-root:not(.fs-landscape):not([data-duo-docked="true"]) .mobile-clean-lock.ios-button,
+html[data-ios-duo-bar-edge="left"] .player-root:not(.fs-landscape):not([data-duo-docked="true"]) [data-playback-unlock] {
+  left: calc(max(var(--sal, 0px), 68px) + 16px) !important;
+  right: auto !important;
 }
 
 html[data-ios-duo-bar-edge="right"] .feed-mobile-top-tools {
@@ -220,7 +275,8 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
   padding-right: 0;
 }
 .player-root[data-duo-docked="true"] .mobile-video-action-rail {
-  right: 12px;
+  right: 12px !important;
+  width: auto;
 }
 .player-root[data-duo-docked="true"] .feed-mobile-top-tools {
   right: 12px !important;
