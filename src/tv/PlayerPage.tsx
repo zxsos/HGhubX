@@ -8,6 +8,7 @@ import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
 import { useRemoteScope } from "./remote";
 import { TvModal } from "./ui";
+import { usePlaybackPreferences } from "./preferences";
 import { detailContent, failureMessage, playStreams, postParts, videoParts, type TvPart, type TvStreams } from "./player/content";
 import "./player/player.css";
 
@@ -37,6 +38,7 @@ const finiteSeconds = (value: number | undefined) => Number.isFinite(value) ? Ma
 
 export default function PlayerPage({ content, sourceKey, part: initialPart, resumeSeconds = 0, favorite, rate: initialRate = 1, quality: initialQuality = "main", autoNext = true, skipIntroSecs = 0, skipOutroSecs = 0, onFavorite, onProgress, onBack, onMetadata, onPartChange, onPreferencesChange }: Props) {
   const preferences = useContentPreferences();
+  const { pictureEnhancement } = usePlaybackPreferences();
   const key = `${content.kind}:${content.id}`;
   const [part, setPart] = useState(initialPart);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
@@ -364,6 +366,7 @@ export default function PlayerPage({ content, sourceKey, part: initialPart, resu
 
   return <section className="tv-player" data-tv-modal={`player:${key}`} aria-label={`${item.title}播放器`}>
     {!blocked && loaded && mediaSrc && <VideoSurface key={session} ref={video} src={mediaSrc} active={foreground} autoPlay={wanted.current} rate={rate} measurementKey={session}
+      pictureEnhancement={{ enabled: pictureEnhancement, strength: "standard" }}
       diagnosticContext={{ view: "tv_player", content_kind: content.kind, content_id: content.id, part, playback_session: loaded.serial }} className="tv-player-surface"
       onDuration={value => restore(session, value)}
       onTime={value => {

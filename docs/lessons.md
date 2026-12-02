@@ -96,6 +96,7 @@
 | 2026-12-02 | iPad 窄分屏误启用 Duo 导航 | 左右窄分屏被当成 Duo 外屏，导航从底部移到侧边 | iPad 识别只保护屏幕比例分支，分屏与非对称安全区可更早命中 | 在解读窗口尺寸、折痕与安全区前排除 iPad（含桌面网站标识） | [`src/shared/lib/iosDuo.ts`](../src/shared/lib/iosDuo.ts)（常驻回归待核实） |
 | 2026-12-02 | Duo 真机半折未切换播控布局（#373） | 内屏完全展开有竖栏，坐姿半折时视频仍跨过折痕 | 窗口尺寸不必随折痕变化；WebKit 的分段与姿态接口未必启用，原生桥接也未提供折痕 | iOS 27.1 起观察 UIKit 活动折痕，按当前视口中的边界分隔播放与控件，完全展开时清空折痕 | [`src-tauri/src/ios_duo_fold.m`](../src-tauri/src/ios_duo_fold.m)、[`src/shared/lib/iosDuo.ts`](../src/shared/lib/iosDuo.ts)（常驻回归待核实） |
 | 2026-12-02 | Duo 快进后画面增强遮住视频新帧（#373） | 播放进度与声音继续，旧画面停留；Duo 模拟器关闭增强后恢复 | 增强画布没有在快进或输出落后时退回原画，细节增强首次分配目标时也可能覆盖输入纹理绑定 | 先露出原画，限制未完成的增强帧并确认结果仍跟得上播放；分配渲染目标后恢复输入纹理绑定 | [`SuperResolutionCanvas.tsx`](../src/features/playback/SuperResolutionCanvas.tsx)、[`detailUpscaler.ts`](../src/features/playback/detailUpscaler.ts)（常驻回归待核实） |
+| 2026-12-02 | 画面增强能出帧仍严重掉帧（#373） | 音画继续，但增强画面卡顿、抽帧或在原画与增强画面间跳动 | 固定 200 毫秒超时远长于常见视频的单帧间隔，重复试跑会反复更换显示层 | 以实际源帧节奏验证单遍增强持续输出，跟不上时停止本次播放的增强工作。复测需覆盖连续出帧与折叠，不能把首次显示当作流畅性 | [`PictureEnhancementCanvas.tsx`](../src/features/playback/PictureEnhancementCanvas.tsx)、[`scripts/test-playback.mjs`](../scripts/test-playback.mjs)（现有增强场景） |
 
 新回归的追加方式：
 

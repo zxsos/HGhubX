@@ -726,14 +726,21 @@ async function episodeToastChecks(page, dir) {
   return { stageDropped: audit.stageDropped, portraitFlashes: audit.portraitToasts.length, boundaryReplaces: true, rotatedBottom: true, noPortraitEpisodeBadge: true, host: "rotated-stage", pauseHint: { text: pauseHintText, sticky: true, dismissOnResume: true, rotatedBottom: true }, text: (await lastToast.innerText().catch(() => "当前已是最后一集")).trim(), box: lastBox, portraitAfterExit };
 }
 
-// Super resolution is a hidden WebGL2 overlay. It must upscale a low-res
-// source, keep the native video as fallback, and leave no canvas when disabled.
+// The player preference enables the common renderer. The original video is
+// still available when graphics are unavailable or the preference is off.
 
 async function superResolutionChecks(page, dir) {
   // The fixture is a 320x180 HLS stream. The mobile portrait viewport must
   // still upscale it into the overlay instead of silently falling back.
-  await page.addInitScript(() => localStorage.setItem("hghubx_mobile_hold_guide_v2", "1"));
-  await loadPlayer(page, false, "&sr=1");
+  await page.addInitScript(() => {
+    localStorage.setItem("hghubx_mobile_hold_guide_v2", "1");
+    if (new URLSearchParams(location.search).has("picture-enhancement-test")) {
+      localStorage.setItem("hghubx_app_v1", JSON.stringify({ enhanceMode: "detail" }));
+    } else {
+      localStorage.removeItem("hghubx_app_v1");
+    }
+  });
+  await loadPlayer(page, false, "&picture-enhancement-test=1");
   const guideDone = page.locator(".mobile-hold-guide-done").first();
   if (await guideDone.count()) {
     await guideDone.click({ timeout: 5000 }).catch(() => {});
@@ -743,33 +750,26 @@ async function superResolutionChecks(page, dir) {
     video.playbackRate = 1;
     await video.play().catch(() => {});
   });
-  await page.waitForFunction(() => Number(document.querySelector(".hg-super-resolution-canvas")?.dataset.frames || 0) > 0);
+  await page.waitForFunction(() => document.querySelector("canvas[data-picture-enhancement]")?.dataset.pictureEnhancement === "enhanced");
   const on = await page.locator(".hg-super-resolution-canvas").evaluate(canvas => ({
     width: canvas.width,
     height: canvas.height,
-    frames: Number(canvas.dataset.frames),
-    scale: canvas.dataset.scale,
-    cpuMs: Number(canvas.dataset.cpuMs),
-    active: canvas.closest(".hg-super-resolution")?.style.display,
+    active: getComputedStyle(canvas).display,
   }));
   const source = await page.locator("video").evaluate(video => ({ width: video.videoWidth, height: video.videoHeight }));
   const gpu = await page.locator(".hg-super-resolution-canvas").evaluate(canvas => {
-    const gl = canvas.getContext("webgl2");
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
     const info = gl?.getExtension("WEBGL_debug_renderer_info");
     return info ? gl?.getParameter(info.UNMASKED_RENDERER_WEBGL) : "unknown";
   });
   assert.ok(on.width > source.width && on.height > source.height, `Super resolution must upscale: ${JSON.stringify({ source, on })}`);
-  assert.ok(on.frames > 0, "Super resolution must draw real video frames");
   assert.equal(on.active, "block", "Super resolution canvas must be visible when active");
-  const fpsStarted = Date.now();
-  const framesStarted = on.frames;
   await page.waitForTimeout(1500);
-  const framesAfter = await page.locator(".hg-super-resolution-canvas").evaluate(canvas => Number(canvas.dataset.frames));
-  const fps = Math.round(((framesAfter - framesStarted) * 1000) / (Date.now() - fpsStarted) * 10) / 10;
-  await page.evaluate(() => {
+  assert.equal(await page.locator(".hg-super-resolution-canvas").getAttribute("data-picture-enhancement"), "enhanced", "The supported enhancement path must sustain playback");
+  const captureTime = await page.evaluate(() => {
     const video = document.querySelector("video");
     video.pause();
-    video.currentTime = Number.isFinite(video.duration) ? Math.min(6, video.duration * 0.5) : 6;
+    return video.currentTime;
   });
   await page.waitForTimeout(500);
   await page.screenshot({ path: join(dir, "super-resolution-on.png") });
@@ -779,27 +779,27 @@ async function superResolutionChecks(page, dir) {
   await page.evaluate(() => { document.querySelector("video").style.visibility = ""; });
 
   await loadPlayer(page);
-  await page.evaluate(() => {
+  await page.evaluate(time => {
     const video = document.querySelector("video");
     video.pause();
-    video.currentTime = Number.isFinite(video.duration) ? Math.min(6, video.duration * 0.5) : 6;
-  });
+    video.currentTime = time;
+  }, captureTime);
   await page.waitForTimeout(500);
-  assert.equal(await page.locator(".hg-super-resolution-canvas").count(), 0, "The hidden switch must leave native video untouched when off");
+  assert.equal(await page.locator(".hg-super-resolution-canvas").count(), 0, "The playback preference must leave the native video untouched when off");
   await page.screenshot({ path: join(dir, "super-resolution-off.png") });
 
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-      if (type === "webgl2") return null;
+      if (type === "webgl2" || type === "webgl") return null;
       return getContext.call(this, type, ...args);
     };
   });
-  await loadPlayer(page, false, "&sr=1");
-  await page.waitForTimeout(500);
-  assert.equal(await page.locator(".hg-super-resolution-canvas").count(), 0, "Super resolution must fall back when WebGL2 is unavailable");
+  await loadPlayer(page, false, "&picture-enhancement-test=1");
+  await page.waitForFunction(() => document.querySelector("canvas[data-picture-enhancement]")?.dataset.pictureEnhancement === "original");
+  assert.equal(await page.locator(".hg-super-resolution-canvas").isVisible(), false, "The renderer must leave the original video visible without WebGL");
   await page.screenshot({ path: join(dir, "super-resolution-fallback.png") });
-  return { source, on, fps, gpu, fallback: true, cpu_ms: on.cpuMs };
+  return { source, on, gpu, fallback: true };
 }
 
 async function superResolutionQualityChecks(page, dir, variant = "fsr", detailGain = 1, portraitContrast = 0, deblock = 0, grain = 0, faceMask = 0) {

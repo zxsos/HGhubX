@@ -144,10 +144,13 @@
 - 移动端/平板横屏全屏仅在播放页活跃期间由竖屏真实旋转至横屏时自动触发（横屏旋回竖屏自动退出；过滤输入法导致的纯高度收缩）；横屏冷启动、从其他页面切回首页或点开视频时仅同步视口方向基线而不默认进全屏，退出全屏时也仅在进入时曾主动旋转竖屏的情况下才恢复竖屏方向（`useFeedViewport.ts` / `useFsOrientation.ts` / `mobileOrientation.ts`）。`useFeedViewport` 联合监听 `resize`、`orientationchange`、`visualViewport.resize` 与 `matchMedia("(orientation: landscape)")`，在旋转／形态切换期短暂暂停列表 `scroll-snap` 与面板位置过渡（`data-orient-transition`）并以 `useLayoutEffect` 在绘制前结合 `ResizeObserver` 立即按 `idxRef.current * clientHeight`（全屏为 `0`）重锚 `scrollTop`，绝不在旋转回调中用 `scrollTop / clientHeight` 反算 `index`，防止非首条视频自动或手动切横屏时跳到其他视频或产生布局撕裂（#337）。iOS 端在自动识别到 iPhone Duo 后（[`iosDuo.ts`](../../src/shared/lib/iosDuo.ts) / [`DuoSeatedDeck.tsx`](../../src/features/feed/DuoSeatedDeck.tsx)），外屏展开至 7.58" 内屏或内屏横竖转屏不强制锁全屏、合回外屏自动收起停靠面板且复用同一 `<video>` 不断流；内屏全开打开「详情／选集／评论」右侧停靠约 1/3、书本半折（`horizontal-viewport-segments: 2`）扩宽至 1/2 对齐中折痕；坐姿半折（`vertical-viewport-segments: 2`）切为上半屏纯视频＋下半屏深色播控与面板台。
 - Duo 内屏的右侧面板保持固定内容宽度，开合与视频区域同步；收起时内容随面板退场，但立即停止接收点按和返回操作。旋转或开启系统「减少动态效果」时不播放侧栏过渡。「更多」中的「播放设置」仍是独立弹层，避开系统安全区与侧栏，书本半折时留在折痕右侧；窄栏中的「画面尺寸」可换行，设置列表可滚动。
 - Duo 原生折痕区域优先于 WebKit 信号。横向折痕启用上屏视频和下屏播控，竖向折痕保留左右布局；画面和控件使用折痕的实际边界。iOS 开启「播放诊断日志」后，前台播放心跳额外记录视频帧提交、解码（若系统提供）与掉帧计数；布局日志记录 Duo 姿态。帧回调只能证明视频帧已提交给合成器，最终画面以真机录屏为准。
-- 「画面增强」由 [`SuperResolutionCanvas`](../../src/features/playback/SuperResolutionCanvas.tsx) 叠在原视频上。
-  快进、画布尺寸变化或增强追不上播放时先显示原画。每次只提交一帧增强，待 GPU 完成且帧时间仍符合播放进度时再显示；
-  单帧耗时超过 200 毫秒则留出 1 秒恢复时间。细节增强连续两帧超时后，当前播放改用较轻的增强，
-  播放器重新启用时按用户的增强偏好尝试。此过程不改变播放进度、倍速或暂停状态。
+- 标准版与 TV 的「画面增强」共用 [`PictureEnhancementCanvas`](../../src/features/playback/PictureEnhancementCanvas.tsx)，
+  每帧仅执行一次自适应锐化，低分辨率同时适度放大。启用时先显示原画，根据视频的实际帧率采样，增强输出持续跟上才显示增强画面。
+  WebGL 2 用同步对象，WebGL 1 用可用的异步查询扩展，每次最多提交一帧。缺少可靠的视频帧回调或 GPU 完成信号、
+  遇到纹理错误或跟不上播放时，当前播放会话只显示原画并停止增强工作。回退跨旋转、折叠、快进和暂时失活保留，
+  切集或用户主动关闭再开启可重新判定。尺寸只按源视频分配，折叠和旋转由显示端适配。
+  Linux WebKitGTK 沿用原画，避开该宿主已有的硬件视频取帧兼容问题。标准版强度控制锐化幅度，TV 使用标准强度。
+  这些变化只影响画面输出，本地播放诊断可记录增强启用、回退及其原因。
 - 手动点「全屏」与系统旋转都以已经激活的剧集为锚点，不提交旋转、回弹或尚未落定的列表滑动
   （#350、#337）。进出移动沉浸全屏与桌面窗口全屏都会取消待定切剧；Windows 仍走原生窗口全屏，
   只展示当前条目（#270）。全屏以外，几何和目标条目都稳定的列表滑动仍可切剧。
