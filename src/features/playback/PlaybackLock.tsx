@@ -1,5 +1,5 @@
 import { Button } from "../../shared/ui/ios/controls";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { ILockF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -18,14 +18,40 @@ export default function PlaybackLock({
   hideUnlockUntilTapped?: boolean;
 }) {
   const [nudge, setNudge] = useState(false);
+  const [revealed, setRevealed] = useState(() => !hideUnlockUntilTapped);
   const nudgeTimer = useRef(0);
-  const pulse = (notify = false) => {
+  const revealTimer = useRef(0);
+  const holdVisible = useRef(false);
+
+  const scheduleHide = useCallback((ms = 2200) => {
+    window.clearTimeout(revealTimer.current);
+    if (holdVisible.current) return;
+    revealTimer.current = window.setTimeout(() => setRevealed(false), ms);
+  }, []);
+
+  const reveal = useCallback((ms = 2200) => {
+    setRevealed(true);
+    scheduleHide(ms);
+  }, [scheduleHide]);
+
+  const pulse = useCallback((notify = false) => {
     setNudge(true);
     if (notify) onBlocked?.();
     window.clearTimeout(nudgeTimer.current);
     // Match the screen-lock toast lifetime so the unlock affordance disappears with the hint.
     nudgeTimer.current = window.setTimeout(() => setNudge(false), hideUnlockUntilTapped ? 2200 : 1200);
-  };
+    if (!hideUnlockUntilTapped) reveal(2200);
+  }, [hideUnlockUntilTapped, onBlocked, reveal]);
+
+  useEffect(() => {
+    if (!active || hideUnlockUntilTapped) {
+      window.clearTimeout(revealTimer.current);
+      setRevealed(!hideUnlockUntilTapped);
+      return;
+    }
+    reveal(2200);
+    return () => window.clearTimeout(revealTimer.current);
+  }, [active, hideUnlockUntilTapped, reveal]);
 
   useEffect(() => {
     if (!active) return;
@@ -50,15 +76,21 @@ export default function PlaybackLock({
       removeBack();
       window.removeEventListener("keydown", block, true);
     };
-  }, [active]);
+  }, [active, pulse]);
 
   const rightInset = playbackLockRightInset(rotated, immersive);
+  const showUnlock = hideUnlockUntilTapped ? nudge : (revealed || nudge);
 
   return <div data-playback-lock-shield className="absolute inset-0 z-50" style={{ touchAction: "none" }}
+    onPointerMove={e => { if (!hideUnlockUntilTapped && e.pointerType !== "touch") reveal(2200); }}
     onPointerDown={e => { e.stopPropagation(); pulse(true); }} onClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
-    {(!hideUnlockUntilTapped || nudge) && (
+    {showUnlock && (
       <Button type="button" data-playback-unlock aria-label={tr("解锁屏幕")} title={tr("解锁屏幕")} aria-pressed
         style={{ right: rightInset }}
+        onPointerEnter={() => { holdVisible.current = true; window.clearTimeout(revealTimer.current); }}
+        onPointerLeave={() => { holdVisible.current = false; if (!hideUnlockUntilTapped) scheduleHide(1200); }}
+        onFocus={() => { holdVisible.current = true; window.clearTimeout(revealTimer.current); }}
+        onBlur={() => { holdVisible.current = false; if (!hideUnlockUntilTapped) scheduleHide(1200); }}
         onPointerDown={e => e.stopPropagation()}
         onClick={onUnlock} className={`playback-unlock absolute top-1/2 -translate-y-1/2 w-11 h-11 rounded-full flex items-center justify-center ${nudge ? "is-nudged" : ""}`}>
         <ILockF size={19} />

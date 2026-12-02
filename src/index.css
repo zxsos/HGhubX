@@ -326,7 +326,9 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .player-root.is-locked .desktop-controls,
 .player-root.is-locked .desktop-video-meta,
 .player-root.is-locked .desktop-social,
-.player-root.is-locked .desktop-context-header { visibility: hidden; }
+.player-root.is-locked .desktop-browse-inline,
+.player-root.is-locked .desktop-context-header,
+.player-root.is-locked .mobile-idle-chrome { visibility: hidden; }
 .desktop-control-row { display: flex; align-items: center; gap: 5px; height: 38px; }
 .player-control {
   height: 32px; min-width: 32px; padding: 0 8px; border-radius: 7px;
