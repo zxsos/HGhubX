@@ -88,7 +88,7 @@ function frameCompletion(gl: GL, gl2: WebGL2RenderingContext | null) {
 function createRenderer(canvas: HTMLCanvasElement) {
   const options = { alpha: false, antialias: false, depth: false, stencil: false };
   const gl2 = canvas.getContext("webgl2", options);
-  const gl = gl2 ?? canvas.getContext("webgl", options);
+  const gl = gl2 ?? (canvas.getContext("webgl", options) as WebGLRenderingContext | null);
   if (!gl) return null;
   const completion = frameCompletion(gl, gl2);
   if (!completion) return null;
@@ -144,21 +144,24 @@ function createRenderer(canvas: HTMLCanvasElement) {
   let width = 0;
   let height = 0;
   return {
-    draw(video: HTMLVideoElement, power: EnhanceStrength) {
+    draw(video: HTMLVideoElement, power: EnhanceStrength, validateUpload = false) {
       const w = video.videoWidth;
       const h = video.videoHeight;
-      if (width !== w || height !== h) {
+      const resized = width !== w || height !== h;
+      if (resized) {
         const scale = Math.min(1.5, Math.sqrt(PIXEL_BUDGET / (w * h)));
         canvas.width = Math.round(w * scale);
         canvas.height = Math.round(h * scale);
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        if (gl.getError() !== gl.NO_ERROR) throw new Error("Picture enhancement texture unavailable");
         gl.uniform2f(texel, 1 / w, 1 / h);
         width = w;
         height = h;
       } else {
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      }
+      if ((resized || validateUpload) && gl.getError() !== gl.NO_ERROR) {
+        throw new Error("Picture enhancement texture unavailable");
       }
       gl.uniform1f(strength, STRENGTH[power]);
       completion.begin();
@@ -207,6 +210,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     let late = 0;
     let warming = false;
     let suspended = false;
+    let resumedAt = 0;
     let previousMediaTime = -1;
     let lastSubmissionTime = 0;
     let lastSubmissionVideoTime = 0;
@@ -240,7 +244,10 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     };
     const contextLost = () => bypass("context-lost");
     const onReset = () => {
-      if (pendingAt !== null) suspended = true;
+      if (pendingAt !== null) {
+        suspended = true;
+        resumedAt = 0;
+      }
       reset();
     };
     if (typeof video.requestVideoFrameCallback !== "function") {
@@ -277,7 +284,8 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         if (frameCount < 6 || !video.videoWidth || !video.videoHeight) return;
         frameMs = elapsed / frameCount;
       }
-      if (!probeAt) {
+      const firstProbeFrame = !probeAt;
+      if (firstProbeFrame) {
         if (video.videoWidth * video.videoHeight > PIXEL_BUDGET) {
           bypass("resolution-budget");
           return;
@@ -314,7 +322,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         bypass("resolution-budget");
         return;
       }
-      renderer?.draw(video, options.current.strength);
+      renderer?.draw(video, options.current.strength, firstProbeFrame);
       pendingAt = now;
       lastSubmissionTime = now;
       lastSubmissionVideoTime = video.currentTime;
@@ -330,9 +338,6 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     const drawFrame = (_: number, frame: VideoFrameCallbackMetadata) => {
       try { render(frame); } catch { bypass("graphics-error"); }
     };
-    // Schedule the guarded callback for the entire lifetime, including after a reset.
-    const schedule = () => { callback = video.requestVideoFrameCallback(drawFrame); };
-
     canvas.addEventListener("webglcontextlost", contextLost);
     for (const event of ["seeking", "waiting", "emptied", "resize", "ratechange"]) video.addEventListener(event, onReset);
     document.addEventListener("visibilitychange", onReset);
@@ -340,14 +345,15 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       if (video.seeking || video.paused || document.hidden || video.readyState < 3) return;
       const limit = warming ? WARM_UP_LIMIT_MS : Math.max(90, 3 * frameMs);
       const now = performance.now();
-      if (pendingAt !== null && now - pendingAt > limit) {
+      if (suspended && !resumedAt) resumedAt = now;
+      if (pendingAt !== null && now - (suspended ? resumedAt : pendingAt) > limit) {
         bypass("missing-frame-completion");
       } else if (enhanced && now - lastSubmissionTime > limit &&
                  video.currentTime - lastSubmissionVideoTime > limit * Math.max(1, video.playbackRate) / 1000) {
         bypass("stale-frame-output");
       }
     }, 50);
-    schedule();
+    callback = video.requestVideoFrameCallback(drawFrame);
     return stop;
   }, [session, videoRef]);
 
