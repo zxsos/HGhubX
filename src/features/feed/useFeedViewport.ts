@@ -10,6 +10,7 @@ import type { VideoHandle } from "../playback";
 import type { Detail } from "../../shared/api/types";
 import type { Toast } from "../../shared/model/store";
 import { resolveFullscreenEpisodeSwipe } from "./fullscreenEpisodeSwipe";
+import { resolveIosDuoLayout, useIosDuoLayout } from "../../shared/lib/iosDuo";
 import { tr } from "../../shared/i18n";
 
 export type PinchState = { d0: number; mx0: number; my0: number; s0: number; x0: number; y0: number };
@@ -30,6 +31,7 @@ type Args = {
   active: boolean;
   isItemAllowed: (id: number | undefined) => boolean;
   isDesktop: boolean;
+  iosDuoEnabled: boolean;
   fs: boolean;
   setFs: (v: boolean) => void;
   setClean: (v: boolean) => void;
@@ -48,7 +50,7 @@ type Args = {
 
 export function useFeedViewport({
   playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active, isItemAllowed,
-  isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap, setEpMap, details, canSelectEpisodes, setPanel, onNearEnd, toast,
+  isDesktop, iosDuoEnabled, fs, setFs, setClean, paused, wake, swipeEp, epMap, setEpMap, details, canSelectEpisodes, setPanel, onNearEnd, toast,
 }: Args) {
   const [position, setPosition] = useState(() => ({ id: videoIds[startIndex], index: startIndex }));
   const index = useMemo(() => {
@@ -95,6 +97,9 @@ export function useFeedViewport({
     isLand: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
   });
   const forcedOrientationRef = useRef(false);
+  const duo = useIosDuoLayout(!isDesktop && iosDuoEnabled);
+  const duoRef = useRef(duo);
+  duoRef.current = duo;
   /* 进出全屏过渡期多次续播，防止 iOS 把播放打断 */
   const keepAliveTimers = useRef<number[]>([]);
   /* 竖屏下看横屏视频：contain = 完整显示，cover = 放大铺满 */
@@ -145,7 +150,7 @@ export function useFeedViewport({
         boxRef.current.scrollTop = top;
       }
     }
-  }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen]);
+  }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen, duo.pose]);
 
   /* 容器高度变化（横竖屏旋转、进出全屏、地址栏/分屏缩放）时立刻按当前 index 重锚 scrollTop，
      防止浏览器在布局重排期间派发的 scroll 事件拿旧 scrollTop / 新 clientHeight 错切视频（#337）。 */
@@ -483,9 +488,27 @@ export function useFeedViewport({
       const el = document.activeElement as HTMLElement | null;
       const editing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
       const isOrientationEvent = ev?.type === "orientationchange";
+      const prevDuo = duoRef.current;
+      const nextDuo = iosDuoEnabled ? resolveIosDuoLayout(true) : prevDuo;
+      const duoPoseChanged = iosDuoEnabled && prevDuo.pose !== nextDuo.pose;
       viewportRef.current = { w, h, isLand };
-      if (orientationFlipped || heightChanged) suppressScroll(500);
+      if (orientationFlipped || heightChanged || duoPoseChanged) suppressScroll(550);
       setVpLandscape(isLand);
+      if (iosDuoEnabled && prevDuo.isInner && !nextDuo.isInner) {
+        setPanel(null);
+      }
+      if (iosDuoEnabled && nextDuo.pose === "inner-seated") {
+        if (fsRef.current) {
+          fsRef.current = false;
+          setFs(false);
+        }
+        keepAlive();
+        return;
+      }
+      if (iosDuoEnabled && (nextDuo.isInner || prevDuo.isInner)) {
+        if (duoPoseChanged) keepAlive();
+        return;
+      }
       if (!orientationFlipped || !active) return;
       if (isLand && !isOrientationEvent && (!widthChanged || editing)) return;
       if (isLand) {
@@ -501,11 +524,13 @@ export function useFeedViewport({
     };
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("orientationchange", onViewportChange);
+    window.addEventListener("hg:ios-duo-metrics", onViewportChange);
     return () => {
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("orientationchange", onViewportChange);
+      window.removeEventListener("hg:ios-duo-metrics", onViewportChange);
     };
-  }, [isDesktop, active, suppressScroll, setClean, setFs, keepAlive, wake]);
+  }, [isDesktop, iosDuoEnabled, active, suppressScroll, setClean, setFs, setPanel, keepAlive, wake]);
 
   /* 页面重新变为活跃时仅同步视口方向基线，不自动切换全屏，
      确保横屏进入或从其他页面切回首页时保持常规界面，同时为后续旋转提供准确基线。 */
@@ -552,7 +577,7 @@ export function useFeedViewport({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [boxRef, active, fs, fullscreen, vpLandscape, index, suppressScroll]);
+  }, [boxRef, active, fs, fullscreen, vpLandscape, duo.pose, index, suppressScroll]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -571,6 +596,7 @@ export function useFeedViewport({
     renderIndex,
     fullscreen,
     vpLandscape,
+    duo,
     portraitFit,
     setPortraitFit,
     onScroll,

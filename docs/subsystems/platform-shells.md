@@ -16,7 +16,10 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   `media_http_origin`、`allowed_dev_host`、`allowed_frontend_origin`、`run()` 的
   `on_page_load`/`setup`、`generate_handler!`。
 - iOS 布局与方向：[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `apply()`、
-  `set_text_interaction_on_webview()`、`request_orientation()`；原生媒体服务：
+  `set_text_interaction_on_webview()`、`request_orientation()`（双向横屏掩码 `24`），以及 Tauri 命令
+  `sync_ios_layout`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)）；前端实验性
+  iPhone Duo 姿态与悬浮竖栏布局在 [`src/shared/lib/iosDuo.ts`](../../src/shared/lib/iosDuo.ts) 与
+  [`src/styles/ios-duo.css`](../../src/styles/ios-duo.css)；原生媒体服务：
   [`src-tauri/src/ios_media_http.rs`](../../src-tauri/src/ios_media_http.rs) 的 `origin()`、
   `start()`、`Endpoint`、`parse_request()`、`app_origin()`、`MAX_CONNECTIONS`。
 - macOS 标题栏：[`src-tauri/src/macos_titlebar.rs`](../../src-tauri/src/macos_titlebar.rs) 的
@@ -46,7 +49,9 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 
 1. `on_page_load(Finished)` 调 `ios_layout::apply()`：关闭 `UIScrollView` 的自动安全区
    inset，清零 content inset/offset，并在 80ms、350ms 再应用一次，避免首帧
-   `viewport-fit=cover` 提交前的 47+34pt 空白带。
+   `viewport-fit=cover` 提交前的 47+34pt 空白带；同时把窗口尺寸、非对称 `safeAreaInsets` 与（iOS 27+
+   经 `respondsToSelector:` 探测的）`verticalBarEdge` 同步给 `window.__HG_IOS_DUO__`。开启设置页仅 iOS
+   可见的「iPhone Duo 适配（实验性）」（`hghubx_app_v1.iosDuoExperimental`，默认 `false`）后，前端在形态变化时防抖调 `sync_ios_layout` 重同步边界，在外屏竖屏／横屏、内屏展开与 Split View 下把悬浮玻璃导航切至对应外缘（纯图标竖胶囊＋独立搜索圆钮，满屏铺底），内屏竖屏回归底部横栏；关闭时零样式与行为影响。
 2. 默认关闭 WKWebView 的文本交互和链接预览，消除长按快进时的系统放大镜/预览；输入框聚焦时
    前端调 `set_text_interaction(true)`，失焦再关闭。这个开关是 UIKit 级别的，不能用 CSS 替代。
 3. `VideoSurface` 在 iOS 上不使用 `hg://`，而是先调 `media_http_origin()`。后端在第一次请求时

@@ -36,6 +36,7 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         return;
     };
     let error_dir = dir.clone();
+    let eval_wv = webview.clone();
     // Tauri dispatches this closure on the main thread while retaining the WKWebView.
     if let Err(error) = webview.with_webview(move |platform| unsafe {
         // WKWebView subclasses UIView; use UIKit's typed geometry methods rather than
@@ -114,6 +115,47 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                 view.setNeedsLayout();
                 view.layoutIfNeeded();
             }
+
+            // Push live window geometry, asymmetric safe-area insets, and (on iOS 27+)
+            // UITraitCollection.verticalBarEdge to JS for experimental iPhone Duo layout.
+            let wf = win.frame();
+            let safe = win.safeAreaInsets();
+            let mut screen_bounds = wf;
+            let screen: Option<Retained<objc2::runtime::AnyObject>> = msg_send![&**win, screen];
+            if let Some(screen) = screen {
+                screen_bounds = msg_send![&*screen, bounds];
+            }
+            let tc: Option<Retained<objc2::runtime::AnyObject>> = msg_send![view, traitCollection];
+            let bar_edge = if let Some(tc) = tc {
+                let sel = objc2::sel!(verticalBarEdge);
+                let responds: objc2::runtime::Bool = msg_send![&*tc, respondsToSelector: sel];
+                if responds.as_bool() {
+                    let edge: isize = msg_send![&*tc, verticalBarEdge];
+                    match edge {
+                        1 => "\"left\"",
+                        2 => "\"right\"",
+                        _ => "null",
+                    }
+                } else {
+                    "null"
+                }
+            } else {
+                "null"
+            };
+            let js = format!(
+                "window.__HG_IOS_DUO__={{winW:{:.2},winH:{:.2},winX:{:.2},screenW:{:.2},screenH:{:.2},topInset:{:.2},bottomInset:{:.2},leftInset:{:.2},rightInset:{:.2},verticalBarEdge:{}}};window.dispatchEvent(new Event('hg:ios-duo-metrics'));",
+                wf.size.width,
+                wf.size.height,
+                wf.origin.x,
+                screen_bounds.size.width,
+                screen_bounds.size.height,
+                safe.top,
+                safe.bottom,
+                safe.left,
+                safe.right,
+                bar_edge,
+            );
+            let _ = eval_wv.eval(&js);
         }
 
         let message = format!(
@@ -160,8 +202,8 @@ pub(crate) fn request_orientation(landscape: bool) {
 
         // iOS 16+ UIWindowScene.requestGeometryUpdateWithPreferences:errorHandler:
         // UIInterfaceOrientationMaskPortrait = 1 << 1 = 2
-        // UIInterfaceOrientationMaskLandscapeRight = 1 << 3 = 8
-        let mask: usize = if landscape { 8 } else { 2 };
+        // UIInterfaceOrientationMaskLandscape = (1 << 3) | (1 << 4) = 24
+        let mask: usize = if landscape { 24 } else { 2 };
         let prefs_cls = objc_getClass(b"UIWindowSceneGeometryPreferencesIOS\0".as_ptr() as *const c_char);
         let app_cls = objc_getClass(b"UIApplication\0".as_ptr() as *const c_char);
         if !prefs_cls.is_null() && !app_cls.is_null() {

@@ -47,7 +47,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const hapticLevel = useHapticLevel();
   const systemFont = useSystemFont();
   const [localeBusy, setLocaleBusy] = useState(false);
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, oledGuard, setOledGuard, iosDuoExperimental, setIosDuoExperimental, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -244,6 +244,14 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
                   </Button>
                 ))}
               </SegmentedControl>
+            </div>}
+            {platform === "ios" && <div className="ios-settings-row">
+              <span className="ios-setting-icon"><ISpark size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("iPhone Duo 适配（实验性）")}</div>
+                <div className="text-[12px] text-mut">{tr("开启后按折叠屏形态切换侧边悬浮导航、分栏与半折播放")}</div>
+              </div>
+              <Toggle desktop on={iosDuoExperimental} onChange={setIosDuoExperimental} label={tr("iPhone Duo 适配（实验性）")} />
             </div>}
             <div className="ios-settings-row flex-wrap">
               <div className="w-full text-[14px] text-on">{tr("启动时打开的页面")}</div>

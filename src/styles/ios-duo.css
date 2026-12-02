@@ -1,0 +1,266 @@
+/* ===================================================================
+   iPhone Duo 实验性适配样式（iOS 27 HIG 满屏铺底 + 悬浮液态玻璃竖栏）
+   仅在 html[data-ios-duo-pose] 激活时生效，关闭开关零样式影响。
+   =================================================================== */
+
+/* —— 1. 悬浮液态玻璃竖向导航栏（外屏竖屏 / 外屏横屏 / 内屏全开 / 书本半折 / Split View） —— */
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav,
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav {
+  inset-inline: auto;
+  top: 0;
+  bottom: 0;
+  width: auto;
+  padding: calc(var(--sat, 0px) + 12px) 10px calc(var(--sab, 0px) + 12px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav {
+  right: var(--sar, 0px);
+  left: auto;
+}
+
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav {
+  left: var(--sal, 0px);
+  right: auto;
+}
+
+/* 外屏横屏（右上圆孔前摄转至右下角）：竖向胶囊在圆孔上方紧贴留白 */
+html[data-ios-duo-pose="outer-land"] .ios-mobile-nav {
+  padding-bottom: calc(var(--sab, 0px) + 42px);
+  gap: 8px;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav .hg-glass,
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .hg-glass {
+  width: 50px;
+  height: auto;
+  margin-inline: 0;
+  padding: 5px;
+  border-radius: 999px;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav .hg-drop,
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .hg-drop {
+  display: none;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav-items,
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav-items {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav .ios-mobile-nav-item,
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .ios-mobile-nav-item {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  gap: 0;
+  border-radius: 999px;
+}
+
+html[data-ios-duo-pose="outer-land"] .ios-mobile-nav .ios-mobile-nav-item {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav .ios-mobile-nav-item > span,
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .ios-mobile-nav-item > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+html[data-ios-duo-bar-edge="right"] .ios-mobile-nav .ios-mobile-nav-item[aria-current="page"],
+html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .ios-mobile-nav-item[aria-current="page"] {
+  background: var(--ios-selected);
+  color: var(--p-primary);
+  box-shadow: inset 0 1px 0 var(--ios-highlight), 0 2px 8px rgb(0 0 0 / .16);
+}
+
+/* 独立圆形搜索玻璃按钮（与 HIG 右下角独立搜索圆钮一致） */
+.ios-duo-search-orb.ios-button {
+  pointer-events: auto;
+  width: 46px;
+  height: 46px;
+  min-width: 46px;
+  min-height: 46px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ios-glass);
+  border: 1px solid var(--ios-edge);
+  box-shadow: var(--ios-shadow);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  color: var(--p-on);
+}
+
+.ios-duo-search-orb.ios-button[aria-current="page"] {
+  background: var(--ios-selected);
+  color: var(--p-primary);
+}
+
+html[data-ios-duo-pose="outer-land"] .ios-duo-search-orb.ios-button {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+}
+
+/* —— 2. 满屏铺底内容在悬浮竖栏一侧的精准避让（不切实心栏，仅避开玻璃胶囊热区） —— */
+html[data-ios-duo-bar-edge="right"] .mobile-feed-bottom-chrome {
+  padding-right: var(--duo-bar-clearance, 64px);
+}
+html[data-ios-duo-bar-edge="left"] .mobile-feed-bottom-chrome {
+  padding-left: var(--duo-bar-clearance, 64px);
+}
+
+html[data-ios-duo-bar-edge="right"] .mobile-video-action-rail {
+  right: calc(var(--sar, 0px) + var(--duo-bar-clearance, 64px) + 6px);
+}
+
+html[data-ios-duo-bar-edge="right"] .feed-mobile-top-tools {
+  right: calc(var(--sar, 0px) + var(--duo-bar-clearance, 64px) + 8px) !important;
+}
+
+html[data-ios-duo-bar-edge="right"] .duo-page-safe-pad {
+  padding-right: calc(var(--sar, 0px) + var(--duo-bar-clearance, 64px));
+}
+html[data-ios-duo-bar-edge="left"] .duo-page-safe-pad {
+  padding-left: calc(var(--sal, 0px) + var(--duo-bar-clearance, 64px));
+}
+
+/* —— 3. 内屏展开 2/3+1/3 与书本半折 1/2+1/2 右侧玻璃停靠面板 —— */
+.duo-dock-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  z-index: 38;
+  background: color-mix(in srgb, var(--p-s1) 86%, transparent);
+  backdrop-filter: blur(26px) saturate(170%);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  border-left: 1px solid var(--ios-edge);
+  overflow: hidden;
+  transition: width .28s cubic-bezier(.22, 1, .36, 1);
+}
+
+.duo-dock-panel.is-open {
+  width: var(--duo-panel-w, clamp(300px, 36%, 390px));
+  box-shadow: -12px 0 36px rgb(0 0 0 / .28);
+}
+
+.duo-dock-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-top: var(--sat, 0px);
+  padding-bottom: var(--sab, 0px);
+}
+
+html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
+  padding-right: calc(var(--sar, 0px) + var(--duo-bar-clearance, 64px));
+}
+
+/* 当面板已停靠展开时，左侧舞台的底部进度条与操作列只需贴舞台自身边缘，不再重复让出右侧导航宽度 */
+.player-root[data-duo-docked="true"] .mobile-feed-bottom-chrome {
+  padding-right: 0;
+}
+.player-root[data-duo-docked="true"] .mobile-video-action-rail {
+  right: 10px;
+}
+.player-root[data-duo-docked="true"] .feed-mobile-top-tools {
+  right: 12px !important;
+}
+
+/* —— 4. 坐姿半折（Seated / Laptop Flex Mode）：上半屏纯视频 + 下半屏深色播控台 —— */
+.duo-seated-deck {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(100% - var(--duo-top-h, 50%) - var(--duo-hinge-gap, 0px));
+  z-index: 36;
+  background: #0b0d12;
+  color: #f8fafc;
+  border-top: 1px solid rgb(255 255 255 / .12);
+  display: flex;
+  flex-direction: column;
+  padding: 10px calc(var(--sar, 0px) + 16px) calc(var(--sab, 0px) + 10px) calc(var(--sal, 0px) + 16px);
+  gap: 8px;
+}
+
+.duo-seated-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.duo-seated-btn.ios-button {
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / .12);
+  border: 1px solid rgb(255 255 255 / .16);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.duo-seated-btn.ios-button.is-active {
+  background: #fff;
+  color: #0b0d12;
+  border-color: #fff;
+}
+
+/* 坐姿半折时上半屏保持纯净观影画面，隐藏冗余底部浮层 */
+.player-root[data-duo-seated="true"] .mobile-feed-bottom-chrome,
+.player-root[data-duo-seated="true"] .mobile-video-action-rail {
+  display: none;
+}
+
+/* —— 5. 书本半折（1/2+1/2）弹窗与 Toast 避开中央物理折痕 —— */
+html[data-ios-duo-pose="inner-book"] .ios-overlay-modal {
+  justify-content: flex-end;
+  padding-right: calc(var(--sar, 0px) + var(--duo-bar-clearance, 64px) + 12px);
+}
+html[data-ios-duo-pose="inner-book"] .ios-overlay-modal .ios-dialog {
+  max-width: min(400px, calc(50% - var(--duo-hinge-gap, 0px) / 2 - 20px));
+}
+html[data-ios-duo-pose="inner-book"] .ios-toast-host {
+  left: 25%;
+  max-width: min(360px, 44vw);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .duo-dock-panel {
+    transition: none;
+  }
+}

@@ -45,6 +45,17 @@ async fn media_http_origin() -> Result<String, String> {
     }
 }
 
+#[tauri::command]
+fn sync_ios_layout(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    if let Some(window) = app.get_webview_window("main") {
+        ios_layout::apply(window.as_ref(), false);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = &app;
+    Ok(())
+}
+
 #[cfg(target_env = "ohos")]
 static OHOS_BACK_INTERCEPT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
@@ -371,6 +382,7 @@ pub fn run() {
             updater::cancel_desktop_update,
             api::update::open_url,
             api::platform::set_orientation,
+            sync_ios_layout,
             api::platform::set_text_interaction,
             api::account::api_login,
             api::account::api_register,

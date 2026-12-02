@@ -1092,6 +1092,10 @@ const en: Record<string, string> = {
   "正在安装更新…": "Installing the update…",
   "重新检查": "Check again",
   "最新版本已变化，请重新检查更新": "The latest version changed. Check again for updates.",
+  "快退 10 秒": "Rewind 10 seconds",
+  "快进 10 秒": "Forward 10 seconds",
+  "iPhone Duo 适配（实验性）": "iPhone Duo layout (experimental)",
+  "开启后按折叠屏形态切换侧边悬浮导航、分栏与半折播放": "Adapt floating side controls, split panels, and half-folded playback on foldable displays",
 };
 
 export default en;

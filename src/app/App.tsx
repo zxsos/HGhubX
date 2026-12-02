@@ -21,6 +21,7 @@ import { IGrid, IGridF, IHome, IHomeF, ISearch, IUser, IUserF } from "../shared/
 import { tr, useLocale } from "../shared/i18n";
 import DemoSourceBanner from "./DemoSourceBanner";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
+import { useIosDuoLayout, useIosDuoRootSync, type DuoBarEdge } from "../shared/lib/iosDuo";
 
 // Local chunks load on first visit; visited tabs stay mounted as before.
 // Feed (+ hls.js) is separated from the initial shell so cold start mounts chrome and
@@ -103,7 +104,7 @@ function sameTabList(a: readonly Tab[], b: readonly Tab[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-function TabBar({ swipe, homeIdle }: { swipe: TabSwipeBridge; homeIdle?: HomeNavIdle | null }) {
+function TabBar({ swipe, homeIdle, duoEdge = "bottom" }: { swipe: TabSwipeBridge; homeIdle?: HomeNavIdle | null; duoEdge?: DuoBarEdge }) {
   const { tab, setTab } = useStore();
   const availableTabs = useAvailableTabs();
   const allItems = [
@@ -112,7 +113,10 @@ function TabBar({ swipe, homeIdle }: { swipe: TabSwipeBridge; homeIdle?: HomeNav
     { key: "category", label: tr("分类"), Icon: IGrid, Active: IGridF },
     { key: "profile", label: tr("我的"), Icon: IUser, Active: IUserF },
   ] as const;
-  const items = allItems.filter(item => availableTabs.includes(item.key));
+  const duoVertical = duoEdge === "right" || duoEdge === "left";
+  const allAvailable = allItems.filter(item => availableTabs.includes(item.key));
+  const searchItem = duoVertical ? allAvailable.find(item => item.key === "search") : undefined;
+  const items = searchItem ? allAvailable.filter(item => item.key !== "search") : allAvailable;
   const tabKeys = items.map(item => item.key);
   const index = Math.max(0, items.findIndex(item => item.key === tab));
   const glassRef = useRef<HTMLDivElement>(null);
@@ -195,6 +199,7 @@ function TabBar({ swipe, homeIdle }: { swipe: TabSwipeBridge; homeIdle?: HomeNav
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (duoVertical) return;
     suppressClickRef.current = false;
     window.clearTimeout(suppressTimerRef.current);
     if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -363,6 +368,19 @@ function TabBar({ swipe, homeIdle }: { swipe: TabSwipeBridge; homeIdle?: HomeNav
         })}
       </div>
     </div>
+    {searchItem && (
+      <Button className="ios-duo-search-orb" aria-label={searchItem.label} aria-current={tab === "search" ? "page" : undefined}
+        onClick={() => {
+          if (tab === "search") {
+            window.dispatchEvent(new Event("hg:search-reset"));
+            return;
+          }
+          swipe.clearSuppress();
+          setTab("search");
+        }}>
+        <ISearch size={20} />
+      </Button>
+    )}
   </nav>;
 }
 
@@ -594,15 +612,17 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
   return (
     <LayerBox hidden={covered} inert={covered} ariaHidden={covered} className="absolute inset-0">
       <div ref={setPaneRef("home")} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || tab !== "home"} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <Home key={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} />}</div>
-      <div ref={setPaneRef("search")} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={paneClass("search")} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <Suspense fallback={<PageLoading />}><Search key={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} /></Suspense>}</div>
-      <div ref={setPaneRef("category")} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={paneClass("category")} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={pageActive && tab === "category" && !swiping} /></Suspense>}</div>
-      <div ref={setPaneRef("profile")} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={paneClass("profile")} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={pageActive && tab === "profile" && !swiping} /></Suspense>}</div>
+      <div ref={setPaneRef("search")} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <Suspense fallback={<PageLoading />}><Search key={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} /></Suspense>}</div>
+      <div ref={setPaneRef("category")} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={pageActive && tab === "category" && !swiping} /></Suspense>}</div>
+      <div ref={setPaneRef("profile")} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={pageActive && tab === "profile" && !swiping} /></Suspense>}</div>
     </LayerBox>
   );
 }
 
 function AppBody() {
-  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource } = useStore();
+  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource, iosDuoExperimental } = useStore();
+  const duo = useIosDuoLayout(platform === "ios" && iosDuoExperimental);
+  useIosDuoRootSync(duo, platform === "ios" && iosDuoExperimental);
   const availableTabs = useAvailableTabs();
   const mainRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
@@ -754,7 +774,8 @@ function AppBody() {
   }, [stack.length, pop, setTab, loginOpen, setLoginOpen, fs, setFs, availableTabs]);
 
   const pageActive = stack.length === 0 && !loginOpen;
-  const bottomInset = fs || clean || locked ? 0 : (shortLandscape ? 56 : 78);
+  const duoSideNav = duo.active && duo.barEdge !== "bottom";
+  const bottomInset = fs || clean || locked || duoSideNav || (duo.pose === "inner-seated" && tab === "home") ? 0 : (shortLandscape ? 56 : 78);
   /* 栈页（从搜索/分类/我的进入的播放页、图文页）没有底栏，
      底部只让出安全区。之前多留了 20px，视频底边会露出一条
      「底栏」似的窄缝（底部的压暗渐变到不了屏幕最底）。 */
@@ -783,8 +804,8 @@ function AppBody() {
             );
           })}
 
-          {!fs && !clean && !locked && stack.length === 0 &&
-            <TabBar swipe={tabSwipe} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} />}
+          {!fs && !clean && !locked && stack.length === 0 && !(duo.pose === "inner-seated" && tab === "home") &&
+            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} />}
         </div>
       </div>
     </div>
@@ -885,17 +906,20 @@ const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "fu
 
 /* ============ 移动端（无壳） ============ */
 function MobileShell() {
-  const { platform } = useStore();
-  const minBottom = platform === "android" ? "24px" : "16px";
+  const { platform, iosDuoExperimental } = useStore();
+  const duo = useIosDuoLayout(platform === "ios" && iosDuoExperimental);
+  const duoSide = duo.active && duo.barEdge !== "bottom";
+  const minTop = duoSide ? "4px" : "12px";
+  const minBottom = platform === "android" ? "24px" : duoSide ? "8px" : "16px";
   const safeStyle = supportsCssMax
     ? {
-        "--sat": "max(var(--native-sat, 0px), env(safe-area-inset-top, 0px), 12px)",
+        "--sat": `max(var(--native-sat, 0px), env(safe-area-inset-top, 0px), ${minTop})`,
         "--sab": `max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), ${minBottom})`,
         "--sal": "max(var(--native-sal, 0px), env(safe-area-inset-left, 0px))",
         "--sar": "max(var(--native-sar, 0px), env(safe-area-inset-right, 0px))",
       }
     : {
-        "--sat": "var(--native-sat, 12px)",
+        "--sat": `var(--native-sat, ${minTop})`,
         "--sab": `var(--native-sab, ${minBottom})`,
         "--sal": "var(--native-sal, 0px)",
         "--sar": "var(--native-sar, 0px)",
