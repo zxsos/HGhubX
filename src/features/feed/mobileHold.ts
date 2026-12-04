@@ -7,7 +7,7 @@ const LOCK_APPROACH_PX = 22;
 const LOCK_RETREAT_PX = 14;
 const LOCK_APPROACH_SIDE_PX = 88;
 const LOCK_ZONE_FRACTION = .36;
-const LOCK_IN_ZONE_TRAVEL_PX = 8;
+const LOCK_IN_ZONE_TRAVEL_PX = 15;
 export const SIDE_ZONE_FRACTION = 0.30;
 export type GestureZone = "left" | "center" | "right";
 export type MobileGestureCue =
@@ -91,9 +91,14 @@ export function moveSpeedHold(
     && point.y >= 0 && point.y <= boundary;
   const lowPoint = point.y > hold.lowPoint.y ? { x: point.x, y: point.y } : hold.lowPoint;
   const upFromLow = lowPoint.y - point.y;
-  // Entry from below works across the full width. A hold begun inside still needs an upward gesture.
-  const armed = inUpperZone && (hold.armed || lowPoint.y > boundary
-    || (upFromLow >= LOCK_IN_ZONE_TRAVEL_PX && upFromLow >= Math.abs(point.x - lowPoint.x) * 1.2));
+  const dxFromLow = Math.abs(point.x - lowPoint.x);
+  // Entering from below still requires a real upward lift (preventing horizontal drags that graze the 36% line
+  // from arming lock); holds begun inside the upper zone require an intentional steep upward stroke.
+  const crossedUpFromBelow = lowPoint.y > boundary
+    && upFromLow >= LOCK_APPROACH_PX
+    && upFromLow >= dxFromLow * 0.6;
+  const liftedInsideZone = upFromLow >= LOCK_IN_ZONE_TRAVEL_PX && upFromLow >= dxFromLow * 1.2;
+  const armed = inUpperZone && (hold.armed || crossedUpFromBelow || liftedInsideZone);
   const dx = point.x - hold.laneX;
   const rise = hold.laneY - point.y;
   const approachingLock = armed || (!hold.armed && (hold.approachingLock
@@ -116,8 +121,9 @@ export function moveSpeedHold(
     ...tuning,
     laneX: steer ? point.x : hold.laneX,
     laneY: steer ? point.y : hold.laneY,
-    // A new horizontal tuning stroke inside the zone must not count against the next straight upward stroke.
-    lowPoint: steer && inUpperZone ? { x: point.x, y: point.y } : lowPoint,
+    // Re-anchor lowPoint on horizontal tuning strokes so grazing across the boundary never accumulates into a
+    // false lock, while a deliberate straight upward lift after horizontal tuning measures from the turn point.
+    lowPoint: steer ? { x: point.x, y: point.y } : lowPoint,
     approachingLock: false,
     armed: false,
   };

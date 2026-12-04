@@ -12,7 +12,7 @@ import {
 } from "../../shared/model/playbackWheelLayout";
 import {
   MAX_WHEEL_SIZE, MAX_WHEEL_TRANSPARENCY, MIN_WHEEL_SIZE, WHEEL_SIZE_STEP,
-  type PlaybackWheelEdgeMode, type PlaybackWheelHaptics,
+  type PlaybackWheelHaptics,
 } from "../../shared/model/playbackWheelPreferences";
 import { useStore } from "../../shared/model/store";
 import { IBoltF, IChevR, IClose } from "../../shared/ui/icons";
@@ -29,11 +29,6 @@ import "../../styles/playback-wheel-settings.css";
 const WHEEL_HAPTICS = [
   ["app", N_("跟随")], ["off", N_("关")], ["light", N_("轻")], ["medium", N_("中")], ["strong", N_("强")],
 ] as const satisfies readonly (readonly [PlaybackWheelHaptics, string])[];
-
-const EDGE_MODES = [
-  ["adaptive", N_("边缘自适应")],
-  ["clamp", N_("整圆内推")],
-] as const satisfies readonly (readonly [PlaybackWheelEdgeMode, string])[];
 
 type PreviewTab = "full" | "edge" | "corner" | "sandbox";
 
@@ -123,7 +118,7 @@ function WheelPreview({
             decorations={
               <>
                 {fanLayout.sectors.map(sector => {
-                  const midR = (sector.innerRadius + sector.outerRadius) / 2;
+                  const midR = sector.innerRadius + (sector.outerRadius - sector.innerRadius) * (fanLayout.dualRing && sector.ring === 1 ? 0.6 : 0.5);
                   const rad = (sector.start + sector.angle / 2) * Math.PI / 180;
                   const x = fanLayout.originInBox.x + midR * Math.sin(rad);
                   const y = fanLayout.originInBox.y - midR * Math.cos(rad);
@@ -261,7 +256,6 @@ export default function PlaybackWheelSettings() {
     playbackWheelTransparency, setPlaybackWheelTransparency,
     playbackWheelHaptics, setPlaybackWheelHaptics,
     playbackWheelSize, setPlaybackWheelSize,
-    playbackWheelEdgeMode, setPlaybackWheelEdgeMode,
   } = useStore();
   const [open, setOpen] = useState(false);
   const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
@@ -295,7 +289,6 @@ export default function PlaybackWheelSettings() {
   const fieldId = useId();
   const rangeId = useId();
   const wheelSizeId = useId();
-  const edgeModeId = useId();
   const transparencyId = useId();
   const hapticsId = useId();
   const title = tr("播放轮盘");
@@ -411,7 +404,6 @@ export default function PlaybackWheelSettings() {
               <PlaybackWheelSandbox
                 slots={draft}
                 wheelSize={wheelSize}
-                edgeMode={playbackWheelEdgeMode}
                 transparency={transparency}
                 haptics={playbackWheelHaptics}
               />
@@ -496,23 +488,6 @@ export default function PlaybackWheelSettings() {
                   else commitSlots(updated);
                 }} />
             </div>}
-
-            <div className="ios-wheel-settings-field ios-wheel-settings-section">
-              <div id={edgeModeId} className="ios-settings-slider-heading">{tr("边缘展开")}</div>
-              <SegmentedControl aria-labelledby={edgeModeId} activeIndex={EDGE_MODES.findIndex(([mode]) => mode === playbackWheelEdgeMode)}>
-                {EDGE_MODES.map(([mode, label]) => (
-                  <Button key={mode} type="button" aria-pressed={mode === playbackWheelEdgeMode}
-                    onClick={() => setPlaybackWheelEdgeMode(mode)}>
-                    {tr(label)}
-                  </Button>
-                ))}
-              </SegmentedControl>
-              <div className="ios-wheel-settings-note">
-                {playbackWheelEdgeMode === "adaptive"
-                  ? tr("靠边自动缩盘，贴边与角落向屏内展开为半圆或扇形")
-                  : tr("贴边时保持完整圆盘并移入屏幕内")}
-              </div>
-            </div>
 
             <div className="ios-settings-slider ios-wheel-settings-section">
               <div className="ios-settings-slider-heading">

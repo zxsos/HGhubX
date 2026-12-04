@@ -357,7 +357,7 @@ export default function Feed({
     episodesLength: episodes.length, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
     wheelOptions: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle" ? {
       slots: vpLandscape || (fs && landscapeVideo) ? store.playbackWheelLandscape : store.playbackWheel,
-      haptics: store.playbackWheelHaptics, wheelSize: store.playbackWheelSize, edgeMode: store.playbackWheelEdgeMode, bottomInset: !fs && mode === "home" ? bottomInset : 0, setVolume, setRate, shortcuts: {
+      haptics: store.playbackWheelHaptics, wheelSize: store.playbackWheelSize, bottomInset: !fs && mode === "home" ? bottomInset : 0, setVolume, setRate, shortcuts: {
         mute: () => setMuted(value => !value), like: onLike, favorite: onFav,
         comments: capabilities.detail.comments ? () => setPanel("comments") : undefined,
         swipeEpisode: kind === "video" && capabilities.detail.episodes && episodes.length > 1 ? toggleSwipeEp : undefined,

@@ -54,7 +54,6 @@ type RateAdjustment = {
   initialStep: number;
   latchPoint: HoldPoint;
   tuning: boolean;
-  lockAttempted: boolean;
 };
 
 type Adjustment =
@@ -286,7 +285,13 @@ export function usePlaybackWheelGesture(
       const selectedIndex = sector?.index ?? null;
       const selectedRing = sector?.ring ?? null;
       const pointerAngle = rawAngle !== null && (layout.shape === "full" || sector) ? Math.round(rawAngle / 2) * 2 : null;
-      const pointerProgress = pointerAngle !== null ? Math.min(1, distance / thresholds.latch) : null;
+      const progressStart = layout.dualRing && selectedRing === 1 && layout.ringSplitRadius !== null
+        ? layout.ringSplitRadius
+        : thresholds.select;
+      const progressSpan = Math.max(1, thresholds.latch - progressStart);
+      const pointerProgress = pointerAngle !== null
+        ? Math.max(0, Math.min(1, (distance - progressStart) / progressSpan))
+        : null;
       const pointerDistance = pointerAngle !== null ? Math.round(distance) : null;
 
       if (
@@ -359,7 +364,6 @@ export function usePlaybackWheelGesture(
               hold: startSpeedHold(point, step),
               latchPoint: point,
               tuning: false,
-              lockAttempted: false,
             };
             break;
           }
@@ -467,8 +471,9 @@ export function usePlaybackWheelGesture(
             ? Math.min(baseDeadzone, Math.round((availDir - 24) * 0.45))
             : baseDeadzone;
         const startsTuning = !adjustment.tuning && Math.abs(dxLatch) >= Math.max(0.5, deadzone);
+        const anchor = adjustment.latchPoint.x + Math.sign(dxLatch) * deadzone;
         const detent = startsTuning && deadzone > 0
-          ? { ...before, anchorX: point.x, extremeX: point.x }
+          ? { ...before, anchorX: anchor, extremeX: anchor }
           : before;
         const notchPx = availDir < 64 ? Math.max(3, Math.round(availDir * 0.45)) : undefined;
         const lastStep = adjustment.rates.length - 1;
@@ -476,8 +481,6 @@ export function usePlaybackWheelGesture(
         adjustment.hold = hold;
         const rate = adjustment.rates[hold.step];
         const changed = hold.step !== before.step;
-        if (hold.armed) adjustment.lockAttempted = true;
-        else if (changed) adjustment.lockAttempted = false;
         if (changed) setTemporaryRate(hold.step === adjustment.initialStep ? 0 : rate);
         if ((hold.armed && !before.armed) || changed || (startsTuning && !hold.approachingLock)) {
           feedback(session, "tick");
@@ -544,14 +547,11 @@ export function usePlaybackWheelGesture(
     }
 
     if (adjustment?.action === "rate") {
-      if (commit) {
-        const { armed, step } = adjustment.hold;
+      if (commit && adjustment.hold.armed) {
+        const { step } = adjustment.hold;
         const rate = adjustment.rates[step];
-        if (armed) {
+        if (step !== adjustment.initialStep || rate !== 1) {
           lockRate(rate);
-          feedback(session, "medium");
-        } else if (!adjustment.lockAttempted && step !== adjustment.initialStep) {
-          config.setRate(rate);
           feedback(session, "medium");
         }
       }

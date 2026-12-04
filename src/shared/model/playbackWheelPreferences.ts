@@ -27,6 +27,6 @@ export function normalizeWheelSize(value: unknown): number {
   return Math.round(clamped / WHEEL_SIZE_STEP) * WHEEL_SIZE_STEP;
 }
 
-export function normalizeWheelEdgeMode(value: unknown): PlaybackWheelEdgeMode {
-  return value === "clamp" ? "clamp" : DEFAULT_WHEEL_EDGE_MODE;
+export function normalizeWheelEdgeMode(_value: unknown): PlaybackWheelEdgeMode {
+  return DEFAULT_WHEEL_EDGE_MODE;
 }
