@@ -290,6 +290,10 @@ pub struct SessionStore {
     pub current: Mutex<Session>,
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl SessionStore {
     pub fn new() -> Self {
         Self {
@@ -303,19 +307,19 @@ impl SessionStore {
         path.push("session.json");
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(sess) = serde_json::from_str::<Session>(&text) {
-                *self.current.lock().unwrap() = sess;
+                *lock(&self.current) = sess;
             }
         }
-        *self.file.lock().unwrap() = Some(path);
+        *lock(&self.file) = Some(path);
     }
 
     pub fn token(&self, origin: &str) -> Option<String> {
-        let cur = self.current.lock().unwrap();
+        let cur = lock(&self.current);
         (cur.origin == origin && !cur.token.is_empty()).then(|| cur.token.clone())
     }
 
     pub fn user(&self, origin: &str) -> serde_json::Value {
-        let cur = self.current.lock().unwrap();
+        let cur = lock(&self.current);
         if cur.origin == origin && !cur.token.is_empty() {
             cur.user.clone()
         } else {
@@ -324,7 +328,7 @@ impl SessionStore {
     }
 
     pub fn snapshot(&self, origin: &str) -> Option<Session> {
-        let cur = self.current.lock().unwrap();
+        let cur = lock(&self.current);
         (cur.origin == origin && !cur.token.is_empty()).then(|| cur.clone())
     }
 
@@ -332,7 +336,7 @@ impl SessionStore {
     /// Boot uses this to decide whether a trusted rebase is worth attempting;
     /// it never exposes the token itself.
     pub fn stored_origin(&self) -> Option<String> {
-        let cur = self.current.lock().unwrap();
+        let cur = lock(&self.current);
         (!cur.token.is_empty() && !cur.origin.is_empty()).then(|| cur.origin.clone())
     }
 
@@ -349,7 +353,7 @@ impl SessionStore {
     /// write back, and persists the new origin.
     pub fn rebase_if_trusted(&self, new_origin: &str, trusted: impl Fn(&str) -> bool) -> bool {
         {
-            let mut cur = self.current.lock().unwrap();
+            let mut cur = lock(&self.current);
             if cur.token.is_empty() || cur.origin.is_empty() {
                 return false;
             }
@@ -423,7 +427,7 @@ impl SessionStore {
     }
 
     pub fn revision(&self) -> u64 {
-        self.current.lock().unwrap().revision
+        lock(&self.current).revision
     }
 
     /// Commit a normalized login response. Manual login may replace the user;
@@ -447,7 +451,7 @@ impl SessionStore {
 
     pub fn set_if_revision(&self, expected_revision: u64, origin: &str, token: String, user: serde_json::Value) -> bool {
         {
-            let mut cur = self.current.lock().unwrap();
+            let mut cur = lock(&self.current);
             if cur.revision != expected_revision { return false; }
             cur.origin = origin.to_string();
             cur.token = token;
@@ -466,12 +470,12 @@ impl SessionStore {
     }
 
     pub fn is_current(&self, expected: &Session) -> bool {
-        Self::same_identity(&self.current.lock().unwrap(), expected)
+        Self::same_identity(&lock(&self.current), expected)
     }
 
     pub fn update_user_if_current(&self, expected: &Session, user: serde_json::Value) -> bool {
         {
-            let mut cur = self.current.lock().unwrap();
+            let mut cur = lock(&self.current);
             if !Self::same_identity(&cur, expected) || user.get("id") != expected.user.get("id") {
                 return false;
             }
@@ -483,7 +487,7 @@ impl SessionStore {
 
     pub fn clear_if_current(&self, expected: &Session) -> bool {
         {
-            let mut cur = self.current.lock().unwrap();
+            let mut cur = lock(&self.current);
             if !Self::same_identity(&cur, expected) { return false; }
             cur.token.clear();
             cur.origin.clear();
@@ -497,7 +501,7 @@ impl SessionStore {
     #[cfg(test)]
     pub fn set(&self, origin: &str, token: String, user: serde_json::Value) {
         {
-            let mut cur = self.current.lock().unwrap();
+            let mut cur = lock(&self.current);
             cur.origin = origin.to_string();
             cur.token = token;
             cur.user = user;
@@ -508,7 +512,7 @@ impl SessionStore {
 
     pub fn clear(&self) {
         {
-            let mut cur = self.current.lock().unwrap();
+            let mut cur = lock(&self.current);
             cur.token.clear();
             cur.origin.clear();
             cur.user = serde_json::Value::Null;
@@ -519,8 +523,8 @@ impl SessionStore {
 
     fn persist(&self) {
         // Keep state locked through the write so a slower earlier writer cannot persist over a new login.
-        let snapshot = self.current.lock().unwrap();
-        if let Some(path) = self.file.lock().unwrap().as_ref() {
+        let snapshot = lock(&self.current);
+        if let Some(path) = lock(&self.file).as_ref() {
             if let Ok(text) = serde_json::to_string_pretty(&*snapshot) {
                 let temp = path.with_extension("json.tmp");
                 let mut options = std::fs::OpenOptions::new();

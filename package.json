@@ -31,6 +31,7 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "test:i18n": "node scripts/test-i18n.mjs",
     "test:cross-origin-redirect": "node scripts/test-cross-origin-redirect.mjs",
+    "test:error-boundary": "node scripts/test-error-boundary.mjs",
     "test:smoke": "node scripts/test-smoke.mjs",
     "tauri": "tauri",
     "app:dev": "tauri dev",

@@ -79,12 +79,12 @@ pub async fn load_image(url: &str) -> ImageResult {
     let req_scope = crate::net::request_scope();
     let generation = IMG_GENERATION.load(Ordering::Acquire);
     let cache_key = format!("{}:{}:{generation}:{url}", u8::from(req_scope.strict), req_scope.generation);
-    if let Some(hit) = IMG_CACHE.lock().unwrap().get(&cache_key) {
+    if let Some(hit) = super::lock(&IMG_CACHE).get(&cache_key) {
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
     let loading = {
-        let mut requests = IMG_LOADING.lock().unwrap();
+        let mut requests = super::lock(&IMG_LOADING);
         requests.retain(|_, request| request.strong_count() > 0);
         let key = (generation, cache_key.clone());
         if let Some(request) = requests.get(&key).and_then(Weak::upgrade) {
@@ -100,7 +100,7 @@ pub async fn load_image(url: &str) -> ImageResult {
 
 async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::RequestScope, generation: u64) -> ImageResult {
     // 缓存检查与领取任务之间，另一请求可能已完成。
-    if let Some(hit) = IMG_CACHE.lock().unwrap().get(cache_key) {
+    if let Some(hit) = super::lock(&IMG_CACHE).get(cache_key) {
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
@@ -115,7 +115,7 @@ async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::Reque
     };
     let kind = image_kind(&plain).ok_or_else(|| "封面格式无效".to_string())?.to_string();
     let arc = Arc::new(plain);
-    let mut cache = IMG_CACHE.lock().unwrap();
+    let mut cache = super::lock(&IMG_CACHE);
     // 清缓存或切换配置代次后，旧下载可完成当前显示，但不再把结果写回新一代缓存。
     if IMG_GENERATION.load(Ordering::Acquire) == generation && crate::net::request_scope() == req_scope {
         cache.insert(cache_key.to_string(), arc.clone(), arc.len());

@@ -2,13 +2,12 @@ import { markStartupReady } from "./legacyRuntime";
 import React, { lazy, Suspense, useCallback, useLayoutEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import StartupGate from "./app/startup/LaunchAnimation";
-import { invoke } from "@tauri-apps/api/core";
 import "./index.css";
-import { initPlaybackLog, installPlaybackPageEvents, tracePlayback } from "./shared/diagnostics/playbackDiagnostics";
-import { APP_VERSION, LOCAL, logLine, platform, webviewVersion } from "./shared/api/api";
-import { installLayoutDiagnostics } from "./shared/diagnostics/layoutDiagnostics";
+import { installPlaybackPageEvents } from "./shared/diagnostics/playbackDiagnostics";
+import { installGlobalErrorListeners, scheduleBootDiagnostics } from "./shared/diagnostics/runtimeDiagnostics";
 import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";
 import { initLocale, useLocale } from "./shared/i18n";
+import ErrorBoundary from "./shared/ui/ErrorBoundary";
 
 void initLocale();
 
@@ -16,44 +15,7 @@ const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);
 
 installPlaybackPageEvents();
-
-/* 运行期错误统一落到 debug.log，便于自查 */
-function report(kind: string, msg: string) {
-  invoke("debug_log", { msg: `[${kind}] ${msg}` }).catch(() => {});
-  tracePlayback(`app.${kind}`, { detail: msg });
-}
-window.addEventListener("error", (e) => {
-  report("error", `${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
-});
-window.addEventListener("unhandledrejection", (e) => {
-  report("reject", String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
-});
-
-let bootDiagnosticsStarted = false;
-function scheduleBootDiagnostics() {
-  if (bootDiagnosticsStarted) return;
-  bootDiagnosticsStarted = true;
-  window.requestAnimationFrame(() => {
-    void initPlaybackLog();
-    const hasMediaSource = "MediaSource" in window || "ManagedMediaSource" in window;
-    /* 环境指纹：写进始终记录的 debug.log。用户复制诊断时不用再自报版本、平台、内核版本 */
-    logLine(
-      `[env] ver=${APP_VERSION} platform=${platform} webview=${webviewVersion} ` +
-        `engine=${hasMediaSource ? "hls.js" : "native"} ` +
-        `mss=${"MediaSource" in window ? "y" : "n"} media=${LOCAL} ` +
-        `screen=${screen.width}x${screen.height} dpr=${devicePixelRatio} lang=${navigator.language}`,
-    );
-    /* 环境指纹也进结构化日志（开诊断后不会只有一行空跑） */
-    tracePlayback("app.env", {
-      ver: APP_VERSION, platform, webview: webviewVersion,
-      engine: hasMediaSource ? "hls.js" : "native",
-      media_source: "MediaSource" in window, managed_media_source: "ManagedMediaSource" in window,
-      media_scheme: LOCAL.split(":")[0], screen: `${screen.width}x${screen.height}`,
-      dpr: devicePixelRatio, lang: navigator.language,
-    });
-    installLayoutDiagnostics();
-  });
-}
+installGlobalErrorListeners();
 
 function AcceptedAppHost({ onReady }: { onReady: () => void }) {
   useLayoutEffect(onReady, [onReady]);
@@ -71,14 +33,16 @@ function StartupReady() {
   const markContentReady = useCallback(() => setContentReady(true), []);
   React.useEffect(() => {
     markStartupReady();
-    scheduleBootDiagnostics();
+    return scheduleBootDiagnostics({ layout: true });
   }, []);
   return (
-    <StartupGate contentReady={contentReady}>
-      <Suspense fallback={null}>
-        <AcceptedAppHost onReady={markContentReady} />
-      </Suspense>
-    </StartupGate>
+    <ErrorBoundary name="standard-root" edition="standard">
+      <StartupGate contentReady={contentReady}>
+        <Suspense fallback={null}>
+          <AcceptedAppHost onReady={markContentReady} />
+        </Suspense>
+      </StartupGate>
+    </ErrorBoundary>
   );
 }
 

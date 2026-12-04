@@ -2,7 +2,9 @@ import { markStartupReady } from "../legacyRuntime";
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import StartupGate from "../app/startup/LaunchAnimation";
-import { installPlaybackPageEvents, initPlaybackLog } from "../shared/diagnostics/playbackDiagnostics";
+import { installPlaybackPageEvents } from "../shared/diagnostics/playbackDiagnostics";
+import { installGlobalErrorListeners, scheduleBootDiagnostics } from "../shared/diagnostics/runtimeDiagnostics";
+import TvErrorBoundary from "./TvErrorBoundary";
 import { installRemoteController, registerStartupBack } from "./remote";
 import { installTvDisplay } from "./display";
 import { TvProvider } from "./TvProvider";
@@ -13,13 +15,17 @@ installRemoteController();
 installTvDisplay();
 document.documentElement.classList.remove("theme-light");
 installPlaybackPageEvents();
+installGlobalErrorListeners();
 function TvStartup(){
   // Mounting the gate is startup success; agreement acceptance can take minutes.
   useEffect(()=>{
     markStartupReady();
-    const frame=window.requestAnimationFrame(()=>{void initPlaybackLog();});
-    return()=>window.cancelAnimationFrame(frame);
+    return scheduleBootDiagnostics({ layout: false });
   },[]);
-  return <StartupGate registerBack={registerStartupBack}><TvPinGate><TvProvider><TvApp/></TvProvider></TvPinGate></StartupGate>;
+  return (
+    <TvErrorBoundary name="tv-root">
+      <StartupGate registerBack={registerStartupBack}><TvPinGate><TvProvider><TvApp/></TvProvider></TvPinGate></StartupGate>
+    </TvErrorBoundary>
+  );
 }
 createRoot(document.getElementById("root")!).render(<TvStartup/>);

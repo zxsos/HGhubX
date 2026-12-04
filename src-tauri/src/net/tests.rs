@@ -79,6 +79,8 @@ fn transport_errors_redact_proxy_auth_without_hiding_failure_category() {
     assert!(safe.contains("https://example.com/") && safe.contains("[::1]:7897 refused"));
     assert!(safe.contains("socks5h://[redacted]@proxy.example:1080/path"));
     assert_eq!(redact_error_proxy_auth("tls handshake eof"), "tls handshake eof");
+    assert_eq!(redact_error_proxy_auth(r#"{\"u\":\"https://u:p@[::1%25eth0]:8080/p?a=1,b=2\"}"#), r#"{\"u\":\"https://[redacted]@[::1%25eth0]:8080/p\"}"#);
+    assert_eq!(redact_error_proxy_auth("[https://u:p@a.com/p?t=1] {u:https://u:p@b.com/q#f}"), "[https://[redacted]@a.com/p] {u:https://[redacted]@b.com/q}");
 }
 
 #[test]
@@ -239,7 +241,7 @@ fn proxy_credentials_and_query_are_redacted() {
         redact_proxy("socks5://alice:secret@[::1]:1080"),
         "socks5://[::1]:1080"
     );
-    for raw in ["alice:secret@127.0.0.1:7897", "not a url secret", ""] {
+    for raw in ["alice:secret@127.0.0.1:7897", "file:///secret/path?token=1", "mailto:alice@example.com", "not a url secret", ""] {
         assert_eq!(redact_proxy(raw), "[已配置，原始值已隐藏]");
     }
 }

@@ -3,18 +3,15 @@ use super::LAST_HEAL;
 use std::time::{Duration, Instant};
 
 pub fn redact_proxy(raw: &str) -> String {
-    let parsed = url::Url::parse(raw.trim())
-        .ok()
-        .filter(|u| u.host_str().is_some());
-    match parsed {
-        Some(url) => {
-            let mut safe = format!("{}://{}", url.scheme(), url.host_str().unwrap());
-            if let Some(port) = url.port() {
-                safe.push_str(&format!(":{port}"));
-            }
-            safe
-        }
-        None => "[已配置，原始值已隐藏]".into(),
+    let Ok(url) = url::Url::parse(raw.trim()) else {
+        return "[已配置，原始值已隐藏]".into();
+    };
+    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
+        return "[已配置，原始值已隐藏]".into();
+    };
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
     }
 }
 
@@ -23,7 +20,6 @@ pub fn is_proxy_error(e: &str) -> bool {
     let e = e.to_ascii_lowercase();
     e.contains("tunnel") || e.contains("proxy")
 }
-
 
 /// 请求失败后按需重建客户端：代理隧道错误、连接被拒 / 超时都算「网络环境可能变了」。
 /// 3 秒内只重建一次，批量探测不会反复重建。
@@ -37,14 +33,11 @@ pub fn heal_client(reason: &str) {
     if !is_proxy_error(reason) && !connectish {
         return;
     }
-    let mut last = match LAST_HEAL.lock() {
-        Ok(l) => l,
-        Err(_) => return,
+    let Ok(mut last) = LAST_HEAL.lock() else {
+        return;
     };
-    if let Some(t) = *last {
-        if t.elapsed() < Duration::from_secs(3) {
-            return;
-        }
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+        return;
     }
     *last = Some(Instant::now());
     drop(last);
@@ -68,6 +61,22 @@ pub fn err_text(e: &reqwest::Error) -> String {
     redact_error_proxy_auth(&out)
 }
 
+fn scan_until(s: &str, stop_path: bool) -> usize {
+    let mut depth = 0usize;
+    let is_stop =
+        |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | ')' | '}' | ';' | '\\');
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            ']' => return idx,
+            c if is_stop(c) || (stop_path && matches!(c, '/' | '?' | '#')) => return idx,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
 /// Transport source chains are not guaranteed to redact proxy userinfo or signed
 /// query parameters. Remove userinfo and query strings from embedded URLs while
 /// keeping hosts, paths and useful failure details.
@@ -75,23 +84,18 @@ pub fn redact_error_proxy_auth(message: &str) -> String {
     let mut output = String::with_capacity(message.len());
     let mut rest = message;
     while let Some(separator) = rest.find("://") {
-        let authority_start = separator + 3;
-        output.push_str(&rest[..authority_start]);
-        rest = &rest[authority_start..];
-        let authority_end = rest.find(|ch: char| ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '\'' | '"' | '<' | '>' | ')' | ';'))
-            .unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
+        output.push_str(&rest[..separator + 3]);
+        let (authority, after_auth) =
+            rest[separator + 3..].split_at(scan_until(&rest[separator + 3..], true));
         if let Some(at) = authority.rfind('@') {
             output.push_str("[redacted]@");
             output.push_str(&authority[at + 1..]);
         } else {
             output.push_str(authority);
         }
-        rest = &rest[authority_end..];
-        let url_end = rest.find(|ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | '<' | '>' | ')' | ';')).unwrap_or(rest.len());
-        let tail = &rest[..url_end];
+        let (tail, next) = after_auth.split_at(scan_until(after_auth, false));
         output.push_str(tail.split(['?', '#']).next().unwrap_or(tail));
-        rest = &rest[url_end..];
+        rest = next;
     }
     output.push_str(rest);
     output

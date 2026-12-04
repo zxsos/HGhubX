@@ -5,6 +5,7 @@ import type { VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { ISearch } from "../../shared/ui/icons";
 import { Empty } from "../../shared/ui/ui";
+import ErrorBoundary from "../../shared/ui/ErrorBoundary";
 import { Button } from "../../shared/ui/ios/controls";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
@@ -366,10 +367,12 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       </div>}
       <div className="relative flex-1 min-h-0">
       {ids.length > 0 && (active || feedMounted) ? (
-        <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
-          <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
-            onNearEnd={() => { if (!loading && !done && Date.now() >= retryAt.current) void load(false); }} />
-        </Suspense>
+        <ErrorBoundary name="home-feed" edition="standard" resetKeys={[refreshCycle, feedScope]} onReset={() => setRefreshCycle((cycle) => cycle + 1)}>
+          <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
+            <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
+              onNearEnd={() => { if (!loading && !done && Date.now() >= retryAt.current) void load(false); }} />
+          </Suspense>
+        </ErrorBoundary>
       ) : hiddenCount > 0 ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-bg px-5 pb-24">
           <Empty icon={<ISearch size={26} />} title={tr("已隐藏不感兴趣的内容")}

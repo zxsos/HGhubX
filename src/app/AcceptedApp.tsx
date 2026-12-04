@@ -17,6 +17,7 @@ import { tr, useLocale } from "../shared/i18n";
 import { Button } from "../shared/ui/ios/controls";
 import { Modal, ToastHost } from "../shared/ui/ui";
 import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
+import ErrorBoundary from "../shared/ui/ErrorBoundary";
 
 const Settings = lazy(() => import("../features/settings/Settings"));
 
@@ -288,7 +289,9 @@ function SourceGate() {
           <ToastHost />
         </div>
       ) : (
-        <App />
+        <ErrorBoundary name="app-shell" edition="standard">
+          <App />
+        </ErrorBoundary>
       )}
       <DeepLinkImportPrompt onImported={refreshSourceState} />
       <OledBurnInGuard enabled={oledGuard} />

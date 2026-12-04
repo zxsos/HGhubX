@@ -10,6 +10,7 @@ import { useRemoteScope } from "./remote";
 import { TvModal } from "./ui";
 import { usePlaybackPreferences } from "./preferences";
 import { detailContent, failureMessage, playStreams, postParts, videoParts, type TvPart, type TvStreams } from "./player/content";
+import TvErrorBoundary from "./TvErrorBoundary";
 import "./player/player.css";
 
 type Quality = "main" | "hevc";
@@ -366,7 +367,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
   const nextExists = loaded ? loaded.parts.findIndex(candidate => candidate.id === part) < loaded.parts.length - 1 : false;
 
   return <section className="tv-player" data-tv-modal={`player:${key}`} aria-label={`${item.title}播放器`}>
-    {!blocked && loaded && mediaSrc && <VideoSurface key={session} ref={video} src={mediaSrc} preferDirect={preferDirect} active={foreground} autoPlay={wanted.current} rate={rate} measurementKey={session}
+    {!blocked && loaded && mediaSrc && <TvErrorBoundary name="tv-video-surface" inline resetKeys={[session]} onBack={exit}><VideoSurface key={session} ref={video} src={mediaSrc} preferDirect={preferDirect} active={foreground} autoPlay={wanted.current} rate={rate} measurementKey={session}
       pictureEnhancement={{ enabled: pictureEnhancement, strength: "standard" }}
       diagnosticContext={{ view: "tv_player", content_kind: content.kind, content_id: content.id, part, playback_session: loaded.serial }} className="tv-player-surface"
       onDuration={value => restore(session, value)}
@@ -417,7 +418,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
         }
         setFallbackNotice(""); setError(message); setWaiting(false); setPlaying(false); setControls(true);
       }}
-      onClick={showControls} />}
+      onClick={showControls} /></TvErrorBoundary>}
     {blocked ? <div className="tv-player-message" role="status"><h1>内容已屏蔽</h1><p>{blocked}</p><div data-tv-region="player-blocked"><button data-tv-focus="player:blocked-back" onClick={exit}>返回详情</button></div></div> : <>
       {fallbackNotice && !error && outroCountdown === null && <div className="tv-player-notice" role="status">{fallbackNotice}</div>}
       {outroCountdown !== null && outroCountdown > 0 && !error && (

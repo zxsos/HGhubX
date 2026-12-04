@@ -1187,6 +1187,10 @@ const en: Record<string, string> = {
   "日志已清理": "Logs cleared",
   "回到顶端": "Scroll to top",
   "滚到底端": "Scroll to bottom",
+  "页面出现异常": "Something went wrong",
+  "当前视图加载异常，请重试或重新加载。": "This view failed to load. Please retry or reload.",
+  "重新加载": "Reload",
+  "返回首页": "Back to Home",
 };
 
 export default en;

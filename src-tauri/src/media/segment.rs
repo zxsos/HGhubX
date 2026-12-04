@@ -48,10 +48,10 @@ fn segment_cache_key(scope: SegmentScope, url: &str) -> String {
 
 fn cached_segment(scope: SegmentScope, url: &str) -> Option<(String, Arc<Vec<u8>>)> {
     let key = segment_cache_key(scope, url);
-    if let Some(hit) = KEY_CACHE.lock().unwrap().get(&key) {
+    if let Some(hit) = super::lock(&KEY_CACHE).get(&key) {
         return Some(hit);
     }
-    SEG_CACHE.lock().unwrap().get(&key)
+    super::lock(&SEG_CACHE).get(&key)
 }
 
 /// Discard a response that belongs to a superseded transport or cache epoch.
@@ -88,7 +88,7 @@ where
     }
     let key = segment_cache_key(scope, url);
     let cache = if len <= 65536 { &KEY_CACHE } else { &SEG_CACHE };
-    let mut cache = cache.lock().unwrap();
+    let mut cache = super::lock(cache);
     // clear_caches advances the epoch before clearing maps. Recheck while
     // holding the map lock so a late writer can never insert after that clear.
     if current_scope() != scope {
@@ -112,7 +112,7 @@ where
     Fut: Future<Output = Result<T, String>>,
 {
     let load = {
-        let mut requests = registry.lock().unwrap();
+        let mut requests = super::lock(registry);
         requests.retain(|_, request| request.strong_count() > 0);
         if let Some(load) = requests.get(&key).and_then(Weak::upgrade) {
             load
@@ -124,14 +124,13 @@ where
     };
     let result = load.get_or_init(fetch).await.clone();
     if result.is_err() {
-        if let Ok(mut requests) = registry.lock() {
-            if requests
-                .get(&key)
-                .and_then(Weak::upgrade)
-                .is_some_and(|request| Arc::ptr_eq(&request, &load))
-            {
-                requests.remove(&key);
-            }
+        let mut requests = super::lock(registry);
+        if requests
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .is_some_and(|request| Arc::ptr_eq(&request, &load))
+        {
+            requests.remove(&key);
         }
     }
     result
@@ -186,14 +185,14 @@ async fn download_segment(url: &str, scope: SegmentScope) -> SegmentResult {
 
 pub(super) fn clear_cache() {
     SEG_CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut g) = KEY_CACHE.lock() { g.clear(); }
-    if let Ok(mut g) = SEG_CACHE.lock() { g.clear(); }
-    if let Ok(mut g) = SEG_LOADING.lock() { g.clear(); }
+    super::lock(&KEY_CACHE).clear();
+    super::lock(&SEG_CACHE).clear();
+    super::lock(&SEG_LOADING).clear();
 }
 
 pub(super) fn stats() -> (usize, usize, usize) {
-    let (kc, kb, kl) = KEY_CACHE.lock().map(|g| g.stats()).unwrap_or((0, 0, KEY_CACHE_MAX_BYTES));
-    let (sc, sb, sl) = SEG_CACHE.lock().map(|g| g.stats()).unwrap_or((0, 0, SEG_CACHE_TOTAL_BYTES));
+    let (kc, kb, kl) = super::lock(&KEY_CACHE).stats();
+    let (sc, sb, sl) = super::lock(&SEG_CACHE).stats();
     (kc + sc, kb + sb, kl + sl)
 }
 

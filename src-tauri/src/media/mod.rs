@@ -18,6 +18,7 @@ use image::load_image;
 pub(crate) use segment::{is_cached_segment, load_segment, load_segment_raw};
 use response::{apply_byte_range, PROXIED_IMAGE_CACHE_CONTROL};
 pub(crate) use response::{respond, segment_response, PROXIED_MEDIA_CACHE_CONTROL};
+pub(super) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// 本平台自定义协议的完整基址。
 ///

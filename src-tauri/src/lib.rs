@@ -134,6 +134,7 @@ fn deliver_desktop_deep_link(app: &tauri::AppHandle, raw: &str) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]
 pub fn run() {
+    logging::install_panic_hook(net::redact_error_proxy_auth);
     let mut builder = tauri::Builder::default();
     #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
     if let Some(public_key) = updater::desktop::public_key() {
@@ -219,6 +220,7 @@ pub fn run() {
             }
             if let Ok(dir) = app.path().app_data_dir() {
                 let _ = std::fs::create_dir_all(&dir);
+                logging::bind(&dir);
                 // 上次选择的线路（设置 → 线路）在启动时恢复
                 net::bind_base(&dir);
                 cache::bind(&dir);
@@ -305,12 +307,7 @@ pub fn run() {
             };
             if !origin_ok {
                 playback_log::record("security.origin_denied", serde_json::json!({"origin_null": request_origin.as_deref() == Some("null")}));
-                responder.respond(
-                    tauri::http::Response::builder()
-                        .status(403)
-                        .body(b"origin denied".to_vec())
-                        .unwrap(),
-                );
+                responder.respond(media::respond(403, "text/plain", b"origin denied".to_vec(), "no-store"));
                 return;
             }
             let uri = request.uri().clone();

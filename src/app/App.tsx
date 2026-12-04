@@ -15,6 +15,7 @@ import Home from "../features/feed/Home";
 import { DuoSeatedDeckContext, HomeNavIdleContext, type HomeNavIdle } from "../features/feed/fsIdle";
 import LoginModal from "../features/account/LoginModal";
 import { Empty, ToastHost } from "../shared/ui/ui";
+import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { DesktopRail, DesktopTitleBar } from "./shell/DesktopChrome";
 import ResizeHandles from "./shell/ResizeHandles";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
@@ -419,7 +420,16 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
 
 /* ============ 堆栈页面 ============ */
 function StackPage(props: Parameters<typeof StackPageContent>[0]) {
-  return <Suspense fallback={<PageLoading />}><StackPageContent {...props} /></Suspense>;
+  return (
+    <ErrorBoundary
+      name={`stack:${props.page.kind}`}
+      edition="standard"
+      resetKeys={[props.page.key]}
+      onBack={props.onBack}
+    >
+      <Suspense fallback={<PageLoading />}><StackPageContent {...props} /></Suspense>
+    </ErrorBoundary>
+  );
 }
 
 function StackPageContent({ page, onBack, wide, top, bottomInset, loginOpen }: {
@@ -548,9 +558,10 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
   bottomInset: number;
   swipe?: TabSwipeBridge;
 }) {
-  const { tab, activeSource } = useStore();
+  const { tab, setTab, activeSource } = useStore();
   const sourceScope = activeSource?.id ?? "";
   const availableTabs = useAvailableTabs();
+  const defaultTab = availableTabs[0] ?? "profile";
   const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set());
   useEffect(() => {
     if (pageActive && availableTabs.includes(tab)) setVisited(previous => previous.has(tab) ? previous : new Set([...previous, tab]));
@@ -644,10 +655,10 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
   // DialogFrame's syncBackground() owns modal inertness so portals inside fullscreenElement never inherit ancestor inert.
   return (
     <LayerBox hidden={covered} inert={covered} ariaHidden={covered} className="absolute inset-0">
-      <div ref={setPaneRef("home")} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || tab !== "home"} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <Home key={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} />}</div>
-      <div ref={setPaneRef("search")} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <Suspense fallback={<PageLoading />}><Search key={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} /></Suspense>}</div>
-      <div ref={setPaneRef("category")} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={pageActive && tab === "category" && !swiping} /></Suspense>}</div>
-      <div ref={setPaneRef("profile")} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={pageActive && tab === "profile" && !swiping} /></Suspense>}</div>
+      <div ref={setPaneRef("home")} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || tab !== "home"} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <ErrorBoundary name="tab:home" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "home" ? () => setTab(defaultTab) : undefined}><Home key={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} /></ErrorBoundary>}</div>
+      <div ref={setPaneRef("search")} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <ErrorBoundary name="tab:search" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "search" ? () => setTab(defaultTab) : undefined}><Suspense fallback={<PageLoading />}><Search key={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} /></Suspense></ErrorBoundary>}</div>
+      <div ref={setPaneRef("category")} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <ErrorBoundary name="tab:category" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "category" ? () => setTab(defaultTab) : undefined}><Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={pageActive && tab === "category" && !swiping} /></Suspense></ErrorBoundary>}</div>
+      <div ref={setPaneRef("profile")} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ErrorBoundary name="tab:profile" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "profile" ? () => setTab(defaultTab) : undefined}><Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={pageActive && tab === "profile" && !swiping} /></Suspense></ErrorBoundary>}</div>
     </LayerBox>
   );
 }

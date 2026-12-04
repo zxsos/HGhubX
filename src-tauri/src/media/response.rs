@@ -94,8 +94,8 @@ pub(super) fn apply_byte_range(mut response: Response<Vec<u8>>, range: Option<&s
         format!("bytes */{len}")
     };
     let length = response.body().len().to_string();
-    response.headers_mut().insert("Content-Length", HeaderValue::from_str(&length).unwrap());
-    response.headers_mut().insert("Content-Range", HeaderValue::from_str(&content_range).unwrap());
+    if let Ok(v) = HeaderValue::from_str(&length) { response.headers_mut().insert("Content-Length", v); }
+    if let Ok(v) = HeaderValue::from_str(&content_range) { response.headers_mut().insert("Content-Range", v); }
     response
 }
 
