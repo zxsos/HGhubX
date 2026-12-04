@@ -9,6 +9,7 @@ import type { Comment, CommentPage, Episode } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Avatar, Empty } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IClose, IComment, IHeart, ISendF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 
@@ -181,7 +182,8 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
         </Button>
       </div>
 
-      <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4" aria-busy={loading} onScroll={checkNearBottom} data-testid="comments-scroll">
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4" aria-busy={loading} onScroll={checkNearBottom} data-testid="comments-scroll">
         {items.length ? items.map((c, idx) => (
           <div key={c.id ?? `comment-${idx}`} className="flex gap-2.5 py-3 border-b border-[var(--ios-edge)] last:border-0" data-testid="comment-item">
             <Avatar size={32} name={c.nickname} hue={Number.isFinite(c.user_id) ? (c.user_id * 37) % 360 : 210} />
@@ -215,6 +217,8 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
               : <span className="text-[12px] text-mut">{tr("— 到底啦 —")}</span>}
           </div>
         )}
+        </div>
+        <ScrollEdgeButtons target={scrollRef} inset="panel" />
       </div>
 
       {kind === "video" && capabilities.account && (
@@ -241,6 +245,7 @@ export function ArticlePanel({ title, html, cover, hot, onClose }: {
   title: string; html: string; cover?: string; hot?: number; onClose: () => void;
 }) {
   const { toast, strictSecurity, push, activeSource } = useStore();
+  const scrollRef = useRef<HTMLDivElement>(null);
   const safeHtml = useMemo(() => sanitizeHtml(html), [html, strictSecurity]);
   const openSafeLink = (url: string) => {
     const videoId = parseInternalVideoId(url, activeSource?.origins ?? [], activeSource?.links?.videoIdPathPattern);
@@ -253,7 +258,7 @@ export function ArticlePanel({ title, html, cover, hot, onClose }: {
     });
   };
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-h-0">
       <div className="shrink-0 flex items-center gap-2 px-4 py-2 min-h-[52px]">
         <span className="text-[14px] font-bold text-on">{tr("图文详情")}</span>
         {hot ? <span className="text-[12px] text-mut">{tr("{0} 热度", fmt(hot))}</span> : null}
@@ -261,11 +266,14 @@ export function ArticlePanel({ title, html, cover, hot, onClose }: {
           <IClose size={15} />
         </Button>
       </div>
-      <div className="flex-1 scroll-y px-4 pb-6">
-        {cover && <Image src={imageCover(cover)} alt="" className="w-full rounded-(--r-md) mb-3 object-cover" />}
-        <h2 className="text-[16px] font-bold text-on leading-snug">{title}</h2>
-        <div className="article-body mt-3" onClick={(e) => handleArticleClick(e, openSafeLink)} dangerouslySetInnerHTML={{ __html: safeHtml }} />
-        {!safeHtml && <p className="text-[13px] text-dim mt-4">{tr("这篇内容没有正文，可能只有图片或视频。")}</p>}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4 pb-6">
+          {cover && <Image src={imageCover(cover)} alt="" className="w-full rounded-(--r-md) mb-3 object-cover" />}
+          <h2 className="text-[16px] font-bold text-on leading-snug">{title}</h2>
+          <div className="article-body mt-3" onClick={(e) => handleArticleClick(e, openSafeLink)} dangerouslySetInnerHTML={{ __html: safeHtml }} />
+          {!safeHtml && <p className="text-[13px] text-dim mt-4">{tr("这篇内容没有正文，可能只有图片或视频。")}</p>}
+        </div>
+        <ScrollEdgeButtons target={scrollRef} inset="panel" />
       </div>
     </div>
   );

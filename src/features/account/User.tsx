@@ -12,6 +12,7 @@ import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } fro
 import { WorkStatusMenu, type WorkStatus } from "./WorkStatusMenu";
 import { InplaceSearch } from "../search/InplaceSearch";
 import { Avatar, Empty } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 
@@ -329,6 +330,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         : <Empty icon={<IGrid size={26} />} title={tr("暂无作品")} />}
       {!allWorksLoaded && metricSort === "default" && workStatus === "all" ? <PaginationFeedback state={state} /> : worksError && works.length > 0 ? <Button onClick={() => void loadAllWorks()} className="mt-3 w-full rounded-(--r-ctl) bg-s3">{tr("重试")}</Button> : null}
     </div>
+    <ScrollEdgeButtons target={state.scroller} inset="page" active={!searching} />
     {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })} />}
   </div>;
 }

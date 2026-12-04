@@ -1093,6 +1093,8 @@ const en: Record<string, string> = {
   "最新版本已变化，请重新检查更新": "The latest version changed. Check again for updates.",
   "快退 10 秒": "Rewind 10 seconds",
   "快进 10 秒": "Forward 10 seconds",
+  "回到顶端": "Scroll to top",
+  "滚到底端": "Scroll to bottom",
 };
 
 export default en;

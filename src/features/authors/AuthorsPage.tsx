@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IHeart, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { InplaceSearch } from "../search/InplaceSearch";
@@ -21,6 +22,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [searching, setSearching] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
 
@@ -102,7 +104,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
         )}
       </div>
     </div>
-    <div className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
+    <div ref={scrollRef} className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
       {canAuthors && supported && authors?.length ? <Surface data-followed-board aria-label={tr("已关注作者")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
         <div className="flex items-baseline justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("已关注作者")}</h2>
@@ -136,6 +138,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       )}
       {wide && <div className="h-2" />}
     </div>
+    <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
     {searching && capabilities.search && (
       <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)}
         onOpenVideo={(v, list, kw) => push({

@@ -15,6 +15,7 @@ import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark,
 import { tr } from "../../shared/i18n";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 
 export const CHANNELS: readonly { cate: string; name: string; Icon: typeof IFilm }[] = [];
@@ -619,6 +620,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
           <div className="text-center text-[12px] text-dim py-3">{tr("— 已经到底啦 —")}</div>
         )}
       </div>
+      <ScrollEdgeButtons target={scrollContainer} inset="page" active={!searching} />
       {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索 · {0}", name) })} />}
     </div>
   );

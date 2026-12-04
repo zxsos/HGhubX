@@ -7,6 +7,7 @@ import { useStore } from "../../shared/model/store";
 import { MediaCard, Masonry } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IClose, ISearch } from "../../shared/ui/icons";
 import { useSearchResults } from "./useSearchResults";
 import { SearchHistory } from "./SearchHistory";
@@ -130,6 +131,7 @@ export function InplaceSearch({ kind, postLabel = tr("帖子"), onOpenVideo, onO
           </section>
         </>}
       </div>
+      <ScrollEdgeButtons target={scrollRef} inset="page" active={Boolean(submitted) && count > 0} />
     </div>
   );
 }
