@@ -186,6 +186,7 @@ function FanDial({
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const shellGradId = `${uid}-shell`;
+  const idleGradId = `${uid}-idle`;
   const rimGradId = `${uid}-rim`;
   const selectedGradId = `${uid}-sel`;
   const hubGradId = `${uid}-hub`;
@@ -198,10 +199,20 @@ function FanDial({
     "--wheel-origin-x": `${100 * originInBox.x / box.width}%`,
     "--wheel-origin-y": `${100 * originInBox.y / box.height}%`,
   } as CSSProperties;
-  const maxPointerR = outerRadius - 6;
-  const activePointerR = pointerDistance !== null && Number.isFinite(pointerDistance)
-    ? Math.max(innerRadius + 3, Math.min(maxPointerR, pointerDistance))
-    : innerRadius + 4 + (pointerProgress ?? 0) * Math.max(14, outerRadius - innerRadius - 12);
+  const ring0Mid = layout.sectors.find(s => s.ring === 0);
+  const ring1Mid = layout.sectors.find(s => s.ring === 1);
+  const safeRing0MaxR = ring0Mid ? Math.max(innerRadius + 10, (ring0Mid.innerRadius + ring0Mid.outerRadius) / 2 - 20) : innerRadius + 16;
+  const safeRing1BaseR = ringSplitRadius !== null ? ringSplitRadius + 5 : innerRadius + 6;
+  const safeRing1MaxR = ring1Mid ? Math.max(safeRing1BaseR + 8, (ring1Mid.innerRadius + ring1Mid.outerRadius) / 2 - 22) : outerRadius - 24;
+  const activePointerR = dualRing && selectedRing === 1
+    ? safeRing1BaseR + (pointerProgress ?? 0) * (safeRing1MaxR - safeRing1BaseR)
+    : Math.min(
+        safeRing0MaxR,
+        pointerDistance !== null && Number.isFinite(pointerDistance)
+          ? Math.max(innerRadius + 4, Math.min(safeRing0MaxR, innerRadius + 4 + (pointerDistance - innerRadius) * 0.35))
+          : innerRadius + 4 + (pointerProgress ?? 0) * (safeRing0MaxR - innerRadius - 4),
+      );
+  const fanLiftPx = layout.shape === "corner" ? 2 : 2.8;
   const pointerOrigin = pointerAngle !== null ? polarFrom(originInBox, pointerAngle, innerRadius) : null;
   const pointer = pointerAngle !== null ? polarFrom(originInBox, pointerAngle, activePointerR) : null;
   const nearLatch = Boolean(selected?.continuous && (pointerProgress ?? 0) >= 0.8);
@@ -234,6 +245,10 @@ function FanDial({
             <stop offset="52%" stopColor="var(--wheel-shell-mid)" />
             <stop offset="100%" stopColor="var(--wheel-shell-lo)" />
           </radialGradient>
+          <linearGradient id={idleGradId} x1="16%" y1="4%" x2="84%" y2="96%">
+            <stop offset="0%" stopColor="var(--wheel-idle-hi)" />
+            <stop offset="100%" stopColor="var(--wheel-idle-lo)" />
+          </linearGradient>
           <linearGradient id={rimGradId} x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stopColor="var(--wheel-rim-hi)" />
             <stop offset="50%" stopColor="var(--wheel-rim-mid)" />
@@ -270,8 +285,8 @@ function FanDial({
               data-selected={isSelected}
               data-editable={onSelect ? true : undefined}
               style={{
-                ...liftStyle(midDeg, isSelected ? 3.2 : 0),
-                ...(isSelected ? { fill: `url(#${selectedGradId})` } : {}),
+                ...liftStyle(midDeg, isSelected ? fanLiftPx : 0),
+                fill: isSelected ? `url(#${selectedGradId})` : (!sector.continuous ? `url(#${idleGradId})` : undefined),
               }}
               onClick={onSelect ? () => onSelect(sector.index) : undefined}
               d={annularArcPath(originInBox, sector.start, sector.end, sector.innerRadius, sector.outerRadius, 0.9)}
@@ -298,7 +313,7 @@ function FanDial({
               key={`arc-${sector.ring}-${sector.index}`}
               className="playback-wheel-zone-group"
               data-selected={isSelected}
-              style={liftStyle(midDeg, isSelected ? 3.2 : 0)}
+              style={liftStyle(midDeg, isSelected ? fanLiftPx : 0)}
             >
               <path className="playback-wheel-zone-track" data-selected={isSelected} d={baseArc} />
               <path
@@ -359,7 +374,7 @@ function FanDial({
             style={{
               left: `${100 * point.x / box.width}%`,
               top: `${100 * point.y / box.height}%`,
-              ...liftStyle(midDeg, isSelected ? 3.2 : 0),
+              ...liftStyle(midDeg, isSelected ? fanLiftPx : 0),
             }}
             aria-hidden="true"
           >
@@ -423,6 +438,7 @@ export default function PlaybackWheelDial({
     );
   }
   const rimGradId = `${uid}-full-rim`;
+  const idleGradId = `${uid}-full-idle`;
   const selectedGradId = `${uid}-full-sel`;
   const selected = sectors.find(sector => sector.index === selectedIndex);
   const label = selected ? wheelActionLabel(selected.action) : tr("取消");
@@ -443,6 +459,10 @@ export default function PlaybackWheelDial({
             <stop offset="0%" stopColor="var(--wheel-rim-hi)" />
             <stop offset="48%" stopColor="var(--wheel-rim-mid)" />
             <stop offset="100%" stopColor="var(--wheel-rim-lo)" />
+          </linearGradient>
+          <linearGradient id={idleGradId} x1="16%" y1="4%" x2="84%" y2="96%">
+            <stop offset="0%" stopColor="var(--wheel-idle-hi)" />
+            <stop offset="100%" stopColor="var(--wheel-idle-lo)" />
           </linearGradient>
           <linearGradient id={selectedGradId} x1="15%" y1="0%" x2="85%" y2="100%">
             <stop offset="0%" stopColor="var(--wheel-sel-hi)" />
@@ -474,7 +494,7 @@ export default function PlaybackWheelDial({
               data-editable={onSelect ? true : undefined}
               style={{
                 ...liftStyle(midDeg, isSelected ? 2.8 : 0),
-                ...(isSelected ? { fill: `url(#${selectedGradId})` } : {}),
+                fill: isSelected ? `url(#${selectedGradId})` : (!CONTINUOUS_ACTIONS.has(sector.action) ? `url(#${idleGradId})` : undefined),
               }}
               onClick={onSelect ? () => onSelect(sector.index) : undefined}
               d={sectorPath(sector)}
