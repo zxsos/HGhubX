@@ -38,8 +38,8 @@ const STEP_MARKS: Partial<Record<WheelAction, string>> = {
 const CONTINUOUS_ACTIONS: ReadonlySet<WheelAction> = new Set(["volume", "seek", "rate"]);
 export const WHEEL_DIAL_VIEWBOX = 240;
 const CENTER = WHEEL_DIAL_VIEWBOX / 2;
-export const WHEEL_INNER_RADIUS = 41;
-export const WHEEL_OUTER_RADIUS = 117;
+export const WHEEL_INNER_RADIUS = 44;
+export const WHEEL_OUTER_RADIUS = 113;
 export const WHEEL_MID_RADIUS = (WHEEL_INNER_RADIUS + WHEEL_OUTER_RADIUS) / 2;
 
 export function wheelDialPoint(angle: number, radius: number) {
@@ -52,58 +52,156 @@ function polarFrom(origin: { x: number; y: number }, angle: number, radius: numb
   return { x: origin.x + radius * Math.sin(radians), y: origin.y - radius * Math.cos(radians) };
 }
 
-function annularArcPath(
+/** True rounded annular petal with uniform parallel gaps and squircle-soft corners on all 4 vertices. */
+function roundedPetalPath(
   origin: { x: number; y: number },
   startDeg: number,
   endDeg: number,
   innerRadius: number,
   outerRadius: number,
-  padDeg: number,
+  gapPx: number,
 ) {
   const span = endDeg - startDeg;
-  const space = span >= 359.9 ? 0.03 : Math.min(padDeg, span / 8);
-  const start = startDeg + space;
-  const end = endDeg - space;
-  const outerStart = polarFrom(origin, start, outerRadius);
-  const outerEnd = polarFrom(origin, end, outerRadius);
-  const innerStart = polarFrom(origin, start, innerRadius);
-  const innerEnd = polarFrom(origin, end, innerRadius);
-  const largeArc = Number(end - start > 180);
+  if (span >= 359.5) {
+    const oTop = polarFrom(origin, 0, outerRadius);
+    const oBot = polarFrom(origin, 180, outerRadius);
+    const iTop = polarFrom(origin, 0, innerRadius);
+    const iBot = polarFrom(origin, 180, innerRadius);
+    return [
+      `M ${oTop.x} ${oTop.y}`,
+      `A ${outerRadius} ${outerRadius} 0 1 1 ${oBot.x} ${oBot.y}`,
+      `A ${outerRadius} ${outerRadius} 0 1 1 ${oTop.x} ${oTop.y}`,
+      `M ${iTop.x} ${iTop.y}`,
+      `A ${innerRadius} ${innerRadius} 0 1 0 ${iBot.x} ${iBot.y}`,
+      `A ${innerRadius} ${innerRadius} 0 1 0 ${iTop.x} ${iTop.y}`,
+      "Z",
+    ].join(" ");
+  }
+
+  const rIn = Math.max(12, innerRadius);
+  const rOut = Math.max(rIn + 8, outerRadius);
+  const thick = rOut - rIn;
+  const padIn = Math.min(span * 0.22, (gapPx / (2 * rIn)) * (180 / Math.PI));
+  const padOut = Math.min(span * 0.22, (gapPx / (2 * rOut)) * (180 / Math.PI));
+  const sIn = startDeg + padIn;
+  const eIn = endDeg - padIn;
+  const sOut = startDeg + padOut;
+  const eOut = endDeg - padOut;
+
+  const lenIn = Math.max(0, (eIn - sIn) * Math.PI / 180 * rIn);
+  const lenOut = Math.max(0, (eOut - sOut) * Math.PI / 180 * rOut);
+  const crOut = Math.max(2, Math.min(13, thick * 0.34, lenOut * 0.38));
+  const crIn = Math.max(1.5, Math.min(9.5, thick * 0.3, lenIn * 0.38));
+  const dOut = (crOut / rOut) * (180 / Math.PI);
+  const dIn = (crIn / rIn) * (180 / Math.PI);
+
+  const cOS = polarFrom(origin, sOut, rOut);
+  const pOSRad = polarFrom(origin, sOut, rOut - crOut);
+  const pOSArc = polarFrom(origin, sOut + dOut, rOut);
+
+  const cOE = polarFrom(origin, eOut, rOut);
+  const pOEArc = polarFrom(origin, eOut - dOut, rOut);
+  const pOERad = polarFrom(origin, eOut, rOut - crOut);
+
+  const cIE = polarFrom(origin, eIn, rIn);
+  const pIERad = polarFrom(origin, eIn, rIn + crIn);
+  const pIEArc = polarFrom(origin, eIn - dIn, rIn);
+
+  const cIS = polarFrom(origin, sIn, rIn);
+  const pISArc = polarFrom(origin, sIn + dIn, rIn);
+  const pISRad = polarFrom(origin, sIn, rIn + crIn);
+
+  const largeOut = Number((eOut - dOut) - (sOut + dOut) > 180);
+  const largeIn = Number((eIn - dIn) - (sIn + dIn) > 180);
 
   return [
-    `M ${outerStart.x} ${outerStart.y}`,
-    `A ${outerRadius} ${outerRadius} 0 ${largeArc} 1 ${outerEnd.x} ${outerEnd.y}`,
-    `L ${innerEnd.x} ${innerEnd.y}`,
-    `A ${innerRadius} ${innerRadius} 0 ${largeArc} 0 ${innerStart.x} ${innerStart.y}`,
+    `M ${pOSRad.x.toFixed(2)} ${pOSRad.y.toFixed(2)}`,
+    `Q ${cOS.x.toFixed(2)} ${cOS.y.toFixed(2)} ${pOSArc.x.toFixed(2)} ${pOSArc.y.toFixed(2)}`,
+    `A ${rOut} ${rOut} 0 ${largeOut} 1 ${pOEArc.x.toFixed(2)} ${pOEArc.y.toFixed(2)}`,
+    `Q ${cOE.x.toFixed(2)} ${cOE.y.toFixed(2)} ${pOERad.x.toFixed(2)} ${pOERad.y.toFixed(2)}`,
+    `L ${pIERad.x.toFixed(2)} ${pIERad.y.toFixed(2)}`,
+    `Q ${cIE.x.toFixed(2)} ${cIE.y.toFixed(2)} ${pIEArc.x.toFixed(2)} ${pIEArc.y.toFixed(2)}`,
+    `A ${rIn} ${rIn} 0 ${largeIn} 0 ${pISArc.x.toFixed(2)} ${pISArc.y.toFixed(2)}`,
+    `Q ${cIS.x.toFixed(2)} ${cIS.y.toFixed(2)} ${pISRad.x.toFixed(2)} ${pISRad.y.toFixed(2)}`,
     "Z",
   ].join(" ");
 }
 
-function wedgePath(origin: { x: number; y: number }, startDeg: number, endDeg: number, radius: number) {
-  const from = polarFrom(origin, startDeg, radius);
-  const to = polarFrom(origin, endDeg, radius);
-  const largeArc = Number(endDeg - startDeg > 180);
-  return `M ${origin.x} ${origin.y} L ${from.x} ${from.y} A ${radius} ${radius} 0 ${largeArc} 1 ${to.x} ${to.y} Z`;
+/** Plush rounded outer shell for semicircle / corner fan with soft corners on every vertex. */
+function roundedWedgeShellPath(
+  origin: { x: number; y: number },
+  startDeg: number,
+  endDeg: number,
+  radius: number,
+  outerCorner = 18,
+  vertexCorner = 14,
+) {
+  const span = endDeg - startDeg;
+  const cr = Math.min(outerCorner, radius * 0.24);
+  const dArc = (cr / radius) * (180 / Math.PI);
+  const vr = span < 175 ? Math.min(vertexCorner, radius * 0.22) : 0;
+
+  const cStart = polarFrom(origin, startDeg, radius);
+  const pStartRad = polarFrom(origin, startDeg, radius - cr);
+  const pStartArc = polarFrom(origin, startDeg + dArc, radius);
+  const cEnd = polarFrom(origin, endDeg, radius);
+  const pEndArc = polarFrom(origin, endDeg - dArc, radius);
+  const pEndRad = polarFrom(origin, endDeg, radius - cr);
+  const largeArc = Number((endDeg - dArc) - (startDeg + dArc) > 180);
+
+  if (vr > 0.5) {
+    const pVertStart = polarFrom(origin, startDeg, vr);
+    const pVertEnd = polarFrom(origin, endDeg, vr);
+    return [
+      `M ${pVertStart.x.toFixed(2)} ${pVertStart.y.toFixed(2)}`,
+      `L ${pStartRad.x.toFixed(2)} ${pStartRad.y.toFixed(2)}`,
+      `Q ${cStart.x.toFixed(2)} ${cStart.y.toFixed(2)} ${pStartArc.x.toFixed(2)} ${pStartArc.y.toFixed(2)}`,
+      `A ${radius} ${radius} 0 ${largeArc} 1 ${pEndArc.x.toFixed(2)} ${pEndArc.y.toFixed(2)}`,
+      `Q ${cEnd.x.toFixed(2)} ${cEnd.y.toFixed(2)} ${pEndRad.x.toFixed(2)} ${pEndRad.y.toFixed(2)}`,
+      `L ${pVertEnd.x.toFixed(2)} ${pVertEnd.y.toFixed(2)}`,
+      `Q ${origin.x.toFixed(2)} ${origin.y.toFixed(2)} ${pVertStart.x.toFixed(2)} ${pVertStart.y.toFixed(2)}`,
+      "Z",
+    ].join(" ");
+  }
+
+  return [
+    `M ${pStartRad.x.toFixed(2)} ${pStartRad.y.toFixed(2)}`,
+    `Q ${cStart.x.toFixed(2)} ${cStart.y.toFixed(2)} ${pStartArc.x.toFixed(2)} ${pStartArc.y.toFixed(2)}`,
+    `A ${radius} ${radius} 0 ${largeArc} 1 ${pEndArc.x.toFixed(2)} ${pEndArc.y.toFixed(2)}`,
+    `Q ${cEnd.x.toFixed(2)} ${cEnd.y.toFixed(2)} ${pEndRad.x.toFixed(2)} ${pEndRad.y.toFixed(2)}`,
+    "Z",
+  ].join(" ");
 }
 
 function arcLinePath(origin: { x: number; y: number }, startDeg: number, endDeg: number, radius: number, insetDeg: number) {
   const span = endDeg - startDeg;
-  const inset = span >= 359.9 ? 0.03 : Math.min(insetDeg, span / 5);
+  const inset = span >= 359.9 ? 0.03 : Math.min(insetDeg, span / 4.2);
   const start = startDeg + inset;
   const end = endDeg - inset;
   if (end <= start) return "";
   const from = polarFrom(origin, start, radius);
   const to = polarFrom(origin, end, radius);
   const largeArc = Number(end - start > 180);
-  return `M ${from.x} ${from.y} A ${radius} ${radius} 0 ${largeArc} 1 ${to.x} ${to.y}`;
+  return `M ${from.x.toFixed(2)} ${from.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${to.x.toFixed(2)} ${to.y.toFixed(2)}`;
+}
+
+function petalOuterArcInsetDeg(span: number, innerRadius: number, outerRadius: number, gapPx: number) {
+  const rOut = Math.max(innerRadius + 8, outerRadius);
+  const thick = rOut - Math.max(12, innerRadius);
+  const padOut = Math.min(span * 0.22, (gapPx / (2 * rOut)) * (180 / Math.PI));
+  const lenOut = Math.max(0, (span - 2 * padOut) * Math.PI / 180 * rOut);
+  const crOut = Math.max(2, Math.min(13, thick * 0.34, lenOut * 0.38));
+  const dOut = (crOut / rOut) * (180 / Math.PI);
+  return Math.min(span * 0.34, padOut + dOut + 4.5);
 }
 
 function sectorPath(sector: WheelSector) {
-  return annularArcPath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, WHEEL_INNER_RADIUS, WHEEL_OUTER_RADIUS, 1.2);
+  return roundedPetalPath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, WHEEL_INNER_RADIUS, WHEEL_OUTER_RADIUS, 4.2);
 }
 
 function rimArcPath(sector: WheelSector, radius: number) {
-  return arcLinePath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, radius, 4.5);
+  const inset = petalOuterArcInsetDeg(sector.angle, WHEEL_INNER_RADIUS, WHEEL_OUTER_RADIUS, 4.2);
+  return arcLinePath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, radius, inset);
 }
 
 /** Draw a centered sub-arc growing symmetrically from the sector midpoint as progress goes 0 → 1. */
@@ -116,17 +214,17 @@ function progressArcPath(
   progress: number,
 ) {
   const span = endDeg - startDeg;
-  const inset = span >= 359.9 ? 0.03 : Math.min(insetDeg, span / 5);
+  const inset = span >= 359.9 ? 0.03 : Math.min(insetDeg, span / 4.2);
   const fullStart = startDeg + inset;
   const fullEnd = endDeg - inset;
   if (fullEnd <= fullStart) return "";
-  const clamped = Math.max(0.18, Math.min(1, progress));
+  const clamped = Math.max(0.2, Math.min(1, progress));
   const mid = (fullStart + fullEnd) / 2;
   const half = ((fullEnd - fullStart) / 2) * clamped;
   const from = polarFrom(origin, mid - half, radius);
   const to = polarFrom(origin, mid + half, radius);
   const largeArc = Number(half * 2 > 180);
-  return `M ${from.x} ${from.y} A ${radius} ${radius} 0 ${largeArc} 1 ${to.x} ${to.y}`;
+  return `M ${from.x.toFixed(2)} ${from.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${to.x.toFixed(2)} ${to.y.toFixed(2)}`;
 }
 
 function liftStyle(midDeg: number, px: number): CSSProperties {
@@ -199,35 +297,37 @@ function FanDial({
     "--wheel-origin-x": `${100 * originInBox.x / box.width}%`,
     "--wheel-origin-y": `${100 * originInBox.y / box.height}%`,
   } as CSSProperties;
-  const ring0Mid = layout.sectors.find(s => s.ring === 0);
-  const ring1Mid = layout.sectors.find(s => s.ring === 1);
-  const safeRing0MaxR = ring0Mid ? Math.max(innerRadius + 10, (ring0Mid.innerRadius + ring0Mid.outerRadius) / 2 - 20) : innerRadius + 16;
-  const safeRing1BaseR = ringSplitRadius !== null ? ringSplitRadius + 5 : innerRadius + 6;
-  const safeRing1MaxR = ring1Mid ? Math.max(safeRing1BaseR + 8, (ring1Mid.innerRadius + ring1Mid.outerRadius) / 2 - 22) : outerRadius - 24;
-  const activePointerR = dualRing && selectedRing === 1
-    ? safeRing1BaseR + (pointerProgress ?? 0) * (safeRing1MaxR - safeRing1BaseR)
-    : Math.min(
-        safeRing0MaxR,
-        pointerDistance !== null && Number.isFinite(pointerDistance)
-          ? Math.max(innerRadius + 4, Math.min(safeRing0MaxR, innerRadius + 4 + (pointerDistance - innerRadius) * 0.35))
-          : innerRadius + 4 + (pointerProgress ?? 0) * (safeRing0MaxR - innerRadius - 4),
-      );
-  const fanLiftPx = layout.shape === "corner" ? 2 : 2.8;
-  const pointerOrigin = pointerAngle !== null ? polarFrom(originInBox, pointerAngle, innerRadius) : null;
-  const pointer = pointerAngle !== null ? polarFrom(originInBox, pointerAngle, activePointerR) : null;
-  const nearLatch = Boolean(selected?.continuous && (pointerProgress ?? 0) >= 0.8);
-  const hubRadius = Math.max(20, innerRadius - 2);
+  const fanLiftPx = layout.shape === "corner" ? 2.2 : 3;
+  const selectedSlotR = selected
+    ? selected.innerRadius + (selected.outerRadius - selected.innerRadius) * (dualRing && selected.ring === 1 ? 0.6 : 0.5)
+    : 0;
+  const pointerBaseR = selected
+    ? selected.innerRadius + 2 + fanLiftPx + (dualRing && selected.ring === 1 ? 7.5 : 10.5)
+    : innerRadius + 10;
+  const pointerMaxR = selected
+    ? Math.max(pointerBaseR + 1.5, selectedSlotR + fanLiftPx - (dualRing && selected.ring === 1 ? 29 : 24))
+    : pointerBaseR + 4;
+  const activePointerR = Math.min(
+    pointerMaxR,
+    pointerBaseR + (pointerProgress ?? 0) * Math.min(4, pointerMaxR - pointerBaseR),
+  );
+  const pointer = pointerAngle !== null && selected ? polarFrom(originInBox, pointerAngle, activePointerR) : null;
+  const nearLatch = Boolean(selected?.continuous && (pointerProgress ?? 0) >= 0.78);
+  const hubRadius = Math.max(20, innerRadius - 3);
   const hubCenter = polarFrom(
     originInBox,
     inwardAngle,
-    layout.shape === "corner" ? Math.min(hubRadius * 0.56, 20) : Math.min(hubRadius * 0.48, 18),
+    layout.shape === "corner" ? Math.min(hubRadius * 0.58, 19) : Math.min(hubRadius * 0.48, 17),
   );
   const showHubText = layout.shape === "edge" && hubRadius >= 30;
   const selectedMidR = selected ? (selected.innerRadius + selected.outerRadius) / 2 : 0;
   const selectedChord = selected ? 2 * selectedMidR * Math.sin(selected.angle * Math.PI / 360) : 0;
   const showCornerBadge = Boolean(selected && layout.shape === "corner" && selectedChord < 42);
   const badgePoint = polarFrom(originInBox, inwardAngle, Math.min(outerRadius * 0.52, innerRadius + 24));
-  const rimOuterPath = arcLinePath(originInBox, arcStart, arcEnd, outerRadius - 0.75, 0.5);
+  const shellPath = roundedWedgeShellPath(originInBox, arcStart, arcEnd, outerRadius + 2, 18, 14);
+  const hubPath = roundedWedgeShellPath(originInBox, arcStart, arcEnd, hubRadius, 12, 10);
+  const rimInset = Math.ceil((18 / (outerRadius + 2)) * (180 / Math.PI)) + 2;
+  const rimOuterPath = arcLinePath(originInBox, arcStart, arcEnd, outerRadius + 1, rimInset);
 
   return (
     <div
@@ -265,7 +365,7 @@ function FanDial({
         </defs>
         <path
           className="playback-wheel-fan-backdrop"
-          d={wedgePath(originInBox, arcStart, arcEnd, outerRadius)}
+          d={shellPath}
           style={{ fill: `url(#${shellGradId})` }}
         />
         {rimOuterPath && (
@@ -289,24 +389,25 @@ function FanDial({
                 fill: isSelected ? `url(#${selectedGradId})` : (!sector.continuous ? `url(#${idleGradId})` : undefined),
               }}
               onClick={onSelect ? () => onSelect(sector.index) : undefined}
-              d={annularArcPath(originInBox, sector.start, sector.end, sector.innerRadius, sector.outerRadius, 0.9)}
+              d={roundedPetalPath(originInBox, sector.start, sector.end, sector.innerRadius + 2, sector.outerRadius - 3, 4)}
             />
           );
         })}
         {dualRing && ringSplitRadius !== null && (
           <path
             className="playback-wheel-ring-divider"
-            d={arcLinePath(originInBox, arcStart, arcEnd, ringSplitRadius, 1.5)}
+            d={arcLinePath(originInBox, arcStart, arcEnd, ringSplitRadius, 4)}
           />
         )}
         {layout.sectors.map(sector => {
           if (!sector.continuous) return null;
           const isSelected = sector.index === selectedIndex;
           const midDeg = sector.start + sector.angle / 2;
-          const baseArc = arcLinePath(originInBox, sector.start, sector.end, sector.outerRadius - 3.5, 3);
+          const inset = petalOuterArcInsetDeg(sector.angle, sector.innerRadius + 2, sector.outerRadius - 3, 4);
+          const baseArc = arcLinePath(originInBox, sector.start, sector.end, sector.outerRadius - 7, inset);
           if (!baseArc) return null;
           const progArc = isSelected && pointerProgress !== null
-            ? progressArcPath(originInBox, sector.start, sector.end, sector.outerRadius - 3.5, 3, pointerProgress)
+            ? progressArcPath(originInBox, sector.start, sector.end, sector.outerRadius - 7, inset, pointerProgress)
             : "";
           return (
             <g
@@ -329,28 +430,21 @@ function FanDial({
           className="playback-wheel-fan-hub"
           data-active={Boolean(selected)}
           style={{ fill: `url(#${hubGradId})` }}
-          d={wedgePath(originInBox, arcStart, arcEnd, hubRadius)}
+          d={hubPath}
         />
-        {pointerOrigin && pointer && (
+        {pointer && (
           <g className="playback-wheel-pointer-group" data-near-latch={nearLatch || undefined}>
-            <line
-              className="playback-wheel-pointer-ray"
-              x1={pointerOrigin.x}
-              y1={pointerOrigin.y}
-              x2={pointer.x}
-              y2={pointer.y}
-            />
             <circle
               className="playback-wheel-pointer-halo"
               cx={pointer.x}
               cy={pointer.y}
-              r={nearLatch ? 7.5 : 5.5}
+              r={nearLatch ? 6.4 : 5}
             />
             <circle
               className="playback-wheel-pointer"
               cx={pointer.x}
               cy={pointer.y}
-              r={3.4}
+              r={3.2}
             />
           </g>
         )}
@@ -358,7 +452,7 @@ function FanDial({
       {layout.sectors.map(sector => {
         const isSelected = sector.index === selectedIndex;
         const midDeg = sector.start + sector.angle / 2;
-        const midR = (sector.innerRadius + sector.outerRadius) / 2;
+        const midR = sector.innerRadius + (sector.outerRadius - sector.innerRadius) * (dualRing && sector.ring === 1 ? 0.6 : 0.5);
         const point = polarFrom(originInBox, midDeg, midR);
         const chordPx = 2 * midR * Math.sin(sector.angle * Math.PI / 360);
         const compact = chordPx < 42;
@@ -445,10 +539,9 @@ export default function PlaybackWheelDial({
   const style = { "--wheel-glass-opacity": Math.max(0, 1 - transparency / 100) } as CSSProperties;
   const boundaryInner = activeBoundaryAngle !== null ? wheelDialPoint(activeBoundaryAngle, WHEEL_INNER_RADIUS) : null;
   const boundaryOuter = activeBoundaryAngle !== null ? wheelDialPoint(activeBoundaryAngle, WHEEL_OUTER_RADIUS) : null;
-  const pointerRadius = WHEEL_INNER_RADIUS + 4 + (pointerProgress ?? 0) * 18;
-  const pointerOrigin = pointerAngle !== null ? wheelDialPoint(pointerAngle, WHEEL_INNER_RADIUS) : null;
-  const pointer = pointerAngle !== null ? wheelDialPoint(pointerAngle, pointerRadius) : null;
-  const nearLatch = Boolean(selected && CONTINUOUS_ACTIONS.has(selected.action) && (pointerProgress ?? 0) >= 0.8);
+  const pointerRadius = WHEEL_INNER_RADIUS + 11.5 + (pointerProgress ?? 0) * 3.5;
+  const pointer = pointerAngle !== null && selected ? wheelDialPoint(pointerAngle, pointerRadius) : null;
+  const nearLatch = Boolean(selected && CONTINUOUS_ACTIONS.has(selected.action) && (pointerProgress ?? 0) >= 0.78);
 
   return (
     <div className="playback-wheel-dial-surface" data-shape="full" data-high-transparency={transparency >= 90 || undefined} style={style}>
@@ -473,14 +566,14 @@ export default function PlaybackWheelDial({
           className="playback-wheel-specular-rim"
           cx={CENTER}
           cy={CENTER}
-          r={WHEEL_OUTER_RADIUS + 1.4}
+          r={WHEEL_OUTER_RADIUS + 5.2}
           stroke={`url(#${rimGradId})`}
         />
         <circle
           className="playback-wheel-inner-bevel"
           cx={CENTER}
           cy={CENTER}
-          r={WHEEL_INNER_RADIUS - 0.6}
+          r={WHEEL_INNER_RADIUS - 3}
         />
         {sectors.map(sector => {
           const isSelected = sector.index === selectedIndex;
@@ -505,10 +598,11 @@ export default function PlaybackWheelDial({
           if (!CONTINUOUS_ACTIONS.has(sector.action)) return null;
           const isSelected = sector.index === selectedIndex;
           const midDeg = sector.start + sector.angle / 2;
-          const baseArc = rimArcPath(sector, WHEEL_OUTER_RADIUS - 4);
+          const inset = petalOuterArcInsetDeg(sector.angle, WHEEL_INNER_RADIUS, WHEEL_OUTER_RADIUS, 4.2);
+          const baseArc = rimArcPath(sector, WHEEL_OUTER_RADIUS - 5.5);
           if (!baseArc) return null;
           const progArc = isSelected && pointerProgress !== null
-            ? progressArcPath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, WHEEL_OUTER_RADIUS - 4, 4.5, pointerProgress)
+            ? progressArcPath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, WHEEL_OUTER_RADIUS - 5.5, inset, pointerProgress)
             : "";
           return (
             <g
@@ -536,26 +630,19 @@ export default function PlaybackWheelDial({
             y2={boundaryOuter.y}
           />
         )}
-        {pointerOrigin && pointer && (
+        {pointer && (
           <g className="playback-wheel-pointer-group" data-near-latch={nearLatch || undefined}>
-            <line
-              className="playback-wheel-pointer-ray"
-              x1={pointerOrigin.x}
-              y1={pointerOrigin.y}
-              x2={pointer.x}
-              y2={pointer.y}
-            />
             <circle
               className="playback-wheel-pointer-halo"
               cx={pointer.x}
               cy={pointer.y}
-              r={nearLatch ? 7.5 : 5.5}
+              r={nearLatch ? 6.8 : 5.4}
             />
             <circle
               className="playback-wheel-pointer"
               cx={pointer.x}
               cy={pointer.y}
-              r={3.5}
+              r={3.3}
             />
           </g>
         )}
