@@ -301,17 +301,26 @@ function FanDial({
   const selectedSlotR = selected
     ? selected.innerRadius + (selected.outerRadius - selected.innerRadius) * (dualRing && selected.ring === 1 ? 0.6 : 0.5)
     : 0;
-  const pointerBaseR = selected
-    ? selected.innerRadius + 2 + fanLiftPx + (dualRing && selected.ring === 1 ? 7.5 : 10.5)
-    : innerRadius + 10;
+  const selectedPetalThick = selected ? Math.max(0, (selected.outerRadius - 3) - (selected.innerRadius + 2)) : 0;
+  const selectedCompact = selected
+    ? 2 * selectedSlotR * Math.sin(selected.angle * Math.PI / 360) < 42
+    : false;
+  const pointerOffset = selected
+    ? Math.max(5.5, Math.min(dualRing && selected.ring === 1 ? 7.5 : 10.5, selectedPetalThick * 0.16))
+    : 8;
+  const pointerBaseR = selected ? selected.innerRadius + 2 + fanLiftPx + pointerOffset : innerRadius + 10;
+  const pointerClearance = selectedCompact ? 18 : (dualRing && selected?.ring === 1 ? 29 : 24);
   const pointerMaxR = selected
-    ? Math.max(pointerBaseR + 1.5, selectedSlotR + fanLiftPx - (dualRing && selected.ring === 1 ? 29 : 24))
+    ? Math.max(pointerBaseR, selectedSlotR + fanLiftPx - pointerClearance)
     : pointerBaseR + 4;
   const activePointerR = Math.min(
     pointerMaxR,
-    pointerBaseR + (pointerProgress ?? 0) * Math.min(4, pointerMaxR - pointerBaseR),
+    pointerBaseR + (pointerProgress ?? 0) * Math.min(4, Math.max(0, pointerMaxR - pointerBaseR)),
   );
-  const pointer = pointerAngle !== null && selected ? polarFrom(originInBox, pointerAngle, activePointerR) : null;
+  const pointer = pointerAngle !== null && selected && selectedPetalThick >= 34
+    ? polarFrom(originInBox, pointerAngle, activePointerR)
+    : null;
+  const compactPearl = selectedPetalThick < 50;
   const nearLatch = Boolean(selected?.continuous && (pointerProgress ?? 0) >= 0.78);
   const hubRadius = Math.max(20, innerRadius - 3);
   const hubCenter = polarFrom(
@@ -438,13 +447,13 @@ function FanDial({
               className="playback-wheel-pointer-halo"
               cx={pointer.x}
               cy={pointer.y}
-              r={nearLatch ? 6.4 : 5}
+              r={nearLatch ? (compactPearl ? 5.2 : 6.4) : (compactPearl ? 4.2 : 5)}
             />
             <circle
               className="playback-wheel-pointer"
               cx={pointer.x}
               cy={pointer.y}
-              r={3.2}
+              r={compactPearl ? 2.6 : 3.2}
             />
           </g>
         )}

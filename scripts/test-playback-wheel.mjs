@@ -145,7 +145,8 @@ try {
   assert.ok(midEdgeShrink.wheelSize >= 172 && midEdgeShrink.wheelSize < 240 && midEdgeShrink.boxLeft >= 7.5,
     `moderate edge should shrink smoothly inside safe margin: ${JSON.stringify(midEdgeShrink)}`);
 
-  // 2b. Left edge (x=18): opens inward as 180° semicircle centered on finger; dragging inward toward rate steps past 1x.
+  // 2b. Left edge (x=18): opens inward as 180° semicircle centered on finger; horizontal rate drag changes temporary
+  // speed without locking on release, grazing across the 36% line horizontally does not false-arm, and swiping up locks.
   const leftEdge = await page.evaluate(async () => {
     window.wheelProbe.setVideo({ duration: 120, currentTime: 30, volume: 0.72, muted: false, playbackRate: 1 });
     window.wheelProbe.start(18, 420);
@@ -166,7 +167,26 @@ try {
     const mid = window.wheelProbe.getState();
     window.wheelProbe.finish(true, lx + 140, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const end = window.wheelProbe.getState();
+    const endNoSwipeUp = window.wheelProbe.getState();
+
+    // Horizontal drag grazing across the 36% upper boundary (y=304) must NOT false-arm lock.
+    window.wheelProbe.setVideo({ duration: 120, currentTime: 30, volume: 0.72, muted: false, playbackRate: 1 });
+    window.wheelProbe.start(195, 344);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    // Drag up-left into rate sector (~315°), landing just below 304px (y~309), then slide horizontally grazing y=300.
+    window.wheelProbe.move(160, 309);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.wheelProbe.move(260, 300);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const grazeState = window.wheelProbe.getState();
+    // Deliberate straight upward swipe into upper zone arms & locks rate on release.
+    window.wheelProbe.move(260, 210);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const armedState = window.wheelProbe.getState();
+    window.wheelProbe.finish(true, 260, 210);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const lockedEnd = window.wheelProbe.getState();
+
     return {
       shape: st0.display.layout.shape,
       edge: st0.display.layout.edge,
@@ -174,14 +194,25 @@ try {
       dialLeft: dialRect.left,
       dialRight: dialRect.right,
       midRate: mid.tempRate,
-      endRate: end.effectiveRate,
+      midArmed: mid.display?.speedCue?.armed ?? null,
+      endRateNoSwipeUp: endNoSwipeUp.effectiveRate,
+      lockedNoSwipeUp: endNoSwipeUp.lockedRate,
+      grazeArmed: grazeState.display?.speedCue?.armed ?? null,
+      grazeRate: grazeState.tempRate,
+      armedBeforeRelease: armedState.display?.speedCue?.armed ?? null,
+      lockedRateAfterSwipeUp: lockedEnd.lockedRate,
     };
   });
   assert.equal(leftEdge.shape, "edge", `left edge must open as edge semicircle: ${JSON.stringify(leftEdge)}`);
   assert.equal(leftEdge.edge, "left", `left edge side mismatch: ${JSON.stringify(leftEdge)}`);
   assert.equal(leftEdge.centerX, 18, `left edge semicircle must center on finger: ${JSON.stringify(leftEdge)}`);
   assert.ok(leftEdge.dialLeft >= 7, `left-edge dial clipped off left edge: ${leftEdge.dialLeft}`);
-  assert.ok((leftEdge.midRate ?? 1) > 1 && leftEdge.endRate > 1, `left-edge rate stuck at 1x: ${JSON.stringify(leftEdge)}`);
+  assert.ok((leftEdge.midRate ?? 1) > 1 && leftEdge.midArmed === false, `horizontal rate drag must preview speed without arming: ${JSON.stringify(leftEdge)}`);
+  assert.equal(leftEdge.endRateNoSwipeUp, 1, `releasing rate without swiping up must not lock/persist speed: ${JSON.stringify(leftEdge)}`);
+  assert.equal(leftEdge.lockedNoSwipeUp, null, `releasing rate without swiping up must not lockRate: ${JSON.stringify(leftEdge)}`);
+  assert.ok((leftEdge.grazeRate ?? 1) > 1 && leftEdge.grazeArmed === false, `horizontal drag grazing 36% boundary must not false-arm: ${JSON.stringify(leftEdge)}`);
+  assert.equal(leftEdge.armedBeforeRelease, true, `deliberate upward swipe must arm rate lock: ${JSON.stringify(leftEdge)}`);
+  assert.ok((leftEdge.lockedRateAfterSwipeUp ?? 0) > 1, `releasing after upward swipe must lock selected rate: ${JSON.stringify(leftEdge)}`);
 
   // 2c. Right edge (x=376): opens inward as right semicircle, seek latches inward & pill stays single-line inside stage.
   const rightEdge = await page.evaluate(async () => {
@@ -259,7 +290,7 @@ try {
   assert.equal(cornerFan.innerLatched, false, `passing inner ring must not prematurely latch: ${JSON.stringify(cornerFan)}`);
   assert.equal(cornerFan.outerLatchedAction, "seek", `outer ring seek failed to latch: ${JSON.stringify(cornerFan)}`);
 
-  // 2e. Optional clamp mode preserves clamped 360° full dial inside safe box.
+  // 2e. Legacy clamp value always normalizes to adaptive edge semicircle (custom edge-mode toggle retired).
   const clampMode = await page.evaluate(async () => {
     window.wheelProbe.setConfig({ edgeMode: "clamp" });
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -272,8 +303,8 @@ try {
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     return { shape: st.display.layout.shape, dialLeft: dialRect.left };
   });
-  assert.equal(clampMode.shape, "full", `clamp mode should keep full circle: ${JSON.stringify(clampMode)}`);
-  assert.ok(clampMode.dialLeft >= 7, `clamp mode dial clipped left edge: ${JSON.stringify(clampMode)}`);
+  assert.equal(clampMode.shape, "edge", `legacy clamp preference must normalize to adaptive edge semicircle: ${JSON.stringify(clampMode)}`);
+  assert.ok(clampMode.dialLeft >= 7, `adaptive edge dial clipped left edge: ${JSON.stringify(clampMode)}`);
 
   // 2f. Top edge: pill flips below dial (data-pill-placement="below").
   const topEdge = await page.evaluate(async () => {

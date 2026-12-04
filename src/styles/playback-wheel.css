@@ -687,10 +687,17 @@
   }
   .playback-wheel-adjustment,
   .plat-android .player-root .playback-wheel-adjustment {
-    background: #0c0c10;
-    border-color: rgba(255, 255, 255, 0.52);
+    background: #141312;
+    color: #f4f1eb;
+    border-color: rgba(244, 241, 235, 0.45);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+  }
+  .theme-light .playback-wheel-adjustment,
+  .theme-light .plat-android .player-root .playback-wheel-adjustment {
+    background: #f7f6f1;
+    color: #191919;
+    border-color: rgba(25, 25, 25, 0.36);
   }
   .playback-wheel-sector {
     fill-opacity: 0.96;

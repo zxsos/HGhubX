@@ -6,7 +6,7 @@ import {
   computeAdaptiveWheelLayout, hitTestWheelLayout,
   type WheelAdaptiveLayout,
 } from "../../shared/model/playbackWheelLayout";
-import type { PlaybackWheelEdgeMode, PlaybackWheelHaptics } from "../../shared/model/playbackWheelPreferences";
+import type { PlaybackWheelHaptics } from "../../shared/model/playbackWheelPreferences";
 import PlaybackWheelDial, { wheelActionLabel } from "../playback/PlaybackWheelDial";
 
 type ActiveTrial = {
@@ -26,8 +26,7 @@ type LastResult = {
   actionLabel: string;
 };
 
-function describeLayoutShape(layout: WheelAdaptiveLayout, preferredSize: number, edgeMode: PlaybackWheelEdgeMode): string {
-  if (edgeMode === "clamp" && !layout.centeredOnFinger) return tr("整圆内推");
+function describeLayoutShape(layout: WheelAdaptiveLayout, preferredSize: number): string {
   if (layout.shape === "corner") return layout.dualRing ? tr("角落双弧") : tr("角落扇形");
   if (layout.shape === "edge") return tr("贴边半圆");
   return layout.outerRadius * 2 < preferredSize - 4 ? tr("缩盘整圆") : tr("中央整圆");
@@ -37,13 +36,11 @@ function describeLayoutShape(layout: WheelAdaptiveLayout, preferredSize: number,
 export default function PlaybackWheelSandbox({
   slots,
   wheelSize,
-  edgeMode,
   transparency,
   haptics,
 }: {
   slots: WheelSlot[];
   wheelSize: number;
-  edgeMode: PlaybackWheelEdgeMode;
   transparency: number;
   haptics: PlaybackWheelHaptics;
 }) {
@@ -70,7 +67,7 @@ export default function PlaybackWheelSandbox({
       { x, y, width: box.width, height: box.height },
       sectors,
       { top: 0, right: 0, bottom: 0, left: 0 },
-      { wheelSize, edgeMode },
+      { wheelSize, edgeMode: "adaptive" },
     );
     const next: ActiveTrial = {
       pointerId: event.pointerId,
@@ -103,7 +100,13 @@ export default function PlaybackWheelSandbox({
     const selectedIndex = hit?.index ?? null;
     const selectedRing = hit?.ring ?? null;
     const pointerAngle = rawAngle !== null && (active.layout.shape === "full" || hit) ? Math.round(rawAngle / 2) * 2 : null;
-    const pointerProgress = pointerAngle !== null ? Math.min(1, distance / active.layout.latchRadius) : null;
+    const progressStart = active.layout.dualRing && selectedRing === 1 && active.layout.ringSplitRadius !== null
+      ? active.layout.ringSplitRadius
+      : active.layout.selectRadius;
+    const progressSpan = Math.max(1, active.layout.latchRadius - progressStart);
+    const pointerProgress = pointerAngle !== null
+      ? Math.max(0, Math.min(1, (distance - progressStart) / progressSpan))
+      : null;
     const pointerDistance = pointerAngle !== null ? Math.round(distance) : null;
 
     if (selectedIndex !== active.selectedIndex && hit) pulse("tick");
@@ -131,12 +134,12 @@ export default function PlaybackWheelSandbox({
     const actionLabel = chosen ? wheelActionLabel(chosen.action as WheelAction) : tr("已取消");
     if (chosen) pulse("medium");
     setResult({
-      shapeLabel: describeLayoutShape(active.layout, wheelSize, edgeMode),
+      shapeLabel: describeLayoutShape(active.layout, wheelSize),
       actionLabel,
     });
   };
 
-  const activeShapeLabel = trial ? describeLayoutShape(trial.layout, wheelSize, edgeMode) : null;
+  const activeShapeLabel = trial ? describeLayoutShape(trial.layout, wheelSize) : null;
 
   return (
     <div
