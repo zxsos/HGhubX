@@ -356,7 +356,7 @@ export default function Feed({
     rotated, fs, clean, setClean, idle, autoIdle: phase !== "visible", setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap,
     episodesLength: episodes.length, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
     wheelOptions: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle" ? {
-      slots: vpLandscape || (fs && landscapeVideo) ? store.playbackWheelLandscape : store.playbackWheel,
+      enabled: store.playbackWheelEnabled, slots: vpLandscape || (fs && landscapeVideo) ? store.playbackWheelLandscape : store.playbackWheel,
       haptics: store.playbackWheelHaptics, wheelSize: store.playbackWheelSize, bottomInset: !fs && mode === "home" ? bottomInset : 0, setVolume, setRate, shortcuts: {
         mute: () => setMuted(value => !value), like: onLike, favorite: onFav,
         comments: capabilities.detail.comments ? () => setPanel("comments") : undefined,
@@ -752,7 +752,7 @@ export default function Feed({
           onOpenPost={(p) => store.push({ kind: "post", id: p.id })} />
       )}
       <TagBlockMenu open={active && tagMenu} tags={meta.tags} initialSelected={tagSelection} onClose={() => setTagMenu(false)} onSettings={openPreferences} />
-      {!isDesktop && <MobileHoldGuide open={showHoldGuide} onClose={holdGuide.dismiss} bottomInset={bottomInset} wheel={wheelEnabled} />}
+      {!isDesktop && <MobileHoldGuide open={showHoldGuide} onClose={holdGuide.dismiss} bottomInset={bottomInset} mode={store.playbackWheelEnabled ? (wheelEnabled ? "wheel" : "none") : "classic"} />}
       {controlsLocked && <PlaybackLock active={active} rotated={rotated} immersive={!isDesktop && fs && !rotated} hideUnlockUntilTapped={!isDesktop} onBlocked={notifyLocked}
         onUnlock={() => {
           setControlsLocked(false);

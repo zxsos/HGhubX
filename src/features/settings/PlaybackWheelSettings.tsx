@@ -338,7 +338,7 @@ export default function PlaybackWheelSettings() {
       setOpen(true);
     }}>
       <span className="ios-setting-icon" aria-hidden="true"><IBoltF size={16} /></span>
-      <span className="flex-1 text-[14px] text-on">{title}</span>
+      <span className="flex-1 text-[14px] text-on">{tr("自定义播放轮盘")}</span>
       <IChevR size={17} className="text-mut" aria-hidden="true" />
     </Button>
     <Sheet open={open} onClose={close} label={title}>

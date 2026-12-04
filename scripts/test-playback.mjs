@@ -303,7 +303,7 @@ async function gestureChecks(page) {
   const speedPoint = speedSector(holdPoint);
   const downPoint = { ...holdPoint, y: viewport.height * .65 };
   const upperRight = { x: viewport.width * .87, y: viewport.height * .25 };
-  const upperLeft = { x: viewport.width * .12, y: viewport.height * .22 };
+  const upperLeft = { x: viewport.width * .28, y: viewport.height * .22 };
   const slidePoint = { x: downPoint.x + 64, y: downPoint.y + 24 };
   const reversePoint = { ...slidePoint, x: slidePoint.x - 30 };
   const initialVideo = await video.elementHandle();

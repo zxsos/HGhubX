@@ -133,6 +133,8 @@ type Persist = GuestData & {
   skipOutroSecs: number;
   /** Mobile long-press left-half slow motion (0.5x); default false = whole-screen fast hold. */
   holdSlowEnabled: boolean;
+  /** 是否启用移动端长按播放轮盘；默认开启，关闭后退回 3.3.1 长按调速与完整画面按钮。 */
+  playbackWheelEnabled: boolean;
   playbackWheel: WheelSlot[];
   playbackWheelLandscape: WheelSlot[];
   /** 横竖屏轮盘是否拆开分别设置；默认联动（横屏跟随竖屏）。 */
@@ -153,7 +155,7 @@ const DEFAULTS: Persist = {
   muted: true, muteOnStartup: true, volume: 0.7, searchHist: [], swipeEp: true, preferHevc: true,
   balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard",
   idleControlsTransparency: 60,
-  skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, playbackWheel: DEFAULT_WHEEL_SLOTS, playbackWheelLandscape: DEFAULT_WHEEL_SLOTS, playbackWheelSplit: false, hiddenPlaybackButtons: [], oledGuard: false,
+  skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, playbackWheelEnabled: true, playbackWheel: DEFAULT_WHEEL_SLOTS, playbackWheelLandscape: DEFAULT_WHEEL_SLOTS, playbackWheelSplit: false, hiddenPlaybackButtons: [], oledGuard: false,
   playbackWheelTransparency: DEFAULT_WHEEL_TRANSPARENCY, playbackWheelHaptics: "app",
   playbackWheelSize: DEFAULT_WHEEL_SIZE, playbackWheelEdgeMode: DEFAULT_WHEEL_EDGE_MODE,
 };
@@ -234,6 +236,7 @@ function loadPersist(): Persist {
     const skipIntroSecs = clampSkipSecs(p.skipIntroSecs);
     const skipOutroSecs = clampSkipSecs(p.skipOutroSecs);
     const holdSlowEnabled = p.holdSlowEnabled === true;
+    const playbackWheelEnabled = p.playbackWheelEnabled !== false;
     const playbackWheel = normalizePlaybackWheel(p.playbackWheel);
     const savedLandscape = Array.isArray(saved?.playbackWheelLandscape)
       ? normalizePlaybackWheel(saved.playbackWheelLandscape)
@@ -250,7 +253,7 @@ function loadPersist(): Persist {
     const hiddenPlaybackButtons = normalizeHiddenPlaybackButtons(p.hiddenPlaybackButtons);
     const oledGuard = p.oledGuard === true;
     const idleControlsTransparency = normalizeIdleControlsTransparency(p.idleControlsTransparency);
-    return { ...p, swipeEp, muteOnStartup, muted: muteOnStartup || p.muted === true, balanceVolume, fsIdleSecs, idleControlsTransparency, startupTab, ambientGlow, enhanceMode, enhanceStrength, skipIntroSecs, skipOutroSecs, holdSlowEnabled, playbackWheel, playbackWheelLandscape, playbackWheelSplit, playbackWheelTransparency, playbackWheelHaptics, playbackWheelSize, playbackWheelEdgeMode, hiddenPlaybackButtons, oledGuard, history: normalizeHistory(p.history) };
+    return { ...p, swipeEp, muteOnStartup, muted: muteOnStartup || p.muted === true, balanceVolume, fsIdleSecs, idleControlsTransparency, startupTab, ambientGlow, enhanceMode, enhanceStrength, skipIntroSecs, skipOutroSecs, holdSlowEnabled, playbackWheelEnabled, playbackWheel, playbackWheelLandscape, playbackWheelSplit, playbackWheelTransparency, playbackWheelHaptics, playbackWheelSize, playbackWheelEdgeMode, hiddenPlaybackButtons, oledGuard, history: normalizeHistory(p.history) };
   } catch {
     return DEFAULTS;
   }
@@ -340,6 +343,7 @@ type Store = {
   skipIntroSecs: number; setSkipIntroSecs: (secs: number) => void;
   skipOutroSecs: number; setSkipOutroSecs: (secs: number) => void;
   holdSlowEnabled: boolean; setHoldSlowEnabled: (on: boolean) => void;
+  playbackWheelEnabled: boolean; setPlaybackWheelEnabled: (on: boolean) => void;
   playbackWheel: WheelSlot[]; setPlaybackWheel: (slots: WheelSlot[]) => void;
   playbackWheelLandscape: WheelSlot[]; setPlaybackWheelLandscape: (slots: WheelSlot[]) => void;
   playbackWheelSplit: boolean; setPlaybackWheelSplit: (split: boolean) => void;
@@ -960,6 +964,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setHoldSlowEnabled = useCallback((on: boolean) => {
     setP((s) => ({ ...s, holdSlowEnabled: on }));
   }, []);
+  const setPlaybackWheelEnabled = useCallback((on: boolean) => {
+    setP((s) => ({ ...s, playbackWheelEnabled: on }));
+  }, []);
   const setPlaybackWheel = useCallback((slots: WheelSlot[]) => {
     const playbackWheel = normalizePlaybackWheel(slots);
     // 联动时横屏跟随竖屏，保证两个方向默认且始终一致。
@@ -1034,6 +1041,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     skipIntroSecs: p.skipIntroSecs, setSkipIntroSecs,
     skipOutroSecs: p.skipOutroSecs, setSkipOutroSecs,
     holdSlowEnabled: p.holdSlowEnabled, setHoldSlowEnabled,
+    playbackWheelEnabled: p.playbackWheelEnabled, setPlaybackWheelEnabled,
     playbackWheel: p.playbackWheel, setPlaybackWheel,
     playbackWheelLandscape: p.playbackWheelLandscape, setPlaybackWheelLandscape,
     playbackWheelSplit: p.playbackWheelSplit, setPlaybackWheelSplit,
@@ -1055,7 +1063,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     sourceState, sourceStateStatus, activeSource, capabilities, refreshSourceState,
   }), [theme, themePreference, setTheme, tab, setTab, stack, push, openRootPage, pop, user, loginOpen, logout,
     p, account, setIdleControlsTransparency, setPlaybackWheelTransparency, setPlaybackWheelHaptics, setPlaybackWheelSplit,
-    setMuted, setMuteOnStartup, setSwipeEp, setPreferHevc, setBalanceVolume, setFsIdleSecs, setStartupTab, setAmbientGlow, setEnhanceMode, setEnhanceStrength, setSkipIntroSecs, setSkipOutroSecs, setHoldSlowEnabled, setPlaybackWheel, setHiddenPlaybackButtons, setOledGuard, srTestScale, srTestDetailGain, srTestPortraitContrast, srTestDeblock, srTestGrain, srTestFaceMask, setVolume, addSearch, removeSearch, clearSearchHist, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,
+    setMuted, setMuteOnStartup, setSwipeEp, setPreferHevc, setBalanceVolume, setFsIdleSecs, setStartupTab, setAmbientGlow, setEnhanceMode, setEnhanceStrength, setSkipIntroSecs, setSkipOutroSecs, setHoldSlowEnabled, setPlaybackWheelEnabled, setPlaybackWheel, setHiddenPlaybackButtons, setOledGuard, srTestScale, srTestDetailGain, srTestPortraitContrast, srTestDeblock, srTestGrain, srTestFaceMask, setVolume, addSearch, removeSearch, clearSearchHist, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,
     toast, lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, refreshSourceState, theater, setTheater, fs, setFs, clean, setClean, locked, setLocked]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
