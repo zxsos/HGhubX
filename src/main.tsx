@@ -9,10 +9,8 @@ import { APP_VERSION, LOCAL, logLine, platform, webviewVersion } from "./shared/
 import { installLayoutDiagnostics } from "./shared/diagnostics/layoutDiagnostics";
 import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";
 import { initLocale, useLocale } from "./shared/i18n";
-import { initSystemFont } from "./shared/ui/systemFont";
 
 void initLocale();
-initSystemFont();
 
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);
