@@ -228,6 +228,7 @@ pub fn run() {
                 state.session.bind(dir);
             }
             if let Ok(cache_dir) = app.path().app_cache_dir() {
+                playback_log::bind_export_dir(&cache_dir.join("exports"));
                 updater::cleanup_tv_updates(&cache_dir);
             }
             // Linux 的 <video> 由 GStreamer 播放，它只认常规 HTTP scheme；
@@ -352,6 +353,8 @@ pub fn run() {
             set_back_intercept,
             playback_log::playback_log_status,
             playback_log::playback_log_set,
+            playback_log::playback_log_set_limit,
+            playback_log::playback_log_clear,
             playback_log::playback_log_write,
             playback_log::playback_log_read,
             playback_log::playback_log_export_full,

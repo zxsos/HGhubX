@@ -10,10 +10,35 @@ export function registerHlsVersion(version: string) {
   registeredHlsVersion = version;
 }
 
+export const DEFAULT_LOG_LIMIT_MB = 4;
+export const LOG_LIMIT_TIERS = [4, 8, 16, 32, 0] as const;
+
 type Data = Record<string, unknown>;
-type Status = { enabled: boolean; path: string | null; error: string | null };
+type RawStatus = {
+  enabled: boolean;
+  path: string | null;
+  error: string | null;
+  limitMb?: number;
+  unlimited?: boolean;
+  usedBytes?: number;
+  limitBytes?: number;
+};
+export type PlaybackLogStatus = {
+  enabled: boolean;
+  path: string | null;
+  error: string | null;
+  limitMb: number;
+  unlimited: boolean;
+  usedBytes: number;
+  limitBytes: number;
+};
+export type ClearPlaybackLogResult = {
+  freedBytes: number;
+  remainingBytes: number;
+  status: PlaybackLogStatus;
+};
 type Entry = { event: string; data: Data };
-type Snapshot = Status & { ready: boolean; pending: boolean };
+type Snapshot = PlaybackLogStatus & { ready: boolean; pending: boolean };
 export type FullLogExport = {
   filename: string;
   path: string | null;
@@ -40,14 +65,50 @@ export type ShareLogResult = {
 
 // Separate transport also lets browser regressions verify diagnostics without Tauri or upstream.
 export const playbackLogApi = {
-  status: () => invoke<Status>("playback_log_status"),
-  set: (enabled: boolean) => invoke<Status>("playback_log_set", { enabled }),
+  status: () => invoke<RawStatus>("playback_log_status"),
+  set: (enabled: boolean) => invoke<RawStatus>("playback_log_set", { enabled }),
+  setLimit: (limitMb: number) => invoke<RawStatus>("playback_log_set_limit", { limitMb }),
+  clear: () => invoke<{ freedBytes: number; remainingBytes: number; status: RawStatus }>("playback_log_clear"),
   write: (entries: Entry[]) => invoke<void>("playback_log_write", { entries }),
   read: () => invoke<string>("playback_log_read"),
   exportFull: (reveal = false, title?: string) => invoke<FullLogExport>("playback_log_export_full", { reveal, title }),
   revealExport: (title?: string) => invoke<NativeExportResult | boolean>("playback_log_reveal_export", { title }),
 };
-let state: Snapshot = { enabled: false, path: null, error: null, ready: false, pending: false };
+
+function normalizeStatus(raw: RawStatus): PlaybackLogStatus {
+  const limitMb = typeof raw.limitMb === "number" && Number.isFinite(raw.limitMb) && raw.limitMb >= 0
+    ? Math.round(raw.limitMb)
+    : DEFAULT_LOG_LIMIT_MB;
+  const unlimited = raw.unlimited === true || limitMb === 0;
+  const normalizedLimitMb = unlimited ? 0 : limitMb;
+  const usedBytes = typeof raw.usedBytes === "number" && Number.isFinite(raw.usedBytes) && raw.usedBytes > 0
+    ? Math.round(raw.usedBytes)
+    : 0;
+  const limitBytes = typeof raw.limitBytes === "number" && Number.isFinite(raw.limitBytes) && raw.limitBytes >= 0
+    ? Math.round(raw.limitBytes)
+    : normalizedLimitMb * 1024 * 1024;
+  return {
+    enabled: Boolean(raw.enabled),
+    path: raw.path ?? null,
+    error: raw.error ?? null,
+    limitMb: normalizedLimitMb,
+    unlimited,
+    usedBytes,
+    limitBytes,
+  };
+}
+
+let state: Snapshot = {
+  enabled: false,
+  path: null,
+  error: null,
+  limitMb: DEFAULT_LOG_LIMIT_MB,
+  unlimited: false,
+  usedBytes: 0,
+  limitBytes: DEFAULT_LOG_LIMIT_MB * 1024 * 1024,
+  ready: false,
+  pending: false,
+};
 const listeners = new Set<() => void>();
 const session = globalThis.crypto?.randomUUID?.() ?? `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 let init: Promise<void> | undefined;
@@ -86,9 +147,17 @@ export async function flushPlaybackLog() {
 
 export function initPlaybackLog() {
   return init ??= playbackLogApi.status().then(saved => {
-    publish({ ...saved, ready: true });
+    publish({ ...normalizeStatus(saved), ready: true });
     tracePlayback("app.start", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: registeredHlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
   }).catch(() => { init = undefined; publish({ error: "无法读取诊断日志设置" }); });
+}
+
+export async function refreshPlaybackLogStatus() {
+  if (state.pending) return;
+  try {
+    const saved = await playbackLogApi.status();
+    if (!state.pending) publish({ ...normalizeStatus(saved), ready: true });
+  } catch { /* keep last known snapshot on background status refresh */ }
 }
 
 export async function setPlaybackLog(on: boolean) {
@@ -97,8 +166,39 @@ export async function setPlaybackLog(on: boolean) {
   try {
     await flushPlaybackLog();
     const saved = await playbackLogApi.set(on);
-    publish({ ...saved, pending: false });
+    publish({ ...normalizeStatus(saved), pending: false });
     tracePlayback("app.snapshot", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: registeredHlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
+  } finally { if (state.pending) publish({ pending: false }); }
+}
+
+export async function setPlaybackLogLimit(limitMb: number) {
+  if (!state.ready || state.pending) throw new Error(N_("日志设置尚未就绪"));
+  publish({ pending: true });
+  try {
+    await flushPlaybackLog();
+    const saved = await playbackLogApi.setLimit(limitMb);
+    const normalized = normalizeStatus(saved);
+    publish({ ...normalized, pending: false });
+    return normalized;
+  } finally { if (state.pending) publish({ pending: false }); }
+}
+
+export async function clearPlaybackLog(): Promise<ClearPlaybackLogResult> {
+  if (!state.ready || state.pending) throw new Error(N_("日志设置尚未就绪"));
+  publish({ pending: true });
+  try {
+    // Discard buffered unsent entries and wait for any in-flight write so cleared files stay empty.
+    clearTimeout(timer); timer = undefined;
+    queue = [];
+    await writing.catch(() => {});
+    const res = await playbackLogApi.clear();
+    const status = normalizeStatus(res.status);
+    publish({ ...status, pending: false });
+    return {
+      freedBytes: typeof res.freedBytes === "number" && Number.isFinite(res.freedBytes) ? Math.max(0, Math.round(res.freedBytes)) : 0,
+      remainingBytes: typeof res.remainingBytes === "number" && Number.isFinite(res.remainingBytes) ? Math.max(0, Math.round(res.remainingBytes)) : status.usedBytes,
+      status,
+    };
   } finally { if (state.pending) publish({ pending: false }); }
 }
 

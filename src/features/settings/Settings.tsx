@@ -16,7 +16,7 @@ import { useAppUpdate } from "../../shared/model/appUpdater";
 import { UsageAgreementText } from "../../shared/ui/UsageAgreement";
 import { USAGE_AGREEMENT_VERSION } from "../../shared/storage/usageAgreement";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-import { copyPlaybackLog, formatLogSize, initPlaybackLog, setPlaybackLog, sharePlaybackLog, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
+import { clearPlaybackLog, copyPlaybackLog, formatLogSize, initPlaybackLog, LOG_LIMIT_TIERS, refreshPlaybackLogStatus, setPlaybackLog, setPlaybackLogLimit, sharePlaybackLog, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
 import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagReport";
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
@@ -81,6 +81,11 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const playbackLog = usePlaybackLog();
   const [copyingLog, setCopyingLog] = useState(false);
   const [sharingLog, setSharingLog] = useState(false);
+  const [logSavingLimit, setLogSavingLimit] = useState(false);
+  const [clearLogOpen, setClearLogOpen] = useState(false);
+  const [clearingLog, setClearingLog] = useState(false);
+  const [clearLogError, setClearLogError] = useState("");
+  const clearLogBusy = useRef(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagReport, setDiagReport] = useState<string | null>(null);
   const [copyingReport, setCopyingReport] = useState(false);
@@ -98,11 +103,15 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   }, [initialGroup]);
   const section = (group: SettingGroup, icon: ReactNode, summary: string | undefined, children: ReactNode) => <SettingsSection
     key={group} group={group} title={SETTING_GROUP_TITLES[group]} icon={icon} summary={summary}
-    open={openGroups.has(group)} onToggle={() => setOpenGroups(previous => {
-      const next = new Set(previous);
-      if (next.has(group)) next.delete(group); else next.add(group);
-      return next;
-    })}>{children}</SettingsSection>;
+    open={openGroups.has(group)} onToggle={() => {
+      const opening = !openGroups.has(group);
+      if (opening && group === "diagnostics") void refreshPlaybackLogStatus();
+      setOpenGroups(previous => {
+        const next = new Set(previous);
+        if (next.has(group)) next.delete(group); else next.add(group);
+        return next;
+      });
+    }}>{children}</SettingsSection>;
 
   useEffect(() => { void initPlaybackLog(); }, []);
 
@@ -163,7 +172,11 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("{0} 部收藏 · {1} 条观看记录", favs.length, history.length);
   const sourceSummary = sourceHint || (lineBase ? hostOf(lineBase) : tr("未设置"));
-  const diagSummary = playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志");
+  const logLimitMb = playbackLog.unlimited || playbackLog.limitMb === 0 ? 0 : playbackLog.limitMb;
+  const logUnlimited = logLimitMb === 0;
+  const diagSummary = playbackLog.ready && playbackLog.usedBytes > 0
+    ? `${playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志")} · ${formatLogSize(playbackLog.usedBytes)}`
+    : (playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志"));
 
   return (
     <div className="ios-page ios-settings-page absolute inset-0 bg-bg flex flex-col">
@@ -458,6 +471,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
                 toast(tr("网络诊断失败：{0}", detail), "info");
               } finally {
                 setDiagnosing(false);
+                void refreshPlaybackLogStatus();
               }
             }} className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><ILink size={16} /></span>
@@ -504,12 +518,58 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
                 toast((e as Error).message ? tr((e as Error).message) : tr("分享日志失败"), "info");
               } finally {
                 setSharingLog(false);
+                void refreshPlaybackLogStatus();
               }
             }} className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><IShare size={16} /></span>
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{sharingLog ? tr("正在导出…") : tr("分享全量诊断日志")}</div>
                 <div className="text-[12px] text-mut">{(isMobile || platform === "harmony") ? tr("导出完整日志（含轮转与错误记录），直接调起系统分享") : tr("导出完整日志到下载目录并打开位置，不受剪贴板长度限制")}</div>
+              </div>
+              <IChevR size={15} className="text-mut" />
+            </Button>
+            <div className="ios-settings-row flex-wrap">
+              <span className="ios-setting-icon"><ICompress size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("日志上限")}</div>
+                <div className="text-[12px] text-mut">{logUnlimited
+                  ? tr("当前不限制日志大小，建议空间充足时使用")
+                  : tr("超出 {0} 后自动轮转旧日志", formatCacheLimitLabel(logLimitMb))}</div>
+              </div>
+              <SegmentedControl className="w-full" aria-label={tr("日志上限")}
+                activeIndex={LOG_LIMIT_TIERS.indexOf(logLimitMb as typeof LOG_LIMIT_TIERS[number])}>
+                {LOG_LIMIT_TIERS.map((mb) => (
+                  <Button key={mb} type="button" disabled={!playbackLog.ready || playbackLog.pending || logSavingLimit} aria-pressed={logLimitMb === mb}
+                    onClick={() => {
+                      if (!playbackLog.ready || playbackLog.pending || logSavingLimit || logLimitMb === mb) return;
+                      setLogSavingLimit(true);
+                      void setPlaybackLogLimit(mb)
+                        .then(() => {
+                          toast(mb === 0
+                            ? tr("日志上限已设为无上限")
+                            : tr("日志上限已设为 {0}", formatCacheLimitLabel(mb)), "ok");
+                        })
+                        .catch((e) => toast(e instanceof Error && e.message ? tr(e.message) : tr("保存失败，请重试"), "info"))
+                        .finally(() => setLogSavingLimit(false));
+                    }}>
+                    {formatCacheLimitLabel(mb)}
+                  </Button>
+                ))}
+              </SegmentedControl>
+            </div>
+            <Button disabled={!playbackLog.ready || playbackLog.pending || clearingLog}
+              onClick={() => { setClearLogError(""); void refreshPlaybackLogStatus(); setClearLogOpen(true); }}
+              className="ios-settings-row text-left pressable disabled:opacity-60">
+              <span className="ios-setting-icon"><IBroom size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("清理日志")}</div>
+                <div className="text-[12px] text-mut">{playbackLog.usedBytes > 0
+                  ? (logUnlimited
+                      ? tr("当前已占用 {0} · 无上限", formatLogSize(playbackLog.usedBytes))
+                      : tr("当前已占用 {0} / {1}", formatLogSize(playbackLog.usedBytes), formatCacheLimitLabel(logLimitMb)))
+                  : (logUnlimited
+                      ? tr("当前无日志占用 · 上限无上限")
+                      : tr("当前无日志占用 · 上限 {0}", formatCacheLimitLabel(logLimitMb)))}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
@@ -638,6 +698,40 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               } finally { clearBusy.current = false; setClearing(false); }
             }} className="flex-1 min-h-11 font-semibold">
               {clearing ? tr("清理中…") : tr("确定清理")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal label={tr("清理日志")} open={clearLogOpen} onClose={() => { if (!clearLogBusy.current) setClearLogOpen(false); }} width={330}>
+        <div className="p-5">
+          <div className="text-[15px] font-bold text-on">{tr("清理日志")}</div>
+          <p className="text-[13px] text-mut leading-relaxed mt-2">
+            {logUnlimited
+              ? tr("将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。当前上限为无上限；诊断开关、上限设置与账号数据均会保留。")
+              : tr("将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。超出 {0} 时也会自动轮转旧日志；诊断开关、上限设置与账号数据均会保留。", formatCacheLimitLabel(logLimitMb))}
+          </p>
+          {clearLogError && <p role="alert" className="text-[13px] text-danger mt-3">{clearLogError}</p>}
+          <div className="flex gap-2 mt-5">
+            <Button variant="secondary" disabled={clearingLog} onClick={() => setClearLogOpen(false)} className="flex-1 min-h-11">{tr("取消")}</Button>
+            <Button variant="primary" disabled={clearingLog} onClick={async () => {
+              if (clearLogBusy.current) return;
+              clearLogBusy.current = true;
+              setClearingLog(true); setClearLogError("");
+              try {
+                const res = await clearPlaybackLog();
+                setClearLogOpen(false);
+                toast(
+                  res.freedBytes > 0
+                    ? tr("日志已清理，释放 {0}", formatLogSize(res.freedBytes))
+                    : tr("日志已清理"),
+                  "ok",
+                );
+              } catch (error) {
+                setClearLogError(error instanceof Error ? error.message : String(error || tr("清理失败，请重试")));
+              } finally { clearLogBusy.current = false; setClearingLog(false); }
+            }} className="flex-1 min-h-11 font-semibold">
+              {clearingLog ? tr("清理中…") : tr("确定清理")}
             </Button>
           </div>
         </div>

@@ -48,6 +48,12 @@
 - 清缓存与缓存统计：[`src-tauri/src/api/platform.rs`](../../src-tauri/src/api/platform.rs) 的
   `cache_stats`、`cache_clear`、`cache_set_limit`；[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的
   `LruCache`、`CacheStatsReport`、`CacheClearReport`、`bind()`、`set_limit_mb()`、`cache_stats()`、`clear_all()`、`safe_cache_types()`。
+- 诊断日志上限与清理：[`src-tauri/src/logging.rs`](../../src-tauri/src/logging.rs) 的
+  `append_debug()`、`log_file_limits()`、`trim_rotated_pair()`、`trim_debug_files()`、`clear_debug_files()`；
+  [`src-tauri/src/playback_log.rs`](../../src-tauri/src/playback_log.rs) 的
+  `playback_log_status`、`playback_log_set`、`playback_log_set_limit`、`playback_log_clear`、`Status`、`ClearReport`；
+  前端封装 [`src/shared/diagnostics/playbackDiagnostics.ts`](../../src/shared/diagnostics/playbackDiagnostics.ts) 的
+  `LOG_LIMIT_TIERS`、`refreshPlaybackLogStatus()`、`setPlaybackLogLimit()`、`clearPlaybackLog()`。
 - 账号同步与批量收藏回归：[`scripts/test-account-sync-empty-state.mjs`](../../scripts/test-account-sync-empty-state.mjs)，
   由 `scripts/test-smoke.mjs` 的 `account-sync` 套件调用（后接 `favorite-status-counts` 与 `i18n`）；界面未知态见
   [`src/features/account/Profile.tsx`](../../src/features/account/Profile.tsx) 的 `favoriteStateUnknown`。
@@ -89,7 +95,7 @@
 或控件自己通过手势触发的反馈不会重复叠加，避免列表上下滑、底栏轻触和长按作者时误震。
 
 应用数据目录还保存 `session.json`（会话）、`line.json`（v2 线路）、`proxy.json`（代理）、
-`security.json`（严格模式）、`cache.json`（缓存上限档位，默认 `128` MB，`0` 表示无上限）、可选的 `playback-diagnostics.json`（诊断开关），以及视频源与 TV 同步数据 `sources/`、`lan_peers.json`（详见 [source-plugins.md](source-plugins.md)）；它们由 Rust
+`security.json`（严格模式）、`cache.json`（缓存上限档位，默认 `128` MB，`0` 表示无上限）、可选的 `playback-diagnostics.json`（诊断开关与总日志上限 `limitMb`，可选 `4 MB`/`8 MB`/`16 MB`/`32 MB`/`无上限`，默认 `4` MB，`0` 表示无上限），以及视频源与 TV 同步数据 `sources/`、`lan_peers.json`（详见 [source-plugins.md](source-plugins.md)）；它们由 Rust
 对应的 `bind()`/`set()` 管理，不经过 `localStorage`。
 
 1. `readStorage(key)` 先读新键。新键存在时尝试删除对应旧键；删除失败只留到下次启动重试，不影响
