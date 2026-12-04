@@ -19,7 +19,7 @@ const state = {
 // 已下架的切集区/播放暂停在旧配置里按留空迁移。
 const playbackWheel = ["volume", "favorite", "seek", "lockControls", "mute", "clean", null, "rate"]
   .map(action => ({ action, weight: 1 }));
-const migrated = { ...state, balanceVolume: false, fsIdleSecs: 3, idleControlsTransparency: 60, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard", skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, playbackWheel, playbackWheelLandscape: playbackWheel, playbackWheelSplit: false, hiddenPlaybackButtons: [], playbackWheelTransparency: 70, playbackWheelHaptics: "app", playbackWheelSize: 240, playbackWheelEdgeMode: "adaptive" };
+const migrated = { ...state, balanceVolume: false, fsIdleSecs: 3, idleControlsTransparency: 60, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard", skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, playbackWheelEnabled: true, playbackWheel, playbackWheelLandscape: playbackWheel, playbackWheelSplit: false, hiddenPlaybackButtons: [], playbackWheelTransparency: 70, playbackWheelHaptics: "app", playbackWheelSize: 240, playbackWheelEdgeMode: "adaptive" };
 const oldData = {
   hghub_app_v1: JSON.stringify(state), hghub_swipe_ep_v2: "1", hghub_theme: "light",
 };

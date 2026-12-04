@@ -98,10 +98,10 @@ export default function FeedItemChrome({
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
   onBarDown, onBarMove, onBarUp, onRetryStream, toast,
 }: Props) {
-  const { capabilities, platform, hiddenPlaybackButtons } = useStore();
+  const { capabilities, platform, hiddenPlaybackButtons, playbackWheelEnabled } = useStore();
   // Only Android Feed exposes configurable chrome; other platforms keep their
   // established affordances even when the shared preference exists.
-  const customizableChrome = platform === "android" && !isDesktop;
+  const customizableChrome = platform === "android" && !isDesktop && playbackWheelEnabled;
   const isHidden = (button: string) => customizableChrome
     && hiddenPlaybackButtons.includes(button as typeof hiddenPlaybackButtons[number]);
   const playbackDisabled = kind === "video" && !hasPlaybackCapability(capabilities);

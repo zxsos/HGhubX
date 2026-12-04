@@ -14,6 +14,7 @@ import { triggerHaptic, type HapticKind } from "../../shared/lib/haptics";
 export type { WheelSafeInsets };
 
 export type WheelPlaybackOptions = {
+  enabled?: boolean;
   slots: WheelSlot[];
   haptics: PlaybackWheelHaptics;
   wheelSize?: number;

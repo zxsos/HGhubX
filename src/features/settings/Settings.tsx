@@ -49,7 +49,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const hapticLevel = useHapticLevel();
   const systemFont = useSystemFont();
   const [localeBusy, setLocaleBusy] = useState(false);
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, playbackWheelEnabled, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -302,7 +302,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             <IdleControlsSetting />
           </>)}
 
-          {isMobile && section("controls", <ISettings size={16} />, undefined, <PlaybackControlSettings />)}
+          {isMobile && section("controls", <ISettings size={16} />, playbackWheelEnabled ? tr("播放轮盘") : tr("长按调速"), <PlaybackControlSettings />)}
 
           {section("content", <IFilter size={16} />, contentSummary, <ContentPreferencesSettings />)}
 

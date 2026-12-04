@@ -6,8 +6,8 @@ import { tr } from "../../shared/i18n";
 import { SIDE_ZONE_FRACTION, TAP_JUMP_SECS } from "./mobileHold";
 import "../../styles/mobile-hold-guide.css";
 
-export default function MobileHoldGuide({ open, onClose, bottomInset, wheel }: {
-  open: boolean; onClose: () => void; bottomInset: number; wheel: boolean;
+export default function MobileHoldGuide({ open, onClose, bottomInset, mode }: {
+  open: boolean; onClose: () => void; bottomInset: number; mode: "wheel" | "classic" | "none";
 }) {
   const title = tr("播放手势");
   return <GuideFrame open={open} onClose={onClose} label={title}>
@@ -31,7 +31,9 @@ export default function MobileHoldGuide({ open, onClose, bottomInset, wheel }: {
           <IChevR size={24} aria-hidden="true" />
           <strong>{tr("双击前进 {0} 秒", TAP_JUMP_SECS)}</strong>
         </div>
-        {wheel && <p className="mobile-hold-guide-speed">{tr("长按打开轮盘，拖动选择，松手确认")}</p>}
+        {mode !== "none" && <p className="mobile-hold-guide-speed">
+          {mode === "wheel" ? tr("长按打开轮盘，拖动选择，松手确认") : tr("长按加速，左右滑调速，上滑锁定")}
+        </p>}
       </div>
       <div className="mobile-hold-guide-footer">
         <Button className="mobile-hold-guide-done" onClick={onClose} data-autofocus>{tr("知道了")}</Button>

@@ -100,7 +100,7 @@
    对没有 `playbackWheelSplit` 的旧记录，归一化后仍不同的横竖屏配置保持独立，不覆盖既有横屏布局。
    手调分界还存顺时针相邻方位与角度，相邻方位变化后失效的分界会重新分配。旧 `holdRate` 转为 `rate`，保留方位、权重和有效边界；
    已下架的 `episode`／`episodePrev`／`episodeNext`／`playPause` 按留空迁移；全部留空的布局仍然留空。轮盘独立偏好同样保存在 `hghubx_app_v1`：
-   `playbackWheelTransparency` 是 0–100 的整数百分比（默认 70）；`playbackWheelHaptics` 默认为 `app`，
+   `playbackWheelEnabled` 控制是否启用长按播放轮盘（默认 `true`，旧记录缺省按 `true` 迁移；设为 `false` 时退回 3.3.1 长按调速并恢复显示全部画面按钮，同时保留已保存的 `playbackWheel*` 与 `hiddenPlaybackButtons`）；`playbackWheelTransparency` 是 0–100 的整数百分比（默认 70）；`playbackWheelHaptics` 默认为 `app`，
    也可设为 `off`、`light`、`medium`、`strong`，不修改应用全局反馈偏好；`playbackWheelSize` 为 180–276 的步进 4 像素直径（默认 240）；`playbackWheelEdgeMode` 固定归一为 `adaptive`（默认边缘自适应，无自定义切换项）。
 3. 主题偏好单独存 `STORAGE_KEYS.theme`（`light`/`dark`/`system`）。启动时先应用已保存主题，
    再根据 `prefers-color-scheme` 解析 `system`；解析结果不覆盖偏好本身。写主题失败只忽略，
