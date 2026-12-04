@@ -306,7 +306,7 @@ fn custom_line_round_trip_and_failed_save_preserve_previous_selection() {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("line.json");
-    let next = LineConfig { base: "https://mirror.fixture.invalid".into(), custom: true };
+    let next = LineConfig { base: "https://mirror.fixture.invalid".into(), custom: true, source_id: None };
     let mut current = LineConfig::default();
     save_line(&mut current, next.clone(), Some(&path)).unwrap();
     assert_eq!(persisted_line(&std::fs::read_to_string(&path).unwrap()), Some(next.clone()));
@@ -314,7 +314,7 @@ fn custom_line_round_trip_and_failed_save_preserve_previous_selection() {
     assert!(save_line(&mut current, LineConfig::default(), Some(&failed_path)).is_err());
     assert_eq!(current, next);
     assert_eq!(persisted_line(&std::fs::read_to_string(&path).unwrap()), Some(next));
-    let fallback = LineConfig { base: "https://fallback.fixture.invalid".into(), custom: false };
+    let fallback = LineConfig { base: "https://fallback.fixture.invalid".into(), custom: false, source_id: None };
     save_line(&mut current, fallback.clone(), Some(&path)).unwrap();
     assert_eq!(persisted_line(&std::fs::read_to_string(&path).unwrap()), Some(fallback));
     std::fs::remove_dir_all(dir).unwrap();

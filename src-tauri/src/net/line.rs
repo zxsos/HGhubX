@@ -16,24 +16,26 @@ pub fn base() -> String {
     }
 }
 
-/// 切换/激活视频源时同步当前线路基址：若 `line.json` 里已保存的线路属于新激活源的可信固定线路或已验证镜像，
-/// 优先恢复该可用线路（切回原源时免去重撞不可达主域名或与会话 origin 失配）；否则回退为新源默认 origin。
-pub fn sync_base_for_source(origin: &str) {
+/// 切换/启动激活视频源时同步当前线路基址：
+/// - 切源（`boot=false`）只恢复属于新激活源的可信固定线路或本进程已验证镜像；
+/// - 冷启动（`boot=true`）保留同源固定线路、带匹配 `source_id` 的历史线路以及不冲突的旧版镜像/自定义线路，
+///   过滤掉属于其他视频源的残留线路，否则回退为当前激活源默认 origin。
+pub fn sync_base_for_source(origin: &str, boot: bool) {
     let restored = BASE_FILE
         .read()
         .ok()
         .and_then(|f| f.as_ref().and_then(|p| std::fs::read_to_string(p).ok()))
         .and_then(|text| persisted_line(&text))
         .filter(|cfg| {
-            !cfg.base.is_empty()
-                && (crate::lines::is_fixed(&cfg.base) || crate::lines::is_trusted_mirror(&cfg.base))
+            crate::source::accepts_persisted_line(&cfg.base, cfg.custom, cfg.source_id.as_deref(), boot)
         });
     let next = restored.unwrap_or_else(|| LineConfig {
         base: normalize_base(origin).unwrap_or_default(),
         custom: false,
+        source_id: crate::source::active_source_id_opt(),
     });
     if let Ok(mut current) = BASE.write() {
-        if current.base != next.base || current.custom != next.custom {
+        if *current != next {
             *current = next;
             drop(current);
             refresh_media_scope();
@@ -80,7 +82,8 @@ pub(super) fn persisted_line(text: &str) -> Option<LineConfig> {
     let custom = value.get("v").and_then(Value::as_u64) == Some(2)
         && value.get("custom").and_then(Value::as_bool).unwrap_or(false)
         && base != DEFAULT_BASE;
-    Some(LineConfig { base, custom })
+    let source_id = value.get("source_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(LineConfig { base, custom, source_id })
 }
 
 /// 启动时恢复旧线路，但本地文件本身不会授予镜像凭据权限。
@@ -112,7 +115,9 @@ pub fn set_custom_base(url: &str) -> Result<String, String> {
 pub(super) fn save_line(current: &mut LineConfig, next: LineConfig, path: Option<&std::path::Path>) -> Result<(), String> {
     if let Some(path) = path {
         let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, json!({ "v": 2, "base": next.base, "custom": next.custom }).to_string())
+        let mut doc = json!({ "v": 2, "base": next.base, "custom": next.custom });
+        if let Some(sid) = next.source_id.as_deref().filter(|s| !s.is_empty()) { doc["source_id"] = json!(sid); }
+        std::fs::write(&temp, doc.to_string())
             .and_then(|_| std::fs::rename(&temp, path))
             .map_err(|_| "线路保存失败，已保持原线路，请检查应用数据目录")?;
     }
@@ -129,7 +134,7 @@ fn apply_base(url: &str, custom: bool) -> Result<String, String> {
     let mut current = BASE.write().map_err(|_| "线路设置锁失败")?;
     let previous = current.base.clone();
     let file = BASE_FILE.read().map_err(|_| "线路配置锁失败")?;
-    save_line(&mut current, LineConfig { base: next.clone(), custom: custom && next != DEFAULT_BASE }, file.as_deref())?;
+    save_line(&mut current, LineConfig { base: next.clone(), custom: custom && next != DEFAULT_BASE, source_id: crate::source::active_source_id_opt() }, file.as_deref())?;
     drop(current);
     if previous != next {
         crate::playback_log::record(

@@ -41,11 +41,12 @@ pub const DEFAULT_BASE: &str = "";
 struct LineConfig {
     base: String,
     custom: bool,
+    source_id: Option<String>,
 }
 
 impl Default for LineConfig {
     fn default() -> Self {
-        Self { base: DEFAULT_BASE.to_string(), custom: false }
+        Self { base: DEFAULT_BASE.to_string(), custom: false, source_id: None }
     }
 }
 

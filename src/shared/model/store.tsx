@@ -638,7 +638,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const readBootRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     accountRef.current.setGuestSource(activeSource?.id ?? null);
-  }, [activeSource?.id]);
+    accountRef.current.setAccountEnabled(capabilities.account);
+  }, [activeSource?.id, capabilities.account]);
   useEffect(() => {
     if (sourceState === null) return;
     const nextId = activeSource?.id ?? null;

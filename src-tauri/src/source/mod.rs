@@ -29,15 +29,13 @@ pub(crate) fn peer_store_arc() -> Arc<PeerStore> {
 pub fn bind(app_data_dir: &Path) {
     STORE.bind(app_data_dir);
     PEER_STORE.bind(app_data_dir);
-    let origin = active_default_origin();
-    if !origin.is_empty() && crate::net::base().is_empty() {
-        crate::net::sync_base_for_source(&origin);
-    }
+    crate::net::sync_base_for_source(&active_default_origin(), true);
 }
 
 #[allow(unused_imports)]
 pub(crate) use commands::{
-    active_default_origin, active_image_decrypt, active_origins, active_source_id, invoke_active,
+    accepts_persisted_line, active_default_origin, active_image_decrypt, active_origins,
+    active_source_id, active_source_id_opt, active_supports_account, invoke_active,
 };
 
 #[cfg(test)]

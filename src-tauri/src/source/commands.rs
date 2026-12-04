@@ -389,7 +389,7 @@ pub async fn source_import_subscription(
 fn sync_active_source_side_effects() {
     crate::media::clear_caches();
     let origin = active_default_origin();
-    crate::net::sync_base_for_source(&origin);
+    crate::net::sync_base_for_source(&origin, false);
 }
 
 #[tauri::command]
@@ -487,7 +487,7 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                 if summary.active {
                     crate::media::clear_caches();
                     if origins_changed || crate::net::base().is_empty() {
-                        crate::net::sync_base_for_source(&active_default_origin());
+                        crate::net::sync_base_for_source(&active_default_origin(), false);
                     }
                 }
                 return Ok(SourceUpdateOutcome {
@@ -566,6 +566,81 @@ pub(crate) fn active_source_id() -> String {
         .active_package()
         .map(|p| p.manifest.id)
         .unwrap_or_default()
+}
+
+pub(crate) fn active_source_id_opt() -> Option<String> {
+    let id = active_source_id();
+    (!id.is_empty()).then_some(id)
+}
+
+pub(crate) fn active_supports_account() -> bool {
+    store_arc()
+        .active_package()
+        .map(|p| p.manifest.capabilities.account)
+        .unwrap_or(true)
+}
+
+pub(crate) fn persisted_line_matches_source(
+    base: &str,
+    custom: bool,
+    saved_source_id: Option<&str>,
+    active_source_id: &str,
+    active_supports_lines: bool,
+    active_origins: &[String],
+    inactive_origins: &[String],
+    trusted_mirror: bool,
+    boot: bool,
+) -> bool {
+    if base.is_empty() || active_source_id.is_empty() {
+        return false;
+    }
+    if let Some(saved) = saved_source_id {
+        if saved != active_source_id {
+            return false;
+        }
+    }
+    let is_active_fixed = active_origins.iter().any(|o| o.eq_ignore_ascii_case(base));
+    if !boot {
+        return is_active_fixed || trusted_mirror;
+    }
+    if saved_source_id.is_some() || is_active_fixed || trusted_mirror {
+        return true;
+    }
+    if inactive_origins.iter().any(|o| o.eq_ignore_ascii_case(base)) {
+        return false;
+    }
+    custom || active_supports_lines
+}
+
+pub(crate) fn accepts_persisted_line(
+    base: &str,
+    custom: bool,
+    saved_source_id: Option<&str>,
+    boot: bool,
+) -> bool {
+    let snap = store_arc().snapshot();
+    let Some(active) = snap.sources.iter().find(|s| s.active) else {
+        return false;
+    };
+    let normalize = |raw: &String| crate::net::normalize_base(raw).unwrap_or_else(|| raw.trim_end_matches('/').to_string());
+    let active_origins: Vec<String> = active.origins.iter().map(normalize).collect();
+    let inactive_origins: Vec<String> = snap
+        .sources
+        .iter()
+        .filter(|s| s.id != active.id)
+        .flat_map(|s| s.origins.iter().map(normalize))
+        .collect();
+    persisted_line_matches_source(
+        base,
+        custom,
+        saved_source_id,
+        &active.id,
+        active.capabilities.lines,
+        &active_origins,
+        &inactive_origins,
+        crate::lines::is_trusted_mirror(base),
+        boot,
+    )
 }
 
 pub(crate) fn active_image_decrypt() -> Option<([u8; 16], [u8; 16])> {

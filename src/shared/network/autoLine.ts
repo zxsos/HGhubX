@@ -8,6 +8,8 @@ const HEALTH_STEPS = [60_000, 120_000, 300_000];
 const RECHECK_MS = 4_000;
 const DOWN_RETRY_MS = 10_000;
 const PICK_COOLDOWN_MS = 15_000;
+const VISIBLE_CHECK_DEBOUNCE_MS = 300;
+const VISIBLE_CHECK_COOLDOWN_MS = 5_000;
 let enabledOverride: boolean | null = null;
 
 export const autoLineEnabled = (): boolean => {
@@ -21,14 +23,21 @@ let checking = false;
 let pendingOnlinePick = false;
 let pendingPick: Promise<boolean> | null = null;
 let timer = 0;
+let visibleCheckTimer = 0;
 let step = 0;
 let downStreak = 0;
 let failStreak = 0;
 let lastPickAt: number | null = null;
+let lastVisibleCheckAt = 0;
 let cancellation: Promise<void> = Promise.resolve();
 
 export function waitForPendingLinePick(): Promise<void> {
   return pendingPick ? pendingPick.then(() => undefined, () => undefined) : Promise.resolve();
+}
+
+function clearVisibleCheckTimer() {
+  window.clearTimeout(visibleCheckTimer);
+  visibleCheckTimer = 0;
 }
 
 function stopTimer() {
@@ -55,6 +64,7 @@ export const setAutoLine = (on: boolean): Promise<void> => {
   try { localStorage.setItem(STORAGE_KEYS.autoLine, on ? "on" : "off"); } catch { /* storage can be unavailable */ }
   if (!on) {
     stopTimer();
+    clearVisibleCheckTimer();
     pendingOnlinePick = false;
     const pending = cancellation.then(() => api.lineCancel());
     cancellation = pending.catch((error) => {
@@ -226,14 +236,32 @@ function attach() {
     void pickLine("source-changed", true);
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") stopTimer();
-    else if (pendingOnlinePick) {
+    clearVisibleCheckTimer();
+    if (document.visibilityState === "hidden") {
+      stopTimer();
+      return;
+    }
+    if (pendingOnlinePick) {
       pendingOnlinePick = false;
       downStreak = 0;
       failStreak = 0;
       step = 0;
       void pickLine("online-resume", true);
-    } else { downStreak = 0; step = 0; void check("visible"); }
+      return;
+    }
+    visibleCheckTimer = window.setTimeout(() => {
+      visibleCheckTimer = 0;
+      if (!autoLineEnabled() || document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastVisibleCheckAt < VISIBLE_CHECK_COOLDOWN_MS) {
+        if (!timer) schedule(HEALTH_STEPS[step]);
+        return;
+      }
+      lastVisibleCheckAt = now;
+      downStreak = 0;
+      step = 0;
+      void check("visible");
+    }, VISIBLE_CHECK_DEBOUNCE_MS);
   });
   schedule(HEALTH_STEPS[0]);
 }

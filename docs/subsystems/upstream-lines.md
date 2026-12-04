@@ -47,10 +47,14 @@
 
 ## 主运行时路径
 
-1. 启动时 `bind_base(app_data_dir)` 读取 `line.json`。格式是 `{v:2, base, custom}`；
+1. 启动时 `bind_base(app_data_dir)` 读取 `line.json`。格式是 `{v:2, base, custom, source_id?}`；
    `persisted_line()` 只接受纯 HTTPS origin，旧 `{base}` 格式恢复地址但不恢复自定义线路的登录
-   授权。`source::bind` 或切换视频源（`source_activate` / `source_import` / `source_resolve_import` /
-   `source_import_subscription` / `source_rollback` / `source_remove` / `source_remove_many`）时调用 `sync_base_for_source()` 对齐默认线路，并由 `refresh_media_scope()` 让媒体缓存看到新的线路代次。
+   授权。`source::bind` 冷启动调用 `sync_base_for_source(..., true)` 对齐当前激活源（过滤掉 `source_id`
+   不匹配、归属其他已安装源或当前源不支持切线时的残留地址，同时保留同源固定线路、带匹配 `source_id`
+   的历史线路以及不冲突的旧版镜像/自定义线路）；运行时切换视频源（`source_activate` / `source_import` /
+   `source_resolve_import` / `source_import_subscription` / `source_rollback` / `source_remove` /
+   `source_remove_many`）调用 `sync_base_for_source(..., false)` 对齐默认线路，并由 `refresh_media_scope()`
+   让媒体缓存看到新的线路代次。
 2. 固定线路列表 `fixed()` 动态读取当前激活视频源的 `manifest.network.origins`；没有导入源或
    `origins` 为空（例如纯离线源）时返回空列表，`auto_pick()` 直接返回 `reason="no-source"`。
    `line_state` 返回 `base`、`default`、`custom` 和 `fixed`；`line_mirrors` 调用 `lines::mirrors()`，
@@ -66,7 +70,8 @@
    失败才 `state.session.clear()`；`line_custom_set` 永远清空——自定义站点不参与可信 rebase，
    即使旧 origin 可信也不能把 token 带过去。
 5. 自动选线由 `autoLine.ts` 驱动（仅当当前激活源 `capabilities.lines` 为 `true` 且已配置可用线路时启用）：
-   启动、上线、页面重新可见、`api_*` 连续两次网络失败或手动开启都会触发体检。`line_health`
+   启动、上线、页面重新可见、`api_*` 连续两次网络失败或手动开启都会触发体检；其中页面重新可见触发的体检经
+   300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线。`line_health`
    只探当前线路；连续两次失败才 `line_auto`，每 15 秒最多主动选一次，定时体检按 60/120/300 秒退避。
 6. `auto_pick()` 先以 3 秒超时探测主线路 `origins[0]`（优先调用激活源 `probeLine`，未实现时回退
    `home({ page: 1, size: 1 })`）；主线路健康则中止并发 `mirrors()` 任务并直接返回。否则从
@@ -92,9 +97,11 @@
 ## 状态转换
 
 - 启动：无 `line.json` 或内容损坏 → `DEFAULT_BASE`；有效 v2 自定义线路 → 恢复
-  `{base, custom:true}`；旧格式 → 只恢复地址，`custom=false`。boot 的登录可见性由
-  `session::boot_credentials_visible()` 决定：严格模式下本进程镜像发现验证失败时，
-  绑在当前线路的会话仍对前端可见（不报登出）；未绑当前线路的会话仍 fail closed 报登出。
+  `{base, custom:true, source_id?}`；旧格式 → 只恢复地址，`custom=false`。`source::bind` 随后按
+  `persisted_line_matches_source()` 剔除归属其他视频源的残留线路。boot 的登录可见性受当前源
+  `capabilities.account` 与 `session::boot_credentials_visible()` 共同约束：不支持账号的视频源在 `app_boot`
+  返回未登录且不清除磁盘上的 `session.json`；支持账号的源在严格模式下即使本进程镜像发现验证失败，
+  绑在当前线路的会话仍对前端可见（不报登出），未绑当前线路的会话仍 fail closed 报登出。
 - 选择：手动点击 → `line_set`/`line_custom_set` → 校验 → 写临时文件 → rename →
   更新内存 `BASE` → `refresh_client()` → 地址变化时清会话 → UI 收到 `hg:line-changed`。
 - 自动：`lines::health()` 探测前先刷新 HTTP 客户端以丢弃切换网络后的旧连接/DNS/代理缓存；
