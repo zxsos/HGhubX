@@ -7,6 +7,7 @@ import type { Post, PostCategory } from "../../shared/api/types";
 import { ACTION_TOAST_SLOT, useStore } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Empty, Img, Sheet } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { Player } from "../playback";
 import { IBack, IComment, IFireF, IFlame, IHeart, IHeartF, IPlayF, ISearch, IStar, IStarF } from "../../shared/ui/icons";
 import { handleArticleClick, parseInternalVideoId, sanitizeHtml } from "../../shared/lib/html";
@@ -138,6 +139,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         {!loading && !err && items.length > 0 && page < pages && autoLoadPaused && <Button variant="secondary" onClick={() => loadMore()} className="w-full mt-3 text-[13px]">{tr("加载更多")}</Button>}
         {loading && items.length > 0 && <div className="flex justify-center py-2"><Loader className="w-6 h-6 spinner" /></div>}
       </div>
+      <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
       {searching && capabilities.search && <InplaceSearch kind="post" postLabel={tr("图文帖子")} wide={wide} onClose={() => setSearching(false)} onOpenPost={(p) => push({ kind: "post", id: p.id })} />}
     </div>
   );
@@ -388,6 +390,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           </>
         )}
       </div>
+      <ScrollEdgeButtons target={scrollRef} inset="page" active={active && !commentsOpen && !tagMenu} />
       <Sheet open={commentsOpen && active} z="feed-panel-overlay" onClose={() => setCommentsOpen(false)}>
         <div className="feed-comments-sheet">
           <CommentsPanel videoId={id} ep={1} total={loadedComments?.id === id ? loadedComments.total : postCommentCount(currentPost)} kind="post"

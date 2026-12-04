@@ -1185,6 +1185,8 @@ const en: Record<string, string> = {
   "将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。超出 {0} 时也会自动轮转旧日志；诊断开关、上限设置与账号数据均会保留。": "Removes locally stored playback diagnostic logs, error logs, and temporary export files to free space. Older logs also rotate automatically past {0}; your diagnostics toggle, limit setting, and account data are kept.",
   "日志已清理，释放 {0}": "Logs cleared, freed {0}",
   "日志已清理": "Logs cleared",
+  "回到顶端": "Scroll to top",
+  "滚到底端": "Scroll to bottom",
 };
 
 export default en;

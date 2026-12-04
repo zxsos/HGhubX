@@ -9,6 +9,7 @@ import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { MediaCard, Masonry, RankRow } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { useSearchResults } from "./useSearchResults";
 import { SearchTags } from "./SearchTags";
 import { SearchAuthors } from "../authors/SearchAuthors";
@@ -336,6 +337,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
           </>
         )}
       </div>
+      <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && querying && count > 0} />
     </div>
   );
 }
