@@ -463,7 +463,7 @@ async fn probe_proxy_origin(
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or("重定向缺少有效 Location")?;
-            if !matches!(status, 301 | 302 | 303) {
+            if !matches!(status, 301..=303) {
                 return Err("重定向已拒绝".into());
             }
             next = network_policy::redirect_target_with_mode(&next, location, strict)?;

@@ -1,7 +1,7 @@
 //! Video detail, playback and comments (100% plugin-driven).
 
 use super::Api;
-use crate::source::commands::{has_play_url, normalize_play_info};
+use crate::source::commands::normalize_play_info;
 use serde_json::{json, Value};
 use tauri::State;
 
@@ -52,7 +52,7 @@ pub async fn api_comment_send(
 
 #[cfg(test)]
 mod tests {
-    use super::{has_play_url, normalize_play_info};
+    use crate::source::commands::{has_play_url, normalize_play_info};
     use serde_json::json;
 
     #[test]

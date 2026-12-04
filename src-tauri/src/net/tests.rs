@@ -324,11 +324,12 @@ fn custom_line_round_trip_and_failed_save_preserve_previous_selection() {
 
 #[tokio::test]
 async fn private_get_is_rejected_before_network() {
-    let err = get(
+    let err = get_with_dns(
         "http://127.0.0.1:1/private",
         Duration::from_secs(1),
         None,
         None,
+        false,
     )
     .await
     .unwrap_err();

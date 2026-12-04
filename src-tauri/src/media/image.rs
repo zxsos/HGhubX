@@ -17,8 +17,8 @@ type ImageResult = Result<(String, Arc<Vec<u8>>), String>;
 type ImageLoad = tokio::sync::OnceCell<ImageResult>;
 // 背景、视频 poster 和详情可能同时请求同一张图，共享下载和解密。
 // 弱引用不保留已完成任务/错误；图片重试仍可发起新的请求。
-static IMG_LOADING: Lazy<Mutex<HashMap<(u64, String), Weak<ImageLoad>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+type ImageFlights = HashMap<(u64, String), Weak<ImageLoad>>;
+static IMG_LOADING: Lazy<Mutex<ImageFlights>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static IMG_GENERATION: AtomicU64 = AtomicU64::new(0);
 const IMG_CACHE_MAX: usize = 240;
 const IMG_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
@@ -26,7 +26,7 @@ const IMG_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 /* ───────────────────────── AES ───────────────────────── */
 
 fn aes_cbc_decrypt(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Option<Vec<u8>> {
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         return None;
     }
     let cipher = Aes128::new_from_slice(key).ok()?;
@@ -47,10 +47,10 @@ fn aes_cbc_decrypt(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Option<Vec<u8>
 
 fn strip_padding(mut buf: Vec<u8>) -> Vec<u8> {
     let pad = *buf.last().unwrap_or(&0) as usize;
-    if pad > 0 && pad <= 16 && buf.len() >= pad {
-        if buf[buf.len() - pad..].iter().all(|b| *b as usize == pad) {
-            buf.truncate(buf.len() - pad);
-        }
+    if pad > 0 && pad <= 16 && buf.len() >= pad
+        && buf[buf.len() - pad..].iter().all(|b| *b as usize == pad)
+    {
+        buf.truncate(buf.len() - pad);
     }
     buf
 }

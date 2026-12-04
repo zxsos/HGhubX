@@ -60,7 +60,7 @@ pub(crate) fn edge_redirect_target(
     location: &str,
     guest_get: bool,
 ) -> Result<url::Url, String> {
-    if !guest_get || !matches!(status, 301 | 302 | 303) {
+    if !guest_get || !matches!(status, 301..=303) {
         return Err("重定向已拒绝".into());
     }
     network_policy::redirect_target(current, location)

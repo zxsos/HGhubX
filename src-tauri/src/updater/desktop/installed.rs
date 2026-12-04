@@ -3,37 +3,54 @@
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
+    #[cfg(target_os = "windows")]
     Nsis,
+    #[cfg(target_os = "macos")]
     App,
+    #[cfg(target_os = "linux")]
     Deb,
+    #[cfg(target_os = "linux")]
     Rpm,
 }
 
 impl Kind {
     pub(super) fn name(self) -> &'static str {
         match self {
+            #[cfg(target_os = "windows")]
             Self::Nsis => "nsis",
+            #[cfg(target_os = "macos")]
             Self::App => "app",
+            #[cfg(target_os = "linux")]
             Self::Deb => "deb",
+            #[cfg(target_os = "linux")]
             Self::Rpm => "rpm",
         }
     }
 
     pub(super) fn platform(self) -> &'static str {
         match self {
+            #[cfg(target_os = "windows")]
             Self::Nsis => "windows-x86_64-nsis",
-            Self::App if cfg!(target_arch = "aarch64") => "darwin-aarch64-app",
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Self::App => "darwin-aarch64-app",
+            #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
             Self::App => "darwin-x86_64-app",
+            #[cfg(target_os = "linux")]
             Self::Deb => "linux-x86_64-deb",
+            #[cfg(target_os = "linux")]
             Self::Rpm => "linux-x86_64-rpm",
         }
     }
 
     pub(super) fn filename(self, version: &str) -> String {
         let suffix = match self {
+            #[cfg(target_os = "windows")]
             Self::Nsis => "x64-setup.exe",
+            #[cfg(target_os = "macos")]
             Self::App => "universal.app.tar.gz",
+            #[cfg(target_os = "linux")]
             Self::Deb => "amd64.deb",
+            #[cfg(target_os = "linux")]
             Self::Rpm => "x86_64.rpm",
         };
         format!("HGhubX_{version}_{suffix}")
@@ -178,7 +195,6 @@ fn install_linux(kind: Kind, bytes: &[u8]) -> Result<(), String> {
         Kind::Deb => (DPKG, &["--refuse-downgrade", "--install"]),
         // rpm --upgrade rejects an older EVR unless explicitly overridden.
         Kind::Rpm => (RPM, &["--upgrade"]),
-        _ => return Err("当前安装方式不支持应用内更新".into()),
     };
     // A sealed anonymous file ensures the system package manager sees the
     // verified bytes, even across the authorization prompt or a path race.

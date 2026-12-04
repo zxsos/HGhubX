@@ -789,7 +789,9 @@ async fn reveal_or_open_export(
     }
 }
 
-fn read_playback_lines(dir: &Path) -> Result<(Vec<String>, Option<(u64, usize)>), String> {
+type BoundedLogLines = (Vec<String>, Option<(u64, usize)>);
+
+fn read_playback_lines(dir: &Path) -> Result<BoundedLogLines, String> {
     let mut body: Vec<String> = Vec::new();
     let mut total_bytes = 0u64;
     let mut kept_bytes = 0usize;
@@ -840,7 +842,7 @@ fn export(dir: &Path) -> Result<String, String> {
         .to_string();
         let mut used = note.len() + 1;
         let mut start = body.len();
-        while start > 0 && used + body[start - 1].len() + 1 <= MAX_EXPORT {
+        while start > 0 && used + body[start - 1].len() < MAX_EXPORT {
             used += body[start - 1].len() + 1;
             start -= 1;
         }
@@ -911,7 +913,7 @@ fn debug_lines_bounded(
     dir: &Path,
     max_bytes: usize,
     max_line_chars: usize,
-) -> Result<(Vec<String>, Option<(u64, usize)>), String> {
+) -> Result<BoundedLogLines, String> {
     let prev_path = dir.join("debug.previous.log");
     let curr_path = dir.join("debug.log");
     let has_prev = prev_path.exists();

@@ -205,7 +205,7 @@ fn scan_secret_value(s: &str, key_lower: &str, sep: u8) -> usize {
     }
     if sep == b':' && matches!(key_lower, "cookie" | "set-cookie" | "set_cookie") {
         return s
-            .find(|c: char| matches!(c, '\r' | '\n' | '}' | ']' | '"' | '\''))
+            .find(['\r', '\n', '}', ']', '"', '\''])
             .unwrap_or(s.len());
     }
     if let Some((scheme, slen)) = match_auth_scheme(s) {
@@ -672,7 +672,7 @@ mod tests {
         let text = fs::read_to_string(dir.join("debug.log")).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 64);
-        for pair in lines.chunks_exact(2) {
+        for pair in lines.as_chunks::<2>().0 {
             assert_eq!(pair[1], pair[0].replace("start ", "end "));
             assert!(pair[0].contains("Z] [pid="));
         }

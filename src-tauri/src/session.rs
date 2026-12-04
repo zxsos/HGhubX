@@ -53,238 +53,6 @@ pub struct Session {
     pub revision: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn credentials_are_bound_to_origin() {
-        let store = SessionStore::new();
-        store.set(
-            "https://primary.example",
-            "secret-token".into(),
-            json!({"id": 1}),
-        );
-        assert_eq!(
-            store.token("https://primary.example").as_deref(),
-            Some("secret-token")
-        );
-        assert_eq!(store.token("https://landing.example"), None);
-        assert_eq!(store.token("https://evil.example"), None);
-        assert!(store.user("https://evil.example").is_null());
-        store.clear();
-        assert_eq!(store.token("https://primary.example"), None);
-    }
-
-    #[test]
-    fn silent_login_preserves_existing_session_on_user_mismatch() {
-        let store = SessionStore::new();
-        let origin = "https://fixture.invalid";
-        store.set(origin, "original-token".into(), json!({ "id": 9 }));
-        let original = store.snapshot(origin).unwrap();
-
-        let result = store.commit_login(
-            original.revision, origin, Some(9), "replacement-token".into(), json!({ "id": 10 }),
-        );
-        assert_eq!(result.unwrap_err(), "当前线路返回的账号与本地登录不一致，请手动重新登录");
-        assert!(store.is_current(&original), "a mismatched identity must not replace or advance the existing session");
-    }
-
-    #[test]
-    fn legacy_sessions_are_not_assigned_to_current_line() {
-        let store = SessionStore::new();
-        *store.current.lock().unwrap() =
-            serde_json::from_str(r#"{"token":"legacy","user":{"id":1}}"#).unwrap();
-        assert_eq!(store.token("https://primary.example"), None);
-        assert!(store.user("https://primary.example").is_null());
-    }
-
-    #[test]
-    fn late_profile_and_logout_cannot_replace_a_new_session() {
-        let store = SessionStore::new();
-        let origin = "https://example.com";
-        store.set(origin, "first".into(), json!({"id": 1}));
-        let first = store.snapshot(origin).unwrap();
-        store.set(origin, "second".into(), json!({"id": 2}));
-        assert!(!store.update_user_if_current(&first, json!({"id": 1, "nickname": "late"})));
-        assert!(!store.clear_if_current(&first));
-        assert_eq!(store.user(origin)["id"], 2);
-        let second = store.snapshot(origin).unwrap();
-        assert!(!store.update_user_if_current(&second, json!({"id": 1})));
-        assert!(store.update_user_if_current(&second, json!({"id": 2, "nickname": "fresh"})));
-    }
-
-    #[test]
-    fn relogin_with_same_token_still_invalidates_old_requests() {
-        let store = SessionStore::new();
-        let origin = "https://example.com";
-        store.set(origin, "same".into(), json!({"id": 1}));
-        let old = store.snapshot(origin).unwrap();
-        store.clear();
-        store.set(origin, "same".into(), json!({"id": 1}));
-        assert!(!store.is_current(&old));
-        assert!(!store.clear_if_current(&old));
-        assert!(serde_json::to_value(store.snapshot(origin).unwrap()).unwrap().get("revision").is_none());
-    }
-
-    #[test]
-    fn late_login_cannot_replace_a_newer_account() {
-        let store = SessionStore::new();
-        let origin = "https://example.com";
-        let revision = store.revision();
-        assert!(store.set_if_revision(revision, origin, "new".into(), json!({"id": 2})));
-        assert!(!store.set_if_revision(revision, origin, "late".into(), json!({"id": 1})));
-        assert_eq!(store.user(origin)["id"], 2);
-    }
-
-    // Trusted rebase tests parameterize the trust predicate (like the real
-    // callers inject `lines::is_fixed || lines::is_trusted_mirror`), so they do
-    // not depend on which fixed lines exist or on the process-global mirror set.
-    fn trusted_pair(origin: &str) -> bool {
-        matches!(origin, "https://primary.example" | "https://mirror-a.example")
-    }
-
-    #[test]
-    fn trusted_rebase_moves_session_and_bumps_revision() {
-        let store = SessionStore::new();
-        let old_origin = "https://primary.example";
-        let new_origin = "https://mirror-a.example";
-        store.set(old_origin, "secret-token".into(), json!({"id": 1}));
-        let before = store.snapshot(old_origin).unwrap();
-        assert!(store.rebase_if_trusted(new_origin, trusted_pair));
-        assert_eq!(store.token(new_origin).as_deref(), Some("secret-token"));
-        assert_eq!(store.user(new_origin)["id"], 1);
-        // The old origin no longer resolves credentials.
-        assert_eq!(store.token(old_origin), None);
-        assert!(store.user(old_origin).is_null());
-        // Same set_if_revision semantics: pre-switch snapshots are stale.
-        assert_eq!(store.revision(), before.revision.wrapping_add(1));
-        assert!(!store.is_current(&before));
-        assert!(!store.update_user_if_current(&before, json!({"id": 1, "nickname": "late"})));
-        assert!(!store.clear_if_current(&before));
-        assert_eq!(store.stored_origin().as_deref(), Some(new_origin));
-    }
-
-    #[test]
-    fn trusted_rebase_persists_the_new_origin() {
-        let dir = std::env::temp_dir().join(format!(
-            "hghubx-session-rebase-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = SessionStore::new();
-        store.bind(dir.clone());
-        store.set("https://primary.example", "secret-token".into(), json!({"id": 1}));
-        assert!(store.rebase_if_trusted("https://mirror-a.example", trusted_pair));
-        let on_disk: Session =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("session.json")).unwrap())
-                .unwrap();
-        assert_eq!(on_disk.origin, "https://mirror-a.example");
-        assert_eq!(on_disk.token, "secret-token");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn rebase_refuses_untrusted_endpoints_in_both_directions() {
-        for (old_origin, new_origin) in [
-            // Trusted -> custom/untrusted must not hand the token over.
-            ("https://primary.example", "https://custom.example"),
-            // Custom/untrusted -> trusted must not smuggle credentials in either.
-            ("https://custom.example", "https://primary.example"),
-            // Unknown mirror -> trusted mirror.
-            ("https://unpublished.example", "https://mirror-a.example"),
-        ] {
-            let store = SessionStore::new();
-            store.set(old_origin, "secret-token".into(), json!({"id": 1}));
-            let before = store.snapshot(old_origin).unwrap();
-            assert!(!store.rebase_if_trusted(new_origin, trusted_pair), "{old_origin} -> {new_origin}");
-            // Session untouched: same origin, token, identity epoch.
-            assert_eq!(store.token(old_origin).as_deref(), Some("secret-token"));
-            assert_eq!(store.token(new_origin), None);
-            assert!(store.is_current(&before));
-            assert_eq!(store.revision(), before.revision);
-        }
-    }
-
-    #[test]
-    fn rebase_on_empty_session_is_a_noop() {
-        let store = SessionStore::new();
-        assert_eq!(store.stored_origin(), None);
-        let revision = store.revision();
-        assert!(!store.rebase_if_trusted("https://mirror-a.example", trusted_pair));
-        assert_eq!(store.revision(), revision);
-        // Legacy sessions without origin stay unassigned and cannot be rebased.
-        *store.current.lock().unwrap() =
-            serde_json::from_str(r#"{"token":"legacy","user":{"id":1}}"#).unwrap();
-        assert_eq!(store.stored_origin(), None);
-        assert!(!store.rebase_if_trusted("https://primary.example", trusted_pair));
-        assert_eq!(store.token("https://primary.example"), None);
-    }
-
-    #[test]
-    fn rebase_to_the_same_origin_keeps_the_revision() {
-        let store = SessionStore::new();
-        let origin = "https://primary.example";
-        store.set(origin, "secret-token".into(), json!({"id": 1}));
-        let before = store.snapshot(origin).unwrap();
-        assert!(store.rebase_if_trusted(origin, trusted_pair));
-        assert!(store.is_current(&before));
-        assert_eq!(store.revision(), before.revision);
-    }
-
-    #[test]
-    fn rebase_or_clear_keeps_trusted_and_drops_untrusted() {
-        let store = SessionStore::new();
-        store.set("https://primary.example", "secret-token".into(), json!({"id": 1}));
-        store.rebase_or_clear("https://mirror-a.example", trusted_pair);
-        assert_eq!(store.token("https://mirror-a.example").as_deref(), Some("secret-token"));
-        // Untrusted target: the session is dropped, never handed over.
-        store.rebase_or_clear("https://custom.example", trusted_pair);
-        assert_eq!(store.token("https://mirror-a.example"), None);
-        assert_eq!(store.token("https://custom.example"), None);
-        assert!(store.stored_origin().is_none());
-    }
-
-    #[tokio::test]
-    async fn boot_reconcile_verifies_stored_mirror_even_when_current_line_is_fixed() {
-        let store = SessionStore::new();
-        store.set("https://mirror-a.example", "secret-token".into(), json!({"id": 1}));
-        let published = std::sync::Mutex::new(Vec::<String>::new());
-        store
-            .reconcile_with(
-                "https://primary.example",
-                || "https://primary.example".to_string(),
-                |origin| {
-                    origin == "https://primary.example"
-                        || published.lock().unwrap().iter().any(|item| item == origin)
-                },
-                |origin| {
-                    if origin != "https://primary.example" {
-                        published.lock().unwrap().push("https://mirror-a.example".into());
-                    }
-                    std::future::ready(())
-                },
-            )
-            .await;
-        assert_eq!(
-            store.token("https://primary.example").as_deref(),
-            Some("secret-token")
-        );
-    }
-
-    #[test]
-    fn boot_keeps_a_session_bound_to_the_current_line_when_publisher_refresh_fails() {
-        // 2.2.0 反馈：启动时发布页验证失败不得把绑在当前线路的会话报成登出；
-        // edge 的「未验证镜像不发 token」仍然 fail closed。
-        assert!(boot_credentials_visible(true, false, true));
-        assert!(!boot_credentials_visible(true, false, false));
-        assert!(boot_credentials_visible(true, true, false));
-        assert!(boot_credentials_visible(false, false, false));
-    }
-}
-
 pub struct SessionStore {
     pub file: Mutex<Option<PathBuf>>,
     pub current: Mutex<Session>,
@@ -542,5 +310,237 @@ impl SessionStore {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn credentials_are_bound_to_origin() {
+        let store = SessionStore::new();
+        store.set(
+            "https://primary.example",
+            "secret-token".into(),
+            json!({"id": 1}),
+        );
+        assert_eq!(
+            store.token("https://primary.example").as_deref(),
+            Some("secret-token")
+        );
+        assert_eq!(store.token("https://landing.example"), None);
+        assert_eq!(store.token("https://evil.example"), None);
+        assert!(store.user("https://evil.example").is_null());
+        store.clear();
+        assert_eq!(store.token("https://primary.example"), None);
+    }
+
+    #[test]
+    fn silent_login_preserves_existing_session_on_user_mismatch() {
+        let store = SessionStore::new();
+        let origin = "https://fixture.invalid";
+        store.set(origin, "original-token".into(), json!({ "id": 9 }));
+        let original = store.snapshot(origin).unwrap();
+
+        let result = store.commit_login(
+            original.revision, origin, Some(9), "replacement-token".into(), json!({ "id": 10 }),
+        );
+        assert_eq!(result.unwrap_err(), "当前线路返回的账号与本地登录不一致，请手动重新登录");
+        assert!(store.is_current(&original), "a mismatched identity must not replace or advance the existing session");
+    }
+
+    #[test]
+    fn legacy_sessions_are_not_assigned_to_current_line() {
+        let store = SessionStore::new();
+        *store.current.lock().unwrap() =
+            serde_json::from_str(r#"{"token":"legacy","user":{"id":1}}"#).unwrap();
+        assert_eq!(store.token("https://primary.example"), None);
+        assert!(store.user("https://primary.example").is_null());
+    }
+
+    #[test]
+    fn late_profile_and_logout_cannot_replace_a_new_session() {
+        let store = SessionStore::new();
+        let origin = "https://example.com";
+        store.set(origin, "first".into(), json!({"id": 1}));
+        let first = store.snapshot(origin).unwrap();
+        store.set(origin, "second".into(), json!({"id": 2}));
+        assert!(!store.update_user_if_current(&first, json!({"id": 1, "nickname": "late"})));
+        assert!(!store.clear_if_current(&first));
+        assert_eq!(store.user(origin)["id"], 2);
+        let second = store.snapshot(origin).unwrap();
+        assert!(!store.update_user_if_current(&second, json!({"id": 1})));
+        assert!(store.update_user_if_current(&second, json!({"id": 2, "nickname": "fresh"})));
+    }
+
+    #[test]
+    fn relogin_with_same_token_still_invalidates_old_requests() {
+        let store = SessionStore::new();
+        let origin = "https://example.com";
+        store.set(origin, "same".into(), json!({"id": 1}));
+        let old = store.snapshot(origin).unwrap();
+        store.clear();
+        store.set(origin, "same".into(), json!({"id": 1}));
+        assert!(!store.is_current(&old));
+        assert!(!store.clear_if_current(&old));
+        assert!(serde_json::to_value(store.snapshot(origin).unwrap()).unwrap().get("revision").is_none());
+    }
+
+    #[test]
+    fn late_login_cannot_replace_a_newer_account() {
+        let store = SessionStore::new();
+        let origin = "https://example.com";
+        let revision = store.revision();
+        assert!(store.set_if_revision(revision, origin, "new".into(), json!({"id": 2})));
+        assert!(!store.set_if_revision(revision, origin, "late".into(), json!({"id": 1})));
+        assert_eq!(store.user(origin)["id"], 2);
+    }
+
+    // Trusted rebase tests parameterize the trust predicate (like the real
+    // callers inject `lines::is_fixed || lines::is_trusted_mirror`), so they do
+    // not depend on which fixed lines exist or on the process-global mirror set.
+    fn trusted_pair(origin: &str) -> bool {
+        matches!(origin, "https://primary.example" | "https://mirror-a.example")
+    }
+
+    #[test]
+    fn trusted_rebase_moves_session_and_bumps_revision() {
+        let store = SessionStore::new();
+        let old_origin = "https://primary.example";
+        let new_origin = "https://mirror-a.example";
+        store.set(old_origin, "secret-token".into(), json!({"id": 1}));
+        let before = store.snapshot(old_origin).unwrap();
+        assert!(store.rebase_if_trusted(new_origin, trusted_pair));
+        assert_eq!(store.token(new_origin).as_deref(), Some("secret-token"));
+        assert_eq!(store.user(new_origin)["id"], 1);
+        // The old origin no longer resolves credentials.
+        assert_eq!(store.token(old_origin), None);
+        assert!(store.user(old_origin).is_null());
+        // Same set_if_revision semantics: pre-switch snapshots are stale.
+        assert_eq!(store.revision(), before.revision.wrapping_add(1));
+        assert!(!store.is_current(&before));
+        assert!(!store.update_user_if_current(&before, json!({"id": 1, "nickname": "late"})));
+        assert!(!store.clear_if_current(&before));
+        assert_eq!(store.stored_origin().as_deref(), Some(new_origin));
+    }
+
+    #[test]
+    fn trusted_rebase_persists_the_new_origin() {
+        let dir = std::env::temp_dir().join(format!(
+            "hghubx-session-rebase-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SessionStore::new();
+        store.bind(dir.clone());
+        store.set("https://primary.example", "secret-token".into(), json!({"id": 1}));
+        assert!(store.rebase_if_trusted("https://mirror-a.example", trusted_pair));
+        let on_disk: Session =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("session.json")).unwrap())
+                .unwrap();
+        assert_eq!(on_disk.origin, "https://mirror-a.example");
+        assert_eq!(on_disk.token, "secret-token");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rebase_refuses_untrusted_endpoints_in_both_directions() {
+        for (old_origin, new_origin) in [
+            // Trusted -> custom/untrusted must not hand the token over.
+            ("https://primary.example", "https://custom.example"),
+            // Custom/untrusted -> trusted must not smuggle credentials in either.
+            ("https://custom.example", "https://primary.example"),
+            // Unknown mirror -> trusted mirror.
+            ("https://unpublished.example", "https://mirror-a.example"),
+        ] {
+            let store = SessionStore::new();
+            store.set(old_origin, "secret-token".into(), json!({"id": 1}));
+            let before = store.snapshot(old_origin).unwrap();
+            assert!(!store.rebase_if_trusted(new_origin, trusted_pair), "{old_origin} -> {new_origin}");
+            // Session untouched: same origin, token, identity epoch.
+            assert_eq!(store.token(old_origin).as_deref(), Some("secret-token"));
+            assert_eq!(store.token(new_origin), None);
+            assert!(store.is_current(&before));
+            assert_eq!(store.revision(), before.revision);
+        }
+    }
+
+    #[test]
+    fn rebase_on_empty_session_is_a_noop() {
+        let store = SessionStore::new();
+        assert_eq!(store.stored_origin(), None);
+        let revision = store.revision();
+        assert!(!store.rebase_if_trusted("https://mirror-a.example", trusted_pair));
+        assert_eq!(store.revision(), revision);
+        // Legacy sessions without origin stay unassigned and cannot be rebased.
+        *store.current.lock().unwrap() =
+            serde_json::from_str(r#"{"token":"legacy","user":{"id":1}}"#).unwrap();
+        assert_eq!(store.stored_origin(), None);
+        assert!(!store.rebase_if_trusted("https://primary.example", trusted_pair));
+        assert_eq!(store.token("https://primary.example"), None);
+    }
+
+    #[test]
+    fn rebase_to_the_same_origin_keeps_the_revision() {
+        let store = SessionStore::new();
+        let origin = "https://primary.example";
+        store.set(origin, "secret-token".into(), json!({"id": 1}));
+        let before = store.snapshot(origin).unwrap();
+        assert!(store.rebase_if_trusted(origin, trusted_pair));
+        assert!(store.is_current(&before));
+        assert_eq!(store.revision(), before.revision);
+    }
+
+    #[test]
+    fn rebase_or_clear_keeps_trusted_and_drops_untrusted() {
+        let store = SessionStore::new();
+        store.set("https://primary.example", "secret-token".into(), json!({"id": 1}));
+        store.rebase_or_clear("https://mirror-a.example", trusted_pair);
+        assert_eq!(store.token("https://mirror-a.example").as_deref(), Some("secret-token"));
+        // Untrusted target: the session is dropped, never handed over.
+        store.rebase_or_clear("https://custom.example", trusted_pair);
+        assert_eq!(store.token("https://mirror-a.example"), None);
+        assert_eq!(store.token("https://custom.example"), None);
+        assert!(store.stored_origin().is_none());
+    }
+
+    #[tokio::test]
+    async fn boot_reconcile_verifies_stored_mirror_even_when_current_line_is_fixed() {
+        let store = SessionStore::new();
+        store.set("https://mirror-a.example", "secret-token".into(), json!({"id": 1}));
+        let published = std::sync::Mutex::new(Vec::<String>::new());
+        store
+            .reconcile_with(
+                "https://primary.example",
+                || "https://primary.example".to_string(),
+                |origin| {
+                    origin == "https://primary.example"
+                        || published.lock().unwrap().iter().any(|item| item == origin)
+                },
+                |origin| {
+                    if origin != "https://primary.example" {
+                        published.lock().unwrap().push("https://mirror-a.example".into());
+                    }
+                    std::future::ready(())
+                },
+            )
+            .await;
+        assert_eq!(
+            store.token("https://primary.example").as_deref(),
+            Some("secret-token")
+        );
+    }
+
+    #[test]
+    fn boot_keeps_a_session_bound_to_the_current_line_when_publisher_refresh_fails() {
+        // 2.2.0 反馈：启动时发布页验证失败不得把绑在当前线路的会话报成登出；
+        // edge 的「未验证镜像不发 token」仍然 fail closed。
+        assert!(boot_credentials_visible(true, false, true));
+        assert!(!boot_credentials_visible(true, false, false));
+        assert!(boot_credentials_visible(true, true, false));
+        assert!(boot_credentials_visible(false, false, false));
     }
 }

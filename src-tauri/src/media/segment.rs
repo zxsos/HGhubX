@@ -7,11 +7,13 @@ use std::future::Future;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, Weak};
 
 /// AES Key / 分片：拖进度条时同一 key、同一片会被反复拉，缓存住省一次往返。
-static KEY_CACHE: Lazy<Mutex<crate::cache::LruCache<(String, Arc<Vec<u8>>)>>> =
+type SegmentEntry = (String, Arc<Vec<u8>>);
+static KEY_CACHE: Lazy<Mutex<crate::cache::LruCache<SegmentEntry>>> =
     Lazy::new(|| Mutex::new(crate::cache::LruCache::new(KEY_CACHE_MAX, KEY_CACHE_MAX_BYTES)));
-static SEG_CACHE: Lazy<Mutex<crate::cache::LruCache<(String, Arc<Vec<u8>>)>>> =
+static SEG_CACHE: Lazy<Mutex<crate::cache::LruCache<SegmentEntry>>> =
     Lazy::new(|| Mutex::new(crate::cache::LruCache::new(SEG_CACHE_MAX, SEG_CACHE_TOTAL_BYTES)));
 static SEG_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
+pub(super) type FlightMap<T> = HashMap<String, Weak<tokio::sync::OnceCell<Result<T, String>>>>;
 type SegmentResult = Result<(Option<String>, Arc<Vec<u8>>), String>;
 type SegmentLoad = tokio::sync::OnceCell<SegmentResult>;
 // hls.js can issue the same segment concurrently (ABR probes, seek re-entry).
@@ -102,7 +104,7 @@ where
 /// including an error. Failed cells are removed immediately so a later request
 /// can retry instead of inheriting a short-lived failed flight.
 pub(super) async fn coalesce<T, F, Fut>(
-    registry: &Mutex<HashMap<String, Weak<tokio::sync::OnceCell<Result<T, String>>>>>,
+    registry: &Mutex<FlightMap<T>>,
     key: String,
     fetch: F,
 ) -> Result<T, String>
@@ -208,8 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_segment_flights_share_one_download() {
-        let registry: Mutex<HashMap<String, Weak<tokio::sync::OnceCell<Result<u64, String>>>>> =
-            Mutex::new(HashMap::new());
+        let registry: Mutex<FlightMap<u64>> = Mutex::new(HashMap::new());
         let calls = AtomicUsize::new(0);
         let (first, second) = tokio::join!(
             coalesce(&registry, "same-segment".into(), || async {
@@ -229,8 +230,7 @@ mod tests {
 
     #[tokio::test]
     async fn segment_flight_failure_reaches_every_waiter_and_allows_retry() {
-        let registry: Mutex<HashMap<String, Weak<tokio::sync::OnceCell<Result<u64, String>>>>> =
-            Mutex::new(HashMap::new());
+        let registry: Mutex<FlightMap<u64>> = Mutex::new(HashMap::new());
         let (first, second) = tokio::join!(
             coalesce(&registry, "failed-segment".into(), || async {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;

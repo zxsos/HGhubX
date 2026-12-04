@@ -59,7 +59,9 @@ fn format_proxy_url(scheme: &str, host: &str, port: &str) -> String {
 }
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-static GNOME_PROXY_CACHE: once_cell::sync::Lazy<std::sync::Mutex<Option<(std::time::Instant, Option<String>)>>> =
+type GnomeProxyCache = Option<(std::time::Instant, Option<String>)>;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+static GNOME_PROXY_CACHE: once_cell::sync::Lazy<std::sync::Mutex<GnomeProxyCache>> =
     once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]

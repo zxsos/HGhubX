@@ -173,6 +173,44 @@ fn write_response(
     stream.flush()
 }
 
+fn headers_allowed(headers: &[(&str, &str)]) -> bool {
+    let mut host_count = 0;
+    let mut host_ok = false;
+    let mut origin_count = 0;
+    let mut origin_ok = true;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("Host") {
+            host_count += 1;
+            host_ok = matches!(*value, "127.0.0.1:17650" | "localhost:17650");
+        } else if name.eq_ignore_ascii_case("Origin") {
+            origin_count += 1;
+            origin_ok = value.is_empty() || *value == "null" || crate::allowed_frontend_origin(value);
+        }
+    }
+    host_count == 1 && host_ok && origin_count <= 1 && origin_ok
+}
+
+fn write_plain(stream: &mut TcpStream, method: &str, status: u16, message: &str) -> std::io::Result<()> {
+    write_plain_to(stream, method, status, message)
+}
+
+fn write_plain_to(stream: &mut impl Write, method: &str, status: u16, message: &str) -> std::io::Result<()> {
+    let reason = tauri::http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|code| code.canonical_reason())
+        .unwrap_or("Error");
+    let body = message.as_bytes();
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    if method != "HEAD" {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{write_plain_to, write_response};
@@ -239,42 +277,4 @@ mod tests {
         assert!(wire.contains("content-range: bytes 0-3/20\r\n"));
         assert!(wire.ends_with("\r\n\r\n"));
     }
-}
-
-fn headers_allowed(headers: &[(&str, &str)]) -> bool {
-    let mut host_count = 0;
-    let mut host_ok = false;
-    let mut origin_count = 0;
-    let mut origin_ok = true;
-    for (name, value) in headers {
-        if name.eq_ignore_ascii_case("Host") {
-            host_count += 1;
-            host_ok = matches!(*value, "127.0.0.1:17650" | "localhost:17650");
-        } else if name.eq_ignore_ascii_case("Origin") {
-            origin_count += 1;
-            origin_ok = value.is_empty() || *value == "null" || crate::allowed_frontend_origin(value);
-        }
-    }
-    host_count == 1 && host_ok && origin_count <= 1 && origin_ok
-}
-
-fn write_plain(stream: &mut TcpStream, method: &str, status: u16, message: &str) -> std::io::Result<()> {
-    write_plain_to(stream, method, status, message)
-}
-
-fn write_plain_to(stream: &mut impl Write, method: &str, status: u16, message: &str) -> std::io::Result<()> {
-    let reason = tauri::http::StatusCode::from_u16(status)
-        .ok()
-        .and_then(|code| code.canonical_reason())
-        .unwrap_or("Error");
-    let body = message.as_bytes();
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    if method != "HEAD" {
-        stream.write_all(body)?;
-    }
-    stream.flush()
 }

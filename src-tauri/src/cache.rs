@@ -274,6 +274,13 @@ fn dir_bytes_recursive(dir: &Path, depth: usize) -> u64 {
     total
 }
 
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 fn remove_dir_contents_best_effort(dir: &Path, skip_top_names: &[&str]) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

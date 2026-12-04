@@ -136,26 +136,26 @@ fn deliver_desktop_deep_link(app: &tauri::AppHandle, raw: &str) {
 #[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]
 pub fn run() {
     logging::install_panic_hook(net::redact_error_proxy_auth);
-    let mut builder = tauri::Builder::default();
+    let builder = tauri::Builder::default();
     #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
-    if let Some(public_key) = updater::desktop::public_key() {
-        builder = builder.plugin(tauri_plugin_updater::Builder::new().pubkey(public_key).build());
-    }
+    let builder = if let Some(public_key) = updater::desktop::public_key() {
+        builder.plugin(tauri_plugin_updater::Builder::new().pubkey(public_key).build())
+    } else {
+        builder
+    };
     #[cfg(all(desktop, not(target_env = "ohos")))]
-    {
-        builder = builder
-            .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-                focus_main_window(app);
-                if let Some(link) = argv
-                    .iter()
-                    .skip(1)
-                    .find(|a| a.trim().to_ascii_lowercase().starts_with("hghubx://"))
-                {
-                    deliver_desktop_deep_link(app, link);
-                }
-            }))
-            .plugin(tauri_plugin_deep_link::init());
-    }
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            focus_main_window(app);
+            if let Some(link) = argv
+                .iter()
+                .skip(1)
+                .find(|a| a.trim().to_ascii_lowercase().starts_with("hghubx://"))
+            {
+                deliver_desktop_deep_link(app, link);
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init());
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(

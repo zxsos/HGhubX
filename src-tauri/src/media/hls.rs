@@ -4,12 +4,11 @@ use crate::net::fetch_bytes_with_url;
 use once_cell::sync::Lazy;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use std::collections::HashMap;
-use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, Weak};
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex};
 
 static PL_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<String>>>> =
     Lazy::new(|| Mutex::new(crate::cache::LruCache::new(PL_CACHE_MAX, PL_CACHE_MAX_BYTES)));
-static PL_LOADING: Lazy<Mutex<HashMap<String, Weak<tokio::sync::OnceCell<Result<Arc<String>, String>>>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+static PL_LOADING: Lazy<Mutex<super::segment::FlightMap<Arc<String>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static PL_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 const PL_CACHE_MAX: usize = 60;
 const PL_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
