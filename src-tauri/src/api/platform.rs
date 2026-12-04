@@ -19,19 +19,17 @@ pub async fn net_diag() -> Result<Value, String> {
     Ok(crate::net::diagnose().await)
 }
 
-/// 切换移动端屏幕方向（iOS 原生旋转：横屏 Landscape / 竖屏 Portrait）。
+/// 切换移动端屏幕方向（iOS / HarmonyOS 原生旋转：横屏 Landscape / 竖屏 Portrait）。
 #[tauri::command]
 pub async fn set_orientation(app: tauri::AppHandle, landscape: bool) -> Result<(), String> {
     #[cfg(target_os = "ios")]
-    {
-        let _ = app.run_on_main_thread(move || {
-            crate::ios_layout::request_orientation(landscape);
-        });
-    }
+    let _ = app.run_on_main_thread(move || crate::ios_layout::request_orientation(landscape));
+    #[cfg(target_env = "ohos")]
+    crate::ohos_window::set_orientation(landscape).await;
     #[cfg(not(target_os = "ios"))]
-    {
-        let _ = (&app, landscape);
-    }
+    let _ = &app;
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+    let _ = landscape;
     Ok(())
 }
 

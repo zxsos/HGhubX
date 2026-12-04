@@ -11,9 +11,9 @@ function androidBridge(): AndroidOrientationBridge | undefined {
 }
 
 /**
- * Request or release landscape screen orientation across iOS, Android, and WebViews.
- * Preserves the Tauri `set_orientation` IPC command on all platforms so iOS native
- * geometry requests and browser tests observe the same contract.
+ * Request or release landscape screen orientation across iOS, HarmonyOS, Android, and WebViews.
+ * Preserves the Tauri `set_orientation` IPC command on all platforms so iOS/HarmonyOS native
+ * orientation requests and browser tests observe the same contract.
  */
 export function setMobileOrientation(landscape: boolean): void {
   try {
@@ -32,8 +32,14 @@ export function setMobileOrientation(landscape: boolean): void {
   } catch { /* ignore */ }
 }
 
-/** Synchronize native mobile immersive system-bar visibility during fullscreen playback. */
+/**
+ * Synchronize native mobile immersive system-bar visibility during fullscreen playback
+ * across iOS, HarmonyOS (`set_immersive` IPC), and Android (`__HG_ANDROID__.setImmersive`).
+ */
 export function setMobileImmersive(enabled: boolean): void {
+  try {
+    void invoke("set_immersive", { enabled }).catch(() => {});
+  } catch { /* ignore */ }
   const bridge = androidBridge();
   if (typeof bridge?.setImmersive !== "function") return;
   try { bridge.setImmersive(enabled); } catch { /* ignore */ }

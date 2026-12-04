@@ -24,6 +24,8 @@ mod media_stats;
 mod net;
 mod net_diag;
 mod network_policy;
+#[cfg(target_env = "ohos")]
+mod ohos_window;
 mod playback_log;
 mod proxy;
 mod session;
@@ -55,6 +57,22 @@ fn sync_ios_layout(app: tauri::AppHandle) -> Result<(), String> {
     }
     #[cfg(not(target_os = "ios"))]
     let _ = &app;
+    Ok(())
+}
+
+/// 同步移动端全屏播放时的原生沉浸式系统栏可见性（iOS 状态栏/手势条与 HarmonyOS 系统栏）。
+#[tauri::command]
+async fn set_immersive(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    if let Some(window) = app.get_webview_window("main") {
+        ios_layout::set_immersive_on_webview(window.as_ref(), enabled);
+    }
+    #[cfg(target_env = "ohos")]
+    ohos_window::set_immersive(enabled).await;
+    #[cfg(not(target_os = "ios"))]
+    let _ = &app;
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+    let _ = enabled;
     Ok(())
 }
 
@@ -251,6 +269,7 @@ pub fn run() {
                     .ok()
                     .and_then(|guard| guard.clone())
                 {
+                    let _ = ohos_app.register_plugin(ohos_window::WindowBridgePlugin);
                     let back_handle = app.handle().clone();
                     ohos_app.on_back_press_intercept(move || {
                         if !OHOS_BACK_INTERCEPT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -384,6 +403,7 @@ pub fn run() {
             updater::cancel_desktop_update,
             api::update::open_url,
             api::platform::set_orientation,
+            set_immersive,
             sync_ios_layout,
             api::platform::set_text_interaction,
             api::account::api_login,

@@ -35,6 +35,47 @@ fn set_text_interaction(inner: *mut c_void, enabled: bool) {
     }
 }
 
+/// 同步 iOS 全屏播放时的原生系统栏可见性与底部边缘手势延缓。
+/// `TaoUIViewController` 已在 `UIWindow.rootViewController` 上声明这三个 setter
+/// 并在赋值后自动触发 UIKit 外观与手势更新，无需额外 method swizzling。
+pub(crate) fn set_immersive_on_webview(webview: &tauri::Webview, enabled: bool) {
+    let _ = webview.with_webview(move |platform| unsafe {
+        use objc2::runtime::{AnyObject, Bool};
+
+        let Some(view) = platform.inner().cast::<UIView>().as_ref() else {
+            return;
+        };
+        let Some(ui_window) = view.window() else {
+            return;
+        };
+        let root_vc: Option<Retained<AnyObject>> = msg_send![&*ui_window, rootViewController];
+        let Some(root_vc) = root_vc else {
+            return;
+        };
+
+        let hidden = Bool::new(enabled);
+        let sel_status = objc2::sel!(setPrefersStatusBarHidden:);
+        let responds_status: Bool = msg_send![&*root_vc, respondsToSelector: sel_status];
+        if responds_status.as_bool() {
+            let _: () = msg_send![&*root_vc, setPrefersStatusBarHidden: hidden];
+        }
+
+        let sel_home = objc2::sel!(setPrefersHomeIndicatorAutoHidden:);
+        let responds_home: Bool = msg_send![&*root_vc, respondsToSelector: sel_home];
+        if responds_home.as_bool() {
+            let _: () = msg_send![&*root_vc, setPrefersHomeIndicatorAutoHidden: hidden];
+        }
+
+        let sel_edges = objc2::sel!(setPreferredScreenEdgesDeferringSystemGestures:);
+        let responds_edges: Bool = msg_send![&*root_vc, respondsToSelector: sel_edges];
+        if responds_edges.as_bool() {
+            // UIRectEdgeBottom = 1 << 2 = 4；UIRectEdgeNone = 0
+            let edges: usize = if enabled { 4 } else { 0 };
+            let _: () = msg_send![&*root_vc, setPreferredScreenEdgesDeferringSystemGestures: edges];
+        }
+    });
+}
+
 pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
     let Ok(dir) = webview.app_handle().path().app_data_dir() else {
         return;

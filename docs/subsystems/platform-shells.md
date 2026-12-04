@@ -16,12 +16,17 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   `media_http_origin`、`allowed_dev_host`、`allowed_frontend_origin`、`run()` 的
   `on_page_load`/`setup`、`generate_handler!`。
 - iOS 布局与方向：[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `apply()`、
-  `set_text_interaction_on_webview()`、`request_orientation()`（双向横屏掩码 `24`），以及 Tauri 命令
-  `sync_ios_layout`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)）；前端实验性
+  `set_text_interaction_on_webview()`、`set_immersive_on_webview()`、`request_orientation()`（双向横屏掩码 `24`），以及 Tauri 命令
+  `sync_ios_layout`、`set_immersive`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)）与 `set_orientation`（[`src-tauri/src/api/platform.rs`](../../src-tauri/src/api/platform.rs)）；前端实验性
   iPhone Duo 姿态与悬浮竖栏布局在 [`src/shared/lib/iosDuo.ts`](../../src/shared/lib/iosDuo.ts) 与
   [`src/styles/ios-duo.css`](../../src/styles/ios-duo.css)；原生媒体服务：
   [`src-tauri/src/ios_media_http.rs`](../../src-tauri/src/ios_media_http.rs) 的 `origin()`、
   `start()`、`Endpoint`、`parse_request()`、`app_origin()`、`MAX_CONNECTIONS`。
+- HarmonyOS 窗口与移动方向／沉浸桥接：[`src-tauri/src/ohos_window.rs`](../../src-tauri/src/ohos_window.rs) 的
+  `WindowBridgePlugin`（`hghubx.window`）、`set_orientation()`、`set_immersive()`，由
+  [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs) 注入 `WindowBridgePlugin.ets` 至
+  `entry_mobile` 与 `entry_desktop`；前端统一入口为 [`src/shared/lib/mobileOrientation.ts`](../../src/shared/lib/mobileOrientation.ts) 的
+  `setMobileOrientation()` 与 `setMobileImmersive()`。
 - macOS 标题栏：[`src-tauri/src/macos_titlebar.rs`](../../src-tauri/src/macos_titlebar.rs) 的
   `TITLEBAR_HEIGHT`、`measure_buttons()`、`centered_y()`、`create_main_window()`；
   Apple 代理匹配：[`src-tauri/src/apple_proxy.rs`](../../src-tauri/src/apple_proxy.rs) 的
@@ -63,12 +68,17 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    窗口尺寸不变也能更新。完全展开时清空原生折痕；无原生支持时沿用 WebKit 的视口分段与原有尺寸判断。
 2. 默认关闭 WKWebView 的文本交互和链接预览，消除长按快进时的系统放大镜/预览；输入框聚焦时
    前端调 `set_text_interaction(true)`，失焦再关闭。这个开关是 UIKit 级别的，不能用 CSS 替代。
-3. `VideoSurface` 在 iOS 上不使用 `hg://`，而是先调 `media_http_origin()`，并在 `connectNativeMedia` 赋值 `video.src` 前设置 `crossOrigin="anonymous"`（与 `ios_media_http` 的 CORS 校验/响应头配合支持 WebGL 采样）。后端在第一次请求时
+3. 全屏播放进入与退出时，前端通过 `setMobileImmersive(enabled)` 调用 Tauri 命令 `set_immersive`，由
+   `ios_layout::set_immersive_on_webview()` 在主线程读取 `UIWindow.rootViewController`（`TaoUIViewController`），
+   对每个 selector 均经 `respondsToSelector:` 守卫后设置 `setPrefersStatusBarHidden:`、
+   `setPrefersHomeIndicatorAutoHidden:` 与 `setPreferredScreenEdgesDeferringSystemGestures:`（全屏开启时为
+   `UIRectEdgeBottom` = `4`，退出恢复 `0`）；无需 method swizzling，也不新增 Cargo 依赖。
+4. `VideoSurface` 在 iOS 上不使用 `hg://`，而是先调 `media_http_origin()`，并在 `connectNativeMedia` 赋值 `video.src` 前设置 `crossOrigin="anonymous"`（与 `ios_media_http` 的 CORS 校验/响应头配合支持 WebGL 采样）。后端在第一次请求时
    绑定 `127.0.0.1:0`，生成 32 字节随机 capability，返回
    `http://127.0.0.1:<port>/<capability>`；URL 必须带这个前缀，Host 必须精确等于该端口，
    只接受 `GET/HEAD`、`/hls`、`/seg`。最多 24 个连接、16 KiB 头和 64 个 header，读头 5 秒、
    整个请求 90 秒。
-4. `app_origin()` 只允许 Tauri 自身 origin，或 debug 下显式 `TAURI_DEV_HOST` 的 1420 端口；
+5. `app_origin()` 只允许 Tauri 自身 origin，或 debug 下显式 `TAURI_DEV_HOST` 的 1420 端口；
    缺失 `Origin` 仍受 capability + Host 约束，放宽网络策略也不会放宽这个 loopback 边界。
 
 ### macOS
@@ -217,6 +227,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 1. Rust 侧通过 `#[cfg(all(target_os = "linux", not(target_env = "ohos")))]` 排除桌面 WebKitGTK、GStreamer loopback、GNOME `gsettings` 代理与桌面深链/单实例依赖，通过 `#[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]` 注册入口并在 `api/update.rs` 的 `open_url` 中 `await` 异步 opener；媒体 `LOCAL_ORIGIN` 与前端 `LOCAL` 对齐为 `hg://localhost`，更新检查 `asset_rank` 匹配 `.hap`。在 `src-tauri/src/lib.rs` 中注册 `OpenHarmonyApp::on_back_press_intercept`，并经 `set_back_intercept` 命令按前端导航/弹层状态动态开关拦截：有弹窗、全屏、子页或非首页时拦截并向 WebView 派发 `hg:ohos-back`，位于首页根层级且无覆层时返回 `false` 交回鸿蒙系统退后台。
 2. 前端 `src/shared/api/api.ts` 按 `OpenHarmony|HarmonyOS|ArkWeb` 识别 `isHarmony` / `platform = "harmony"`，手持设备共用移动端触屏界面，且首启协议页隐藏退出按钮（与 iOS 一致）；`src/shared/lib/back.ts` 统一订阅 Android 的 `hg:android-back`／Tauri `app|back-button` 与 HarmonyOS 的 `hg:ohos-back`，同时移动壳所有非 `feed` 子页与无源设置页经 `useEdgeSwipeBack` 支持左缘右滑跟手返回；启用时该层带 `data-edge-back-active`，页内 `useTabSwipe` 在其左缘 36px 热区内起手时让出手势，避免返回与切换分类同时触发，且拖动锁定时临时为紧邻下层的 `.ios-layer-hidden` 节点附加 `data-edge-reveal` 露出上一页预览，松手提交或回弹结束后立即清除（保持被覆盖层 `pointer-events: none` 与 `inert` 不变）。
 3. 主线 `src-tauri/Cargo.toml` 与 `Cargo.lock` 保持官方 crates.io Tauri 2 稳定依赖；仅在 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 的 `harmonyos` job 中由 [`scripts/patch-ohos-cargo.mjs`](../../scripts/patch-ohos-cargo.mjs) 临时切换 OpenHarmony Tauri 分支、剥离桌面更新器并锁定 `ohos-*` 绑定 crate，构建未签名 `HGhubX_<ver>_ohos_arm64_unsigned.hap` 随标准版 Release 一并发布（由用户自签侧载安装）。
+4. 原生屏幕方向与沉浸系统栏：前端 `setMobileOrientation` / `setMobileImmersive` 分别调用 Tauri 命令 `set_orientation`（[`src-tauri/src/api/platform.rs`](../../src-tauri/src/api/platform.rs)）与 `set_immersive`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)），在 `target_env = "ohos"` 委托给 [`src-tauri/src/ohos_window.rs`](../../src-tauri/src/ohos_window.rs)（并在 `lib.rs` 的 `setup` 中通过 `ohos_app.register_plugin(ohos_window::WindowBridgePlugin)` 声明插件契约）经 `@ohos-rs/ability` 异步桥接调用由 [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs) 注入 `entry_mobile` 与 `entry_desktop` 的 `WindowBridgePlugin`（`hghubx.window`；脚本通过 `import.meta.url` 与当前目录回退定位 `src-tauri/gen/ohos`，兼容 CI 在 `src-tauri/` 下执行）：`set-orientation` 横屏切换为 `window.Orientation.AUTO_ROTATION_LANDSCAPE`，退出横屏时先切 `PORTRAIT` 并以单调令牌在 450ms 后恢复 `AUTO_ROTATION_RESTRICTED`（尊重系统旋转锁）；`set-immersive` 通过 `setWindowSystemBarEnable` 隐藏／恢复状态栏与导航栏，并尽力调用 `setSpecificSystemBarEnabled('navigationIndicator', !enabled)` 同步底部手势条；所有 `@ohos.window` 调用均以 `try/catch` 兜底，避免在 2in1／PC、悬浮窗或分屏模式下因 `BusinessError` 中断播放。
 
 ### 共享页面壳几何
 
@@ -255,6 +266,10 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 
 - iOS 页面加载：`Started` → 应用布局；`Finished` → 再应用布局并关闭文本交互 → 80ms/350ms
   补应用。输入框 focus/blur → `set_text_interaction` 开关。
+- 移动全屏方向与沉浸：`setMobileOrientation` / `setMobileImmersive` 统一先派发 `set_orientation` /
+  `set_immersive` IPC（iOS 经 `ios_layout`、HarmonyOS 经 `ohos_window` → `WindowBridgePlugin`），
+  再兼容 Android `__HG_ANDROID__` 桥接；HarmonyOS 退出横屏先切 `PORTRAIT` 并以单调令牌在 450ms 后
+  恢复 `AUTO_ROTATION_RESTRICTED`。
 - iOS 媒体：首次播放 → `origin()` 启动 listener；已有且任务未结束 → 复用；listener 结束 →
   下一次 `origin()` 替换成新端口。服务端不跨进程持久化 capability。
 - Linux 媒体：进程启动 → 绑定 17650；绑定失败只写 stderr，播放失败；WebView 就绪 →
