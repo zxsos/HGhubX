@@ -19,3 +19,15 @@ Var HGhubXUpdateOrder
     ${EndIf}
   ${EndIf}
 !macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ; Register HGhubX as an optional "Open with" candidate for .json files without
+  ; replacing the user's default .json editor ProgID.
+  WriteRegStr SHCTX "Software\Classes\.json\OpenWithProgids" "HGhubX.Source" ""
+  !insertmacro UPDATEFILEASSOC
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegValue SHCTX "Software\Classes\.json\OpenWithProgids" "HGhubX.Source"
+  !insertmacro UPDATEFILEASSOC
+!macroend

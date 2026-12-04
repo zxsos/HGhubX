@@ -144,7 +144,7 @@ pub fn run() {
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
         builder = builder
-            .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
                 focus_main_window(app);
                 if let Some(link) = argv
                     .iter()
@@ -153,10 +153,18 @@ pub fn run() {
                 {
                     deliver_desktop_deep_link(app, link);
                 }
+                let cwd_path = (!cwd.is_empty()).then(|| std::path::Path::new(cwd.as_str()));
+                for arg in argv.iter().skip(1) {
+                    source::file_import::enqueue_desktop_arg(
+                        app,
+                        std::ffi::OsStr::new(arg),
+                        cwd_path,
+                    );
+                }
             }))
             .plugin(tauri_plugin_deep_link::init());
     }
-    builder
+    let app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -204,6 +212,19 @@ pub fn run() {
                     }
                 }
 
+                for arg in std::env::args_os().skip(1) {
+                    source::file_import::enqueue_desktop_arg(app.handle(), &arg, None);
+                }
+
+                #[cfg(target_os = "macos")]
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        if url.scheme().eq_ignore_ascii_case("file") {
+                            source::file_import::enqueue_file_url(app.handle(), &url);
+                        }
+                    }
+                }
+
                 #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
                 {
                     let _ = app.deep_link().register_all();
@@ -238,6 +259,8 @@ pub fn run() {
             // 这里起一个 loopback 代理，前端与 m3u8 改写都指向它（见 linux_http.rs）
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             linux_http::start();
+            #[cfg(target_os = "ios")]
+            ios_layout::bind_file_open_app(app.handle().clone());
             // macOS 主窗口在此创建：先按系统红绿灯尺寸算出居中位置（见 macos_titlebar.rs）
             #[cfg(target_os = "macos")]
             macos_titlebar::create_main_window(app)?;
@@ -443,6 +466,8 @@ pub fn run() {
             source::commands::source_check_update,
             source::commands::source_test,
             source::commands::source_take_deep_link,
+            source::file_import::source_peek_file_import,
+            source::file_import::source_ack_file_import,
             source::lan_push::source_lan_push_start,
             source::lan_push::source_lan_push_stop,
             source::lan_push::source_lan_push_status,
@@ -456,6 +481,28 @@ pub fn run() {
             source::lan_push::tv_peer_pair_code,
             source::lan_push::tv_peer_sync,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    #[cfg(target_os = "ios")]
+    ios_layout::install_cold_start_file_open_hook();
+    app.run(|app_handle, event| {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let tauri::RunEvent::Opened { urls } = event {
+            let mut has_file = false;
+            for url in &urls {
+                if url.scheme().eq_ignore_ascii_case("file") {
+                    has_file = true;
+                    source::file_import::enqueue_file_url(app_handle, url);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if has_file {
+                focus_main_window(app_handle);
+            }
+            #[cfg(target_os = "ios")]
+            let _ = has_file;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let _ = (app_handle, event);
+    });
 }

@@ -22,6 +22,28 @@
   },
   "bundle": {
     "targets": ["app", "dmg"],
+    "fileAssociations": [
+      {
+        "ext": ["json"],
+        "name": "HGhubX JSON Source",
+        "contentTypes": ["public.json"],
+        "mimeType": "application/json",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["hgsrc"],
+        "name": "HGhubX Source",
+        "description": "HGhubX Source",
+        "mimeType": "application/json",
+        "role": "Viewer",
+        "rank": "Owner",
+        "exportedType": {
+          "identifier": "com.hghubx.source",
+          "conformsTo": ["public.json", "public.plain-text"]
+        }
+      }
+    ],
     "macOS": {
       "signingIdentity": "-"
     }

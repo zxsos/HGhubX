@@ -15,8 +15,8 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 - 模块注册与启动：[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 的 `mod` 列表、
   `media_http_origin`、`allowed_dev_host`、`allowed_frontend_origin`、`run()` 的
   `on_page_load`/`setup`、`generate_handler!`。
-- iOS 布局与方向：[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `apply()`、
-  `set_text_interaction_on_webview()`、`request_orientation()`（双向横屏掩码 `24`），以及 Tauri 命令
+- iOS 布局、方向与冷启动文件打开：[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `apply()`、
+  `set_text_interaction_on_webview()`、`request_orientation()`（双向横屏掩码 `24`）、`install_cold_start_file_open_hook()`、`bind_file_open_app()`、`with_security_scoped_file()`，配套冷启动 `TaoSceneDelegate` 钩子 [`src-tauri/src/ios_file_open.m`](../../src-tauri/src/ios_file_open.m) 与 Tauri 命令
   `sync_ios_layout`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)）；前端实验性
   iPhone Duo 姿态与悬浮竖栏布局在 [`src/shared/lib/iosDuo.ts`](../../src/shared/lib/iosDuo.ts) 与
   [`src/styles/ios-duo.css`](../../src/styles/ios-duo.css)；原生媒体服务：
@@ -31,8 +31,11 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   [`src-tauri/src/linux_webview.rs`](../../src-tauri/src/linux_webview.rs) 的 `configure()`。
 - 平台配置：[`src-tauri/tauri.conf.json`](../../src-tauri/tauri.conf.json)、
   [`tauri.ios.conf.json`](../../src-tauri/tauri.ios.conf.json)、
+  [`Info.ios.plist`](../../src-tauri/Info.ios.plist)、
   [`tauri.linux.conf.json`](../../src-tauri/tauri.linux.conf.json)、
-  [`tauri.macos.conf.json`](../../src-tauri/tauri.macos.conf.json)；Cargo 的 target 依赖在
+  [`tauri.macos.conf.json`](../../src-tauri/tauri.macos.conf.json)、
+  [`tauri.windows.conf.json`](../../src-tauri/tauri.windows.conf.json) 与
+  [`updater-guard.nsh`](../../src-tauri/nsis/updater-guard.nsh)；Cargo 的 target 依赖在
   [`src-tauri/Cargo.toml`](../../src-tauri/Cargo.toml)。
 - 前端平台判断与本地基址：[`src/shared/api/api.ts`](../../src/shared/api/api.ts) 的 `isIos`、`isAndroid`、
   `isLinux`、`platform`、`LOCAL`；本地媒体地址判定（避免把代理地址再包一层）由
@@ -70,6 +73,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    整个请求 90 秒。
 4. `app_origin()` 只允许 Tauri 自身 origin，或 debug 下显式 `TAURI_DEV_HOST` 的 1420 端口；
    缺失 `Origin` 仍受 capability + Host 约束，放宽网络策略也不会放宽这个 loopback 边界。
+5. iOS 外部 `.json`／`.hgsrc` 文件打开：[`Info.ios.plist`](../../src-tauri/Info.ios.plist) 声明 `LSSupportsOpeningDocumentsInPlace = false`、`CFBundleDocumentTypes`（`public.json` 设 `LSHandlerRank = Alternate`，自定义 `com.hghubx.source` 设 `Owner`）与 `UTExportedTypeDeclarations`（扩展名 `hgsrc`）。热启动经 `RunEvent::Opened` 入队；因 `tao 0.37` 的 `TaoSceneDelegate` 在首次 `scene:willConnectToSession:options:` 中忽略 `options.URLContexts`，[`ios_file_open.m`](../../src-tauri/src/ios_file_open.m) 在 `Builder::build` 注册类后、`UIApplicationMain` 启动前挂钩该 selector 缓存冷启动文件 URL，由 `setup` 经 `ios_layout::bind_file_open_app()` 排空入队，后台读取通过 `with_security_scoped_file()` 包裹 `NSURL` 安全作用域访问。
 
 ### macOS
 
@@ -82,6 +86,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 3. 系统代理匹配使用 `hyper_util` 的 `Matcher::from_system()`，`apple_proxy::routes_target()`
    保留 macOS 的 per-scheme、`NO_PROXY` 和 SOCKS 规则；iOS 没有系统代理读取，只匹配进程代理
    环境变量，VPN/TUN 由系统接管。
+4. macOS 外部 `.json`／`.hgsrc` 文件打开：[`tauri.macos.conf.json`](../../src-tauri/tauri.macos.conf.json) 为 `.json` 声明 `public.json` + `role: Viewer` + `rank: Alternate`（不抢占默认 JSON 编辑器），为 `.hgsrc` 声明 `com.hghubx.source`（`rank: Owner`）。冷启动检查 `std::env::args_os()` 与 `app.deep_link().get_current()` 中的 `file://` URL，运行期经 `RunEvent::Opened`（聚焦主窗口）及 `single_instance` 回调入队到 [`file_import.rs`](../../src-tauri/src/source/file_import.rs)。
 
 ### Linux
 
@@ -98,7 +103,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    Windows `ContainsFullScreenElementChanged` 行为）。`media::LOCAL_ORIGIN` 在这里等于
    `http://127.0.0.1:17650`，与前端 `LOCAL` 必须同步修改。
 4. Linux bundling 发布 deb 与 rpm，依赖 GStreamer base/good/bad/ugly/libav/vaapi 和
-   `intel-media-va-driver`。`isPictureEnhanceSupported()` 与 `isAmbientGlowSupported()` 在 `isLinuxWebKit` 上均返回 `false`，设置页隐藏对应开关且 `<video>` 不加 `crossOrigin`（保留已保存偏好不删除）。
+   `intel-media-va-driver`；[`tauri.linux.conf.json`](../../src-tauri/tauri.linux.conf.json) 声明 `.json`／`.hgsrc` 的 `application/json` 关联（仅在桌面「打开方式」中注册，不覆盖用户默认编辑器），冷启动扫描 `args_os`，热启动由 `single_instance` 结合 `cwd` 解析相对路径并入队。`isPictureEnhanceSupported()` 与 `isAmbientGlowSupported()` 在 `isLinuxWebKit` 上均返回 `false`，设置页隐藏对应开关且 `<video>` 不加 `crossOrigin`（保留已保存偏好不删除）。
 
 ### Windows
 
@@ -114,6 +119,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `tauri-plugin-single-instance`（`features = ["deep-link"]`）与 `tauri-plugin-deep-link`：
    Windows 与 Linux 启动时调用 `register_all()` 自动注册协议（兼容便携包与解压版），已运行实例
    收到二次启动或 macOS `OpenURL` 时聚焦主窗口并经 `hg:deep-link` / `source_take_deep_link` 弹出导入确认框。
+5. Windows 外部 `.json`／`.hgsrc` 文件打开：严禁把 `fileAssociations` 写入共享 `tauri.conf.json`（会向 Android 与 Android TV 自动注入冲突的 `AndroidManifest.xml` intent-filter）。因 Tauri NSIS 的 `APP_ASSOCIATE` 宏会覆写扩展名默认 ProgID，[`tauri.windows.conf.json`](../../src-tauri/tauri.windows.conf.json) 仅关联自有扩展名 `.hgsrc`（ProgID `HGhubX.Source`），再由 [`src-tauri/nsis/updater-guard.nsh`](../../src-tauri/nsis/updater-guard.nsh) 的 `NSIS_HOOK_POSTINSTALL`／`NSIS_HOOK_POSTUNINSTALL` 仅向 `Software\Classes\.json\OpenWithProgids` 写入／清理 `HGhubX.Source`，在「打开方式」中暴露 HGhubX 而不劫持用户默认 `.json` 编辑器；冷启动与 `single_instance` 均将 `.json`／`.hgsrc` 路径交给 [`file_import.rs`](../../src-tauri/src/source/file_import.rs)。
 
 ### 桌面应用内更新
 

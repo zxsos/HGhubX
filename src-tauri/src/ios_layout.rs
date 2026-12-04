@@ -8,6 +8,97 @@ use tauri::Manager;
 
 extern "C" {
     fn hghubx_observe_duo_fold(webview: *mut c_void, refresh: std::ffi::c_int);
+    fn hghubx_install_ios_file_open_hook(callback: extern "C" fn());
+    fn hghubx_drain_ios_file_open_urls(
+        visitor: extern "C" fn(*const std::ffi::c_char, *mut c_void),
+        ctx: *mut c_void,
+    );
+}
+
+static FILE_OPEN_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+extern "C" fn on_ios_pending_file_urls() {
+    if let Some(app) = FILE_OPEN_APP.get() {
+        drain_cold_start_file_urls(app);
+    }
+}
+
+extern "C" fn collect_ios_file_url(raw: *const std::ffi::c_char, ctx: *mut c_void) {
+    if raw.is_null() || ctx.is_null() {
+        return;
+    }
+    unsafe {
+        if let Ok(text) = std::ffi::CStr::from_ptr(raw).to_str() {
+            let out = &mut *(ctx as *mut Vec<String>);
+            out.push(text.to_owned());
+        }
+    }
+}
+
+/// Hooks `TaoSceneDelegate`'s `scene:willConnectToSession:options:` after `Builder::build`
+/// registers the class and before `UIApplicationMain` connects the initial scene.
+pub(crate) fn install_cold_start_file_open_hook() {
+    unsafe {
+        hghubx_install_ios_file_open_hook(on_ios_pending_file_urls);
+    }
+}
+
+/// Stores the `AppHandle` during `setup` and drains any cold-start file URLs already captured.
+pub(crate) fn bind_file_open_app(app: tauri::AppHandle) {
+    let _ = FILE_OPEN_APP.set(app.clone());
+    drain_cold_start_file_urls(&app);
+}
+
+fn drain_cold_start_file_urls(app: &tauri::AppHandle) {
+    let mut urls: Vec<String> = Vec::new();
+    unsafe {
+        hghubx_drain_ios_file_open_urls(
+            collect_ios_file_url,
+            (&mut urls as *mut Vec<String>).cast::<c_void>(),
+        );
+    }
+    for raw in urls {
+        if let Ok(parsed) = url::Url::parse(&raw) {
+            crate::source::file_import::enqueue_file_url(app, &parsed);
+        }
+    }
+}
+
+/// Wraps a local file read on iOS with `NSURL` security-scoped resource access when granted.
+pub(crate) fn with_security_scoped_file<T>(path: &std::path::Path, f: impl FnOnce() -> T) -> T {
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    struct ScopeGuard(Option<Retained<AnyObject>>);
+    impl Drop for ScopeGuard {
+        fn drop(&mut self) {
+            if let Some(url) = self.0.take() {
+                objc2::rc::autoreleasepool(|_| unsafe {
+                    let _: () = msg_send![&*url, stopAccessingSecurityScopedResource];
+                });
+            }
+        }
+    }
+
+    let guard = CString::new(path.as_os_str().as_bytes())
+        .ok()
+        .and_then(|c_path| {
+            objc2::rc::autoreleasepool(|_| unsafe {
+                let ns_string_cls = AnyClass::get(c"NSString")?;
+                let ns_url_cls = AnyClass::get(c"NSURL")?;
+                let ns_path: Option<Retained<AnyObject>> =
+                    msg_send![ns_string_cls, stringWithUTF8String: c_path.as_ptr()];
+                let ns_path = ns_path?;
+                let file_url: Option<Retained<AnyObject>> =
+                    msg_send![ns_url_cls, fileURLWithPath: &*ns_path];
+                let file_url = file_url?;
+                let started: Bool = msg_send![&*file_url, startAccessingSecurityScopedResource];
+                started.as_bool().then_some(file_url)
+            })
+        });
+    let _scope = ScopeGuard(guard);
+    f()
 }
 
 /// iOS 14.5+：WKWebView 长按会弹出系统文本选择放大镜（loupe）。

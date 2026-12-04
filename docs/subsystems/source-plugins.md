@@ -10,7 +10,7 @@
 | 导入、更新、回滚、检测、激活与深链队列 | [commands.rs](../../src-tauri/src/source/commands.rs)、[store.rs](../../src-tauri/src/source/store.rs)、[deepLink.ts](../../src/shared/lib/deepLink.ts) |
 | MacCMS／TVBox 站点订阅解析、探测与适配 | [subscription.rs](../../src-tauri/src/source/subscription.rs)、[SubscriptionPicker.tsx](../../src/features/settings/SubscriptionPicker.tsx) |
 | TV 局域网推源与持久化双向同步 | [lan_push.rs](../../src-tauri/src/source/lan_push.rs)、[peer_store.rs](../../src-tauri/src/source/peer_store.rs)、[TvQrSyncModal.tsx](../../src/features/settings/TvQrSyncModal.tsx)、[TvLanPushPanel.tsx](../../src/tv/TvLanPushPanel.tsx)、[tvSync.ts](../../src/tv/tvSync.ts) |
-| Android 外部文件接收与自动导入 | [SourceFileImports.kt](../../src-tauri/android/SourceFileImports.kt)、[sourceFileImport.ts](../../src/shared/lib/sourceFileImport.ts)、[AcceptedApp.tsx](../../src/app/AcceptedApp.tsx) |
+| 跨平台外部源文件接收与自动导入 | [file_import.rs](../../src-tauri/src/source/file_import.rs)、[SourceFileImports.kt](../../src-tauri/android/SourceFileImports.kt)、[ios_file_open.m](../../src-tauri/src/ios_file_open.m)、[sourceFileImport.ts](../../src/shared/lib/sourceFileImport.ts)、[AcceptedApp.tsx](../../src/app/AcceptedApp.tsx) |
 | QuickJS 沙箱调用、网络与持久宿主原语 | [runtime.rs](../../src-tauri/src/source/runtime.rs)、[业务 IPC](../../src-tauri/src/api/)、[authors.rs](../../src-tauri/src/authors.rs) |
 | 前端接口、管理面板、检测清理、口令导出与首启引导 | [api.ts](../../src/shared/api/api.ts)、[types.ts](../../src/shared/api/types.ts)、[SourceManager.tsx](../../src/features/settings/SourceManager.tsx)、[SourceOnboarding.tsx](../../src/app/startup/SourceOnboarding.tsx)、[useSourceChecks.ts](../../src/features/settings/useSourceChecks.ts)、[sourceOrganization.ts](../../src/features/settings/sourceOrganization.ts)、[TV 设置页](../../src/tv/SettingsPage.tsx) |
 | 标准版与 TV 的源自动更新入口 | [sourceAutoUpdate.ts](../../src/shared/model/sourceAutoUpdate.ts)、[store.tsx](../../src/shared/model/store.tsx)、[TvProvider.tsx](../../src/tv/TvProvider.tsx) |
@@ -22,6 +22,7 @@
 命令均注册于 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 的 `generate_handler!`：
 
 - **源管理与订阅（14 个，`commands.rs`）**：`source_state`、`source_import`、`source_resolve_import`、`source_probe_subscription`、`source_import_subscription`、`source_activate`、`source_rollback`、`source_remove`、`source_remove_many`、`source_set_allow_untrusted`（持久化 `allow_untrusted`；当前 `verify.rs` 中 `TRUSTED_KEYS` 为空且不做内置白名单过滤）、`source_export_share_code`、`source_check_update`、`source_test`、`source_take_deep_link`。
+- **外部源文件导入队列（2 个，`file_import.rs`）**：`source_peek_file_import`、`source_ack_file_import`。
 - **TV 局域网推源与双向同步（12 个，`lan_push.rs`）**：`source_lan_push_start`、`source_lan_push_stop`、`source_lan_push_status`、`source_lan_push_to_tv`、`tv_peer_start`、`tv_peer_update_snapshot`、`tv_peer_discover`、`tv_peer_list`、`tv_peer_remove`、`tv_peer_pair_qr`、`tv_peer_pair_code`、`tv_peer_sync`。
 - **本地存储路径**：源注册表、各版本包体与插件 KV 保存在 `<app_data_dir>/sources/{registry.json,<id>/releases/<ver>/package.json,<id>/state.json}`；已配对 TV 记录保存在 `<app_data_dir>/lan_peers.json`（上限 20 台，`pair_key` 仅保留在 Rust 侧不暴露给前端）。
 
@@ -46,8 +47,10 @@
 6. **口令导出与检测清理**：
    - 标准版「设置 → 视频源」支持为单条已安装源调用 `source_export_share_code` 复制 `hghubx-src://` 分享口令（仅导出包体，不含插件 KV、凭据与本地整理状态）；自动写入剪贴板失败时切入面板内只读口令视图供重试或手动全选复制。
    - 已安装视频源支持按上次检测状态（「检测未通过」含 `unreachable`／`failed`、「检测通过」仅 `passed`，未检测项不归入任一状态）筛选；在「批量管理」中显示各源最近检测标签并提供「仅未通过」勾选，非批量状态下存在未通过项且已安装至少 2 个源时提供「清理未通过（N）」快捷入口预选未通过项并沿用二次移除确认；批量或单条移除清零当前未通过项后自动退回「全部」筛选。
-7. **Android 外部文件与直接导入留页**：
-   - Android 标准版支持在文件管理器中选择 HGhubX 打开 JSON 文件，以及在工作应用里分享单个 JSON 文件到 HGhubX。原生端在后台读取最多 512 KB 的 UTF-8 JSON 对象，去除文件开头的 BOM；前端对有效文件直接调用既有 `source_resolve_import` 加载，不再弹出中间二次确认框；仅在遇到订阅 JSON 时直接打开站点选择器，或在读取失败／校验失败／空文件／超限时弹窗展示文件名与错误。包校验、签名与初始化流程不变，取消、关闭错误弹窗或成功导入后按 ID 消费对应消息，队列最多 8 个。
+7. **跨平台外部源文件接收与直接导入留页**：
+   - Android、桌面端（Windows／macOS／Linux）与 iOS 标准版均支持从系统文件管理器、访达、资源管理器「打开方式」、拖拽启动或系统分享面板将外部 `.json`／`.hgsrc` 源包或订阅文件交给 HGhubX 导入（HarmonyOS 受 CI 动态生成 `EntryAbility.ets` 与 `module.json5` 锚点限制，暂不接入系统外部文件 `Want`，仍保留应用内「文件」选源与口令／链接导入）。
+   - Android 继续由原生 [SourceFileImports.kt](../../src-tauri/android/SourceFileImports.kt) 与 `window.__HG_SOURCE_IMPORT__` 承接；桌面端与 iOS 统一由 Rust [file_import.rs](../../src-tauri/src/source/file_import.rs) 按相同 FIFO 契约承接（上限 8 条、按规范路径去重、单文件上限 512 KiB、仅保留去控制字符的 120 字基名、绝不记录原始路径或文件内容）：拒绝命令行参数（`-`）、非 `.json`／`.hgsrc` 扩展名、远端 `file://` 主机、`/proc/`／`/sys/`／`/dev/` 及非普通文件，后台线程以 `Read::take(512 KiB + 1)` 限长读取（iOS 包裹 `NSURL` 安全作用域访问），去除 UTF-8 BOM 后放行 `hghubx-src://` 或顶层 JSON 对象，失败精确映射为 `too_large`／`empty`／`invalid_json`／`read_failed`，并通过仅派发 `hg:source-file` 事件的常量脚本通知前端（不经 `eval` 传递文件内容）。
+   - 前端 [sourceFileImport.ts](../../src/shared/lib/sourceFileImport.ts) 优先读取 Android 同步桥，无桥时通过 `source_peek_file_import`／`source_ack_file_import` 轮询并消费（同步清态 + 单调代次 + 已确认 ID 守卫，避免异步确认期间重复弹窗）；有效文件直接调用 `source_resolve_import` 加载，订阅 JSON 直入站点选择器，仅在读取或校验失败时弹窗展示文件名与原因，包校验、签名与初始化流程不变。
    - 应用内「文件」选源入口（[SourceManager.tsx](../../src/features/settings/SourceManager.tsx) 与 [SourceOnboarding.tsx](../../src/app/startup/SourceOnboarding.tsx)）在选定非空文件后直接发起导入，不把文件内容写入输入框等待二次点击「导入」（空文件或读取失败直接提示错误，不覆盖已有草稿）。在「设置 → 视频源」（含从无源引导页打开的设置页）导入或切换活动源后，客户端仅清理内容子页面并保留设置页面与「视频源」管理面板，不立即自动返回主页；直接在首次无源引导页导入并激活后仍直接进入主页。
 8. **多端首页快捷切源**：
    - 当运行环境支持视频源插件（`sourceStateStatus === "ready"` / TV `sourceState !== "unsupported"`）且当前导航包含「首页」按钮时，支持直接呼出轻量级「切换视频源」面板（一键切换并关闭，底部提供「管理视频源」直达完整管理页）：

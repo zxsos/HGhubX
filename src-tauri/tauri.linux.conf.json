@@ -8,6 +8,14 @@
   },
   "bundle": {
     "targets": ["deb", "rpm"],
+    "fileAssociations": [
+      {
+        "ext": ["json", "hgsrc"],
+        "name": "HGhubX Source",
+        "mimeType": "application/json",
+        "role": "Viewer"
+      }
+    ],
     "linux": {
       "deb": {
         "depends": [
