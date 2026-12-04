@@ -5,10 +5,13 @@
 check: test-rust test-web i18n docs budget release-check purity workflows
 
 test-rust:
+	cargo fmt --manifest-path src-tauri/Cargo.toml --check
 	cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+	cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 	cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 test-web:
+	pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json
 	pnpm build
 
 test-tv:

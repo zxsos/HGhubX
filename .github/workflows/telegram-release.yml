@@ -10,9 +10,13 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+
 jobs:
   notify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 确定版本号
         id: tag

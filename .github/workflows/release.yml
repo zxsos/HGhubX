@@ -745,6 +745,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -753,6 +755,25 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: 生成产物 SHA-256 校验清单
+        run: |
+          set -euo pipefail
+          rm -f artifacts/SHA256SUMS.txt
+          (
+            cd artifacts
+            LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\0' \
+              | sort -z \
+              | xargs -0 -r sha256sum
+          ) > SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+          mv SHA256SUMS.txt artifacts/SHA256SUMS.txt
+          cat artifacts/SHA256SUMS.txt
+          (cd artifacts && sha256sum -c SHA256SUMS.txt)
+      - name: 生成构建溯源证明（SLSA Provenance）
+        if: github.repository == 'zxsos/HGhubX'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: artifacts/*
       - name: 列出待发布文件
         run: ls -lh artifacts
       - name: 取版本说明
@@ -768,7 +789,7 @@ jobs:
             echo "body_path=" >> "$GITHUB_OUTPUT"
             echo "没有 $F，回退自动生成的说明"
           fi
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ needs.preflight.outputs.release_tag }}
           target_commitish: ${{ github.sha }}

@@ -1,20 +1,23 @@
 name: CI
-run-name: "CI · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('{0} ({1})', inputs.mode, github.ref_name) || github.ref_name) }}"
+run-name: "CI · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('{0} ({1})', inputs.mode, github.ref_name) || (github.event_name == 'schedule' && 'scheduled audit' || github.ref_name)) }}"
 
 # 标准版持续集成（CI）：PR、推送 main 或手动触发时执行前端、Rust、Smoke 与播放诊断。
 # 纯文档变更（docs/** / *.md）仅跑前端与文档链接校验，跳过耗时的 Rust / Smoke / Playback。
+# 每周定时与手动 mode=audit 仅运行依赖安全审计，不阻塞日常 PR。
 # 打包与正式发版（v*）见独立 CD 工作流 .github/workflows/release.yml。
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "0 3 * * 1"
   workflow_dispatch:
     inputs:
       mode:
-        description: "运行模式：ci 跑全量校验；playback 只跑播放诊断"
+        description: "运行模式：ci 跑全量校验；playback 只跑播放诊断；audit 只跑依赖安全审计"
         type: choice
         default: ci
-        options: [ci, playback]
+        options: [ci, playback, audit]
       scenarios:
         description: "播放诊断场景：all 或逗号分隔子集"
         type: string
@@ -35,6 +38,7 @@ jobs:
     name: Detect changed scope
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.mode != 'audit')
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
@@ -81,7 +85,7 @@ jobs:
     name: Frontend build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: github.event_name != 'workflow_dispatch' || inputs.mode == 'ci'
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci')
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-pnpm
@@ -108,6 +112,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     if: >-
+      github.event_name != 'schedule' &&
       (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci') &&
       needs.changes.outputs.docs_only != 'true'
     steps:
@@ -116,13 +121,23 @@ jobs:
         with:
           cache-key: apt-webkit-ubuntu24-v1
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: swatinem/rust-cache@v2.9.3
         with:
           workspaces: src-tauri -> target
           key: ci-rust
+      - name: Cargo fmt
+        working-directory: src-tauri
+        run: cargo fmt --check
       - name: Cargo check
         working-directory: src-tauri
         run: cargo check --all-targets
+      # 默认告警模式：clippy::correctness 仍为 deny，样式与复杂度告警上报但不阻断 PR，
+      # 避免在未集中清理历史告警且跟踪 @stable 工具链时误伤日常改动。
+      - name: Cargo clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets
       - name: Cargo test
         working-directory: src-tauri
         run: cargo test --lib
@@ -133,6 +148,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     if: >-
+      github.event_name != 'schedule' &&
       (github.event_name != 'workflow_dispatch' || inputs.mode == 'ci') &&
       needs.changes.outputs.docs_only != 'true'
     steps:
@@ -149,7 +165,10 @@ jobs:
     needs: [changes]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.docs_only != 'true'
+    if: >-
+      github.event_name != 'schedule' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode != 'audit') ||
+       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.docs_only != 'true'))
     strategy:
       fail-fast: false
       matrix: >-
@@ -174,3 +193,45 @@ jobs:
           path: test-results/
           retention-days: 7
           if-no-files-found: warn
+
+  audit:
+    name: Dependency security audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'audit')
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          install: "false"
+          cache: "false"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo-audit
+        id: cargo-audit-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo-audit
+          key: cargo-audit-${{ runner.os }}-v1
+      - name: Install cargo-audit
+        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-audit --root "$HOME/.cargo-audit"
+      - name: Audit pnpm and Cargo dependencies
+        run: |
+          set -u
+          export PATH="$HOME/.cargo-audit/bin:$PATH"
+          status=0
+          echo "::group::pnpm audit (--audit-level=high)"
+          if ! pnpm audit --audit-level=high; then
+            echo "::warning::pnpm audit 发现高危或严重依赖漏洞，或当前注册表不支持 audit 接口"
+            status=1
+          fi
+          echo "::endgroup::"
+          echo "::group::cargo audit (src-tauri/Cargo.lock)"
+          if ! cargo audit --file src-tauri/Cargo.lock; then
+            echo "::warning::cargo audit 在 src-tauri/Cargo.lock 中发现安全公告"
+            status=1
+          fi
+          echo "::endgroup::"
+          exit "$status"
