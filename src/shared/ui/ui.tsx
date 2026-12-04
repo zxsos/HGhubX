@@ -1,7 +1,7 @@
 import { Button, Image, Surface } from "./ios/controls";
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { coverCandidates, platform } from "../api/api";
+import { coverCandidates } from "../api/api";
 import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
 export { Sheet, Modal } from "./ios/overlays";
 import { useToasts } from "../model/store";
@@ -29,12 +29,12 @@ export function Avatar({ hue = 250, icon, name, size = 40, ring = false, classNa
 }
 
 /* ——— 开关 ——— */
-export function Toggle({ on, onChange, label, disabled = false, desktop = false }: {
+export function Toggle({ on, onChange, label, disabled = false }: {
   on: boolean; onChange: (b: boolean) => void; label?: string; disabled?: boolean; desktop?: boolean;
 }) {
   return (
     <Button disabled={disabled} onClick={() => onChange(!on)} role="switch" aria-checked={on} aria-label={label}
-      className="ios-switch" data-platform={desktop ? "desktop" : platform} data-state={on ? "on" : "off"}>
+      className="ios-switch" data-state={on ? "on" : "off"}>
       <span className="ios-switch-track" aria-hidden="true">
         <span className="ios-switch-thumb">
           <ICheck size={14} className="ios-switch-mark is-on" />

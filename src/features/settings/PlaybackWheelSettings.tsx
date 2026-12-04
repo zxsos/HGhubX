@@ -58,10 +58,6 @@ const CORNER_IDS = [
   ["top-right", N_("右上")],
 ] as const satisfies readonly (readonly [WheelCornerId, string])[];
 
-const SLOT_DIRECTIONS = [
-  N_("上"), N_("右上"), N_("右"), N_("右下"), N_("下"), N_("左下"), N_("左"), N_("左上"),
-] as const;
-
 function pointerAngle(event: PointerEvent, box: DOMRect) {
   return Math.atan2(event.clientX - box.left - box.width / 2, box.top + box.height / 2 - event.clientY) * 180 / Math.PI;
 }
@@ -362,7 +358,7 @@ export default function PlaybackWheelSettings() {
         <div className="ios-wheel-settings-orientation">
           <div className="ios-wheel-settings-link">
             <span className="flex-1 text-[14px] text-on">{tr("横竖屏分开设置")}</span>
-            <Toggle on={playbackWheelSplit} label={tr("横竖屏分开设置")} onChange={value => {
+            <Toggle desktop on={playbackWheelSplit} label={tr("横竖屏分开设置")} onChange={value => {
               setPreviewSlots(null);
               setPlaybackWheelSplit(value);
               setIndex(0);
@@ -439,31 +435,31 @@ export default function PlaybackWheelSettings() {
             )}
 
             <div className="ios-wheel-settings-slot-strip" role="group" aria-label={tr("快速切换分区")}>
-              {draft.map((slot, slotIndex) => (
-                <Button
-                  key={`slot-chip-${slotIndex}`}
-                  type="button"
-                  className="ios-wheel-settings-slot-chip"
-                  data-empty={slot.action === null || undefined}
-                  aria-pressed={index === slotIndex}
-                  aria-label={`${tr("分区 {0}", String(slotIndex + 1))}（${tr(SLOT_DIRECTIONS[slotIndex])}）· ${slot.action ? wheelActionLabel(slot.action) : tr("留空")}`}
-                  onClick={() => setIndex(slotIndex)}
-                >
-                  <span className="ios-wheel-settings-slot-dir" aria-hidden="true">{tr(SLOT_DIRECTIONS[slotIndex])}</span>
-                  <span className="ios-wheel-settings-slot-icon" aria-hidden="true">
-                    {slot.action ? <PlaybackWheelGlyph action={slot.action} size={14} /> : "+"}
-                  </span>
-                </Button>
-              ))}
+              {draft.map((slot, slotIndex) => {
+                const slotLabel = slot.action ? wheelActionLabel(slot.action) : tr("留空");
+                return (
+                  <Button
+                    key={`slot-chip-${slotIndex}`}
+                    type="button"
+                    className="ios-wheel-settings-slot-chip"
+                    data-empty={slot.action === null || undefined}
+                    aria-pressed={index === slotIndex}
+                    aria-label={`${tr("分区 {0}", String(slotIndex + 1))} · ${slotLabel}`}
+                    onClick={() => setIndex(slotIndex)}
+                  >
+                    <span className="ios-wheel-settings-slot-icon" aria-hidden="true">
+                      {slot.action ? <PlaybackWheelGlyph action={slot.action} size={14} /> : "+"}
+                    </span>
+                    <span className="ios-wheel-settings-slot-name" aria-hidden="true">{slotLabel}</span>
+                  </Button>
+                );
+              })}
             </div>
           </div>
 
           <div className="ios-wheel-settings-fields">
             <div className="ios-wheel-settings-field">
-              <div id={fieldId} className="ios-settings-slider-heading">
-                <span>{tr("分区 {0}", String(index + 1))}</span>
-                <span className="ios-wheel-settings-slot-meta">{tr(SLOT_DIRECTIONS[index])}</span>
-              </div>
+              <div id={fieldId} className="ios-settings-slider-heading">{tr("分区 {0}", String(index + 1))}</div>
               <SourceSelect value={draft[index]?.action ?? ""} labelledBy={fieldId} label={tr("轮盘动作")}
                 groups={actionGroups.map(group => ({
                   label: "label" in group && group.label ? tr(group.label) : undefined,
