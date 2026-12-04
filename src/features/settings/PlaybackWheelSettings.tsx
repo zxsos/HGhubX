@@ -6,15 +6,23 @@ import {
   setWheelSlotAction, wheelBoundaryBounds, wheelSectors, wheelSlotAngle,
   type WheelSector, type WheelSlot,
 } from "../../shared/model/playbackWheel";
-import { MAX_WHEEL_TRANSPARENCY, type PlaybackWheelHaptics } from "../../shared/model/playbackWheelPreferences";
+import {
+  buildPreviewWheelLayout,
+  type WheelCornerId, type WheelEdgeSide,
+} from "../../shared/model/playbackWheelLayout";
+import {
+  MAX_WHEEL_SIZE, MAX_WHEEL_TRANSPARENCY, MIN_WHEEL_SIZE, WHEEL_SIZE_STEP,
+  type PlaybackWheelEdgeMode, type PlaybackWheelHaptics,
+} from "../../shared/model/playbackWheelPreferences";
 import { useStore } from "../../shared/model/store";
 import { IBoltF, IChevR, IClose } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Sheet } from "../../shared/ui/ios/overlays";
 import { Toggle } from "../../shared/ui/ui";
 import PlaybackWheelDial, {
-  WHEEL_DIAL_VIEWBOX, WHEEL_MID_RADIUS, WHEEL_OUTER_RADIUS, wheelActionLabel, wheelDialPoint,
+  PlaybackWheelGlyph, WHEEL_DIAL_VIEWBOX, WHEEL_MID_RADIUS, WHEEL_OUTER_RADIUS, wheelActionLabel, wheelDialPoint,
 } from "../playback/PlaybackWheelDial";
+import PlaybackWheelSandbox from "./PlaybackWheelSandbox";
 import { SourceSelect } from "./SourceSelect";
 import "../../styles/playback-wheel-settings.css";
 
@@ -22,15 +30,54 @@ const WHEEL_HAPTICS = [
   ["app", N_("跟随")], ["off", N_("关")], ["light", N_("轻")], ["medium", N_("中")], ["strong", N_("强")],
 ] as const satisfies readonly (readonly [PlaybackWheelHaptics, string])[];
 
+const EDGE_MODES = [
+  ["adaptive", N_("边缘自适应")],
+  ["clamp", N_("整圆内推")],
+] as const satisfies readonly (readonly [PlaybackWheelEdgeMode, string])[];
+
+type PreviewTab = "full" | "edge" | "corner" | "sandbox";
+
+const PREVIEW_TABS = [
+  ["full", N_("整圆")],
+  ["edge", N_("贴边")],
+  ["corner", N_("贴角")],
+  ["sandbox", N_("试划")],
+] as const satisfies readonly (readonly [PreviewTab, string])[];
+
+const EDGE_SIDES = [
+  ["left", N_("贴左")],
+  ["right", N_("贴右")],
+  ["top", N_("贴顶")],
+  ["bottom", N_("贴底")],
+] as const satisfies readonly (readonly [WheelEdgeSide, string])[];
+
+const CORNER_IDS = [
+  ["bottom-left", N_("左下")],
+  ["bottom-right", N_("右下")],
+  ["top-left", N_("左上")],
+  ["top-right", N_("右上")],
+] as const satisfies readonly (readonly [WheelCornerId, string])[];
+
+const SLOT_DIRECTIONS = [
+  N_("上"), N_("右上"), N_("右"), N_("右下"), N_("下"), N_("左下"), N_("左"), N_("左上"),
+] as const;
+
 function pointerAngle(event: PointerEvent, box: DOMRect) {
   return Math.atan2(event.clientX - box.left - box.width / 2, box.top + box.height / 2 - event.clientY) * 180 / Math.PI;
 }
 
-function WheelPreview({ slots, sectors, index, transparency, canResize, onSelect, onPreviewResize, onCommitResize }: {
+function WheelPreview({
+  slots, sectors, index, transparency, wheelSize, previewTab, edgeSide, cornerId, canResize,
+  onSelect, onPreviewResize, onCommitResize,
+}: {
   slots: WheelSlot[];
   sectors: WheelSector[];
   index: number;
   transparency: number;
+  wheelSize: number;
+  previewTab: Exclude<PreviewTab, "sandbox">;
+  edgeSide: WheelEdgeSide;
+  cornerId: WheelCornerId;
   canResize: boolean;
   onSelect: (index: number) => void;
   onPreviewResize: (next: WheelSlot[]) => void;
@@ -51,12 +98,66 @@ function WheelPreview({ slots, sectors, index, transparency, canResize, onSelect
 
   useEffect(() => {
     drag.current = null;
-  }, [canResize, index]);
+  }, [canResize, index, previewTab]);
+
+  if (previewTab !== "full") {
+    const pose = previewTab === "edge" ? edgeSide : cornerId;
+    const fanLayout = buildPreviewWheelLayout(slots, pose, wheelSize);
+    const maxStageDim = 212;
+    const scale = Math.min(1, maxStageDim / Math.max(fanLayout.box.width, fanLayout.box.height, 1));
+    const displayW = Math.round(fanLayout.box.width * scale);
+    const displayH = Math.round(fanLayout.box.height * scale);
+    return <div className="ios-wheel-settings-preview is-fan" data-pose={pose}>
+      {sectors.length === 0 ? (
+        <div className="ios-wheel-settings-empty-fan">{tr("当前轮盘已全部留空")}</div>
+      ) : (
+        <div
+          className="ios-wheel-settings-fan-frame"
+          role="group"
+          aria-label={tr("轮盘动作")}
+          style={{ width: `${displayW}px`, height: `${displayH}px` }}
+        >
+          <PlaybackWheelDial
+            sectors={sectors}
+            layout={fanLayout}
+            selectedIndex={index}
+            transparency={transparency}
+            onSelect={onSelect}
+            decorations={
+              <>
+                {fanLayout.sectors.map(sector => {
+                  const midR = (sector.innerRadius + sector.outerRadius) / 2;
+                  const rad = (sector.start + sector.angle / 2) * Math.PI / 180;
+                  const x = fanLayout.originInBox.x + midR * Math.sin(rad);
+                  const y = fanLayout.originInBox.y - midR * Math.cos(rad);
+                  return <Button
+                    key={`fan-sector-${sector.ring}-${sector.index}`}
+                    type="button"
+                    className="ios-wheel-settings-sector"
+                    aria-label={`${tr("分区 {0}", String(sector.index + 1))} · ${wheelActionLabel(sector.action)}`}
+                    aria-pressed={index === sector.index}
+                    style={{ left: `${100 * x / fanLayout.box.width}%`, top: `${100 * y / fanLayout.box.height}%` }}
+                    onClick={() => onSelect(sector.index)}
+                  />;
+                })}
+              </>
+            }
+          />
+        </div>
+      )}
+      {fanLayout.dualRing && sectors.length > 0 && (
+        <div className="ios-wheel-settings-fan-caption">
+          {tr("内弧放单次动作，外弧放音量／进度／倍速")}
+        </div>
+      )}
+    </div>;
+  }
 
   const selected = sectors.find(sector => sector.index === index);
   const boundaryAngle = selected && canResize ? selected.end : null;
   const handle = boundaryAngle !== null ? wheelDialPoint(boundaryAngle, WHEEL_MID_RADIUS) : null;
   const emptyRadius = sectors.length === 0 ? WHEEL_MID_RADIUS : WHEEL_OUTER_RADIUS - 3;
+  const dialVisualSize = Math.round(176 + ((wheelSize - MIN_WHEEL_SIZE) / (MAX_WHEEL_SIZE - MIN_WHEEL_SIZE)) * 56);
   const updateDrag = (event: PointerEvent<HTMLButtonElement>) => {
     const state = drag.current;
     if (!state || state.pointer !== event.pointerId) return;
@@ -76,7 +177,13 @@ function WheelPreview({ slots, sectors, index, transparency, canResize, onSelect
   };
 
   return <div className="ios-wheel-settings-preview">
-    <div className="ios-wheel-settings-dial" ref={dial} role="group" aria-label={tr("轮盘动作")}>
+    <div
+      className="ios-wheel-settings-dial"
+      ref={dial}
+      role="group"
+      aria-label={tr("轮盘动作")}
+      style={{ "--wheel-size": `${dialVisualSize}px` } as CSSProperties}
+    >
       <PlaybackWheelDial sectors={sectors} selectedIndex={index} transparency={transparency} onSelect={onSelect}
         activeBoundaryAngle={boundaryAngle}
         center={!selected ? (
@@ -156,19 +263,27 @@ export default function PlaybackWheelSettings() {
     playbackWheelSplit, setPlaybackWheelSplit,
     playbackWheelTransparency, setPlaybackWheelTransparency,
     playbackWheelHaptics, setPlaybackWheelHaptics,
+    playbackWheelSize, setPlaybackWheelSize,
+    playbackWheelEdgeMode, setPlaybackWheelEdgeMode,
   } = useStore();
   const [open, setOpen] = useState(false);
   const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("full");
+  const [edgeSide, setEdgeSide] = useState<WheelEdgeSide>("left");
+  const [cornerId, setCornerId] = useState<WheelCornerId>("bottom-left");
   const [index, setIndex] = useState(0);
   const [previewSlots, setPreviewSlots] = useState<WheelSlot[] | null>(null);
   const [previewTransparency, setPreviewTransparency] = useState<number | null>(null);
+  const [previewWheelSize, setPreviewWheelSize] = useState<number | null>(null);
   const sizeDragging = useRef(false);
   const transparencyDragging = useRef(false);
+  const wheelSizeDragging = useRef(false);
 
   const isLandscapeDraft = playbackWheelSplit && orientation === "landscape";
   const storedSlots = isLandscapeDraft ? playbackWheelLandscape : playbackWheel;
   const draft = previewSlots ?? storedSlots;
   const transparency = previewTransparency ?? playbackWheelTransparency;
+  const wheelSize = previewWheelSize ?? playbackWheelSize;
 
   const commitSlots = (updater: WheelSlot[] | ((previous: WheelSlot[]) => WheelSlot[])) => {
     const next = typeof updater === "function" ? updater(storedSlots) : updater;
@@ -182,6 +297,8 @@ export default function PlaybackWheelSettings() {
 
   const fieldId = useId();
   const rangeId = useId();
+  const wheelSizeId = useId();
+  const edgeModeId = useId();
   const transparencyId = useId();
   const hapticsId = useId();
   const title = tr("播放轮盘");
@@ -198,6 +315,7 @@ export default function PlaybackWheelSettings() {
   const close = () => {
     setPreviewSlots(null);
     setPreviewTransparency(null);
+    setPreviewWheelSize(null);
     setOpen(false);
   };
 
@@ -205,6 +323,11 @@ export default function PlaybackWheelSettings() {
     transparencyDragging.current = false;
     setPreviewTransparency(null);
     if (value !== null) setPlaybackWheelTransparency(value);
+  };
+  const commitWheelSize = (value: number | null) => {
+    wheelSizeDragging.current = false;
+    setPreviewWheelSize(null);
+    if (value !== null) setPlaybackWheelSize(value);
   };
   const commitSizePreview = () => {
     sizeDragging.current = false;
@@ -218,6 +341,8 @@ export default function PlaybackWheelSettings() {
     <Button className="ios-settings-row text-left pressable" aria-haspopup="dialog" aria-expanded={open} onClick={() => {
       setPreviewSlots(null);
       setPreviewTransparency(null);
+      setPreviewWheelSize(null);
+      setPreviewTab("full");
       setIndex(0);
       setOrientation("portrait");
       setOpen(true);
@@ -255,36 +380,90 @@ export default function PlaybackWheelSettings() {
 
         <div className="ios-wheel-settings-editor">
           <div className="ios-wheel-settings-visual">
-            <WheelPreview slots={draft} sectors={sectors} index={index} transparency={transparency} canResize={canResize}
-              onSelect={setIndex}
-              onPreviewResize={setPreviewSlots}
-              onCommitResize={next => {
-                setPreviewSlots(null);
-                if (next) commitSlots(next);
-              }} />
-            <div className="ios-settings-slider ios-wheel-settings-transparency">
-              <div className="ios-settings-slider-heading">
-                <label htmlFor={transparencyId}>{tr("轮盘透明度")}</label>
-                <span aria-hidden="true">{transparency}%</span>
-              </div>
-              <Input id={transparencyId} type="range" min={0} max={MAX_WHEEL_TRANSPARENCY} step={1} value={transparency}
-                aria-valuetext={`${transparency}%`} className="ios-settings-range"
-                style={{ "--settings-range-fill": `${100 * transparency / MAX_WHEEL_TRANSPARENCY}%` } as CSSProperties}
-                onPointerDown={() => { transparencyDragging.current = true; }}
-                onPointerUp={() => commitTransparency(previewTransparency)}
-                onPointerCancel={() => commitTransparency(null)}
-                onBlur={() => { if (previewTransparency !== null) commitTransparency(previewTransparency); }}
-                onChange={event => {
-                  const next = event.currentTarget.valueAsNumber;
-                  if (!Number.isFinite(next)) return;
-                  if (transparencyDragging.current) setPreviewTransparency(next);
-                  else setPlaybackWheelTransparency(next);
-                }} />
+            <div className="ios-wheel-settings-modebar">
+              <SegmentedControl aria-label={tr("预览形态")} activeIndex={PREVIEW_TABS.findIndex(([id]) => id === previewTab)}>
+                {PREVIEW_TABS.map(([id, label]) => (
+                  <Button key={id} type="button" aria-pressed={previewTab === id} onClick={() => setPreviewTab(id)}>
+                    {tr(label)}
+                  </Button>
+                ))}
+              </SegmentedControl>
+              {previewTab === "edge" && (
+                <div className="ios-wheel-settings-pose-chips" role="group" aria-label={tr("贴边位置")}>
+                  {EDGE_SIDES.map(([side, label]) => (
+                    <Button key={side} type="button" className="ios-wheel-settings-pose-chip" aria-pressed={edgeSide === side}
+                      onClick={() => setEdgeSide(side)}>
+                      {tr(label)}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {previewTab === "corner" && (
+                <div className="ios-wheel-settings-pose-chips" role="group" aria-label={tr("贴角位置")}>
+                  {CORNER_IDS.map(([corner, label]) => (
+                    <Button key={corner} type="button" className="ios-wheel-settings-pose-chip" aria-pressed={cornerId === corner}
+                      onClick={() => setCornerId(corner)}>
+                      {tr(label)}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {previewTab === "sandbox" ? (
+              <PlaybackWheelSandbox
+                slots={draft}
+                wheelSize={wheelSize}
+                edgeMode={playbackWheelEdgeMode}
+                transparency={transparency}
+                haptics={playbackWheelHaptics}
+              />
+            ) : (
+              <WheelPreview
+                slots={draft}
+                sectors={sectors}
+                index={index}
+                transparency={transparency}
+                wheelSize={wheelSize}
+                previewTab={previewTab}
+                edgeSide={edgeSide}
+                cornerId={cornerId}
+                canResize={canResize}
+                onSelect={setIndex}
+                onPreviewResize={setPreviewSlots}
+                onCommitResize={next => {
+                  setPreviewSlots(null);
+                  if (next) commitSlots(next);
+                }}
+              />
+            )}
+
+            <div className="ios-wheel-settings-slot-strip" role="group" aria-label={tr("快速切换分区")}>
+              {draft.map((slot, slotIndex) => (
+                <Button
+                  key={`slot-chip-${slotIndex}`}
+                  type="button"
+                  className="ios-wheel-settings-slot-chip"
+                  data-empty={slot.action === null || undefined}
+                  aria-pressed={index === slotIndex}
+                  aria-label={`${tr("分区 {0}", String(slotIndex + 1))}（${tr(SLOT_DIRECTIONS[slotIndex])}）· ${slot.action ? wheelActionLabel(slot.action) : tr("留空")}`}
+                  onClick={() => setIndex(slotIndex)}
+                >
+                  <span className="ios-wheel-settings-slot-dir" aria-hidden="true">{tr(SLOT_DIRECTIONS[slotIndex])}</span>
+                  <span className="ios-wheel-settings-slot-icon" aria-hidden="true">
+                    {slot.action ? <PlaybackWheelGlyph action={slot.action} size={14} /> : "+"}
+                  </span>
+                </Button>
+              ))}
             </div>
           </div>
+
           <div className="ios-wheel-settings-fields">
             <div className="ios-wheel-settings-field">
-              <div id={fieldId} className="ios-settings-slider-heading">{tr("分区 {0}", String(index + 1))}</div>
+              <div id={fieldId} className="ios-settings-slider-heading">
+                <span>{tr("分区 {0}", String(index + 1))}</span>
+                <span className="ios-wheel-settings-slot-meta">{tr(SLOT_DIRECTIONS[index])}</span>
+              </div>
               <SourceSelect value={draft[index]?.action ?? ""} labelledBy={fieldId} label={tr("轮盘动作")}
                 groups={actionGroups.map(group => ({
                   label: "label" in group && group.label ? tr(group.label) : undefined,
@@ -296,6 +475,7 @@ export default function PlaybackWheelSettings() {
                   commitSlots(previous => setWheelSlotAction(previous, index, action));
                 }} />
             </div>
+
             {selected && sectors.length > 1 && <div className="ios-settings-slider">
               <div className="ios-settings-slider-heading">
                 <label htmlFor={rangeId}>{tr("区域大小")}</label>
@@ -319,6 +499,64 @@ export default function PlaybackWheelSettings() {
                   else commitSlots(updated);
                 }} />
             </div>}
+
+            <div className="ios-wheel-settings-field ios-wheel-settings-section">
+              <div id={edgeModeId} className="ios-settings-slider-heading">{tr("边缘展开")}</div>
+              <SegmentedControl aria-labelledby={edgeModeId} activeIndex={EDGE_MODES.findIndex(([mode]) => mode === playbackWheelEdgeMode)}>
+                {EDGE_MODES.map(([mode, label]) => (
+                  <Button key={mode} type="button" aria-pressed={mode === playbackWheelEdgeMode}
+                    onClick={() => setPlaybackWheelEdgeMode(mode)}>
+                    {tr(label)}
+                  </Button>
+                ))}
+              </SegmentedControl>
+              <div className="ios-wheel-settings-note">
+                {playbackWheelEdgeMode === "adaptive"
+                  ? tr("靠边自动缩盘，贴边与角落向屏内展开为半圆或扇形")
+                  : tr("贴边时保持完整圆盘并移入屏幕内")}
+              </div>
+            </div>
+
+            <div className="ios-settings-slider ios-wheel-settings-section">
+              <div className="ios-settings-slider-heading">
+                <label htmlFor={wheelSizeId}>{tr("轮盘大小")}</label>
+                <span aria-hidden="true">{wheelSize}px</span>
+              </div>
+              <Input id={wheelSizeId} type="range" min={MIN_WHEEL_SIZE} max={MAX_WHEEL_SIZE} step={WHEEL_SIZE_STEP} value={wheelSize}
+                aria-valuetext={`${wheelSize}px`} className="ios-settings-range"
+                style={{ "--settings-range-fill": `${100 * (wheelSize - MIN_WHEEL_SIZE) / (MAX_WHEEL_SIZE - MIN_WHEEL_SIZE)}%` } as CSSProperties}
+                onPointerDown={() => { wheelSizeDragging.current = true; }}
+                onPointerUp={() => commitWheelSize(previewWheelSize)}
+                onPointerCancel={() => commitWheelSize(null)}
+                onBlur={() => { if (previewWheelSize !== null) commitWheelSize(previewWheelSize); }}
+                onChange={event => {
+                  const next = event.currentTarget.valueAsNumber;
+                  if (!Number.isFinite(next)) return;
+                  if (wheelSizeDragging.current) setPreviewWheelSize(next);
+                  else setPlaybackWheelSize(next);
+                }} />
+            </div>
+
+            <div className="ios-settings-slider ios-wheel-settings-transparency">
+              <div className="ios-settings-slider-heading">
+                <label htmlFor={transparencyId}>{tr("轮盘透明度")}</label>
+                <span aria-hidden="true">{transparency}%</span>
+              </div>
+              <Input id={transparencyId} type="range" min={0} max={MAX_WHEEL_TRANSPARENCY} step={1} value={transparency}
+                aria-valuetext={`${transparency}%`} className="ios-settings-range"
+                style={{ "--settings-range-fill": `${100 * transparency / MAX_WHEEL_TRANSPARENCY}%` } as CSSProperties}
+                onPointerDown={() => { transparencyDragging.current = true; }}
+                onPointerUp={() => commitTransparency(previewTransparency)}
+                onPointerCancel={() => commitTransparency(null)}
+                onBlur={() => { if (previewTransparency !== null) commitTransparency(previewTransparency); }}
+                onChange={event => {
+                  const next = event.currentTarget.valueAsNumber;
+                  if (!Number.isFinite(next)) return;
+                  if (transparencyDragging.current) setPreviewTransparency(next);
+                  else setPlaybackWheelTransparency(next);
+                }} />
+            </div>
+
             <div className="ios-wheel-settings-field ios-wheel-settings-haptics">
               <div id={hapticsId} className="ios-settings-slider-heading">{tr("轮盘震感")}</div>
               <SegmentedControl aria-labelledby={hapticsId} activeIndex={WHEEL_HAPTICS.findIndex(([level]) => level === playbackWheelHaptics)}>

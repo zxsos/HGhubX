@@ -1,16 +1,23 @@
 import { useRef, useState, type RefObject } from "react";
 import { fmtTime } from "../../shared/api/api";
-import { wheelSectorAt, wheelSectors, type WheelAction, type WheelSector, type WheelSlot } from "../../shared/model/playbackWheel";
-import type { PlaybackWheelHaptics } from "../../shared/model/playbackWheelPreferences";
+import { wheelSectors, type WheelAction, type WheelSector, type WheelSlot } from "../../shared/model/playbackWheel";
+import {
+  computeAdaptiveWheelLayout, hitTestWheelLayout, isContinuousWheelAction,
+  WHEEL_LATCH_DISTANCE, WHEEL_SELECT_DISTANCE,
+  type WheelAdaptiveLayout, type WheelSafeInsets,
+} from "../../shared/model/playbackWheelLayout";
+import type { PlaybackWheelEdgeMode, PlaybackWheelHaptics } from "../../shared/model/playbackWheelPreferences";
 import type { PlaybackClock, VideoHandle } from "../playback";
 import { clampGestureSeek, moveSpeedHold, startSpeedHold, TAP_JUMP_SECS, type HoldPoint, type MobileGestureCue, type SpeedHold } from "./mobileHold";
 import { triggerHaptic, type HapticKind } from "../../shared/lib/haptics";
 
-export type WheelSafeInsets = { top: number; right: number; bottom: number; left: number };
+export type { WheelSafeInsets };
 
 export type WheelPlaybackOptions = {
   slots: WheelSlot[];
   haptics: PlaybackWheelHaptics;
+  wheelSize?: number;
+  edgeMode?: PlaybackWheelEdgeMode;
   rotated?: boolean;
   bottomInset?: number;
   setVolume: (volume: number) => void;
@@ -57,14 +64,17 @@ type Adjustment =
 
 type Session = {
   origin: HoldPoint;
+  layout: WheelAdaptiveLayout;
   dialCenter: { x: number; y: number };
   wheelSize: number;
   safe: WheelSafeInsets;
   sectors: WheelSector[];
   video: HTMLVideoElement;
   selectedIndex: number | null;
+  selectedRing: 0 | 1 | null;
   pointerAngle: number | null;
   pointerProgress: number | null;
+  pointerDistance: number | null;
   haptics: PlaybackWheelHaptics;
   lastPulse: number;
   adjustment?: Adjustment;
@@ -72,6 +82,7 @@ type Session = {
 
 export type WheelDisplay = {
   sectors: WheelSector[];
+  layout: WheelAdaptiveLayout;
   origin: HoldPoint;
   dialCenter: { x: number; y: number };
   wheelSize: number;
@@ -80,19 +91,17 @@ export type WheelDisplay = {
   selectedIndex: number | null;
   pointerAngle?: number | null;
   pointerProgress?: number | null;
+  pointerDistance?: number | null;
   adjustment?: { action: Exclude<Adjustment["action"], "rate">; value: string; armed: boolean };
   speedCue?: Extract<MobileGestureCue, { kind: "fast" }>;
 };
 
-const SELECT_DISTANCE = 16;
-const LATCH_DISTANCE = 46;
+const SELECT_DISTANCE = WHEEL_SELECT_DISTANCE;
+const LATCH_DISTANCE = WHEEL_LATCH_DISTANCE;
 const DEADZONE_PIXELS = 18;
-const SECTOR_HYSTERESIS_DEG = 3.5;
-const STAGE_MARGIN = 8;
 const WHEEL_HAPTIC_INTERVAL_MS = 45;
 const RATE_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const RATE_STEPS_DESCENDING = [...RATE_STEPS].reverse();
-const CONTINUOUS_ACTIONS = new Set<WheelAction>(["volume", "seek", "rate"]);
 
 const clampVolume = (volume: number) => Math.max(0, Math.min(1, volume));
 
@@ -127,21 +136,6 @@ function measureStageSafeInsets(video: HTMLVideoElement, rotated: boolean, botto
   return rotated
     ? { top: right, right: bottom, bottom: left, left: top }
     : { top, right, bottom: bottom + bottomInset, left };
-}
-
-function computeStageLayout(origin: HoldPoint, safe: WheelSafeInsets) {
-  const availW = Math.max(0, origin.width - safe.left - safe.right - STAGE_MARGIN * 2);
-  const availH = Math.max(0, origin.height - safe.top - safe.bottom - STAGE_MARGIN * 2);
-  const minDim = Math.min(availW, availH);
-  const wheelSize = Math.max(120, Math.min(276, Math.min(origin.width, origin.height) - 52, minDim));
-  const half = wheelSize / 2;
-  const minCx = safe.left + STAGE_MARGIN + half;
-  const maxCx = origin.width - safe.right - STAGE_MARGIN - half;
-  const minCy = safe.top + STAGE_MARGIN + half;
-  const maxCy = origin.height - safe.bottom - STAGE_MARGIN - half;
-  const x = minCx <= maxCx ? Math.max(minCx, Math.min(maxCx, origin.x)) : (safe.left + origin.width - safe.right) / 2;
-  const y = minCy <= maxCy ? Math.max(minCy, Math.min(maxCy, origin.y)) : (safe.top + origin.height - safe.bottom) / 2;
-  return { dialCenter: { x, y }, wheelSize };
 }
 
 function availableTravel(pt: HoldPoint, ux: number, uy: number, safe: WheelSafeInsets): number {
@@ -197,24 +191,24 @@ function feedback(session: Session, kind: HapticKind) {
   triggerHaptic(kind, session.haptics === "app" ? undefined : session.haptics);
 }
 
-function selectedSector(session: Session, point: HoldPoint) {
-  const dx = point.x - session.origin.x;
-  const dy = point.y - session.origin.y;
-  const distance = Math.hypot(dx, dy);
-  const { select } = edgeThresholds(session.origin, dx, dy, distance, session.safe);
-  if (distance < select) return undefined;
-  const rawAngle = Math.atan2(dx, -dy) * 180 / Math.PI;
-  return applyHysteresis(session.sectors, session.selectedIndex, rawAngle, wheelSectorAt(session.sectors, rawAngle));
+function sessionThresholds(session: Session, dx: number, dy: number, distance: number) {
+  if (session.layout.centeredOnFinger) {
+    return { select: session.layout.selectRadius, latch: session.layout.latchRadius };
+  }
+  return edgeThresholds(session.origin, dx, dy, distance, session.safe);
 }
 
-function applyHysteresis(sectors: readonly WheelSector[], prevIndex: number | null, rawAngle: number, candidate: WheelSector | undefined) {
-  if (prevIndex === null || !candidate || candidate.index === prevIndex) return candidate;
-  const prev = sectors.find(sector => sector.index === prevIndex);
-  if (!prev) return candidate;
-  const rel = ((rawAngle - prev.start) % 360 + 360) % 360;
-  const distPastEnd = rel >= prev.angle ? rel - prev.angle : 360;
-  const distBeforeStart = rel > prev.angle ? 360 - rel : 360;
-  return Math.min(distPastEnd, distBeforeStart) < SECTOR_HYSTERESIS_DEG ? prev : candidate;
+function gestureDelta(session: Session, point: HoldPoint) {
+  const ref = session.layout.centeredOnFinger ? session.layout.dialCenter : session.origin;
+  const dx = point.x - ref.x;
+  const dy = point.y - ref.y;
+  return { dx, dy, distance: Math.hypot(dx, dy) };
+}
+
+function selectedSector(session: Session, point: HoldPoint) {
+  const { dx, dy, distance } = gestureDelta(session, point);
+  const { select } = sessionThresholds(session, dx, dy, distance);
+  return hitTestWheelLayout(session.layout, dx, dy, session.selectedIndex, session.selectedRing, select);
 }
 
 export function usePlaybackWheelGesture(
@@ -238,23 +232,31 @@ export function usePlaybackWheelGesture(
     const sectors = wheelSectors(config.slots);
     if (!sectors.length) return false;
     const safe = measureStageSafeInsets(video, config.rotated ?? false, config.bottomInset ?? 0);
-    const { dialCenter, wheelSize } = computeStageLayout(origin, safe);
+    const layout = computeAdaptiveWheelLayout(origin, sectors, safe, {
+      wheelSize: config.wheelSize,
+      edgeMode: config.edgeMode,
+    });
+    const { dialCenter, wheelSize } = layout;
     const session: Session = {
       origin,
+      layout,
       dialCenter,
       wheelSize,
       safe,
       sectors,
       video,
       selectedIndex: null,
+      selectedRing: null,
       pointerAngle: null,
       pointerProgress: null,
+      pointerDistance: null,
       haptics: config.haptics,
       lastPulse: -Infinity,
     };
     current.current = session;
     setDisplay({
       origin,
+      layout,
       dialCenter,
       wheelSize,
       safeInsets: safe,
@@ -263,6 +265,7 @@ export function usePlaybackWheelGesture(
       selectedIndex: null,
       pointerAngle: null,
       pointerProgress: null,
+      pointerDistance: null,
     });
     feedback(session, "medium");
     return true;
@@ -272,32 +275,36 @@ export function usePlaybackWheelGesture(
     const session = current.current;
     const config = latest.current;
     if (!session || !config) return;
-    const { origin, dialCenter, wheelSize, safe, sectors, video } = session;
+    const { origin, layout, dialCenter, wheelSize, safe, sectors, video } = session;
     const stageSize = { width: origin.width, height: origin.height };
-    const dx = point.x - origin.x;
-    const dy = point.y - origin.y;
-    const distance = Math.hypot(dx, dy);
+    const { dx, dy, distance } = gestureDelta(session, point);
 
     if (!session.adjustment) {
-      const thresholds = edgeThresholds(origin, dx, dy, distance, safe);
+      const thresholds = sessionThresholds(session, dx, dy, distance);
+      const sector = hitTestWheelLayout(layout, dx, dy, session.selectedIndex, session.selectedRing, thresholds.select);
       const rawAngle = distance >= thresholds.select ? Math.atan2(dx, -dy) * 180 / Math.PI : null;
-      const rawSector = rawAngle !== null ? wheelSectorAt(sectors, rawAngle) : undefined;
-      const sector = rawAngle !== null ? applyHysteresis(sectors, session.selectedIndex, rawAngle, rawSector) : undefined;
       const selectedIndex = sector?.index ?? null;
-      const pointerAngle = rawAngle !== null ? Math.round(rawAngle / 2) * 2 : null;
-      const pointerProgress = rawAngle !== null ? Math.min(1, distance / thresholds.latch) : null;
+      const selectedRing = sector?.ring ?? null;
+      const pointerAngle = rawAngle !== null && (layout.shape === "full" || sector) ? Math.round(rawAngle / 2) * 2 : null;
+      const pointerProgress = pointerAngle !== null ? Math.min(1, distance / thresholds.latch) : null;
+      const pointerDistance = pointerAngle !== null ? Math.round(distance) : null;
 
       if (
         selectedIndex !== session.selectedIndex
+        || selectedRing !== session.selectedRing
         || pointerAngle !== session.pointerAngle
         || Math.abs((pointerProgress ?? -1) - (session.pointerProgress ?? -1)) >= 0.08
+        || Math.abs((pointerDistance ?? -1) - (session.pointerDistance ?? -1)) >= 6
       ) {
         const changedSector = selectedIndex !== session.selectedIndex;
         session.selectedIndex = selectedIndex;
+        session.selectedRing = selectedRing;
         session.pointerAngle = pointerAngle;
         session.pointerProgress = pointerProgress;
+        session.pointerDistance = pointerDistance;
         setDisplay({
           origin,
+          layout,
           dialCenter,
           wheelSize,
           safeInsets: safe,
@@ -306,12 +313,13 @@ export function usePlaybackWheelGesture(
           selectedIndex,
           pointerAngle,
           pointerProgress,
+          pointerDistance,
         });
         if (changedSector && sector) feedback(session, "tick");
       }
 
-      // Enter continuous control sector when passing edge-aware latch threshold
-      if (sector && CONTINUOUS_ACTIONS.has(sector.action) && distance >= thresholds.latch) {
+      // Enter continuous control sector when passing layout-aware latch threshold
+      if (sector && isContinuousWheelAction(sector.action) && distance >= thresholds.latch) {
         switch (sector.action) {
           case "volume": {
             const initialVol = video.muted ? 0 : video.volume;
@@ -477,6 +485,7 @@ export function usePlaybackWheelGesture(
         if (!hold.approachingLock && startsTuning) adjustment.tuning = true;
         setDisplay(prev => prev?.speedCue?.rate === rate && prev.speedCue.armed === hold.armed ? prev : {
           origin,
+          layout,
           dialCenter,
           wheelSize,
           safeInsets: safe,
@@ -495,6 +504,7 @@ export function usePlaybackWheelGesture(
       }
       return {
         origin,
+        layout,
         dialCenter,
         wheelSize,
         safeInsets: safe,

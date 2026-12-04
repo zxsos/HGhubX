@@ -7,7 +7,11 @@ import type { User } from "../api/types";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
 import { pickGuestData, useAccountData, type GuestData } from "./accountData";
 import { DEFAULT_WHEEL_SLOTS, normalizePlaybackWheel, PLAYBACK_BUTTONS, type PlaybackButton, type WheelSlot } from "./playbackWheel";
-import { DEFAULT_WHEEL_TRANSPARENCY, normalizeWheelHaptics, normalizeWheelTransparency, type PlaybackWheelHaptics } from "./playbackWheelPreferences";
+import {
+  DEFAULT_WHEEL_EDGE_MODE, DEFAULT_WHEEL_SIZE, DEFAULT_WHEEL_TRANSPARENCY,
+  normalizeWheelEdgeMode, normalizeWheelHaptics, normalizeWheelSize, normalizeWheelTransparency,
+  type PlaybackWheelEdgeMode, type PlaybackWheelHaptics,
+} from "./playbackWheelPreferences";
 import { runSilentSourceUpdate } from "./sourceAutoUpdate";
 import { tr } from "../i18n";
 
@@ -135,6 +139,8 @@ type Persist = GuestData & {
   playbackWheelSplit: boolean;
   playbackWheelTransparency: number;
   playbackWheelHaptics: PlaybackWheelHaptics;
+  playbackWheelSize: number;
+  playbackWheelEdgeMode: PlaybackWheelEdgeMode;
   /** Android mobile Feed controls hidden from the on-screen chrome. */
   hiddenPlaybackButtons: PlaybackButton[];
   /** OLED burn-in protection: pixel shift on static UI and dimming when paused/idle. */
@@ -149,6 +155,7 @@ const DEFAULTS: Persist = {
   idleControlsTransparency: 60,
   skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, playbackWheel: DEFAULT_WHEEL_SLOTS, playbackWheelLandscape: DEFAULT_WHEEL_SLOTS, playbackWheelSplit: false, hiddenPlaybackButtons: [], oledGuard: false,
   playbackWheelTransparency: DEFAULT_WHEEL_TRANSPARENCY, playbackWheelHaptics: "app",
+  playbackWheelSize: DEFAULT_WHEEL_SIZE, playbackWheelEdgeMode: DEFAULT_WHEEL_EDGE_MODE,
 };
 
 const playbackButtonIds = new Set<string>(PLAYBACK_BUTTONS.map(({ id }) => id));
@@ -238,10 +245,12 @@ function loadPersist(): Persist {
     const playbackWheelLandscape = playbackWheelSplit ? savedLandscape : playbackWheel;
     const playbackWheelTransparency = normalizeWheelTransparency(p.playbackWheelTransparency);
     const playbackWheelHaptics = normalizeWheelHaptics(p.playbackWheelHaptics);
+    const playbackWheelSize = normalizeWheelSize(p.playbackWheelSize);
+    const playbackWheelEdgeMode = normalizeWheelEdgeMode(p.playbackWheelEdgeMode);
     const hiddenPlaybackButtons = normalizeHiddenPlaybackButtons(p.hiddenPlaybackButtons);
     const oledGuard = p.oledGuard === true;
     const idleControlsTransparency = normalizeIdleControlsTransparency(p.idleControlsTransparency);
-    return { ...p, swipeEp, muteOnStartup, muted: muteOnStartup || p.muted === true, balanceVolume, fsIdleSecs, idleControlsTransparency, startupTab, ambientGlow, enhanceMode, enhanceStrength, skipIntroSecs, skipOutroSecs, holdSlowEnabled, playbackWheel, playbackWheelLandscape, playbackWheelSplit, playbackWheelTransparency, playbackWheelHaptics, hiddenPlaybackButtons, oledGuard, history: normalizeHistory(p.history) };
+    return { ...p, swipeEp, muteOnStartup, muted: muteOnStartup || p.muted === true, balanceVolume, fsIdleSecs, idleControlsTransparency, startupTab, ambientGlow, enhanceMode, enhanceStrength, skipIntroSecs, skipOutroSecs, holdSlowEnabled, playbackWheel, playbackWheelLandscape, playbackWheelSplit, playbackWheelTransparency, playbackWheelHaptics, playbackWheelSize, playbackWheelEdgeMode, hiddenPlaybackButtons, oledGuard, history: normalizeHistory(p.history) };
   } catch {
     return DEFAULTS;
   }
@@ -336,6 +345,8 @@ type Store = {
   playbackWheelSplit: boolean; setPlaybackWheelSplit: (split: boolean) => void;
   playbackWheelTransparency: number; setPlaybackWheelTransparency: (value: number) => void;
   playbackWheelHaptics: PlaybackWheelHaptics; setPlaybackWheelHaptics: (value: PlaybackWheelHaptics) => void;
+  playbackWheelSize: number; setPlaybackWheelSize: (value: number) => void;
+  playbackWheelEdgeMode: PlaybackWheelEdgeMode; setPlaybackWheelEdgeMode: (value: PlaybackWheelEdgeMode) => void;
   hiddenPlaybackButtons: PlaybackButton[]; setHiddenPlaybackButtons: (buttons: PlaybackButton[]) => void;
   oledGuard: boolean; setOledGuard: (on: boolean) => void;
   /** Test-only override for the super-resolution canvas size. */
@@ -975,6 +986,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const playbackWheelHaptics = normalizeWheelHaptics(value);
     setP(previous => ({ ...previous, playbackWheelHaptics }));
   }, []);
+  const setPlaybackWheelSize = useCallback((value: number) => {
+    const playbackWheelSize = normalizeWheelSize(value);
+    setP(previous => ({ ...previous, playbackWheelSize }));
+  }, []);
+  const setPlaybackWheelEdgeMode = useCallback((value: PlaybackWheelEdgeMode) => {
+    const playbackWheelEdgeMode = normalizeWheelEdgeMode(value);
+    setP(previous => ({ ...previous, playbackWheelEdgeMode }));
+  }, []);
   const setHiddenPlaybackButtons = useCallback((buttons: PlaybackButton[]) => {
     const hiddenPlaybackButtons = normalizeHiddenPlaybackButtons(buttons);
     setP((s) => ({ ...s, hiddenPlaybackButtons }));
@@ -1020,6 +1039,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     playbackWheelSplit: p.playbackWheelSplit, setPlaybackWheelSplit,
     playbackWheelTransparency: p.playbackWheelTransparency, setPlaybackWheelTransparency,
     playbackWheelHaptics: p.playbackWheelHaptics, setPlaybackWheelHaptics,
+    playbackWheelSize: p.playbackWheelSize, setPlaybackWheelSize,
+    playbackWheelEdgeMode: p.playbackWheelEdgeMode, setPlaybackWheelEdgeMode,
     hiddenPlaybackButtons: p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     oledGuard: p.oledGuard, setOledGuard,
     srTestScale, setSrTestScale,

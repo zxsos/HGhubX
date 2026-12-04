@@ -35,9 +35,24 @@
   animation: playback-wheel-pop .15s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.playback-wheel-dial[data-box-positioned="true"] {
+  top: var(--wheel-box-top);
+  left: var(--wheel-box-left);
+  width: var(--wheel-box-width);
+  height: var(--wheel-box-height);
+  transform: none;
+  transform-origin: var(--wheel-origin-x, 50%) var(--wheel-origin-y, 50%);
+  animation: playback-wheel-fan-pop .15s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @keyframes playback-wheel-pop {
   from { opacity: 0; transform: translate(-50%, -50%) scale(.92); }
   to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes playback-wheel-fan-pop {
+  from { opacity: 0; transform: scale(.88); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 .playback-wheel-dial-surface {
@@ -46,6 +61,84 @@
   width: 100%;
   aspect-ratio: 1;
   color: #ffffff;
+}
+
+.playback-wheel-fan-surface {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.playback-wheel-fan-surface::before {
+  display: none;
+}
+
+.playback-wheel-fan-backdrop {
+  fill: var(--glass-bg);
+  fill-opacity: calc(0.88 * var(--wheel-glass-opacity, 1));
+  stroke: var(--glass-edge);
+  stroke-width: 1;
+  stroke-opacity: calc(0.92 * var(--wheel-glass-opacity, 1));
+  filter: drop-shadow(0 10px 24px rgb(0 0 0 / .34));
+}
+
+.playback-wheel-fan-hub {
+  fill: var(--glass-bg-strong);
+  fill-opacity: calc(0.92 * var(--wheel-glass-opacity, 1));
+  stroke: var(--glass-edge);
+  stroke-width: 1;
+  stroke-opacity: calc(0.95 * var(--wheel-glass-opacity, 1));
+  transition: stroke .12s ease;
+}
+
+.playback-wheel-fan-hub[data-active="true"] {
+  stroke: color-mix(in srgb, var(--p-primary) 55%, var(--glass-edge));
+}
+
+.playback-wheel-ring-divider {
+  fill: none;
+  stroke: var(--glass-edge);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: calc(0.65 * var(--wheel-glass-opacity, 1));
+}
+
+.playback-wheel-fan-hub-label {
+  --wheel-label-ink: #fff;
+  --wheel-label-shadow: rgba(0, 0, 0, .86);
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--wheel-label-ink);
+  text-shadow: 0 1px 2.5px var(--wheel-label-shadow);
+  pointer-events: none;
+}
+
+.theme-light .playback-wheel-fan-hub-label {
+  --wheel-label-ink: var(--p-on);
+  --wheel-label-shadow: rgba(255, 255, 255, .92);
+}
+
+.playback-wheel-fan-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(12, 12, 16, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
 }
 
 .playback-wheel-dial-surface::before,
@@ -314,8 +407,18 @@
   background: rgba(24, 24, 29, 0.88);
 }
 
+.plat-android .player-root .playback-wheel-fan-backdrop {
+  fill: rgba(24, 24, 29, 0.9);
+  filter: none;
+}
+
 .theme-light .plat-android .player-root .playback-wheel-dial-surface::before {
   background: rgba(247, 246, 241, 0.92);
+}
+
+.theme-light .plat-android .player-root .playback-wheel-fan-backdrop {
+  fill: rgba(247, 246, 241, 0.94);
+  filter: none;
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

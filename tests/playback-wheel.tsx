@@ -11,6 +11,8 @@ import {
   wheelSectors,
   type WheelSlot,
 } from "../src/shared/model/playbackWheel";
+import { computeAdaptiveWheelLayout, hitTestWheelLayout } from "../src/shared/model/playbackWheelLayout";
+import { DEFAULT_WHEEL_EDGE_MODE, DEFAULT_WHEEL_SIZE, type PlaybackWheelEdgeMode } from "../src/shared/model/playbackWheelPreferences";
 import { createPlaybackClock, type VideoHandle } from "../src/features/playback";
 import { usePlaybackWheelGesture } from "../src/features/feed/usePlaybackWheelGesture";
 import PlaybackWheelOverlay from "../src/features/feed/PlaybackWheelOverlay";
@@ -25,6 +27,8 @@ type StageConfig = {
   bottomInset: number;
   safe: { top: number; right: number; bottom: number; left: number };
   slots: WheelSlot[];
+  wheelSize: number;
+  edgeMode: PlaybackWheelEdgeMode;
 };
 
 type VideoState = {
@@ -43,6 +47,8 @@ function WheelHarness() {
     bottomInset: 78,
     safe: { top: 44, right: 0, bottom: 24, left: 0 },
     slots: DEFAULT_WHEEL_SLOTS,
+    wheelSize: DEFAULT_WHEEL_SIZE,
+    edgeMode: DEFAULT_WHEEL_EDGE_MODE,
   });
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [effectiveRate, setEffectiveRate] = useState(1);
@@ -132,6 +138,8 @@ function WheelHarness() {
     {
       slots: stage.slots,
       haptics: "off",
+      wheelSize: stage.wheelSize,
+      edgeMode: stage.edgeMode,
       rotated: stage.rotated,
       bottomInset: stage.bottomInset,
       setVolume: (v: number) => {
@@ -189,6 +197,8 @@ function WheelHarness() {
           resizeWheelBoundary,
           wheelBoundaryBounds,
           setWheelSlotAction,
+          computeAdaptiveWheelLayout,
+          hitTestWheelLayout,
         },
         setConfig: (patch: Partial<StageConfig>) => {
           setStage((prev) => ({

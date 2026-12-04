@@ -115,72 +115,175 @@ try {
   assert.ok(Math.abs(mathCheck.clearedSum - 360) < 0.01 && mathCheck.clearedMax <= 180.01, `cleared layout invalid: ${JSON.stringify(mathCheck)}`);
   report.passed.push("boundary-math-and-proportional-slot-editing");
 
-  // ---- Contract 2: Edge clamping, TabBar/safe-area/rotated-fullscreen & tight-edge continuous rate/seek ----
-  // 2a. Left edge (x=18): dial stays inside stage and rate still steps past 1x.
-  const leftEdge = await page.evaluate(async () => {
+  // ---- Contract 2: Adaptive shrink/semicircle/dual-ring corner fan, clamp fallback, TabBar/safe-area/rotated-fullscreen ----
+  // 2a. Moderate near-edge (x=104): adaptive full circle shrinks smoothly centered on finger (zero visual shift).
+  const midEdgeShrink = await page.evaluate(async () => {
     window.wheelProbe.setConfig({
       width: 390,
       height: 844,
       rotated: false,
       bottomInset: 78,
       safe: { top: 44, right: 0, bottom: 24, left: 0 },
+      wheelSize: 240,
+      edgeMode: "adaptive",
     });
     window.wheelProbe.setVideo({ duration: 120, currentTime: 30, volume: 0.72, muted: false, playbackRate: 1 });
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.wheelProbe.start(104, 420);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const st = window.wheelProbe.getState();
+    window.wheelProbe.finish(false);
+    return {
+      shape: st.display?.layout.shape ?? null,
+      centerX: st.display?.dialCenter.x ?? -1,
+      wheelSize: st.display?.wheelSize ?? -1,
+      boxLeft: st.display?.layout.box.left ?? -1,
+    };
+  });
+  assert.equal(midEdgeShrink.shape, "full", `moderate edge should keep full circle: ${JSON.stringify(midEdgeShrink)}`);
+  assert.equal(midEdgeShrink.centerX, 104, `moderate edge full circle must stay centered on finger: ${JSON.stringify(midEdgeShrink)}`);
+  assert.ok(midEdgeShrink.wheelSize >= 172 && midEdgeShrink.wheelSize < 240 && midEdgeShrink.boxLeft >= 7.5,
+    `moderate edge should shrink smoothly inside safe margin: ${JSON.stringify(midEdgeShrink)}`);
+
+  // 2b. Left edge (x=18): opens inward as 180° semicircle centered on finger; dragging inward toward rate steps past 1x.
+  const leftEdge = await page.evaluate(async () => {
+    window.wheelProbe.setVideo({ duration: 120, currentTime: 30, volume: 0.72, muted: false, playbackRate: 1 });
     window.wheelProbe.start(18, 420);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const st0 = window.wheelProbe.getState();
     const dialRect = document.querySelector(".playback-wheel-dial").getBoundingClientRect();
-    // Drag toward top-left rate sector (315°), then right to step up speed.
-    window.wheelProbe.move(10, 412);
-    window.wheelProbe.move(4, 404);
+    const rateSector = st0.display.layout.sectors.find(s => s.action === "rate");
+    const midDeg = rateSector.start + rateSector.angle / 2;
+    const rad = midDeg * Math.PI / 180;
+    const latchDist = st0.display.layout.latchRadius + 8;
+    const lx = 18 + latchDist * Math.sin(rad);
+    const ly = 420 - latchDist * Math.cos(rad);
+    window.wheelProbe.move(lx, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    window.wheelProbe.move(90, 404);
-    window.wheelProbe.move(150, 404);
+    window.wheelProbe.move(lx + 75, ly);
+    window.wheelProbe.move(lx + 140, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const mid = window.wheelProbe.getState();
-    window.wheelProbe.finish(true, 150, 404);
+    window.wheelProbe.finish(true, lx + 140, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const end = window.wheelProbe.getState();
-    return { dialLeft: dialRect.left, dialRight: dialRect.right, midRate: mid.tempRate, endRate: end.effectiveRate };
+    return {
+      shape: st0.display.layout.shape,
+      edge: st0.display.layout.edge,
+      centerX: st0.display.dialCenter.x,
+      dialLeft: dialRect.left,
+      dialRight: dialRect.right,
+      midRate: mid.tempRate,
+      endRate: end.effectiveRate,
+    };
   });
+  assert.equal(leftEdge.shape, "edge", `left edge must open as edge semicircle: ${JSON.stringify(leftEdge)}`);
+  assert.equal(leftEdge.edge, "left", `left edge side mismatch: ${JSON.stringify(leftEdge)}`);
+  assert.equal(leftEdge.centerX, 18, `left edge semicircle must center on finger: ${JSON.stringify(leftEdge)}`);
   assert.ok(leftEdge.dialLeft >= 7, `left-edge dial clipped off left edge: ${leftEdge.dialLeft}`);
   assert.ok((leftEdge.midRate ?? 1) > 1 && leftEdge.endRate > 1, `left-edge rate stuck at 1x: ${JSON.stringify(leftEdge)}`);
 
-  // 2b. Right edge (x=376, only 14px to right wall): seek latches cleanly & pill stays single-line inside stage.
+  // 2c. Right edge (x=376): opens inward as right semicircle, seek latches inward & pill stays single-line inside stage.
   const rightEdge = await page.evaluate(async () => {
     window.wheelProbe.setVideo({ duration: 120, currentTime: 40, volume: 0.72, muted: false, playbackRate: 1 });
     window.wheelProbe.start(376, 420);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const st0 = window.wheelProbe.getState();
     const dialRect = document.querySelector(".playback-wheel-dial").getBoundingClientRect();
-    window.wheelProbe.move(382, 420);
-    window.wheelProbe.move(388, 420);
+    const seekSector = st0.display.layout.sectors.find(s => s.action === "seek");
+    const rad = (seekSector.start + seekSector.angle / 2) * Math.PI / 180;
+    const latchDist = st0.display.layout.latchRadius + 8;
+    const lx = 376 + latchDist * Math.sin(rad);
+    const ly = 420 - latchDist * Math.cos(rad);
+    window.wheelProbe.move(lx, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    window.wheelProbe.move(310, 420);
+    window.wheelProbe.move(lx - 80, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const pill = document.querySelector(".playback-wheel-adjustment");
     const pillRect = pill ? pill.getBoundingClientRect() : null;
     const mid = window.wheelProbe.getState();
-    window.wheelProbe.finish(true, 310, 420);
+    window.wheelProbe.finish(true, lx - 80, ly);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const end = window.wheelProbe.getState();
     return {
+      shape: st0.display.layout.shape,
       dialRight: dialRect.right,
       latchedAction: mid.display?.adjustment?.action ?? null,
       pillRect: pillRect ? { left: pillRect.left, right: pillRect.right, height: pillRect.height } : null,
       seekedTo: end.lastSeek,
     };
   });
+  assert.equal(rightEdge.shape, "edge", `right edge must open as semicircle: ${JSON.stringify(rightEdge)}`);
   assert.ok(rightEdge.dialRight <= 383, `right-edge dial clipped off right edge: ${rightEdge.dialRight}`);
   assert.equal(rightEdge.latchedAction, "seek", `right-edge seek failed to latch: ${JSON.stringify(rightEdge)}`);
   assert.ok(rightEdge.pillRect && rightEdge.pillRect.left >= 0 && rightEdge.pillRect.right <= 390.5 && rightEdge.pillRect.height <= 46,
     `right-edge pill wrapped or overflowed: ${JSON.stringify(rightEdge.pillRect)}`);
   assert.ok(typeof rightEdge.seekedTo === "number" && rightEdge.seekedTo < 40, `right-edge seek did not commit drag: ${rightEdge.seekedTo}`);
 
-  // 2c. Top edge: pill flips below dial (data-pill-placement="below").
+  // 2d. Bottom-left corner (x=22, y=704): 7 actions open as dual-ring 90° fan with continuous controls on outer ring.
+  const cornerFan = await page.evaluate(async () => {
+    window.wheelProbe.setVideo({ duration: 120, currentTime: 40, volume: 0.72, muted: false, playbackRate: 1 });
+    window.wheelProbe.start(22, 704);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const st0 = window.wheelProbe.getState();
+    const dialRect = document.querySelector(".playback-wheel-dial").getBoundingClientRect();
+    const outerContinuous = st0.display.layout.sectors.filter(s => s.continuous).every(s => s.ring === 1);
+    const seekSector = st0.display.layout.sectors.find(s => s.action === "seek");
+    const rad = (seekSector.start + seekSector.angle / 2) * Math.PI / 180;
+    // Pass through inner ring first (must not latch prematurely), then cross outer latch.
+    window.wheelProbe.move(22 + 56 * Math.sin(rad), 704 - 56 * Math.cos(rad));
+    const innerState = window.wheelProbe.getState();
+    const latchDist = st0.display.layout.latchRadius + 6;
+    const lx = 22 + latchDist * Math.sin(rad);
+    const ly = 704 - latchDist * Math.cos(rad);
+    window.wheelProbe.move(lx, ly);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const outerState = window.wheelProbe.getState();
+    window.wheelProbe.finish(false);
+    return {
+      shape: st0.display.layout.shape,
+      corner: st0.display.layout.corner,
+      dualRing: st0.display.layout.dualRing,
+      outerContinuous,
+      dialLeft: dialRect.left,
+      dialBottom: dialRect.bottom,
+      innerLatched: Boolean(innerState.display?.adjustment),
+      outerLatchedAction: outerState.display?.adjustment?.action ?? null,
+    };
+  });
+  assert.equal(cornerFan.shape, "corner", `bottom-left corner should open corner fan: ${JSON.stringify(cornerFan)}`);
+  assert.equal(cornerFan.corner, "bottom-left", `corner id mismatch: ${JSON.stringify(cornerFan)}`);
+  assert.equal(cornerFan.dualRing, true, `7-action corner fan should enable dual ring: ${JSON.stringify(cornerFan)}`);
+  assert.equal(cornerFan.outerContinuous, true, `continuous zones must reside on outer ring: ${JSON.stringify(cornerFan)}`);
+  assert.ok(cornerFan.dialLeft >= 7 && cornerFan.dialBottom <= 735, `corner fan exceeded safe box: ${JSON.stringify(cornerFan)}`);
+  assert.equal(cornerFan.innerLatched, false, `passing inner ring must not prematurely latch: ${JSON.stringify(cornerFan)}`);
+  assert.equal(cornerFan.outerLatchedAction, "seek", `outer ring seek failed to latch: ${JSON.stringify(cornerFan)}`);
+
+  // 2e. Optional clamp mode preserves clamped 360° full dial inside safe box.
+  const clampMode = await page.evaluate(async () => {
+    window.wheelProbe.setConfig({ edgeMode: "clamp" });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.wheelProbe.start(18, 420);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const st = window.wheelProbe.getState();
+    const dialRect = document.querySelector(".playback-wheel-dial").getBoundingClientRect();
+    window.wheelProbe.finish(false);
+    window.wheelProbe.setConfig({ edgeMode: "adaptive" });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return { shape: st.display.layout.shape, dialLeft: dialRect.left };
+  });
+  assert.equal(clampMode.shape, "full", `clamp mode should keep full circle: ${JSON.stringify(clampMode)}`);
+  assert.ok(clampMode.dialLeft >= 7, `clamp mode dial clipped left edge: ${JSON.stringify(clampMode)}`);
+
+  // 2f. Top edge: pill flips below dial (data-pill-placement="below").
   const topEdge = await page.evaluate(async () => {
     window.wheelProbe.start(195, 58);
-    window.wheelProbe.move(260, 58);
-    window.wheelProbe.move(290, 58);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const st0 = window.wheelProbe.getState();
+    const seekSector = st0.display.layout.sectors.find(s => s.action === "seek");
+    const rad = (seekSector.start + seekSector.angle / 2) * Math.PI / 180;
+    const d = st0.display.layout.latchRadius + 8;
+    window.wheelProbe.move(195 + d * Math.sin(rad), 58 - d * Math.cos(rad));
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const pill = document.querySelector(".playback-wheel-adjustment");
     const placement = pill?.getAttribute("data-pill-placement") ?? null;
@@ -189,7 +292,7 @@ try {
   });
   assert.equal(topEdge.placement, "below", `top-edge pill should flip below dial: ${JSON.stringify(topEdge)}`);
 
-  // 2d. Bottom edge with TabBar bottomInset=78: dial bottom clears TabBar + safe bottom.
+  // 2g. Bottom edge with TabBar bottomInset=78: dial bottom clears TabBar + safe bottom.
   const bottomEdge = await page.evaluate(async () => {
     window.wheelProbe.start(195, 810);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -200,7 +303,7 @@ try {
   // Stage height 844 - safe.bottom 24 - bottomInset 78 - stage margin 8 = 734
   assert.ok(bottomEdge.dialBottom <= 735, `bottom-edge dial overlapped TabBar: ${bottomEdge.dialBottom}`);
 
-  // 2e. Rotated fullscreen (.fs-landscape): rotated safe insets keep dial inside stage.
+  // 2h. Rotated fullscreen (.fs-landscape): rotated safe insets keep dial inside stage.
   const rotatedEdge = await page.evaluate(async () => {
     window.wheelProbe.setConfig({
       width: 844,
@@ -217,13 +320,13 @@ try {
     return {
       safeLeft: st.display?.safeInsets.left ?? -1,
       safeRight: st.display?.safeInsets.right ?? -1,
-      minX: st.display ? st.display.dialCenter.x - st.display.wheelSize / 2 : -1,
+      minX: st.display ? st.display.layout.box.left : -1,
     };
   });
   assert.equal(rotatedEdge.safeLeft, 44, `rotated left safe inset should map from portrait top (--sat): ${rotatedEdge.safeLeft}`);
   assert.equal(rotatedEdge.safeRight, 24, `rotated right safe inset should map from portrait bottom (--sab): ${rotatedEdge.safeRight}`);
   assert.ok(rotatedEdge.minX >= 51, `rotated dial violated notch safe area: ${JSON.stringify(rotatedEdge)}`);
-  report.passed.push("edge-clamping-safe-area-tabbar-and-rotated-fullscreen");
+  report.passed.push("adaptive-fan-edge-clamping-safe-area-tabbar-and-rotated-fullscreen");
 
   // ---- Contract 3: Muted-startup gradual volume ramp & cancel rollback ----
   const mutedVol = await page.evaluate(async () => {
@@ -299,7 +402,27 @@ try {
   }, targetSectorIdx);
   assert.equal(afterKey.pressed, "true", `keyboard Enter did not select wheel sector: ${JSON.stringify(afterKey)}`);
   assert.ok(afterKey.labelledBy && afterKey.labelText.length > 0, `SourceSelect missing valid aria-labelledby: ${JSON.stringify(afterKey)}`);
-  report.passed.push("settings-zero-mount-writes-and-keyboard-a11y");
+
+  // Verify multi-mode preview tabs (edge semicircle, dual-ring corner fan, live sandbox) render cleanly.
+  await page.getByRole("button", { name: "贴边", exact: true }).click();
+  await nextFrame();
+  const edgePreviewShape = await page.locator(".playback-wheel-fan-surface").getAttribute("data-shape");
+  assert.equal(edgePreviewShape, "edge", `edge preview tab did not render edge fan: ${edgePreviewShape}`);
+
+  await page.getByRole("button", { name: "贴角", exact: true }).click();
+  await nextFrame();
+  const cornerPreview = await page.evaluate(() => {
+    const el = document.querySelector(".playback-wheel-fan-surface");
+    return { shape: el?.getAttribute("data-shape") ?? null, dualRing: el?.getAttribute("data-dual-ring") ?? null };
+  });
+  assert.equal(cornerPreview.shape, "corner", `corner preview tab did not render corner fan: ${JSON.stringify(cornerPreview)}`);
+  assert.equal(cornerPreview.dualRing, "true", `corner preview tab did not render dual ring for 7 slots: ${JSON.stringify(cornerPreview)}`);
+
+  await page.getByRole("button", { name: "试划", exact: true }).click();
+  await nextFrame();
+  const sandboxVisible = await page.locator(".ios-wheel-sandbox").isVisible();
+  assert.equal(sandboxVisible, true, "sandbox preview tab did not render interactive stage");
+  report.passed.push("settings-zero-mount-writes-a11y-and-multimode-preview");
 
   assert.deepEqual(errors, []);
   assert.deepEqual(report.external, []);
