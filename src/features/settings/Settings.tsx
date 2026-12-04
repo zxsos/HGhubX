@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
+import ProjectFeedbackButton from "../../shared/ui/ProjectFeedbackButton";
 import { Modal, Toggle } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import LinePicker from "./LinePicker";
@@ -651,6 +652,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               <span className="text-[13px] text-on/85">github.com/zxsos/HGhubX</span>
               <span className="ml-auto text-[12px] text-primary">{tr("打开")}</span>
             </Button>
+            <ProjectFeedbackButton channel="telegram" />
             <div className="flex items-center gap-2 py-2.5">
               <IInfo size={15} className="text-mut" />
               <span className="text-[13px] text-on/85">PolyForm Noncommercial 1.0.0</span>
