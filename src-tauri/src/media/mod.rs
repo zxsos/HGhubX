@@ -36,6 +36,7 @@ pub const LOCAL_ORIGIN: &str = "hg://localhost";
 /// 清空封面 / 播放列表 / Key / 分片内存缓存
 pub fn clear_caches() {
     crate::media_prefetch::clear();
+    crate::media_referer::clear();
     image::clear_cache();
     hls::clear_cache();
     segment::clear_cache();

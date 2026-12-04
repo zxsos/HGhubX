@@ -1,7 +1,5 @@
 //! Generic media byte download with retry and DNS fallback (no site-specific API envelope).
 
-use super::client::get_with_dns;
-use super::line::base;
 use super::redact::{err_text, heal_client};
 use super::{MEDIA_DNS_ROUTES, NEXT_REQUEST};
 #[cfg(test)]
@@ -92,8 +90,6 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
             .ok()
             .is_some_and(|routes| routes.prefers_public(&host, Instant::now())),
     );
-    let cur_base = base();
-    let referer_owned = (!cur_base.is_empty()).then(|| format!("{cur_base}/"));
     // Keep total fetch+retry wall-clock strictly below Android wry's 30s custom-protocol channel timeout.
     let deadline = Instant::now() + Duration::from_secs(22);
     with_retry(true, || {
@@ -101,7 +97,6 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
         let attempt = attempt;
         let resource = resource.clone();
         let url = url.clone();
-        let referer = referer_owned.clone();
         let host = &host;
         let target = &target;
         let public_dns = &public_dns;
@@ -120,11 +115,12 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
             let mut status = None;
             let mut headers_ms = None;
             let result = async {
-                let mut resp = get_with_dns(
+                let mut resp = crate::media_referer::get_with_fallback(
                     &url,
+                    &resource,
+                    attempt,
                     attempt_timeout,
-                    None,
-                    referer.as_deref(),
+                    deadline,
                     using_public_dns,
                 )
                 .await?;

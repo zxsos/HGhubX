@@ -259,7 +259,8 @@ async fn send_range_attempt(
 async fn fetch_range_once(
     url: &str,
     req_range: &UpstreamRange,
-    referer: Option<&str>,
+    resource: &str,
+    attempt: u32,
     public_dns: bool,
     deadline: Instant,
 ) -> Result<RangeOutcome, RangeError> {
@@ -268,7 +269,42 @@ async fn fetch_range_once(
         return Err(RangeError::Retryable("请求超时".into()));
     }
     let attempt_timeout = remaining.min(Duration::from_secs(11));
-    let mut resp = send_range_attempt(url, &req_range.header, referer, public_dns, attempt_timeout).await?;
+    let base_origin = base();
+    let initial_target = url::Url::parse(url).ok();
+    let referer = crate::media_referer::initial_referer(&base_origin, initial_target.as_ref());
+    let mut resp = send_range_attempt(
+        url,
+        &req_range.header,
+        referer.as_deref(),
+        public_dns,
+        attempt_timeout,
+    )
+    .await?;
+    if crate::media_referer::can_retry_without_referer(
+        &base_origin,
+        Some(resp.url()),
+        referer.is_some(),
+        resp.status().as_u16(),
+    ) {
+        crate::playback_log::record(
+            "network.referer_fallback",
+            json!({"resource": resource, "attempt": attempt}),
+        );
+        let retry_remaining = deadline.saturating_duration_since(Instant::now());
+        if retry_remaining >= Duration::from_secs(2) {
+            let retry_timeout = retry_remaining.min(Duration::from_secs(11));
+            let retry_resp =
+                send_range_attempt(url, &req_range.header, None, public_dns, retry_timeout).await?;
+            if retry_resp.status().is_success() {
+                crate::media_referer::remember_no_referer(&base_origin, initial_target.as_ref());
+                crate::media_referer::remember_no_referer(&base_origin, Some(retry_resp.url()));
+            }
+            resp = retry_resp;
+        }
+    } else if referer.is_none() && resp.status().as_u16() == 403 {
+        crate::media_referer::forget_no_referer(&base_origin, initial_target.as_ref());
+        crate::media_referer::forget_no_referer(&base_origin, Some(resp.url()));
+    }
     let status = resp.status().as_u16();
     let ctype = resp
         .headers()
@@ -409,15 +445,22 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
         .unwrap_or("")
         .to_string();
     let public_dns = AtomicBool::new(prefers_public_dns(&host));
-    let cur_base = base();
-    let referer = (!cur_base.is_empty()).then(|| format!("{cur_base}/"));
     let deadline = Instant::now() + Duration::from_secs(WALL_DEADLINE_SECS);
     let resource = crate::playback_log::resource_id(url);
 
     let mut last_err = String::from("network error");
-    for attempt in 0..3 {
+    for attempt in 0u32..3 {
         let using_public_dns = public_dns.load(Ordering::Relaxed);
-        match fetch_range_once(url, &req_range, referer.as_deref(), using_public_dns, deadline).await {
+        match fetch_range_once(
+            url,
+            &req_range,
+            &resource,
+            attempt + 1,
+            using_public_dns,
+            deadline,
+        )
+        .await
+        {
             Ok(outcome) => {
                 if using_public_dns {
                     mark_public_dns(&host, true);

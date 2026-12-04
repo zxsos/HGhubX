@@ -406,6 +406,7 @@ pub fn refresh_client() {
     if let Ok(mut routes) = MEDIA_DNS_ROUTES.lock() {
         *routes = crate::media_dns::Routes::default();
     }
+    crate::media_referer::clear();
 }
 
 pub(crate) fn prefers_public_dns(host: &str) -> bool {

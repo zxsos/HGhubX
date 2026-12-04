@@ -19,6 +19,7 @@ mod media;
 mod media_dns;
 mod media_prefetch;
 mod media_range;
+mod media_referer;
 mod media_stats;
 mod net;
 mod net_diag;
