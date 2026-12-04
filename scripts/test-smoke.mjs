@@ -35,7 +35,6 @@ const tests = [
   ["favorite-status-counts", "scripts/test-favorite-status-counts.mjs"],
   ["favorite-cache", "scripts/test-favorite-cache.mjs"],
   ["picture-enhancement", "scripts/test-picture-enhancement.mjs"],
-  ["playback-wheel", "scripts/test-playback-wheel.mjs"],
   ["i18n", "scripts/test-i18n.mjs"],
   ["cross-origin-redirect", "scripts/test-cross-origin-redirect.mjs"],
   ["error-boundary", "scripts/test-error-boundary.mjs"],

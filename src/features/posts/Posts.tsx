@@ -300,7 +300,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           <>
             <div data-post-media className={`relative w-full bg-black mx-auto ${isMobile ? "" : "rounded-[20px] overflow-hidden"}`} style={{ height: isMobile ? "min(48vh, 420px)" : "min(56vh, 560px)" }}>
               {play && src ? (
-                <Player src={src} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !commentsOpen} controls muted={muted} volume={volume}
+                <Player src={src} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !commentsOpen} controls muted={muted} volume={isMobile ? 1 : volume}
                   ambientGlow={ambientGlow} balanceVolume={isMobile && balanceVolume}
                   onToggleMute={() => setMuted((m) => !m)} diagnosticContext={{ video_id: id, active: active && !tagMenu && !commentsOpen }} className="w-full h-full"
                   onEnded={() => {

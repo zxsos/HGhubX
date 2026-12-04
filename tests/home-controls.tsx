@@ -38,6 +38,9 @@ function Probe() {
   const [portraitFit, setPortraitFit] = useState<"contain" | "cover">("contain");
   const [swipeEp, setSwipeEp] = useState(true);
   const [muted, setMuted] = useState(true);
+  const [liked, setLiked] = useState(false);
+  const [collected, setCollected] = useState(false);
+  const [replayed, setReplayed] = useState(0);
   const [openedTag, setOpenedTag] = useState("");
   const [fullscreen, setFullscreen] = useState<boolean | null>(null);
   const [locked, setLocked] = useState(false);
@@ -62,6 +65,9 @@ function Probe() {
         setPortraitFit: (value: "contain" | "cover") => setPortraitFit(value),
         swipeEp: () => swipeEp,
         muted: () => muted,
+        liked: () => liked,
+        collected: () => collected,
+        replayed: () => replayed,
         openedTag: () => openedTag,
         fullscreen: () => fullscreen,
         locked: () => locked,
@@ -81,11 +87,11 @@ function Probe() {
       index={0} effectiveLength={1} bottomInset={0} curEp={1} duration={120} meta={meta} hevcUrl="hevc.mp4"
       preferHevc={preferHevc} setPreferHevc={setPreferHevc}
       landscapeVideo={false} capsuleOn={false} zoom={{ s: 1, x: 0, y: 0, g: false }} setZoom={() => {}}
-      liked={false} collected={false} likePending={false} collectPending={false} heartBurst={0}
-      likeCount={120} collectCount={36} paused={false} onTogglePlay={() => {}} waiting={false} err="" scrub={null}
+      liked={liked} collected={collected} likePending={false} collectPending={false} heartBurst={0}
+      likeCount={120 + (liked ? 1 : 0)} collectCount={36 + (collected ? 1 : 0)} paused={false} onTogglePlay={() => {}} waiting={false} err="" scrub={null}
       barRef={{ current: null }} barPct={null} playbackClock={clock}
       onBack={() => {}} enterFs={landscape => { setFullscreen(landscape); setFsPreview(true); }} stepDir={() => {}} canStep={() => false}
-      onLike={async () => {}} onFav={async () => {}} setPanel={setPanel}
+      onLike={async () => { setLiked(v => !v); }} onFav={async () => { setCollected(v => !v); }} setPanel={setPanel}
       openTag={setOpenedTag} openTagMenu={openTagMenu}
       muted={muted} onToggleMuted={() => setMuted(value => !value)}
       swipeEnabled swipeEp={swipeEp} onToggleSwipe={() => setSwipeEp(value => !value)}
@@ -94,32 +100,46 @@ function Probe() {
       onRetryStream={() => {}} toast={() => {}}
     />
     <FeedMobileTopTools
-      isDesktop={false} controlsLocked={false} active fs={fsPreview} idle={fsIdle} rotated={false} clean={clean}
+      isDesktop={false} controlsLocked={locked} active fs={fsPreview} idle={fsIdle} rotated={false} clean={clean}
       currentQuality={preferHevc ? "HD" : "SD"}
+      onToggleQuality={() => setPreferHevc(value => !value)}
+      muted={muted} onToggleMuted={() => setMuted(value => !value)}
+      onLock={() => setLocked(true)}
+      onOpenMore={() => setPanel("more")}
       searchLabel={contextSearch ? "搜视频" : undefined}
       onSearch={contextSearch ? () => setOpenedTag("search") : undefined}
     />
     {fsPreview && <FeedPlayerShellChrome
       videoRef={{ current: null }} barRef={{ current: null }}
       playbackClock={clock} isDesktop={false} active fs idle={fsIdle} rotated={false} vpLandscape={false}
-      theater={false} setTheater={() => {}} fullscreen={false} controlsLocked={false}
+      theater={false} setTheater={() => {}} fullscreen={false} controlsLocked={locked}
       paused={false} duration={120} rate={rate} setRate={setRate} effRate={rate}
       gestureCue={null} lockedRate={0} onUnlockSpeed={() => {}}
       muted={muted} setMuted={setMuted} volume={1} setVolume={() => {}}
       swipeEp={swipeEp} setSwipeEp={setSwipeEp} preferHevc={preferHevc} setPreferHevc={setPreferHevc}
       portraitFit={portraitFit} setPortraitFit={setPortraitFit} playKey="preview"
       curId={1} curEp={1} kind="video" meta={meta}
+      liked={liked} collected={collected} onLike={async () => { setLiked(v => !v); }} onFav={async () => { setCollected(v => !v); }}
       likeCount={120} collectCount={36} episodes={meta.episodes} related={[]}
       follows={[]} followPending={false} articleHtml="" panel={null} setPanel={setPanel}
       scrub={null} barPct={null} onBarDown={() => {}} onBarMove={() => {}} onBarUp={() => {}}
-      pickEp={() => {}} desktopNext={{ disabled: true, title: "下一部 ↓" }} onNext={() => {}} lockControls={() => {}}
+      pickEp={() => {}} desktopNext={{ disabled: true, title: "下一部 ↓" }} onNext={() => {}} lockControls={() => setLocked(true)}
       toggleFull={() => {}} exitFs={() => setFsPreview(false)}
       onFollow={async () => {}} openTag={() => {}} openTagMenu={openTagMenu} closePanels={() => {}} pushPage={() => {}} toast={() => {}}
     />}
     <Sheet open={panel === "more"} label="播放设置" z="playback-settings-overlay" onClose={() => setPanel(null)}>
       <PlaybackSettingsPanel
         rate={rate} onRate={setRate} preferHevc={preferHevc} onPreferHevc={setPreferHevc}
-        portraitFit={portraitFit} onPortraitFit={setPortraitFit} onClose={() => setPanel(null)}
+        portraitFit={portraitFit} onPortraitFit={setPortraitFit}
+        muted={muted} onToggleMuted={() => setMuted(value => !value)}
+        onLock={() => { setPanel(null); setLocked(true); }}
+        collected={collected} onFav={() => setCollected(value => !value)}
+        liked={liked} onLike={() => setLiked(value => !value)}
+        canComments onOpenComments={() => setPanel("comments")}
+        canSwipeEpisode swipeEp={swipeEp} onToggleSwipe={() => setSwipeEp(value => !value)}
+        canEpisodes onOpenEpisodes={() => setPanel("episodes")}
+        onReplay={() => { setReplayed(n => n + 1); setPanel(null); }}
+        onClose={() => setPanel(null)}
       />
     </Sheet>
     {panel === "detail" || panel === "episodes" ? (

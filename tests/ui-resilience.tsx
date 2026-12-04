@@ -5,10 +5,10 @@ import { ScrollEdgeButtons } from "../src/shared/ui/ScrollEdgeButtons";
 import { PostsPage } from "../src/features/posts/Posts";
 import SourceQuickSwitcher from "../src/features/settings/SourceQuickSwitcher";
 import TvQrSyncModal from "../src/features/settings/TvQrSyncModal";
-import PlaybackWheelSettings from "../src/features/settings/PlaybackWheelSettings";
+import PlaybackControlSettings from "../src/features/settings/PlaybackControlSettings";
 import "../src/index.css";
 
-type Scene = "scroll" | "posts" | "switcher" | "qr" | "wheel";
+type Scene = "scroll" | "posts" | "switcher" | "qr" | "controls";
 
 function ScrollScene() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -39,7 +39,7 @@ function Harness() {
           <button type="button" data-testid="scene-posts" onClick={() => { setPostsKey((k) => k + 1); setScene("posts"); }}>posts</button>
           <button type="button" data-testid="scene-switcher" onClick={() => { setScene("switcher"); setSwitcherOpen(true); }}>switcher</button>
           <button type="button" data-testid="scene-qr" onClick={() => { setScene("qr"); setQrOpen(false); }}>qr</button>
-          <button type="button" data-testid="scene-wheel" onClick={() => setScene("wheel")}>wheel</button>
+          <button type="button" data-testid="scene-controls" onClick={() => setScene("controls")}>controls</button>
         </div>
 
         {scene === "scroll" && <ScrollScene />}
@@ -63,9 +63,9 @@ function Harness() {
             />
           </div>
         )}
-        {scene === "wheel" && (
+        {scene === "controls" && (
           <div style={{ padding: 24, maxWidth: 420 }}>
-            <PlaybackWheelSettings />
+            <PlaybackControlSettings />
           </div>
         )}
       </div>

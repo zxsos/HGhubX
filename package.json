@@ -12,7 +12,6 @@
     "preview": "vite preview",
     "test:playback": "node scripts/test-playback.mjs",
     "test:picture-enhancement": "node scripts/test-picture-enhancement.mjs",
-    "test:playback-wheel": "node scripts/test-playback-wheel.mjs",
     "test:api-loading": "node scripts/test-api-loading.mjs",
     "test:diagnostic-copy": "node scripts/test-diagnostic-copy.mjs",
     "test:storage-migration": "node scripts/test-storage-migration.mjs",

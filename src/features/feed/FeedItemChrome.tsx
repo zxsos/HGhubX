@@ -3,6 +3,7 @@ import { Button } from "../../shared/ui/ios/controls";
 import { fmt, fmtTime } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
 import { useStore, type Toast } from "../../shared/model/store";
+import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
 import { BufferingIndicator, PlaybackProgress, playbackLockRightInset, type PlaybackClock } from "../playback";
 import {
   IBack, IChevR, IChevronDown, IChevronUp, IComment, IExpand, IFileText,
@@ -98,12 +99,10 @@ export default function FeedItemChrome({
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
   onBarDown, onBarMove, onBarUp, onRetryStream, toast,
 }: Props) {
-  const { capabilities, platform, hiddenPlaybackButtons, playbackWheelEnabled } = useStore();
-  // Only Android Feed exposes configurable chrome; other platforms keep their
-  // established affordances even when the shared preference exists.
-  const customizableChrome = platform === "android" && !isDesktop && playbackWheelEnabled;
-  const isHidden = (button: string) => customizableChrome
-    && hiddenPlaybackButtons.includes(button as typeof hiddenPlaybackButtons[number]);
+  const { capabilities, hiddenPlaybackButtons } = useStore();
+  const isHidden = (button: PlaybackButton) => !isDesktop
+    && !isPlaybackButtonAlwaysVisible(button)
+    && hiddenPlaybackButtons.includes(button);
   const playbackDisabled = kind === "video" && !hasPlaybackCapability(capabilities);
   const episodes = meta.episodes;
   const showEpisodeControl = kind !== "video" || !capabilities.detail.episodes || !isHidden("episodePicker");
@@ -146,10 +145,10 @@ export default function FeedItemChrome({
           {index + 1} / {effectiveLength}
         </span>
       )}
-      {/* Fullscreen lock belongs to the auto-hiding control group; non-fullscreen clean mode keeps it visible. */}
-      {!isDesktop && kind === "video" && !controlsLocked && !isHidden("lockControls") && (fs ? !idle : clean) && (
+      {/* Non-fullscreen clean mode keeps the floating side lock; fullscreen lock lives in FeedMobileTopTools. */}
+      {!isDesktop && !fs && clean && (kind === "video" || !!post?.video_url) && !controlsLocked && !isHidden("lockControls") && (
         <Button aria-label={tr("锁定屏幕")} title={tr("锁定屏幕")} onClick={onLock} className="mobile-clean-lock"
-          style={{ right: playbackLockRightInset(rotated, fs) }}>
+          style={{ right: playbackLockRightInset(rotated, false) }}>
           <ILockF size={19} />
         </Button>
       )}
@@ -189,10 +188,10 @@ export default function FeedItemChrome({
               <span className="text-[12px] text-white/90 tabular-nums">{fmt(meta.comment)}</span>
             </Button>
           )}
-          {!isHidden("settings") && <Button onClick={() => setPanel("more")} className="mobile-action-more flex flex-col items-center gap-1 pressable" aria-label={tr("更多播放设置")}>
+          <Button onClick={() => setPanel("more")} className="mobile-action-more flex flex-col items-center gap-1 pressable" aria-label={tr("更多播放设置")}>
             <IMore size={26} className="hg-ink hg-ov-shadow" />
             <span className="text-[12px] hg-ink-2 hg-ov-shadow">{tr("更多")}</span>
-          </Button>}
+          </Button>
         </div>
       )}
 

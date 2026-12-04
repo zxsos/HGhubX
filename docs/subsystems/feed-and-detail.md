@@ -196,7 +196,7 @@ pnpm test:post-flicker
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-`test:smoke`（完整清单见 `scripts/test-smoke.mjs`）覆盖 `api-loading`、`channel-autoload-badges`、`home-refresh-toast`、`storage-migration`、`line-selection`、`diagnostic-copy`、`ui-feedback`、`home-controls`、`playback-lock`、`mobile-orientation`、`duo-layout`、`picture-enhancement`、`playback-wheel`、`favorite-cache`、`cross-origin-redirect`、`error-boundary`、`ui-resilience`、各类滑切/复位/排序/作者/标签/评论回归、`account-sync`、`favorite-status-counts` 与 `i18n`。账号切换期间批量取消收藏的
+`test:smoke`（完整清单见 `scripts/test-smoke.mjs`）覆盖 `api-loading`、`channel-autoload-badges`、`home-refresh-toast`、`storage-migration`、`line-selection`、`diagnostic-copy`、`ui-feedback`、`home-controls`、`playback-lock`、`mobile-orientation`、`duo-layout`、`picture-enhancement`、`favorite-cache`、`cross-origin-redirect`、`error-boundary`、`ui-resilience`、各类滑切/复位/排序/作者/标签/评论回归、`account-sync`、`favorite-status-counts` 与 `i18n`。账号切换期间批量取消收藏的
 fixture 位于 `scripts/test-account-sync-empty-state.mjs`；需要单独运行时可执行
 `node scripts/test-account-sync-empty-state.mjs`。浏览器 fixture 使用 mock Tauri IPC 且阻断外部请求，
 不能证明真实上游的正文结构或账号接口；真实接口变化需要另加网络隔离的 fixture 或手动验证。

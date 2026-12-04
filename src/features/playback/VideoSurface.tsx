@@ -82,6 +82,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     onTime, onDuration, onSize, onPlay, onPlaying, onPause, onWaiting, onSeeked, onEnded, onError, onClearError, onClick, className = "" },
   ref,
 ) {
+  const effectiveVolume = isMobile ? 1 : volume;
   const videoRef = useRef<HTMLVideoElement>(null);
   const latestSource = useRef(src); latestSource.current = src;
   const attachedSource = useRef<string | null>(null);
@@ -223,7 +224,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     trace,
     rate: (r: number) => { const v = videoRef.current; if (v) v.playbackRate = r; },
     mute: (m: boolean) => { const v = videoRef.current; if (v) v.muted = m; },
-    volume: (vol: number) => { const v = videoRef.current; if (v) v.volume = vol; },
+    volume: (vol: number) => { const v = videoRef.current; if (v) v.volume = isMobile ? 1 : vol; },
     isActive: () => activity.isActive(),
     isPlayWanted: () => activity.isPlayWanted(),
   }), []);
@@ -260,7 +261,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     const applySettings = () => {
       const v = videoRef.current;
       if (!v) return;
-      v.volume = volume;
+      v.volume = effectiveVolume;
       v.muted = muted;
       v.playbackRate = rate;
     };
@@ -358,11 +359,11 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   }, []);
 
   useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
-  useEffect(() => { if (videoRef.current) videoRef.current.volume = volume; }, [volume]);
+  useEffect(() => { if (videoRef.current) videoRef.current.volume = effectiveVolume; }, [effectiveVolume]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate]);
 
   const reapply = (v: HTMLVideoElement) => {
-    v.volume = volume;
+    v.volume = effectiveVolume;
     v.muted = muted;
     v.playbackRate = rate;
   };

@@ -290,7 +290,7 @@ async function gestureChecks(page) {
     surface.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 92, pointerType: 'touch', button: 0, clientX: bounds.x + 220, clientY: bounds.y + 220 }));
   });
   await page.waitForFunction(() => !document.querySelector('[data-seek-bar]')?.dataset.scrubbing);
-  // 用真实触摸长按打开轮盘，拖入左上倍速区，再跨到屏幕右上方锁定，不需要对准提示。
+  // 用真实触摸全屏任意处长按 280ms 零位移直接进入 2x，左右滑调 1.5–3x，支持顶部 36% 锁定区与单手相对上滑 >= 64px 锁定。
   await centerPlay.click();
   await page.waitForFunction(() => !document.querySelector("video").paused);
   const surface = page.locator('[data-mobile-hold-target]').first();
@@ -299,13 +299,12 @@ async function gestureChecks(page) {
   const viewport = page.viewportSize();
   assert(viewport, "The gesture fixture must have a viewport");
   const holdPoint = { x: holdBox.x + holdBox.width * .25, y: holdBox.y + holdBox.height * .48 };
-  const speedSector = point => ({ x: point.x - 36, y: point.y - 36 });
-  const speedPoint = speedSector(holdPoint);
   const downPoint = { ...holdPoint, y: viewport.height * .65 };
   const upperRight = { x: viewport.width * .87, y: viewport.height * .25 };
   const upperLeft = { x: viewport.width * .28, y: viewport.height * .22 };
+  const lowerPoint = { x: holdBox.x + holdBox.width * .5, y: viewport.height * .72 };
   const slidePoint = { x: downPoint.x + 64, y: downPoint.y + 24 };
-  const reversePoint = { ...slidePoint, x: slidePoint.x - 30 };
+  const reversePoint = { ...slidePoint, x: slidePoint.x - 36 };
   const initialVideo = await video.elementHandle();
   const getScrollTop = () => surface.evaluate(el => el.closest("section").parentElement.scrollTop);
   const scrollTop = await getScrollTop();
@@ -315,22 +314,21 @@ async function gestureChecks(page) {
     touchPoints: point ? [{ x: Math.round(point.x), y: Math.round(point.y), id: 0 }] : [],
   });
   const lockedHudTop = {};
-  const dial = page.locator('.playback-wheel-dial');
   const target = page.locator('[data-speed-lock-target]');
   let touching = false;
   try {
     await touch("touchStart", holdPoint);
     touching = true;
-    await dial.waitFor({ state: "visible" });
-    assert.equal(await video.evaluate(el => el.playbackRate), 1, "A stationary hold opens the wheel without speeding up");
-    await touch("touchMove", speedPoint);
-    assert.equal(await target.getAttribute("data-armed", { timeout: 3000 }), "false", "Entering the speed sector must show the swipe-up cue without arming the lock");
+    await target.waitFor({ state: "visible", timeout: 3000 });
+    assert.equal(await page.locator('.playback-wheel-dial').count(), 0, "Playback wheel must not render on long press");
+    assert.equal(await video.evaluate(el => el.playbackRate), 2, "Direct 280ms long-press must immediately enter 2x speed");
+    assert.equal(await target.getAttribute("data-armed"), "false", "Initial direct hold must stay unlocked");
     await touch("touchMove", downPoint);
     assert.equal(await target.getAttribute("data-armed"), "false", "Moving down must keep the hold unlocked");
     await touch("touchMove", slidePoint);
-    await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 1.5);
+    await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 3);
     await touch("touchMove", reversePoint);
-    await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 1.25);
+    await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 2.5);
     await touch("touchMove", upperRight);
     await page.locator('[data-speed-lock-target][data-armed="true"]').waitFor({ state: "visible", timeout: 3000 });
     assert.equal(await initialVideo.evaluate(el => el === document.querySelector("video")), true,
@@ -338,24 +336,36 @@ async function gestureChecks(page) {
     assert.ok(Math.abs(await getScrollTop() - scrollTop) <= 1, "A speed-lock drag must not scroll the feed");
     await touch("touchMove", holdPoint);
     await page.locator('[data-speed-lock-target][data-armed="false"]').waitFor({ state: "visible" });
-    assert.equal(await video.evaluate(el => el.playbackRate), 1.25, "Retreating from the lock zone must not switch speed detents");
+    assert.equal(await video.evaluate(el => el.playbackRate), 2.5, "Retreating from the lock zone must not switch speed detents");
     await touch("touchEnd");
     touching = false;
     await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 1);
     assert.equal(await page.locator('[data-speed-lock-active]').count(), 0, "Releasing after retreat must leave the rate unlocked");
 
-    // 在锁定区内进入倍速区也不自动锁，先横滑调速，再短距离上移，松手固定当前档位。
+    // 单手友好相对上滑 >= 64px：下半屏起手无需拖到顶部 36% 即可待锁，回拉 >= 24px 取消待锁。
+    await touch("touchStart", lowerPoint);
+    touching = true;
+    await target.waitFor({ state: "visible", timeout: 3000 });
+    assert.equal(await video.evaluate(el => el.playbackRate), 2);
+    await touch("touchMove", { x: lowerPoint.x, y: lowerPoint.y - 72 });
+    await page.locator('[data-speed-lock-target][data-armed="true"]').waitFor({ state: "visible", timeout: 3000 });
+    await touch("touchMove", { x: lowerPoint.x, y: lowerPoint.y - 36 });
+    await page.locator('[data-speed-lock-target][data-armed="false"]').waitFor({ state: "visible", timeout: 3000 });
+    await touch("touchEnd");
+    touching = false;
+    await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 1);
+    assert.equal(await page.locator('[data-speed-lock-active]').count(), 0, "Canceling relative upward lift must leave speed unlocked");
+
+    // 在顶部 36% 锁定区内直接长按也不自动锁，先横滑调速，再短距离上移，松手固定当前档位。
     await touch("touchStart", upperLeft);
     touching = true;
-    await dial.waitFor({ state: "visible" });
-    const upperSpeedPoint = speedSector(upperLeft);
-    await touch("touchMove", upperSpeedPoint);
-    assert.equal(await target.getAttribute("data-armed"), "false", "Entering the speed sector inside the upper zone must not lock without a further swipe");
-    await touch("touchMove", { ...upperSpeedPoint, x: upperSpeedPoint.x + 20 });
-    const tuneInside = { ...upperSpeedPoint, x: upperSpeedPoint.x + 136 };
+    await target.waitFor({ state: "visible", timeout: 3000 });
+    assert.equal(await target.getAttribute("data-armed"), "false", "Holding inside the upper zone must not lock without an upward swipe");
+    await touch("touchMove", { ...upperLeft, x: upperLeft.x + 20 });
+    const tuneInside = { ...upperLeft, x: upperLeft.x + 36 };
     await touch("touchMove", tuneInside);
     await page.waitForFunction(() => document.querySelector("video")?.playbackRate === 2.5);
-    await touch("touchMove", { ...tuneInside, y: tuneInside.y - 16 });
+    await touch("touchMove", { ...tuneInside, y: tuneInside.y - 18 });
     await page.locator('[data-speed-lock-target][data-armed="true"]').waitFor({ state: "visible", timeout: 3000 });
     await touch("touchEnd");
     touching = false;
@@ -1176,9 +1186,8 @@ async function portraitFitChecks(page, dir) {
     await settingsDialog.waitFor({ state: "hidden" });
   }
 
-  // Rotated landscape fullscreen: the lock entry and the shutdown unlock
-  // must occupy the same stage-local anchor even when the phone has a bottom
-  // safe-area inset. The rotated stage maps --sab to its right edge.
+  // Rotated landscape fullscreen: top-right tools (HD/SD, mute, lock, more) and the unlock button
+  // must both respect the bottom safe-area inset mapped to the rotated right edge (`--sab + 12px`).
   await page.locator(".player-root").evaluate(el => {
     el.style.setProperty("--sab", "34px");
     el.style.setProperty("--sar", "0px");
@@ -1188,15 +1197,16 @@ async function portraitFitChecks(page, dir) {
   await page.getByRole("button", { name: "全屏", exact: true }).click();
   await page.waitForFunction(() => document.querySelector(".player-root")?.classList.contains("fs-landscape"));
   await page.waitForTimeout(250);
+  const topToolsBox = await page.locator(".feed-mobile-top-tools").boundingBox();
   const qualityBox = await page.locator(".feed-current-quality").boundingBox();
-  assert(qualityBox, "Quality indicator must be visible with the fullscreen controls");
-  const cleanLock = page.getByRole("button", { name: "锁定屏幕", exact: true });
+  assert(topToolsBox && qualityBox, "Top tools and quality indicator must be visible with the fullscreen controls");
+  const cleanLock = page.locator(".feed-mobile-top-tools").getByRole("button", { name: "锁定屏幕", exact: true });
   await cleanLock.waitFor();
   const cleanBox = await cleanLock.boundingBox();
   await cleanLock.click();
   const unlock = page.getByRole("button", { name: "解锁屏幕", exact: true });
   await page.getByText("已锁定屏幕", { exact: true }).waitFor();
-  assert.equal(await page.locator(".mobile-clean-lock").count(), 0, "Locking must hide the clean lock icon");
+  assert.equal(await page.locator(".feed-mobile-top-tools").count(), 0, "Locking must hide the fullscreen top-right tools");
   assert.equal(await unlock.count(), 0, "Unlock control must stay hidden until the first tap");
   assert.equal(await page.locator(".a-toast").count(), 1, "Locking must show exactly one status toast");
   await page.screenshot({ path: join(dir, "lock-hidden.png") });
@@ -1212,19 +1222,20 @@ async function portraitFitChecks(page, dir) {
   await page.mouse.click(40, 120);
   await unlock.waitFor();
   const unlockBox = await unlock.boundingBox();
-  assert(cleanBox && unlockBox, "Both the clean lock and unlock controls must be measurable");
-  const anchorDelta = Math.hypot(cleanBox.x - unlockBox.x, cleanBox.y - unlockBox.y);
-  assert(anchorDelta < 1, `Clean lock must keep the unlock anchor in rotated fullscreen (delta ${anchorDelta.toFixed(1)}px)`);
+  assert(cleanBox && unlockBox, "Both the fullscreen lock and unlock controls must be measurable");
   const center = box => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  const cleanCenter = center(cleanBox), qualityCenter = center(qualityBox);
-  // After the 90-degree stage rotation, stage Y is the upright X axis.
-  const qualityAlignDelta = Math.abs(cleanCenter.y - qualityCenter.y);
-  assert(qualityAlignDelta < 1, `Lock and quality indicator must share the upright right edge (delta ${qualityAlignDelta.toFixed(1)}px)`);
+  const cleanCenter = center(cleanBox), qualityCenter = center(qualityBox), unlockCenter = center(unlockBox);
+  // After the 90-degree stage rotation, stage top maps to viewport X and stage right maps to viewport bottom (y + height).
+  const rowAlignDelta = Math.abs(cleanCenter.x - qualityCenter.x);
+  assert(rowAlignDelta < 1, `Fullscreen lock and quality button must align on the same top row (delta ${rowAlignDelta.toFixed(1)}px)`);
+  const rightEdgeDelta = Math.abs((topToolsBox.y + topToolsBox.height) - (unlockBox.y + unlockBox.height));
+  assert(rightEdgeDelta < 1, `Fullscreen top tools and unlock button must share the rotated right safe-area edge (delta ${rightEdgeDelta.toFixed(1)}px)`);
+  assert(Math.abs(unlockCenter.x - 390 / 2) < 2, `Unlock button must stay vertically centered in rotated fullscreen (x=${unlockCenter.x.toFixed(1)})`);
   await unlock.click();
   await page.getByText("已解锁", { exact: true }).waitFor();
   await unlock.waitFor({ state: "hidden" });
   assert.equal(await page.locator(".a-toast").count(), 1, "Unlocking must replace the hint instead of stacking");
-  assert.equal(await page.getByRole("button", { name: "锁定屏幕", exact: true }).count(), 1, "Unlock restores the fullscreen controls and their lock entry");
+  assert.equal(await page.locator(".feed-mobile-top-tools").getByRole("button", { name: "锁定屏幕", exact: true }).count(), 1, "Unlock restores the fullscreen top-right lock entry");
   return { viewport: "390x844", portrait_source: "360x640", portrait_object_fit: portrait.objectFit,
     landscape_default_fit: "contain", landscape_toggle: ["contain", "cover", "contain"], floating_fit_rotate: 0 };
 }

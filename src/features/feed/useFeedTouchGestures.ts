@@ -10,7 +10,6 @@ import { resolveFullscreenEpisodeSwipe } from "./fullscreenEpisodeSwipe";
 import type { FeedPanel, PinchState } from "./useFeedViewport";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { tr } from "../../shared/i18n";
-import { usePlaybackWheelGesture, type WheelPlaybackOptions } from "./usePlaybackWheelGesture";
 
 type Args = {
   videoRef: RefObject<VideoHandle | null>;
@@ -21,7 +20,7 @@ type Args = {
   controlsLocked: boolean;
   setControlsLocked: (value: boolean) => void;
   showHoldGuide: boolean;
-  wheelOptions?: WheelPlaybackOptions;
+  holdEnabled: boolean;
   rate: number;
   rotated: boolean;
   fs: boolean;
@@ -50,7 +49,7 @@ type Args = {
 };
 
 export function useFeedTouchGestures({
-  videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, wheelOptions, rate,
+  videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, holdEnabled, rate,
   rotated, fs, clean, setClean, idle, autoIdle, setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap,
   episodesLength, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast,
 }: Args) {
@@ -64,15 +63,6 @@ export function useFeedTouchGestures({
     setControlsLocked(true);
     toast(tr("已锁定屏幕"), "info", "playback-hint");
   };
-  const wheelActive = Boolean(wheelOptions && wheelOptions.enabled !== false);
-  const wheel = usePlaybackWheelGesture(wheelActive ? {
-    ...wheelOptions!,
-    rotated,
-    setRate: value => { setLocked(null); wheelOptions!.setRate(value); },
-    shortcuts: { ...wheelOptions!.shortcuts, lockControls },
-  } : undefined, videoRef, playbackClock, lockedRate || rate, setHoldSpeed, value => setLocked({ playKey, rate: value }));
-  const wheelEnabled = wheelActive && wheelOptions!.slots.some(slot => slot.action !== null);
-  const classicHoldEnabled = Boolean(wheelOptions && wheelOptions.enabled === false);
   const [cue, setCue] = useState<MobileGestureCue | null>(null);
   const cueTimer = useRef<number | undefined>(undefined);
   const [scrub, setScrub] = useState<{ pct: number; target: number } | null>(null);
@@ -83,7 +73,7 @@ export function useFeedTouchGestures({
   const [barPct, setBarPct] = useState<number | null>(null);
   const gesture = useRef<{
     pointerId: number; x: number; y: number; startY: number; t: number; timer: number | null;
-    mode: "idle" | "wheel" | "hold" | "scrub" | "pan"; base: number; width: number; playing: boolean;
+    mode: "idle" | "hold" | "scrub" | "pan"; base: number; width: number; playing: boolean;
     revealOnly: boolean;
     zone: GestureZone; hold: SpeedHold | null; rect: HoldRect; rotation: HoldRotation;
   } | null>(null);
@@ -176,7 +166,6 @@ export function useFeedTouchGestures({
         if (gesture.current.playing && activeRef.current) videoRef.current?.play();
       }
       if (gesture.current?.hold) stopHold();
-      wheel.finish(true);
       gesture.current = null;
       clearTap();
       setZoom((z) => ({ ...z, g: true }));
@@ -195,19 +184,7 @@ export function useFeedTouchGestures({
       zone, hold: null as SpeedHold | null, rect, rotation,
       playing: videoRef.current?.el()?.paused === false,
       revealOnly,
-      timer: wheelEnabled ? window.setTimeout(() => {
-        const cur = gesture.current;
-        if (!cur || cur.pointerId !== pointerId || cur.mode !== "idle" || document.hidden) return;
-        const settled = pointersRef.current.get(pointerId);
-        const startPoint = settled ? { ...point, x: settled.x, y: settled.y } : point;
-        if (!wheel.start(startPoint)) return;
-        cur.x = startPoint.x;
-        cur.y = startPoint.y;
-        cur.mode = "wheel";
-        clearTap();
-        window.clearTimeout(cueTimer.current);
-        setCue(null);
-      }, HOLD_DELAY_MS) : classicHoldEnabled ? window.setTimeout(() => {
+      timer: holdEnabled ? window.setTimeout(() => {
         const cur = gesture.current;
         if (!cur || cur.pointerId !== pointerId || cur.mode !== "idle" || document.hidden) return;
         const handle = videoRef.current;
@@ -248,13 +225,12 @@ export function useFeedTouchGestures({
     if (!g || isDesktop || !pointersRef.current.has(e.pointerId) || g.pointerId !== e.pointerId) return;
     const dx = point.x - g.x, dy = point.y - g.y;
 
-    if (g.mode === "wheel") { wheel.move(point); return; }
     if (g.mode === "hold") {
       if (g.hold) {
         const before = g.hold;
         const hold = moveSpeedHold(before, point, HOLD_SPEED_STEPS.length - 1, true);
         g.hold = hold;
-        if (hold.armed && !before.armed) triggerHaptic("tick");
+        if ((hold.armed && !before.armed) || hold.step !== before.step) triggerHaptic("tick");
         if (hold.step !== before.step || hold.armed !== before.armed) updateHold(hold);
       }
       return;
@@ -306,10 +282,6 @@ export function useFeedTouchGestures({
     }
     window.clearTimeout(g.timer ?? undefined);
     if (cancelled) clearTap();
-    if (g.mode === "wheel") {
-      wheel.finish(cancelled || !active || controlsLocked, e && getHoldPoint(e.clientX, e.clientY, g.rect, g.rotation));
-      return;
-    }
     if (g.mode === "hold") {
       if (!cancelled && e && g.hold && activeRef.current && !controlsLocked && !document.hidden && videoRef.current?.isActive()) {
         const point = getHoldPoint(e.clientX, e.clientY, g.rect, g.rotation);
@@ -415,7 +387,7 @@ export function useFeedTouchGestures({
     };
     // Cancel in-flight touches when their player or geometry becomes stale.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, controlsLocked, showHoldGuide, playKey, playUrl, rotated, fs, wheelEnabled, classicHoldEnabled]);
+  }, [active, controlsLocked, showHoldGuide, playKey, playUrl, rotated, fs, holdEnabled]);
 
   useEffect(() => { setLocked(null); }, [playKey, active]);
 
@@ -474,8 +446,6 @@ export function useFeedTouchGestures({
     zoom,
     setZoom,
     holdSpeed, lockedRate, cue, unlockSpeed,
-    wheelEnabled,
-    wheelDisplay: wheel.display,
     lockControls,
     scrub,
     barRef,

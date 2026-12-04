@@ -11,7 +11,7 @@ import { installFixture } from "./fixtures/app-ui.mjs";
 //   2. PostsPage category fetch error vs real empty + retry (Invariant #1).
 //   3. SourceQuickSwitcher error vs empty + retry + radiogroup arrow/Home/End focus (Invariant #1 + A11y).
 //   4. TvQrSyncModal scan portal focus trap, sibling inertness, focus restore, and triggerTapFocus isolation.
-//   5. PlaybackWheelSettings lostpointercapture cancels drag (does not commit) + window fallback when setPointerCapture throws.
+//   5. PlaybackControlSettings locks 「更多」 non-hideable, toggles screen buttons, applies minimal preset, and restores all.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let vite;
 let browser;
@@ -261,73 +261,30 @@ try {
   assert.equal(restoredState.shellInert, false, "closing scan portal must un-inert background shell");
   assert.equal(restoredState.activeTestId, "outside-trigger", "closing scan portal must restore focus to trigger");
 
-  // 5. PlaybackWheelSettings lostpointercapture cancel + window fallback when setPointerCapture throws
-  await page.click('[data-testid="scene-wheel"]');
-  await page.getByRole("button", { name: /自定义播放轮盘/ }).click();
-  await page.locator(".ios-wheel-settings-boundary").waitFor({ timeout: 5000 });
+  // 5. PlaybackControlSettings locks 「更多」 non-hideable across platforms, toggles screen buttons, and restores all
+  await page.click('[data-testid="scene-controls"]');
+  await page.locator('[data-playback-control-id="settings"]').waitFor({ timeout: 5000 });
 
-  const readAngle = () => page.locator(".ios-wheel-settings-fields .ios-settings-slider-heading span").first().textContent();
-  const initialAngle = await readAngle();
+  const settingsToggle = page.locator('[data-playback-control-id="settings"]').getByRole("switch");
+  assert.equal(await settingsToggle.getAttribute("aria-checked"), "true", "「更多」 must stay checked");
+  assert.equal(await settingsToggle.isDisabled(), true, "「更多」 toggle must be disabled so users cannot hide it");
 
-  const lostCaptureResult = await page.evaluate(async () => {
-    const dial = document.querySelector(".ios-wheel-settings-dial");
-    const boundary = document.querySelector(".ios-wheel-settings-boundary");
-    const dialRect = dial.getBoundingClientRect();
-    const cx = dialRect.left + dialRect.width / 2;
-    const cy = dialRect.top + dialRect.height / 2;
-    const bRect = boundary.getBoundingClientRect();
-    const bx = bRect.left + bRect.width / 2;
-    const by = bRect.top + bRect.height / 2;
-    const radius = Math.hypot(bx - cx, by - cy) || 60;
-    const startRad = Math.atan2(bx - cx, cy - by);
-    const movedRad = startRad + (32 * Math.PI) / 180;
-    const mx = cx + radius * Math.sin(movedRad);
-    const my = cy - radius * Math.cos(movedRad);
+  const likeToggle = page.locator('[data-playback-control-id="like"]').getByRole("switch");
+  assert.equal(await likeToggle.getAttribute("aria-checked"), "true");
+  await likeToggle.click();
+  assert.equal(await likeToggle.getAttribute("aria-checked"), "false");
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("hghubx_app_v1") || "{}").hiddenPlaybackButtons?.includes("like"));
 
-    boundary.setPointerCapture = () => {};
-    boundary.releasePointerCapture = () => {};
-    boundary.hasPointerCapture = () => true;
-
-    boundary.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 7, isPrimary: true, button: 0, clientX: bx, clientY: by, bubbles: true }));
-    boundary.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, isPrimary: true, button: 0, clientX: mx, clientY: my, bubbles: true }));
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const duringDrag = document.querySelector(".ios-wheel-settings-fields .ios-settings-slider-heading span")?.textContent;
-    boundary.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 7, bubbles: true }));
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const afterLost = document.querySelector(".ios-wheel-settings-fields .ios-settings-slider-heading span")?.textContent;
-    return { duringDrag, afterLost };
+  await page.getByRole("button", { name: "极简画面", exact: true }).click();
+  await page.waitForFunction(() => {
+    const hidden = JSON.parse(localStorage.getItem("hghubx_app_v1") || "{}").hiddenPlaybackButtons || [];
+    return hidden.includes("mute") && hidden.includes("lockControls") && !hidden.includes("fullscreen") && !hidden.includes("settings");
   });
-  assert.notEqual(lostCaptureResult.duringDrag, initialAngle, "boundary drag should update preview angle");
-  assert.equal(lostCaptureResult.afterLost, initialAngle, "lostpointercapture must cancel drag instead of committing");
+  assert.equal(await settingsToggle.getAttribute("aria-checked"), "true", "Minimal preset must keep 「更多」 visible");
 
-  // Window pointer fallback when setPointerCapture throws
-  const fallbackResult = await page.evaluate(async () => {
-    const dial = document.querySelector(".ios-wheel-settings-dial");
-    const boundary = document.querySelector(".ios-wheel-settings-boundary");
-    const dialRect = dial.getBoundingClientRect();
-    const cx = dialRect.left + dialRect.width / 2;
-    const cy = dialRect.top + dialRect.height / 2;
-    const bRect = boundary.getBoundingClientRect();
-    const bx = bRect.left + bRect.width / 2;
-    const by = bRect.top + bRect.height / 2;
-    const radius = Math.hypot(bx - cx, by - cy) || 60;
-    const startRad = Math.atan2(bx - cx, cy - by);
-    const movedRad = startRad + (30 * Math.PI) / 180;
-    const mx = cx + radius * Math.sin(movedRad);
-    const my = cy - radius * Math.cos(movedRad);
-
-    boundary.setPointerCapture = () => { throw new DOMException("unsupported", "NotSupportedError"); };
-    boundary.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 9, isPrimary: true, button: 0, clientX: bx, clientY: by, bubbles: true }));
-    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 9, isPrimary: true, button: 0, clientX: mx, clientY: my, bubbles: true }));
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const duringFallback = document.querySelector(".ios-wheel-settings-fields .ios-settings-slider-heading span")?.textContent;
-    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9, isPrimary: true, button: 0, clientX: mx, clientY: my, bubbles: true }));
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const afterCommit = document.querySelector(".ios-wheel-settings-fields .ios-settings-slider-heading span")?.textContent;
-    return { duringFallback, afterCommit };
-  });
-  assert.notEqual(fallbackResult.duringFallback, initialAngle, "window pointer fallback should move boundary when setPointerCapture throws");
-  assert.equal(fallbackResult.afterCommit, fallbackResult.duringFallback, "window pointerup should commit fallback drag");
+  await page.getByRole("button", { name: "恢复画面按钮", exact: true }).click();
+  await page.waitForFunction(() => (JSON.parse(localStorage.getItem("hghubx_app_v1") || "{}").hiddenPlaybackButtons || []).length === 0);
+  assert.equal(await likeToggle.getAttribute("aria-checked"), "true");
 
   assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
   console.log("ui-resilience: ok (5/5 contracts passed)");

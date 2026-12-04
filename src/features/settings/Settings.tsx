@@ -49,7 +49,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
   const [localeBusy, setLocaleBusy] = useState(false);
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, playbackWheelEnabled, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, hiddenPlaybackButtons, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -306,7 +306,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             <IdleControlsSetting />
           </>)}
 
-          {isMobile && section("controls", <ISettings size={16} />, playbackWheelEnabled ? tr("播放轮盘") : tr("长按调速"), <PlaybackControlSettings />)}
+          {isMobile && section("controls", <ISettings size={16} />, hiddenPlaybackButtons.length > 0 ? tr("已隐藏 {0} 个", hiddenPlaybackButtons.length) : tr("全部显示"), <PlaybackControlSettings />)}
 
           {section("content", <IFilter size={16} />, contentSummary, <ContentPreferencesSettings />)}
 

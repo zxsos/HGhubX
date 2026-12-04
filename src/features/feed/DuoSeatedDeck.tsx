@@ -3,7 +3,7 @@ import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { fmtTime } from "../../shared/api/api";
 import { PlaybackProgress, PlaybackTime, type PlaybackClock, type VideoHandle } from "../playback";
-import { IBoltF, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBoltF, IMore, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { DuoSeatedDeckContext } from "./fsIdle";
 
@@ -24,6 +24,7 @@ type Props = {
   onUnlockSpeed: () => void;
   muted: boolean;
   setMuted: (v: boolean) => void;
+  onOpenMore?: () => void;
   activePct: number | null;
   scrubbing: boolean;
   onBarDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
@@ -53,7 +54,7 @@ function DeckFallback() {
 export function DuoSeatedDeck({
   topStageHeight, hingeGap,
   videoRef, barRef, playbackClock, paused, duration, rate, effRate, setRate, onUnlockSpeed,
-  muted, setMuted, activePct, scrubbing, onBarDown, onBarMove, onBarUp,
+  muted, setMuted, onOpenMore, activePct, scrubbing, onBarDown, onBarMove, onBarUp,
   canEpisodes, canComments, canArticle = false, hasMedia = true,
   requestedTab = null, onRequestConsumed, onTabChange,
   renderDetail, renderEpisodes, renderComments, renderArticle,
@@ -144,6 +145,12 @@ export function DuoSeatedDeck({
                   onClick={() => setMuted(!muted)} className="duo-seated-btn pressable">
                   {muted ? <IVolMute size={15} /> : <IVol size={15} />}
                 </Button>
+                {onOpenMore && (
+                  <Button type="button" aria-label={tr("更多播放设置")}
+                    onClick={onOpenMore} className="duo-seated-btn pressable">
+                    <IMore size={16} />
+                  </Button>
+                )}
               </div>
             )}
             {availableTabs.length > 1 && (

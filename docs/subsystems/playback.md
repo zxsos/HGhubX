@@ -127,36 +127,18 @@
   落到空白首屏或切到别的剧（#180、#270）。移动端 Feed 底部信息容器保持 `pointer-events: none`
   （仅对详情按钮与进度条显式开启命中），避免跨宽布局盒遮挡右侧操作栏（如「全屏」）与画面手势。
 - 移动端 Feed 的双击手势按可见画面分三区：左右各占 30%，中间占 40%。同区双击左／右各后退／前进 10 秒，
-  不跨集；双击中间切换播放和暂停。移动端默认开启「播放轮盘」（`playbackWheelEnabled`，默认 `true`，可在「设置 → 播放控件」关闭）：开启时，在播放画面长按 280 毫秒只唤出轮盘，不改变倍速，覆盖竖屏、原生横屏和 CSS 旋转全屏；关闭后退回 3.3.1 操作体验——播放画面长按 280 毫秒直接以临时倍速（`1.5× / 2× / 2.5× / 3×`，基准倍速 ≥2× 从 `2.5×` 起、否则从 `2×` 起）加速播放、左右滑动调档、上滑至顶部 36% 锁定区松手锁定（滑出松手恢复原速，暂停态与已锁定时不重复触发），并恢复全部画面按钮显示（保留原有隐藏配置以便重新开启轮盘时恢复），首次播放手势引导同步切回「长按加速，左右滑调速，上滑锁定」。
-  唤出时由 [`playbackWheelLayout.ts`](../../src/shared/model/playbackWheelLayout.ts) 按当前播放舞台尺寸（含首页底栏 `bottomInset`、Duo 停靠／半折裁剪与 `.fs-landscape` 旋转安全区）及偏好直径（`playbackWheelSize`，180–276px，默认 240px）统一按边缘自适应形态展开（已取消边缘展开自定义开关，旧 `clamp` 记录也归一为 `adaptive`）：画面中央与中度靠边以手指为圆心保持 360° 整圆并平滑缩盘至最低 172px；单边贴边切换为以手指为圆心向屏内展开的 180° 半圆弧；贴角切换为向屏内展开的 90° 角扇形（超过 4 个动作时自动分为内弧单次动作 + 外弧连续调节区／其余动作的双弧结构，带径向防抖与边缘 18° 容错）。选中扇瓣内侧随手指方位显示进度光点并同步外弧锁入进度。
-  抬手前可拖动选择（带 3.5° 边界防抖）。回中心松手取消，单项动作在松手时执行（仅动作实际可执行或数值变化时触发中等确认震感，确认震感不受节流丢弃）。选中音量、进度或倍速区后继续拖动，进入区的位移不计入调节。
-  音量从静音态拖动时以 0% 为起点平滑渐变（取消恢复原静音与音量），到达 0%/100% 边界立即重锚以消除折返空程。进度左右拖动预览，松手提交。
-  调节浮标受水平安全区与单行宽度约束，靠近顶部安全区或顶栏时自动翻转到轮盘下方避让手指与顶栏。
-  锁定屏幕、打开面板、切换视频、转屏、窗口失焦（`blur`）或第二指开始缩放时结束当前轮盘手势，单指手势与 `onMove` 按 `pointerId` 隔离。普通纵滑、横拖、双击与双指缩放继续沿用原有规则。
-  移动端（Android 与 iOS）均可在「设置 → 播放控件」开关「播放轮盘」（默认开启；关闭后隐藏自定义入口与画面按钮列表并恢复完整画面按钮），开启后可进入「自定义播放轮盘」编辑轮盘：横竖屏默认联动（同一份配置），打开「横竖屏分开设置」后才出现竖屏／横屏切换并分别编辑；关闭该开关时横屏回到竖屏配置。设置页（[`PlaybackWheelSettings`](../../src/features/settings/PlaybackWheelSettings.tsx)）支持在「整圆／贴边／贴角／试划」四种预览形态间切换（含贴边四向与贴角四位预览，以及复用真实自适应布局引擎的交互试划台），并提供 8 格快捷分区条（图标＋动作名）直接切换任意已绑定或留空分区；直接读写 store（打开不写盘、拖动结束后提交并钳制边界抓手超调），已绑定扇区提供无障碍按钮与键盘焦点支持，留空方位点击轮盘外缘的「+」标记或快捷分区条即可重新绑定。轮盘分界抓手拖动内置 8 CSS 像素圆心死区避免近圆心角度跳变；`setPointerCapture` 抛错时降级挂载 `window` 级指针监听完成拖动，捕获路径上收到 `onLostPointerCapture` 按取消处理（不提交半途偏移），并在关闭、切页、卸载或窗口 `pointerup`/`pointercancel` 时统一释放捕获并清理抓手与「区域大小 / 轮盘大小 / 轮盘透明度」滑杆拖拽状态。留空区域或新增动作经 `setWheelSlotAction` 按比例吸收／分配并清理失效边界；拖动分界抓手或操作「区域大小」滑杆时，3 个及以上区域按 24°–180° 上限水满再分配，2 个区域可在 24°–336° 对称调整。「恢复等分」按当前有效区域数平均 360°，四个区域始终为 90°（25%）。可配置「轮盘大小」（180–276px，默认 240px），边缘展开固定默认自适应。[`PlaybackControlSettings`](../../src/features/settings/PlaybackControlSettings.tsx) 中的「画面按钮」显隐列表与「恢复画面按钮」仅在 Android 平台（`platform === "android"`）显示，点赞、收藏、评论、静音、选集、上下划切集、全屏等画面按钮可分别设置为仅保留画面、仅放入轮盘、两者同时保留或两处都隐藏。
-  横竖屏分开设置后，「画面按钮」分别显示两个方向的轮盘配置数量。升级前已经不同的横竖屏布局会保留为分开设置。
-  全部留空时关闭轮盘，长按不触发其它动作；旧版锁定倍率的位置留空，旧「临时倍速」绑定转成「倍速区」；已下架的切集区、上一集、下一集、播放／暂停在旧配置里按留空迁移。即使隐藏全屏切换按钮，仍可使用顶部「返回」退出全屏。
-  设置和播放共用[玻璃轮盘](../../src/features/playback/PlaybackWheelDial.tsx)的轮廓、动作图标和边界：连续调节区在外弧带强调描边，播放选区时内圈随手指方位显示方向指示点。可预览「轮盘透明度」（0%–100%，默认 70%，只影响玻璃、保留字和图标）并单独设置「轮盘震感」（跟随应用／关／轻／中／强），修改后自动保存。轮盘唤出、切换扇区、进入调节区和倍速换档有节制地反馈，不改变其他播放手势或按钮的全局震感。播放画面上的轮盘不截获触摸。
-  轮盘文字使用实心字与原生单层柔影（不使用易在 Android WebView 发糊的 `drop-shadow`）；深色与浅色主题选中态保持高对比填充与主题反色，透明度变量由脚本预计算为纯数值以兼容旧版 WebView／SVG 引擎；高透明度（>55%）下外环、花瓣细边与连续区珊瑚弧保留可读轮廓下限，同时在未选中图标文字及中轴下方渐入无边框柔焦径向衬底以保证亮／暗画面均可清晰辨识；支持 `prefers-reduced-transparency` 与 `prefers-contrast`；Android 播放页（`.plat-android .player-root`）遵循 #240 禁用压在硬件视频层上的 `backdrop-filter` 改用半透明纯色底。动作图标沿用同一区域的文字色，不使用模糊投影；
-  透明度达到 90% 时仅保留不模糊的细边，避免图标融进画面。
-  调节胶囊已有深色底，数值和提示不叠字影。
-  可用动作与留空分区由[轮盘模型](../../src/shared/model/playbackWheel.ts)和[触摸手势](../../src/features/feed/usePlaybackWheelGesture.ts)管理。
-- 在轮盘内拖进「倍速区」后从当前倍速开始，按住期间作为临时倍速预览。不松手向右滑加档、向左滑减档，
-  横向越过 18 CSS 像素的缓冲后，每 28 CSS 像素换一档；横向为主的斜滑也可换档，并在转向时重置低点基线，避免横滑略微擦过 36% 边线就误触发锁定。
-  反向滑动超过防抖阈值后，从转向点重新计算换档位移，不必先退回上一次换档位置。
-  锁定区固定为可见播放面顶部 36% 的全宽区域，以上下方向相对播放器为准，不随手指移动。
-  进入倍速区后，从下方主动上滑（至少向上抬升 22 CSS 像素且保持明显向上趋势）进入锁定区才进入待锁定状态并固定当前档位；若进入倍速区时指尖已在锁定区内，
-  须再主动向上移约 15 CSS 像素且明显朝上。**未上滑至待锁定态时松手一律恢复原倍速，不会误锁或改写基准倍速**；待锁时松手点仍在区内且档位有效才锁定为当前视频锁定倍速，滑出后直接松手恢复原倍速。
-  调速与待锁定状态使用同一个半透明胶囊显示，不增加全屏遮罩或模糊；
-  它始终位于播放画面的上方中央、现有顶部控件下方，竖屏、系统横屏和 CSS 旋转回退使用一致的画面相对位置，
-  安全区随播放器方向换算。锁定区仍按画面范围命中，无需对准提示胶囊。
-  锁定后胶囊保留在同一位置，可点击范围宽、高均不少于 44 CSS 像素。
-  点击锁定倍速胶囊、另选倍速、切换条目或离开播放器会解除锁定。移动播放画面从手指按下起使用
-  `touch-action: none`，不让原生滚动接管正在调速的触摸；进入倍速区后，同一指触的纵向移动只用于倍速锁定。
-  未进入长按时，横向拖进度和双指缩放不变；普通纵划在松手时按原规则切集或平滑切到相邻视频。
-  CSS 旋转舞台（`.fs-landscape`）上的分区和滑动判定统一经 `getHoldPoint` 换算到播放器坐标
-  （rotate(90deg)：播放器 x=屏幕 dy、y=屏幕 -dx），真实横屏直接使用播放器坐标；转屏取消未完成的手势。
-  首次播放时显示一次「播放手势」引导。
+  不跨集；双击中间切换播放和暂停。全移动端（`isMobile`：Android、iOS 与非 PC HarmonyOS）统一采用全屏直达长按调速（已移除播放轮盘）：
+  在播放画面任意位置长按 280 毫秒（0 像素拖动）立即以临时倍速（`1.5× / 2× / 2.5× / 3×`，基准倍速 ≥2× 从 `2.5×` 起、否则从 `2×` 起）加速播放，覆盖竖屏、原生横屏与 CSS 旋转全屏（暂停态与已锁定时不重复触发）。
+  不松手向右滑加档、向左滑减档，每 28 CSS 像素换一档；横向为主的斜滑也可换档，并在转向时重置低点基线，避免横滑略微擦过锁定线就误触发锁定。反向滑动超过防抖阈值后，从转向点重新计算换档位移，不必先退回上一次换档位置。
+  锁定支持两条路径：顶部 36% 锁定区（从下方主动上滑 ≥22 CSS 像素进入锁定区，或在锁定区内起手后陡峭上滑 ≥15 CSS 像素），以及单手友好的相对上滑（任意位置从低点相对上滑 ≥64 CSS 像素且纵向为主）。**未进入待锁态时松手一律恢复原倍速，不会误锁或改写基准倍速**；待锁后向下回拉 ≥24 CSS 像素并离开顶部锁定区立即取消待锁且不换档，松手恢复原倍速；待锁态松手才锁定为当前视频锁定倍速。
+  调速与待锁定状态使用同一个半透明胶囊显示，不增加全屏遮罩或模糊；它始终位于播放画面的上方中央、现有顶部控件下方，竖屏、系统横屏和 CSS 旋转回退使用一致的画面相对位置，安全区随播放器方向换算。锁定后胶囊保留在同一位置，可点击范围宽、高均不少于 44 CSS 像素；点击锁定倍速胶囊、另选倍速、切换条目或离开播放器会解除锁定。
+  移动播放画面从手指按下起使用 `touch-action: none`，不让原生滚动接管正在调速的触摸；未进入长按时，横向拖进度、双指缩放与普通纵划切集／切剧继续沿用原有规则。CSS 旋转舞台（`.fs-landscape`）上的分区和滑动判定统一经 `getHoldPoint` 换算到播放器坐标（rotate(90deg)：播放器 x=屏幕 dy、y=屏幕 -dx），真实横屏直接使用播放器坐标；转屏、失焦或双指接入取消未完成的手势。首次播放时显示一次「播放手势」引导（提示「长按加速，左右滑调速，上滑锁定」）。
+- 移动端播放 HUD 入口与快捷控制中心（Android、iOS、非 PC HarmonyOS 保持一致）：
+  - 顶部右侧 [`FeedMobileTopTools`](../../src/features/feed/FeedPlayerShellChrome.tsx) 的 `HD`/`SD` 徽章在存在可用 HEVC 流且与标准流不同时可直接点击切换 `preferHevc`；全屏顶部右侧补齐「静音」「锁定屏幕」（受画面按钮显隐控制）与常驻「更多（···）」，全屏左上角标题与集数胶囊可点击分别直达「详情」与「选集」抽屉（清屏侧边浮锁 `.mobile-clean-lock` 仅保留在非全屏清屏态，避免全屏重复）。
+  - [`DuoSeatedDeck`](../../src/features/feed/DuoSeatedDeck.tsx) 坐姿半折控制栏在有媒体时补齐「更多（···）」入口。
+  - [`PlaybackSettingsPanel`](../../src/features/feed/PlaybackSettingsPanel.tsx)（「更多」）分为上下两段：上方 4 列快捷操作磁贴按当前视频源 `capabilities` 与上下文动态筛选，提供「静音」「锁定屏幕」（非全屏竖屏无需先清屏即可直达）「收藏」「点赞」「评论」「划切集」「选集」「重播本集」（若用户在画面按钮中隐藏了「全屏」，也会自动补入「全屏／退出全屏」磁贴），不渲染 iOS 失效的软件音量滑杆；下方提供「优先高清」、适用场景下的「画面尺寸」与完整 `0.5×`–`3×` 倍速选择。
+  - 全移动端均可在「设置 → 播放控件」（[`PlaybackControlSettings`](../../src/features/settings/PlaybackControlSettings.tsx)）独立显示或隐藏点赞、收藏、评论、选集、静音、上下划切集、全屏、倍速、锁定屏幕等画面按钮，并提供「极简画面」预设与「恢复画面按钮」一键恢复；「更多」（`settings`）在界面与存储归一化（[`playbackControls.ts`](../../src/shared/model/playbackControls.ts)）双向锁死为常驻不可隐藏，确保隐藏画面按钮后始终可从「更多」快捷控制中心触发。
+  - 移动端 `<video>.volume` 在 [`VideoSurface`](../../src/features/playback/VideoSurface.tsx)、[`Feed`](../../src/features/feed/Feed.tsx) 与 [`Posts`](../../src/features/posts/Posts.tsx) 与桌面持久化 `volume` 解耦，固定使用 `1.0` 软件增益并配合 `muted` 开关与系统硬件音量键，避免旧版遗留低音量值导致移动端静音孤儿态。
 - 移动端/平板横屏全屏仅在播放页活跃期间由竖屏真实旋转至横屏时自动触发（横屏旋回竖屏自动退出；过滤输入法导致的纯高度收缩）；横屏冷启动、从其他页面切回首页或点开视频时仅同步视口方向基线而不默认进全屏，退出全屏时也仅在进入时曾主动旋转竖屏的情况下才恢复竖屏方向（`useFeedViewport.ts` / `useFsOrientation.ts` / `mobileOrientation.ts`）。`useFeedViewport` 联合监听 `resize`、`orientationchange`、`visualViewport.resize` 与 `matchMedia("(orientation: landscape)")`，在旋转／形态切换期短暂暂停列表 `scroll-snap` 与面板位置过渡（`data-orient-transition`）并以 `useLayoutEffect` 在绘制前结合 `ResizeObserver` 立即按 `idxRef.current * clientHeight`（全屏为 `0`）重锚 `scrollTop`，绝不在旋转回调中用 `scrollTop / clientHeight` 反算 `index`，防止非首条视频自动或手动切横屏时跳到其他视频或产生布局撕裂（#337）；同时 `!active` 时仅更新视口尺寸基线并早退而不改写 `panel`/`fs` 或触发 `keepAlive`，退出全屏后阻断横屏态 `coalescedMediaFlip` 并在存在 `__HG_ANDROID__.setOrientation` 桥接时于短暂退出窗口内抑制 450ms 传感器回弹重入（不影响非 Android 端正常旋转）。内嵌播放器 [`useInlinePlayerFullscreen.tsx`](../../src/features/playback/useInlinePlayerFullscreen.tsx) 将沉浸/方向会话生命周期（`[full]`）与元数据方向请求（`[full, src, videoRef]`）拆离，使 `scopeKey` 稳定的分段 `src` 切换不退出全屏或重置方向，且当前已为横屏视口时不向平板/折叠屏发起 `setMobileOrientation(true/false)`。iOS 端在自动识别到 iPhone Duo 后（[`iosDuo.ts`](../../src/shared/lib/iosDuo.ts) / [`DuoSeatedDeck.tsx`](../../src/features/feed/DuoSeatedDeck.tsx)），外屏展开至 7.58" 内屏或内屏横竖转屏不强制锁全屏、事件回调与 effect 同步维护 `lastDuoRef` 并确保由内屏（含 `inner-port`）合盖回外屏时显式退出全屏（`setFs(false)`）且收起停靠面板、复用同一 `<video>` 不断流；内屏全开打开「详情／选集／评论／图文」右侧停靠约 1/3、书本半折（`horizontal-viewport-segments: 2`）扩宽至 1/2 对齐中折痕；坐姿半折（`vertical-viewport-segments: 2`）切为上半屏纯视频＋下半屏深色播控与面板台（`.duo-seated-deck` 在浅色主题下保留深色语义、玻璃与 `.article-body` 变量集，支持无视频图文帖查看与详情 tab 触发 `api.related(curId)`）。
 - Duo 内屏的右侧面板保持固定内容宽度，开合与视频区域同步（左侧舞台 `.feed-left-stage` 置 `--feed-sar: 0px`，`.feed-mobile-top-tools` 保留在 `inert={controlsLocked}` 之外并贴左侧舞台右上角避开侧栏与折痕）；收起时内容随面板退场，但立即停止接收点按和返回操作。旋转或开启系统「减少动态效果」时不播放侧栏过渡。「更多」中的「播放设置」仍是独立弹层，避开系统安全区与侧栏，书本半折时留在折痕右侧；窄栏中的「画面尺寸」可换行，设置列表可滚动。
 - Duo 原生折痕区域优先于 WebKit 信号。横向折痕启用上屏视频和下屏播控，竖向折痕保留左右布局；画面和控件使用折痕的实际边界。iOS 开启「播放诊断日志」后，前台播放心跳额外记录视频帧提交、解码（若系统提供）与掉帧计数；布局日志记录 Duo 姿态。帧回调只能证明视频帧已提交给合成器，最终画面以真机录屏为准。
@@ -206,7 +188,7 @@ pnpm test:playback --scenarios seek,legacy,lifecycle,gesture,proxy,portrait-fit,
 pnpm test:playback --scenarios fullscreen-identity
 pnpm test:playback --scenarios super-resolution,super-resolution-2x,super-resolution-detail
 node scripts/test-picture-enhancement.mjs
-node scripts/test-playback-wheel.mjs
+pnpm test:home-controls
 pnpm test:ui-resilience
 node scripts/test-ios-native-media.mjs
 node scripts/test-mobile-orientation.mjs
@@ -217,8 +199,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 `pnpm test:playback` 使用本地 HLS fixture，需要 FFmpeg 和 Chromium；它不能替代
 iOS WKWebView、Android WebView、Linux GStreamer 的实机矩阵。`test:ios-native-media`
 检查前端传输契约，不证明真机 AVFoundation 已通过。上述命令是验证入口，不代表本轮已经运行。
-现有 [`gesture` 场景](../../scripts/test-playback.mjs) 通过 Chromium 触摸输入检查长按只唤出轮盘、进入倍速区后上滑不误切剧、
-横向为主的斜滑加档、反向降档、滑出待锁区后松手恢复原速，以及在区内松手才锁定。
+现有 [`gesture` 场景](../../scripts/test-playback.mjs) 通过 Chromium 触摸输入检查全屏直达长按 280ms 零位移进入 2×、
+横向为主的斜滑加档与反向降档、顶部 36% 锁定区与单手相对上滑 ≥64px 待锁及向下回拉取消、以及在锁定态松手才锁定。
 `fullscreen-identity` 属于标准版 CI 核心分片：从第 2 条视频验证手动全屏前的过时滚动偏移、
 CSS 横屏到系统横屏、自动旋转回合和退出时的列表重锚；Windows 分支验证窗口全屏调用、
 活动条目的可见性与全屏合成样式，不验证 WebView2 硬件叠加层。

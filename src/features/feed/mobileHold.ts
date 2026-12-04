@@ -9,6 +9,8 @@ const LOCK_RETREAT_PX = 14;
 const LOCK_APPROACH_SIDE_PX = 88;
 const LOCK_ZONE_FRACTION = .36;
 const LOCK_IN_ZONE_TRAVEL_PX = 15;
+const LOCK_RELATIVE_LIFT_PX = 64;
+const LOCK_DISARM_DROP_PX = 24;
 export const SIDE_ZONE_FRACTION = 0.30;
 export type GestureZone = "left" | "center" | "right";
 export type MobileGestureCue =
@@ -24,6 +26,7 @@ export type SpeedHold = {
   lowPoint: { x: number; y: number };
   approachingLock: boolean;
   armed: boolean;
+  armedPeakY: number | null;
 };
 
 export type HoldRotation = 0 | 90;
@@ -60,6 +63,7 @@ export function startSpeedHold(point: HoldPoint, step: number): SpeedHold {
     lowPoint: { x: point.x, y: point.y },
     approachingLock: false,
     armed: false,
+    armedPeakY: null,
   };
 }
 
@@ -87,19 +91,28 @@ export function moveSpeedHold(
   canTune: boolean,
   notchPx = HOLD_SPEED_NOTCH_PX,
 ): SpeedHold {
+  const inBounds = point.width > 0 && point.height > 0 && point.x >= 0 && point.x <= point.width && point.y >= 0;
   const boundary = point.height * LOCK_ZONE_FRACTION;
-  const inUpperZone = point.width > 0 && point.height > 0 && point.x >= 0 && point.x <= point.width
-    && point.y >= 0 && point.y <= boundary;
+  const inUpperZone = inBounds && point.y <= boundary;
   const lowPoint = point.y > hold.lowPoint.y ? { x: point.x, y: point.y } : hold.lowPoint;
   const upFromLow = lowPoint.y - point.y;
   const dxFromLow = Math.abs(point.x - lowPoint.x);
-  // Entering from below still requires a real upward lift (preventing horizontal drags that graze the 36% line
-  // from arming lock); holds begun inside the upper zone require an intentional steep upward stroke.
+  // Top 36% lock zone stays active; lower-screen holds can also arm with a >= 64px
+  // one-handed upward lift, while dropping >= 24px from peak cleanly disarms.
   const crossedUpFromBelow = lowPoint.y > boundary
     && upFromLow >= LOCK_APPROACH_PX
     && upFromLow >= dxFromLow * 0.6;
   const liftedInsideZone = upFromLow >= LOCK_IN_ZONE_TRAVEL_PX && upFromLow >= dxFromLow * 1.2;
-  const armed = inUpperZone && (hold.armed || crossedUpFromBelow || liftedInsideZone);
+  const liftedRelative = inBounds && upFromLow >= LOCK_RELATIVE_LIFT_PX && upFromLow >= dxFromLow * 0.9;
+  const newlyArmed = (inUpperZone && (crossedUpFromBelow || liftedInsideZone)) || liftedRelative;
+  const peakY = hold.armed ? Math.min(hold.armedPeakY ?? point.y, point.y) : null;
+  const dropFromPeak = peakY !== null ? point.y - peakY : 0;
+  const staysArmed = hold.armed && inBounds && (
+    inUpperZone
+    || (upFromLow >= LOCK_RELATIVE_LIFT_PX - LOCK_RETREAT_PX && dropFromPeak < LOCK_DISARM_DROP_PX)
+  );
+  const armed = staysArmed || (!hold.armed && newlyArmed);
+  const armedPeakY = armed ? Math.min(peakY ?? point.y, point.y) : null;
   const dx = point.x - hold.laneX;
   const rise = hold.laneY - point.y;
   const approachingLock = armed || (!hold.armed && (hold.approachingLock
@@ -107,8 +120,8 @@ export function moveSpeedHold(
     : rise >= LOCK_APPROACH_PX && rise >= Math.abs(dx) * 1.2));
   if (approachingLock) {
     // An upward approach freezes the selected rate but never changes the area's geometry.
-    return hold.approachingLock && armed === hold.armed && lowPoint === hold.lowPoint
-      ? hold : { ...hold, lowPoint, approachingLock: true, armed };
+    return hold.approachingLock && armed === hold.armed && armedPeakY === hold.armedPeakY && lowPoint === hold.lowPoint
+      ? hold : { ...hold, lowPoint, approachingLock: true, armed, armedPeakY };
   }
 
   // A retreat cancels the lock and starts a fresh horizontal move.
@@ -127,5 +140,6 @@ export function moveSpeedHold(
     lowPoint: steer ? { x: point.x, y: point.y } : lowPoint,
     approachingLock: false,
     armed: false,
+    armedPeakY: null,
   };
 }

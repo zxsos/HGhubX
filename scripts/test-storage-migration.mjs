@@ -15,11 +15,8 @@ const state = {
   searchHist: ["保留搜索记录"], volume: 0.42, muted: false,
   muteOnStartup: false, swipeEp: false, preferHevc: true,
 };
-// Migration fills the fields omitted by the old seed. 倍速区固定在左上锚点；
-// 已下架的切集区/播放暂停在旧配置里按留空迁移。
-const playbackWheel = ["volume", "favorite", "seek", "lockControls", "mute", "clean", null, "rate"]
-  .map(action => ({ action, weight: 1 }));
-const migrated = { ...state, balanceVolume: false, fsIdleSecs: 3, idleControlsTransparency: 60, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard", skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, oledGuard: false, playbackWheelEnabled: true, playbackWheel, playbackWheelLandscape: playbackWheel, playbackWheelSplit: false, hiddenPlaybackButtons: [], playbackWheelTransparency: 70, playbackWheelHaptics: "app", playbackWheelSize: 240, playbackWheelEdgeMode: "adaptive" };
+// Migration fills the fields omitted by the old seed.
+const migrated = { ...state, balanceVolume: false, fsIdleSecs: 3, idleControlsTransparency: 60, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard", skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, hiddenPlaybackButtons: [], oledGuard: false };
 const oldData = {
   hghub_app_v1: JSON.stringify(state), hghub_swipe_ep_v2: "1", hghub_theme: "light",
 };
@@ -102,17 +99,33 @@ try {
     console.log("PASS: legacy data, swipe opt-out, adaptive and explicit appearance survive migration and restart");
   }
   {
-    const newer = { ...migrated, favs: [99], history: [], playbackWheelSplit: true,
-      playbackWheel: playbackWheel.map(slot => slot.action === "rate" ? { action: "holdRate", weight: 1.25, boundary: { next: 0, end: 337.5 } } : slot),
-      playbackWheelLandscape: playbackWheel.map(() => ({ action: null, weight: 1 })),
+    // Legacy wheel fields are dropped cleanly on upgrade, and non-hideable `settings` plus unknown IDs
+    // are stripped from hiddenPlaybackButtons so users can never be locked out of 「更多」.
+    const legacyWithWheel = {
+      ...migrated,
+      favs: [99],
+      history: [],
+      hiddenPlaybackButtons: ["like", "settings", "nonexistent", "like"],
+      playbackWheelEnabled: true,
+      playbackWheel: [{ action: "rate", weight: 1 }],
+      playbackWheelLandscape: [{ action: null, weight: 1 }],
+      playbackWheelSplit: true,
+      playbackWheelTransparency: 55,
+      playbackWheelHaptics: "strong",
+      playbackWheelSize: 240,
+      playbackWheelEdgeMode: "adaptive",
     };
-    const { context, page } = await open({ ...oldData, hghubx_app_v1: JSON.stringify(newer), hghubx_theme: "dark", hghubx_swipe_ep_v2: "1" });
-    const normalized = { ...newer, playbackWheel: newer.playbackWheel.map(slot => slot.action === "holdRate" ? { ...slot, action: "rate" } : slot) };
+    const { context, page } = await open({ ...oldData, hghubx_app_v1: JSON.stringify(legacyWithWheel), hghubx_theme: "dark", hghubx_swipe_ep_v2: "1" });
+    const normalized = { ...migrated, favs: [99], history: [], hiddenPlaybackButtons: ["like"] };
     assert.deepEqual(await snapshot(page), { ...normalized, theme: "dark" });
     assert.equal(await page.evaluate(() => window.initialTheme), false);
-    assert(Object.keys(await storage(page)).every(key => key.startsWith("hghubx_")));
+    const saved = await storage(page);
+    assert(Object.keys(saved).every(key => key.startsWith("hghubx_")));
+    assert.deepEqual(JSON.parse(saved.hghubx_app_v1), normalized);
+    await page.evaluate(() => window.storageMigrationFixture.setHiddenPlaybackButtons(["mute", "settings"]));
+    await page.waitForFunction(() => JSON.stringify(JSON.parse(localStorage.getItem("hghubx_app_v1")).hiddenPlaybackButtons) === JSON.stringify(["mute"]));
     await context.close();
-    console.log("PASS: new values win over stale old data and old keys are cleaned");
+    console.log("PASS: new values win over stale old data, legacy wheel fields drop cleanly, and settings stays non-hideable");
   }
   {
     const { context, page } = await open({ hghub_app_v1: JSON.stringify({ ...state, history: [44] }) });
