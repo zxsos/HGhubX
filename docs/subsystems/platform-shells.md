@@ -13,11 +13,14 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 ## 事实来源
 
 - 模块注册与启动：[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 的 `mod` 列表、
-  `media_http_origin`、`allowed_dev_host`、`allowed_frontend_origin`、`run()` 的
+  `media_http_origin`、`trigger_haptic`、`allowed_dev_host`、`allowed_frontend_origin`、`run()` 的
   `on_page_load`/`setup`、`generate_handler!`。
-- iOS 布局与方向：[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `apply()`、
-  `set_text_interaction_on_webview()`、`request_orientation()`（双向横屏掩码 `24`），以及 Tauri 命令
-  `sync_ios_layout`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)）；前端实验性
+- iOS 布局、方向与触觉：[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `apply()`、
+  `set_text_interaction_on_webview()`、`request_orientation()`（双向横屏掩码 `24`）、`trigger_haptic()`，以及 Tauri 命令
+  `sync_ios_layout`、`trigger_haptic`（[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs)）；前端触觉分发在
+  [`src/shared/lib/haptics.ts`](../../src/shared/lib/haptics.ts)，HarmonyOS 触觉桥接在
+  [`src-tauri/src/ohos_haptic.rs`](../../src-tauri/src/ohos_haptic.rs) 与
+  [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs)；前端实验性
   iPhone Duo 姿态与悬浮竖栏布局在 [`src/shared/lib/iosDuo.ts`](../../src/shared/lib/iosDuo.ts) 与
   [`src/styles/ios-duo.css`](../../src/styles/ios-duo.css)；原生媒体服务：
   [`src-tauri/src/ios_media_http.rs`](../../src-tauri/src/ios_media_http.rs) 的 `origin()`、
@@ -70,6 +73,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    整个请求 90 秒。
 4. `app_origin()` 只允许 Tauri 自身 origin，或 debug 下显式 `TAURI_DEV_HOST` 的 1420 端口；
    缺失 `Origin` 仍受 capability + Host 约束，放宽网络策略也不会放宽这个 loopback 边界。
+5. 原生触觉反馈：[`src/shared/lib/haptics.ts`](../../src/shared/lib/haptics.ts) 在无 Android `__HG_HAPTIC__` 桥接且运行于 iOS 时调用宿主命令 `trigger_haptic`（不再落入无反应的 `navigator.vibrate`），[`src-tauri/src/ios_layout.rs`](../../src-tauri/src/ios_layout.rs) 的 `trigger_haptic()` 在主线程将 `(kind, level)` 映射到 `UISelectionFeedbackGenerator`／`UIImpactFeedbackGenerator`（iOS 17.5+ 使用 `feedbackGeneratorForView:`／`feedbackGeneratorWithStyle:forView:` 并按当前 `WKWebView` 弱引用复用，避免每次点击重复追加 `UIInteraction`；旧版 iOS 回退 `alloc`/`init` 临时实例），无主窗口或未挂窗时静默跳过。
 
 ### macOS
 
@@ -217,6 +221,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 1. Rust 侧通过 `#[cfg(all(target_os = "linux", not(target_env = "ohos")))]` 排除桌面 WebKitGTK、GStreamer loopback、GNOME `gsettings` 代理与桌面深链/单实例依赖，通过 `#[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]` 注册入口并在 `api/update.rs` 的 `open_url` 中 `await` 异步 opener；媒体 `LOCAL_ORIGIN` 与前端 `LOCAL` 对齐为 `hg://localhost`，更新检查 `asset_rank` 匹配 `.hap`。在 `src-tauri/src/lib.rs` 中注册 `OpenHarmonyApp::on_back_press_intercept`，并经 `set_back_intercept` 命令按前端导航/弹层状态动态开关拦截：有弹窗、全屏、子页或非首页时拦截并向 WebView 派发 `hg:ohos-back`，位于首页根层级且无覆层时返回 `false` 交回鸿蒙系统退后台。
 2. 前端 `src/shared/api/api.ts` 按 `OpenHarmony|HarmonyOS|ArkWeb` 识别 `isHarmony` / `platform = "harmony"`，手持设备共用移动端触屏界面，且首启协议页隐藏退出按钮（与 iOS 一致）；`src/shared/lib/back.ts` 统一订阅 Android 的 `hg:android-back`／Tauri `app|back-button` 与 HarmonyOS 的 `hg:ohos-back`，同时移动壳所有非 `feed` 子页与无源设置页经 `useEdgeSwipeBack` 支持左缘右滑跟手返回；启用时该层带 `data-edge-back-active`，页内 `useTabSwipe` 在其左缘 36px 热区内起手时让出手势，避免返回与切换分类同时触发，且拖动锁定时临时为紧邻下层的 `.ios-layer-hidden` 节点附加 `data-edge-reveal` 露出上一页预览，松手提交或回弹结束后立即清除（保持被覆盖层 `pointer-events: none` 与 `inert` 不变）。
 3. 主线 `src-tauri/Cargo.toml` 与 `Cargo.lock` 保持官方 crates.io Tauri 2 稳定依赖；仅在 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 的 `harmonyos` job 中由 [`scripts/patch-ohos-cargo.mjs`](../../scripts/patch-ohos-cargo.mjs) 临时切换 OpenHarmony Tauri 分支、剥离桌面更新器并锁定 `ohos-*` 绑定 crate，构建未签名 `HGhubX_<ver>_ohos_arm64_unsigned.hap` 随标准版 Release 一并发布（由用户自签侧载安装）。
+4. 原生触觉反馈：非 PC 鸿蒙手持设备经 [`src/shared/lib/haptics.ts`](../../src/shared/lib/haptics.ts) 调用 `trigger_haptic`（校验类型／强度并将时长夹紧至 `1..=80 ms`、振幅夹紧至 `1..=255`），后端 [`src-tauri/src/ohos_haptic.rs`](../../src-tauri/src/ohos_haptic.rs) 于 `lib.rs` 的 `setup` 登记 `HapticBridgePlugin`（`hghubx.haptic`）并异步调用 ArkTS `vibrate`；[`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs)（兼容在 `src-tauri` 目录或仓库根目录执行）为各 entry 注入独立 `HapticBridgePlugin.ets`、在 `EntryAbility.ets` 登记 `LazyPlugin` 并在 `module.json5` 幂等补齐 `ohos.permission.VIBRATE`，ArkTS 侧经 `@kit.SensorServiceKit` `vibrator.startVibration` 优先播放预置触觉（`haptic.effect.soft`／`sharp`／`hard` + `intensity`），不支持时回退定时振动，无马达或受限时静默返回不抛未捕获异常。
 
 ### 共享页面壳几何
 

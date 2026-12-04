@@ -399,3 +399,177 @@ pub(crate) fn present_share_sheet(
         })
         .map_err(|e| e.to_string())
 }
+
+#[derive(Clone, Copy)]
+enum IosHapticSpec {
+    Selection,
+    Impact { style: isize, intensity: f64 },
+}
+
+fn haptic_spec(kind: &str, level: &str) -> Option<IosHapticSpec> {
+    // UIImpactFeedbackStyle: Light = 0, Medium = 1, Heavy = 2, Soft = 3, Rigid = 4
+    match (kind, level) {
+        ("tick", "light") => Some(IosHapticSpec::Selection),
+        ("tick", "medium") => Some(IosHapticSpec::Impact {
+            style: 0,
+            intensity: 0.65,
+        }),
+        ("tick", "strong") => Some(IosHapticSpec::Impact {
+            style: 4,
+            intensity: 0.85,
+        }),
+        ("tap", "light") => Some(IosHapticSpec::Impact {
+            style: 0,
+            intensity: 0.50,
+        }),
+        ("tap", "medium") => Some(IosHapticSpec::Impact {
+            style: 1,
+            intensity: 0.75,
+        }),
+        ("tap", "strong") => Some(IosHapticSpec::Impact {
+            style: 2,
+            intensity: 0.95,
+        }),
+        ("medium", "light") => Some(IosHapticSpec::Impact {
+            style: 0,
+            intensity: 0.75,
+        }),
+        ("medium", "medium") => Some(IosHapticSpec::Impact {
+            style: 1,
+            intensity: 0.90,
+        }),
+        ("medium", "strong") => Some(IosHapticSpec::Impact {
+            style: 2,
+            intensity: 1.0,
+        }),
+        ("heavy", "light") => Some(IosHapticSpec::Impact {
+            style: 1,
+            intensity: 0.75,
+        }),
+        ("heavy", "medium") => Some(IosHapticSpec::Impact {
+            style: 2,
+            intensity: 0.90,
+        }),
+        ("heavy", "strong") => Some(IosHapticSpec::Impact {
+            style: 2,
+            intensity: 1.0,
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct HapticGenerators {
+    view: Option<objc2::rc::Weak<UIView>>,
+    selection: Option<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+    impacts: [Option<objc2::rc::Weak<objc2::runtime::AnyObject>>; 5],
+}
+
+thread_local! {
+    static HAPTIC_CACHE: std::cell::RefCell<HapticGenerators> =
+        std::cell::RefCell::new(HapticGenerators::default());
+}
+
+/// 在 iOS 主线程触发原生 UIKit 触觉反馈。
+/// iOS 17.5+ 优先使用 view 绑定工厂方法并按当前 WKWebView 弱引用复用，避免重复追加 UIInteraction 造成泄漏；
+/// 旧版本 iOS 回退 `alloc`/`init` 临时实例，使用完毕由 `Retained` 自动释放。
+pub(crate) fn trigger_haptic(app: &tauri::AppHandle, kind: &str, level: &str) {
+    use objc2::rc::{Allocated, Weak};
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+
+    let Some(spec) = haptic_spec(kind, level) else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.with_webview(move |platform| unsafe {
+        let Some(view) = platform.inner().cast::<UIView>().as_ref() else {
+            return;
+        };
+        if view.window().is_none() {
+            return;
+        }
+        let generator: Option<Retained<AnyObject>> = HAPTIC_CACHE.with(|cell| unsafe {
+            let Ok(mut cache) = cell.try_borrow_mut() else {
+                return None;
+            };
+            let same_view = cache
+                .view
+                .as_ref()
+                .and_then(Weak::load)
+                .is_some_and(|loaded| std::ptr::eq(Retained::as_ptr(&loaded), view));
+            if !same_view {
+                cache.view = Some(Weak::new(view));
+                cache.selection = None;
+                cache.impacts = [None, None, None, None, None];
+            }
+            match spec {
+                IosHapticSpec::Selection => {
+                    if let Some(existing) = cache.selection.as_ref().and_then(Weak::load) {
+                        return Some(existing);
+                    }
+                    let cls = AnyClass::get(c"UISelectionFeedbackGenerator")?;
+                    let sel_for_view = objc2::sel!(feedbackGeneratorForView:);
+                    let supports_view: Bool = msg_send![cls, respondsToSelector: sel_for_view];
+                    if supports_view.as_bool() {
+                        let created: Option<Retained<AnyObject>> =
+                            msg_send![cls, feedbackGeneratorForView: view];
+                        if let Some(ref g) = created {
+                            cache.selection = Some(Weak::from_retained(g));
+                        }
+                        created
+                    } else {
+                        let allocated: Allocated<AnyObject> = msg_send![cls, alloc];
+                        let created: Option<Retained<AnyObject>> = msg_send![allocated, init];
+                        created
+                    }
+                }
+                IosHapticSpec::Impact { style, .. } => {
+                    let idx = usize::try_from(style).ok().filter(|&i| i < 5)?;
+                    if let Some(existing) = cache.impacts[idx].as_ref().and_then(Weak::load) {
+                        return Some(existing);
+                    }
+                    let cls = AnyClass::get(c"UIImpactFeedbackGenerator")?;
+                    let sel_for_view = objc2::sel!(feedbackGeneratorWithStyle:forView:);
+                    let supports_view: Bool = msg_send![cls, respondsToSelector: sel_for_view];
+                    if supports_view.as_bool() {
+                        let created: Option<Retained<AnyObject>> = msg_send![
+                            cls,
+                            feedbackGeneratorWithStyle: style,
+                            forView: view
+                        ];
+                        if let Some(ref g) = created {
+                            cache.impacts[idx] = Some(Weak::from_retained(g));
+                        }
+                        created
+                    } else {
+                        let allocated: Allocated<AnyObject> = msg_send![cls, alloc];
+                        let created: Option<Retained<AnyObject>> =
+                            msg_send![allocated, initWithStyle: style];
+                        created
+                    }
+                }
+            }
+        });
+        let Some(generator) = generator else {
+            return;
+        };
+        let _: () = msg_send![&*generator, prepare];
+        match spec {
+            IosHapticSpec::Selection => {
+                let _: () = msg_send![&*generator, selectionChanged];
+            }
+            IosHapticSpec::Impact { intensity, .. } => {
+                let sel_intensity = objc2::sel!(impactOccurredWithIntensity:);
+                let supports_intensity: Bool =
+                    msg_send![&*generator, respondsToSelector: sel_intensity];
+                if supports_intensity.as_bool() {
+                    let _: () = msg_send![&*generator, impactOccurredWithIntensity: intensity];
+                } else {
+                    let _: () = msg_send![&*generator, impactOccurred];
+                }
+            }
+        }
+    });
+}

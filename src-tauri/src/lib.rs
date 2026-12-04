@@ -24,6 +24,8 @@ mod media_stats;
 mod net;
 mod net_diag;
 mod network_policy;
+#[cfg(target_env = "ohos")]
+mod ohos_haptic;
 mod playback_log;
 mod proxy;
 mod session;
@@ -70,6 +72,44 @@ fn set_back_intercept(enabled: bool) -> Result<(), String> {
     OHOS_BACK_INTERCEPT.store(enabled, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(target_env = "ohos"))]
     let _ = enabled;
+    Ok(())
+}
+
+/// 移动端原生触觉反馈：iOS 走 UIKit FeedbackGenerator，HarmonyOS 走 SensorServiceKit 桥接插件；
+/// Android 仍由 WebView 注入的 `__HG_HAPTIC__` 直接触发，桌面端为空操作。
+#[tauri::command]
+async fn trigger_haptic(
+    app: tauri::AppHandle,
+    kind: String,
+    level: String,
+    duration_ms: u32,
+    amplitude: u8,
+) -> Result<(), String> {
+    let kind = match kind.as_str() {
+        "tap" | "tick" | "medium" | "heavy" => kind.as_str(),
+        _ => return Err("无效的震动类型".into()),
+    };
+    let level = match level.as_str() {
+        "light" | "medium" | "strong" => level.as_str(),
+        "off" => return Ok(()),
+        _ => return Err("无效的震动强度".into()),
+    };
+    let duration_ms = duration_ms.clamp(1, 80);
+    let amplitude = amplitude.clamp(1, 255);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (duration_ms, amplitude);
+        ios_layout::trigger_haptic(&app, kind, level);
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = &app;
+        ohos_haptic::trigger_haptic(kind, level, duration_ms, amplitude).await?;
+    }
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+    {
+        let _ = (&app, kind, level, duration_ms, amplitude);
+    }
     Ok(())
 }
 
@@ -251,6 +291,7 @@ pub fn run() {
                     .ok()
                     .and_then(|guard| guard.clone())
                 {
+                    ohos_haptic::register(&ohos_app);
                     let back_handle = app.handle().clone();
                     ohos_app.on_back_press_intercept(move || {
                         if !OHOS_BACK_INTERCEPT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -349,6 +390,7 @@ pub fn run() {
             media_http_origin,
             media_stats::media_rx_bytes,
             set_back_intercept,
+            trigger_haptic,
             playback_log::playback_log_status,
             playback_log::playback_log_set,
             playback_log::playback_log_set_limit,
