@@ -52,6 +52,12 @@ export function clampGestureSeek(time: number, duration: number) {
   return Math.max(0, Math.min(duration - 0.4, time));
 }
 
+export function initialHoldSpeedStep(baseRate: number): number {
+  if (!Number.isFinite(baseRate) || baseRate < 2) return 1;
+  const faster = HOLD_SPEED_STEPS.findIndex((step) => step > baseRate);
+  return faster >= 0 ? faster : HOLD_SPEED_STEPS.length - 1;
+}
+
 export function startSpeedHold(point: HoldPoint, step: number): SpeedHold {
   return {
     step,

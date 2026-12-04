@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type
 import type { PlaybackClock, VideoHandle } from "../playback";
 import type { Toast } from "../../shared/model/store";
 import {
-  clampGestureSeek, getGestureZone, getHoldPoint, moveSpeedHold, startSpeedHold,
+  clampGestureSeek, getGestureZone, getHoldPoint, initialHoldSpeedStep, moveSpeedHold, startSpeedHold,
   DOUBLE_TAP_MS, HOLD_DELAY_MS, HOLD_SPEED_STEPS, TAP_JUMP_SECS,
   type GestureZone, type HoldRect, type HoldRotation, type MobileGestureCue, type SpeedHold,
 } from "./mobileHold";
@@ -196,7 +196,7 @@ export function useFeedTouchGestures({
         cur.y = startPoint.y;
         cur.mode = "hold";
         clearTap();
-        cur.hold = startSpeedHold(startPoint, rate >= 2 ? 2 : 1);
+        cur.hold = startSpeedHold(startPoint, initialHoldSpeedStep(rate));
         window.clearTimeout(cueTimer.current);
         updateHold(cur.hold);
         triggerHaptic("medium");

@@ -521,6 +521,21 @@ async function fullscreenIdentityCheck(page) {
     const box = active?.parentElement;
     return box && Math.abs(box.scrollTop - box.clientHeight) <= 1;
   });
+  const setViewportAndSettle = async (width, height) => {
+    await page.evaluate(({ w, h }) => {
+      window.__viewportSettled = false;
+      const finish = () => requestAnimationFrame(() => requestAnimationFrame(() => { window.__viewportSettled = true; }));
+      if (window.innerWidth === w && window.innerHeight === h) { finish(); return; }
+      const onResize = () => {
+        if (window.innerWidth !== w || window.innerHeight !== h) return;
+        window.removeEventListener("resize", onResize);
+        finish();
+      };
+      window.addEventListener("resize", onResize);
+    }, { w: width, h: height });
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => window.__viewportSettled === true);
+  };
   const exit = page.getByRole("button", { name: "退出全屏", exact: true });
   const fixture = "&portrait-fit=1&rotation-keep=1";
   await loadPlayer(page, false, fixture);
@@ -547,14 +562,18 @@ async function fullscreenIdentityCheck(page) {
   await page.locator(".player-root.fs-immersive").waitFor();
   await assertSameVideo("iOS native viewport after CSS fallback");
   await exit.click();
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".player-root:not(.fs-immersive):not(.fs-landscape)").waitFor();
+  // Wait for the browser resize event and viewport state sync before flipping back to landscape;
+  // CSS scroll anchoring can update scrollTop before the next frame delivers resize.
+  await setViewportAndSettle(390, 844);
   await assertScrollAnchor();
   await assertSameVideo("iOS return to portrait");
 
-  await page.setViewportSize({ width: 844, height: 390 });
+  await setViewportAndSettle(844, 390);
   await page.locator(".player-root.fs-immersive").waitFor();
   await assertSameVideo("automatic landscape");
-  await page.setViewportSize({ width: 390, height: 844 });
+  await setViewportAndSettle(390, 844);
+  await page.locator(".player-root:not(.fs-immersive):not(.fs-landscape)").waitFor();
   await assertScrollAnchor();
   await assertSameVideo("automatic return to portrait");
 
