@@ -268,8 +268,8 @@ jobs:
           PREFIX="HGhubX"
           KS="$RUNNER_TEMP/release.keystore"
           echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
-          BT="$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)"
-          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BT/apksigner"
+          BT="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          APKSIGNER="$ANDROID_HOME/build-tools/$BT/apksigner"
           mkdir -p artifacts
           found=0
           for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
@@ -285,7 +285,7 @@ jobs:
           done
           rm -f "$KS"
           if [ "$found" -eq 0 ]; then echo "::error::没有找到 release APK"; exit 1; fi
-          AAPT2="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt2 | sort -V | tail -1)"
+          AAPT2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
           for a in artifacts/*.apk; do "$AAPT2" dump badging "$a" | grep -m1 "^package:"; done
           ls -lh artifacts
       - uses: actions/upload-artifact@v7
@@ -522,8 +522,8 @@ jobs:
           if [ -f /etc/apt/sources.list ]; then
             sudo sed -i -E 's|https?://[^/[:space:]]+/ubuntu/?|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' /etc/apt/sources.list
           fi
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
             cmake ninja-build clang libclang-dev pkg-config libssl-dev \
             default-jdk-headless unzip zip jq
       - uses: dtolnay/rust-toolchain@stable
@@ -531,7 +531,7 @@ jobs:
           targets: aarch64-unknown-linux-ohos
       - name: Restore HarmonyOS Command Line Tools 26.0.0.821 cache
         id: ohos-sdk-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: /home/runner/harmony
           key: ohos-sdk-26.0.0.821-linux-amd64-v1
@@ -542,8 +542,8 @@ jobs:
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           base="https://github.com/ErBWs/ohos-sdk/releases/download/26.0.0.821/ohos-sdk-linux-amd64.tar.gz"
-          curl --fail --location --retry 3 "$base.aa" -o "$work/sdk.aa"
-          curl --fail --location --retry 3 "$base.ab" -o "$work/sdk.ab"
+          curl -sS --fail --location --retry 3 "$base.aa" -o "$work/sdk.aa"
+          curl -sS --fail --location --retry 3 "$base.ab" -o "$work/sdk.ab"
           cat "$work/sdk.aa" "$work/sdk.ab" > "$work/ohos-sdk-linux-amd64.tar.gz"
           rm -f "$work/sdk.aa" "$work/sdk.ab"
           printf '%s  %s\n' \
@@ -553,13 +553,13 @@ jobs:
           tar -xzf "$work/ohos-sdk-linux-amd64.tar.gz" -C "$HARMONY_TOOLS_DIR"
       - name: Save HarmonyOS SDK cache
         if: steps.ohos-sdk-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: /home/runner/harmony
           key: ohos-sdk-26.0.0.821-linux-amd64-v1
       - name: Restore OHOS Tauri CLI and ohrs cache
         id: ohos-tools-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: /home/runner/.ohos-tools
           key: ohos-tools-richerfu-00c8756-ohrs-1.5.0-v1
@@ -577,7 +577,7 @@ jobs:
             --no-default-features --features native-tls
       - name: Save OHOS Tauri CLI and ohrs cache
         if: steps.ohos-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: /home/runner/.ohos-tools
           key: ohos-tools-richerfu-00c8756-ohrs-1.5.0-v1

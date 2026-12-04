@@ -109,4 +109,4 @@ jobs:
           name: tv-acceptance-diagnostics
           path: test-results/tv-remote/
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: ignore

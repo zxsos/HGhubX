@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: sync-test-label-pr-${{ github.event.pull_request.number }}
+      group: sync-test-label-pr-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
     permissions:
       contents: read

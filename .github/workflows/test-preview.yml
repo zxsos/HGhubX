@@ -178,6 +178,7 @@ jobs:
         with:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v1
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 构建（NSIS 安装包）
         run: pnpm tauri build --bundles nsis
       - name: 收集产物（安装包 + 便携包）
@@ -239,6 +240,7 @@ jobs:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v1
           key: android-standard
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 生成 Android 工程
         run: pnpm tauri android init --ci
       - name: 编译未签名 APK（按 ABI 分包）
@@ -301,6 +303,7 @@ jobs:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v1
           key: android-tv
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 选择 Android TV 配置并生成工程
         run: |
           cp src-tauri/tauri.tv.conf.json src-tauri/tauri.android.conf.json
@@ -363,6 +366,7 @@ jobs:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v1
           key: macos
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 构建（Universal dmg）
         run: pnpm tauri build --target universal-apple-darwin
       - name: 收集产物
@@ -421,6 +425,7 @@ jobs:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v1
           key: ios-xcode27
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - uses: ./.github/actions/setup-ios-project
       - name: 构建并打包 ipa
         shell: bash
@@ -469,6 +474,7 @@ jobs:
       - uses: ./.github/actions/install-webkitgtk
         with:
           cache-key: preview-apt-webkit-ubuntu22-v1
+          cache-read-only: ${{ github.event_name == 'workflow_run' && 'true' || 'false' }}
       - uses: ./.github/actions/setup-node-pnpm
         with:
           cache: "false"
@@ -480,6 +486,7 @@ jobs:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v1
           key: linux
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 构建（deb / rpm）
         run: pnpm tauri build
       - name: 收集产物
@@ -540,8 +547,8 @@ jobs:
           if [ -f /etc/apt/sources.list ]; then
             sudo sed -i -E 's|https?://[^/[:space:]]+/ubuntu/?|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' /etc/apt/sources.list
           fi
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
             cmake ninja-build clang libclang-dev pkg-config libssl-dev \
             default-jdk-headless unzip zip jq
       - uses: dtolnay/rust-toolchain@stable
@@ -560,8 +567,8 @@ jobs:
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           base="https://github.com/ErBWs/ohos-sdk/releases/download/26.0.0.821/ohos-sdk-linux-amd64.tar.gz"
-          curl --fail --location --retry 3 "$base.aa" -o "$work/sdk.aa"
-          curl --fail --location --retry 3 "$base.ab" -o "$work/sdk.ab"
+          curl -sS --fail --location --retry 3 "$base.aa" -o "$work/sdk.aa"
+          curl -sS --fail --location --retry 3 "$base.ab" -o "$work/sdk.ab"
           cat "$work/sdk.aa" "$work/sdk.ab" > "$work/ohos-sdk-linux-amd64.tar.gz"
           rm -f "$work/sdk.aa" "$work/sdk.ab"
           printf '%s  %s\n' \
@@ -570,7 +577,7 @@ jobs:
           mkdir -p "$HARMONY_TOOLS_DIR"
           tar -xzf "$work/ohos-sdk-linux-amd64.tar.gz" -C "$HARMONY_TOOLS_DIR"
       - name: Save HarmonyOS SDK cache
-        if: steps.ohos-sdk-cache.outputs.cache-hit != 'true'
+        if: steps.ohos-sdk-cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_run'
         uses: actions/cache/save@v6
         with:
           path: /home/runner/harmony
@@ -594,7 +601,7 @@ jobs:
             --root /home/runner/.ohos-tools \
             --no-default-features --features native-tls
       - name: Save OHOS Tauri CLI and ohrs cache
-        if: steps.ohos-tools-cache.outputs.cache-hit != 'true'
+        if: steps.ohos-tools-cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_run'
         uses: actions/cache/save@v6
         with:
           path: /home/runner/.ohos-tools
@@ -605,6 +612,7 @@ jobs:
         with:
           workspaces: src-tauri -> target
           prefix-key: preview-ohos-v1
+          save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 配置 OHOS 交叉编译环境
         run: |
           set -euo pipefail
@@ -713,6 +721,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: downloaded
+      - name: Setup JDK 17 for APK signing
+        if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'android' || inputs.platforms == 'android-tv'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: 隔离签名 Android / TV APK 并汇总待发布产物
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}

@@ -127,14 +127,15 @@ jobs:
         with:
           workspaces: src-tauri -> target
           key: ci-rust
-      # 告警模式：历史代码有 46 个 .rs 文件采用紧凑排版以贴合 tools/size-budgets.json 行数预算，
-      # 仅汇总未按默认 rustfmt 排版的文件清单而不阻断 PR，待独立格式化与预算重算 PR 完成后再切为硬门禁。
+      # 提示模式：历史代码有 46 个 .rs 文件采用紧凑排版以贴合 tools/size-budgets.json 行数预算，
+      # 仅在日志汇总未按默认 rustfmt 排版的文件清单（与 Makefile 保持一致，不发 PR ::warning:: 注解），
+      # 待独立格式化与预算重算 PR 完成后再切为硬门禁。
       - name: Cargo fmt (advisory)
         working-directory: src-tauri
         run: |
           if ! files="$(cargo fmt -- --check -l)"; then
             count="$(printf '%s\n' "$files" | sed '/^$/d' | wc -l | tr -d ' ')"
-            echo "::warning::cargo fmt --check 发现 ${count} 个文件未按默认 rustfmt 排版（当前为告警模式，不阻断 PR）"
+            echo "fmt(advisory): ${count} Rust files differ from default rustfmt (kept compact for tools/size-budgets.json)"
             printf '%s\n' "$files"
           fi
       - name: Cargo check
@@ -199,7 +200,7 @@ jobs:
           name: playback-diagnostics-${{ matrix.shard }}
           path: test-results/
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: ignore
 
   audit:
     name: Dependency security audit

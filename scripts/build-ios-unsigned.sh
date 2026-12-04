@@ -97,7 +97,7 @@ otool -l "$APP/$EXECUTABLE" | grep -q "LC_CODE_SIGNATURE"
 # release 产物 + Xcode 用的是 release 配置。
 strings "$APP/$EXECUTABLE" > "$ROOT/ios-binary-strings.txt"
 if grep -F "localhost:1420" "$ROOT/ios-binary-strings.txt" >/dev/null; then
-  echo "warn: binary embeds devUrl string (normal for Tauri release builds)"
+  echo "info: binary embeds devUrl string (normal for Tauri release builds)"
 fi
 
 PACKAGE_DIR=$(mktemp -d)

@@ -1,5 +1,5 @@
 name: Setup Node and pnpm
-description: Configure pnpm 10, Node 22 with pnpm cache, and optionally install frozen dependencies.
+description: Configure pnpm 12, Node 22 with pnpm cache, and optionally install frozen dependencies.
 
 inputs:
   install:
@@ -16,7 +16,7 @@ runs:
   steps:
     - uses: pnpm/action-setup@v6
       with:
-        version: 10
+        version: 12
     - uses: actions/setup-node@v7
       if: inputs.cache == 'true'
       with:
