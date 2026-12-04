@@ -14,7 +14,8 @@
   line-height:1.4;
 }
 .playback-control-hint { margin-top:2px; line-height:1.35; }
-.playback-control-actions { display:flex; gap:8px; padding:12px 14px; }
+.playback-control-actions { display:flex; flex-wrap:wrap; gap:8px; padding:12px 14px; }
+.playback-control-actions>.ios-button { min-width:0; padding:10px 12px; font-size:13px; }
 @media (max-width:479px) {
   .playback-control-heading { padding-inline:14px; }
 }

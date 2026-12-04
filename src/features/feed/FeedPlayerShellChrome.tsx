@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type CSSProperties, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
 import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { fmtTime } from "../../shared/api/api";
@@ -180,6 +180,7 @@ export function FeedPlayerShellChrome({
       ? "max(8px, var(--native-sat, env(safe-area-inset-top, 0px)))"
       : "calc(var(--sat, 0px) + 6px)";
   const fsHeaderRightPad = 24 + (hasQuality ? 50 : 0) + (!isHidden("mute") ? 42 : 0) + (hasMedia && !isHidden("lockControls") ? 42 : 0) + 36;
+  const fsHeaderRightPadNarrow = 20 + (hasQuality ? 40 : 0) + (!isHidden("mute") ? 36 : 0) + (hasMedia && !isHidden("lockControls") ? 36 : 0) + 32;
   const activePct = barPct ?? (scrub ? scrub.pct / 100 : null);
   const scrubbing = activePct !== null;
   const detailBody = (onClose?: () => void) => (
@@ -227,11 +228,13 @@ export function FeedPlayerShellChrome({
         <>
           <div className="mobile-idle-chrome mobile-fs-top-scrim" aria-hidden="true" />
           <div className="mobile-idle-chrome mobile-fs-header"
+            data-rotated={rotated || undefined}
             style={{
               top: fsTopBase,
               paddingLeft: fsSafeLeft,
               paddingRight: rotated ? `calc(var(--sab, 0px) + ${fsHeaderRightPad}px)` : `calc(var(--sar, 0px) + ${fsHeaderRightPad}px)`,
-            }}>
+              "--fs-hdr-pad-narrow": `${fsHeaderRightPadNarrow}px`,
+            } as CSSProperties}>
             <Button onClick={exitFs} aria-label={tr("返回")}
               className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
               <IBack size={19} />
@@ -423,7 +426,7 @@ export function FeedPlayerShellChrome({
 
           <Sheet open={active && panel === "more"} label={tr("播放设置")} z={`playback-settings-overlay feed-panel-overlay${landscapeStage || duo.splitMode === "side-half" ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <PlaybackSettingsPanel
-              rate={rate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
+              rate={effRate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
               preferHevc={preferHevc} onPreferHevc={setPreferHevc}
               portraitFit={portraitFit} onPortraitFit={setPortraitFit}
               showPortraitFit={!fs && !vpLandscape && !duoSeatedActive}
@@ -546,6 +549,7 @@ export function FeedMobileTopTools({
   const showFsMore = fs && !!onOpenMore;
   return (
     <div className={`mobile-idle-chrome feed-mobile-top-tools absolute z-40 flex items-center ${fs ? "gap-1.5" : "gap-2"}`}
+      data-rotated={rotated || undefined}
       style={{
         top: rotated
           ? 12

@@ -242,7 +242,7 @@ html[data-ios-duo-bar-edge="left"] .player-root:not(.fs-landscape):not([data-duo
   right: auto !important;
 }
 
-html[data-ios-duo-bar-edge="right"] .feed-mobile-top-tools {
+html[data-ios-duo-bar-edge="right"] .player-root:not(.fs-immersive):not(.fs-landscape):not([data-duo-docked="true"]) .feed-mobile-top-tools {
   right: calc(max(var(--sar, 0px), 68px) + 12px) !important;
 }
 

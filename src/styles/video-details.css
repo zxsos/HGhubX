@@ -59,7 +59,7 @@
 .mobile-fs-header>* { pointer-events:auto; }
 .mobile-fs-title-btn.ios-button { flex:0 1 auto; min-width:0 !important; min-inline-size:0 !important; min-height:36px !important; min-block-size:36px !important; height:36px; padding:0 4px; border:0; border-radius:10px; background:transparent; box-shadow:none; display:inline-flex; align-items:center; overflow:hidden; text-align:left; }
 .mobile-fs-title { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14.5px; font-weight:650; color:#fff; text-shadow:0 1px 6px rgba(0,0,0,.75); }
-.mobile-fs-ep-pill { flex:none; padding:2px 8px; border-radius:999px; background:rgba(255,255,255,.16); color:rgba(255,255,255,.92); font-size:11.5px; font-weight:600; white-space:nowrap; }
+.mobile-fs-ep-pill { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; padding:2px 8px; border-radius:999px; background:rgba(255,255,255,.16); color:rgba(255,255,255,.92); font-size:11.5px; font-weight:600; white-space:nowrap; }
 .mobile-fs-ep-btn.ios-button { min-width:0 !important; min-inline-size:0 !important; min-height:28px !important; min-block-size:28px !important; height:28px; padding:0 9px; border:1px solid rgba(255,255,255,.18); border-radius:999px; background:rgba(255,255,255,.16); color:rgba(255,255,255,.94); font-size:11.5px; font-weight:600; box-shadow:none; }
 .mobile-fs-btn.ios-button { min-width:40px; min-height:40px; width:40px; height:40px; padding:0; }
 .mobile-fs-pill.ios-button { min-height:36px; height:36px; }
@@ -78,13 +78,14 @@
 .playback-quick-tile-icon { display:inline-flex; align-items:center; justify-content:center; flex:none; line-height:1; }
 .playback-quick-tile-label { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; font-weight:600; line-height:1.25; }
 .playback-quick-tile.ios-button.is-on { border-color:color-mix(in srgb,var(--p-accent,var(--p-primary)) 55%,var(--ios-edge)); background:var(--p-pc); color:var(--p-on-pc); }
-.playback-quick-tile.ios-button.is-on.is-like { color:var(--p-like); }
-.playback-quick-tile.ios-button.is-on.is-gold { color:var(--p-star); }
+.playback-quick-tile.ios-button.is-on.is-like .playback-quick-tile-icon { color:var(--p-like); }
+.playback-quick-tile.ios-button.is-on.is-gold .playback-quick-tile-icon { color:var(--p-star); }
 .playback-settings-group { flex:none; margin-bottom:14px; }
 .playback-settings-group>.playback-setting-row { min-height:66px; padding:12px 16px; gap:12px; border:0; }
 .playback-setting-rate-row { flex-wrap:wrap; }
 .playback-setting-rates { width:100%; margin-top:2px; }
 .playback-setting-rates .ios-segmented-items { gap:2px; }
+.playback-setting-rates .ios-segmented-indicator { width:calc((100% - 8px - (var(--segment-count, 2) - 1)*2px)/var(--segment-count, 2)); transform:translateX(calc(var(--segment-index, 0)*100% + var(--segment-index, 0)*2px)); }
 .playback-setting-rates .ios-segmented-items>.ios-button { min-inline-size:0 !important; padding-inline:2px; font-size:12px; }
 .playback-setting-size { flex:none; width:152px; }
 @keyframes playback-settings-drawer-in { from { opacity:0; transform:translateX(32px); } to { opacity:1; transform:none; } }
@@ -97,6 +98,19 @@
 .ios-overlay-sheet.is-landscape-drawer .feed-comments-sheet,
 .ios-overlay-sheet.is-landscape-drawer .feed-article-sheet,
 .ios-overlay-sheet.is-landscape-drawer .playback-settings-sheet { height:100%; max-height:none; padding-top:12px; }
+.fs-landscape .playback-settings-overlay .playback-settings-sheet { padding-top:0; }
+.fs-landscape .playback-settings-overlay .playback-settings-header { padding:8px 16px 6px; }
+.fs-landscape .playback-settings-overlay .playback-settings-header h2 { font-size:16px; }
+.fs-landscape .playback-settings-overlay .playback-settings-list { padding:0 14px 10px; }
+.fs-landscape .playback-settings-overlay .playback-quick-grid { gap:6px; margin-bottom:8px; }
+.fs-landscape .playback-settings-overlay .playback-quick-tile.ios-button { min-height:42px !important; min-block-size:42px !important; padding:4px 3px; gap:2px; border-radius:11px; }
+.fs-landscape .playback-settings-overlay .playback-quick-tile-icon svg { width:16px; height:16px; }
+.fs-landscape .playback-settings-overlay .playback-quick-tile-label { font-size:11px; }
+.fs-landscape .playback-settings-overlay .playback-settings-group { margin-bottom:6px; }
+.fs-landscape .playback-settings-overlay .playback-settings-group>.playback-setting-row { min-height:42px; padding:6px 12px; gap:10px; }
+.fs-landscape .playback-settings-overlay .playback-settings-group>.playback-setting-row .text-mut { display:none; }
+.fs-landscape .playback-settings-overlay .playback-setting-size .ios-segmented-items>.ios-button,
+.fs-landscape .playback-settings-overlay .playback-setting-rates .ios-segmented-items>.ios-button { min-height:32px !important; min-block-size:32px !important; }
 @media(max-width:430px) {
   .mobile-fs-controls { gap:6px !important; }
 }
@@ -105,6 +119,15 @@
   .mobile-playback-episodes.ios-button { padding:0 10px; gap:5px; font-size:13px; }
   .mobile-playback-fullscreen.ios-button { width:44px; }
   .mobile-playback-quick.ios-button { width:36px; }
+  .mobile-fs-header:not([data-rotated]) { gap:5px; padding-right:calc(var(--sar,0px) + var(--fs-hdr-pad-narrow, 164px)) !important; }
+  .mobile-fs-header:not([data-rotated]) .mobile-fs-btn.ios-button { width:36px; height:36px; min-width:36px; min-height:36px; min-inline-size:36px !important; min-block-size:36px !important; }
+  .mobile-fs-header:not([data-rotated]) .mobile-fs-ep-pill { padding:0 7px; font-size:11px; }
+  .feed-mobile-top-tools:not([data-rotated]) { gap:4px; }
+  .feed-mobile-top-tools:not([data-rotated]) .feed-current-quality { min-width:36px !important; min-inline-size:36px !important; height:32px; min-height:32px !important; min-block-size:32px !important; padding:0 6px; font-size:12px; }
+  .feed-mobile-top-tools:not([data-rotated]) .feed-top-tool-btn.ios-button { width:32px; min-width:32px !important; min-inline-size:32px !important; height:32px; min-height:32px !important; min-block-size:32px !important; }
+}
+@media(max-width:359px) {
+  .playback-setting-rates .ios-segmented-items>.ios-button { padding-inline:0; font-size:11px; letter-spacing:-.02em; }
 }
 @media(max-height:560px),(orientation:landscape) and (max-height:680px) {
   .video-details-sheet,.feed-comments-sheet,.feed-article-sheet { height:calc(100dvh - 72px); }
