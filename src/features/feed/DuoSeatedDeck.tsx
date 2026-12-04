@@ -18,7 +18,6 @@ type Props = {
   playbackClock: PlaybackClock;
   paused: boolean;
   duration: number;
-  rate: number;
   effRate: number;
   setRate: (r: number) => void;
   onUnlockSpeed: () => void;
@@ -53,7 +52,7 @@ function DeckFallback() {
  */
 export function DuoSeatedDeck({
   topStageHeight, hingeGap,
-  videoRef, barRef, playbackClock, paused, duration, rate, effRate, setRate, onUnlockSpeed,
+  videoRef, barRef, playbackClock, paused, duration, effRate, setRate, onUnlockSpeed,
   muted, setMuted, onOpenMore, activePct, scrubbing, onBarDown, onBarMove, onBarUp,
   canEpisodes, canComments, canArticle = false, hasMedia = true,
   requestedTab = null, onRequestConsumed, onTabChange,
@@ -136,7 +135,9 @@ export function DuoSeatedDeck({
                   onClick={() => {
                     onUnlockSpeed();
                     const seq = [1, 1.25, 1.5, 2];
-                    setRate(seq[(seq.indexOf(rate) + 1) % seq.length]);
+                    const next = seq[(seq.indexOf(effRate) + 1) % seq.length];
+                    setRate(next);
+                    videoRef.current?.rate(next);
                   }}
                   className={`duo-seated-btn pressable ${effRate !== 1 ? "is-active" : ""}`}>
                   <IBoltF size={12} />{effRate}x

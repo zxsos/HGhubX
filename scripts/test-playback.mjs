@@ -523,18 +523,26 @@ async function fullscreenIdentityCheck(page) {
   });
   const setViewportAndSettle = async (width, height) => {
     await page.evaluate(({ w, h }) => {
+      window.__viewportCleanup?.();
       window.__viewportSettled = false;
       const finish = () => requestAnimationFrame(() => requestAnimationFrame(() => { window.__viewportSettled = true; }));
       if (window.innerWidth === w && window.innerHeight === h) { finish(); return; }
       const onResize = () => {
         if (window.innerWidth !== w || window.innerHeight !== h) return;
         window.removeEventListener("resize", onResize);
+        window.__viewportCleanup = undefined;
         finish();
       };
+      window.__viewportCleanup = () => window.removeEventListener("resize", onResize);
       window.addEventListener("resize", onResize);
     }, { w: width, h: height });
     await page.setViewportSize({ width, height });
-    await page.waitForFunction(() => window.__viewportSettled === true);
+    await page.waitForFunction(({ w, h }) =>
+      window.__viewportSettled === true
+      && window.innerWidth === w
+      && window.innerHeight === h
+      && window.matchMedia("(orientation: landscape)").matches === (w > h),
+    { w: width, h: height });
   };
   const exit = page.getByRole("button", { name: "退出全屏", exact: true });
   const fixture = "&portrait-fit=1&rotation-keep=1";
@@ -558,7 +566,7 @@ async function fullscreenIdentityCheck(page) {
   await page.locator(".player-root.fs-landscape").waitFor();
   await assertSameVideo("iOS manual landscape");
   await page.waitForFunction(() => window.__fullscreenCommands.some(([cmd, args]) => cmd === "set_orientation" && args.landscape));
-  await page.setViewportSize({ width: 844, height: 390 });
+  await setViewportAndSettle(844, 390);
   await page.locator(".player-root.fs-immersive").waitFor();
   await assertSameVideo("iOS native viewport after CSS fallback");
   await exit.click();

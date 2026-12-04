@@ -332,8 +332,9 @@ export function FeedPlayerShellChrome({
                 onClick={() => {
                   onUnlockSpeed();
                   const seq = [1, 1.25, 1.5, 2];
-                  const i = seq.indexOf(rate);
-                  setRate(seq[(i + 1) % seq.length]);
+                  const next = seq[(seq.indexOf(effRate) + 1) % seq.length];
+                  setRate(next);
+                  videoRef.current?.rate(next);
                 }}
                 className={`mobile-fs-pill shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[13px] font-bold pressable ${effRate !== 1 ? "bg-white text-[#191919]" : "hg-chip hg-ink-2"}`}>
                 <IBoltF size={12} />{effRate}x
@@ -405,7 +406,7 @@ export function FeedPlayerShellChrome({
             <DuoSeatedDeck
               topStageHeight={duo.topStageHeight} hingeGap={duo.hingeGap}
               videoRef={videoRef} barRef={barRef} playbackClock={playbackClock}
-              paused={paused} duration={duration} rate={rate} effRate={effRate}
+              paused={paused} duration={duration} effRate={effRate}
               setRate={setRate} onUnlockSpeed={onUnlockSpeed}
               muted={muted} setMuted={setMuted} onOpenMore={() => setPanel("more")}
               activePct={activePct} scrubbing={scrubbing}

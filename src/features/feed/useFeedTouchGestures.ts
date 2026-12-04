@@ -55,6 +55,8 @@ export function useFeedTouchGestures({
 }: Args) {
   const activeRef = useRef(active);
   activeRef.current = active;
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
   const [holdSpeed, setHoldSpeed] = useState(0);
   const [locked, setLocked] = useState<{ playKey: string; rate: number } | null>(null);
   const lockedRate = active && locked?.playKey === playKey ? locked.rate : 0;
@@ -196,7 +198,7 @@ export function useFeedTouchGestures({
         cur.y = startPoint.y;
         cur.mode = "hold";
         clearTap();
-        cur.hold = startSpeedHold(startPoint, initialHoldSpeedStep(rate));
+        cur.hold = startSpeedHold(startPoint, initialHoldSpeedStep(rateRef.current));
         window.clearTimeout(cueTimer.current);
         updateHold(cur.hold);
         triggerHaptic("medium");
