@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { allocLoopbackPort } from "./fixtures/vite-port.mjs";
 import { chromium } from "playwright-core";
 import { installFixture } from "./fixtures/app-ui.mjs";
 
@@ -25,7 +26,7 @@ async function findBrowser() {
 }
 
 try {
-  vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false } });
+  vite = await createServer({ root, server: { host: "127.0.0.1", port: await allocLoopbackPort(), strictPort: false } });
   await vite.listen();
   const origin = vite.resolvedUrls.local[0];
   browser = await chromium.launch({ headless: true, executablePath: await findBrowser() });

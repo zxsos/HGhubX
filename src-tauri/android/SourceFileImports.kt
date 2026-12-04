@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.JavascriptInterface
+import androidx.core.content.IntentCompat
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -92,9 +93,9 @@ object SourceFileImports {
     val uri = when (action) {
       Intent.ACTION_SEND -> {
         val streamed = runCatching {
-          val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+          val list = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
           if (list != null) list.singleOrNull()
-          else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+          else IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
             ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
         }.getOrNull()
         streamed ?: intent.data

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { allocLoopbackPort } from "./fixtures/vite-port.mjs";
 import { chromium } from "playwright-core";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -26,7 +27,7 @@ const oldData = {
 let vite, browser;
 const errors = [];
 try {
-  vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false } });
+  vite = await createServer({ root, server: { host: "127.0.0.1", port: await allocLoopbackPort(), strictPort: false } });
   await vite.listen();
   const origin = vite.resolvedUrls.local[0];
   const html = await vite.transformIndexHtml("/tests/storage-migration.html", fixtureHtml);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { allocLoopbackPort } from "./fixtures/vite-port.mjs";
 import { chromium } from "playwright-core";
 import { installFixture } from "./fixtures/app-ui.mjs";
 
@@ -23,7 +24,7 @@ const tagGroups = [
 let vite, browser;
 
 try {
-  vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
+  vite = await createServer({ root, server: { host: "127.0.0.1", port: await allocLoopbackPort(), strictPort: false, hmr: false } });
   await vite.listen();
   const origin = vite.resolvedUrls.local[0];
   let executablePath = process.env.BROWSER_EXECUTABLE;

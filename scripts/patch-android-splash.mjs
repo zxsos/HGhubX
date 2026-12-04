@@ -806,13 +806,21 @@ class MainActivity : TauriActivity() {
     content.postDelayed({ pushInsets(content) }, 80L)
   }
 
+  @Suppress("DEPRECATION")
+  private fun configureSoftInputResize() {
+    // Keep SOFT_INPUT_ADJUST_RESIZE for pre-Android 11 devices and OEM WebViews where
+    // adjustUnspecified may fall back to adjustPan; keyboardOverlap() deducts any resize
+    // already applied so --native-ime-overlap is never double-counted.
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     onBackPressedDispatcher.addCallback(this, activityBackCallback)
     captureDeepLink(intent)
     captureSourceFile(intent)
-    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    configureSoftInputResize()
     val content = findViewById<View>(android.R.id.content) ?: return
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val bars = insets.getInsets(
@@ -865,6 +873,7 @@ class MainActivity : TauriActivity() {
     "ef1281def7960b21babd37fa7a17f53eaa4edc8d0e31392fef78dc05a9c2fe6b",
     "e75fe9108882924903bf834f5ddee4359b90b5ac9d234d4a0824f63ad7396dc1",
     "d1f8376833b35d565f5768aa8f04e13937e871cedc90198c74c9e7f5bba10197",
+    "e7be875c652d4bf2d29a29520a6f141895c2d90e48a34779745bb5efae208b41",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {
@@ -893,18 +902,63 @@ if (existsSync(gradlePath)) {
     writeFileSync(proguardPath, proguardRules);
   }
 
+  const findAndroidClose = (source) => {
+    const androidMatch = source.match(/(?:^|\n)android\s*\{/);
+    if (!androidMatch) fail(gradlePath, "缺少 android { 块");
+    let idx = androidMatch.index + androidMatch[0].length;
+    let depth = 1;
+    let closeIdx = -1;
+    let quote = "";
+    while (idx < source.length) {
+      const ch = source[idx];
+      const nextCh = source[idx + 1] || "";
+      if (!quote && ch === "/" && nextCh === "/") {
+        const nl = source.indexOf("\n", idx);
+        idx = nl === -1 ? source.length : nl + 1;
+        continue;
+      }
+      if (!quote && ch === "/" && nextCh === "*") {
+        const end = source.indexOf("*/", idx + 2);
+        idx = end === -1 ? source.length : end + 2;
+        continue;
+      }
+      if (quote) {
+        if (ch === "\\") { idx += 2; continue; }
+        if (ch === quote) quote = "";
+      } else {
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === "{") depth += 1;
+        else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) { closeIdx = idx; break; }
+        }
+      }
+      idx += 1;
+    }
+    if (closeIdx === -1) fail(gradlePath, "android { 块未正常闭合");
+    return closeIdx;
+  };
+
   const gradleRaw = readFileSync(gradlePath, "utf8");
   let gradleNext = gradleRaw;
-  if (!gradleNext.includes("// hghubx-size-opt")) {
-    if (!/\bresourceConfigurations\b/.test(gradleNext)) {
-      const dcMatch = gradleNext.match(/\bdefaultConfig\s*\{/);
-      if (!dcMatch) fail(gradlePath, "缺少 defaultConfig 块");
-      const insertAt = dcMatch.index + dcMatch[0].length;
+  // Migrate deprecated defaultConfig.resourceConfigurations from earlier patched projects.
+  gradleNext = gradleNext.replace(/\n[ \t]*resourceConfigurations\s*\+=\s*listOf\([^\n]*\)/g, "");
+  const localeFilterLine = 'localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")';
+  if (!/\blocaleFilters\b/.test(gradleNext)) {
+    const arMatch = gradleNext.match(/^\s{4}androidResources\s*\{/m);
+    if (arMatch) {
+      const insertAt = arMatch.index + arMatch[0].length;
       gradleNext =
         gradleNext.slice(0, insertAt) +
-        '\n        resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")' +
+        `\n        ${localeFilterLine}` +
         gradleNext.slice(insertAt);
+    } else {
+      const closeIdx = findAndroidClose(gradleNext);
+      const androidResourcesBlock = `    androidResources {\n        ${localeFilterLine}\n    }\n`;
+      gradleNext = gradleNext.slice(0, closeIdx) + androidResourcesBlock + gradleNext.slice(closeIdx);
     }
+  }
+  if (!gradleNext.includes("// hghubx-size-opt")) {
     if (!/\bisShrinkResources\b/.test(gradleNext)) {
       const relMatch = gradleNext.match(/getByName\("release"\)\s*\{[\s\S]*?isMinifyEnabled\s*=\s*true/);
       if (!relMatch) fail(gradlePath, "缺少 release isMinifyEnabled 配置");
@@ -915,39 +969,7 @@ if (existsSync(gradlePath)) {
         gradleNext.slice(insertAt);
     }
     if (!/^\s{4}packaging\s*\{/m.test(gradleNext)) {
-      const androidMatch = gradleNext.match(/(?:^|\n)android\s*\{/);
-      if (!androidMatch) fail(gradlePath, "缺少 android { 块");
-      let idx = androidMatch.index + androidMatch[0].length;
-      let depth = 1;
-      let closeIdx = -1;
-      let quote = "";
-      while (idx < gradleNext.length) {
-        const ch = gradleNext[idx];
-        const nextCh = gradleNext[idx + 1] || "";
-        if (!quote && ch === "/" && nextCh === "/") {
-          const nl = gradleNext.indexOf("\n", idx);
-          idx = nl === -1 ? gradleNext.length : nl + 1;
-          continue;
-        }
-        if (!quote && ch === "/" && nextCh === "*") {
-          const end = gradleNext.indexOf("*/", idx + 2);
-          idx = end === -1 ? gradleNext.length : end + 2;
-          continue;
-        }
-        if (quote) {
-          if (ch === "\\") { idx += 2; continue; }
-          if (ch === quote) quote = "";
-        } else {
-          if (ch === '"' || ch === "'") quote = ch;
-          else if (ch === "{") depth += 1;
-          else if (ch === "}") {
-            depth -= 1;
-            if (depth === 0) { closeIdx = idx; break; }
-          }
-        }
-        idx += 1;
-      }
-      if (closeIdx === -1) fail(gradlePath, "android { 块未正常闭合");
+      const closeIdx = findAndroidClose(gradleNext);
       const packagingBlock = `    // hghubx-size-opt
     packaging {
         jniLibs {
@@ -968,9 +990,9 @@ if (existsSync(gradlePath)) {
 `;
       gradleNext = gradleNext.slice(0, closeIdx) + packagingBlock + gradleNext.slice(closeIdx);
     }
-    if (gradleNext !== gradleRaw) {
-      writeFileSync(gradlePath, gradleNext);
-    }
+  }
+  if (gradleNext !== gradleRaw) {
+    writeFileSync(gradlePath, gradleNext);
   }
   console.log("[splash] Android 构建体积优化（R8 资源裁剪 / 语言筛选 / .so 压缩 / ProGuard keep）已写入 build.gradle.kts");
 }

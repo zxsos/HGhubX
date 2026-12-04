@@ -50,5 +50,15 @@
       </array>
     </dict>
   </dict>
+  <!-- Support all four iPad orientations so iPadOS multitasking / Split View satisfies
+       Xcode's orientation requirement without setting UIRequiresFullScreen (which would
+       disable Split View on iPad and iPhone Duo). iPhone orientations remain 3-way. -->
+  <key>UISupportedInterfaceOrientations~ipad</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
 </dict>
 </plist>

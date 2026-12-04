@@ -3,6 +3,7 @@ import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { allocLoopbackPort } from "./fixtures/vite-port.mjs";
 import { chromium } from "playwright-core";
 import { installFixture } from "./fixtures/app-ui.mjs";
 
@@ -15,7 +16,7 @@ try {
   vite = await createServer({
     root,
     optimizeDeps: { entries: ["tests/search-nav-reset.html"] },
-    server: { host: "127.0.0.1", port: 0, strictPort: false },
+    server: { host: "127.0.0.1", port: await allocLoopbackPort(), strictPort: false },
   });
   await vite.listen();
   const origin = vite.resolvedUrls.local[0];

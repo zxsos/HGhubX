@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, createServer } from "vite";
+import { allocLoopbackPort } from "./fixtures/vite-port.mjs";
 import { chromium } from "playwright-core";
 import { installTvFixture } from "../tests/tv-remote-fixture.mjs";
 
@@ -112,7 +113,7 @@ try {
     // Worker-only dependencies otherwise arrive after the first page has mounted
     // and Vite can invalidate its optimized graph in the middle of a scenario.
     optimizeDeps: { include: ["pinyin-pro"] },
-    server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false, open: false } });
+    server: { host: "127.0.0.1", port: await allocLoopbackPort(), strictPort: false, hmr: false, open: false } });
   await vite.listen(); origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
   let executablePath = process.env.BROWSER_EXECUTABLE;
   if (!executablePath) {

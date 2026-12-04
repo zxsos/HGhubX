@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
+import { allocLoopbackPort } from "./fixtures/vite-port.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const resultsDir = path.join(root, "test-results");
@@ -130,7 +131,7 @@ const vite = await createServer({
   root,
   configFile: path.join(root, "vite.config.ts"),
   logLevel: "error",
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
+  server: { host: "127.0.0.1", port: await allocLoopbackPort(), strictPort: false },
 });
 
 let browser;
