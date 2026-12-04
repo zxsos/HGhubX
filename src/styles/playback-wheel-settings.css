@@ -62,15 +62,16 @@
 .ios-wheel-settings-slot-chip.ios-button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
+  justify-content: flex-start;
+  gap: 5px;
+  min-width: 0;
   min-height: 36px;
-  padding: 4px 10px;
+  padding: 4px 8px;
   border-radius: 10px;
   border: 1px solid var(--glass-edge);
   background: var(--p-s3);
   color: var(--p-on);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   box-shadow: none;
 }
@@ -84,21 +85,19 @@
   background: color-mix(in srgb, var(--p-primary) 18%, var(--p-s3));
   color: var(--p-on);
 }
-.ios-wheel-settings-slot-dir {
-  font-size: 11px;
-  opacity: .85;
-}
 .ios-wheel-settings-slot-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
-.ios-wheel-settings-slot-meta {
-  font-size: 12px;
-  color: var(--p-mut);
-  font-weight: 600;
+.ios-wheel-settings-slot-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ios-wheel-settings-section {
   border-top: 1px solid var(--ios-edge);

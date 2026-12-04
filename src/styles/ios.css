@@ -72,8 +72,6 @@ html.theme-light {
 .ios-loader { display:inline-block; width:24px; height:24px; border:2.5px solid var(--p-s4); border-top-color:var(--p-primary); border-radius:50%; animation:kf-spin .75s linear infinite; vertical-align:middle; flex-shrink:0; }
 /* Thumb and press halo share the track's coordinates and the same travel distance. */
 .ios-switch { --switch-track-width:52px; --switch-thumb-size:22px; --switch-thumb-inset:2px; --switch-thumb-end-inset:2px; --switch-offset:0px; position:relative; isolation:isolate; display:inline-flex; align-items:center; justify-content:center; width:60px; min-width:60px; height:44px; padding:0; flex-shrink:0; border-radius:var(--control-radius); }
-.ios-switch[data-platform=ios] { height:44px; }
-.ios-switch[data-platform=android] { --switch-thumb-size:26px; --switch-thumb-inset:-1px; --switch-thumb-end-inset:0px; height:48px; }
 .ios-switch[data-state=on] { --switch-offset:calc(var(--switch-track-width) - 2px - var(--switch-thumb-size) - var(--switch-thumb-inset) - var(--switch-thumb-end-inset)); }
 .ios-switch-track { position:relative; display:block; box-sizing:border-box; width:var(--switch-track-width); height:28px; border:1px solid var(--ios-edge); border-radius:999px; background:var(--glass-bg-strong); box-shadow:inset 0 1px 2px rgb(0 0 0 / .08); transition:background-color .16s ease,border-color .16s ease; }
 .ios-switch-thumb { position:absolute; z-index:1; display:grid; place-items:center; box-sizing:border-box; top:calc((100% - var(--switch-thumb-size)) / 2); left:var(--switch-thumb-inset); width:var(--switch-thumb-size); height:var(--switch-thumb-size); border:1px solid var(--ios-edge); border-radius:50%; background:linear-gradient(145deg,#fff,#e5e5e8); color:var(--p-primary); box-shadow:var(--control-shadow); transform:translateX(var(--switch-offset)); transition:transform .28s var(--motion-spring-soft),scale .14s ease,background-color .16s ease,color .16s ease,border-color .16s ease; }
@@ -85,13 +83,6 @@ html.theme-light {
 .ios-switch[data-state=on] .is-off { opacity:0; scale:.65; }
 .ios-switch.ios-button:not(:disabled):active { opacity:1; }
 .ios-switch:not(:disabled):active .ios-switch-thumb { scale:.9; }
-.ios-switch[data-platform=android] .ios-switch-track::before { content:""; position:absolute; top:calc(50% - 20px); left:-8px; width:40px; height:40px; border-radius:50%; background:var(--p-primary); opacity:0; scale:.8; transform:translateX(var(--switch-offset)); pointer-events:none; transition:transform .28s var(--motion-spring-soft),scale .12s ease,opacity .12s ease; }
-.ios-switch[data-platform=android] .ios-switch-track { width:52px; height:18px; border:1px solid var(--p-mut); border-radius:6px; background:var(--p-s3); box-shadow:none; }
-.ios-switch[data-platform=android] .ios-switch-thumb { border-color:var(--p-mut); background:var(--p-s1); color:var(--p-mut); }
-.ios-switch[data-platform=android] .ios-switch-mark { width:13px; height:13px; }
-.ios-switch[data-platform=android][data-state=on] .ios-switch-track { background:var(--p-primary); border-color:var(--p-primary); }
-.ios-switch[data-platform=android][data-state=on] .ios-switch-thumb { background:var(--p-on-primary); color:var(--p-primary); }
-.ios-switch[data-platform=android]:not(:disabled):active .ios-switch-track::before { opacity:.12; scale:1; }
 .ios-image { border-radius:inherit; background:var(--p-s3); }
 .ios-image-error { position:absolute; inset:0; display:grid; place-items:center; background:var(--p-s3); color:var(--p-dim); font-size:24px; font-weight:600; letter-spacing:2px; }
 .ios-media-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px 14px; align-items:start; }
@@ -912,11 +903,9 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   .ios-page { animation:none!important; }
   html.theme-transitioning::after { display:none; }
   .ios-switch:not(:disabled):active .ios-switch-thumb { scale:1; }
-  .ios-switch[data-platform=android] .ios-switch-track::before { display:none; }
 }
 @media(forced-colors:active) {
   .ios-switch-track,.ios-switch-thumb { background:Canvas; border-color:ButtonText; color:ButtonText; }
-  .ios-switch[data-platform=android] .ios-switch-track { background:Canvas; border-color:ButtonText; }
   .ios-switch[data-state=on] .ios-switch-track { background:Highlight; border-color:Highlight; }
   .ios-switch[data-state=on] .ios-switch-thumb { background:Canvas; color:ButtonText; border-color:ButtonText; }
   .ios-mobile-nav .hg-drop>.ios-liquid-fill,.ios-segmented-indicator { background:Highlight!important; }
