@@ -301,7 +301,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
             <div data-post-media className={`relative w-full bg-black mx-auto ${isMobile ? "" : "rounded-[20px] overflow-hidden"}`} style={{ height: isMobile ? "min(48vh, 420px)" : "min(56vh, 560px)" }}>
               {play && src ? (
                 <Player src={src} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !commentsOpen} controls muted={muted} volume={volume}
-                  ambientGlow={ambientGlow} balanceVolume={isMobile && balanceVolume}
+                  ambientGlow={ambientGlow} balanceVolume={balanceVolume}
                   onToggleMute={() => setMuted((m) => !m)} diagnosticContext={{ video_id: id, active: active && !tagMenu && !commentsOpen }} className="w-full h-full"
                   onEnded={() => {
                     /* 多段帖子视频：播完自动接下一段；末段保留播放器以便回拖或重看 */

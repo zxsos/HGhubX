@@ -287,7 +287,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               </div>
               <Toggle desktop on={ambientGlow} onChange={setAmbientGlow} label={tr("微光效果")} />
             </div>}
-            {isMobile && isBalanceVolumeSupported() && <div className="ios-settings-row">
+            {isBalanceVolumeSupported() && <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVol size={16} /></span>
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{tr("平衡音量")}</div>

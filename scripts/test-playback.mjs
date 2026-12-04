@@ -115,7 +115,8 @@ async function balanceVolumeChecks(page) {
     localStorage.setItem("hghubx_mobile_hold_guide_v2", "1");
   });
   await loadPlayer(page);
-  await page.getByRole("button", { name: "取消静音", exact: true }).click();
+  await page.mouse.move(450, 270);
+  await page.getByRole("button", { name: "开启声音", exact: true }).click();
   await page.waitForFunction(() => document.querySelector("video")?.dataset.balanceVolume === "on", null, { timeout: 10000 });
   assert.equal(await page.locator("video").evaluate(video => video.dataset.balanceVolume), "on", "Balance volume must attach after the first user gesture");
   await page.evaluate(() => window.playerSeekFixture.setActive(false));
@@ -1673,7 +1674,7 @@ try {
       }
       continue;
     }
-    const mobileContext = name === "gesture" || name === "fullscreen-identity" || name === "portrait-fit" || name === "episode-toast" || name === "ambient" || name === "balance-volume" || name === "super-resolution";
+    const mobileContext = name === "gesture" || name === "fullscreen-identity" || name === "portrait-fit" || name === "episode-toast" || name === "ambient" || name === "super-resolution";
     const qualityContext = name === "super-resolution-2x" || name === "super-resolution-cas" || name === "super-resolution-detail" || name === "super-resolution-detail-balanced" || name === "super-resolution-detail-strong" || name === "super-resolution-detail-ai";
     const context = await browser.newContext({ ...(mobileContext ? {userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 17_1_1 like Mac OS X) AppleWebKit/605.1.15 Version/17.1 Mobile/15E148 Safari/604.1",hasTouch:true} : {}), ...(name === "super-resolution" ? { deviceScaleFactor: 2 } : {}), viewport: qualityContext ? { width: 1000, height: 900 } : mobileContext ? { width: 390, height: 844 } : { width: 1000, height: 900 } });
     await context.exposeBinding("collectPlaybackLogs", (_source, entries) => {

@@ -1,4 +1,4 @@
-import { platform } from "../../shared/api/api";
+import { isLinuxWebKit, platform } from "../../shared/api/api";
 
 /**
  * App-level loudness leveling for HTML video playback.
@@ -37,6 +37,7 @@ type Chain = {
   outputDb: number | null;
   outputPeakDb: number | null;
   desiredDb: number;
+  settleUntil: number;
 };
 
 export type BalanceVolumeMetrics = {
@@ -63,6 +64,7 @@ const RELEASE_SECONDS = 1.2;
 const CROSSFADE_SECONDS = 0.2;
 const LIMITER_CEIL_DB = -1.5;
 const PEAK_MARGIN_DB = 1;
+const VOLUME_SETTLE_MS = 180;
 
 const chains = new WeakMap<HTMLVideoElement, Chain>();
 const wanted = new WeakMap<HTMLVideoElement, boolean>();
@@ -79,9 +81,9 @@ function audioContextCtor(): typeof AudioContext | null {
     ?? null;
 }
 
-/** True when the runtime supports MSE + Web Audio leveling (hides toggle on iOS native AVPlayer). */
+/** True when the runtime supports MSE + Web Audio leveling (excludes iOS native AVPlayer and Linux WebKitGTK). */
 export function isBalanceVolumeSupported(): boolean {
-  return Boolean(audioContextCtor()) && platform !== "ios"
+  return Boolean(audioContextCtor()) && platform !== "ios" && !isLinuxWebKit
     && typeof window !== "undefined" && Boolean(window.MediaSource || "ManagedMediaSource" in window);
 }
 
@@ -111,7 +113,7 @@ function canSampleElementAudio(video: HTMLVideoElement): "ready" | "empty" | "op
   if (current.startsWith("blob:") || current.startsWith("data:")) return "ready";
   try {
     const url = new URL(current, location.href);
-    return url.origin === location.origin || Boolean(video.crossOrigin) ? "ready" : "opaque";
+    return (url.origin !== "null" && url.origin === location.origin) || Boolean(video.crossOrigin) ? "ready" : "opaque";
   } catch {
     return "opaque";
   }
@@ -169,15 +171,29 @@ function levelsFromBuffer(analyser: AnalyserNode, buffer: Float32Array<ArrayBuff
   };
 }
 
-function resetAnalysis(chain: Chain) {
+function deferAnalysis(chain: Chain) {
+  chain.settleUntil = performance.now() + VOLUME_SETTLE_MS;
+}
+
+function resetAnalysis(chain: Chain, resetGain = false) {
   chain.initialized = false;
   chain.levelDb = null;
   chain.lastGainDb = 0;
+  chain.inputDb = null;
+  chain.outputDb = null;
+  chain.outputPeakDb = null;
+  chain.desiredDb = 0;
+  if (resetGain) {
+    const now = chain.ctx.currentTime;
+    chain.agc.gain.cancelScheduledValues(now);
+    chain.agc.gain.setValueAtTime(1, now);
+  }
 }
 
 function tick(chain: Chain) {
   if (!chain.enabled || chain.ctx.state !== "running" || chain.video.paused || chain.video.seeking) return;
   if (chain.video.muted || chain.video.volume <= 0) return;
+  if (performance.now() < chain.settleUntil) return;
 
   const volumeDb = 20 * Math.log10(chain.video.volume);
   const input = levelsFromBuffer(chain.inputAnalyser, chain.inputBuffer);
@@ -243,7 +259,9 @@ function enableChain(chain: Chain) {
     chain.resetTimer = 0;
   }
   resetAnalysis(chain);
+  deferAnalysis(chain);
   if (!chain.video.paused) startTimer(chain);
+  else scheduleContextIdleCheck(chain.ctx);
   ramp(chain.dry.gain, 0, chain.ctx);
   ramp(chain.wet.gain, 1, chain.ctx);
   setState(chain.video, "on");
@@ -259,10 +277,7 @@ function disableChain(chain: Chain) {
   if (chain.resetTimer) window.clearTimeout(chain.resetTimer);
   chain.resetTimer = window.setTimeout(() => {
     chain.resetTimer = 0;
-    const now = chain.ctx.currentTime;
-    chain.agc.gain.cancelScheduledValues(now);
-    chain.agc.gain.setValueAtTime(1, now);
-    resetAnalysis(chain);
+    resetAnalysis(chain, true);
     scheduleContextIdleCheck(chain.ctx);
   }, 300);
 }
@@ -299,18 +314,21 @@ function waitForReadableSource(video: HTMLVideoElement, ctx: AudioContext) {
 function waitForGesture(video: HTMLVideoElement, ctx: AudioContext) {
   if (pending.has(video)) return;
   let done = false;
-  const events = ["pointerdown", "keydown", "touchend"] as const;
+  const events = ["pointerdown", "click", "keydown", "touchend"] as const;
   const cleanup = () => {
+    done = true;
     for (const event of events) document.removeEventListener(event, unlock, true);
+    pending.delete(video);
+  };
+  const onUnlocked = () => {
+    if (done || ctx.state !== "running") return;
+    cleanup();
+    if (wanted.get(video)) attach(video, ctx);
   };
   const unlock = () => {
-    if (done) return;
-    done = true;
-    cleanup();
-    pending.delete(video);
-    void ctx.resume().then(() => {
-      if (wanted.get(video)) attach(video, ctx);
-    }).catch(() => { /* Leave the dry path active; the setting stays pending. */ });
+    if (done || !wanted.get(video)) { cleanup(); return; }
+    if (ctx.state === "running") { onUnlocked(); return; }
+    void ctx.resume().then(onUnlocked).catch(() => { /* Keep listening for a valid gesture. */ });
   };
   for (const event of events) document.addEventListener(event, unlock, true);
   pending.set(video, cleanup);
@@ -319,7 +337,7 @@ function waitForGesture(video: HTMLVideoElement, ctx: AudioContext) {
 function attach(video: HTMLVideoElement, ctx: AudioContext) {
   if (!wanted.get(video)) return;
   const existing = chains.get(video);
-  if (existing) { enableChain(existing); return; }
+  if (existing) { clearPending(video); enableChain(existing); return; }
 
   const eligibility = canSampleElementAudio(video);
   if (eligibility === "empty") {
@@ -375,6 +393,7 @@ function attach(video: HTMLVideoElement, ctx: AudioContext) {
       outputBuffer: new Float32Array(outputAnalyser.fftSize),
       timer: 0, resetTimer: 0, enabled: false, initialized: false,
       levelDb: null, lastGainDb: 0, inputDb: null, outputDb: null, outputPeakDb: null, desiredDb: 0,
+      settleUntil: 0,
     };
     chains.set(video, chain);
     attachedRefs.push(new WeakRef(video));
@@ -392,7 +411,11 @@ function attach(video: HTMLVideoElement, ctx: AudioContext) {
     };
     video.addEventListener("pause", onStop);
     video.addEventListener("ended", onStop);
-    video.addEventListener("loadstart", () => resetAnalysis(chain));
+    video.addEventListener("volumechange", () => deferAnalysis(chain));
+    video.addEventListener("loadstart", () => {
+      resetAnalysis(chain, true);
+      deferAnalysis(chain);
+    });
     enableChain(chain);
   } catch {
     setState(video, "unsupported");
@@ -411,6 +434,12 @@ export function setBalanceVolume(video: HTMLVideoElement | null, enabled: boolea
     return;
   }
 
+  if (!isBalanceVolumeSupported()) {
+    clearPending(video);
+    setState(video, "unsupported");
+    return;
+  }
+
   const eligibility = canSampleElementAudio(video);
   if (eligibility === "opaque") {
     clearPending(video);
@@ -421,12 +450,15 @@ export function setBalanceVolume(video: HTMLVideoElement | null, enabled: boolea
   const ctx = getContext();
   if (!ctx) { setState(video, "unsupported"); return; }
   setState(video, "pending");
+  if (ctx.state === "running") {
+    attach(video, ctx);
+    return;
+  }
   const activate = () => {
     if (wanted.get(video) && ctx.state === "running") attach(video, ctx);
   };
+  waitForGesture(video, ctx);
   void ctx.resume().then(activate).catch(() => { /* Wait for the next explicit gesture. */ });
-  if (ctx.state !== "running") waitForGesture(video, ctx);
-  else activate();
 }
 
 /** Test-only observability for the live audio graph. */
