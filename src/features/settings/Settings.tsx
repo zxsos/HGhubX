@@ -302,7 +302,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             <IdleControlsSetting />
           </>)}
 
-          {platform === "android" && section("controls", <ISettings size={16} />, undefined, <PlaybackControlSettings />)}
+          {isMobile && section("controls", <ISettings size={16} />, undefined, <PlaybackControlSettings />)}
 
           {section("content", <IFilter size={16} />, contentSummary, <ContentPreferencesSettings />)}
 

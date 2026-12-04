@@ -15,6 +15,7 @@ function Probe() {
     playbackWheel: store.playbackWheel, playbackWheelLandscape: store.playbackWheelLandscape, hiddenPlaybackButtons: store.hiddenPlaybackButtons,
     playbackWheelSplit: store.playbackWheelSplit,
     playbackWheelTransparency: store.playbackWheelTransparency, playbackWheelHaptics: store.playbackWheelHaptics,
+    playbackWheelSize: store.playbackWheelSize, playbackWheelEdgeMode: store.playbackWheelEdgeMode,
   })}</pre>;
 }
 
