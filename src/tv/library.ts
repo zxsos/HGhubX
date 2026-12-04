@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { tr } from "../shared/i18n";
 import { contentKey, metadataOnly, needsLibraryMetadata, type PendingMigrationIdentity, type TvContent, type TvLibraryEntry, type TvProgress } from "./model";
 
 const DATABASE = "hghubx-tv-library-v1";
@@ -88,8 +89,8 @@ function database(): Promise<IDBDatabase> {
         db.createObjectStore("library", { keyPath: "key" });
         db.createObjectStore("meta");
       };
-      request.onerror = () => reject(request.error ?? new Error("TV 片库存储打开失败"));
-      request.onblocked = () => reject(new Error("TV 片库存储被旧窗口占用，请重新打开应用"));
+      request.onerror = () => reject(request.error ?? new Error(tr("TV 片库存储打开失败")));
+      request.onblocked = () => reject(new Error(tr("TV 片库存储被旧窗口占用，请重新打开应用")));
       request.onsuccess = () => {
         const db = request.result;
         db.onversionchange = () => { db.close(); opening = undefined; };
@@ -103,7 +104,7 @@ function database(): Promise<IDBDatabase> {
 function done(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error("TV 片库保存失败，本次更改尚未保存"));
+    transaction.onabort = () => reject(transaction.error ?? new Error(tr("TV 片库保存失败，本次更改尚未保存")));
     transaction.onerror = () => { /* Abort reports the final transaction outcome. */ };
   });
 }
@@ -114,10 +115,10 @@ function readLegacy(key: string): unknown {
   const raw = localStorage.getItem(key); // Storage-denied is a migration failure, not empty data.
   if (raw === null) return undefined;
   try { return JSON.parse(raw); }
-  catch { throw new Error("旧片库数据读取失败，原始数据已保留，请重试"); }
+  catch { throw new Error(tr("旧片库数据读取失败，原始数据已保留，请重试")); }
 }
 function legacyObject(raw: unknown): LegacyData {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("旧片库格式异常，原始数据已保留");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(tr("旧片库格式异常，原始数据已保留"));
   return raw as LegacyData;
 }
 function legacyContent(kind: "video" | "post", id: number): TvContent {
@@ -131,11 +132,11 @@ function collectLegacy(identity?: PendingMigrationIdentity | null): TvLibraryEnt
     if (guest !== undefined) { sources.push(legacyObject(guest)); break; }
   }
   if (identity) {
-    if (!validId(identity.user_id) || typeof identity.origin !== "string" || !identity.origin) throw new Error("待迁移身份无效");
+    if (!validId(identity.user_id) || typeof identity.origin !== "string" || !identity.origin) throw new Error(tr("待迁移身份无效"));
     const saved = readLegacy(ACCOUNT_KEY) as { version?: unknown; accounts?: unknown } | undefined;
     if (saved !== undefined) {
       if (!saved || saved.version !== 1 || !saved.accounts || typeof saved.accounts !== "object" || Array.isArray(saved.accounts)) {
-        throw new Error("旧账号片库格式异常，原始数据已保留");
+        throw new Error(tr("旧账号片库格式异常，原始数据已保留"));
       }
       // Never iterate across accounts or infer an identity from the selected line.
       const selected = (saved.accounts as Record<string, unknown>)[JSON.stringify([identity.origin, identity.user_id])];
@@ -152,10 +153,10 @@ function collectLegacy(identity?: PendingMigrationIdentity | null): TvLibraryEnt
   for (const source of sources) {
     for (const [field, kind] of [["favs", "video"], ["postFavs", "post"]] as const) {
       const ids = source[field];
-      if (ids !== undefined && !Array.isArray(ids)) throw new Error("旧收藏格式异常，原始数据已保留");
+      if (ids !== undefined && !Array.isArray(ids)) throw new Error(tr("旧收藏格式异常，原始数据已保留"));
       for (const id of (ids as unknown[] | undefined) ?? []) if (validId(id)) entry(kind, id).favorite = true;
     }
-    if (source.history !== undefined && !Array.isArray(source.history)) throw new Error("旧历史格式异常，原始数据已保留");
+    if (source.history !== undefined && !Array.isArray(source.history)) throw new Error(tr("旧历史格式异常，原始数据已保留"));
     for (const [position, value] of ((source.history as unknown[] | undefined) ?? []).entries()) {
       const raw = typeof value === "number" ? { id: value, ep: 1, t: 0, dur: 0, at: 0 } : value as Record<string, unknown> | null;
       if (!raw || !validId(raw.id)) continue;
@@ -296,7 +297,7 @@ export function saveProgress(content: TvContent, progress: TvProgress): Promise<
   const key = contentKey(content);
   if (progress.key !== key || contentKey(progress.content) !== key || typeof progress.part !== "string" || !progress.part
     || !Number.isFinite(progress.seconds) || progress.seconds < 0 || !Number.isFinite(progress.duration) || progress.duration < 0
-    || !Number.isFinite(progress.updatedAt) || progress.updatedAt < 0) return Promise.reject(new Error("播放进度身份或数值无效"));
+    || !Number.isFinite(progress.updatedAt) || progress.updatedAt < 0) return Promise.reject(new Error(tr("播放进度身份或数值无效")));
   const clean: TvProgress = { key, content: metadataOnly(content), part: progress.part, seconds: progress.seconds, duration: progress.duration, updatedAt: progress.updatedAt };
   return update(content, current => current.progress && current.progress.updatedAt > clean.updatedAt ? current : { ...current, progress: clean });
 }

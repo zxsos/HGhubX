@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../shared/api/api";
 import { formatSourceImportError } from "../shared/api/errorFormat";
+import { N_, tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { IHome, IGrid, ISearch, IStar, ISettings, Logo } from "../shared/ui/icons";
 import { useContentPreferences } from "../shared/model/contentPreferences";
@@ -34,8 +35,9 @@ import {
 } from "../shared/lib/demoSource";
 type Tab = "home"|"browse"|"search"|"library"|"settings";
 type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string;seconds:number};
-const nav = [{id:"home",label:"首页",Icon:IHome},{id:"browse",label:"浏览",Icon:IGrid},{id:"search",label:"搜索",Icon:ISearch},{id:"library",label:"片库",Icon:IStar},{id:"settings",label:"设置",Icon:ISettings}] as const;
+const nav = [{id:"home",label:N_("首页"),Icon:IHome},{id:"browse",label:N_("浏览"),Icon:IGrid},{id:"search",label:N_("搜索"),Icon:ISearch},{id:"library",label:N_("片库"),Icon:IStar},{id:"settings",label:N_("设置"),Icon:ISettings}] as const;
 export default function TvApp(){
+  useLocale();
   const tv=useTv(),prefs=useContentPreferences(),playback=usePlaybackPreferences(),hasUpdate=useTvHasUpdate();
   const [tab,setTab]=useState<Tab>("home"),[visited,setVisited]=useState<Tab[]>(["home"]),[stack,setStack]=useState<Route[]>([]);
   const [deepLink,clearDeepLink]=usePendingDeepLink();
@@ -65,6 +67,9 @@ export default function TvApp(){
     const nextId=activeSource?.id??null;
     if((prevSourceId.current!==null&&prevSourceId.current!==nextId)||needsSource){
       setStack([]);
+    }
+    if(prevSourceId.current!==nextId){
+      setDemoErr("");
     }
     prevSourceId.current=nextId;
   },[activeSource?.id,needsSource]);
@@ -135,36 +140,39 @@ export default function TvApp(){
   };
   const removeDemoOffline=async()=>{
     if(demoBusy)return;
-    setDemoBusy(true);
+    setDemoBusy(true);setDemoErr("");
     try{
       await api.sourceRemove(DEMO_OFFLINE_SOURCE_ID);
       window.dispatchEvent(new Event("hg:line-changed"));
       window.dispatchEvent(new Event("hg:source-changed"));
       refreshSourceState();
+    }catch(e){
+      setDemoErr(e instanceof Error?e.message:String(e));
     }finally{
       setDemoBusy(false);
     }
   };
-  if(!tv.ready||sourceState===null)return <main className="tv-boot-status"><h1>正在准备本地片库</h1><TvStatus busy={!tv.error} error={tv.error} onRetry={tv.retry}/></main>;
+  const globalNotice=tv.error||prefs.storageError||(!needsSource?demoErr:"");
+  if(!tv.ready||sourceState===null)return <main className="tv-boot-status"><h1>{tr("正在准备本地片库")}</h1><TvStatus busy={!tv.error} error={tv.error} onRetry={tv.retry}/></main>;
   return <div className="tv-app">
-    {!playing&&<nav className="tv-sidebar" aria-label="主导航" data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=><button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable?"true":undefined} className={id==="settings"?"tv-nav-settings":""} aria-label={id==="settings"&&hasUpdate?`${label}（有新版本）`:label} title={id==="home"&&sourceSwitchAvailable?"长按或按菜单键切换视频源":undefined} aria-current={!current&&tab===id?"page":undefined} {...(id==="home"?homeLongPress.bind:{})} onClick={event=>{if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{label}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>)}</nav>}
+    {!playing&&<nav className="tv-sidebar" aria-label={tr("主导航")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable?"true":undefined} className={id==="settings"?"tv-nav-settings":""} aria-label={id==="settings"&&hasUpdate?tr("{0}（有新版本）",labelText):labelText} title={id==="home"&&sourceSwitchAvailable?tr("长按或按菜单键切换视频源"):undefined} aria-current={!current&&tab===id?"page":undefined} {...(id==="home"?homeLongPress.bind:{})} onClick={event=>{if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
     <main className={`tv-main-area${demoActive&&!current?" is-demo-active":""}`} hidden={!!current}>
       {demoActive&&!current&&tab!=="settings"&&(
         <div className="tv-demo-banner" role="status" data-tv-region="demo-banner" data-tv-columns="1">
-          <span>离线示例源</span>
+          <span>{tr("离线示例源")}</span>
           <button data-tv-focus="demo-remove" disabled={demoBusy} onClick={()=>void removeDemoOffline()}>
-            {demoBusy?"移除中…":"移除示例源"}
+            {demoBusy?tr("移除中…"):tr("移除示例源")}
           </button>
         </div>
       )}
       {needsSource&&tab!=="settings"?(
         <div className="tv-page-scroll tv-source-empty" data-tv-scroll-id="page-source-empty">
           <div className="tv-connect-hero">
-            <h1 className="tv-connect-hero-head">导入视频源</h1>
+            <h1 className="tv-connect-hero-head">{tr("导入视频源")}</h1>
             <TvLanPushPanel onImported={refreshSourceState} />
             <div className="tv-demo-entry" data-tv-region="source-demo" data-tv-columns="1">
               <button data-tv-focus="source-try-demo" disabled={demoBusy} onClick={()=>void tryDemoOffline()}>
-                {demoBusy?"载入中…":"试用离线示例源"}
+                {demoBusy?tr("载入中…"):tr("试用离线示例源")}
               </button>
             </div>
             {demoErr&&<p role="alert" className="tv-lan-error">{demoErr}</p>}
@@ -178,15 +186,15 @@ export default function TvApp(){
     </main>
     {current?.kind==="detail"&&<div className="tv-detail-route" data-tv-scroll-id={page}><TvErrorBoundary name="tv-detail" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><DetailPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} progress={entry?.progress} favorite={!!entry?.favorite} onFavorite={tv.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={(content,part,seconds=0)=>{if(!allowPlayback)return;rememberFocus(page);setStack(s=>[...s,{kind:"player",content,part,seconds}]);}}/></TvErrorBoundary></div>}
     {current?.kind==="player"&&<TvErrorBoundary name="tv-player" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><PlayerPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} preferDirect={Boolean(activeSource?.capabilities.playback.mp4&&!activeSource?.capabilities.playback.hls)} part={current.part} resumeSeconds={current.seconds} favorite={!!entry?.favorite} rate={playback.rate} quality={playback.quality} autoNext={playback.autoplayNext} skipIntroSecs={playback.skipIntroSecs} skipOutroSecs={playback.skipOutroSecs} onPreferencesChange={setPlaybackPreferences} onFavorite={tv.toggleFavorite} onProgress={tv.progress} onMetadata={metadata} onBack={back}/></TvErrorBoundary>}
-    {(tv.error||prefs.storageError)&&<div className="tv-notice" role="alert">{tv.error||prefs.storageError}</div>}
+    {globalNotice&&<div className="tv-notice" role="alert">{globalNotice}</div>}
     {tv.syncNotice&&<div className="tv-sync-toast" role="status">{tv.syncNotice}</div>}
     {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"视频源",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}
-    {deepLink&&<TvModal id="tv-deep-link" title="导入视频源" onClose={()=>{if(!deepBusy){setDeepErr("");clearDeepLink();}}}>
+    {deepLink&&<TvModal id="tv-deep-link" title={tr("导入视频源")} onClose={()=>{if(!deepBusy){setDeepErr("");clearDeepLink();}}}>
       <code style={{display:"block",wordBreak:"break-all",marginBottom:14,opacity:.85}}>{deepLink}</code>
       {deepErr&&<p role="alert" style={{color:"#f87171",marginBottom:10}}>{deepErr}</p>}
       <div className="tv-options">
-        <button data-tv-focus="dl-cancel" disabled={deepBusy} onClick={()=>{setDeepErr("");clearDeepLink();}}>取消</button>
-        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceImport(deepLink,true).then(()=>{window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?"导入中…":"导入"}</button>
+        <button data-tv-focus="dl-cancel" disabled={deepBusy} onClick={()=>{setDeepErr("");clearDeepLink();}}>{tr("取消")}</button>
+        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceImport(deepLink,true).then(()=>{window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("导入中…"):tr("导入")}</button>
       </div>
     </TvModal>}
     <OledBurnInGuard enabled={playback.oledGuard} edition="tv" dimAfterMs={120_000} />

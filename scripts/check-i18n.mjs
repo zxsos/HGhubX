@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Verify that all tr()/N_() UI strings in standard edition exist in zh-TW and en dictionaries,
+// Verify that all tr()/N_() UI strings across standard and TV editions exist in zh-TW and en dictionaries,
 // with no missing/unused keys and matching {0}/{1} placeholder sets.
 import fs from "node:fs";
 import path from "node:path";
@@ -20,7 +20,7 @@ function walk(dir, out = []) {
 function extractKeys() {
   const keys = new Set();
   const files = walk(srcDir).filter(
-    (f) => !f.includes(`${path.sep}tv${path.sep}`) && !f.includes(`${path.sep}i18n${path.sep}locales${path.sep}`),
+    (f) => !f.includes(`${path.sep}i18n${path.sep}locales${path.sep}`),
   );
   for (const file of files) {
     const text = fs.readFileSync(file, "utf8");

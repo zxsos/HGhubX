@@ -1,4 +1,5 @@
 import type { Detail, PlayInfo, Post } from "../../shared/api/types";
+import { tr } from "../../shared/i18n";
 import type { TvContent } from "../model";
 
 export type TvPart = { id: string; label: string; duration?: number };
@@ -26,7 +27,7 @@ export function videoParts(value: Detail): TvPart[] {
   }).sort((a, b) => a.ep_num - b.ep_num).map(episode => {
     const title = episode.title?.trim() || "";
     const hasEpisodePrefix = new RegExp(`^第\\s*${episode.ep_num}\\s*集(?:$|[\\s·:：-])`).test(title);
-    const label = hasEpisodePrefix ? title : title ? `第 ${episode.ep_num} 集 · ${title}` : `第 ${episode.ep_num} 集`;
+    const label = hasEpisodePrefix ? title : title ? tr("第 {0} 集 · {1}", episode.ep_num, title) : tr("第 {0} 集", episode.ep_num);
     return { id: String(episode.ep_num), label, duration: episode.duration };
   });
 }
@@ -37,7 +38,7 @@ export function postParts(videos: { index: number; url: string }[] = []): TvPart
     const id = String(video.index);
     if (!Number.isInteger(video.index) || !video.url?.trim() || seen.has(id)) return false;
     seen.add(id); return true;
-  }).map((video, position) => ({ id: String(video.index), label: `视频分段 ${position + 1}` }));
+  }).map((video, position) => ({ id: String(video.index), label: tr("视频分段 {0}", position + 1) }));
 }
 
 export function playStreams(info: PlayInfo, expectedId: number, expectedPart: string): TvStreams {
@@ -47,11 +48,11 @@ export function playStreams(info: PlayInfo, expectedId: number, expectedPart: st
   if (info.id == null || returnedPart == null
       || String(info.id).trim() !== String(expectedId)
       || String(returnedPart).trim() !== expectedPart.trim()) {
-    throw new Error("播放信息已变化，请重试当前剧集");
+    throw new Error(tr("播放信息已变化，请重试当前剧集"));
   }
   const main = info.streams?.main || info.video_url;
   const hevc = info.streams?.hevc || info.video_url_hevc;
-  if (!main && !hevc) throw new Error("当前剧集暂无可用播放地址，请重试");
+  if (!main && !hevc) throw new Error(tr("当前剧集暂无可用播放地址，请重试"));
   return { main: main || hevc!, hevc: hevc || undefined };
 }
 

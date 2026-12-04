@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { tr } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, needsLibraryMetadata, type TvContent } from "./model";
 import { loadLibraryMetadata } from "./libraryMetadata";
@@ -42,11 +43,11 @@ export function LibraryCard({ content, onOpen, active }: { content: TvContent; o
   const unresolved = missing && !blockedKnownTags;
   return <div ref={root} style={{ minWidth: 0 }}>
     {unresolved ? <button className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={key}
-      aria-label={error ? "信息加载失败，确认重试" : "正在加载影片信息"}
+      aria-label={error ? tr("信息加载失败，确认重试") : tr("正在加载影片信息")}
       onClick={() => { if (error) setAttempt(value => value + 1); else onOpen(content); }}>
-      <div className="tv-card-art"><span className="tv-neutral">{error ? "重试" : "加载中…"}</span></div>
-      <strong>{error ? "信息加载失败" : "正在加载影片信息…"}</strong>
-      {error && <small>确认重试</small>}
+      <div className="tv-card-art"><span className="tv-neutral">{error ? tr("重试") : tr("加载中…")}</span></div>
+      <strong>{error ? tr("信息加载失败") : tr("正在加载影片信息…")}</strong>
+      {error && <small>{tr("确认重试")}</small>}
     </button> : <TvCard content={content} onOpen={onOpen} placeholder />}
   </div>;
 }

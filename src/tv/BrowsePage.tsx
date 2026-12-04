@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
 import type { TagGroup, TopicCard } from "../shared/api/types";
+import { N_, tr } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { type TvContent, contentKey } from "./model";
 import { videoCard, rankCard, postCard } from "./catalogCards";
@@ -9,9 +10,13 @@ import { indexMetadata } from "./search/catalog";
 import { useTv } from "./TvProvider";
 import { TvCard, TvStatus } from "./ui";
 import { useRemoteScope } from "./remote";
+
+const HOT_TAGS_GROUP = N_("热门标签");
+
 type BrowseChannel = {
   id: string;
   label: string;
+  builtin?: boolean;
   mode: "category" | "feed" | "rank" | "topics" | "tags" | "posts";
   sort?: string;
 };
@@ -34,13 +39,13 @@ export default function BrowsePage({ onOpen, active=true }: { onOpen: (content: 
         }
       }
     } else if (permissive || caps?.home) {
-      list.push({ id: "__feed__", label: "推荐内容", mode: "feed" });
+      list.push({ id: "__feed__", label: N_("推荐内容"), builtin: true, mode: "feed" });
     }
-    if (permissive || caps?.catalog.rankings) list.push({ id: "rank", label: "排行", mode: "rank" });
-    if (permissive || (caps?.catalog.topics ?? caps?.catalog.categories)) list.push({ id: "topics", label: "专题", mode: "topics" });
-    if (permissive || caps?.catalog.tags) list.push({ id: "tags", label: "标签", mode: "tags" });
+    if (permissive || caps?.catalog.rankings) list.push({ id: "rank", label: N_("排行"), builtin: true, mode: "rank" });
+    if (permissive || (caps?.catalog.topics ?? caps?.catalog.categories)) list.push({ id: "topics", label: N_("专题"), builtin: true, mode: "topics" });
+    if (permissive || caps?.catalog.tags) list.push({ id: "tags", label: N_("标签"), builtin: true, mode: "tags" });
     if ((permissive || caps?.posts) && !list.some(c => c.mode === "posts")) {
-      list.push({ id: "posts", label: "帖子", mode: "posts" });
+      list.push({ id: "posts", label: N_("帖子"), builtin: true, mode: "posts" });
     }
     return list;
   }, [activeSource, sourceState]);
@@ -86,7 +91,7 @@ export default function BrowsePage({ onOpen, active=true }: { onOpen: (content: 
             if (/未实现|unimplemented|not implemented/i.test(msg)) {
               const hot = await api.hotTags();
               categories = hot.items.length
-                ? [{ name: "热门标签", tags: hot.items.map((item, idx) => ({ id: idx + 1, name: item.name, slug: item.slug })) }]
+                ? [{ name: HOT_TAGS_GROUP, tags: hot.items.map((item, idx) => ({ id: idx + 1, name: item.name, slug: item.slug })) }]
                 : [];
             } else throw tagErr;
           }
@@ -118,12 +123,12 @@ export default function BrowsePage({ onOpen, active=true }: { onOpen: (content: 
           }
           if(!current())return;
           const paging=response.pagination;
-          if(!paging || !Number.isSafeInteger(paging.page) || paging.page!==page || !Number.isSafeInteger(paging.pages) || paging.pages<0)throw new Error("目录分页未推进，请重试");
+          if(!paging || !Number.isSafeInteger(paging.page) || paging.page!==page || !Number.isSafeInteger(paging.pages) || paging.pages<0)throw new Error(tr("目录分页未推进，请重试"));
           const meta=mode==="posts"?(response.items as Parameters<typeof postCard>[0][]).map(postCard):(response.items as Parameters<typeof videoCard>[0][]).map(videoCard);
           const signature=meta.map(contentKey).sort().join(",");
-          if(meta.length && [...pages].some(([previous,value])=>previous!==page&&value===signature))throw new Error("目录返回重复页，请重试");
-          if(!meta.length && page<paging.pages)throw new Error("目录返回空页，请重试");
-          if(paging.pages<page && !(page===1&&!meta.length&&paging.pages===0))throw new Error("目录分页发生变化，请重试");
+          if(meta.length && [...pages].some(([previous,value])=>previous!==page&&value===signature))throw new Error(tr("目录返回重复页，请重试"));
+          if(!meta.length && page<paging.pages)throw new Error(tr("目录返回空页，请重试"));
+          if(paging.pages<page && !(page===1&&!meta.length&&paging.pages===0))throw new Error(tr("目录分页发生变化，请重试"));
           pages.set(page,signature); void indexMetadata(source,meta).catch(()=>{});
           let allowed=meta.filter(content=>!prefsRef.current.blockReason(content.tags));
           if(mode==="posts"){
@@ -171,15 +176,19 @@ export default function BrowsePage({ onOpen, active=true }: { onOpen: (content: 
     setRequest(r=>({...r,retry:r.retry+1}));
   };
   const isPostChannel = activeChannel?.mode === "posts";
-  return <><header className="tv-page-heading"><h1>浏览</h1></header>
-    <div className="tv-tabs-rail" data-tv-region="browse-channels">{channels.map(c=><button key={c.id} data-tv-focus={`channel-${c.id}`} aria-pressed={channel===c.id} onClick={()=>{setChannel(c.id);setSelection("");}}>{c.label}</button>)}</div>
-    {selection&&<button data-tv-focus="browse-up" onClick={()=>setSelection("")}>返回{activeChannel?.mode==="tags"?"标签":"专题"}</button>}
+  const visibleTagGroups = tags
+    .map(group => ({ ...group, tags: group.tags.filter(tag => !preferences.isTagBlocked(tag.name)) }))
+    .filter(group => group.tags.length > 0);
+  const visibleItems = items.filter(c => !preferences.blockReason(c.tags));
+  return <><header className="tv-page-heading"><h1>{tr("浏览")}</h1></header>
+    <div className="tv-tabs-rail" data-tv-region="browse-channels">{channels.map(c=><button key={c.id} data-tv-focus={`channel-${c.id}`} aria-pressed={channel===c.id} onClick={()=>{setChannel(c.id);setSelection("");}}>{c.builtin?tr(c.label):c.label}</button>)}</div>
+    {selection&&<button data-tv-focus="browse-up" onClick={()=>setSelection("")}>{activeChannel?.mode==="tags"?tr("返回标签"):tr("返回专题")}</button>}
     <TvStatus busy={busy} error={error} onRetry={()=>void retry()}/>
-    {topics.length>0&&<div className="tv-grid" data-tv-region="topics" data-tv-columns="5">{topics.map(topic=><button className="tv-collection" data-tv-focus={`topic-${topic.slug}`} key={topic.slug} onClick={()=>setSelection(topic.slug)}><strong>{topic.title}</strong><small>{topic.video_count||0} 部</small></button>)}</div>}
-    {tags.map(group=><section key={group.name}><h2>{group.name}</h2><div className="tv-tags" data-tv-region={`tags-${group.name}`} data-tv-columns="5">{group.tags.filter(tag=>!preferences.isTagBlocked(tag.name)).map(tag=><button data-tv-focus={`tag-${tag.id}`} key={tag.id} onClick={()=>setSelection(tag.name)}>{tag.name}</button>)}</div></section>)}
-    <div className={`tv-grid ${isPostChannel?"tv-grid-wide":""}`} data-tv-region="browse-grid" data-tv-columns={isPostChannel?3:5}>{items.filter(c=>!preferences.blockReason(c.tags)).map(content=><TvCard key={contentKey(content)} content={content} onOpen={onOpen}/>)}</div>
-    {!busy&&retryable>0&&<p role="status">{retryable} 个候选暂未确认可播放。<button data-tv-focus="post-retry" onClick={()=>void retry()}>重试确认</button></p>}
-    {!busy&&!done&&!error&&source&&activeChannel&&<button data-tv-focus="browse-more" onClick={()=>setRequest(r=>({route,page:nextPage.current,retry:r.retry}))}>继续加载</button>}
-    {!busy&&!error&&!items.length&&!topics.length&&!tags.length&&<p className="tv-status">{channels.length?(done?"当前页暂无可展示内容":"当前页暂无可展示内容，可继续加载"):"当前视频源暂无可浏览频道"}</p>}
+    {topics.length>0&&<div className="tv-grid" data-tv-region="topics" data-tv-columns="5">{topics.map(topic=><button className="tv-collection" data-tv-focus={`topic-${topic.slug}`} key={topic.slug} onClick={()=>setSelection(topic.slug)}><strong>{topic.title}</strong><small>{tr("{0} 部",topic.video_count||0)}</small></button>)}</div>}
+    {visibleTagGroups.map(group=><section key={group.name}><h2>{group.name===HOT_TAGS_GROUP?tr(HOT_TAGS_GROUP):group.name}</h2><div className="tv-tags" data-tv-region={`tags-${group.name}`} data-tv-columns="5">{group.tags.map(tag=><button data-tv-focus={`tag-${tag.id}`} key={tag.id} onClick={()=>setSelection(tag.name)}>{tag.name}</button>)}</div></section>)}
+    <div className={`tv-grid ${isPostChannel?"tv-grid-wide":""}`} data-tv-region="browse-grid" data-tv-columns={isPostChannel?3:5}>{visibleItems.map(content=><TvCard key={contentKey(content)} content={content} onOpen={onOpen}/>)}</div>
+    {!busy&&retryable>0&&<p role="status">{tr("{0} 个候选暂未确认可播放。",retryable)}<button data-tv-focus="post-retry" onClick={()=>void retry()}>{tr("重试确认")}</button></p>}
+    {!busy&&!done&&!error&&source&&activeChannel&&<button data-tv-focus="browse-more" onClick={()=>setRequest(r=>({route,page:nextPage.current,retry:r.retry}))}>{tr("继续加载")}</button>}
+    {!busy&&!error&&!visibleItems.length&&!topics.length&&!visibleTagGroups.length&&<p className="tv-status">{channels.length?(done?tr("当前页暂无可展示内容"):tr("当前页暂无可展示内容，可继续加载")):tr("当前视频源暂无可浏览频道")}</p>}
   </>;
 }

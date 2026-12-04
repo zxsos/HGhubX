@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { api, fmtTime } from "../shared/api/api";
+import { tr } from "../shared/i18n";
 import VideoSurface, { type VideoHandle } from "../features/playback/VideoSurface";
 import { formatNetSpeed, useMediaSpeed } from "../features/playback/BufferingIndicator";
 import { preheatHlsStart, rememberAttemptedKey, shouldPreheatNext } from "../features/playback/nextEpisodePreheat";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
-import { useRemoteScope } from "./remote";
+import { focusElement, useRemoteScope } from "./remote";
 import { TvModal } from "./ui";
 import { usePlaybackPreferences } from "./preferences";
 import { detailContent, failureMessage, playStreams, postParts, videoParts, type TvPart, type TvStreams } from "./player/content";
@@ -82,7 +83,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
   const sourceReady = !!sourceKey.split("@")[0];
   const request = `${sourceKey}:${key}:${part}:${preferences.revision}:${attempt}`;
   const loaded = sourceReady && prepared?.request === request ? prepared : null;
-  const item = denied?.request === request ? denied.content : loaded?.content ?? { ...content, title: "正在读取当前来源…", cover: "", description: undefined };
+  const item = denied?.request === request ? denied.content : loaded?.content ?? { ...content, title: tr("正在读取当前来源…"), cover: "", description: undefined };
   const blocked = preferences.blockReason(item.tags);
   const { bytesPerSec: tvSpeedBps } = useMediaSpeed(waiting && !error && !blocked);
   const mediaSrc = loaded ? (quality === "hevc" ? loaded.streams.hevc || loaded.streams.main : loaded.streams.main) : "";
@@ -97,16 +98,16 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     lastSaved.current = Date.now();
     try {
       Promise.resolve(latest.current.onProgress(progress)).then(() => { if (mounted.current) setSaveError(""); }).catch(cause => {
-        if (mounted.current) setSaveError(failureMessage(cause, "观看进度保存失败，请重试"));
+        if (mounted.current) setSaveError(failureMessage(cause, tr("观看进度保存失败，请重试")));
       });
-    } catch (cause) { if (mounted.current) setSaveError(failureMessage(cause, "观看进度保存失败，请重试")); }
+    } catch (cause) { if (mounted.current) setSaveError(failureMessage(cause, tr("观看进度保存失败，请重试"))); }
   };
   const persistRef = useRef(persist); persistRef.current = persist;
   const currentSession = (token: string) => mounted.current && !!token && token === latest.current.session && !!loaded && loaded.transportEpoch === transportEpoch.current && !latest.current.blocked && !preferences.blockReason(loaded.content.tags);
   const interact = () => { setControls(true); setActivity(value => value + 1); };
   const showControls = () => {
     interact();
-    window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-tv-focus="player:play"]')?.focus({ preventScroll: true }));
+    window.requestAnimationFrame(() => focusElement(document.querySelector<HTMLButtonElement>('[data-tv-focus="player:play"]')));
   };
 
   useEffect(() => {
@@ -153,7 +154,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     void (async () => {
       const value = content.kind === "video" ? await api.video(content.id) : await api.post(content.id);
       if (!current()) return;
-      if (value.id !== content.id) throw new Error("作品信息已变化，请返回详情重试");
+      if (value.id !== content.id) throw new Error(tr("作品信息已变化，请返回详情重试"));
       const resolved = detailContent(content, value);
       latest.current.onMetadata?.(resolved);
       if (preferences.blockReason(resolved.tags)) {
@@ -162,7 +163,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
       let parts: TvPart[], streams: TvStreams;
       if (content.kind === "video") {
         parts = videoParts(value as Detail);
-        if (!parts.some(candidate => candidate.id === part)) throw new Error("当前剧集已变化，请返回详情重新选集");
+        if (!parts.some(candidate => candidate.id === part)) throw new Error(tr("当前剧集已变化，请返回详情重新选集"));
         const cacheKey = `${sourceKey}:${key}:${preferences.revision}:${part}`;
         const cached = prefetched.current.get(cacheKey);
         streams = cached && Date.now() - cached.at < 120000 ? cached.streams : playStreams(await api.play(content.id, Number(part)), content.id, part);
@@ -172,14 +173,14 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
         const result = await api.postPlayback(content.id);
         parts = postParts(result.videos);
         const segment = result.videos?.find(candidate => String(candidate.index) === part && candidate.url?.trim());
-        if (!segment || !parts.some(candidate => candidate.id === part)) throw new Error("当前视频分段暂不可用，请重试或返回详情选择分段");
+        if (!segment || !parts.some(candidate => candidate.id === part)) throw new Error(tr("当前视频分段暂不可用，请重试或返回详情选择分段"));
         streams = { main: segment.url };
       }
       if (!current() || preferences.blockReason(resolved.tags)) return;
       clock.current.content = resolved;
       setPrepared({ request, content: resolved, parts, streams, serial: ++serial.current, transportEpoch: transport });
     })().catch(cause => {
-      if (current()) { setError(failureMessage(cause, "播放地址加载失败，请重试")); setWaiting(false); }
+      if (current()) { setError(failureMessage(cause, tr("播放地址加载失败，请重试"))); setWaiting(false); }
     });
     return () => { alive = false; };
   }, [request]);
@@ -252,7 +253,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
         else if (seek < duration - skipOutroSecs - 1 && outroSkippedSession.current === session) outroSkippedSession.current = "";
       }
       clock.current.seconds = seek; setTime(seek); setSeek(null); persist(); interact();
-    } catch { setError("跳转未完成，请重试"); }
+    } catch { setError(tr("跳转未完成，请重试")); }
   };
   const retryPlayback = () => { persist(); setAttempt(value => value + 1); interact(); };
   const replay = () => {
@@ -288,7 +289,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
       const target = shouldSkipIntro ? Math.min(skipIntroSecs, Math.max(0, value - .15)) : resumeTarget;
       if (target > 0) {
         video.current?.seek(target, shouldSkipIntro ? "tv_skip_intro" : "tv_resume");
-        if (shouldSkipIntro) setFallbackNotice(`已跳过片头（${skipIntroSecs}秒）`);
+        if (shouldSkipIntro) setFallbackNotice(tr("已跳过片头（{0}秒）", skipIntroSecs));
       }
       clock.current.seconds = target; setTime(target); restoredSession.current = token; setWaiting(false);
       if (!wanted.current) video.current?.pause();
@@ -298,9 +299,9 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     setPreferenceError("");
     try {
       Promise.resolve(latest.current.onPreferencesChange?.(next)).catch(cause => {
-        if (mounted.current) setPreferenceError(`本次设置已生效，但保存失败：${failureMessage(cause, "请重试")}`);
+        if (mounted.current) setPreferenceError(tr("本次设置已生效，但保存失败：{0}", failureMessage(cause, tr("请重试"))));
       });
-    } catch (cause) { setPreferenceError(`本次设置已生效，但保存失败：${failureMessage(cause, "请重试")}`); }
+    } catch (cause) { setPreferenceError(tr("本次设置已生效，但保存失败：{0}", failureMessage(cause, tr("请重试")))); }
   };
   const changeQuality = (next: Quality) => {
     if (next === quality || next === "hevc" && !loaded?.streams.hevc) return;
@@ -315,7 +316,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     if (favoritePending) return;
     setFavoritePending(true);
     try { await onFavorite(item); }
-    catch (cause) { setSaveError(failureMessage(cause, "收藏保存失败，请重试")); }
+    catch (cause) { setSaveError(failureMessage(cause, tr("收藏保存失败，请重试"))); }
     finally { if (mounted.current) setFavoritePending(false); }
   };
 
@@ -324,7 +325,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     if (!playing || waiting || error || blocked || !foreground || modal) { setOutroCountdown(null); return; }
     if (outroCountdown <= 0) {
       setOutroCountdown(null);
-      onEnded(session, "已跳过片尾，即将播放下一集");
+      onEnded(session, tr("已跳过片尾，即将播放下一集"));
       return;
     }
     const timer = window.setTimeout(() => setOutroCountdown(prev => (prev === null ? null : prev - 1)), 1000);
@@ -361,12 +362,12 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     return false;
   } });
 
-  const partLabel = loaded?.parts.find(candidate => candidate.id === part)?.label || (content.kind === "post" ? "视频分段" : `第 ${part} 集`);
+  const partLabel = loaded?.parts.find(candidate => candidate.id === part)?.label || (content.kind === "post" ? tr("视频分段") : tr("第 {0} 集", part));
   const displayTime = seek ?? time;
   const percent = duration > 0 ? Math.max(0, Math.min(100, displayTime / duration * 100)) : 0;
   const nextExists = loaded ? loaded.parts.findIndex(candidate => candidate.id === part) < loaded.parts.length - 1 : false;
 
-  return <section className="tv-player" data-tv-modal={`player:${key}`} aria-label={`${item.title}播放器`}>
+  return <section className="tv-player" data-tv-modal={`player:${key}`} aria-label={tr("{0}播放器", item.title)}>
     {!blocked && loaded && mediaSrc && <TvErrorBoundary name="tv-video-surface" inline resetKeys={[session]} onBack={exit}><VideoSurface key={session} ref={video} src={mediaSrc} preferDirect={preferDirect} active={foreground} autoPlay={wanted.current} rate={rate} measurementKey={session}
       pictureEnhancement={{ enabled: pictureEnhancement, strength: "standard" }}
       diagnosticContext={{ view: "tv_player", content_kind: content.kind, content_id: content.id, part, playback_session: loaded.serial }} className="tv-player-surface"
@@ -412,28 +413,28 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
         if (quality === "hevc" && loaded?.streams.hevc && loaded.streams.main && loaded.streams.hevc !== loaded.streams.main) {
           persist(); pendingRestore.current = clock.current.seconds; restoredSession.current = "";
           setError(""); setPlaying(false); setWaiting(true); setQuality("main");
-          setFallbackNotice("HEVC 高清暂不可用，已自动切回默认线路");
+          setFallbackNotice(tr("HEVC 高清暂不可用，已自动切回默认线路"));
           persistPreferences({ rate, quality: "main" });
           return;
         }
         setFallbackNotice(""); setError(message); setWaiting(false); setPlaying(false); setControls(true);
       }}
       onClick={showControls} /></TvErrorBoundary>}
-    {blocked ? <div className="tv-player-message" role="status"><h1>内容已屏蔽</h1><p>{blocked}</p><div data-tv-region="player-blocked"><button data-tv-focus="player:blocked-back" onClick={exit}>返回详情</button></div></div> : <>
+    {blocked ? <div className="tv-player-message" role="status"><h1>{tr("内容已屏蔽")}</h1><p>{blocked}</p><div data-tv-region="player-blocked"><button data-tv-focus="player:blocked-back" onClick={exit}>{tr("返回详情")}</button></div></div> : <>
       {fallbackNotice && !error && outroCountdown === null && <div className="tv-player-notice" role="status">{fallbackNotice}</div>}
       {outroCountdown !== null && outroCountdown > 0 && !error && (
         <div className="tv-player-outro-bar" role="status" data-tv-region="player-outro-skip">
-          <span>{outroCountdown} 秒后跳过片尾 · 按返回取消</span>
-          <button data-tv-focus="player:outro-cancel" onClick={() => { setOutroCountdown(null); interact(); }}>取消</button>
-          <button data-tv-focus="player:outro-next" onClick={() => { setOutroCountdown(null); onEnded(session, "已跳过片尾，即将播放下一集"); }}>立即下一集</button>
+          <span>{tr("{0} 秒后跳过片尾 · 按返回取消", outroCountdown)}</span>
+          <button data-tv-focus="player:outro-cancel" onClick={() => { setOutroCountdown(null); interact(); }}>{tr("取消")}</button>
+          <button data-tv-focus="player:outro-next" onClick={() => { setOutroCountdown(null); onEnded(session, tr("已跳过片尾，即将播放下一集")); }}>{tr("立即下一集")}</button>
         </div>
       )}
       {waiting && !error && (
         <div className="tv-player-loading" role="status">
-          {tvSpeedBps !== null ? `正在加载 · ${formatNetSpeed(tvSpeedBps)}` : "正在加载…"}
+          {tvSpeedBps !== null ? tr("正在加载 · {0}", formatNetSpeed(tvSpeedBps)) : tr("正在加载…")}
         </div>
       )}
-      {error && <div className="tv-player-message" role="alert"><h2>播放暂时中断</h2><p>{error}</p><div data-tv-region="player-error"><button data-tv-focus="player:retry" onClick={retryPlayback}>重试当前{content.kind === "post" ? "分段" : "剧集"}</button><button data-tv-focus="player:error-back" onClick={exit}>返回详情</button></div></div>}
+      {error && <div className="tv-player-message" role="alert"><h2>{tr("播放暂时中断")}</h2><p>{error}</p><div data-tv-region="player-error"><button data-tv-focus="player:retry" onClick={retryPlayback}>{content.kind === "post" ? tr("重试当前分段") : tr("重试当前剧集")}</button><button data-tv-focus="player:error-back" onClick={exit}>{tr("返回详情")}</button></div></div>}
       <div className="tv-player-controls" hidden={!controls}>
         <div className="tv-player-heading">
           <h1>{item.title}</h1>
@@ -441,40 +442,40 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
           {content.kind === "video" && (skipIntroSecs > 0 || (autoNext && nextExists && skipOutroSecs > 0)) && (
             <span className="tv-player-skip-pill">
               {skipIntroSecs > 0 && autoNext && nextExists && skipOutroSecs > 0
-                ? `跳过 ${skipIntroSecs}s/${skipOutroSecs}s`
+                ? tr("跳过 {0}s/{1}s", skipIntroSecs, skipOutroSecs)
                 : skipIntroSecs > 0
-                  ? `跳过片头 ${skipIntroSecs}s`
-                  : `跳过片尾 ${skipOutroSecs}s`}
+                  ? tr("跳过片头 {0}s", skipIntroSecs)
+                  : tr("跳过片尾 {0}s", skipOutroSecs)}
             </span>
           )}
         </div>
-        {seek !== null && <p className="tv-player-seek-hint" role="status">跳转预览 {fmtTime(seek)} · 确认跳转 · 返回取消</p>}
+        {seek !== null && <p className="tv-player-seek-hint" role="status">{tr("跳转预览 {0} · 确认跳转 · 返回取消", fmtTime(seek))}</p>}
         {saveError && <p role="alert">{saveError}</p>}
         {preferenceError && <p role="alert">{preferenceError}</p>}
         <div data-tv-region="player-progress" className="tv-player-progress-row">
-          <button data-tv-focus="player:progress" data-seeking={seek !== null || undefined} className="tv-player-progress" disabled={!duration} aria-label={`播放进度 ${fmtTime(displayTime)}，总时长 ${fmtTime(duration)}。左右预览，确认跳转`} onClick={() => { if (seek !== null) commitSeek(); else { setSeek(time); interact(); } }}>
+          <button data-tv-focus="player:progress" data-seeking={seek !== null || undefined} className="tv-player-progress" disabled={!duration} aria-label={tr("播放进度 {0}，总时长 {1}。左右预览，确认跳转", fmtTime(displayTime), fmtTime(duration))} onClick={() => { if (seek !== null) commitSeek(); else { setSeek(time); interact(); } }}>
             <span className="tv-player-progress-track"><span style={{ width: `${percent}%` }} /></span><span className="tv-player-progress-time">{fmtTime(displayTime)} / {fmtTime(duration)}</span>
           </button>
         </div>
         <div data-tv-region="player-controls" className="tv-player-control-row">
-          <button data-tv-focus="player:play" data-tv-initial disabled={!loaded || !!error} onClick={toggle}>{playing ? "暂停" : "播放"}</button>
-          <button data-tv-focus="player:parts" disabled={!loaded?.parts.length} onClick={() => { setModal("parts"); interact(); }}>{content.kind === "post" ? "分段" : "选集"}</button>
-          <button data-tv-focus="player:options" onClick={() => { setModal("options"); interact(); }}>选项</button>
+          <button data-tv-focus="player:play" data-tv-initial disabled={!loaded || !!error} onClick={toggle}>{playing ? tr("暂停") : tr("播放")}</button>
+          <button data-tv-focus="player:parts" disabled={!loaded?.parts.length} onClick={() => { setModal("parts"); interact(); }}>{content.kind === "post" ? tr("分段") : tr("选集")}</button>
+          <button data-tv-focus="player:options" onClick={() => { setModal("options"); interact(); }}>{tr("选项")}</button>
         </div>
       </div>
     </>}
-    {modal === "parts" && !blocked && loaded && <TvModal id="player-parts" title={content.kind === "post" ? "视频分段" : "选择剧集"} onClose={() => setModal(null)}>
-      <div data-tv-region="player-parts" data-tv-columns="4" className="tv-player-parts">{loaded.parts.map(candidate => <button key={candidate.id} data-tv-focus={`player:part:${candidate.id}`} aria-pressed={part === candidate.id} onClick={() => { if (part === candidate.id) setModal(null); else changePart(candidate.id); }}>{candidate.label}{part === candidate.id ? " · 当前" : ""}</button>)}</div>
+    {modal === "parts" && !blocked && loaded && <TvModal id="player-parts" title={content.kind === "post" ? tr("视频分段") : tr("选择剧集")} onClose={() => setModal(null)}>
+      <div data-tv-region="player-parts" data-tv-columns="4" className="tv-player-parts">{loaded.parts.map(candidate => <button key={candidate.id} data-tv-focus={`player:part:${candidate.id}`} aria-pressed={part === candidate.id} onClick={() => { if (part === candidate.id) setModal(null); else changePart(candidate.id); }}>{part === candidate.id ? tr("{0} · 当前", candidate.label) : candidate.label}</button>)}</div>
     </TvModal>}
-    {modal === "options" && !blocked && <TvModal id="player-options" title="播放选项" onClose={() => setModal(null)}>
-      {preferenceError && <div role="alert"><p>{preferenceError}</p><div data-tv-region="player-preference-retry"><button data-tv-focus="player:preference-retry" onClick={() => persistPreferences({ rate, quality })}>重新保存设置</button></div></div>}
-      <h3>倍速</h3><div data-tv-region="player-rates" className="tv-player-options-row">{[.75, 1, 1.25, 1.5, 2].map(value => <button key={value} data-tv-focus={`player:rate:${value}`} aria-pressed={rate === value} onClick={() => changeRate(value)}>{value}×</button>)}</div>
-      <h3>清晰度</h3><div data-tv-region="player-quality" className="tv-player-options-row"><button data-tv-focus="player:quality:main" aria-pressed={quality === "main"} onClick={() => changeQuality("main")}>默认线路</button><button data-tv-focus="player:quality:hevc" disabled={!loaded?.streams.hevc} aria-pressed={quality === "hevc"} onClick={() => changeQuality("hevc")}>HEVC 高清</button></div>
-      <div data-tv-region="player-options-actions" className="tv-player-options-row"><button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>{favorite ? "取消收藏" : "收藏作品"}</button><button data-tv-focus="player:detail" onClick={exit}>返回详情</button></div>
-      <p>音量由系统遥控器控制。</p>
+    {modal === "options" && !blocked && <TvModal id="player-options" title={tr("播放选项")} onClose={() => setModal(null)}>
+      {preferenceError && <div role="alert"><p>{preferenceError}</p><div data-tv-region="player-preference-retry"><button data-tv-focus="player:preference-retry" onClick={() => persistPreferences({ rate, quality })}>{tr("重新保存设置")}</button></div></div>}
+      <h3>{tr("倍速")}</h3><div data-tv-region="player-rates" className="tv-player-options-row">{[.75, 1, 1.25, 1.5, 2].map(value => <button key={value} data-tv-focus={`player:rate:${value}`} aria-pressed={rate === value} onClick={() => changeRate(value)}>{value}×</button>)}</div>
+      <h3>{tr("清晰度")}</h3><div data-tv-region="player-quality" className="tv-player-options-row"><button data-tv-focus="player:quality:main" aria-pressed={quality === "main"} onClick={() => changeQuality("main")}>{tr("默认线路")}</button><button data-tv-focus="player:quality:hevc" disabled={!loaded?.streams.hevc} aria-pressed={quality === "hevc"} onClick={() => changeQuality("hevc")}>{tr("HEVC 高清")}</button></div>
+      <div data-tv-region="player-options-actions" className="tv-player-options-row"><button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>{favorite ? tr("取消收藏") : tr("收藏作品")}</button><button data-tv-focus="player:detail" onClick={exit}>{tr("返回详情")}</button></div>
+      <p>{tr("音量由系统遥控器控制。")}</p>
     </TvModal>}
-    {modal === "ended" && !blocked && <TvModal id="player-ended" title={nextExists ? "本集播放结束" : "已播放完毕"} onClose={() => setModal(null)}>
-      <p>{nextExists ? "继续观看下一集，或重播当前内容。" : "当前作品已播放到最后。"}</p><div data-tv-region="player-ended" className="tv-player-options-row">{nextExists && <button data-tv-focus="player:ended-next" onClick={() => stepPart(1)}>下一{content.kind === "post" ? "段" : "集"}</button>}<button data-tv-focus="player:replay" onClick={replay}>重播</button><button data-tv-focus="player:ended-back" onClick={exit}>返回详情</button></div>
+    {modal === "ended" && !blocked && <TvModal id="player-ended" title={nextExists ? tr("本集播放结束") : tr("已播放完毕")} onClose={() => setModal(null)}>
+      <p>{nextExists ? tr("继续观看下一集，或重播当前内容。") : tr("当前作品已播放到最后。")}</p><div data-tv-region="player-ended" className="tv-player-options-row">{nextExists && <button data-tv-focus="player:ended-next" onClick={() => stepPart(1)}>{content.kind === "post" ? tr("下一段") : tr("下一集")}</button>}<button data-tv-focus="player:replay" onClick={replay}>{tr("重播")}</button><button data-tv-focus="player:ended-back" onClick={exit}>{tr("返回详情")}</button></div>
     </TvModal>}
   </section>;
 }

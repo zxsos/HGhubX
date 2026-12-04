@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { Logo } from "../shared/ui/icons";
 import { disableTvPin, enableTvPin, unlockTvSession, useTvPin, verifyTvPin } from "./pinLock";
@@ -85,13 +86,13 @@ function TvPinPad({
   });
 
   const statusText = lockedOut
-    ? `连续输错次数过多，请 ${cooldownLeft} 秒后再试`
+    ? tr("连续输错次数过多，请 {0} 秒后再试", cooldownLeft)
     : error;
 
   return (
     <div className="tv-pin-pad">
       <p className="tv-pin-prompt">{prompt}</p>
-      <div className="tv-pin-dots" role="status" aria-live="polite" aria-label={`已输入 ${digits.length} 位，共 4 位密码`}>
+      <div className="tv-pin-dots" role="status" aria-live="polite" aria-label={tr("已输入 {0} 位，共 4 位密码", digits.length)}>
         {[0, 1, 2, 3].map(index => {
           const filled = index < digits.length;
           const current = !lockedOut && index === digits.length;
@@ -112,14 +113,14 @@ function TvPinPad({
           if (item === "clear") {
             return (
               <button key={item} type="button" className="tv-pin-action" data-tv-focus={`${focusPrefix}-key-clear`} onClick={clearAll}>
-                清空
+                {tr("清空")}
               </button>
             );
           }
           if (item === "delete") {
             return (
               <button key={item} type="button" className="tv-pin-action" data-tv-focus={`${focusPrefix}-key-delete`} onClick={() => { removeLast(); }}>
-                删除
+                {tr("删除")}
               </button>
             );
           }
@@ -129,7 +130,7 @@ function TvPinPad({
               type="button"
               data-tv-initial={item === "1" ? "" : undefined}
               data-tv-focus={`${focusPrefix}-key-${item}`}
-              aria-label={`数字 ${item}`}
+              aria-label={tr("数字 {0}", item)}
               onClick={() => appendDigit(item)}
             >
               {item}
@@ -190,18 +191,18 @@ export function TvPinSettingsModal({
   const [error, setError] = useState("");
   const { cooldownLeft, recordFailure, resetFailures } = usePinCooldown();
 
-  const title = mode === "setup" ? "设置 4 位启动密码" : mode === "disable" ? "关闭启动密码" : "修改启动密码";
+  const title = mode === "setup" ? tr("设置 4 位启动密码") : mode === "disable" ? tr("关闭启动密码") : tr("修改启动密码");
   const prompt = step === "verify"
-    ? (mode === "disable" ? "请输入当前 4 位 PIN 码以关闭启动密码" : "请输入当前 4 位 PIN 码")
+    ? (mode === "disable" ? tr("请输入当前 4 位 PIN 码以关闭启动密码") : tr("请输入当前 4 位 PIN 码"))
     : step === "enter"
-      ? "请输入新的 4 位数字 PIN 码"
-      : "请再次输入相同的 4 位 PIN 码以确认";
+      ? tr("请输入新的 4 位数字 PIN 码")
+      : tr("请再次输入相同的 4 位 PIN 码以确认");
 
   const handleComplete = (code: string) => {
     if (step === "verify") {
       if (!verifyTvPin(code)) {
         recordFailure();
-        setError("PIN 码错误，请重试");
+        setError(tr("PIN 码错误，请重试"));
         return;
       }
       resetFailures();
@@ -209,7 +210,7 @@ export function TvPinSettingsModal({
       if (mode === "disable") {
         try {
           disableTvPin();
-          onDone("启动密码已关闭");
+          onDone(tr("启动密码已关闭"));
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause));
         }
@@ -227,12 +228,12 @@ export function TvPinSettingsModal({
     if (code !== draft) {
       setDraft("");
       setStep("enter");
-      setError("两次输入的密码不一致，请重新设置");
+      setError(tr("两次输入的密码不一致，请重新设置"));
       return;
     }
     try {
       enableTvPin(code);
-      onDone(mode === "setup" ? "启动密码已开启，下次进入软件生效" : "启动密码已更新");
+      onDone(mode === "setup" ? tr("启动密码已开启，下次进入软件生效") : tr("启动密码已更新"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -254,6 +255,7 @@ export function TvPinSettingsModal({
 }
 
 export default function TvPinGate({ children }: { children: ReactNode }) {
+  useLocale();
   const pin = useTvPin();
   const rootRef = useRef<HTMLElement>(null);
   const [error, setError] = useState("");
@@ -275,7 +277,7 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
   if (!pin.locked) return <>{children}</>;
 
   return (
-    <main ref={rootRef} className="tv-pin-gate" data-tv-modal="tv-pin-gate" aria-label="输入解锁密码">
+    <main ref={rootRef} className="tv-pin-gate" data-tv-modal="tv-pin-gate" aria-label={tr("输入解锁密码")}>
       <section className="tv-pin-card">
         <div className="tv-pin-brand">
           <Logo size={34} />
@@ -286,7 +288,7 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
         <TvPinPad
           scopeId="tv-pin-gate"
           focusPrefix="pin-gate"
-          prompt="请输入 4 位 PIN 码进入软件"
+          prompt={tr("请输入 4 位 PIN 码进入软件")}
           error={error}
           cooldownLeft={cooldownLeft}
           onClearError={() => setError("")}
@@ -297,7 +299,7 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
               setError("");
             } else {
               recordFailure();
-              setError("PIN 码错误，请重新输入");
+              setError(tr("PIN 码错误，请重新输入"));
             }
           }}
         />

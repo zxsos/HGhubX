@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
+import { N_ } from "../../shared/i18n";
 import type { TvContent } from "../model";
 import type { CatalogCheckpoint, CatalogQuery, CatalogStatus, SearchPreferences, WorkerCommand, WorkerResponse } from "./protocol";
 import CatalogWorker from "./index.worker?worker";
@@ -40,7 +41,7 @@ function getWorker() {
     if (event.data.error) promise.reject(new Error(event.data.error)); else promise.resolve(event.data.value);
   };
   worker.onerror = () => {
-    for (const promise of pending.values()) promise.reject(new Error("搜索索引暂时不可用，请重试"));
+    for (const promise of pending.values()) promise.reject(new Error(N_("搜索索引暂时不可用，请重试")));
     pending.clear(); worker?.terminate(); worker = undefined;
   };
   worker.postMessage({ type: "activate", source, generation, requestId: 0 });
@@ -202,15 +203,15 @@ async function sync() {
     if (stale(token, origin)) return;
     const paging = response.pagination;
     if (!paging || !Number.isFinite(paging.page) || paging.page !== page || !Number.isFinite(paging.pages)) {
-      throw new Error("目录分页没有推进，已停止本次同步。请重试");
+      throw new Error(N_("目录分页没有推进，已停止本次同步。请重试"));
     }
     const items = channel.kind === "video" ? (response.items as VideoCard[]).map(videoMetadata) : (response.items as Post[]).map(postMetadata);
     const signature = items.map(item => item.id).sort((a, b) => a - b).join(",");
     const seen = new Set(channel.seenIds);
     const newIds = items.filter(item => !seen.has(item.id)).map(item => item.id);
-    if (items.length && (channel.signatures.includes(signature) || !newIds.length)) throw new Error("上游返回了重复目录页，已停止本次同步。请重试");
-    if (!items.length && page < paging.pages) throw new Error("目录页为空但仍有后续分页，已停止本次同步。请重试");
-    if (paging.pages < page && !(page === 1 && !items.length && paging.pages === 0)) throw new Error("目录分页发生变化，已停止本次同步。请重试");
+    if (items.length && (channel.signatures.includes(signature) || !newIds.length)) throw new Error(N_("上游返回了重复目录页，已停止本次同步。请重试"));
+    if (!items.length && page < paging.pages) throw new Error(N_("目录页为空但仍有后续分页，已停止本次同步。请重试"));
+    if (paging.pages < page && !(page === 1 && !items.length && paging.pages === 0)) throw new Error(N_("目录分页发生变化，已停止本次同步。请重试"));
     const complete = page >= paging.pages;
     next = { ...next, channels: next.channels.map((value, index) => index === channelIndex ? {
       ...value, nextPage: page + 1, pages: paging.pages, signatures: [...value.signatures, signature],

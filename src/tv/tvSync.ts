@@ -1,4 +1,5 @@
 import { api, type TvSyncEnvelope } from "../shared/api/api";
+import { tr } from "../shared/i18n";
 import { mergeContentPreferences } from "../shared/model/contentPreferences";
 import { setAutoLine } from "../shared/network/autoLine";
 import { mergeSyncedLibrary } from "./library";
@@ -18,9 +19,9 @@ export async function applyTvSyncEnvelope(env: TvSyncEnvelope): Promise<string> 
       postFavs: sync.postFavs,
       history: sync.history,
     }, source?.id);
-    if (lib.favs > 0) parts.push(`${lib.favs} 部收藏`);
-    if (lib.postFavs > 0) parts.push(`${lib.postFavs} 条帖子收藏`);
-    if (lib.history > 0) parts.push(`${lib.history} 条记录`);
+    if (lib.favs > 0) parts.push(tr("{0} 部收藏", lib.favs));
+    if (lib.postFavs > 0) parts.push(tr("{0} 条帖子收藏", lib.postFavs));
+    if (lib.history > 0) parts.push(tr("{0} 条记录", lib.history));
   }
 
   let prefsApplied = false;
@@ -45,6 +46,6 @@ export async function applyTvSyncEnvelope(env: TvSyncEnvelope): Promise<string> 
     prefsApplied = true;
   }
 
-  if (prefsApplied) parts.push("偏好设置");
-  return parts.length ? `已同步：${parts.join(" · ")}` : "已接收同步";
+  if (prefsApplied) parts.push(tr("偏好设置"));
+  return parts.length ? tr("已同步：{0}", parts.join(" · ")) : tr("已接收同步");
 }

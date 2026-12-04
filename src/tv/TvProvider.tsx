@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
+import { tr } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine } from "../shared/network/autoLine";
 import { initializeLibrary, listLibrary, setFavorite, setLibrarySource, saveProgress, subscribeLibrary, clearHistory } from "./library";
@@ -302,7 +303,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       await setFavorite(content, !entry?.favorite);
       await reload();
     } catch (e) {
-      setError(`收藏保存失败：${String(e)}`);
+      setError(tr("收藏保存失败：{0}", String(e)));
       throw e;
     } finally {
       pendingFavorites.current.delete(key);
@@ -313,7 +314,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
     try {
       await saveProgress(value.content, value);
     } catch (e) {
-      setError(`进度保存失败：${String(e)}`);
+      setError(tr("进度保存失败：{0}", String(e)));
       throw e;
     }
   }, []);
