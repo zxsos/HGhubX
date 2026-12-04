@@ -108,6 +108,7 @@ function WheelPreview({
         <div className="ios-wheel-settings-empty-fan">{tr("当前轮盘已全部留空")}</div>
       ) : (
         <div
+          key={pose}
           className="ios-wheel-settings-fan-frame"
           role="group"
           aria-label={tr("轮盘动作")}
