@@ -142,62 +142,69 @@
 
 .playback-wheel-fan-backdrop {
   fill: var(--p-s1, #242424);
-  fill-opacity: calc(0.97 * var(--wheel-glass-opacity, 1));
-  stroke: var(--ios-edge);
-  stroke-width: 1;
-  stroke-opacity: calc(0.88 * var(--wheel-glass-opacity, 1));
+  fill-opacity: var(--wheel-glass-opacity, 1);
+  stroke: rgba(244, 241, 235, 0.34);
+  stroke-width: 1.15;
+  stroke-opacity: var(--wheel-stroke-opacity, 0.92);
   filter: drop-shadow(0 14px 30px rgb(0 0 0 / .36));
 }
 
 .theme-light .playback-wheel-fan-backdrop {
+  stroke: rgba(60, 56, 48, 0.32);
   filter: drop-shadow(0 12px 26px rgb(39 35 30 / .16));
 }
 
 .playback-wheel-specular-rim {
   fill: none;
-  stroke-width: 1.25;
+  stroke-width: 1.4;
   stroke-linecap: round;
-  opacity: calc(0.9 * var(--wheel-glass-opacity, 1));
+  opacity: var(--wheel-stroke-opacity, 0.92);
   pointer-events: none;
 }
 
 .playback-wheel-inner-bevel {
   fill: none;
-  stroke: rgba(244, 241, 235, 0.12);
+  stroke: rgba(244, 241, 235, 0.28);
   stroke-width: 1;
-  opacity: calc(0.8 * var(--wheel-glass-opacity, 1));
+  opacity: var(--wheel-sector-stroke-opacity, 0.84);
   pointer-events: none;
 }
 
 .theme-light .playback-wheel-inner-bevel {
-  stroke: rgba(60, 56, 48, 0.1);
+  stroke: rgba(60, 56, 48, 0.24);
 }
 
 .playback-wheel-fan-hub {
   fill: var(--p-s1, #242424);
-  fill-opacity: calc(0.96 * var(--wheel-glass-opacity, 1));
-  stroke: var(--ios-edge);
-  stroke-width: 1;
-  stroke-opacity: calc(0.9 * var(--wheel-glass-opacity, 1));
+  fill-opacity: var(--wheel-hub-opacity, 0.96);
+  stroke: rgba(244, 241, 235, 0.36);
+  stroke-width: 1.15;
+  stroke-opacity: var(--wheel-stroke-opacity, 0.92);
   transition: stroke .16s ease, stroke-width .16s ease;
 }
 
+.theme-light .playback-wheel-fan-hub {
+  fill-opacity: var(--wheel-hub-light-opacity, 0.96);
+  stroke: rgba(60, 56, 48, 0.3);
+}
+
 .playback-wheel-fan-hub[data-active="true"] {
-  stroke: color-mix(in srgb, var(--p-accent) 70%, var(--ios-edge));
-  stroke-width: 1.35;
+  stroke: var(--p-accent, #f06d5f);
+  stroke-width: 1.45;
+  stroke-opacity: 0.95;
 }
 
 .playback-wheel-ring-divider {
   fill: none;
-  stroke: rgba(244, 241, 235, 0.16);
-  stroke-width: 1;
+  stroke: rgba(244, 241, 235, 0.34);
+  stroke-width: 1.05;
   stroke-dasharray: 2 4;
   stroke-linecap: round;
-  opacity: calc(0.75 * var(--wheel-glass-opacity, 1));
+  opacity: var(--wheel-sector-stroke-opacity, 0.78);
 }
 
 .theme-light .playback-wheel-ring-divider {
-  stroke: rgba(60, 56, 48, 0.18);
+  stroke: rgba(60, 56, 48, 0.3);
 }
 
 .playback-wheel-fan-hub-label {
@@ -287,11 +294,11 @@
 
 .playback-wheel-sector {
   fill: var(--p-s2, #2d2d2d);
-  stroke: rgba(244, 241, 235, 0.08);
-  stroke-width: .75;
+  stroke: rgba(244, 241, 235, 0.3);
+  stroke-width: 1;
   stroke-linejoin: round;
-  fill-opacity: calc(0.95 * var(--wheel-glass-opacity, 1));
-  stroke-opacity: calc(0.88 * var(--wheel-glass-opacity, 1));
+  fill-opacity: var(--wheel-glass-opacity, 1);
+  stroke-opacity: var(--wheel-sector-stroke-opacity, 0.9);
   transform: translate(var(--sector-lift-x, 0px), var(--sector-lift-y, 0px));
   transition:
     transform .24s var(--motion-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
@@ -303,7 +310,7 @@
 }
 
 .theme-light .playback-wheel-sector {
-  stroke: rgba(60, 56, 48, 0.08);
+  stroke: rgba(60, 56, 48, 0.28);
 }
 
 .playback-wheel-sector[data-dimmed="true"] {
@@ -312,20 +319,21 @@
 
 .playback-wheel-sector[data-adjustment="true"] {
   fill: var(--p-pc);
-  stroke: color-mix(in srgb, var(--p-accent) 28%, transparent);
-  fill-opacity: calc(0.94 * var(--wheel-glass-opacity, 1));
+  stroke: rgba(240, 109, 95, 0.56);
+  fill-opacity: var(--wheel-glass-opacity, 1);
+  stroke-opacity: var(--wheel-zone-stroke-opacity, 0.95);
 }
 
 .playback-wheel-sector[data-selected="true"] {
   fill: var(--motion-ink, var(--p-primary));
-  stroke: color-mix(in srgb, var(--p-primary) 85%, rgba(255, 255, 255, 0.45));
+  stroke: rgba(255, 255, 255, 0.65);
   stroke-width: 1;
-  fill-opacity: max(calc(0.98 * var(--wheel-glass-opacity, 1)), 0.92);
-  stroke-opacity: max(var(--wheel-glass-opacity, 1), 0.95);
+  fill-opacity: 0.96;
+  stroke-opacity: 0.96;
 }
 
-.theme-light .playback-wheel-dial-surface:not([data-high-transparency="true"]) .playback-wheel-sector:not([data-selected="true"]) {
-  fill-opacity: max(calc(0.92 * var(--wheel-glass-opacity, 1)), 0.56);
+.theme-light .playback-wheel-sector[data-selected="true"] {
+  stroke: rgba(25, 25, 25, 0.72);
 }
 
 .playback-wheel-sector[data-editable="true"] {
@@ -343,7 +351,7 @@
   stroke: var(--p-accent);
   stroke-width: 2.2;
   stroke-linecap: round;
-  opacity: calc(0.24 * var(--wheel-glass-opacity, 1));
+  opacity: var(--wheel-track-opacity, 0.28);
   pointer-events: none;
 }
 
@@ -360,9 +368,9 @@
 .playback-wheel-zone-arc {
   fill: none;
   stroke: var(--p-accent);
-  stroke-width: 2.5;
+  stroke-width: 2.6;
   stroke-linecap: round;
-  opacity: calc(0.82 * var(--wheel-glass-opacity, 1));
+  opacity: var(--wheel-arc-opacity, 0.88);
   pointer-events: none;
   transition: stroke .14s ease, stroke-width .18s var(--motion-spring-soft), opacity .14s ease;
 }
@@ -425,8 +433,8 @@
 
 .playback-wheel-slot,
 .playback-wheel-center {
-  --wheel-label-ink: #fff;
-  --wheel-label-shadow: rgba(0, 0, 0, .86);
+  --wheel-label-ink: #f8f5ef;
+  --wheel-label-shadow: rgba(0, 0, 0, .82);
   position: absolute;
   transform: translate(calc(-50% + var(--sector-lift-x, 0px)), calc(-50% + var(--sector-lift-y, 0px)));
   display: flex;
@@ -435,24 +443,82 @@
   justify-content: center;
   gap: 2px;
   text-align: center;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 700;
   line-height: 1.15;
+  letter-spacing: 0.01em;
+  -webkit-font-smoothing: antialiased;
   pointer-events: none;
-  color: #ffffff;
+  color: var(--wheel-label-ink);
   transition:
     transform .22s var(--motion-spring-soft, cubic-bezier(0.22, 1.28, 0.36, 1)),
     color .14s ease,
+    background-color .14s ease,
     opacity .16s ease;
 }
 
+/* 高透明度时在文字与图标下方淡入无边框柔焦径向护眼晕影，避免生硬贴片感并确保亮/暗画面上字迹锐利清晰。 */
+.playback-wheel-slot:not([data-selected="true"]) {
+  isolation: isolate;
+  padding: 2px 4px;
+}
+
+.playback-wheel-slot:not([data-selected="true"])::before {
+  content: "";
+  position: absolute;
+  inset: -7px -10px;
+  z-index: -1;
+  border-radius: 999px;
+  background: radial-gradient(
+    ellipse 64% 66% at 50% 50%,
+    rgba(18, 17, 16, 0.72) 0%,
+    rgba(18, 17, 16, 0.48) 46%,
+    rgba(18, 17, 16, 0) 78%
+  );
+  opacity: var(--wheel-scrim-opacity, 0);
+  pointer-events: none;
+}
+
+.playback-wheel-slot[data-compact="true"]:not([data-selected="true"]) {
+  padding: 4px;
+  border-radius: 999px;
+}
+
+.playback-wheel-slot[data-compact="true"]:not([data-selected="true"])::before {
+  inset: -4px;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(18, 17, 16, 0.72) 0%,
+    rgba(18, 17, 16, 0.44) 54%,
+    rgba(18, 17, 16, 0) 82%
+  );
+}
+
+.theme-light .playback-wheel-slot:not([data-selected="true"])::before {
+  background: radial-gradient(
+    ellipse 64% 66% at 50% 50%,
+    rgba(247, 246, 241, 0.9) 0%,
+    rgba(247, 246, 241, 0.62) 48%,
+    rgba(247, 246, 241, 0) 80%
+  );
+}
+
+.theme-light .playback-wheel-slot[data-compact="true"]:not([data-selected="true"])::before {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(247, 246, 241, 0.9) 0%,
+    rgba(247, 246, 241, 0.56) 54%,
+    rgba(247, 246, 241, 0) 82%
+  );
+}
+
 .playback-wheel-slot[data-dimmed="true"] {
-  opacity: .66;
+  opacity: .68;
 }
 
 .theme-light .playback-wheel-slot,
 .theme-light .playback-wheel-center {
-  --wheel-label-ink: var(--p-on);
+  --wheel-label-ink: #191919;
   --wheel-label-shadow: rgba(255, 255, 255, .92);
 }
 
@@ -460,6 +526,8 @@
   --wheel-label-ink: var(--p-on-primary, #191919);
   --wheel-label-shadow: transparent;
   color: var(--p-on-primary, #191919);
+  background: transparent;
+  box-shadow: none;
   transform: translate(calc(-50% + var(--sector-lift-x, 0px)), calc(-50% + var(--sector-lift-y, 0px))) scale(1.13);
 }
 
@@ -487,22 +555,22 @@
 .playback-wheel-center > span:last-child,
 .playback-wheel-center > strong,
 .playback-wheel-step {
-  text-shadow: 0 1px 2.5px var(--wheel-label-shadow);
+  text-shadow: 0 1px 2px var(--wheel-label-shadow);
 }
 
 .playback-wheel-slot-label {
-  max-width: min(60px, calc(var(--wheel-size) * .23));
-  padding-inline: 2px;
+  max-width: min(64px, calc(var(--wheel-size) * .24));
+  padding: 1px 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  /* 先按原宽度裁切字形，再加柔影，避免影子被裁成硬边。 */
-  text-shadow: none;
-  filter: drop-shadow(0 1px 1.25px var(--wheel-label-shadow));
+  /* 使用原生单层柔影替代 drop-shadow，避免 Android WebView 离屏滤波把小号中文压糊。 */
+  text-shadow: 0 1px 2px var(--wheel-label-shadow);
+  filter: none;
 }
 
 .playback-wheel-slot[data-selected="true"] .playback-wheel-slot-label {
-  filter: none;
+  text-shadow: none;
 }
 
 .playback-wheel-center {
@@ -514,6 +582,37 @@
   isolation: isolate;
   overflow-wrap: anywhere;
   border-radius: 50%;
+}
+
+.playback-wheel-center::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(22, 20, 19, 0.62) 0%,
+    rgba(22, 20, 19, 0.44) 68%,
+    rgba(22, 20, 19, 0.28) 100%
+  );
+  border: 1px solid rgba(244, 241, 235, 0.34);
+  opacity: var(--wheel-scrim-opacity, 0);
+  pointer-events: none;
+}
+
+.theme-light .playback-wheel-center::after {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(247, 246, 241, 0.8) 0%,
+    rgba(247, 246, 241, 0.58) 70%,
+    rgba(247, 246, 241, 0.38) 100%
+  );
+  border-color: rgba(60, 56, 48, 0.28);
+}
+
+.playback-wheel-center[data-active="true"]::after {
+  border-color: rgba(240, 109, 95, 0.72);
 }
 
 .playback-wheel-center::before {
@@ -677,6 +776,13 @@
   .playback-wheel-overlay,
   .playback-wheel-dial-surface {
     --wheel-glass-opacity: 1 !important;
+    --wheel-stroke-opacity: 1 !important;
+    --wheel-sector-stroke-opacity: 1 !important;
+    --wheel-zone-stroke-opacity: 1 !important;
+    --wheel-arc-opacity: 1 !important;
+    --wheel-hub-opacity: 1 !important;
+    --wheel-hub-light-opacity: 1 !important;
+    --wheel-scrim-opacity: 0 !important;
   }
   .playback-wheel-dial-surface::before,
   .plat-android .player-root .playback-wheel-dial-surface::before,

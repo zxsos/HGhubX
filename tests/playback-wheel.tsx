@@ -29,6 +29,7 @@ type StageConfig = {
   slots: WheelSlot[];
   wheelSize: number;
   edgeMode: PlaybackWheelEdgeMode;
+  transparency: number;
 };
 
 type VideoState = {
@@ -49,6 +50,7 @@ function WheelHarness() {
     slots: DEFAULT_WHEEL_SLOTS,
     wheelSize: DEFAULT_WHEEL_SIZE,
     edgeMode: DEFAULT_WHEEL_EDGE_MODE,
+    transparency: 70,
   });
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [effectiveRate, setEffectiveRate] = useState(1);
@@ -265,7 +267,7 @@ function WheelHarness() {
         style={stageStyle}
       >
         <video ref={videoElRef} playsInline muted style={{ width: "100%", height: "100%" }} />
-        {wheel.display && <PlaybackWheelOverlay {...wheel.display} transparency={70} />}
+        {wheel.display && <PlaybackWheelOverlay {...wheel.display} transparency={stage.transparency} />}
       </div>
       {settingsMounted && (
         <div className="ios-page" style={{ padding: 12 }}>

@@ -235,6 +235,22 @@ function liftStyle(midDeg: number, px: number): CSSProperties {
   } as CSSProperties;
 }
 
+function dialOpacityVars(transparency: number) {
+  const glass = Math.max(0, Math.min(1, 1 - transparency / 100));
+  const scrim = Math.max(0, Math.min(1, (transparency - 55) / 45));
+  return {
+    "--wheel-glass-opacity": Number(glass.toFixed(3)),
+    "--wheel-stroke-opacity": Number(Math.max(0.92 * glass, 0.52).toFixed(3)),
+    "--wheel-sector-stroke-opacity": Number(Math.max(0.9 * glass, 0.46).toFixed(3)),
+    "--wheel-zone-stroke-opacity": Number(Math.max(0.95 * glass, 0.66).toFixed(3)),
+    "--wheel-arc-opacity": Number(Math.max(0.88 * glass, 0.82).toFixed(3)),
+    "--wheel-track-opacity": Number(Math.max(0.28 * glass, 0.24).toFixed(3)),
+    "--wheel-hub-opacity": Number(Math.max(0.96 * glass, 0.48 * scrim).toFixed(3)),
+    "--wheel-hub-light-opacity": Number(Math.max(0.96 * glass, 0.68 * scrim).toFixed(3)),
+    "--wheel-scrim-opacity": Number(scrim.toFixed(3)),
+  };
+}
+
 export function wheelActionLabel(action: WheelAction) {
   return tr(WHEEL_ACTIONS.find(entry => entry.id === action)?.label ?? action);
 }
@@ -293,7 +309,7 @@ function FanDial({
   const selectedRing = selected?.ring ?? null;
   const label = selected ? wheelActionLabel(selected.action) : tr("取消");
   const style = {
-    "--wheel-glass-opacity": Math.max(0, 1 - transparency / 100),
+    ...dialOpacityVars(transparency),
     "--wheel-origin-x": `${100 * originInBox.x / box.width}%`,
     "--wheel-origin-y": `${100 * originInBox.y / box.height}%`,
   } as CSSProperties;
@@ -545,7 +561,7 @@ export default function PlaybackWheelDial({
   const selectedGradId = `${uid}-full-sel`;
   const selected = sectors.find(sector => sector.index === selectedIndex);
   const label = selected ? wheelActionLabel(selected.action) : tr("取消");
-  const style = { "--wheel-glass-opacity": Math.max(0, 1 - transparency / 100) } as CSSProperties;
+  const style = dialOpacityVars(transparency) as CSSProperties;
   const boundaryInner = activeBoundaryAngle !== null ? wheelDialPoint(activeBoundaryAngle, WHEEL_INNER_RADIUS) : null;
   const boundaryOuter = activeBoundaryAngle !== null ? wheelDialPoint(activeBoundaryAngle, WHEEL_OUTER_RADIUS) : null;
   const pointerRadius = WHEEL_INNER_RADIUS + 11.5 + (pointerProgress ?? 0) * 3.5;
