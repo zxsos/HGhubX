@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import { tr } from "../../shared/i18n";
 import { WHEEL_ACTIONS, type WheelAction, type WheelSector } from "../../shared/model/playbackWheel";
 import type { WheelAdaptiveLayout, WheelLayoutSector } from "../../shared/model/playbackWheelLayout";
@@ -106,6 +106,37 @@ function rimArcPath(sector: WheelSector, radius: number) {
   return arcLinePath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, radius, 4.5);
 }
 
+/** Draw a centered sub-arc growing symmetrically from the sector midpoint as progress goes 0 → 1. */
+function progressArcPath(
+  origin: { x: number; y: number },
+  startDeg: number,
+  endDeg: number,
+  radius: number,
+  insetDeg: number,
+  progress: number,
+) {
+  const span = endDeg - startDeg;
+  const inset = span >= 359.9 ? 0.03 : Math.min(insetDeg, span / 5);
+  const fullStart = startDeg + inset;
+  const fullEnd = endDeg - inset;
+  if (fullEnd <= fullStart) return "";
+  const clamped = Math.max(0.18, Math.min(1, progress));
+  const mid = (fullStart + fullEnd) / 2;
+  const half = ((fullEnd - fullStart) / 2) * clamped;
+  const from = polarFrom(origin, mid - half, radius);
+  const to = polarFrom(origin, mid + half, radius);
+  const largeArc = Number(half * 2 > 180);
+  return `M ${from.x} ${from.y} A ${radius} ${radius} 0 ${largeArc} 1 ${to.x} ${to.y}`;
+}
+
+function liftStyle(midDeg: number, px: number): CSSProperties {
+  const rad = midDeg * Math.PI / 180;
+  return {
+    "--sector-lift-x": `${(Math.sin(rad) * px).toFixed(2)}px`,
+    "--sector-lift-y": `${(-Math.cos(rad) * px).toFixed(2)}px`,
+  } as CSSProperties;
+}
+
 export function wheelActionLabel(action: WheelAction) {
   return tr(WHEEL_ACTIONS.find(entry => entry.id === action)?.label ?? action);
 }
@@ -153,16 +184,27 @@ function FanDial({
   onSelect?: (index: number) => void;
   decorations?: ReactNode;
 }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const shellGradId = `${uid}-shell`;
+  const rimGradId = `${uid}-rim`;
+  const selectedGradId = `${uid}-sel`;
+  const hubGradId = `${uid}-hub`;
   const { box, originInBox, outerRadius, innerRadius, arcStart, arcEnd, inwardAngle, dualRing, ringSplitRadius } = layout;
   const selected: WheelLayoutSector | undefined = layout.sectors.find(sector => sector.index === selectedIndex);
+  const selectedRing = selected?.ring ?? null;
   const label = selected ? wheelActionLabel(selected.action) : tr("取消");
-  const style = { "--wheel-glass-opacity": Math.max(0, 1 - transparency / 100) } as CSSProperties;
+  const style = {
+    "--wheel-glass-opacity": Math.max(0, 1 - transparency / 100),
+    "--wheel-origin-x": `${100 * originInBox.x / box.width}%`,
+    "--wheel-origin-y": `${100 * originInBox.y / box.height}%`,
+  } as CSSProperties;
   const maxPointerR = outerRadius - 6;
   const activePointerR = pointerDistance !== null && Number.isFinite(pointerDistance)
     ? Math.max(innerRadius + 3, Math.min(maxPointerR, pointerDistance))
     : innerRadius + 4 + (pointerProgress ?? 0) * Math.max(14, outerRadius - innerRadius - 12);
   const pointerOrigin = pointerAngle !== null ? polarFrom(originInBox, pointerAngle, innerRadius) : null;
   const pointer = pointerAngle !== null ? polarFrom(originInBox, pointerAngle, activePointerR) : null;
+  const nearLatch = Boolean(selected?.continuous && (pointerProgress ?? 0) >= 0.8);
   const hubRadius = Math.max(20, innerRadius - 2);
   const hubCenter = polarFrom(
     originInBox,
@@ -174,6 +216,7 @@ function FanDial({
   const selectedChord = selected ? 2 * selectedMidR * Math.sin(selected.angle * Math.PI / 360) : 0;
   const showCornerBadge = Boolean(selected && layout.shape === "corner" && selectedChord < 42);
   const badgePoint = polarFrom(originInBox, inwardAngle, Math.min(outerRadius * 0.52, innerRadius + 24));
+  const rimOuterPath = arcLinePath(originInBox, arcStart, arcEnd, outerRadius - 0.75, 0.5);
 
   return (
     <div
@@ -183,20 +226,58 @@ function FanDial({
       data-high-transparency={transparency >= 90 || undefined}
       style={style}
     >
+      <span className="playback-wheel-origin-pulse" aria-hidden="true" />
       <svg className="playback-wheel-sectors" viewBox={`0 0 ${box.width} ${box.height}`} aria-hidden="true">
-        <path className="playback-wheel-fan-backdrop" d={wedgePath(originInBox, arcStart, arcEnd, outerRadius)} />
-        {layout.sectors.map(sector => (
-          <path
-            key={`${sector.ring}-${sector.index}`}
-            className="playback-wheel-sector"
-            data-ring={sector.ring}
-            data-adjustment={sector.continuous}
-            data-selected={sector.index === selectedIndex}
-            data-editable={onSelect ? true : undefined}
-            onClick={onSelect ? () => onSelect(sector.index) : undefined}
-            d={annularArcPath(originInBox, sector.start, sector.end, sector.innerRadius, sector.outerRadius, 0.9)}
-          />
-        ))}
+        <defs>
+          <radialGradient id={shellGradId} cx="28%" cy="18%" r="86%">
+            <stop offset="0%" stopColor="var(--wheel-shell-hi)" />
+            <stop offset="52%" stopColor="var(--wheel-shell-mid)" />
+            <stop offset="100%" stopColor="var(--wheel-shell-lo)" />
+          </radialGradient>
+          <linearGradient id={rimGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="var(--wheel-rim-hi)" />
+            <stop offset="50%" stopColor="var(--wheel-rim-mid)" />
+            <stop offset="100%" stopColor="var(--wheel-rim-lo)" />
+          </linearGradient>
+          <linearGradient id={selectedGradId} x1="15%" y1="0%" x2="85%" y2="100%">
+            <stop offset="0%" stopColor="var(--wheel-sel-hi)" />
+            <stop offset="100%" stopColor="var(--wheel-sel-lo)" />
+          </linearGradient>
+          <radialGradient id={hubGradId} cx="35%" cy="25%" r="78%">
+            <stop offset="0%" stopColor="var(--wheel-hub-hi)" />
+            <stop offset="100%" stopColor="var(--wheel-hub-lo)" />
+          </radialGradient>
+        </defs>
+        <path
+          className="playback-wheel-fan-backdrop"
+          d={wedgePath(originInBox, arcStart, arcEnd, outerRadius)}
+          style={{ fill: `url(#${shellGradId})` }}
+        />
+        {rimOuterPath && (
+          <path className="playback-wheel-specular-rim" d={rimOuterPath} stroke={`url(#${rimGradId})`} />
+        )}
+        {layout.sectors.map(sector => {
+          const isSelected = sector.index === selectedIndex;
+          const midDeg = sector.start + sector.angle / 2;
+          const dimmed = dualRing && selectedRing !== null && sector.ring !== selectedRing;
+          return (
+            <path
+              key={`${sector.ring}-${sector.index}`}
+              className="playback-wheel-sector"
+              data-ring={sector.ring}
+              data-dimmed={dimmed || undefined}
+              data-adjustment={sector.continuous}
+              data-selected={isSelected}
+              data-editable={onSelect ? true : undefined}
+              style={{
+                ...liftStyle(midDeg, isSelected ? 3.2 : 0),
+                ...(isSelected ? { fill: `url(#${selectedGradId})` } : {}),
+              }}
+              onClick={onSelect ? () => onSelect(sector.index) : undefined}
+              d={annularArcPath(originInBox, sector.start, sector.end, sector.innerRadius, sector.outerRadius, 0.9)}
+            />
+          );
+        })}
         {dualRing && ringSplitRadius !== null && (
           <path
             className="playback-wheel-ring-divider"
@@ -205,24 +286,38 @@ function FanDial({
         )}
         {layout.sectors.map(sector => {
           if (!sector.continuous) return null;
-          const arc = arcLinePath(originInBox, sector.start, sector.end, sector.outerRadius - 3.5, 3);
-          if (!arc) return null;
+          const isSelected = sector.index === selectedIndex;
+          const midDeg = sector.start + sector.angle / 2;
+          const baseArc = arcLinePath(originInBox, sector.start, sector.end, sector.outerRadius - 3.5, 3);
+          if (!baseArc) return null;
+          const progArc = isSelected && pointerProgress !== null
+            ? progressArcPath(originInBox, sector.start, sector.end, sector.outerRadius - 3.5, 3, pointerProgress)
+            : "";
           return (
-            <path
+            <g
               key={`arc-${sector.ring}-${sector.index}`}
-              className="playback-wheel-zone-arc"
-              data-selected={sector.index === selectedIndex}
-              d={arc}
-            />
+              className="playback-wheel-zone-group"
+              data-selected={isSelected}
+              style={liftStyle(midDeg, isSelected ? 3.2 : 0)}
+            >
+              <path className="playback-wheel-zone-track" data-selected={isSelected} d={baseArc} />
+              <path
+                className="playback-wheel-zone-arc"
+                data-selected={isSelected}
+                data-near-latch={isSelected && nearLatch ? true : undefined}
+                d={progArc || baseArc}
+              />
+            </g>
           );
         })}
         <path
           className="playback-wheel-fan-hub"
           data-active={Boolean(selected)}
+          style={{ fill: `url(#${hubGradId})` }}
           d={wedgePath(originInBox, arcStart, arcEnd, hubRadius)}
         />
         {pointerOrigin && pointer && (
-          <>
+          <g className="playback-wheel-pointer-group" data-near-latch={nearLatch || undefined}>
             <line
               className="playback-wheel-pointer-ray"
               x1={pointerOrigin.x}
@@ -231,27 +326,41 @@ function FanDial({
               y2={pointer.y}
             />
             <circle
+              className="playback-wheel-pointer-halo"
+              cx={pointer.x}
+              cy={pointer.y}
+              r={nearLatch ? 7.5 : 5.5}
+            />
+            <circle
               className="playback-wheel-pointer"
               cx={pointer.x}
               cy={pointer.y}
-              r={3.5}
+              r={3.4}
             />
-          </>
+          </g>
         )}
       </svg>
       {layout.sectors.map(sector => {
+        const isSelected = sector.index === selectedIndex;
+        const midDeg = sector.start + sector.angle / 2;
         const midR = (sector.innerRadius + sector.outerRadius) / 2;
-        const point = polarFrom(originInBox, sector.start + sector.angle / 2, midR);
+        const point = polarFrom(originInBox, midDeg, midR);
         const chordPx = 2 * midR * Math.sin(sector.angle * Math.PI / 360);
         const compact = chordPx < 42;
+        const dimmed = dualRing && selectedRing !== null && sector.ring !== selectedRing;
         return (
           <span
             key={`${sector.ring}-${sector.index}`}
             className="playback-wheel-slot"
             data-ring={sector.ring}
+            data-dimmed={dimmed || undefined}
             data-compact={compact || undefined}
-            data-selected={sector.index === selectedIndex}
-            style={{ left: `${100 * point.x / box.width}%`, top: `${100 * point.y / box.height}%` }}
+            data-selected={isSelected}
+            style={{
+              left: `${100 * point.x / box.width}%`,
+              top: `${100 * point.y / box.height}%`,
+              ...liftStyle(midDeg, isSelected ? 3.2 : 0),
+            }}
             aria-hidden="true"
           >
             <PlaybackWheelGlyph action={sector.action} size={compact ? 15 : 17} />
@@ -260,6 +369,7 @@ function FanDial({
         );
       })}
       <span
+        key={selected ? selected.action : "cancel"}
         className="playback-wheel-fan-hub-label"
         data-active={Boolean(selected)}
         style={{ left: `${100 * hubCenter.x / box.width}%`, top: `${100 * hubCenter.y / box.height}%` }}
@@ -270,6 +380,7 @@ function FanDial({
       </span>
       {showCornerBadge && selected && (
         <span
+          key={`badge-${selected.action}`}
           className="playback-wheel-fan-badge"
           style={{ left: `${100 * badgePoint.x / box.width}%`, top: `${100 * badgePoint.y / box.height}%` }}
           aria-hidden="true"
@@ -296,6 +407,7 @@ export default function PlaybackWheelDial({
   center,
   decorations,
 }: Props) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   if (layout && layout.shape !== "full") {
     return (
       <FanDial
@@ -310,40 +422,89 @@ export default function PlaybackWheelDial({
       />
     );
   }
+  const rimGradId = `${uid}-full-rim`;
+  const selectedGradId = `${uid}-full-sel`;
   const selected = sectors.find(sector => sector.index === selectedIndex);
   const label = selected ? wheelActionLabel(selected.action) : tr("取消");
   const style = { "--wheel-glass-opacity": Math.max(0, 1 - transparency / 100) } as CSSProperties;
   const boundaryInner = activeBoundaryAngle !== null ? wheelDialPoint(activeBoundaryAngle, WHEEL_INNER_RADIUS) : null;
   const boundaryOuter = activeBoundaryAngle !== null ? wheelDialPoint(activeBoundaryAngle, WHEEL_OUTER_RADIUS) : null;
-  const pointerRadius = WHEEL_INNER_RADIUS + 4 + (pointerProgress ?? 0) * 14;
+  const pointerRadius = WHEEL_INNER_RADIUS + 4 + (pointerProgress ?? 0) * 18;
   const pointerOrigin = pointerAngle !== null ? wheelDialPoint(pointerAngle, WHEEL_INNER_RADIUS) : null;
   const pointer = pointerAngle !== null ? wheelDialPoint(pointerAngle, pointerRadius) : null;
+  const nearLatch = Boolean(selected && CONTINUOUS_ACTIONS.has(selected.action) && (pointerProgress ?? 0) >= 0.8);
 
   return (
     <div className="playback-wheel-dial-surface" data-shape="full" data-high-transparency={transparency >= 90 || undefined} style={style}>
+      <span className="playback-wheel-origin-pulse" aria-hidden="true" />
       <svg className="playback-wheel-sectors" viewBox={`0 0 ${WHEEL_DIAL_VIEWBOX} ${WHEEL_DIAL_VIEWBOX}`} aria-hidden="true">
-        {sectors.map(sector => (
-          <path
-            key={sector.index}
-            className="playback-wheel-sector"
-            data-adjustment={CONTINUOUS_ACTIONS.has(sector.action)}
-            data-selected={sector.index === selectedIndex}
-            data-editable={onSelect ? true : undefined}
-            onClick={onSelect ? () => onSelect(sector.index) : undefined}
-            d={sectorPath(sector)}
-          />
-        ))}
+        <defs>
+          <linearGradient id={rimGradId} x1="12%" y1="0%" x2="88%" y2="100%">
+            <stop offset="0%" stopColor="var(--wheel-rim-hi)" />
+            <stop offset="48%" stopColor="var(--wheel-rim-mid)" />
+            <stop offset="100%" stopColor="var(--wheel-rim-lo)" />
+          </linearGradient>
+          <linearGradient id={selectedGradId} x1="15%" y1="0%" x2="85%" y2="100%">
+            <stop offset="0%" stopColor="var(--wheel-sel-hi)" />
+            <stop offset="100%" stopColor="var(--wheel-sel-lo)" />
+          </linearGradient>
+        </defs>
+        <circle
+          className="playback-wheel-specular-rim"
+          cx={CENTER}
+          cy={CENTER}
+          r={WHEEL_OUTER_RADIUS + 1.4}
+          stroke={`url(#${rimGradId})`}
+        />
+        <circle
+          className="playback-wheel-inner-bevel"
+          cx={CENTER}
+          cy={CENTER}
+          r={WHEEL_INNER_RADIUS - 0.6}
+        />
         {sectors.map(sector => {
-          if (!CONTINUOUS_ACTIONS.has(sector.action)) return null;
-          const arc = rimArcPath(sector, WHEEL_OUTER_RADIUS - 4);
-          if (!arc) return null;
+          const isSelected = sector.index === selectedIndex;
+          const midDeg = sector.start + sector.angle / 2;
           return (
             <path
-              key={`arc-${sector.index}`}
-              className="playback-wheel-zone-arc"
-              data-selected={sector.index === selectedIndex}
-              d={arc}
+              key={sector.index}
+              className="playback-wheel-sector"
+              data-adjustment={CONTINUOUS_ACTIONS.has(sector.action)}
+              data-selected={isSelected}
+              data-editable={onSelect ? true : undefined}
+              style={{
+                ...liftStyle(midDeg, isSelected ? 2.8 : 0),
+                ...(isSelected ? { fill: `url(#${selectedGradId})` } : {}),
+              }}
+              onClick={onSelect ? () => onSelect(sector.index) : undefined}
+              d={sectorPath(sector)}
             />
+          );
+        })}
+        {sectors.map(sector => {
+          if (!CONTINUOUS_ACTIONS.has(sector.action)) return null;
+          const isSelected = sector.index === selectedIndex;
+          const midDeg = sector.start + sector.angle / 2;
+          const baseArc = rimArcPath(sector, WHEEL_OUTER_RADIUS - 4);
+          if (!baseArc) return null;
+          const progArc = isSelected && pointerProgress !== null
+            ? progressArcPath({ x: CENTER, y: CENTER }, sector.start, sector.start + sector.angle, WHEEL_OUTER_RADIUS - 4, 4.5, pointerProgress)
+            : "";
+          return (
+            <g
+              key={`arc-${sector.index}`}
+              className="playback-wheel-zone-group"
+              data-selected={isSelected}
+              style={liftStyle(midDeg, isSelected ? 2.8 : 0)}
+            >
+              <path className="playback-wheel-zone-track" data-selected={isSelected} d={baseArc} />
+              <path
+                className="playback-wheel-zone-arc"
+                data-selected={isSelected}
+                data-near-latch={isSelected && nearLatch ? true : undefined}
+                d={progArc || baseArc}
+              />
+            </g>
           );
         })}
         {boundaryInner && boundaryOuter && (
@@ -356,7 +517,7 @@ export default function PlaybackWheelDial({
           />
         )}
         {pointerOrigin && pointer && (
-          <>
+          <g className="playback-wheel-pointer-group" data-near-latch={nearLatch || undefined}>
             <line
               className="playback-wheel-pointer-ray"
               x1={pointerOrigin.x}
@@ -365,22 +526,34 @@ export default function PlaybackWheelDial({
               y2={pointer.y}
             />
             <circle
+              className="playback-wheel-pointer-halo"
+              cx={pointer.x}
+              cy={pointer.y}
+              r={nearLatch ? 7.5 : 5.5}
+            />
+            <circle
               className="playback-wheel-pointer"
               cx={pointer.x}
               cy={pointer.y}
               r={3.5}
             />
-          </>
+          </g>
         )}
       </svg>
       {sectors.map(sector => {
-        const point = wheelDialPoint(sector.start + sector.angle / 2, WHEEL_MID_RADIUS);
+        const isSelected = sector.index === selectedIndex;
+        const midDeg = sector.start + sector.angle / 2;
+        const point = wheelDialPoint(midDeg, WHEEL_MID_RADIUS);
         return (
           <span
             key={sector.index}
             className="playback-wheel-slot"
-            data-selected={sector.index === selectedIndex}
-            style={{ left: `${point.x / 2.4}%`, top: `${point.y / 2.4}%` }}
+            data-selected={isSelected}
+            style={{
+              left: `${point.x / 2.4}%`,
+              top: `${point.y / 2.4}%`,
+              ...liftStyle(midDeg, isSelected ? 2.8 : 0),
+            }}
             aria-hidden="true"
           >
             <PlaybackWheelGlyph action={sector.action} size={18} />
@@ -390,10 +563,10 @@ export default function PlaybackWheelDial({
       })}
       <span className="playback-wheel-center" data-active={Boolean(selected)} aria-hidden="true">
         {center ?? (
-          <>
+          <span key={selected ? selected.action : "cancel"} className="playback-wheel-center-content">
             {selected ? <PlaybackWheelGlyph action={selected.action} size={17} /> : <IClose size={17} />}
             <span>{label}</span>
-          </>
+          </span>
         )}
       </span>
       {decorations}
