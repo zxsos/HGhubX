@@ -1,5 +1,5 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: 视频源插件开发指南 / Source Plugin Guide
+  - name: Source plugin guide
     url: https://github.com/zxsos/HGhubX/blob/main/docs/source-plugins/README.md
-    about: 编写、预检、打包视频源插件或查阅宿主 API 契约 / Author, validate, and package source plugins or read the host API contract
+    about: Read the SDK docs for authoring, validating, and packaging source plugins.

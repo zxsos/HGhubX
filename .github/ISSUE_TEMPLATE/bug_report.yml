@@ -1,5 +1,5 @@
-name: 问题反馈 / Bug Report
-description: 反馈 HGhubX 客户端的功能异常、崩溃、卡顿或播放／网络问题 / Report crashes, playback, network, or UI issues in the HGhubX client
+name: Bug report
+description: Report crashes, playback, network, or UI issues in HGhubX.
 title: "[Bug]: "
 labels: ["bug"]
 body:
