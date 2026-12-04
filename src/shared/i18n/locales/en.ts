@@ -1093,6 +1093,18 @@ const en: Record<string, string> = {
   "最新版本已变化，请重新检查更新": "The latest version changed. Check again for updates.",
   "快退 10 秒": "Rewind 10 seconds",
   "快进 10 秒": "Forward 10 seconds",
+  "日志上限": "Log limit",
+  "当前不限制日志大小，建议空间充足时使用": "No log size cap; best when storage is plentiful",
+  "超出 {0} 后自动轮转旧日志": "Older logs rotate automatically past {0}",
+  "日志上限已设为无上限": "Log limit set to unlimited",
+  "日志上限已设为 {0}": "Log limit set to {0}",
+  "清理日志": "Clear logs",
+  "当前无日志占用 · 上限无上限": "No log usage · Unlimited",
+  "当前无日志占用 · 上限 {0}": "No log usage · Limit {0}",
+  "将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。当前上限为无上限；诊断开关、上限设置与账号数据均会保留。": "Removes locally stored playback diagnostic logs, error logs, and temporary export files to free space. Limit is currently unlimited; your diagnostics toggle, limit setting, and account data are kept.",
+  "将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。超出 {0} 时也会自动轮转旧日志；诊断开关、上限设置与账号数据均会保留。": "Removes locally stored playback diagnostic logs, error logs, and temporary export files to free space. Older logs also rotate automatically past {0}; your diagnostics toggle, limit setting, and account data are kept.",
+  "日志已清理，释放 {0}": "Logs cleared, freed {0}",
+  "日志已清理": "Logs cleared",
 };
 
 export default en;

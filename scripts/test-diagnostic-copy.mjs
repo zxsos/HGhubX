@@ -24,7 +24,22 @@ try {
     return route.abort();
   });
   await page.addInitScript(() => {
-    const fixture = { delay: 0, failDiag: false, failCopy: false, emptyLog: false, failRead: false, diagCalls: 0, nativeCopies: [], webCopies: 0, calls: [] };
+    const fixture = {
+      delay: 0, failDiag: false, failCopy: false, emptyLog: false, failRead: false,
+      failLimit: false, failClear: false,
+      logEnabled: false, logLimitMb: 4, logUsedBytes: 256 * 1024,
+      limitCalls: [], clearCalls: 0,
+      diagCalls: 0, nativeCopies: [], webCopies: 0, calls: [],
+    };
+    const logStatus = () => ({
+      enabled: fixture.logEnabled,
+      path: "playback.log",
+      error: null,
+      limitMb: fixture.logLimitMb,
+      unlimited: fixture.logLimitMb === 0,
+      usedBytes: fixture.logUsedBytes,
+      limitBytes: fixture.logLimitMb * 1024 * 1024,
+    });
     Object.assign(window, {
       isTauri: true,
       diagnosticCopyFixture: fixture,
@@ -33,7 +48,27 @@ try {
         if (command === "app_boot") return { strict_security: true, base: "https://fixture.invalid" };
         if (command === "line_state") return { base: "https://fixture.invalid", fixed: [] };
         if (command === "proxy_state") return { mode: "custom", url: "http://127.0.0.1:7897", effective: "http://127.0.0.1:7897" };
-        if (command === "playback_log_status") return { enabled: false, path: "playback.log", error: null };
+        if (command === "playback_log_status") return logStatus();
+        if (command === "playback_log_set") {
+          fixture.logEnabled = Boolean(args.enabled);
+          return logStatus();
+        }
+        if (command === "playback_log_set_limit") {
+          fixture.limitCalls.push(args.limitMb);
+          if (fixture.failLimit) throw new Error("fixture: limit save failed");
+          fixture.logLimitMb = args.limitMb;
+          if (args.limitMb > 0 && fixture.logUsedBytes > args.limitMb * 1024 * 1024) {
+            fixture.logUsedBytes = args.limitMb * 1024 * 1024;
+          }
+          return logStatus();
+        }
+        if (command === "playback_log_clear") {
+          fixture.clearCalls++;
+          if (fixture.failClear) throw new Error("fixture: clear failed");
+          const freedBytes = fixture.logUsedBytes;
+          fixture.logUsedBytes = 0;
+          return { freedBytes, remainingBytes: 0, status: logStatus() };
+        }
         if (command === "playback_log_write" || command === "debug_log") return;
         if (command === "net_diag") {
           fixture.diagCalls++;
@@ -138,6 +173,51 @@ try {
   });
   assert.equal(unsupported, "当前环境不支持复制，请在应用中重试");
   report.passed.push("Native copy works without navigator.clipboard; browser-only absence rejects instead of claiming success");
+
+  // Log limit selector: switch tiers, switch to unlimited, and keep previous tier on save failure.
+  await load();
+  const limitGroup = page.locator('[aria-label="日志上限"]');
+  await limitGroup.waitFor();
+  assert.equal(await limitGroup.getByRole("button", { name: "4 MB", exact: true }).getAttribute("aria-pressed"), "true");
+  await limitGroup.getByRole("button", { name: "16 MB", exact: true }).click();
+  await page.getByText("日志上限已设为 16 MB", { exact: true }).waitFor();
+  assert.equal(await limitGroup.getByRole("button", { name: "16 MB", exact: true }).getAttribute("aria-pressed"), "true");
+  await limitGroup.getByRole("button", { name: "无上限", exact: true }).click();
+  await page.getByText("日志上限已设为无上限", { exact: true }).waitFor();
+  assert.equal(await limitGroup.getByRole("button", { name: "无上限", exact: true }).getAttribute("aria-pressed"), "true");
+  await page.getByText("当前已占用 256 KB · 无上限", { exact: true }).waitFor();
+  await page.evaluate(() => { window.diagnosticCopyFixture.failLimit = true; });
+  await limitGroup.getByRole("button", { name: "8 MB", exact: true }).click();
+  await page.getByText("fixture: limit save failed", { exact: true }).waitFor();
+  assert.equal(await limitGroup.getByRole("button", { name: "无上限", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await page.evaluate(() => window.diagnosticCopyFixture.limitCalls), [16, 0, 8]);
+  report.passed.push("Log limit tiers persist via playback_log_set_limit, support unlimited, and preserve previous tier on failure");
+
+  // Log cleanup modal: cancel does not clear, failure stays in modal, confirm frees usage while preserving toggle & limit.
+  await load();
+  await page.getByRole("switch", { name: "播放诊断日志" }).click();
+  await page.getByText("已开启播放诊断，请复现问题", { exact: true }).waitFor();
+  const clearRow = page.getByRole("button").filter({ has: page.getByText("清理日志", { exact: true }) });
+  await clearRow.click();
+  const clearModal = page.getByRole("dialog", { name: "清理日志" });
+  await clearModal.waitFor();
+  await clearModal.getByRole("button", { name: "取消", exact: true }).click();
+  await clearModal.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.clearCalls), 0);
+
+  await page.evaluate(() => { window.diagnosticCopyFixture.failClear = true; });
+  await clearRow.click();
+  await clearModal.waitFor();
+  await clearModal.getByRole("button", { name: "确定清理", exact: true }).click();
+  await clearModal.getByRole("alert").getByText("fixture: clear failed", { exact: true }).waitFor();
+  await page.evaluate(() => { window.diagnosticCopyFixture.failClear = false; });
+  await clearModal.getByRole("button", { name: "确定清理", exact: true }).click();
+  await clearModal.waitFor({ state: "hidden" });
+  await page.getByText("日志已清理，释放 256 KB", { exact: true }).waitFor();
+  await page.getByText("当前无日志占用 · 上限 4 MB", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("switch", { name: "播放诊断日志" }).getAttribute("aria-checked"), "true");
+  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.clearCalls), 2);
+  report.passed.push("Log cleanup requires confirmation, surfaces failure inline, frees bytes, and preserves toggle and limit");
 
   assert.deepEqual(errors, []);
   assert.deepEqual(report.external, []);
