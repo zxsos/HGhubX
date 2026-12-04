@@ -225,6 +225,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
   const hasShortcuts = declaredShortcuts.length > 0 || capabilities.catalog.topics || capabilities.catalog.tags || capabilities.catalog.authors;
   const [scrolled, setScrolled] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -235,7 +236,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         </div>
       </div>
 
-      <div className="flex-1 scroll-y pb-24 pt-2" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
+      <div ref={scrollRef} className="flex-1 scroll-y pb-24 pt-2" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         {hasShortcuts && (
           <CollectionLinks className="ios-category-links mb-6">
             {declaredShortcuts.map((sc, idx) => {
@@ -319,6 +320,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
         <div className="text-center text-[12px] text-dim pt-1">{tr("— 已展示全部频道 —")}</div>
       </div>
+      <ScrollEdgeButtons target={scrollRef} inset="tab" active={active} />
       {wide && <div />}
     </div>
   );

@@ -250,6 +250,7 @@ export function ArticlePanel({ title, html, cover, hot, onClose, bare = false }:
   const { toast, strictSecurity, push, activeSource } = useStore();
   const scrollRef = useRef<HTMLDivElement>(null);
   const safeHtml = useMemo(() => sanitizeHtml(html), [html, strictSecurity]);
+  const articleHtml = useMemo(() => ({ __html: safeHtml }), [safeHtml]);
   const openSafeLink = (url: string) => {
     const videoId = parseInternalVideoId(url, activeSource?.origins ?? [], activeSource?.links?.videoIdPathPattern);
     if (videoId !== null) {
@@ -277,7 +278,7 @@ export function ArticlePanel({ title, html, cover, hot, onClose, bare = false }:
         <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4 pb-6">
           {cover && <Image src={imageCover(cover)} alt="" className="w-full rounded-(--r-md) mb-3 object-cover" />}
           <h2 className="text-[16px] font-bold text-on leading-snug">{title}</h2>
-          <div className="article-body mt-3" onClick={(e) => handleArticleClick(e, openSafeLink)} dangerouslySetInnerHTML={{ __html: safeHtml }} />
+          <div className="article-body mt-3" onClick={(e) => handleArticleClick(e, openSafeLink)} dangerouslySetInnerHTML={articleHtml} />
           {!safeHtml && <p className="text-[13px] text-dim mt-4">{tr("这篇内容没有正文，可能只有图片或视频。")}</p>}
         </div>
         <ScrollEdgeButtons target={scrollRef} inset="panel" />

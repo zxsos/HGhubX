@@ -4,6 +4,7 @@ import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine,
 import { useStore } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { Modal, Toggle } from "../../shared/ui/ui";
+import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import LinePicker from "./LinePicker";
 import ProxySettings from "./ProxySettings";
 import SourceManager from "./SourceManager";
@@ -90,6 +91,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const initialGroup: SettingGroup | undefined = initialSection === "内容偏好" ? "content" : undefined;
   const [openGroups, setOpenGroups] = useState(() => new Set<SettingGroup>(initialGroup ? [initialGroup] : []));
   const contentRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!initialGroup) return;
     const frame = requestAnimationFrame(() => {
@@ -192,7 +194,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
           </div>
         </div>
       )}
-      <div data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
+      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         <div ref={contentRef} className="ios-settings-column ios-settings-content">
           {section("general", <ISpark size={16} />, `${themeSummary} · ${localeSummary}`, <>
             <div className="ios-appearance-row items-center">
@@ -588,6 +590,11 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
           {isMobile && <div className="text-center text-[12px] text-dim mt-5">{tr("HGhubX {0} · {1} 客户端", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
         </div>
       </div>
+      <ScrollEdgeButtons
+        target={scrollRef}
+        inset="page"
+        active={!about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !qrOpen && diagReport === null}
+      />
 
       {capabilities.lines && <LinePicker open={lineOpen} onClose={() => { setLineOpen(false); readLine(); }} />}
       <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />

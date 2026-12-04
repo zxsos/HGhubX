@@ -19,6 +19,7 @@ import { autoLineEnabled } from "../../shared/network/autoLine";
 import { tr } from "../../shared/i18n";
 import { ICheck, IClose, IRefresh, IScan } from "../../shared/ui/icons";
 import { Button, Input, Surface } from "../../shared/ui/ios/controls";
+import { useDialogFocusTrap } from "../../shared/ui/ios/dialogFocus";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Modal, Sheet } from "../../shared/ui/ui";
 import "./tv-qr-sync.css";
@@ -236,41 +237,41 @@ export default function TvQrSyncModal({
     });
   }, [open, initialView, refreshDevices, stopCamera]);
 
-  const scanBackRef = useRef({ manualOpen, codeTarget, onClose });
-  scanBackRef.current = { manualOpen, codeTarget, onClose };
+  const scanRootRef = useRef<HTMLDivElement>(null);
+  const isBusy = Boolean(busyPairId) || status === "syncing";
+  const handleClose = useCallback(() => {
+    if (busyRef.current || isBusy) return;
+    onClose();
+  }, [isBusy, onClose]);
+
+  const scanBackRef = useRef({ manualOpen, codeTarget, onClose, isBusy });
+  scanBackRef.current = { manualOpen, codeTarget, onClose, isBusy };
+  const handleScanBack = useCallback(() => {
+    const cur = scanBackRef.current;
+    if (busyRef.current || cur.isBusy) return;
+    if (cur.manualOpen) {
+      setManualOpen(false);
+      setError("");
+      return;
+    }
+    if (cur.codeTarget) {
+      setCodeTarget(null);
+      setPinCode("");
+      setError("");
+      return;
+    }
+    cur.onClose();
+  }, []);
+
   useEffect(() => {
     if (!open || view !== "scan") return undefined;
-    const handleBack = (): boolean => {
-      if (busyRef.current) return true;
-      const cur = scanBackRef.current;
-      if (cur.manualOpen) {
-        setManualOpen(false);
-        setError("");
-        return true;
-      }
-      if (cur.codeTarget) {
-        setCodeTarget(null);
-        setPinCode("");
-        setError("");
-        return true;
-      }
-      cur.onClose();
+    return registerOverlayBack(() => {
+      handleScanBack();
       return true;
-    };
-    const removeOverlayBack = registerOverlayBack(handleBack);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (!event.repeat) handleBack();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      removeOverlayBack();
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [open, view]);
+    });
+  }, [open, view, handleScanBack]);
+
+  useDialogFocusTrap(open && view === "scan", scanRootRef, handleScanBack);
 
   const buildSyncPayload = useCallback((): TvSyncData => ({
     favs,
@@ -545,6 +546,8 @@ export default function TvQrSyncModal({
   };
 
   const triggerTapFocus = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement;
+    if (target?.closest("button, input, textarea, a, [role='button']")) return;
     if (cameraState !== "ready" || status !== "idle" || manualOpen || codeTarget) return;
     const rect = event.currentTarget.getBoundingClientRect();
     setFocusPulse({ x: event.clientX - rect.left, y: event.clientY - rect.top });
@@ -633,6 +636,8 @@ export default function TvQrSyncModal({
   if (view === "scan") {
     const scanOverlay = (
       <div
+        ref={scanRootRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={tr("扫一扫")}
@@ -652,7 +657,7 @@ export default function TvQrSyncModal({
           className="relative z-10 flex items-center justify-between gap-3 px-4 pb-3"
           style={{ paddingTop: "max(14px, var(--native-sat, env(safe-area-inset-top, 0px)))" }}
         >
-          <Button onClick={onClose} aria-label={tr("关闭")} className="ios-icon-button">
+          <Button onClick={handleClose} disabled={isBusy} aria-label={tr("关闭")} className="ios-icon-button">
             <IClose size={18} />
           </Button>
 
@@ -891,7 +896,7 @@ export default function TvQrSyncModal({
           <Button onClick={() => void refreshDevices()} aria-label={tr("刷新")} className="ios-icon-button">
             <IRefresh size={16} className={discovering ? "animate-spin" : ""} />
           </Button>
-          <Button onClick={onClose} aria-label={tr("关闭")} className="ios-icon-button"><IClose size={18} /></Button>
+          <Button onClick={handleClose} disabled={isBusy} aria-label={tr("关闭")} className="ios-icon-button"><IClose size={18} /></Button>
         </div>
       </div>
 
@@ -984,6 +989,6 @@ export default function TvQrSyncModal({
   );
 
   return isMobile
-    ? <Sheet open={open} onClose={onClose} label={tr("连接 TV")}>{hubBody}</Sheet>
-    : <Modal open={open} onClose={onClose} label={tr("连接 TV")} width={460}>{hubBody}</Modal>;
+    ? <Sheet open={open} onClose={handleClose} label={tr("连接 TV")}>{hubBody}</Sheet>
+    : <Modal open={open} onClose={handleClose} label={tr("连接 TV")} width={460}>{hubBody}</Modal>;
 }

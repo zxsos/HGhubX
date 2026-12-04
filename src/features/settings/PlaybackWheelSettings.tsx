@@ -53,8 +53,13 @@ const CORNER_IDS = [
   ["top-right", N_("右上")],
 ] as const satisfies readonly (readonly [WheelCornerId, string])[];
 
-function pointerAngle(event: PointerEvent, box: DOMRect) {
-  return Math.atan2(event.clientX - box.left - box.width / 2, box.top + box.height / 2 - event.clientY) * 180 / Math.PI;
+const POINTER_CENTER_DEADZONE_PX = 8;
+
+function pointerAngle(event: { clientX: number; clientY: number }, box: DOMRect): number | null {
+  const dx = event.clientX - box.left - box.width / 2;
+  const dy = box.top + box.height / 2 - event.clientY;
+  if (Math.hypot(dx, dy) < POINTER_CENTER_DEADZONE_PX) return null;
+  return Math.atan2(dx, dy) * 180 / Math.PI;
 }
 
 function WheelPreview({
@@ -75,6 +80,10 @@ function WheelPreview({
   onCommitResize: (next: WheelSlot[] | null) => void;
 }) {
   const dial = useRef<HTMLDivElement>(null);
+  const onPreviewResizeRef = useRef(onPreviewResize);
+  onPreviewResizeRef.current = onPreviewResize;
+  const onCommitResizeRef = useRef(onCommitResize);
+  onCommitResizeRef.current = onCommitResize;
   const drag = useRef<{
     base: WheelSlot[];
     index: number;
@@ -85,11 +94,33 @@ function WheelPreview({
     minDelta: number;
     maxDelta: number;
     latest: WheelSlot[];
+    target: HTMLButtonElement;
+    captured: boolean;
+    cleanup?: () => void;
   } | null>(null);
 
-  useEffect(() => {
+  const releaseDragState = () => {
+    const state = drag.current;
+    if (!state) return null;
     drag.current = null;
+    state.cleanup?.();
+    if (state.captured) {
+      try {
+        if (state.target.hasPointerCapture?.(state.pointer)) {
+          state.target.releasePointerCapture(state.pointer);
+        }
+      } catch { /* ignore */ }
+    }
+    return state;
+  };
+
+  useEffect(() => {
+    releaseDragState();
   }, [canResize, index, previewTab]);
+
+  useEffect(() => () => {
+    releaseDragState();
+  }, []);
 
   if (previewTab !== "full") {
     const pose = previewTab === "edge" ? edgeSide : cornerId;
@@ -150,22 +181,27 @@ function WheelPreview({
   const handle = boundaryAngle !== null ? wheelDialPoint(boundaryAngle, WHEEL_MID_RADIUS) : null;
   const emptyRadius = sectors.length === 0 ? WHEEL_MID_RADIUS : WHEEL_OUTER_RADIUS - 3;
   const dialVisualSize = Math.round(176 + ((wheelSize - MIN_WHEEL_SIZE) / (MAX_WHEEL_SIZE - MIN_WHEEL_SIZE)) * 56);
-  const updateDrag = (event: PointerEvent<HTMLButtonElement>) => {
+  const applyDragMove = (pointerId: number, clientX: number, clientY: number) => {
     const state = drag.current;
-    if (!state || state.pointer !== event.pointerId) return;
-    const angle = pointerAngle(event, state.box);
+    if (!state || state.pointer !== pointerId) return;
+    const angle = pointerAngle({ clientX, clientY }, state.box);
+    if (angle === null) return;
     const step = (angle - state.lastAngle + 540) % 360 - 180;
     state.delta = Math.max(state.minDelta, Math.min(state.maxDelta, state.delta + step));
     state.lastAngle = angle;
     const next = state.delta === 0 ? state.base : resizeWheelBoundary(state.base, state.index, state.delta);
     state.latest = next;
-    onPreviewResize(next);
+    onPreviewResizeRef.current(next);
   };
-  const endDrag = (event: PointerEvent<HTMLButtonElement>, commit: boolean) => {
+  const endDrag = (pointerId: number, commit: boolean) => {
     const state = drag.current;
-    if (!state || state.pointer !== event.pointerId) return;
-    drag.current = null;
-    onCommitResize(commit ? state.latest : null);
+    if (!state || state.pointer !== pointerId) return;
+    releaseDragState();
+    onCommitResizeRef.current(commit ? state.latest : null);
+  };
+  const updateDrag = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!drag.current?.captured) return;
+    applyDragMove(event.pointerId, event.clientX, event.clientY);
   };
 
   return <div className="ios-wheel-settings-preview">
@@ -216,22 +252,56 @@ function WheelPreview({
                 const bounds = wheelBoundaryBounds(sectors, index);
                 if (!bounds) return;
                 event.preventDefault();
-                try { event.currentTarget.setPointerCapture(event.pointerId); } catch { return; }
+                const target = event.currentTarget;
+                let captured = false;
+                try {
+                  target.setPointerCapture(event.pointerId);
+                  captured = true;
+                } catch {
+                  captured = false;
+                }
                 const box = dial.current.getBoundingClientRect();
+                const startAngle = pointerAngle(event, box) ?? boundaryAngle;
+                let cleanup: (() => void) | undefined;
+                if (!captured) {
+                  const onWinMove = (moveEvent: globalThis.PointerEvent) => {
+                    applyDragMove(moveEvent.pointerId, moveEvent.clientX, moveEvent.clientY);
+                  };
+                  const onWinUp = (upEvent: globalThis.PointerEvent) => {
+                    applyDragMove(upEvent.pointerId, upEvent.clientX, upEvent.clientY);
+                    endDrag(upEvent.pointerId, true);
+                  };
+                  const onWinCancel = (cancelEvent: globalThis.PointerEvent) => {
+                    endDrag(cancelEvent.pointerId, false);
+                  };
+                  window.addEventListener("pointermove", onWinMove);
+                  window.addEventListener("pointerup", onWinUp);
+                  window.addEventListener("pointercancel", onWinCancel);
+                  cleanup = () => {
+                    window.removeEventListener("pointermove", onWinMove);
+                    window.removeEventListener("pointerup", onWinUp);
+                    window.removeEventListener("pointercancel", onWinCancel);
+                  };
+                }
                 drag.current = {
                   base: slots,
                   index,
                   pointer: event.pointerId,
                   box,
-                  lastAngle: pointerAngle(event, box),
+                  lastAngle: startAngle,
                   delta: 0,
                   minDelta: bounds.min - selected.end,
                   maxDelta: bounds.max - selected.end,
                   latest: slots,
+                  target,
+                  captured,
+                  cleanup,
                 };
               }}
-              onPointerMove={updateDrag} onPointerUp={event => { updateDrag(event); endDrag(event, true); }}
-              onPointerCancel={event => endDrag(event, false)} onLostPointerCapture={event => endDrag(event, true)}>
+              onPointerMove={updateDrag}
+              onPointerUp={event => { if (drag.current?.captured) { updateDrag(event); endDrag(event.pointerId, true); } }}
+              onPointerCancel={event => { if (drag.current?.captured) endDrag(event.pointerId, false); }}
+              onLostPointerCapture={event => { if (drag.current?.captured) endDrag(event.pointerId, false); }}>
               <span />
             </Button>}
           </>
@@ -284,7 +354,7 @@ export default function PlaybackWheelSettings() {
 
   useEffect(() => {
     setPreviewSlots(null);
-  }, [orientation, playbackWheelSplit, open]);
+  }, [orientation, playbackWheelSplit, open, previewTab]);
 
   const fieldId = useId();
   const rangeId = useId();
@@ -303,6 +373,9 @@ export default function PlaybackWheelSettings() {
   const angle = selected ? Math.round(selected.angle) : 0;
   const chosenAngle = Math.max(minAngle, Math.min(maxAngle, angle));
   const close = () => {
+    sizeDragging.current = false;
+    wheelSizeDragging.current = false;
+    transparencyDragging.current = false;
     setPreviewSlots(null);
     setPreviewTransparency(null);
     setPreviewWheelSize(null);
@@ -326,6 +399,40 @@ export default function PlaybackWheelSettings() {
       return null;
     });
   };
+
+  const sliderCleanupRef = useRef({ commitUp: () => {}, cancel: () => {} });
+  sliderCleanupRef.current = {
+    commitUp: () => {
+      if (sizeDragging.current) commitSizePreview();
+      if (wheelSizeDragging.current) commitWheelSize(previewWheelSize);
+      if (transparencyDragging.current) commitTransparency(previewTransparency);
+    },
+    cancel: () => {
+      if (sizeDragging.current) {
+        sizeDragging.current = false;
+        setPreviewSlots(null);
+      }
+      if (wheelSizeDragging.current) commitWheelSize(null);
+      if (transparencyDragging.current) commitTransparency(null);
+    },
+  };
+
+  useEffect(() => {
+    if (!open) {
+      sizeDragging.current = false;
+      wheelSizeDragging.current = false;
+      transparencyDragging.current = false;
+      return;
+    }
+    const onPointerUp = () => sliderCleanupRef.current.commitUp();
+    const onPointerCancel = () => sliderCleanupRef.current.cancel();
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    return () => {
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+    };
+  }, [open]);
 
   return <>
     <Button className="ios-settings-row text-left pressable" aria-haspopup="dialog" aria-expanded={open} onClick={() => {

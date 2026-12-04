@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
+import { Loader } from "../../shared/ui/ios/effects";
 import { Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, IClose, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -25,27 +26,50 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   const initialState = sourceState && sourceState !== "unsupported" ? sourceState : null;
   const [state, setState] = useState<SourceStateSnapshot | null>(initialState);
   const [organization, setOrganization] = useState(EMPTY_ORGANIZATION);
+  const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
+  const [focusedId, setFocusedId] = useState("");
+  const openRef = useRef(open);
+  openRef.current = open;
+  const loadSeqRef = useRef(0);
+
+  const load = useCallback(async (showError: boolean) => {
+    const seq = ++loadSeqRef.current;
+    if (showError) setLoading(true);
+    try {
+      const next = await api.sourceState();
+      if (!openRef.current || loadSeqRef.current !== seq) return;
+      setState(next);
+      if (showError) setError("");
+    } catch (e) {
+      if (!openRef.current || loadSeqRef.current !== seq) return;
+      if (showError) {
+        const msg = e instanceof Error ? e.message : String(e || "");
+        setError(msg.trim() || tr("加载失败"));
+      }
+    } finally {
+      if (openRef.current && loadSeqRef.current === seq && showError) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const reload = useCallback(() => {
+    setError("");
+    void load(true);
+  }, [load]);
 
   useEffect(() => {
     if (!open) {
+      loadSeqRef.current += 1;
       setBusyId("");
       setError("");
+      setLoading(false);
+      setFocusedId("");
       return;
     }
-    let alive = true;
     if (initialState) setState(initialState);
-    const load = async (showError: boolean) => {
-      try {
-        const next = await api.sourceState();
-        if (!alive) return;
-        setState(next);
-        if (showError) setError("");
-      } catch (e) {
-        if (alive && showError) setError(e instanceof Error ? e.message : String(e || tr("加载失败")));
-      }
-    };
     const refreshOrg = () => {
       try { setOrganization(readSourceOrganization()); } catch { /* 保留默认排序 */ }
     };
@@ -58,12 +82,12 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     window.addEventListener("hg:source-changed", onSourceChanged);
     window.addEventListener("storage", onStorage);
     return () => {
-      alive = false;
+      loadSeqRef.current += 1;
       window.removeEventListener("hg:source-changed", onSourceChanged);
       window.removeEventListener("storage", onStorage);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, load]);
 
   const installed = state?.sources ?? [];
   const groupNames = useMemo(
@@ -74,6 +98,31 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     () => filterOrganizedSources(installed, organization, "all", ""),
     [installed, organization],
   );
+  const activeSourceId = orderedSources.find((src) => src.active)?.id ?? orderedSources[0]?.id ?? "";
+  const tabStopId = orderedSources.some((src) => src.id === focusedId) ? focusedId : activeSourceId;
+
+  const onRadioGroupKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const radios = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)')];
+    if (!radios.length) return;
+    const currentIndex = radios.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIndex = 0;
+    if (event.key === "ArrowDown") {
+      nextIndex = currentIndex >= 0 ? (currentIndex + 1) % radios.length : 0;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = currentIndex >= 0 ? (currentIndex - 1 + radios.length) % radios.length : radios.length - 1;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = radios.length - 1;
+    }
+    event.preventDefault();
+    const target = radios[nextIndex];
+    if (target) {
+      setFocusedId(target.dataset.sourceSwitchId || "");
+      target.focus();
+    }
+  };
 
   const handleClose = () => {
     if (!busyId) onClose();
@@ -109,64 +158,83 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
         </Button>
       </div>
 
-      {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-
-      {orderedSources.length === 0 ? (
+      {loading && !state ? (
+        <div className="flex justify-center py-6"><Loader /></div>
+      ) : error && orderedSources.length === 0 ? (
+        <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2.5">
+          <p role="alert" className="text-[13px] text-danger break-words">{error}</p>
+          <Button type="button" variant="secondary" disabled={loading} onClick={reload} className="min-h-10 px-4 text-[13px]">
+            {tr("重试")}
+          </Button>
+        </Surface>
+      ) : !state ? (
+        <div className="flex justify-center py-6"><Loader /></div>
+      ) : orderedSources.length === 0 ? (
         <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2">
           <div className="text-[13px] text-mut">{tr("暂无视频源")}</div>
         </Surface>
       ) : (
-        <div role="radiogroup" aria-label={tr("切换视频源")} className="space-y-1.5 max-h-[55vh] overflow-y-auto pr-0.5">
-          {orderedSources.map((src) => {
-            const entry = organizationEntry(organization, src.id);
-            const groupName = entry.groupId ? groupNames.get(entry.groupId) : undefined;
-            const switching = busyId === src.id;
-            return (
-              <Button
-                key={src.id}
-                type="button"
-                role="radio"
-                aria-checked={src.active}
-                data-source-switch-id={src.id}
-                data-autofocus={src.active ? "" : undefined}
-                disabled={!!busyId}
-                onClick={() => void selectSource(src.id, src.name, src.active)}
-                className={`w-full min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
-                  src.active
-                    ? "bg-primary/14 ring-1 ring-primary/45 text-on"
-                    : "bg-s2 text-on"
-                }`}
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {entry.pinned && <IPin size={12} className="shrink-0 text-primary" aria-hidden="true" />}
-                    <span className="text-[14px] font-semibold truncate">{src.name}</span>
-                    <span className="shrink-0 text-[11px] font-mono text-dim">v{src.version}</span>
-                    {isDemoOfflineSource(src) && (
-                      <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("示例")}</span>
+        <>
+          {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+          <div
+            role="radiogroup"
+            aria-label={tr("切换视频源")}
+            onKeyDown={onRadioGroupKeyDown}
+            className="space-y-1.5 max-h-[55vh] overflow-y-auto pr-0.5"
+          >
+            {orderedSources.map((src) => {
+              const entry = organizationEntry(organization, src.id);
+              const groupName = entry.groupId ? groupNames.get(entry.groupId) : undefined;
+              const switching = busyId === src.id;
+              return (
+                <Button
+                  key={src.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={src.active}
+                  tabIndex={src.id === tabStopId ? 0 : -1}
+                  data-source-switch-id={src.id}
+                  data-autofocus={src.active ? "" : undefined}
+                  disabled={!!busyId}
+                  onFocus={() => setFocusedId(src.id)}
+                  onClick={() => void selectSource(src.id, src.name, src.active)}
+                  className={`w-full min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
+                    src.active
+                      ? "bg-primary/14 ring-1 ring-primary/45 text-on"
+                      : "bg-s2 text-on"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {entry.pinned && <IPin size={12} className="shrink-0 text-primary" aria-hidden="true" />}
+                      <span className="text-[14px] font-semibold truncate">{src.name}</span>
+                      <span className="shrink-0 text-[11px] font-mono text-dim">v{src.version}</span>
+                      {isDemoOfflineSource(src) && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("示例")}</span>
+                      )}
+                    </div>
+                    {(groupName || entry.note) && (
+                      <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-mut">
+                        {groupName && <span className="shrink-0 px-1.5 py-px rounded-md bg-s3 text-[11px]">{groupName}</span>}
+                        {entry.note && <span className="truncate">{entry.note}</span>}
+                      </div>
                     )}
                   </div>
-                  {(groupName || entry.note) && (
-                    <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-mut">
-                      {groupName && <span className="shrink-0 px-1.5 py-px rounded-md bg-s3 text-[11px]">{groupName}</span>}
-                      {entry.note && <span className="truncate">{entry.note}</span>}
-                    </div>
-                  )}
-                </div>
-                <div className="shrink-0 flex items-center gap-1 text-[12px] font-medium">
-                  {switching ? (
-                    <span className="text-mut">{tr("切换中…")}</span>
-                  ) : src.active ? (
-                    <span className="inline-flex items-center gap-1 text-primary">
-                      <ICheck size={15} aria-hidden="true" />
-                      <span>{tr("使用中")}</span>
-                    </span>
-                  ) : null}
-                </div>
-              </Button>
-            );
-          })}
-        </div>
+                  <div className="shrink-0 flex items-center gap-1 text-[12px] font-medium">
+                    {switching ? (
+                      <span className="text-mut">{tr("切换中…")}</span>
+                    ) : src.active ? (
+                      <span className="inline-flex items-center gap-1 text-primary">
+                        <ICheck size={15} aria-hidden="true" />
+                        <span>{tr("使用中")}</span>
+                      </span>
+                    ) : null}
+                  </div>
+                </Button>
+              );
+            })}
+          </div>
+        </>
       )}
 
       <div className="pt-1">

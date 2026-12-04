@@ -51,6 +51,21 @@ function PageLoading() {
   return <div className="absolute inset-0 grid place-items-center bg-bg"><Loader label={tr("页面加载中")} /></div>;
 }
 
+function OverlayLoading({ label }: { label: string }) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      className="fixed inset-0 z-[260] grid place-items-center bg-black/45 backdrop-blur-sm"
+    >
+      <div className="rounded-(--r-lg) bg-s1 px-6 py-5 elev-2">
+        <Loader label={label} />
+      </div>
+    </div>
+  );
+}
+
 const SELECTABLE_TEXT = 'input, textarea, [contenteditable="true"], .select-text, .article-body';
 const isSelectableText = (target: EventTarget | null) => target instanceof Element && !!target.closest(SELECTABLE_TEXT);
 
@@ -432,8 +447,8 @@ function StackPage(props: Parameters<typeof StackPageContent>[0]) {
   );
 }
 
-function StackPageContent({ page, onBack, wide, top, bottomInset, loginOpen }: {
-  page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; loginOpen: boolean;
+function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }: {
+  page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; overlayOpen: boolean;
 }) {
   const { capabilities } = useStore();
   const unsupported = <Empty icon={<IGrid size={26} />} title={tr("当前视频源不支持该功能")} action={tr("返回")} onAction={onBack} />;
@@ -441,14 +456,14 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, loginOpen }: {
     return (
       <Feed videoIds={page.videoIds} startIndex={page.index} title={page.title} kind={page.feedKind || "video"}
         startEp={page.startEp} startTime={page.startTime}
-        mode="context" active={top && !loginOpen} bottomInset={bottomInset} onBack={onBack} />
+        mode="context" active={top && !overlayOpen} bottomInset={bottomInset} onBack={onBack} />
     );
   }
   if (page.kind === "channel") return <ChannelPage cate={page.cate} name={page.name} onBack={onBack} wide={wide} />;
   if (page.kind === "ranks") return capabilities.catalog.rankings ? <RankPage onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "settings") return <SettingsPage onBack={onBack} wide={wide} initialSection={page.section} />;
   if (page.kind === "posts") return capabilities.posts ? <PostsPage onBack={onBack} wide={wide} /> : unsupported;
-  if (page.kind === "post") return capabilities.posts ? <PostDetail id={page.id} onBack={onBack} active={top && !loginOpen} /> : unsupported;
+  if (page.kind === "post") return capabilities.posts ? <PostDetail id={page.id} onBack={onBack} active={top && !overlayOpen} /> : unsupported;
   if (page.kind === "topics") return capabilities.catalog.topics ? <TopicsPage onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "topic") return capabilities.catalog.topics ? <TopicPage slug={page.slug} name={page.name} onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "tags") return capabilities.catalog.tags ? <TagsPage onBack={onBack} wide={wide} /> : unsupported;
@@ -844,13 +859,14 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
 
           {stack.map((p, i) => {
             const top = i === stack.length - 1;
+            const overlayOpen = loginOpen || sourceOverlayOpen;
             return (
-              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || loginOpen}
+              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
                 className="absolute inset-0 bg-bg isolate"
                 enterClass={platform === "android" && p.kind === "feed" ? undefined : "a-page-in"}
                 style={{ zIndex: 30 + i }}
-                swipeBack={p.kind === "feed" ? undefined : { enabled: top && !loginOpen && !fs, onBack: pop }}>
-                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={stackInset} loginOpen={loginOpen} />
+                swipeBack={p.kind === "feed" ? undefined : { enabled: top && !overlayOpen && !fs, onBack: pop }}>
+                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={stackInset} overlayOpen={overlayOpen} />
               </LayerBox>
             );
           })}
@@ -947,11 +963,12 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, onOpenSourceSwitche
           <MainTabs wide={wide} pageActive={pageActive} covered={stack.length > 0} bottomInset={14} />
           {stack.map((p, i) => {
             const top = i === stack.length - 1;
+            const overlayOpen = loginOpen || sourceOverlayOpen;
             return (
-              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || loginOpen}
+              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
                 className="absolute inset-0 bg-bg isolate" enterClass="win-page-in"
                 style={{ zIndex: 30 + i }}>
-                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} loginOpen={loginOpen} />
+                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} overlayOpen={overlayOpen} />
               </LayerBox>
             );
           })}
@@ -1090,7 +1107,7 @@ export default function App() {
         : <DesktopShell sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
       {capabilities.account && <LoginModal />}
       {sourceSwitchAvailable && sourceSwitcherVisited && (
-        <Suspense fallback={null}>
+        <Suspense fallback={sourceSwitcherOpen ? <OverlayLoading label={tr("切换视频源")} /> : null}>
           <SourceQuickSwitcher
             open={sourceSwitcherOpen}
             onClose={() => setSourceSwitcherOpen(false)}
@@ -1103,7 +1120,7 @@ export default function App() {
         </Suspense>
       )}
       {sourceSwitchAvailable && sourceManagerVisited && (
-        <Suspense fallback={null}>
+        <Suspense fallback={sourceManagerOpen ? <OverlayLoading label={tr("管理视频源")} /> : null}>
           <SourceManager open={sourceManagerOpen} onClose={() => setSourceManagerOpen(false)} />
         </Suspense>
       )}

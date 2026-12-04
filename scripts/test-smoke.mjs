@@ -39,6 +39,7 @@ const tests = [
   ["i18n", "scripts/test-i18n.mjs"],
   ["cross-origin-redirect", "scripts/test-cross-origin-redirect.mjs"],
   ["error-boundary", "scripts/test-error-boundary.mjs"],
+  ["ui-resilience", "scripts/test-ui-resilience.mjs"],
 ];
 
 const failed = [];

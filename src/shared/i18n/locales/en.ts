@@ -1191,6 +1191,10 @@ const en: Record<string, string> = {
   "当前视图加载异常，请重试或重新加载。": "This view failed to load. Please retry or reload.",
   "重新加载": "Reload",
   "返回首页": "Back to Home",
+  // M3 UI fixes
+  "帖子分类加载失败": "Failed to load post categories",
+  "诊断日志写入失败，请检查可用空间后重新开启": "Failed to write diagnostic log. Check available storage and turn it on again",
+  "无法读取诊断日志设置": "Unable to read diagnostic log settings",
 };
 
 export default en;

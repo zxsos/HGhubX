@@ -55,6 +55,15 @@ function prefersReducedMotion(): boolean {
     && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+function safeMatches(el: Element | null | undefined, selector: string): boolean {
+  if (!el || typeof el.matches !== "function") return false;
+  try {
+    return el.matches(selector);
+  } catch {
+    return false;
+  }
+}
+
 export function ScrollEdgeButtons({ target, active = true, inset = "page" }: ScrollEdgeButtonsProps) {
   const [metrics, setMetrics] = useState<EdgeMetrics>(EMPTY_METRICS);
   const [revealed, setRevealed] = useState(false);
@@ -188,7 +197,7 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
       focusedRef.current = false;
       changed = true;
     }
-    if (hoveredRef.current && !containerRef.current?.matches(":hover")) {
+    if (hoveredRef.current && !safeMatches(containerRef.current, ":hover")) {
       hoveredRef.current = false;
       changed = true;
     }
@@ -241,7 +250,7 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
 
   const handleFocus = (event: FocusEvent<HTMLDivElement>) => {
     const el = event.target;
-    if (el instanceof HTMLElement && typeof el.matches === "function" && el.matches(":focus-visible")) {
+    if (el instanceof HTMLElement && safeMatches(el, ":focus-visible")) {
       focusedRef.current = true;
       syncEngaged();
     }

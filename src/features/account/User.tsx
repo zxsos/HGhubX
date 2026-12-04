@@ -130,6 +130,7 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
         <PaginationFeedback state={state} />
       </>}
     </div>
+    <ScrollEdgeButtons target={state.scroller} inset="page" active={!searching} />
     {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })} />}
   </div>;
 }
@@ -328,7 +329,22 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         : worksError && !works.length ? <Empty icon={<IGrid size={26} />} title={tr("作品加载失败")} sub={worksError} action={tr("重试")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore())} />
         : works.length ? <Masonry videos={works} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("用户作品") })} />
         : <Empty icon={<IGrid size={26} />} title={tr("暂无作品")} />}
-      {!allWorksLoaded && metricSort === "default" && workStatus === "all" ? <PaginationFeedback state={state} /> : worksError && works.length > 0 ? <Button onClick={() => void loadAllWorks()} className="mt-3 w-full rounded-(--r-ctl) bg-s3">{tr("重试")}</Button> : null}
+      {!allWorksLoaded && !needsAllWorks ? (
+        <PaginationFeedback state={state} />
+      ) : needsAllWorks && works.length > 0 ? (
+        <>
+          {worksError && (
+            <div role="alert" className="mt-3 rounded-(--r-md) bg-s2 p-3 text-[13px]">
+              <p className="font-semibold">{tr("作品加载失败")}</p>
+              <p className="mt-1 break-words text-mut">{worksError}</p>
+              <Button disabled={metricLoading} onClick={() => void loadAllWorks()} className="mt-2 px-4 text-primary">
+                {tr("重试")}
+              </Button>
+            </div>
+          )}
+          {metricLoading && <div className="flex justify-center py-3"><Loader label={tr("加载更多作品")} /></div>}
+        </>
+      ) : null}
     </div>
     <ScrollEdgeButtons target={state.scroller} inset="page" active={!searching} />
     {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })} />}

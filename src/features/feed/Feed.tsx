@@ -87,7 +87,7 @@ export default function Feed({
   const videoRef = useRef<VideoHandle>(null);
   const pinchRef = useRef<PinchState | null>(null);
 
-  const [epMap, setEpMap] = useState<Record<number, number>>(() => (startEp ? { [videoIds[startIndex]]: startEp } : {}));
+  const [epMap, setEpMap] = useState<Record<number, number>>(() => (startEp && videoIds[startIndex] !== undefined ? { [videoIds[startIndex]]: startEp } : {}));
   const [playUrls, setPlayUrls] = useState<Record<string, string>>({});
   const [hevcUrls, setHevcUrls] = useState<Record<string, string>>({});
   const [playingKey, setPlayingKey] = useState("");
@@ -107,7 +107,7 @@ export default function Feed({
 
   /* 续播：拿到时长后再 seek 一次（只对进入时那一条生效） */
   const resumeRef = useRef<{ key: string; t: number } | null>(
-    startTime && startTime > 1 ? { key: `${videoIds[startIndex]}:${startEp || 1}`, t: startTime } : null,
+    startTime && startTime > 1 && videoIds[startIndex] !== undefined ? { key: `${videoIds[startIndex]}:${startEp || 1}`, t: startTime } : null,
   );
   /* 观看进度：onTime 里节流写回 store，卸载时再兜一次 */
   const liveRef = useRef({ id: 0, ep: 1, dur: 0, t: 0, permissionKey: "", accountScope: "" });
@@ -649,37 +649,36 @@ export default function Feed({
                     className="absolute inset-0" style={{ touchAction: !isDesktop || fs || swipeEp ? "none" : "pan-y" }}
                     onPointerDown={onDown} onPointerMove={onMove} onPointerUp={(e) => onUp(false, e)} onPointerCancel={(e) => onUp(true, e)} onLostPointerCapture={(e) => onUp(true, e)}>
                     {playUrl ? (
-                      <>
-                        {/* 老 WebView 不认识 inset 简写；四边写法保证缩放舞台铺满（#138）。 */}
-                    <div style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (zoom.s === 1 && zoom.x === 0 && zoom.y === 0) ? undefined : `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.s})`, transformOrigin: "center center", transition: isDesktop || zoom.g ? "none" : "transform .18s ease-out" }}>
-                      <VideoSurface ref={videoRef} src={playUrl} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching} muted={muted} balanceVolume={!isDesktop && store.balanceVolume} skipTiming={kind === "video" ? (episodes.some((e) => e.ep_num === curEp + 1) ? "both" : "intro") : undefined}
-                        diagnosticContext={{ active: active && !tagMenu && !showHoldGuide && !searching, view: mode, kind, video_id: curId, episode: curEp }}
-                        volume={volume} rate={effRate}
-                        ambientGlow={ambientGlow}
-                        measurementKey={measurementKey}
-                        fit={!isDesktop && landscapeVideo && !fs && !vpLandscape ? portraitFit : "contain"}
-                        onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
-                        onTime={onTimeTick}
-                        onDuration={onDurationTick}
-                        onSize={(w, h, key) => {
-                          if (key !== measurementKey || !isCurrentPlayback()) return false;
-                          setVsize((prev) => (prev.key === key && prev.scope === permissionKey && prev.w === w && prev.h === h ? prev : { key, scope: permissionKey, w, h }));
-                          return true;
-                        }}
-                        onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); } }}
-                        onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
-                        onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
-                        onEnded={() => { if (!isCurrentPlayback()) return; const next = episodes.find((e) => e.ep_num === curEp + 1); if (next) pickEp(next.ep_num); }}
-                        onError={(m) => {
-                          if (!isCurrentPlayback()) return;
-                          setErr(m); setWaiting(false);
-                          if (preferHevc && hevcUrl) {
-                            setPreferHevc(false);
-                            toast(tr("高清播不了，已切回标准"), "info");
-                          }
-                        }} />
+                      /* 老 WebView 不认识 inset 简写；四边写法保证缩放舞台铺满（#138）。 */
+                      <div style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (zoom.s === 1 && zoom.x === 0 && zoom.y === 0) ? undefined : `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.s})`, transformOrigin: "center center", transition: isDesktop || zoom.g ? "none" : "transform .18s ease-out" }}>
+                        <VideoSurface ref={videoRef} src={playUrl} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching} muted={muted} balanceVolume={!isDesktop && store.balanceVolume} skipTiming={kind === "video" ? (episodes.some((e) => e.ep_num === curEp + 1) ? "both" : "intro") : undefined}
+                          diagnosticContext={{ active: active && !tagMenu && !showHoldGuide && !searching, view: mode, kind, video_id: curId, episode: curEp }}
+                          volume={volume} rate={effRate}
+                          ambientGlow={ambientGlow}
+                          measurementKey={measurementKey}
+                          fit={!isDesktop && landscapeVideo && !fs && !vpLandscape ? portraitFit : "contain"}
+                          onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
+                          onTime={onTimeTick}
+                          onDuration={onDurationTick}
+                          onSize={(w, h, key) => {
+                            if (key !== measurementKey || !isCurrentPlayback()) return false;
+                            setVsize((prev) => (prev.key === key && prev.scope === permissionKey && prev.w === w && prev.h === h ? prev : { key, scope: permissionKey, w, h }));
+                            return true;
+                          }}
+                          onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); } }}
+                          onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
+                          onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
+                          onEnded={() => { if (!isCurrentPlayback()) return; const next = episodes.find((e) => e.ep_num === curEp + 1); if (next) pickEp(next.ep_num); }}
+                          onClearError={() => { if (isCurrentPlayback()) setErr(""); }}
+                          onError={(m) => {
+                            if (!isCurrentPlayback()) return;
+                            setErr(m); setWaiting(false);
+                            if (preferHevc && hevcUrl) {
+                              setPreferHevc(false);
+                              toast(tr("高清播不了，已切回标准"), "info");
+                            }
+                          }} />
                       </div>
-                      </>
                     ) : (
                       <div className="absolute inset-0">
                         {(!filtering || checked[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`]) &&

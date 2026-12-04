@@ -360,6 +360,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const pending = useRef(new Set<string>());
   const alive = useRef(true);
   const epochRef = useRef(lineEpoch);
+  const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const load = async (kind: RankKind) => {
     const reqEpoch = epochRef.current;
@@ -430,7 +431,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         </div>
       </div>
 
-      <div className="flex-1 scroll-y pt-3.5 pb-8">
+      <div ref={scrollRef} className="flex-1 scroll-y pt-3.5 pb-8">
         {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
           <span>{tr("榜单加载失败：{0}{1}", err, items.length > 0 ? tr("；已保留上次榜单") : "")}</span>
           <Button onClick={() => void load(tab)} disabled={loading} className="px-3 text-primary">{tr("重试")}</Button>
@@ -450,6 +451,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         </section>
         {wide && <div className="h-2" />}
       </div>
+      <ScrollEdgeButtons target={scrollRef} inset="page" />
     </div>
   );
 }

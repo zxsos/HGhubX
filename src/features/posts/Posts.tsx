@@ -36,10 +36,13 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
   const [categories, setCategories] = useState<PostCategory[]>([]);
   const [selectedRoute, setSelectedRoute] = useState("");
   const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesErr, setCategoriesErr] = useState("");
+  const [categoriesReload, setCategoriesReload] = useState(0);
   useEffect(() => {
     let alive = true;
     setSelectedRoute("");
     setCategoriesLoading(true);
+    setCategoriesErr("");
     api.postCategories()
       .then((res) => {
         if (!alive) return;
@@ -47,16 +50,19 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         setCategories(next);
         /* Only real feed tabs are exposed; default to the first source category. */
         setSelectedRoute(next[0]?.route ?? "");
+        setCategoriesErr("");
         setCategoriesLoading(false);
       })
-      .catch(() => {
+      .catch((error) => {
         if (!alive) return;
         setCategories([]);
         setSelectedRoute("");
+        const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+        setCategoriesErr(msg.trim() || tr("加载失败，请重试"));
         setCategoriesLoading(false);
       });
     return () => { alive = false; };
-  }, [lineEpoch]);
+  }, [lineEpoch, categoriesReload]);
   const categoriesReady = categories.length > 0 && selectedRoute !== "";
   const { items, page, pages, loading, err, autoLoadPaused, loadMore, scroller: scrollRef, sentinel } = usePaginatedList<Post>({
     enabled: categoriesReady,
@@ -112,6 +118,8 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         onClickCapture={tabSwipe.onClickCapture}>
         {categoriesLoading ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
+        ) : categoriesErr ? (
+          <Empty icon={<IFireF size={26} />} title={tr("帖子分类加载失败")} sub={categoriesErr} action={tr("重试")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : !categoriesReady ? (
           <Empty icon={<IFireF size={26} />} title={tr("暂无帖子分类")} />
         ) : items.length ? (

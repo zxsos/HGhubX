@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type Hls from "hls.js";
 import type { FragBufferedData, FragLoadedData, FragLoadingData, HlsListeners } from "hls.js";
-import { N_ } from "../i18n";
+import { N_, tr } from "../i18n";
 import { copyText } from "../lib/clipboard";
 
 let registeredHlsVersion: string | null = null;
@@ -142,14 +142,14 @@ export async function flushPlaybackLog() {
     for (let i = 0; i < entries.length; i += 128) await playbackLogApi.write(entries.slice(i, i + 128));
   });
   try { await writing; }
-  catch { publish({ error: "诊断日志写入失败，请检查可用空间后重新开启" }); }
+  catch { publish({ error: tr("诊断日志写入失败，请检查可用空间后重新开启") }); }
 }
 
 export function initPlaybackLog() {
   return init ??= playbackLogApi.status().then(saved => {
     publish({ ...normalizeStatus(saved), ready: true });
     tracePlayback("app.start", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: registeredHlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
-  }).catch(() => { init = undefined; publish({ error: "无法读取诊断日志设置" }); });
+  }).catch(() => { init = undefined; publish({ error: tr("无法读取诊断日志设置") }); });
 }
 
 export async function refreshPlaybackLogStatus() {

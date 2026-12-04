@@ -326,7 +326,7 @@ try {
   await appPage.locator("#settings-storage .ios-settings-trigger").click();
   await appPage.getByRole("button", { name: /清理缓存/ }).click();
   await appPage.getByRole("button", { name: "确定清理" }).click();
-  await appPage.getByRole("button", { name: "确定清理" }).waitFor({ state: "detached" });
+  await appPage.getByRole("dialog", { name: "清理缓存" }).waitFor({ state: "detached" });
   const afterClear = await appPage.evaluate(({ snapshotKey, libraryKey }) => ({
     snapshot: localStorage.getItem(snapshotKey),
     library: JSON.parse(localStorage.getItem(libraryKey) || "null"),
