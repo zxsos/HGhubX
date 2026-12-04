@@ -45,11 +45,11 @@ function formatSyncTime(ts: number) {
   return `${Math.floor(diff / 86400)} 天前同步`;
 }
 
-export default function SettingsPage(){
+export default function SettingsPage({ requestedGroup }: { requestedGroup?: { group: string; seq: number } | null } = {}){
   const { activeSource, sourceState } = useTv();
   const allowLines = sourceState === "unsupported" || Boolean(activeSource?.capabilities.lines);
   const visibleGroups = allowLines ? groups : groups.filter(g => g !== "线路");
-  const [group,setGroup]=useState(visibleGroups[0]),[message,setMessage]=useState(""),[busy,setBusy]=useState(false),[agreement,setAgreement]=useState(false),[pinModal,setPinModal]=useState<TvPinModalMode|null>(null);
+  const [group,setGroup]=useState(()=>requestedGroup&&visibleGroups.includes(requestedGroup.group)?requestedGroup.group:visibleGroups[0]),[message,setMessage]=useState(""),[busy,setBusy]=useState(false),[agreement,setAgreement]=useState(false),[pinModal,setPinModal]=useState<TvPinModalMode|null>(null);
   const [lines,setLines]=useState<LineState|null>(null),[proxy,setProxy]=useState<ProxyState|null>(null),[auto,setAuto]=useState(autoLineEnabled);
   const [sources,setSources]=useState<SourceStateSnapshot|null>(null);
   const [managingSources,setManagingSources]=useState(false);
@@ -63,6 +63,10 @@ export default function SettingsPage(){
   useEffect(()=>{
     if(!visibleGroups.includes(group))setGroup(visibleGroups[0]);
   },[allowLines,group,visibleGroups]);
+  useEffect(()=>{
+    if(requestedGroup&&visibleGroups.includes(requestedGroup.group))setGroup(requestedGroup.group);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[requestedGroup?.seq]);
   useEffect(()=>{
     let current=true, generation=0;
     const refresh=()=>{const token=++generation;setAuto(autoLineEnabled());void Promise.all([allowLines?api.lineState():Promise.resolve(null),api.proxyState(),api.sourceState().catch(()=>null)]).then(([l,p,s])=>{if(current&&token===generation){setLines(l);setProxy(p);if(s)setSources(s);}}).catch(e=>{if(current&&token===generation)setMessage(String(e));});};

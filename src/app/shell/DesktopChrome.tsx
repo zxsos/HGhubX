@@ -10,6 +10,7 @@ import {
   ISquare, ISun, ITrophy, IUser, IUserF, Logo,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
+import { useLongPress } from "../../shared/ui/hooks/useLongPress";
 
 const appWindow = () => getCurrentWindow();
 
@@ -67,9 +68,15 @@ export function DesktopTitleBar({ collapsed, onToggle }: { collapsed: boolean; o
   );
 }
 
-export function DesktopRail({ collapsed }: { collapsed: boolean }) {
+export function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: boolean; onOpenSourceSwitcher?: () => void }) {
   const updateDescription = useId();
   const { tab, setTab, user, setLoginOpen, openRootPage, platform, stack, capabilities, activeSource } = useStore();
+  const homeLongPress = useLongPress({
+    enabled: Boolean(onOpenSourceSwitcher),
+    onLongPress: () => onOpenSourceSwitcher?.(),
+    allowContextMenu: true,
+    allowKeyboardMenu: true,
+  });
   /* 从侧栏进入的栈页（排行榜 / 设置）接管高亮，否则「我的」会一直亮着，看起来不像独立页面 */
   const root = stack[0];
   const railPage: "ranks" | "settings" | null =
@@ -97,10 +104,15 @@ export function DesktopRail({ collapsed }: { collapsed: boolean }) {
           {items.map(({ key, label, Icon, Filled }) => {
             const selected = onTab(key);
             const ancestor = onOriginTab(key);
+            const isHome = key === "home";
             return (
               <Button key={key} aria-label={label} aria-current={selected ? "page" : undefined}
+                title={isHome && onOpenSourceSwitcher ? tr("首页（长按或右键切换视频源）") : undefined}
+                aria-keyshortcuts={isHome && onOpenSourceSwitcher ? "Shift+F10" : undefined}
                 className={`win-nav-item ${selected ? "is-selected" : ancestor ? "is-ancestor" : ""}`}
-                onClick={() => {
+                {...(isHome ? homeLongPress.bind : {})}
+                onClick={(event) => {
+                  if (isHome && homeLongPress.consumeSuppressedClick(event)) return;
                   if (selected && key === "home") {
                     window.dispatchEvent(new Event("hg:home-refresh"));
                     return;

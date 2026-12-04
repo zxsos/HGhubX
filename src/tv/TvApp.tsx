@@ -20,7 +20,9 @@ import SettingsPage from "./SettingsPage";
 import DetailPage from "./DetailPage";
 import PlayerPage from "./PlayerPage";
 import TvLanPushPanel from "./TvLanPushPanel";
+import TvSourceSwitcher from "./TvSourceSwitcher";
 import { TvModal, TvStatus } from "./ui";
+import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
 import {
@@ -40,7 +42,11 @@ export default function TvApp(){
   const [deepErr,setDeepErr]=useState("");
   const [demoBusy,setDemoBusy]=useState(false);
   const [demoErr,setDemoErr]=useState("");
+  const [sourceSwitcherOpen,setSourceSwitcherOpen]=useState(false);
+  const [settingsGroupRequest,setSettingsGroupRequest]=useState<{group:string;seq:number}|null>(null);
+  const navHomeRef=useRef<HTMLButtonElement|null>(null);
   const { sourceState, activeSource, refreshSourceState } = tv;
+  const sourceSwitchAvailable=sourceState!==null&&sourceState!=="unsupported";
   const needsSource=sourceState!==null&&sourceState!=="unsupported"&&!activeSource;
   const demoActive=!needsSource&&isDemoOfflineSource(activeSource);
   const allowPlayback=!activeSource||hasPlaybackCapability(activeSource.capabilities);
@@ -87,7 +93,27 @@ export default function TvApp(){
     if(tab!==defaultTab){setTab(defaultTab);return;}
     void exitApp().catch(() => {});
   };
-  useRemoteScope({id:"app",priority:0,onKey:key=>{if(key==="back"){back();return true;}}});
+  useEffect(()=>{
+    if(!sourceSwitchAvailable||playing)return;
+    const onLongPress=(event:Event)=>{
+      if(navHomeRef.current&&event.target===navHomeRef.current)setSourceSwitcherOpen(true);
+    };
+    document.addEventListener("tv-long-press",onLongPress);
+    return()=>document.removeEventListener("tv-long-press",onLongPress);
+  },[sourceSwitchAvailable,playing]);
+  const homeLongPress=useLongPress({
+    enabled:sourceSwitchAvailable&&!playing,
+    onLongPress:()=>setSourceSwitcherOpen(true),
+    allowContextMenu:true,
+    allowKeyboardMenu:true,
+  });
+  useRemoteScope({id:"app",priority:0,onKey:key=>{
+    if(key==="back"){back();return true;}
+    if(key==="menu"&&!playing&&!sourceSwitcherOpen&&sourceSwitchAvailable&&document.activeElement?.getAttribute("data-tv-focus")==="nav-home"){
+      setSourceSwitcherOpen(true);
+      return true;
+    }
+  }});
   const open=(content:TvContent)=>{rememberFocus(page);setStack(s=>[...s,{kind:"detail",content}]);};
   const navigate=(next:Tab)=>{rememberFocus(page);setTab(next);setVisited(v=>v.includes(next)?v:[...v,next]);setStack([]);};
   const metadata=(content:TvContent)=>{void indexMetadata(tv.source,[content]).catch(()=>{});void saveContent(content).catch(()=>{});};
@@ -120,7 +146,7 @@ export default function TvApp(){
   };
   if(!tv.ready||sourceState===null)return <main className="tv-boot-status"><h1>正在准备本地片库</h1><TvStatus busy={!tv.error} error={tv.error} onRetry={tv.retry}/></main>;
   return <div className="tv-app">
-    {!playing&&<nav className="tv-sidebar" aria-label="主导航" data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=><button key={id} data-tv-focus={`nav-${id}`} className={id==="settings"?"tv-nav-settings":""} aria-label={id==="settings"&&hasUpdate?`${label}（有新版本）`:label} aria-current={!current&&tab===id?"page":undefined} onClick={()=>navigate(id)}><Icon size={26}/><span>{label}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>)}</nav>}
+    {!playing&&<nav className="tv-sidebar" aria-label="主导航" data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=><button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable?"true":undefined} className={id==="settings"?"tv-nav-settings":""} aria-label={id==="settings"&&hasUpdate?`${label}（有新版本）`:label} title={id==="home"&&sourceSwitchAvailable?"长按或按菜单键切换视频源":undefined} aria-current={!current&&tab===id?"page":undefined} {...(id==="home"?homeLongPress.bind:{})} onClick={event=>{if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{label}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>)}</nav>}
     <main className={`tv-main-area${demoActive&&!current?" is-demo-active":""}`} hidden={!!current}>
       {demoActive&&!current&&tab!=="settings"&&(
         <div className="tv-demo-banner" role="status" data-tv-region="demo-banner" data-tv-columns="1">
@@ -144,13 +170,14 @@ export default function TvApp(){
           </div>
         </div>
       ):visited.filter(name=>enabledNav.some(item=>item.id===name)).map(name=><div key={name} hidden={tab!==name} className="tv-page-scroll" data-tv-scroll-id={`page-${name}`}>
-        {name==="home"&&<HomePage active={tab==="home"&&!current} onOpen={open}/>}{name==="browse"&&<BrowsePage active={tab==="browse"&&!current} onOpen={open}/>}{name==="search"&&<SearchPage key={tv.sourceKey} source={tv.source} paused={playing||tab!=="search"||!!current} allowVideos={!activeSource||activeSource.capabilities.home} allowPosts={!activeSource||activeSource.capabilities.posts} onOpen={open}/>}{name==="library"&&<LibraryPage active={tab==="library"&&!current} onOpen={open}/>}{name==="settings"&&<SettingsPage/>}
+        {name==="home"&&<HomePage active={tab==="home"&&!current} onOpen={open}/>}{name==="browse"&&<BrowsePage active={tab==="browse"&&!current} onOpen={open}/>}{name==="search"&&<SearchPage key={tv.sourceKey} source={tv.source} paused={playing||tab!=="search"||!!current} allowVideos={!activeSource||activeSource.capabilities.home} allowPosts={!activeSource||activeSource.capabilities.posts} onOpen={open}/>}{name==="library"&&<LibraryPage active={tab==="library"&&!current} onOpen={open}/>}{name==="settings"&&<SettingsPage requestedGroup={settingsGroupRequest}/>}
       </div>)}
     </main>
     {current?.kind==="detail"&&<div className="tv-detail-route" data-tv-scroll-id={page}><DetailPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} progress={entry?.progress} favorite={!!entry?.favorite} onFavorite={tv.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={(content,part,seconds=0)=>{if(!allowPlayback)return;rememberFocus(page);setStack(s=>[...s,{kind:"player",content,part,seconds}]);}}/></div>}
     {current?.kind==="player"&&<PlayerPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} part={current.part} resumeSeconds={current.seconds} favorite={!!entry?.favorite} rate={playback.rate} quality={playback.quality} autoNext={playback.autoplayNext} skipIntroSecs={playback.skipIntroSecs} skipOutroSecs={playback.skipOutroSecs} onPreferencesChange={setPlaybackPreferences} onFavorite={tv.toggleFavorite} onProgress={tv.progress} onMetadata={metadata} onBack={back}/>}
     {(tv.error||prefs.storageError)&&<div className="tv-notice" role="alert">{tv.error||prefs.storageError}</div>}
     {tv.syncNotice&&<div className="tv-sync-toast" role="status">{tv.syncNotice}</div>}
+    {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"视频源",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}
     {deepLink&&<TvModal id="tv-deep-link" title="导入视频源" onClose={()=>{if(!deepBusy){setDeepErr("");clearDeepLink();}}}>
       <code style={{display:"block",wordBreak:"break-all",marginBottom:14,opacity:.85}}>{deepLink}</code>
       {deepErr&&<p role="alert" style={{color:"#f87171",marginBottom:10}}>{deepErr}</p>}
