@@ -1,0 +1,106 @@
+name: 问题反馈
+description: 反馈 HGhubX 客户端的功能异常、崩溃、卡顿或播放／网络问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先留意：
+        - **纯壳边界**：HGhubX 不内置任何站点或内容。若仅为某个第三方视频源脚本的解析／选集／失效问题，请先在「设置 → 视频源」点「检测」核实，或联系对应视频源作者。
+        - **请勿贴敏感信息**：禁止张贴第三方站点地址、视频源口令／订阅链接、播放直链、Cookie、账号密码或代理密码。
+        - **确认官方包**：请确认使用的是本仓库官方 Release 安装包，而非第三方修改版。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行平台
+      options:
+        - Android（标准版）
+        - Android TV（TV 版）
+        - iOS / iPadOS
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: HGhubX 版本号
+      description: 可在「设置」页面底部查看，例如 v3.3.2 或 tv-v3.3.1。
+      placeholder: 例如：v3.3.2
+    validations:
+      required: true
+
+  - type: input
+    id: device_os
+    attributes:
+      label: 系统版本与设备型号
+      description: 请写明系统版本及设备型号（桌面端可写发行版或桌面环境，移动端建议附 WebView／系统版本）。
+      placeholder: 例如：Android 16（设备型号）／ Windows 11 24H2 ／ iOS 18.3
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 问题类型
+      options:
+        - 播放 / 画质 / 声音 / 字幕
+        - 网络 / 线路 / 代理
+        - 界面布局 / 交互 / 手势 / 全屏
+        - 崩溃 / 卡顿 / 闪退
+        - 账号 / 收藏 / 观看记录
+        - 视频源导入 / 更新 / 宿主兼容
+        - 安装 / 升级 / 打包产物
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source_scope
+    attributes:
+      label: 与视频源的关系
+      options:
+        - 任意视频源（含离线示例源）都会出现
+        - 仅在某个第三方视频源出现，但怀疑是客户端宿主／播放／界面问题
+        - 不确定（仅使用一个视频源）
+        - 尚未导入视频源
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 问题现象与复现步骤
+      description: 请说明操作步骤、实际结果与预期结果；若是偶发问题，请说明触发频率和当时的网络／代理状态。
+      placeholder: |
+        1. 打开「...」
+        2. 点击「...」
+        3. 实际结果：...
+        4. 预期结果：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志、截图或录屏
+      description: |
+        排查卡顿、播放、网络或报错时强烈建议附上日志（日志已自动脱敏）：
+        1. 进入「设置 → 诊断与日志」，开启「播放诊断日志」；
+        2. 复现一次问题后，点「分享全量诊断日志」（或「复制播放诊断日志」／「网络诊断」）；
+        3. 将导出的 `.jsonl.txt` 文件或截图／录屏直接拖拽到此输入框上传。
+      placeholder: 可将全量诊断日志文件、截图或录屏直接拖拽到此处，或粘贴脱敏日志片段...
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认内容与附件中不含第三方站点地址、视频源口令／订阅链接、播放直链或账号／代理凭据
+          required: true
+        - label: 我已搜索现有 Issues 确认无重复反馈，且使用的是官方发布的安装包
+          required: true
