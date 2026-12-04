@@ -67,7 +67,7 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
    （`patch-android-splash.mjs` 同时写入 `proguard-hghubx.pro` keep 规则与 `build.gradle.kts` 的 `resourceConfigurations`、`isShrinkResources = true`、`useLegacyPackaging = true` 与 `META-INF` 排除；iOS 启动屏补丁由 `scripts/build-ios-unsigned.sh` 执行），再打包 `dist`。桌面入口为
    `pnpm tauri build`；开发为 `pnpm tauri dev`。
 3. `make check` 等价于 `test-rust` + `test-web` + `i18n` + `docs` + `budget` + `release-check` + `purity` + `workflows`：
-   `cargo fmt --manifest-path src-tauri/Cargo.toml --check`、
+   `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check -l`（告警模式，不阻断）、
    `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`、
    `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`、
    `cargo test --manifest-path src-tauri/Cargo.toml --lib`、
@@ -78,7 +78,7 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
    `pnpm test:smoke` 与 TV 验收；smoke 由 CI 的独立 job 和 `make test-smoke` 执行。
 4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
    - `frontend`：Node 22、pnpm 10、版本字段检查（同时校验标准版与 TV 版）、i18n 字典检查（同时覆盖标准版与 `src/tv/`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
-   - `rust`：Linux 系统依赖、`cargo fmt --check`、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
+   - `rust`：Linux 系统依赖、`cargo fmt -- --check -l`（告警模式，避免在独立格式化与预算重算 PR 前误阻断历史紧凑排版文件）、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
    - `smoke`：安装 Chromium，运行 `pnpm test:smoke`（含 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等离线浏览器常驻回归）。
    - `playback`：优先使用运行器的 FFmpeg 和浏览器；需要安装 FFmpeg 时沿用维护者指定的清华源
      `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`，失败不自动换源。单次工作流并行执行 `core` 与 `extended`
@@ -202,7 +202,7 @@ pnpm test:smoke
 pnpm test:error-boundary
 pnpm test:ui-resilience
 pnpm test:tv-fixes
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check -l
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 make check
@@ -214,6 +214,6 @@ node scripts/check-version-sync.mjs
 node scripts/check-version-sync.mjs --target tv
 ```
 
-`make check` 已包含 `cargo fmt --check`、`cargo clippy --all-targets`、Rust 单元测试、`sdk/source-plugin/v1` 类型声明校验与各项静态门禁，不包含 smoke 与 TV 验收；需要浏览器用例时单独运行 `pnpm test:smoke`（含 `error-boundary`、`ui-resilience`、`account-sync`；各套回归也可单独执行）与 `node scripts/test-tv-remote.mjs`、`pnpm test:tv-fixes`。`pnpm test:playback` 需要
+`make check` 已包含 `cargo fmt -- --check -l`（告警模式）、`cargo clippy --all-targets`、Rust 单元测试、`sdk/source-plugin/v1` 类型声明校验与各项静态门禁，不包含 smoke 与 TV 验收；需要浏览器用例时单独运行 `pnpm test:smoke`（含 `error-boundary`、`ui-resilience`、`account-sync`；各套回归也可单独执行）与 `node scripts/test-tv-remote.mjs`、`pnpm test:tv-fixes`。`pnpm test:playback` 需要
 FFmpeg/Chromium，iOS 打包校验通过 `release.yml`／`test-preview.yml`（`platforms=ios`，`tag` 留空）在 macOS runner 执行。
 报告里必须写清命令、版本/输入、字面结果和退出状态；没有运行的命令不能写成“已通过”。

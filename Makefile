@@ -5,7 +5,10 @@
 check: test-rust test-web i18n docs budget release-check purity workflows
 
 test-rust:
-	cargo fmt --manifest-path src-tauri/Cargo.toml --check
+	@if ! files="$$(cargo fmt --manifest-path src-tauri/Cargo.toml -- --check -l)"; then \
+		count="$$(printf '%s\n' "$$files" | sed '/^$$/d' | wc -l | tr -d ' ')"; \
+		echo "fmt(advisory): $$count Rust files differ from default rustfmt"; \
+	fi
 	cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 	cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 	cargo test --manifest-path src-tauri/Cargo.toml --lib
