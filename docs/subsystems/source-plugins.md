@@ -14,6 +14,7 @@
 | QuickJS 沙箱调用、网络与持久宿主原语 | [runtime.rs](../../src-tauri/src/source/runtime.rs)、[业务 IPC](../../src-tauri/src/api/)、[authors.rs](../../src-tauri/src/authors.rs) |
 | 前端接口、管理面板、检测清理、口令导出与首启引导 | [api.ts](../../src/shared/api/api.ts)、[types.ts](../../src/shared/api/types.ts)、[SourceManager.tsx](../../src/features/settings/SourceManager.tsx)、[SourceOnboarding.tsx](../../src/app/startup/SourceOnboarding.tsx)、[useSourceChecks.ts](../../src/features/settings/useSourceChecks.ts)、[sourceOrganization.ts](../../src/features/settings/sourceOrganization.ts)、[TV 设置页](../../src/tv/SettingsPage.tsx) |
 | 标准版与 TV 的源自动更新入口 | [sourceAutoUpdate.ts](../../src/shared/model/sourceAutoUpdate.ts)、[store.tsx](../../src/shared/model/store.tsx)、[TvProvider.tsx](../../src/tv/TvProvider.tsx) |
+| 多端首页快捷切源 | [useLongPress.ts](../../src/shared/ui/hooks/useLongPress.ts)、[SourceQuickSwitcher.tsx](../../src/features/settings/SourceQuickSwitcher.tsx)、[TvSourceSwitcher.tsx](../../src/tv/TvSourceSwitcher.tsx)、[remote.ts](../../src/tv/remote.ts) |
 | 作者工具、预检与离线样例 | [pack-source.mjs](../../scripts/pack-source.mjs)、[source-preflight.mjs](../../scripts/lib/source-preflight.mjs)、[demoSource.ts](../../src/shared/lib/demoSource.ts)、[demo-offline](../../examples/sources/demo-offline/) |
 
 ### Tauri 命令与落盘布局
@@ -48,6 +49,11 @@
 7. **Android 外部文件与直接导入留页**：
    - Android 标准版支持在文件管理器中选择 HGhubX 打开 JSON 文件，以及在工作应用里分享单个 JSON 文件到 HGhubX。原生端在后台读取最多 512 KB 的 UTF-8 JSON 对象，去除文件开头的 BOM；前端对有效文件直接调用既有 `source_resolve_import` 加载，不再弹出中间二次确认框；仅在遇到订阅 JSON 时直接打开站点选择器，或在读取失败／校验失败／空文件／超限时弹窗展示文件名与错误。包校验、签名与初始化流程不变，取消、关闭错误弹窗或成功导入后按 ID 消费对应消息，队列最多 8 个。
    - 应用内「文件」选源入口（[SourceManager.tsx](../../src/features/settings/SourceManager.tsx) 与 [SourceOnboarding.tsx](../../src/app/startup/SourceOnboarding.tsx)）在选定非空文件后直接发起导入，不把文件内容写入输入框等待二次点击「导入」（空文件或读取失败直接提示错误，不覆盖已有草稿）。在「设置 → 视频源」（含从无源引导页打开的设置页）导入或切换活动源后，客户端仅清理内容子页面并保留设置页面与「视频源」管理面板，不立即自动返回主页；直接在首次无源引导页导入并激活后仍直接进入主页。
+8. **多端首页快捷切源**：
+   - 当运行环境支持视频源插件（`sourceStateStatus === "ready"` / TV `sourceState !== "unsupported"`）且当前导航包含「首页」按钮时，支持直接呼出轻量级「切换视频源」面板（一键切换并关闭，底部提供「管理视频源」直达完整管理页）：
+   - 移动端（Android／iOS／HarmonyOS／iPhone Duo 含侧栏）：长按「首页」约 420 ms（滑动超过 10 px 或触发底栏横划即取消，触发后拦截松手点击避免误刷），弹出底部 `Sheet`，保留置顶／分组／备注顺序；
+   - 桌面端（Windows／macOS／Linux）：支持长按或右键侧栏「首页」（及键盘聚焦按 `ContextMenu`／`Shift+F10`），弹出居中 `Modal`；
+   - Android TV：遥控器聚焦侧栏「首页」时按住确认键（OK／Enter 约 500 ms，短按松手仍正常回首页）或按菜单键（`ContextMenu`／`F2`／Android `KEYCODE_MENU`），亦兼容飞鼠／鼠标长按与右键，弹出 `TvModal` 并可通过「管理视频源」直达「设置 → 视频源」。
 
 ## 验证命令
 

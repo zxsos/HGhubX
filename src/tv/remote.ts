@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { addPluginListener } from "@tauri-apps/api/core";
 
 export type RemoteDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9";
-export type RemoteKey = "up" | "down" | "left" | "right" | "confirm" | "back" | "playPause" | "play" | "pause" | "next" | "previous" | RemoteDigit;
+export type RemoteKey = "up" | "down" | "left" | "right" | "confirm" | "back" | "menu" | "playPause" | "play" | "pause" | "next" | "previous" | RemoteDigit;
 type Scope = { id: string; priority?: number; onKey: (key: RemoteKey) => boolean | void };
 const scopes: Scope[] = [];
 let installed = false, lastBack = -Infinity;
@@ -76,27 +76,55 @@ function dispatch(key: RemoteKey) {
   }
   navigate(key);
 }
-const keys: Record<string, RemoteKey> = { ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", " ":"confirm", Escape:"back", Backspace:"back", BrowserBack:"back", GoBack:"back", MediaPlayPause:"playPause", MediaPlay:"play", MediaPause:"pause", MediaTrackNext:"next", MediaTrackPrevious:"previous", "0":"0", "1":"1", "2":"2", "3":"3", "4":"4", "5":"5", "6":"6", "7":"7", "8":"8", "9":"9" };
+const CONFIRM_LONG_PRESS_MS = 500;
+const keys: Record<string, RemoteKey> = { ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", " ":"confirm", Escape:"back", Backspace:"back", BrowserBack:"back", GoBack:"back", ContextMenu:"menu", F2:"menu", MediaPlayPause:"playPause", MediaPlay:"play", MediaPause:"pause", MediaTrackNext:"next", MediaTrackPrevious:"previous", "0":"0", "1":"1", "2":"2", "3":"3", "4":"4", "5":"5", "6":"6", "7":"7", "8":"8", "9":"9" };
 const keyCodeDigit = (code: number): RemoteDigit | undefined => (code >= 48 && code <= 57 ? String(code - 48) as RemoteDigit : code >= 96 && code <= 105 ? String(code - 96) as RemoteDigit : undefined);
-const eventKey = (event: KeyboardEvent) => keys[event.key] || keyCodeDigit(event.keyCode) || ({ 23:"confirm", 4:"back", 461:"back", 179:"playPause" } as Record<number, RemoteKey>)[event.keyCode];
+const eventKey = (event: KeyboardEvent) => keys[event.key] || keyCodeDigit(event.keyCode) || ({ 23:"confirm", 4:"back", 461:"back", 82:"menu", 179:"playPause" } as Record<number, RemoteKey>)[event.keyCode];
 /** Exactly one keyboard listener and one native back subscription per WebView. */
 export function installRemoteController() {
   if (installed) return; installed = true;
   const pressed = new Set<RemoteKey>();
-  const onePerPress = new Set<RemoteKey>(["confirm","back","playPause","play","pause","next","previous","0","1","2","3","4","5","6","7","8","9"]);
+  const onePerPress = new Set<RemoteKey>(["confirm","back","menu","playPause","play","pause","next","previous","0","1","2","3","4","5","6","7","8","9"]);
   let backReleased = -Infinity;
+  let confirmHold: { element: HTMLElement; timer: number; fired: boolean } | null = null;
+  const clearConfirmHold = () => {
+    if (!confirmHold) return;
+    window.clearTimeout(confirmHold.timer);
+    confirmHold = null;
+  };
   window.addEventListener("keydown", event => {
     const key = eventKey(event);
     if (!key && event.key !== "Tab") return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (event.key === "Tab") {
+      clearConfirmHold();
       pendingRestore = undefined; restoration++;
       const all = focusables(surface()), index = all.indexOf(document.activeElement as HTMLElement);
       focusElement(all[(index + (event.shiftKey ? -1 : 1) + all.length) % all.length]); return;
     }
+    if (key !== "confirm") clearConfirmHold();
     if (onePerPress.has(key)) {
       if (event.repeat || pressed.has(key)) return;
       pressed.add(key);
+    }
+    if (key === "confirm") {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && visible(active) && surface().contains(active) && active.hasAttribute("data-tv-long-press")) {
+        clearConfirmHold();
+        const hold = {
+          element: active,
+          fired: false,
+          timer: window.setTimeout(() => {
+            if (confirmHold !== hold) return;
+            hold.fired = true;
+            if (document.activeElement === hold.element && visible(hold.element) && surface().contains(hold.element)) {
+              hold.element.dispatchEvent(new CustomEvent("tv-long-press", { bubbles: true }));
+            }
+          }, CONFIRM_LONG_PRESS_MS),
+        };
+        confirmHold = hold;
+        return;
+      }
     }
     dispatch(key);
   }, true);
@@ -107,9 +135,16 @@ export function installRemoteController() {
     if (key === "back") backReleased = performance.now();
     // Suppress the browser's keyup Space/Enter activation after our keydown click.
     event.preventDefault(); event.stopImmediatePropagation();
+    if (key === "confirm" && confirmHold) {
+      const hold = confirmHold;
+      clearConfirmHold();
+      if (!hold.fired && document.activeElement === hold.element && visible(hold.element) && surface().contains(hold.element)) {
+        dispatch("confirm");
+      }
+    }
   }, true);
-  window.addEventListener("blur", () => pressed.clear());
-  document.addEventListener("visibilitychange", () => { if (document.hidden) pressed.clear(); });
+  window.addEventListener("blur", () => { pressed.clear(); clearConfirmHold(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { pressed.clear(); clearConfirmHold(); } });
   void addPluginListener("app", "back-button", () => {
     if (pressed.has("back") || performance.now()-backReleased<180) return;
     dispatch("back");
