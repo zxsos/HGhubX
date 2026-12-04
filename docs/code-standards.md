@@ -147,3 +147,20 @@ Range 截断；`src-tauri/tauri.conf.json` 的 CSP 只允许本地 scheme 和 IP
 
 检查：PR 是否包含 owning page 的 diff；`grep` 是否还有指向已移动文件的旧链接；新命令是否
 写进验证段。
+
+## 13. 禁止无底层限制的单端功能割裂
+
+用户可见的功能、控件、设置项与交互兜底最多按桌面端／手机端（及独立 TV 版）区分，不得以
+`platform === "android"` 等单一系统分支人为隐藏或锁死其他同形态平台。确实存在已核实的系统、
+WebView 或硬件底层限制时，优先使用能力探测函数排除，并同步在对应子系统页记录具体限制依据。
+
+例：`FeedItemChrome.tsx`、`FeedPlayerShellChrome.tsx` 与 `PlaybackControlSettings.tsx` 统一按
+`!isDesktop`／`isMobile` 开放移动端「画面按钮」显隐与恢复，不再锁死 `platform === "android"`；
+`LoginModal.tsx` 对全体移动端开启 `avoidNativeKeyboard`，由 Android 原生注入 `--native-ime-overlap`
+与各移动端的 `ResizeObserver` 面板滚动共同兜底；相对地，Linux WebKitGTK 禁开「画面增强」与
+「微光效果」因存在已核实的 GStreamer／DMABUF 硬件解码限制，通过 `isPictureEnhanceSupported()`
+与 `isAmbientGlowSupported()` 能力门控并在 `playback.md`、`platform-shells.md` 注明原因。
+
+检查：评审含 `platform ===`、`isAndroid`/`isIos`/`isHarmony` 或 `.plat-*` 的改动时，核实是否
+属于已记录的系统／WebView／硬件差异；非底层差异改为桌面／移动统一实现（如 `isMobile`／`!isDesktop`），
+并确认无遗漏的移动端平台选择器（如 `.plat-harmony`）。

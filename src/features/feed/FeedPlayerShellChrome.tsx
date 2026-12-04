@@ -115,7 +115,7 @@ export function FeedPlayerShellChrome({
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast,
 }: Omit<Props, "clean">) {
   const { capabilities, lineEpoch, platform, hiddenPlaybackButtons, playbackWheelEnabled, playbackWheelTransparency } = useStore();
-  const customizableChrome = platform === "android" && !isDesktop && playbackWheelEnabled;
+  const customizableChrome = !isDesktop && playbackWheelEnabled;
   const isHidden = (button: string) => customizableChrome
     && hiddenPlaybackButtons.includes(button as typeof hiddenPlaybackButtons[number]);
   const duo = useIosDuoLayout(!isDesktop && platform === "ios");

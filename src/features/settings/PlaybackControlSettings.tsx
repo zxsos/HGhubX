@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { PLAYBACK_BUTTONS, type PlaybackButton } from "../../shared/model/playbackWheel";
 import { useStore } from "../../shared/model/store";
@@ -30,12 +31,11 @@ function wheelCount(slots: ReadonlyArray<{ action: string | null }>, id: Playbac
  */
 export default function PlaybackControlSettings() {
   const {
-    platform,
     hiddenPlaybackButtons, setHiddenPlaybackButtons,
     playbackWheelEnabled, setPlaybackWheelEnabled,
     playbackWheel, playbackWheelLandscape, playbackWheelSplit,
   } = useStore();
-  const customizableChrome = platform === "android";
+  const customizableChrome = isMobile;
   const hidden = new Set(hiddenPlaybackButtons);
   const setScreenVisible = (id: PlaybackButton, visible: boolean) => {
     const next = new Set(hiddenPlaybackButtons);

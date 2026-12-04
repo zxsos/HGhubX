@@ -176,11 +176,13 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `StartupGate` 首帧独占提交合成线程动画，下一帧再并发挂载已分离 `Feed`/`hls.js` 的业务壳，
    待入场时间满足且底层界面提交（`contentReady` 或超时兜底）后再释放 `data-hg-launching`、同步
    `meta[name="theme-color"]` 并淡出覆盖层。
-8. 标准版登录弹层单独避让软键盘。`scripts/patch-android-splash.mjs` 生成的 `MainActivity`
-   用原生窗口的输入法边距和 WebView 实际位置计算底部遮挡量；窗口已缩小的部分不重复预留，
-   键盘收起后清除 `--native-ime-overlap`。`LoginModal` 启用该边距，弹层在键盘上方滚动，
-   可在键盘保持展开时将密码框和提交按钮滚到可见位置；弹层缩小时将被裁切的已聚焦输入框带回屏内。
-   其他弹层、TV 版和 iOS 不使用这条路径。
+8. 移动端登录弹层等输入弹层通过 `Sheet` 的 `avoidNativeKeyboard` 统一避让软键盘。在 Android 上，
+   `scripts/patch-android-splash.mjs` 生成的 `MainActivity` 额外用原生窗口的输入法边距和 WebView
+   实际位置计算底部遮挡量写入 `--native-ime-overlap`（窗口已缩小的部分不重复预留，键盘收起后清除），
+   配合 `data-avoid-native-keyboard="true"` 让弹层在键盘上方滚动；在 iOS 与鸿蒙等未注入
+   `--native-ime-overlap` 的移动端，`LoginModal`（与 `SourceSelect` 等）同样开启 `avoidNativeKeyboard`，
+   在安全区底距基础上复用 `DialogFrame` 的 `ResizeObserver` 缩高滚动兜底，将裁切的已聚焦输入框滚回可见区。
+   TV 版及未声明 `avoidNativeKeyboard` 的普通弹层不启用这条路径。
 9. Android 标准版应用内更新：[`updater/android.rs`](../../src-tauri/src/updater/android.rs)
    承接 [`updater.rs`](../../src-tauri/src/updater.rs) 的 `download_android_update`；命令仅接收界面已展示的标签和进度通道；后台重新从官方 GitHub 获取正式
    Release，在标签仍相同且高于当前版本时匹配本机 ABI。元数据必须含有效大小和 SHA-256，下载只访问
