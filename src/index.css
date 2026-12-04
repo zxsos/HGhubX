@@ -9,7 +9,7 @@
    应用语义色映射：颜色与控件样式由 ios.css 统一维护
    =================================================================== */
 @theme inline {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Roboto", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
   --color-canvas: var(--p-canvas);
   --color-bg: var(--p-bg);
   --color-s1: var(--p-s1);
@@ -34,10 +34,6 @@
   --color-blue: var(--p-primary);
   --color-danger: var(--p-danger);
   --color-on-danger: var(--p-on-danger);
-}
-
-:root.use-system-font {
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
 }
 
 @layer legacy {
