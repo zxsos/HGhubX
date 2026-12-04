@@ -23,15 +23,16 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
   `custom-protocol` feature、`opt-level = "z"`、`reqwest` 精简为 `gzip`（移除 `brotli`/`charset`）及复用 `ring::digest::SHA256`（移除运行期 `sha2`）；[`src-tauri/Cargo.lock`](../../src-tauri/Cargo.lock) 的 `hghubx` 包。
 - CI 与 CD 拆分工作流（+ 公共 Composite Actions 与测试预览合成）：
   - 公共环境动作：`.github/actions/setup-node-pnpm`、`.github/actions/install-webkitgtk`、`.github/actions/setup-ffmpeg-chrome`、`.github/actions/setup-android-sdk`、`.github/actions/setup-ios-project`，供 `ci.yml`、`release.yml`、`tv.yml`、`tv-release.yml`、`test-preview.yml` 5 个工作流统一复用。
-  - 标准版 CI：[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)（名称 `CI`），负责标准版日常校验（`changes`、`frontend`、`rust`、`smoke`、`playback` 矩阵）；纯文档变更（`docs/**`、`*.md`）仅运行 `frontend`（含文档链接与预算检查），跳过 `rust`/`smoke`/`playback`。
-  - 标准版 CD：[`.github/workflows/release.yml`](../../.github/workflows/release.yml)（名称 `Release`），先执行 `preflight`（版本号格式、`check-i18n`、`check-doc-links` 与发布说明提示），再并行执行 6 平台构建（`windows`、`android`、`macos`、`ios`、`linux`、`harmonyos`），按需执行 `verify-desktop-update` / `sign-desktop-update` 桌面更新签名校验，最后进入 `release`。
-  - TV 版 CI：[`.github/workflows/tv.yml`](../../.github/workflows/tv.yml)（名称 `TV CI`），负责 TV 版按路径过滤的构建与遥控器验收（`acceptance`）。
-  - TV 版 CD：[`.github/workflows/tv-release.yml`](../../.github/workflows/tv-release.yml)（名称 `TV Release`），先执行 `preflight` 校验 TV 版本号/字典/文档，再执行 `package` 与 `release`（`--latest=false` 不抢占仓库 `Latest` 徽章）。
+  - 标准版 CI：[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)（名称 `CI`），负责标准版日常校验（`changes`、`frontend`、`rust`、`smoke`、`playback` 矩阵）以及每周定时／手动 `mode=audit` 的依赖安全审计（`audit` job，运行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`，不阻塞日常 PR）；纯文档变更（`docs/**`、`*.md`）仅运行 `frontend`（含文档链接与预算检查），跳过 `rust`/`smoke`/`playback`。
+  - 标准版 CD：[`.github/workflows/release.yml`](../../.github/workflows/release.yml)（名称 `Release`），先执行 `preflight`（版本号格式、`check-i18n`、`check-doc-links` 与发布说明提示），再并行执行 6 平台构建（`windows`、`android`、`macos`、`ios`、`linux`、`harmonyos`），按需执行 `verify-desktop-update` / `sign-desktop-update` 桌面更新签名校验，最后进入 `release`（具备 `contents: write`、`id-token: write`、`attestations: write` 权限，产出并自检 `SHA256SUMS.txt` 并经 `actions/attest-build-provenance` 生成 SLSA 构建溯源证明）。
+  - TV 版 CI：[`.github/workflows/tv.yml`](../../.github/workflows/tv.yml)（名称 `TV CI`），负责 TV 版按路径过滤的构建、遥控器验收与 TV 回归检查（`acceptance`，依次运行 `scripts/test-tv-remote.mjs` 与 `scripts/test-tv-fixes.mjs`）。
+  - TV 版 CD：[`.github/workflows/tv-release.yml`](../../.github/workflows/tv-release.yml)（名称 `TV Release`），先执行 `preflight` 校验 TV 版本号/字典/文档，再执行 `package` 与 `release`（产出并自检 `SHA256SUMS.txt` 与 SLSA 构建溯源证明，`--latest=false` 不抢占仓库 `Latest` 徽章）。
   - 测试预览：[`.github/workflows/sync-test-branch.yml`](../../.github/workflows/sync-test-branch.yml)（名称 `Sync Test Branch`）、[`.github/workflows/test-preview.yml`](../../.github/workflows/test-preview.yml)（名称 `Test Preview`）与 [`scripts/sync-test-branch.mjs`](../../scripts/sync-test-branch.mjs)。`Sync Test Branch` 拆分为 `label-gate`（按 PR 独立并发组处理 `test` 标签继承/撤销，仅面向 `base=main` 且含应用改动的非草稿 PR；仓库所有者移除单条 PR 标签不连坐历史 PR，人工移除后 `synchronize` 不再自动贴回，外部作者撤销先全量分页收集再清理）与 `sync-test`（全局串行合并可信 PR 到 `test` 分支，拦截外部 PR 修改 `.github/`、`src-tauri/build.rs`、`vite.config.ts` 及非测试脚本；仅在文档、`*.md`、`sdk/`、`scripts/test-*.mjs`、`.github/workflows/` 或 `package.json` 无冲突字段/`test:*` 脚本发生冲突时自动解决并保留业务代码，真实代码冲突在说明中列出冲突文件；树未变时原地刷新 `test-pre` 的 PR 合并/跳过清单；全部测试 PR 撤回导致 `test-pre` 落后 `main` 时触发重建）。`Test Preview` 通过 `workflow_run` 异步承接 7 平台（Windows、Android、Android TV、macOS、iOS、Linux、HarmonyOS）无密钥隔离编译与独立干净运行器 APK 签名；所有预览构建禁用共享 `main` pnpm 缓存并使用独立 `preview-` 前缀的 Rust/APT/OHOS 缓存键以与正式发布隔离。全量发布同步更新 `refs/tags/test-pre`、`--target` 与缺失平台说明；手动单平台重编锁定当前 `refs/tags/test-pre` 对应提交，仅替换该平台资产与对应旧版本残留，不移动标签或覆盖全量说明，并在补传 iOS／HarmonyOS 后自动清理对应缺失提示。`Test Preview` 将 `concurrency` 下沉至各平台构建 job（`cancel-in-progress: true`）与发布 job（`cancel-in-progress: false`）；`sync-test-branch.mjs` 比对 `refs/tags/test-pre` 树及活跃全量构建 job，忽略单平台手动重编与空跑，在不打断真实运行中构建的前提下自动补建未发布的 `test` 提交。
-  - 发布通知：[`.github/workflows/telegram-release.yml`](../../.github/workflows/telegram-release.yml)（名称 `发布到 Telegram 群`），在 Release 发布后或手动触发，读取 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`，裁剪说明中的 `## 验证` 段并上传 ≤50 MB 的 Release 资产。
+  - 发布通知：[`.github/workflows/telegram-release.yml`](../../.github/workflows/telegram-release.yml)（名称 `发布到 Telegram 群`，显式声明最小权限 `contents: read` 与 15 分钟超时），在 Release 发布后或手动触发，读取 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`，裁剪说明中的 `## 验证` 段并上传 ≤50 MB 的 Release 资产。
+- 安全与贡献规范：[`SECURITY.md`](../../SECURITY.md)（安全支持版本、私密漏洞报告渠道、核心信任边界与 `SHA256SUMS.txt`／SLSA 产物校验说明）、[`CONTRIBUTING.md`](../../CONTRIBUTING.md)（本地开发与门禁命令、提交流程与核心不可协商红线）。
 - 版本/纯壳/预算/更新门禁：[`scripts/set-version.mjs`](../../scripts/set-version.mjs)（支持 `--target standard|tv`）、
   [`scripts/check-version-sync.mjs`](../../scripts/check-version-sync.mjs)（支持 `--target all|standard|tv`）、
-  [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs)、
+  [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs)（同时覆盖标准版与 TV 版 `src/tv/` 全部 `tr()`/`N_()` 键）、
   [`scripts/check-doc-links.mjs`](../../scripts/check-doc-links.mjs)、
   [`scripts/check-shell-purity.mjs`](../../scripts/check-shell-purity.mjs)、
   [`scripts/check-apple-workflows.mjs`](../../scripts/check-apple-workflows.mjs)、
@@ -66,22 +67,26 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
    （`patch-android-splash.mjs` 同时写入 `proguard-hghubx.pro` keep 规则与 `build.gradle.kts` 的 `resourceConfigurations`、`isShrinkResources = true`、`useLegacyPackaging = true` 与 `META-INF` 排除；iOS 启动屏补丁由 `scripts/build-ios-unsigned.sh` 执行），再打包 `dist`。桌面入口为
    `pnpm tauri build`；开发为 `pnpm tauri dev`。
 3. `make check` 等价于 `test-rust` + `test-web` + `i18n` + `docs` + `budget` + `release-check` + `purity` + `workflows`：
+   `cargo fmt --manifest-path src-tauri/Cargo.toml --check`、
    `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`、
-   `cargo test --manifest-path src-tauri/Cargo.toml --lib`、`pnpm build`、
+   `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`、
+   `cargo test --manifest-path src-tauri/Cargo.toml --lib`、
+   `pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`、`pnpm build`、
    `node scripts/check-i18n.mjs`、`node scripts/check-doc-links.mjs`、
    `node scripts/check-size-budgets.mjs`、`node scripts/check-version-sync.mjs`、
    `node scripts/check-shell-purity.mjs`、`node scripts/check-apple-workflows.mjs`。它**不包含**
-   `pnpm test:smoke`；smoke 由 CI 的独立 job 和 `make test-smoke` 执行。
-4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main` 或手动 `mode=ci`）：
-   - `frontend`：Node 22、pnpm 10、版本字段检查（同时校验标准版与 TV 版）、i18n 字典检查、文档链接、纯壳边界守卫（`check-shell-purity.mjs`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
-   - `rust`：Linux 系统依赖、`cargo check --all-targets`、`cargo test --lib`。
-   - `smoke`：安装 Chromium，运行 `pnpm test:smoke`。
+   `pnpm test:smoke` 与 TV 验收；smoke 由 CI 的独立 job 和 `make test-smoke` 执行。
+4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
+   - `frontend`：Node 22、pnpm 10、版本字段检查（同时校验标准版与 TV 版）、i18n 字典检查（同时覆盖标准版与 `src/tv/`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
+   - `rust`：Linux 系统依赖、`cargo fmt --check`、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
+   - `smoke`：安装 Chromium，运行 `pnpm test:smoke`（含 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等离线浏览器常驻回归）。
    - `playback`：优先使用运行器的 FFmpeg 和浏览器；需要安装 FFmpeg 时沿用维护者指定的清华源
      `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`，失败不自动换源。单次工作流并行执行 `core` 与 `extended`
      （覆盖 `seek,legacy,lifecycle,gesture,fullscreen-identity,proxy,portrait-fit,ambient,post-flicker,episode-toast,balance-volume,ios-native,recovery,review`）；
      `review` 场景运行 `scripts/test-round-review.mjs`（搜索返回键与网络设置检查）；账号同步/批量取消收藏
      回归 `scripts/test-account-sync-empty-state.mjs` 在 smoke 的 `account-sync` 套件中运行，不在 `review` 中重复执行。
      手动 `mode=playback` 可只跑播放诊断或指定 `scenarios` 子集（如 `pnpm test:playback --scenarios review`）。
+   - `audit`：仅在每周定时（`schedule`）或手动 `mode=audit` 运行，执行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`（缓存 `cargo-audit`），不阻塞日常 PR。
 5. 标准版 CD 打包与发布（`release.yml`，推送 `v*` tag 或手动触发）：在分支上手动运行且 `tag` 留空时，
    只构建所选范围（如 `platforms=ios` 仅验证未签名 ipa），不发布 GitHub Release。各平台构建 job 先跑
    `node scripts/set-version.mjs "$V"`：同步 `package.json`、`tauri.conf.json`（含
@@ -101,21 +106,21 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
    - HarmonyOS：`harmonyos` job 先执行 `node scripts/patch-ohos-cargo.mjs`（仅在 CI 临时切换 `richerfu/tauri` `feat-openharmony` 依赖、剥离桌面端 `deep-link`／`single-instance`／`updater` 与 `core:app:allow-exit` 权限）、`cargo tauri ohos init --ci` 与 `node scripts/patch-ohos-project.mjs`（注入 `ShareBridgePlugin` 分享桥接），再通过 OpenHarmony SDK 与 `cargo tauri ohos build --target aarch64`（若仅产出 `libhghubx_lib.so` 未产出 `.hap`，回退 `ohpm install` + `hvigorw assembleHap`）产出未签名包 `HGhubX_<version>_ohos_arm64_unsigned.hap`。
 7. 标准版 `release` job（`release.yml`）依赖 `preflight`、六个标准版平台构建 job（不含 TV）以及 `sign-desktop-update`，在 `!cancelled()` 且
    `windows`、`android`、`macos`、`linux` 全部成功（`ios` 与 `harmonyos` 允许成功或失败）、且桌面更新处于发布签名模式时 `sign-desktop-update` 成功时执行；发布条件是 `v*` tag ref，
-   或手动触发且 `tag` 非空、`platforms=all`、`quick=false`、`verify_desktop_updater=false`。它下载已有 artifact，用
-   `softprops/action-gh-release` 上传 `artifacts/*`；如果存在 `docs/release-notes/<tag>.md` 就作为正文，
+   或手动触发且 `tag` 非空、`platforms=all`、`quick=false`、`verify_desktop_updater=false`。它下载已有 artifact，生成并执行 `sha256sum -c SHA256SUMS.txt` 校验清单，在主仓库（`zxsos/HGhubX`）调用 `actions/attest-build-provenance` 为全部产物产出 SLSA 构建溯源证明，再用
+   `softprops/action-gh-release` 上传 `artifacts/*`（含 `SHA256SUMS.txt`）；如果存在 `docs/release-notes/<tag>.md` 就作为正文，
    否则开启 `generate_release_notes` 自动生成说明。
    正文格式以 `docs/release-notes/TEMPLATE.md` 与 AGENTS.md「Release 描述格式」为准：维护者发布前
    按模板写 `docs/release-notes/<tag>.md`；自动生成说明只是缺文件时的兜底。
 8. TV 子项目独立 CI / CD 工作流（`tv.yml` + `tv-release.yml`）：
    - `tv.yml`（`TV CI`）：在 `pull_request` / 推送 `main` 且 TV 专属或共享依赖路径变化时（或手动触发）执行
-     `node scripts/check-version-sync.mjs --target tv`、`VITE_APP_EDITION=tv pnpm build` 与
-     `node scripts/test-tv-remote.mjs`。
+     `node scripts/check-version-sync.mjs --target tv`、`VITE_APP_EDITION=tv pnpm build`、
+     `node scripts/test-tv-remote.mjs` 与 `node scripts/test-tv-fixes.mjs`（本地可用 `pnpm test:tv-fixes` 单独运行 7 场景 TV 回归）。
    - `tv-release.yml`（`TV Release`）的 `package`：在推送 `tv-v*` tag 或手动触发时执行 `node scripts/set-version.mjs --target tv "$V"`
      并注入 `HGHUBX_APP_VERSION="$V"`，复制 `src-tauri/tauri.tv.conf.json` 到 `src-tauri/tauri.android.conf.json`、
      执行 `pnpm tauri android init --ci` 与按 ABI 分包编译，继续使用 `ANDROID_KEY_*` 签名（保障存量 `com.hghubx.tv`
      覆盖升级连续性），产出 `HGhubX-TV_<version>_<abi>.apk` 并由 `aapt2` 复核。
    - `tv-release.yml` 的 `release`：在 `tv-v*` tag（或手动触发且 `tag` 非空、`quick=false`）且 `package` 成功时，
-     读取 `docs/release-notes/tv/<tag>.md`（模板见 [`docs/release-notes/tv/TEMPLATE.md`](../release-notes/tv/TEMPLATE.md)），
+     生成并自检 `SHA256SUMS.txt` 校验清单，在主仓库调用 `actions/attest-build-provenance` 生成 SLSA Provenance 证明，读取 `docs/release-notes/tv/<tag>.md`（模板见 [`docs/release-notes/tv/TEMPLATE.md`](../release-notes/tv/TEMPLATE.md)），
      以 `--latest=false` 发布独立 TV GitHub Release（不抢占仓库 `Latest` 徽章；仅当去掉 `tv-v` 前缀后含 `-` 或显式勾选
      `prerelease` 时标为 Pre-release）。TV 客户端通过 `check_update(edition="tv")` 读取该 Release 资产摘要与大小，
      校验 SHA-256 后由系统安装器覆盖升级。
@@ -160,7 +165,7 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
   `bundle.android.versionCode` → APK 签名 → `aapt2` 复核。
 - iOS：`ios init` 生成工程 → 补 plist → 启动 Tauri options server → Xcode release 构建 →
   `CODE_SIGNING_ALLOWED=NO` → `xattr -cr` + ad-hoc `codesign` + `LC_CODE_SIGNATURE` 校验 → `zip -qrX` 打包 Payload → `unzip -tq` 校验 → artifact。
-- CI / CD：PR 或推送 `main` 触发 `ci.yml`（`frontend`/`rust`/`smoke`/`playback`，不打包，手动仅支持 `mode=ci|playback`）。
+- CI / CD：PR 或推送 `main` 触发 `ci.yml`（`frontend`/`rust`/`smoke`/`playback`，不打包；每周一 `03:00 UTC` 或手动 `mode=audit` 运行 `audit`，手动另支持 `mode=ci|playback`）。
   `v*` tag 触发 `release.yml` 全平台构建；手动打包通过 `release.yml` 的 `platforms`、`quick`、`verify_desktop_updater` 选范围，
   `tag` 留空或开启 `verify_desktop_updater` 时只上传 Actions 产物，不进入发布任务。
 - 发布：预检产生唯一的 `release_tag` 与预发布标记 → 构建与签名 → release job 读取同一标签的
@@ -194,6 +199,11 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
 pnpm install --frozen-lockfile
 pnpm build
 pnpm test:smoke
+pnpm test:error-boundary
+pnpm test:ui-resilience
+pnpm test:tv-fixes
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 make check
 make test-tv
@@ -204,7 +214,6 @@ node scripts/check-version-sync.mjs
 node scripts/check-version-sync.mjs --target tv
 ```
 
-`make check` 不包含 smoke 与 SDK 类型声明校验；需要浏览器用例时单独 `pnpm test:smoke`（含 `account-sync`；账号 fixture
-也可单独用 `node scripts/test-account-sync-empty-state.mjs` 运行）。`pnpm test:playback` 需要
+`make check` 已包含 `cargo fmt --check`、`cargo clippy --all-targets`、Rust 单元测试、`sdk/source-plugin/v1` 类型声明校验与各项静态门禁，不包含 smoke 与 TV 验收；需要浏览器用例时单独运行 `pnpm test:smoke`（含 `error-boundary`、`ui-resilience`、`account-sync`；各套回归也可单独执行）与 `node scripts/test-tv-remote.mjs`、`pnpm test:tv-fixes`。`pnpm test:playback` 需要
 FFmpeg/Chromium，iOS 打包校验通过 `release.yml`／`test-preview.yml`（`platforms=ios`，`tag` 留空）在 macOS runner 执行。
 报告里必须写清命令、版本/输入、字面结果和退出状态；没有运行的命令不能写成“已通过”。

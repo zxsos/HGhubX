@@ -42,6 +42,12 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   `DesktopTitleBar`/`win-titlebar`、`DesktopRail`，以及 [`src/app/shell/ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx)；移动壳见
   [`src/app/App.tsx`](../../src/app/App.tsx) 的 `TabBar`/`MobileShell` 和
   [`src/shared/ui/ios/`](../../src/shared/ui/ios/)。
+- 运行期错误边界、全局诊断与壳级交互守卫：[`src/shared/ui/ErrorBoundary.tsx`](../../src/shared/ui/ErrorBoundary.tsx)、
+  [`src/tv/TvErrorBoundary.tsx`](../../src/tv/TvErrorBoundary.tsx)、
+  [`src/shared/diagnostics/runtimeDiagnostics.ts`](../../src/shared/diagnostics/runtimeDiagnostics.ts)、
+  [`src-tauri/src/logging.rs`](../../src-tauri/src/logging.rs)（`install_panic_hook`、`bind`）、
+  [`src/shared/ui/ScrollEdgeButtons.tsx`](../../src/shared/ui/ScrollEdgeButtons.tsx) 与
+  [`src/features/settings/TvQrSyncModal.tsx`](../../src/features/settings/TvQrSyncModal.tsx)。
 
 ## 主运行时路径
 
@@ -231,6 +237,20 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 `scripts/test-ui-feedback.mjs` 的同一组几何断言覆盖 320/390px 竖屏、667px 横屏
 （模拟左右非对称安全区）、768/1024px 平板及 1280px 桌面视口。Chromium 模拟不等同于原生设备验收。
 
+### 跨平台错误边界、运行期诊断与 TV 壳契约
+
+1. **标准版与 TV 错误边界及启动诊断**：
+   - 标准版入口（[`src/main.tsx`](../../src/main.tsx)、[`src/app/AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx)、[`src/app/App.tsx`](../../src/app/App.tsx)、[`src/features/feed/Home.tsx`](../../src/features/feed/Home.tsx)）与 TV 版入口（[`src/tv/bootstrap.tsx`](../../src/tv/bootstrap.tsx)、[`src/tv/TvApp.tsx`](../../src/tv/TvApp.tsx)、[`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx)）分别由 [`ErrorBoundary`](../../src/shared/ui/ErrorBoundary.tsx) 与 [`TvErrorBoundary`](../../src/tv/TvErrorBoundary.tsx) 包裹根视图、页面栈、详情与播放层；捕获渲染异常后呈现原地「重试」「返回」「返回首页」「重新加载」，TV 弹窗态错误边界接入 `useRemoteScope` 让遥控器返回键直接重置并退回上层，同时通过 `reportRuntimeError()` 将脱敏组件栈与摘要写入 `debug.log` 与播放诊断。
+   - [`src/shared/diagnostics/runtimeDiagnostics.ts`](../../src/shared/diagnostics/runtimeDiagnostics.ts) 提供幂等的 `installGlobalErrorListeners()`（拦截 `error` 与 `unhandledrejection` 并脱敏 URL、Cookie、Authorization 与常见密钥键值）和 `scheduleBootDiagnostics()`；标准版 `main.tsx` 与 TV 版 `tv/bootstrap.tsx`（`{ layout: false }`）在首个成功提交后共用该链路。
+   - Rust 侧 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 在 `run()` 启动最早期注册 `logging::install_panic_hook(net::redact_error_proxy_auth)`，在 `setup` 中 `logging::bind(&dir)` 绑定数据目录，把经 URL 与密钥脱敏、按 UTF-8 边界截断（≤512 字节）的 `[panic]` 记录写入 `debug.log`（具备线程局部写锁与钩子重入守卫防死锁），并保留默认 panic 输出。
+2. **长列表滚动快捷按钮与 TV 扫码配对浮层**：
+   - [`ScrollEdgeButtons`](../../src/shared/ui/ScrollEdgeButtons.tsx) 通过 `safeMatches()` 安全包裹 `:focus-visible` 与 `:hover` 查询，避免不支持 `:focus-visible` 的老 WebView 抛 `SyntaxError`；除既有的频道、专题／标签详情、图文列表与详情、搜索、作者、创作者主页、「我的」与详情面板外，补齐分类（`Category`）、专题列表（`TopicsPage`）、全部标签（`TagsPage`）、排行榜（`RankPage`）、我的关注（`FollowingContent`）及设置页（`Settings`）6 个长滚动视图，并在搜索／弹窗展开时由 `active` 门控隐藏。
+   - [`TvQrSyncModal`](../../src/features/settings/TvQrSyncModal.tsx) 的全屏扫码 Portal 接入 `useDialogFocusTrap`（焦点陷阱、背景兄弟节点 `inert`、关闭还原触发焦点）与 `registerOverlayBack`，`triggerTapFocus` 忽略按钮／输入框／链接等交互子控件点击以免误触发对焦光环，并在配对或同步进行中（`isBusy`）禁止关闭按钮、遮罩或返回键中断流程。
+3. **TV 端界面多语言、日志设置、焦点恢复与规范 ID**：
+   - `src/tv/` 全量接入 `tr()`/`N_()` 词条并纳入 `scripts/check-i18n.mjs` 统一校验；[`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 补齐「日志」分组（开关、上限档位 `LOG_LIMIT_TIERS`、清理日志与释放字节提示、路径展示）与「语言」分组（`LOCALE_OPTIONS` 实时切换并持久化）。
+   - TV 设置分组聚焦 ID（如 `settings-启动密码`、`settings-视频源`、`settings-日志`、`settings-语言`）与 [`src/tv/HomePage.tsx`](../../src/tv/HomePage.tsx) 片架区域使用规范稳定 `id` 与 `kind`：内置片架固定 `home-继续观看`、`home-推荐`、`home-热门`（切至英文／繁体仍保持区域标识不变），外部源频道固定使用 `ch-${idx}-${ch.id}` 避免与内置片架撞名。
+   - [`TvApp`](../../src/tv/TvApp.tsx) 捕获 `removeDemoOffline` 失败并写入全局 `.tv-notice`（切源时自动清除）；[`TvSourceSwitcher`](../../src/tv/TvSourceSwitcher.tsx) 区分源加载失败（展示错误与「重试」，不误显空态）与真实空列表；[`LibraryPage`](../../src/tv/LibraryPage.tsx) 清空观看记录弹窗默认聚焦「取消」并在异步清理（`busy`）期间锁死按钮与返回键；[`BrowsePage`](../../src/tv/BrowsePage.tsx) 隐藏标签全被屏蔽的空分组；[`DetailPage`](../../src/tv/DetailPage.tsx) 与 [`PlayerPage`](../../src/tv/PlayerPage.tsx) 统一经 `focusElement()` 聚焦，[`TvModal`](../../src/tv/ui.tsx) 关闭时优先同步还原触发焦点并保留 `rAF` 兜底。
+
 ## 状态转换
 
 - iOS 页面加载：`Started` → 应用布局；`Finished` → 再应用布局并关闭文本交互 → 80ms/350ms
@@ -262,6 +282,10 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 pnpm build
+pnpm test:error-boundary
+pnpm test:ui-resilience
+pnpm test:tv-fixes
+node scripts/test-tv-remote.mjs
 node scripts/test-duo-layout.mjs
 node scripts/test-ios-native-media.mjs
 node scripts/test-mobile-orientation.mjs
