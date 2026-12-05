@@ -1,5 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, platform as envPlatform, type InstalledSourceSummary, type SourceStateSnapshot } from "../api/api";
+import {
+  api,
+  canSilentReloginForSource,
+  platform as envPlatform,
+  resolveAccountFeatures,
+  type InstalledSourceSummary,
+  type ResolvedAccountFeatures,
+  type SourceStateSnapshot,
+} from "../api/api";
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
@@ -389,6 +397,7 @@ type Store = {
   sourceStateStatus: "loading" | "ready" | "unsupported";
   activeSource: InstalledSourceSummary | null;
   capabilities: ResolvedSourceCapabilities;
+  accountFeatures: ResolvedAccountFeatures;
   refreshSourceState: () => void;
 };
 
@@ -504,7 +513,7 @@ export type PreferencesState = Pick<
 >;
 export type SourceStateValue = Pick<
   Store,
-  "lineEpoch" | "sourceState" | "sourceStateStatus" | "activeSource" | "capabilities" | "refreshSourceState"
+  "lineEpoch" | "sourceState" | "sourceStateStatus" | "activeSource" | "capabilities" | "accountFeatures" | "refreshSourceState"
 >;
 
 const Ctx = createContext<Store>(null as unknown as Store);
@@ -849,12 +858,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sourceState, activeSource]);
 
+  const accountFeatures = useMemo<ResolvedAccountFeatures>(
+    () => resolveAccountFeatures(activeSource),
+    [activeSource],
+  );
+  const canSilentRelogin = useMemo(
+    () => canSilentReloginForSource(activeSource),
+    [activeSource],
+  );
+
   const prevSourceIdRef = useRef<string | null | undefined>(undefined);
   const readBootRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     accountRef.current.setGuestSource(activeSource?.id ?? null);
     accountRef.current.setAccountEnabled(capabilities.account);
-  }, [activeSource?.id, capabilities.account]);
+    accountRef.current.setAccountFeatures(accountFeatures);
+    accountRef.current.setSilentReloginEnabled(canSilentRelogin);
+  }, [activeSource?.id, capabilities.account, accountFeatures, canSilentRelogin]);
   useEffect(() => {
     if (sourceState === null) return;
     const nextId = activeSource?.id ?? null;
@@ -1177,8 +1197,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const sourceStateValue = useMemo<SourceStateValue>(() => ({
-    lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, refreshSourceState,
-  }), [lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, refreshSourceState]);
+    lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, accountFeatures, refreshSourceState,
+  }), [lineEpoch, sourceState, sourceStateStatus, activeSource, capabilities, accountFeatures, refreshSourceState]);
 
   const navigationActionsValue = useMemo<NavigationActions>(() => ({
     setTab, push, openRootPage, pop,

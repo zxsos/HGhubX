@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api } from "../api/api";
+import { api, DEFAULT_ACCOUNT_FEATURES, type ResolvedAccountFeatures } from "../api/api";
 import type { AccountHistoryItem, AccountIdentity, AccountInteractions, User } from "../api/types";
 import type { WatchProgress } from "./store";
 import { autoLineEnabled, pickLine, waitForPendingLinePick } from "../network/autoLine";
@@ -121,20 +121,42 @@ function likeEpSetOf(list: readonly { video_id: number; ep: number }[]): Readonl
   return set;
 }
 const CREDENTIAL_KEY = "hghubx_credential_v1";
-type SavedCredential = { username: string; password: string; userId: number; origin: string };
+type SavedCredential = { username: string; password: string; userId: number; origin: string; fields?: Record<string, string> };
 /** 仅用于当前线路账号 401 后的静默重登；不进入日志、IPC 返回值或同步错误文案。 */
 const readCredential = (userId: number): SavedCredential | null => {
   try {
     const raw = JSON.parse(localStorage.getItem(CREDENTIAL_KEY) || "null") as Partial<SavedCredential> | null;
-    return raw && raw.userId === userId && typeof raw.origin === "string" && raw.origin
-      && typeof raw.username === "string" && raw.username && typeof raw.password === "string" && raw.password
-      ? { username: raw.username, password: raw.password, userId, origin: raw.origin } : null;
+    if (!raw || raw.userId !== userId || typeof raw.origin !== "string" || !raw.origin
+      || typeof raw.username !== "string" || !raw.username || typeof raw.password !== "string" || !raw.password) {
+      return null;
+    }
+    let fields: Record<string, string> | undefined;
+    if (raw.fields && typeof raw.fields === "object" && !Array.isArray(raw.fields)) {
+      const clean = Object.fromEntries(
+        Object.entries(raw.fields).filter((entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string"),
+      );
+      if (Object.keys(clean).length > 0) fields = clean;
+    }
+    return fields
+      ? { username: raw.username, password: raw.password, userId, origin: raw.origin, fields }
+      : { username: raw.username, password: raw.password, userId, origin: raw.origin };
   } catch { return null; }
 };
-export const saveCredential = (username: string, password: string, userId: number, origin: string) => {
-  try { localStorage.setItem(CREDENTIAL_KEY, JSON.stringify({ username, password, userId, origin })); } catch { /* 存储不可用时静默重登降级为手动 */ }
+export const saveCredential = (
+  username: string,
+  password: string,
+  userId: number,
+  origin: string,
+  fields?: Record<string, string>,
+) => {
+  try {
+    const payload: SavedCredential = fields && Object.keys(fields).length > 0
+      ? { username, password, userId, origin, fields }
+      : { username, password, userId, origin };
+    localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(payload));
+  } catch { /* 存储不可用时静默重登降级为手动 */ }
 };
-const clearCredential = () => { try { localStorage.removeItem(CREDENTIAL_KEY); } catch { /* ignore */ } };
+export const clearCredential = () => { try { localStorage.removeItem(CREDENTIAL_KEY); } catch { /* ignore */ } };
 function applyInteractions(data: AccountData, incoming?: AccountInteractions): AccountData {
   if (!incoming) return data;
   const next = { ...data };
@@ -226,6 +248,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const persistTimer = useRef<number | undefined>(undefined);
   const persistDirty = useRef(false);
   const accountEnabled = useRef(true);
+  const accountFeatures = useRef<ResolvedAccountFeatures>(DEFAULT_ACCOUNT_FEATURES);
+  const silentReloginEnabled = useRef(true);
   const accountUnsupported = useRef(false);
   const lastAutoSyncAt = useRef(0);
   const isCurrent = (generation: number) => mounted.current && state.current!.generation === generation;
@@ -321,7 +345,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   };
   const flushHistory = async () => {
     const generation = state.current!.generation;
-    if (!state.current!.user || !accountEnabled.current || accountUnsupported.current || clearing.current === generation) return;
+    if (!state.current!.user || !accountEnabled.current || !accountFeatures.current.history || accountUnsupported.current || clearing.current === generation) return;
     if (upload.current?.generation === generation) return upload.current.promise;
     const auth = identity();
     const run = (async () => {
@@ -354,10 +378,10 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     } finally { if (upload.current?.promise === run) upload.current = null; }
   };
   function scheduleUpload(generation: number) {
-    if (flushTimer.current || clearing.current === generation || !accountEnabled.current || accountUnsupported.current) return;
+    if (flushTimer.current || clearing.current === generation || !accountEnabled.current || !accountFeatures.current.history || accountUnsupported.current) return;
     flushTimer.current = window.setTimeout(() => {
       flushTimer.current = undefined;
-      if (isCurrent(generation) && accountEnabled.current && !accountUnsupported.current) void flushHistory().catch(error => {
+      if (isCurrent(generation) && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current) void flushHistory().catch(error => {
         if (isCurrent(generation)) { state.current!.sync = { ...state.current!.sync, error: tr("shared.watchHistoryPendingSync", message(error)) }; render(); }
       });
     }, 1500);
@@ -400,10 +424,15 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         await api.lineHealth().catch(() => {});
         if (!isCurrent(generation)) return;
       }
+      const features = accountFeatures.current;
+      const runHistorySync = (): Promise<AccountHistoryItem[] | null> =>
+        features.history
+          ? (async () => { await flushHistory(); return readHistory(auth, generation); })()
+          : Promise.resolve(null);
       // Only replay observed playback, never silently upload the guest's library.
       let [profile, remote] = await Promise.allSettled([
         api.me(auth),
-        (async () => { await flushHistory(); return readHistory(auth, generation); })(),
+        runHistorySync(),
       ]);
       if (!isCurrent(generation)) return;
       const is401 = (r: PromiseSettledResult<unknown>) => r.status === "rejected" && message(r.reason) === "401";
@@ -412,11 +441,16 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       let reloginError = "";
       let reloginPermanentFailure = false;
       if ((is401(profile) || is401(remote)) && state.current!.user) {
-        const credential = readCredential(auth.expectedUserId);
+        const credential = silentReloginEnabled.current ? readCredential(auth.expectedUserId) : null;
         if (credential && !authRejected.current) {
           authRejected.current = true;
           try {
-            const snapshot = await api.login(credential.username, credential.password, { ...auth, credentialOrigin: credential.origin });
+            const snapshot = await api.login(
+              credential.username,
+              credential.password,
+              { ...auth, credentialOrigin: credential.origin },
+              credential.fields ? { fields: credential.fields } : undefined,
+            );
             if (!isCurrent(generation)) return;
             if (snapshot.origin !== s.origin || snapshot.user?.id !== state.current!.user?.id) {
               clearCredential();
@@ -424,10 +458,10 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
               authRejectedMsg.current = tr("shared.accountReturnedByCurrentLineDoes");
               reloginError = authRejectedMsg.current;
             } else {
-              saveCredential(credential.username, credential.password, auth.expectedUserId, auth.expectedOrigin);
+              saveCredential(credential.username, credential.password, auth.expectedUserId, auth.expectedOrigin, credential.fields);
               [profile, remote] = await Promise.allSettled([
                 api.me(auth),
-                (async () => { await flushHistory(); return readHistory(auth, generation); })(),
+                runHistorySync(),
               ]);
               if (!isCurrent(generation)) return;
             }
@@ -471,13 +505,13 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
           state.current!.user = snapshot.user;
           current = applyInteractions(current, snapshot.interactions);
           if (Array.isArray(snapshot.interactions?.favorite_video_ids)) favoritesKnown = true;
-          else if (!favoritesKnown) errors.push(tr("shared.serverDidNotReturnFavoritesData"));
+          else if (features.favorites && !favoritesKnown) errors.push(tr("shared.serverDidNotReturnFavoritesData"));
         } else if (pending.current.size === 0) needsResync.current = true;
       } else if (is401(profile)) {
         errors.push(authFallback);
         if (unresolvedAuth401) authError = true;
       } else errors.push(message(profile.reason));
-      if (remote.status === "fulfilled" && clearVersion.current === startClear) {
+      if (remote.status === "fulfilled" && remote.value !== null && clearVersion.current === startClear) {
         const localRows = new Map(current.history.map(row => [row.id, row]));
         const changed = (row: WatchProgress) => startHistory.get(row.id) !== row;
         const localOnly = new Set(current.localHistory);
@@ -560,6 +594,21 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       if (state.current!.user) setUser(null, state.current!.origin);
     }
   }, [setUser]);
+  const setAccountFeatures = useCallback((next: ResolvedAccountFeatures) => {
+    const prev = accountFeatures.current;
+    accountFeatures.current = next;
+    if (!next.history) {
+      window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
+    }
+    if (prev.favorites && !next.favorites && state.current?.user
+      && state.current.sync.error === tr("shared.serverDidNotReturnFavoritesData")) {
+      state.current.sync = { ...state.current.sync, error: "" };
+      render();
+    }
+  }, []);
+  const setSilentReloginEnabled = useCallback((enabled: boolean) => {
+    silentReloginEnabled.current = enabled;
+  }, []);
   const setGuestSource = useCallback((sourceId: string | null) => {
     const nextId = sourceId?.trim() || null;
     const prevId = guestSourceId.current;
@@ -610,13 +659,18 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     clearUserFavoriteSnapshots(loggedOutUserId);
     setUser(null); clearCredential();
   }, [setUser]);
-  const mutate = (key: string, request: (auth: AccountIdentity) => Promise<unknown>, update: (data: AccountData) => AccountData) => {
+  const mutate = (
+    key: string,
+    request: (auth: AccountIdentity) => Promise<unknown>,
+    update: (data: AccountData) => AccountData,
+    remoteEnabled = true,
+  ) => {
     const s = state.current!;
     const version = s.generation;
     if (pending.current.has(key)) return pending.current.get(key)!;
     mutation.current++;
     const run = (async () => {
-      if (s.user) await request(identity());
+      if (s.user && remoteEnabled) await request(identity());
       if (!isCurrent(version)) throw new Error(tr("shared.accountSwitchedPreviousOperationWill"));
       mutation.current++;
       persist(update(state.current!.data));
@@ -626,7 +680,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       if (isCurrent(version) && pending.current.get(key) === run) {
         pending.current.delete(key); render();
         // Pending writes own their follow-up refresh; a slow write must not make sync poll every 500ms.
-        if (state.current!.user) {
+        if (state.current!.user && remoteEnabled) {
           window.clearTimeout(syncTimer.current);
           syncTimer.current = window.setTimeout(() => { if (isCurrent(version)) void syncRef.current().catch(() => {}); }, 500);
         }
@@ -634,7 +688,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     }).catch(() => {});
     return run;
   };
-  const setCollected = useCallback((kind: Kind, id: number, on: boolean, knownEpisodes?: number) => mutate(`collect:${kind}:${id}`,
+  const setCollected = useCallback((kind: Kind, id: number, on: boolean, knownEpisodes?: number) => mutate(
+    `collect:${kind}:${id}`,
     auth => kind === "video" ? api.collect(id, on, auth) : api.postCollect(id, on, auth),
     data => {
       if (kind !== "video") return { ...data, postFavs: selected(data.postFavs, id, on) };
@@ -643,7 +698,9 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       if (!on) delete nextCounts[id];
       else if (knownEpisodes && Number.isSafeInteger(knownEpisodes) && knownEpisodes > 0) nextCounts[id] = knownEpisodes;
       return { ...data, favs, favEpCounts: sanitizeEpCounts(nextCounts, favs) };
-    }), []);
+    },
+    accountFeatures.current.favorites,
+  ), []);
   const setLiked = useCallback((kind: Kind, id: number, ep: number, on: boolean) => mutate(`like:${kind}:${id}:${ep}`,
     auth => kind === "video" ? api.like(id, ep, on, auth) : api.postLike(id, on, auth), data => {
       if (kind === "post") return { ...data, postLikes: selected(data.postLikes, id, on) };
@@ -653,7 +710,12 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     }), []);
   const setFollowing = useCallback((id: number, on: boolean) => {
     if (!state.current!.user) return Promise.reject(new Error(tr("shared.pleaseSignInFirst")));
-    return mutate(`follow:${id}`, auth => api.follow(id, on, auth), data => ({ ...data, follows: selected(data.follows, id, on) }));
+    return mutate(
+      `follow:${id}`,
+      auth => api.follow(id, on, auth),
+      data => ({ ...data, follows: selected(data.follows, id, on) }),
+      accountFeatures.current.following,
+    );
   }, []);
   const currentGeneration = state.current.generation;
   const currentClearVersion = clearVersion.current;
@@ -668,7 +730,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     if (!validProgress(row)) return;
     historyMutation.current++;
     let dirtyHistory = s.data.dirtyHistory;
-    if (s.user && accountEnabled.current && !accountUnsupported.current && time !== undefined && time >= 3 && sentHistory.current.get(id) !== nextEp && dirtyHistory[id]?.ep !== nextEp) {
+    if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && time !== undefined && time >= 3 && sentHistory.current.get(id) !== nextEp && dirtyHistory[id]?.ep !== nextEp) {
       dirtyHistory = { ...dirtyHistory, [id]: { ep: nextEp, at: row.at } };
     }
     let favEpCounts = s.data.favEpCounts;
@@ -687,7 +749,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       { ...s.data, history: nextHistory, dirtyHistory, localHistory: nextLocalHistory, favEpCounts },
       { defer: isFrequentProgressTick, historyOnly },
     );
-    if (s.user && accountEnabled.current && !accountUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
+    if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
   }, [currentGeneration, currentClearVersion]);
   const clearHistory = useCallback(async () => {
     const version = state.current!.generation;
@@ -697,7 +759,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     render();
     window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
     try {
-      if (state.current!.user) {
+      if (state.current!.user && accountFeatures.current.history) {
         if (upload.current?.generation === version) await upload.current.promise.catch(() => {});
         if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         const auth = identity();
@@ -723,7 +785,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     render();
     window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
     try {
-      if (state.current!.user) {
+      if (state.current!.user && accountFeatures.current.history) {
         if (synchronizing.current?.generation === version) await synchronizing.current.promise.catch(() => {});
         if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         if (upload.current?.generation === version) await upload.current.promise.catch(() => {});
@@ -746,7 +808,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       }
     } finally {
       if (clearing.current === version) clearing.current = null;
-      if (isCurrent(version) && state.current!.user && accountEnabled.current && !accountUnsupported.current && Object.keys(state.current!.data.dirtyHistory).length) scheduleUpload(version);
+      if (isCurrent(version) && state.current!.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && Object.keys(state.current!.data.dirtyHistory).length) scheduleUpload(version);
     }
   }, []);
   const seedFavoriteEpisodes = useCallback((entries: Record<number, number>) => {
@@ -873,7 +935,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         histMap.set(raw.id, raw);
         localOnly.add(raw.id);
         updatedHistory++;
-        if (s.user && accountEnabled.current && !accountUnsupported.current && raw.t >= 3 && sentHistory.current.get(raw.id) !== raw.ep && dirtyHistory[raw.id]?.ep !== raw.ep && dirtyAdded < 20) {
+        if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && raw.t >= 3 && sentHistory.current.get(raw.id) !== raw.ep && dirtyHistory[raw.id]?.ep !== raw.ep && dirtyAdded < 20) {
           dirtyHistory[raw.id] = { ep: raw.ep, at: raw.at };
           dirtyAdded++;
         }
@@ -896,8 +958,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     });
 
     if (s.user && accountEnabled.current && !accountUnsupported.current) {
-      if (dirtyAdded > 0) scheduleUpload(version);
-      if (addedVideoFavs.length || addedPostFavs.length) {
+      if (dirtyAdded > 0 && accountFeatures.current.history) scheduleUpload(version);
+      if (accountFeatures.current.favorites && (addedVideoFavs.length || addedPostFavs.length)) {
         const auth = identity();
         void (async () => {
           for (const id of addedVideoFavs.slice(0, 30)) {
@@ -929,7 +991,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const followSet = idSetOf(s.data.follows);
     const likeEpSet = s.data.likeEpisodes ? likeEpSetOf(s.data.likeEpisodes) : null;
     return {
-      user: s.user, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, accountScope: `${s.key}:${s.generation}`, accountSync: s.sync,
+      user: s.user, setUser, setGuestSource, setAccountEnabled, setAccountFeatures, setSilentReloginEnabled, restoreSession, generation, logout, accountScope: `${s.key}:${s.generation}`, accountSync: s.sync,
       syncAccount, likes: s.data.likes, favs: s.data.favs, postLikes: s.data.postLikes, postFavs: s.data.postFavs, follows: s.data.follows, history: s.data.history,
       favSet, postFavSet, likeSet, postLikeSet, followSet,
       favEpCounts: s.data.favEpCounts || {}, seedFavoriteEpisodes, ackFavoriteEpisodes,
@@ -940,5 +1002,5 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary,
       actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal,
     };
-  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
+  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, setAccountFeatures, setSilentReloginEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
 }

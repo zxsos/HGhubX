@@ -64,7 +64,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     accountScope,
   } = useAccount();
   const { push, setTab: setAppTab } = useNavigationActions();
-  const { lineEpoch, capabilities, activeSource, sourceStateStatus } = useSourceState();
+  const { lineEpoch, capabilities, accountFeatures, activeSource, sourceStateStatus } = useSourceState();
   const toast = useToast();
   const history = useHistory(active);
   const snapshotSourceId = activeSource?.id ?? null;
@@ -778,8 +778,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   );
   const filterEmpty = filterNeedsAllDetails && (favFilter !== "all" || favSeriesFilter !== "all")
     && favs.length > 0 && !loading && !filterFailedIds.length && filteredFavIds.length === 0;
-  const favoriteStateUnknown = tab === "fav" && !!user && !accountSync.favoritesKnown && favs.length === 0 && postFavs.length === 0;
-  const favoritesStillUnknown = tab === "fav" && !!user && !accountSync.favoritesKnown;
+  const favoriteStateUnknown = tab === "fav" && !!user && accountFeatures.favorites && !accountSync.favoritesKnown && favs.length === 0 && postFavs.length === 0;
+  const favoritesStillUnknown = tab === "fav" && !!user && accountFeatures.favorites && !accountSync.favoritesKnown;
   const favoriteSyncFailed = favoriteStateUnknown && !accountSync.busy;
   const syncingFavorites = favoriteStateUnknown && !favoriteSyncFailed;
   const localFilterEmpty = hasLocalQuery && baseIds.length > 0 && ids.length === 0;
@@ -1314,20 +1314,32 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   </div>
                 </div>
               </div>
+              {(typeof user.counts?.like === "number" || accountFeatures.favorites || accountFeatures.profile || accountFeatures.following || typeof user.counts?.collect === "number" || typeof user.counts?.following === "number") && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-mut tabular-nums">
-                <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
-                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
-                <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+                {(typeof user.counts?.like === "number" || accountFeatures.favorites || accountFeatures.profile) && (
+                  <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
+                )}
+                {(accountFeatures.favorites || typeof user.counts?.collect === "number") && (
+                  <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
+                )}
+                {(accountFeatures.following || typeof user.counts?.following === "number") && (
+                  <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+                )}
               </div>
+              )}
               <div className="ml-auto flex items-center gap-2 shrink-0">
                 {capabilities.account && (
                   <>
-                    <Button onClick={() => push({ kind: "following" })} className="ios-filter-pill gap-1.5">
-                      <IHeart size={14} /><span>{tr("account.following3")}</span>
-                    </Button>
-                    <Button onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} className="ios-filter-pill gap-1.5">
-                      <IUser size={14} /><span>{tr("account.myProfile")}</span>
-                    </Button>
+                    {accountFeatures.following && (
+                      <Button onClick={() => push({ kind: "following" })} className="ios-filter-pill gap-1.5">
+                        <IHeart size={14} /><span>{tr("account.following3")}</span>
+                      </Button>
+                    )}
+                    {accountFeatures.profile && (
+                      <Button onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} className="ios-filter-pill gap-1.5">
+                        <IUser size={14} /><span>{tr("account.myProfile")}</span>
+                      </Button>
+                    )}
                   </>
                 )}
                 <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
@@ -1352,11 +1364,19 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   <ILogout size={17} />
                 </Button>
               </div>
+              {(typeof user.counts?.like === "number" || accountFeatures.favorites || accountFeatures.profile || accountFeatures.following || typeof user.counts?.collect === "number" || typeof user.counts?.following === "number") && (
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-mut tabular-nums">
-                <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
-                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
-                <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+                {(typeof user.counts?.like === "number" || accountFeatures.favorites || accountFeatures.profile) && (
+                  <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
+                )}
+                {(accountFeatures.favorites || typeof user.counts?.collect === "number") && (
+                  <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
+                )}
+                {(accountFeatures.following || typeof user.counts?.following === "number") && (
+                  <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+                )}
               </div>
+              )}
             </Surface>
           )
         ) : !compactDesktop ? (
@@ -1405,12 +1425,16 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         </div>}
 
         {/* 关注 / 我的主页（宽屏桌面已收进资料卡同排） */}
-        {user && capabilities.account && !compactDesktop && (
+        {user && capabilities.account && !compactDesktop && (accountFeatures.following || accountFeatures.profile) && (
           <CollectionLinks className="ios-profile-links mt-4 shrink-0">
-            <CollectionLink icon={<IHeart size={18} />} title={tr("account.following3")}
-              onClick={() => push({ kind: "following" })} />
-            <CollectionLink icon={<IUser size={18} />} title={tr("account.myProfile")}
-              onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} />
+            {accountFeatures.following && (
+              <CollectionLink icon={<IHeart size={18} />} title={tr("account.following3")}
+                onClick={() => push({ kind: "following" })} />
+            )}
+            {accountFeatures.profile && (
+              <CollectionLink icon={<IUser size={18} />} title={tr("account.myProfile")}
+                onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} />
+            )}
           </CollectionLinks>
         )}
 
