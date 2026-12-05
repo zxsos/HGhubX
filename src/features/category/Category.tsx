@@ -39,9 +39,9 @@ function resolveCatalogIcon(icon?: string, fallback: typeof IFilm = IFilm): type
 /** Half-width shortcut used to fit two destinations in one collection cell. */
 function CompactCollectionLink({ icon, title, onClick }: { icon: ReactNode; title: string; onClick: () => void }) {
   return <Button onClick={onClick} aria-label={title}
-    className="ios-collection-link ios-compact-collection-link flex flex-col @[720px]:flex-row w-full h-full min-w-0 items-center justify-center gap-1 rounded-[20px] px-1.5 py-2 text-center overflow-hidden pressable">
-    <span aria-hidden="true" className="ios-collection-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-pc text-on-pc">{icon}</span>
-    <span className="ios-collection-title block max-w-full truncate whitespace-nowrap text-[12px] font-semibold leading-[1.2] text-on">{title}</span>
+    className="ios-collection-link ios-compact-collection-link w-full h-full min-w-0 items-center overflow-hidden pressable">
+    <span aria-hidden="true" className="ios-collection-icon bg-pc text-on-pc">{icon}</span>
+    <span className="ios-collection-title max-w-full truncate whitespace-nowrap text-on">{title}</span>
   </Button>;
 }
 
