@@ -39,13 +39,28 @@ function parseYamlFile(relPath) {
   );
 }
 
-function findRustCacheKey(steps) {
+function findRustCacheSteps(steps) {
+  const matches = [];
   for (const step of steps ?? []) {
     if (typeof step?.uses === "string" && step.uses.startsWith("swatinem/rust-cache")) {
-      return step?.with?.key ?? null;
+      matches.push({ step, key: step?.with?.key ?? null });
     }
   }
-  return null;
+  return matches;
+}
+
+function findRustCacheKey(steps) {
+  return findRustCacheSteps(steps)[0]?.key ?? null;
+}
+
+function normalizeNeeds(needs) {
+  if (Array.isArray(needs)) {
+    return needs;
+  }
+  if (typeof needs === "string") {
+    return [needs];
+  }
+  return [];
 }
 
 const SELECTOR_PATTERN = /^(?:\.\/)?scripts\/select-xcode-27\.sh$/;
@@ -463,21 +478,48 @@ function checkWorkflows(errors) {
       continue;
     }
 
-    const macosJob = doc?.jobs?.macos;
+    const jobs = doc?.jobs ?? {};
+    const macosBuildJob = jobs["macos-build"];
+    if (!macosBuildJob) {
+      errors.push(`${relPath}: missing jobs.macos-build`);
+    } else {
+      const macBuildCacheKey = findRustCacheKey(macosBuildJob.steps);
+      if (macBuildCacheKey !== "macos-${{ matrix.target }}") {
+        errors.push(
+          `${relPath}: jobs.macos-build rust-cache with.key must be "macos-\${{ matrix.target }}", got ${JSON.stringify(macBuildCacheKey)}`
+        );
+      }
+    }
+
+    const macosJob = jobs.macos;
     if (!macosJob) {
       errors.push(`${relPath}: missing jobs.macos`);
-    } else {
-      if (macosJob["runs-on"] !== "macos-latest") {
-        errors.push(`${relPath}: jobs.macos.runs-on must be "macos-latest", got ${JSON.stringify(macosJob["runs-on"])}`);
+    } else if (!normalizeNeeds(macosJob.needs).includes("macos-build")) {
+      errors.push(`${relPath}: jobs.macos.needs must include "macos-build"`);
+    }
+
+    for (const [jobId, job] of Object.entries(jobs)) {
+      if (jobId !== "macos" && !jobId.startsWith("macos-")) {
+        continue;
       }
-      const macCacheKey = findRustCacheKey(macosJob.steps);
-      if (macCacheKey !== "macos") {
-        errors.push(`${relPath}: jobs.macos rust-cache with.key must be "macos", got ${JSON.stringify(macCacheKey)}`);
+      if (job?.["runs-on"] !== "macos-latest") {
+        errors.push(
+          `${relPath}: jobs.${jobId}.runs-on must be "macos-latest", got ${JSON.stringify(job?.["runs-on"])}`
+        );
       }
-      for (const step of macosJob.steps ?? []) {
+      for (const { key } of findRustCacheSteps(job?.steps)) {
+        if (typeof key !== "string" || !key.startsWith("macos") || key === "ios-xcode27") {
+          errors.push(
+            `${relPath}: jobs.${jobId} rust-cache with.key must start with "macos" and stay decoupled from "ios-xcode27", got ${JSON.stringify(key)}`
+          );
+        }
+      }
+      for (const step of job?.steps ?? []) {
         const hay = `${step?.name ?? ""}\n${step?.run ?? ""}\n${step?.uses ?? ""}`;
         if (/xcode-27|xcode-select|select-xcode-27\.sh/i.test(hay)) {
-          errors.push(`${relPath}: jobs.macos step "${step?.name ?? "<unnamed>"}" must not reference xcode-27, xcode-select, or select-xcode-27.sh`);
+          errors.push(
+            `${relPath}: jobs.${jobId} step "${step?.name ?? "<unnamed>"}" must not reference xcode-27, xcode-select, or select-xcode-27.sh`
+          );
         }
       }
     }
