@@ -30,7 +30,21 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
   const [exiting, setExiting] = useState(false);
   const hasBackConsumer = useHasBackConsumer();
 
-  useEffect(() => { if (active) titleRef.current?.focus({ preventScroll: true }); }, [active, declined]);
+  useEffect(() => {
+    if (!active) return;
+    if (document.documentElement.dataset.appEdition === "tv") {
+      if (declined) {
+        panelRef.current?.querySelector<HTMLElement>('[data-tv-focus="agreement-read"]')?.focus({ preventScroll: true });
+      } else {
+        const initial = panelRef.current?.querySelector<HTMLElement>("[data-tv-initial]");
+        if (initial && (!document.activeElement || !panelRef.current?.contains(document.activeElement))) {
+          initial.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+    titleRef.current?.focus({ preventScroll: true });
+  }, [active, declined]);
   useEffect(() => {
     if (!active || registerBack) return;
     const onKey = (event: KeyboardEvent) => {
@@ -100,7 +114,7 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         <div className="hg-agreement-actions">
           {declined ? <>
             {platform !== "ios" && platform !== "harmony" && <button data-tv-focus="agreement-exit" type="button" className="hg-agreement-exit" onClick={exit} disabled={exiting}>{tr("agreement.quitApp")}</button>}
-            <button data-tv-focus="agreement-read" type="button" className="hg-agreement-accept" onClick={() => { setDeclined(false); setConfirmed(false); setError(""); }}>{tr("agreement.backToAgreement")}</button>
+            <button data-tv-focus="agreement-read" data-tv-initial={isTv ? "" : undefined} type="button" className="hg-agreement-accept" onClick={() => { setDeclined(false); setConfirmed(false); setError(""); }}>{tr("agreement.backToAgreement")}</button>
           </> : <>
             <button data-tv-focus="agreement-decline" type="button" className="hg-agreement-exit" onClick={() => { setDeclined(true); setConfirmed(false); }}>{tr("agreement.disagree")}</button>
             <button data-tv-focus="agreement-accept" type="button" className="hg-agreement-accept" disabled={!confirmed} onClick={accept}>{tr("agreement.agreeAndContinue")}</button>

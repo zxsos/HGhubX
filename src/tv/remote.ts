@@ -30,13 +30,76 @@ export function registerRemoteInterceptor(interceptor: RemoteInterceptor) {
   return () => { const index = interceptors.indexOf(interceptor); if (index >= 0) interceptors.splice(index, 1); };
 }
 const selector = '[data-tv-focus]:not(:disabled), .hg-agreement button:not(:disabled)';
+const SUPPORTS_SCROLL_MARGIN = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("scroll-margin: 1rem");
 const visible = (element: HTMLElement | null) => !!element && !element.closest('[hidden], [aria-hidden="true"], [inert]') && element.getClientRects().length > 0;
 export function focusables(root: ParentNode = document): HTMLElement[] { return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(visible); }
 function surface(): HTMLElement | Document { return Array.from(document.querySelectorAll<HTMLElement>('[data-tv-modal]')).filter(visible).pop() || document; }
+function findScrollParent(element: HTMLElement, axis: "y" | "x"): HTMLElement | null {
+  let parent = element.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const style = getComputedStyle(parent);
+    const overflow = axis === "y" ? style.overflowY : style.overflowX;
+    const scrollable = overflow === "auto" || overflow === "scroll" || overflow === "overlay";
+    if (scrollable && (axis === "y" ? parent.scrollHeight > parent.clientHeight + 1 : parent.scrollWidth > parent.clientWidth + 1)) {
+      return parent;
+    }
+    parent = parent.parentElement;
+  }
+  return null;
+}
+function findDirectSectionHeading(section: HTMLElement): HTMLElement | null {
+  for (let i = 0; i < section.children.length; i++) {
+    const child = section.children[i] as HTMLElement;
+    const tag = child.tagName;
+    if (tag === "H1" || tag === "H2" || tag === "H3" || child.classList.contains("tv-page-heading")) {
+      return child;
+    }
+  }
+  return null;
+}
 export function focusElement(element?: HTMLElement | null) {
   if (!element || !visible(element)) return;
   element.focus({ preventScroll: true });
   element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+  const margin = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const scrollY = findScrollParent(element, "y");
+  if (!SUPPORTS_SCROLL_MARGIN) {
+    if (scrollY) {
+      const er = element.getBoundingClientRect(), pr = scrollY.getBoundingClientRect();
+      if (er.top < pr.top + margin) scrollY.scrollTop = Math.max(0, scrollY.scrollTop - (pr.top + margin - er.top));
+      else if (er.bottom > pr.bottom - margin) scrollY.scrollTop += er.bottom - (pr.bottom - margin);
+    }
+    const scrollX = findScrollParent(element, "x");
+    if (scrollX) {
+      const er = element.getBoundingClientRect(), pr = scrollX.getBoundingClientRect();
+      if (er.left < pr.left + margin) scrollX.scrollLeft = Math.max(0, scrollX.scrollLeft - (pr.left + margin - er.left));
+      else if (er.right > pr.right - margin) scrollX.scrollLeft += er.right - (pr.right - margin);
+    }
+  }
+  if (scrollY && scrollY.scrollTop > 0) {
+    const section = element.closest<HTMLElement>(".tv-shelf, .tv-detail-episodes, section");
+    const heading = section && scrollY.contains(section) ? findDirectSectionHeading(section) : null;
+    if (heading && visible(heading)) {
+      const vr = scrollY.getBoundingClientRect(), er = element.getBoundingClientRect(), hr = heading.getBoundingClientRect();
+      const nearSectionTop = er.top - hr.bottom < Math.max(er.height * 1.2, margin * 4);
+      if (nearSectionTop && hr.top < vr.top + margin * 0.5) {
+        const delta = vr.top + margin - hr.top;
+        if (delta > 0 && er.bottom + delta <= vr.bottom) {
+          scrollY.scrollTop = Math.max(0, scrollY.scrollTop - delta);
+        }
+      }
+    }
+    if (scrollY.scrollTop > 0 && scrollY.classList.contains("tv-page-scroll")) {
+      const pageHeading = findDirectSectionHeading(scrollY);
+      if (pageHeading && visible(pageHeading)) {
+        const vr = scrollY.getBoundingClientRect(), pr = pageHeading.getBoundingClientRect(), er = element.getBoundingClientRect();
+        const delta = vr.top - pr.top;
+        if (delta > 0 && er.bottom + delta <= vr.bottom) {
+          scrollY.scrollTop = Math.max(0, scrollY.scrollTop - delta);
+        }
+      }
+    }
+  }
 }
 export function registerRemoteScope(scope: Scope) { scopes.push(scope); return () => { const index = scopes.indexOf(scope); if (index >= 0) scopes.splice(index, 1); }; }
 export function useRemoteScope(scope: Scope) {
@@ -59,15 +122,51 @@ function navigate(key: RemoteKey) {
   }
   const region = active.closest<HTMLElement>('[data-tv-region]');
   const peers = region ? focusables(region).filter(item => item.closest('[data-tv-region]') === region) : [];
-  const index = peers.indexOf(active), columns = Number(region?.dataset.tvColumns) || peers.length;
+  const index = peers.indexOf(active);
+  const explicitColumns = Number(region?.dataset.tvColumns) || 0;
   let target = -1;
   if (index >= 0) {
-    if (key === "left" && index % columns > 0) target = index - 1;
-    if (key === "right" && index % columns < columns - 1 && index + 1 < peers.length) target = index + 1;
-    if (key === "up" && index >= columns) target = index - columns;
-    if (key === "down" && index + columns < peers.length) target = index + columns;
-    // A short final row retains the nearest valid column.
-    if (key === "down" && target < 0 && Math.floor(index / columns) < Math.floor((peers.length - 1) / columns)) target = peers.length - 1;
+    if (explicitColumns > 0) {
+      const columns = explicitColumns;
+      if (key === "left" && index % columns > 0) target = index - 1;
+      if (key === "right" && index % columns < columns - 1 && index + 1 < peers.length) target = index + 1;
+      if (key === "up" && index >= columns) target = index - columns;
+      if (key === "down" && index + columns < peers.length) target = index + columns;
+      // A short final row retains the nearest valid column.
+      if (key === "down" && target < 0 && Math.floor(index / columns) < Math.floor((peers.length - 1) / columns)) target = peers.length - 1;
+    } else {
+      const aRect = active.getBoundingClientRect();
+      const rowThreshold = Math.max(4, aRect.height * 0.5);
+      if (key === "left" && index > 0) {
+        const prevRect = peers[index - 1].getBoundingClientRect();
+        if (Math.abs(prevRect.top - aRect.top) <= rowThreshold) target = index - 1;
+      } else if (key === "right" && index + 1 < peers.length) {
+        const nextRect = peers[index + 1].getBoundingClientRect();
+        if (Math.abs(nextRect.top - aRect.top) <= rowThreshold) target = index + 1;
+      } else if (key === "up" || key === "down") {
+        // Wrapped flex regions without explicit data-tv-columns move between visual rows first.
+        const axCenter = (aRect.left + aRect.right) / 2;
+        const vSign = key === "up" ? -1 : 1;
+        const rowCandidates = peers
+          .filter(item => item !== active)
+          .map(item => {
+            const bRect = item.getBoundingClientRect();
+            return {
+              item,
+              dy: (bRect.top - aRect.top) * vSign,
+              dx: Math.abs((bRect.left + bRect.right) / 2 - axCenter),
+            };
+          })
+          .filter(c => c.dy > rowThreshold);
+        if (rowCandidates.length > 0) {
+          const nearestDy = Math.min(...rowCandidates.map(c => c.dy));
+          const sameRow = rowCandidates.filter(c => c.dy <= nearestDy + rowThreshold);
+          sameRow.sort((u, v) => u.dx - v.dx || u.dy - v.dy);
+          focusElement(sameRow[0].item);
+          return;
+        }
+      }
+    }
   }
   if (target >= 0) { focusElement(peers[target]); return; }
   const a = active.getBoundingClientRect(), ax = (a.left + a.right) / 2, ay = (a.top + a.bottom) / 2;
@@ -189,30 +288,88 @@ export function installRemoteController() {
   // Repair a removed/blocked focused card using its old region and ordinal.
   let last: { region: string; index: number } | null = null;
   document.addEventListener("focusin", event => {
-    const element = event.target as HTMLElement, region = element.closest<HTMLElement>('[data-tv-region]');
+    const element = event.target as HTMLElement | null;
+    if (!element || typeof element.closest !== "function") return;
+    const region = element.closest<HTMLElement>('[data-tv-region]');
     if (region) last = { region: region.dataset.tvRegion || "", index: focusables(region).indexOf(element) };
+    if (!element.closest("nav") && !element.closest("[data-tv-modal]") && typeof element.matches === "function" && element.matches(selector)) {
+      const snap: FocusMemory = {
+        id: element.dataset.tvFocus,
+        region: region?.dataset.tvRegion,
+        index: region ? Math.max(0, focusables(region).indexOf(element)) : 0,
+        scroll: captureScroll(),
+      };
+      lastContentFocus = { element, snap };
+      if (currentPage) lastNonNavByPage.set(currentPage, snap);
+    }
   });
   new MutationObserver(() => {
     if (applyPendingRestore()) return;
-    if (visible(document.activeElement as HTMLElement) && focusables(surface()).includes(document.activeElement as HTMLElement)) return;
-    const root = surface(), regions = Array.from(root.querySelectorAll<HTMLElement>('[data-tv-region]'));
-    const region = regions.find(r => visible(r) && r.dataset.tvRegion === last?.region);
-    const list = region ? focusables(region) : focusables(root);
-    // A removed card keeps its ordinal only within that same region. A new
-    // page/dialog starts at its own initial control, not the previous page's index.
-    const ordinal = region ? Math.max(last?.index || 0,0) : 0;
-    focusElement((!region && list.find(element=>element.hasAttribute("data-tv-initial"))) || list[Math.min(ordinal, list.length - 1)] || list[0]);
+    const root = surface();
+    const active = document.activeElement as HTMLElement | null;
+    // O(1) short-circuit when the currently focused control is still visible and valid.
+    if (active && typeof active.matches === "function" && visible(active) && root.contains(active) && active.matches(selector)) return;
+    const regions = Array.from(root.querySelectorAll<HTMLElement>('[data-tv-region]'));
+    const candidateRegion = regions.find(r => visible(r) && r.dataset.tvRegion === last?.region);
+    const regionList = candidateRegion ? focusables(candidateRegion) : [];
+    if (regionList.length > 0) {
+      // A removed card keeps its ordinal only within that same non-empty region.
+      const ordinal = Math.max(last?.index || 0, 0);
+      focusElement(regionList[Math.min(ordinal, regionList.length - 1)] || regionList[0]);
+      return;
+    }
+    // Otherwise prefer non-<nav> content controls inside root before falling back to <nav>.
+    const all = focusables(root);
+    const nonNav = all.filter(el => !el.closest("nav"));
+    const initial = nonNav.find(el => el.hasAttribute("data-tv-initial")) || all.find(el => el.hasAttribute("data-tv-initial"));
+    focusElement(initial || nonNav[0] || all[0]);
   }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "disabled", "aria-hidden", "inert"] });
 }
 
 type FocusMemory = { id?: string; region?: string; index: number; scroll: { id: string; top: number; left: number }[] };
 const memories = new Map<string, FocusMemory>();
+const lastNonNavByPage = new Map<string, FocusMemory>();
+let lastContentFocus: { element: HTMLElement; snap: FocusMemory } | null = null;
+let currentPage = "";
 let pendingRestore: { page: string; saved: FocusMemory; until: number } | undefined;
+function captureScroll(): { id: string; top: number; left: number }[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-tv-scroll-id]'))
+    .filter(el => !el.closest('[hidden]') && el.getClientRects().length > 0)
+    .map(el => ({ id: el.dataset.tvScrollId!, top: el.scrollTop, left: el.scrollLeft }));
+}
 export function rememberFocus(page: string) {
-  const active = document.activeElement as HTMLElement, region = active.closest<HTMLElement>('[data-tv-region]');
-  if (!visible(active) || !focusables(surface()).includes(active)) return;
-  memories.set(page, { id: active.dataset.tvFocus, region: region?.dataset.tvRegion, index: region ? focusables(region).indexOf(active) : 0,
-    scroll: Array.from(document.querySelectorAll<HTMLElement>('[data-tv-scroll-id]')).filter(visible).map(el => ({ id: el.dataset.tvScrollId!, top: el.scrollTop, left: el.scrollLeft })) });
+  const root = surface();
+  const active = document.activeElement as HTMLElement | null;
+  const isContentControl = (el: HTMLElement | null): el is HTMLElement =>
+    !!el && typeof el.closest === "function" && typeof el.matches === "function"
+    && !el.closest("nav") && !el.closest("[data-tv-modal]") && el.matches(selector);
+  if (isContentControl(active) && visible(active) && root.contains(active)) {
+    const region = active.closest<HTMLElement>('[data-tv-region]');
+    memories.set(page, {
+      id: active.dataset.tvFocus,
+      region: region?.dataset.tvRegion,
+      index: region ? Math.max(0, focusables(region).indexOf(active)) : 0,
+      scroll: captureScroll(),
+    });
+    return;
+  }
+  if (lastContentFocus && isContentControl(lastContentFocus.element) && lastContentFocus.element.isConnected && !lastContentFocus.element.closest("[hidden]")) {
+    const el = lastContentFocus.element;
+    const region = el.closest<HTMLElement>('[data-tv-region]');
+    const idx = region ? focusables(region).indexOf(el) : -1;
+    memories.set(page, {
+      id: el.dataset.tvFocus,
+      region: region?.dataset.tvRegion,
+      index: idx >= 0 ? idx : lastContentFocus.snap.index,
+      scroll: captureScroll(),
+    });
+    return;
+  }
+  const perPage = lastNonNavByPage.get(page);
+  if (perPage) {
+    const scroll = captureScroll();
+    memories.set(page, { ...perPage, scroll: scroll.length ? scroll : perPage.scroll });
+  }
 }
 function applyPendingRestore(): boolean {
   const pending = pendingRestore;
@@ -231,6 +388,7 @@ function applyPendingRestore(): boolean {
 }
 let restoration = 0;
 export function restoreFocus(page: string) {
+  currentPage = page;
   const generation = ++restoration;
   const saved = memories.get(page);
   pendingRestore = saved ? { page, saved, until: performance.now()+15_000 } : undefined;

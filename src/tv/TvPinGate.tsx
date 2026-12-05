@@ -112,14 +112,28 @@ function TvPinPad({
         {KEYPAD.map(item => {
           if (item === "clear") {
             return (
-              <button key={item} type="button" className="tv-pin-action" data-tv-focus={`${focusPrefix}-key-clear`} onClick={clearAll}>
-                {tr("common.clear")}
+              <button
+                key={item}
+                type="button"
+                className="tv-pin-action"
+                aria-disabled={lockedOut || undefined}
+                data-tv-focus={`${focusPrefix}-key-clear`}
+                onClick={clearAll}
+              >
+                {tr("common.clearShort")}
               </button>
             );
           }
           if (item === "delete") {
             return (
-              <button key={item} type="button" className="tv-pin-action" data-tv-focus={`${focusPrefix}-key-delete`} onClick={() => { removeLast(); }}>
+              <button
+                key={item}
+                type="button"
+                className="tv-pin-action"
+                aria-disabled={lockedOut || undefined}
+                data-tv-focus={`${focusPrefix}-key-delete`}
+                onClick={() => { removeLast(); }}
+              >
                 {tr("common.delete")}
               </button>
             );
@@ -128,6 +142,7 @@ function TvPinPad({
             <button
               key={item}
               type="button"
+              aria-disabled={lockedOut || undefined}
               data-tv-initial={item === "1" ? "" : undefined}
               data-tv-focus={`${focusPrefix}-key-${item}`}
               aria-label={tr("tv.digit", item)}
@@ -248,8 +263,10 @@ export function TvPinSettingsModal({
         error={error}
         cooldownLeft={step === "verify" ? cooldownLeft : 0}
         onClearError={() => setError("")}
+        onBackEmpty={onClose}
         onComplete={handleComplete}
       />
+      {mode === "setup" && <p className="tv-pin-recovery">{tr("tv.pinRecoveryHint")}</p>}
     </TvModal>
   );
 }
@@ -259,6 +276,7 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
   const pin = useTvPin();
   const rootRef = useRef<HTMLElement>(null);
   const [error, setError] = useState("");
+  const [hadFailure, setHadFailure] = useState(false);
   const { cooldownLeft, recordFailure, resetFailures } = usePinCooldown();
 
   useLayoutEffect(() => {
@@ -296,13 +314,16 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
           onComplete={code => {
             if (unlockTvSession(code)) {
               resetFailures();
+              setHadFailure(false);
               setError("");
             } else {
               recordFailure();
+              setHadFailure(true);
               setError(tr("tv.incorrectPinPleaseTryAgain"));
             }
           }}
         />
+        {hadFailure && <p className="tv-pin-recovery">{tr("tv.pinRecoveryHint")}</p>}
       </section>
     </main>
   );

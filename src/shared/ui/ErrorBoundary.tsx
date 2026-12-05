@@ -95,7 +95,7 @@ function ErrorFallbackView({
               }
         }
       >
-        <h2>{tr("shared.somethingWentWrong")}</h2>
+        {inline ? <h2>{tr("shared.somethingWentWrong")}</h2> : <h1>{tr("shared.somethingWentWrong")}</h1>}
         <p style={{ color: "var(--tv-muted, #9aa3ad)", marginBottom: "1rem" }}>
           {tr("shared.thisViewFailedToLoadPlease")}
         </p>

@@ -1,15 +1,24 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { tr, trDynamic } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine } from "../shared/network/autoLine";
-import { initializeLibrary, listLibrary, setFavorite, setLibrarySource, saveProgress, subscribeLibrary, clearHistory } from "./library";
+import { initializeLibrary, listLibrary, setFavorite, setLibrarySource, saveProgress, subscribeLibrary, clearHistory as clearLocalHistory } from "./library";
 import { contentKey, type TvContent, type TvLibraryEntry, type TvProgress } from "./model";
+import { failureMessage } from "./player/content";
 import { usePlaybackPreferences } from "./preferences";
 import { runSilentSourceUpdate } from "../shared/model/sourceAutoUpdate";
 import { setCatalogSource } from "./search/catalog";
 import { applyTvSyncEnvelope } from "./tvSync";
+
+const TRANSIENT_ERROR_MS = 6000;
+const LINE_RETRY_DELAYS_MS = [800, 2000, 5000] as const;
+
+function formatTvError(err: unknown, fallback = tr("common.loadFailed")): string {
+  const raw = failureMessage(err, fallback).replace(/^\s*Error:\s*/i, "").trim();
+  return raw ? trDynamic(raw) : fallback;
+}
 
 type TvState = {
   source: string;
@@ -17,11 +26,15 @@ type TvState = {
   sourceState: SourceStateSnapshot | null | "unsupported";
   activeSource: InstalledSourceSummary | null;
   refreshSourceState: () => void;
+  strictSecurity: boolean;
+  setStrictSecurity: (strict: boolean) => Promise<void>;
   library: TvLibraryEntry[];
   ready: boolean;
   error: string;
   syncNotice: string;
   retry: () => void;
+  retryLineState: () => void;
+  reload: () => Promise<void>;
   toggleFavorite: (content: TvContent) => Promise<void>;
   progress: (value: TvProgress) => Promise<void>;
   clearHistory: () => Promise<void>;
@@ -35,6 +48,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const [epoch, setEpoch] = useState(0);
   const [sourceState, setSourceState] = useState<SourceStateSnapshot | null | "unsupported">(null);
   const [sourceStateSynced, setSourceStateSynced] = useState(false);
+  const [strictSecurity, setStrictSecurityState] = useState(true);
   const [library, setLibrary] = useState<TvLibraryEntry[]>([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -47,17 +61,46 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const alive = useRef(false);
   const libraryRef = useRef(library);
   libraryRef.current = library;
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+  const lineLoadedRef = useRef(lineLoaded);
+  lineLoadedRef.current = lineLoaded;
   const sourceGeneration = useRef(0);
   const sourceStateGeneration = useRef(0);
   const reloadGeneration = useRef(0);
+  const prevLibrarySourceRef = useRef<string | null | undefined>(undefined);
   const pendingFavorites = useRef(new Set<string>());
   const lastSyncIdRef = useRef(0);
   const noticeTimerRef = useRef(0);
+  const errorTimerRef = useRef(0);
+  const lineRetryTimerRef = useRef(0);
+
+  const clearError = useCallback(() => {
+    window.clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = 0;
+    setError("");
+  }, []);
+
+  const reportError = useCallback((err: unknown, persistent = false) => {
+    window.clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = 0;
+    const message = formatTvError(err);
+    setError(message);
+    if (!persistent) {
+      errorTimerRef.current = window.setTimeout(() => {
+        errorTimerRef.current = 0;
+        if (alive.current) setError("");
+      }, TRANSIENT_ERROR_MS);
+    }
+  }, []);
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      window.clearTimeout(noticeTimerRef.current);
+      window.clearTimeout(errorTimerRef.current);
+      window.clearTimeout(lineRetryTimerRef.current);
     };
   }, []);
 
@@ -92,17 +135,66 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     const generation = ++reloadGeneration.current;
     const items = await listLibrary();
-    if (alive.current && generation === reloadGeneration.current) setLibrary(items);
-  }, []);
+    if (alive.current && generation === reloadGeneration.current) {
+      setLibrary(items);
+      if (readyRef.current) clearError();
+    }
+  }, [clearError]);
+
+  const loadLineState = useCallback((resetSource: boolean) => {
+    window.clearTimeout(lineRetryTimerRef.current);
+    lineRetryTimerRef.current = 0;
+    const current = ++sourceGeneration.current;
+    if (resetSource) {
+      // Invalidate the old response eligibility before reading the actual source.
+      setCatalogSource("");
+      setLineBase("");
+      setLineLoaded(false);
+      setEpoch((e) => e + 1);
+    }
+    const attempt = (index: number) => {
+      if (!alive.current || current !== sourceGeneration.current) return;
+      void api.lineState().then((state) => {
+        if (!alive.current || current !== sourceGeneration.current) return;
+        window.clearTimeout(lineRetryTimerRef.current);
+        lineRetryTimerRef.current = 0;
+        setLineBase(state.base);
+        setLineLoaded(true);
+        clearError();
+      }).catch((e) => {
+        if (!alive.current || current !== sourceGeneration.current) return;
+        reportError(e, false);
+        if (index < LINE_RETRY_DELAYS_MS.length) {
+          lineRetryTimerRef.current = window.setTimeout(() => {
+            attempt(index + 1);
+          }, LINE_RETRY_DELAYS_MS[index]);
+        }
+      });
+    };
+    attempt(0);
+  }, [clearError, reportError]);
+
+  const retryLineState = useCallback(() => {
+    loadLineState(false);
+  }, [loadLineState]);
+
+  const setStrictSecurity = useCallback(async (strict: boolean) => {
+    const applied = await api.securitySet(strict);
+    if (alive.current) {
+      setStrictSecurityState(typeof applied === "boolean" ? applied : strict);
+      clearError();
+    }
+  }, [clearError]);
 
   useEffect(() => {
     let disposed = false;
     void (async () => {
       try {
-        setError("");
+        clearError();
         const generation = sourceGeneration.current;
         const boot = await api.boot();
         if (disposed) return;
+        setStrictSecurityState(boot.strict_security !== false);
         await initializeLibrary(boot.pending_migration_identity);
         if (disposed) return;
         await reload();
@@ -112,8 +204,9 @@ export function TvProvider({ children }: { children: ReactNode }) {
           setLineLoaded(true);
         }
         setReady(true);
+        clearError();
       } catch (err) {
-        if (!disposed) setError(String(err));
+        if (!disposed) reportError(err, true);
       }
     })();
     return () => {
@@ -121,7 +214,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       reloadGeneration.current++;
       window.clearTimeout(noticeTimerRef.current);
     };
-  }, [retryId, reload]);
+  }, [retryId, reload, clearError, reportError]);
 
   useEffect(() => {
     refreshSourceState();
@@ -152,11 +245,19 @@ export function TvProvider({ children }: { children: ReactNode }) {
     const onVisible = () => {
       if (document.visibilityState === "visible") {
         void runSilentSourceUpdate(sourceStateRef.current);
+        if (!lineLoadedRef.current) retryLineState();
       }
     };
+    const onOnline = () => {
+      if (!lineLoadedRef.current) retryLineState();
+    };
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [ready]);
+    window.addEventListener("online", onOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ready, retryLineState]);
 
   useEffect(() => {
     setCatalogSource(effectiveSource);
@@ -164,9 +265,17 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!ready || !sourceStateSynced) return;
-    setLibrarySource(activeSource?.id ?? null);
-    void reload().catch((e) => setError(String(e)));
-  }, [ready, sourceStateSynced, activeSource?.id, reload]);
+    const nextSourceId = activeSource?.id ?? null;
+    const switched = prevLibrarySourceRef.current !== undefined && prevLibrarySourceRef.current !== nextSourceId;
+    prevLibrarySourceRef.current = nextSourceId;
+    setLibrarySource(nextSourceId);
+    if (switched) setLibrary([]);
+    void reload().catch((e) => {
+      if (!alive.current) return;
+      if (switched) setLibrary([]);
+      reportError(e, false);
+    });
+  }, [ready, sourceStateSynced, activeSource?.id, reload, reportError]);
 
   useEffect(() => {
     if (ready && effectiveSource && (sourceState === "unsupported" || activeSource?.capabilities.lines)) {
@@ -174,37 +283,24 @@ export function TvProvider({ children }: { children: ReactNode }) {
     }
   }, [ready, effectiveSource, sourceState, activeSource?.capabilities.lines]);
 
-  useEffect(() => subscribeLibrary(() => { void reload().catch((e) => setError(String(e))); }), [reload]);
+  useEffect(() => subscribeLibrary(() => {
+    void reload().catch((e) => { if (alive.current) reportError(e, false); });
+  }), [reload, reportError]);
 
   useEffect(() => {
-    let disposed = false;
-    const changed = () => {
-      const current = ++sourceGeneration.current;
-      // Invalidate the old response eligibility before reading the actual source.
-      setCatalogSource("");
-      setLineBase("");
-      setLineLoaded(false);
-      setEpoch((e) => e + 1);
-      void api.lineState().then((state) => {
-        if (!disposed && current === sourceGeneration.current) {
-          setLineBase(state.base);
-          setLineLoaded(true);
-        }
-      }).catch((e) => {
-        if (!disposed && current === sourceGeneration.current) setError(String(e));
-      });
-    };
+    const changed = () => loadLineState(true);
     window.addEventListener("hg:line-changed", changed);
     window.addEventListener("hg:proxy-changed", changed);
     window.addEventListener("hg:source-changed", changed);
     return () => {
-      disposed = true;
       sourceGeneration.current++;
+      window.clearTimeout(lineRetryTimerRef.current);
+      lineRetryTimerRef.current = 0;
       window.removeEventListener("hg:line-changed", changed);
       window.removeEventListener("hg:proxy-changed", changed);
       window.removeEventListener("hg:source-changed", changed);
     };
-  }, []);
+  }, [loadLineState]);
 
   // Global always-on TV peer daemon + incoming bidirectional sync listener
   useEffect(() => {
@@ -220,6 +316,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
         if (disposed) return;
         await reload();
         if (disposed) return;
+        clearError();
         window.dispatchEvent(new Event("hg:line-changed"));
         window.dispatchEvent(new Event("hg:source-changed"));
         window.dispatchEvent(new CustomEvent("hg:tv-sync-applied", { detail: { env, summary } }));
@@ -230,7 +327,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
           if (!disposed) setSyncNotice("");
         }, 4200);
       } catch (e) {
-        if (!disposed) setError(String(e));
+        if (!disposed) reportError(e, false);
       }
     };
 
@@ -252,7 +349,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, [ready, reload]);
+  }, [ready, reload, clearError, reportError]);
 
   // Keep Rust's in-memory TV snapshot up to date so any paired phone can pull TV state anytime.
   useEffect(() => {
@@ -294,6 +391,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [ready, library, lineBase, prefs.preferences, playback.quality]);
 
+  // DetailPage and PlayerPage surface favorite/progress failures locally; avoid duplicating into global tv.error.
   const toggleFavorite = useCallback(async (content: TvContent) => {
     const key = contentKey(content);
     if (pendingFavorites.current.has(key)) return;
@@ -302,41 +400,68 @@ export function TvProvider({ children }: { children: ReactNode }) {
       const entry = libraryRef.current.find((item) => item.key === key);
       await setFavorite(content, !entry?.favorite);
       await reload();
-    } catch (e) {
-      setError(tr("tv.failedToSaveFavorite", String(e)));
-      throw e;
     } finally {
       pendingFavorites.current.delete(key);
     }
   }, [reload]);
 
   const progress = useCallback(async (value: TvProgress) => {
-    try {
-      await saveProgress(value.content, value);
-    } catch (e) {
-      setError(tr("tv.failedToSaveProgress", String(e)));
-      throw e;
-    }
+    await saveProgress(value.content, value);
   }, []);
 
+  const clearHistory = useCallback(async () => {
+    await clearLocalHistory();
+    clearError();
+  }, [clearError]);
+
+  const retry = useCallback(() => {
+    if (readyRef.current && !lineLoadedRef.current) {
+      retryLineState();
+      return;
+    }
+    setRetry((r) => r + 1);
+  }, [retryLineState]);
+
+  const value = useMemo<TvState>(() => ({
+    source: effectiveSource,
+    sourceKey,
+    sourceState,
+    activeSource,
+    refreshSourceState,
+    strictSecurity,
+    setStrictSecurity,
+    library,
+    ready,
+    error,
+    syncNotice,
+    retry,
+    retryLineState,
+    reload,
+    toggleFavorite,
+    progress,
+    clearHistory,
+  }), [
+    effectiveSource,
+    sourceKey,
+    sourceState,
+    activeSource,
+    refreshSourceState,
+    strictSecurity,
+    setStrictSecurity,
+    library,
+    ready,
+    error,
+    syncNotice,
+    retry,
+    retryLineState,
+    reload,
+    toggleFavorite,
+    progress,
+    clearHistory,
+  ]);
+
   return (
-    <Context.Provider
-      value={{
-        source: effectiveSource,
-        sourceKey,
-        sourceState,
-        activeSource,
-        refreshSourceState,
-        library,
-        ready,
-        error,
-        syncNotice,
-        retry: () => setRetry((r) => r + 1),
-        toggleFavorite,
-        progress,
-        clearHistory,
-      }}
-    >
+    <Context.Provider value={value}>
       {children}
     </Context.Provider>
   );

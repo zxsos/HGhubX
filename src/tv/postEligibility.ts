@@ -18,6 +18,7 @@ const cache = new Map<string, { until: number; value: PostEligibility }>();
 function invalidate() { epoch++; cache.clear(); }
 window.addEventListener("hg:line-changed", invalidate);
 window.addEventListener("hg:proxy-changed", invalidate);
+window.addEventListener("hg:source-changed", invalidate);
 function schedule<T>(task: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     queue.push(() => {

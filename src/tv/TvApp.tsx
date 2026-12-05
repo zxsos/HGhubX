@@ -5,7 +5,7 @@ import { N_, tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack } from "../shared/lib/back";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
-import { IHome, IGrid, ISearch, IStar, ISettings, Logo } from "../shared/ui/icons";
+import { IHome, IGrid, ISearch, IStar, ISettings, ILayers, IChevronDown, Logo } from "../shared/ui/icons";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { useTv } from "./TvProvider";
@@ -97,9 +97,11 @@ export default function TvApp(){
   useEffect(()=>{
     if(updateReady)return watchUpdateChecks(()=>checkTvUpdate(false));
   },[updateReady]);
+  const bootScrollResetDone=useRef(false);
   useEffect(()=>{
-    if(!tv.ready||sourceState===null)return;
-    // Clear a restored WebView scroll so the first page opens on its heading.
+    if(bootScrollResetDone.current||!tv.ready||sourceState===null)return;
+    bootScrollResetDone.current=true;
+    // Clear a restored WebView scroll once on boot so the first page opens on its heading.
     const reset=()=>document.querySelectorAll<HTMLElement>(".tv-page-scroll").forEach(element=>{element.scrollTop=0;element.scrollLeft=0;});
     reset();const frame=requestAnimationFrame(reset);return()=>cancelAnimationFrame(frame);
   },[tv.ready,sourceState]);
@@ -126,7 +128,7 @@ export default function TvApp(){
   });
   useRemoteScope({id:"app",priority:0,onKey:key=>{
     if(key==="back"){back();return true;}
-    if(key==="menu"&&!playing&&!sourceSwitcherOpen&&sourceSwitchAvailable&&document.activeElement?.getAttribute("data-tv-focus")==="nav-home"){
+    if(key==="menu"&&!playing&&!sourceSwitcherOpen&&sourceSwitchAvailable){
       setSourceSwitcherOpen(true);
       return true;
     }
@@ -164,9 +166,11 @@ export default function TvApp(){
     }
   };
   const globalNotice=tv.error||prefs.storageError||(!needsSource?demoErr:"");
+  const installedCount=sourceState&&sourceState!=="unsupported"?sourceState.sources.length:0;
   if(!tv.ready||sourceState===null)return <main className="tv-boot-status"><h1>{tr("tv.preparingLocalLibrary")}</h1><TvStatus busy={!tv.error} error={tv.error} onRetry={tv.retry}/></main>;
   return <div className="tv-app">
-    {!playing&&<nav className="tv-sidebar" aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable?"true":undefined} className={id==="settings"?"tv-nav-settings":""} aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText} title={id==="home"&&sourceSwitchAvailable?tr("tv.longPressOrPressMenuTo"):undefined} aria-current={!current&&tab===id?"page":undefined} {...(id==="home"?homeLongPress.bind:{})} onClick={event=>{if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
+    {!playing&&<nav className="tv-sidebar" aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);const isParentActive=current?.kind==="detail"&&tab===id;const disabledNav=needsSource&&id!=="settings";const navClass=[id==="settings"?"tv-nav-settings":"",isParentActive?"is-parent-active":""].filter(Boolean).join(" ")||undefined;return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable&&!disabledNav?"true":undefined} disabled={disabledNav} className={navClass} aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText} title={id==="home"&&sourceSwitchAvailable&&!disabledNav?tr("tv.longPressOrPressMenuTo"):undefined} aria-current={!current&&tab===id&&!disabledNav?"page":undefined} {...(id==="home"&&!disabledNav?homeLongPress.bind:{})} onClick={event=>{if(disabledNav)return;if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
+    {!playing&&<div className="tv-sidebar-scrim" aria-hidden="true"/>}
     <main className={`tv-main-area${demoActive&&!current?" is-demo-active":""}`} hidden={!!current}>
       {demoActive&&!current&&tab!=="settings"&&(
         <div className="tv-demo-banner" role="status" data-tv-region="demo-banner" data-tv-columns="1">
@@ -181,25 +185,50 @@ export default function TvApp(){
           <div className="tv-connect-hero">
             <h1 className="tv-connect-hero-head">{tr("common.importSource")}</h1>
             <TvLanPushPanel onImported={refreshSourceState} />
-            <div className="tv-demo-entry" data-tv-region="source-demo" data-tv-columns="1">
-              <button data-tv-focus="source-try-demo" disabled={demoBusy} onClick={()=>void tryDemoOffline()}>
-                {demoBusy?tr("tv.loadingPending"):tr("source.tryOfflineDemoSource")}
-              </button>
+            <div className="tv-demo-entry">
+              <div className="tv-demo-entry-body">
+                <p>{tr("tv.demoSourceDesc")}</p>
+              </div>
+              <div className="tv-demo-entry-actions" data-tv-region="source-demo" data-tv-columns={installedCount>0?"2":"1"}>
+                {installedCount>0&&(
+                  <button data-tv-focus="source-enable-installed" disabled={demoBusy} onClick={()=>setSourceSwitcherOpen(true)}>
+                    {tr("tv.enableInstalledSource")}
+                  </button>
+                )}
+                <button data-tv-focus="source-try-demo" disabled={demoBusy} onClick={()=>void tryDemoOffline()}>
+                  {demoBusy?tr("tv.loadingPending"):tr("source.tryOfflineDemoSource")}
+                </button>
+              </div>
             </div>
             {demoErr&&<p role="alert" className="tv-lan-error">{demoErr}</p>}
           </div>
         </div>
       ):visited.filter(name=>enabledNav.some(item=>item.id===name)).map(name=><div key={name} hidden={tab!==name} className="tv-page-scroll" data-tv-scroll-id={`page-${name}`}>
+        {name!=="settings"&&sourceSwitchAvailable&&activeSource&&(
+          <nav className="tv-top-source-bar" aria-label={tr("common.switchSource")} data-tv-region={`top-source-${name}`} data-tv-columns="1">
+            <button
+              type="button"
+              className="tv-source-pill"
+              data-tv-focus="nav-source"
+              aria-label={`${tr("common.switchSource")}: ${activeSource.name}`}
+              onClick={()=>setSourceSwitcherOpen(true)}
+            >
+              <ILayers size={18}/>
+              <span>{activeSource.name}</span>
+              <IChevronDown size={16}/>
+            </button>
+          </nav>
+        )}
         <TvErrorBoundary name={`tv-tab:${name}`} resetKeys={[name,tv.sourceKey]} onHome={name!==defaultTab?()=>navigate(defaultTab):undefined}>
           {name==="home"&&<HomePage active={tab==="home"&&!current} onOpen={open}/>}{name==="browse"&&<BrowsePage active={tab==="browse"&&!current} onOpen={open}/>}{name==="search"&&<SearchPage key={tv.sourceKey} source={tv.source} paused={playing||tab!=="search"||!!current} allowVideos={!activeSource||activeSource.capabilities.home} allowPosts={!activeSource||activeSource.capabilities.posts} onOpen={open}/>}{name==="library"&&<LibraryPage active={tab==="library"&&!current} onOpen={open}/>}{name==="settings"&&<SettingsPage requestedGroup={settingsGroupRequest}/>}
         </TvErrorBoundary>
       </div>)}
     </main>
-    {current?.kind==="detail"&&<div className="tv-detail-route" data-tv-scroll-id={page}><TvErrorBoundary name="tv-detail" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><DetailPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} progress={entry?.progress} favorite={!!entry?.favorite} onFavorite={tv.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={(content,part,seconds=0)=>{if(!allowPlayback)return;rememberFocus(page);setStack(s=>[...s,{kind:"player",content,part,seconds}]);}}/></TvErrorBoundary></div>}
-    {current?.kind==="player"&&<TvErrorBoundary name="tv-player" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><PlayerPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} preferDirect={Boolean(activeSource?.capabilities.playback.mp4&&!activeSource?.capabilities.playback.hls)} part={current.part} resumeSeconds={current.seconds} favorite={!!entry?.favorite} rate={playback.rate} quality={playback.quality} autoNext={playback.autoplayNext} skipIntroSecs={playback.skipIntroSecs} skipOutroSecs={playback.skipOutroSecs} onPreferencesChange={setPlaybackPreferences} onFavorite={tv.toggleFavorite} onProgress={tv.progress} onMetadata={metadata} onBack={back}/></TvErrorBoundary>}
+    {current?.kind==="detail"&&<main className="tv-detail-route" data-tv-scroll-id={page}><TvErrorBoundary name="tv-detail" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><DetailPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} progress={entry?.progress} favorite={!!entry?.favorite} onFavorite={tv.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={(content,part,seconds=0)=>{if(!allowPlayback)return;rememberFocus(page);setStack(s=>[...s,{kind:"player",content,part,seconds}]);}}/></TvErrorBoundary></main>}
+    {current?.kind==="player"&&<main className="w-full h-full"><TvErrorBoundary name="tv-player" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><PlayerPage key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} preferDirect={Boolean(activeSource?.capabilities.playback.mp4&&!activeSource?.capabilities.playback.hls)} part={current.part} resumeSeconds={current.seconds} favorite={!!entry?.favorite} rate={playback.rate} quality={playback.quality} autoNext={playback.autoplayNext} skipIntroSecs={playback.skipIntroSecs} skipOutroSecs={playback.skipOutroSecs} onPreferencesChange={setPlaybackPreferences} onFavorite={tv.toggleFavorite} onProgress={tv.progress} onMetadata={metadata} onBack={back}/></TvErrorBoundary></main>}
     {globalNotice&&<div className="tv-notice" role="alert">{globalNotice}</div>}
     {tv.syncNotice&&<div className="tv-sync-toast" role="status">{tv.syncNotice}</div>}
-    {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"视频源",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}
+    {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"sources",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}
     {deepLink&&<TvModal id="tv-deep-link" title={tr("common.importSource")} onClose={()=>{if(!deepBusy){setDeepErr("");clearDeepLink();}}}>
       <code style={{display:"block",wordBreak:"break-all",marginBottom:14,opacity:.85}}>{deepLink}</code>
       {deepErr&&<p role="alert" style={{color:"#f87171",marginBottom:10}}>{deepErr}</p>}
@@ -208,7 +237,7 @@ export default function TvApp(){
         <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceImport(deepLink,true).then(()=>{window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
       </div>
     </TvModal>}
-    <TvLaunchLanguageBar suppressed={Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink)} />
+    <TvLaunchLanguageBar suppressed={!needsSource || Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink)} />
     <OledBurnInGuard
       enabled={playback.oledGuard}
       edition="tv"
