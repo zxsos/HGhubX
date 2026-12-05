@@ -1,0 +1,183 @@
+name: Approve Trusted CI
+run-name: "Approve Trusted CI · PR #${{ github.event.pull_request.number }}"
+
+# 仓库外部 fork PR 审批策略为 all_external_contributors 时，按私有 Secret 白名单
+# (`CI_TRUSTED_ACTORS`) 自动放行受信任外部贡献者的待审批 `pull_request` 工作流：
+# - 绝不检出或执行任何 PR 分支代码；
+# - 白名单仅从 Repository Secret 读取且不在日志中打印任何名单内容；
+# - 任何修改 `.github/workflows/` 或 `.github/actions/` 的 PR 一律拒绝自动放行，须人工审批。
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: approve-trusted-ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  approve:
+    name: Evaluate trusted CI allowlist
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check allowlist and approve pending pull_request runs
+        env:
+          GH_APPROVE_TOKEN: ${{ secrets.CI_APPROVER_TOKEN || secrets.GITHUB_TOKEN }}
+          TRUSTED_ACTORS: ${{ secrets.CI_TRUSTED_ACTORS }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          ACTOR: ${{ github.actor }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node - <<'EOF'
+          const token = (process.env.GH_APPROVE_TOKEN || "").trim();
+          const rawList = process.env.TRUSTED_ACTORS || "";
+          const repo = process.env.REPO || "";
+          const repoOwner = (process.env.REPO_OWNER || "").trim().toLowerCase();
+          const prNumber = process.env.PR_NUMBER || "";
+          const prAuthor = (process.env.PR_AUTHOR || "").trim().toLowerCase();
+          const actor = (process.env.ACTOR || "").trim().toLowerCase();
+          const headSha = (process.env.HEAD_SHA || "").trim();
+
+          const allowlist = new Set(
+            rawList
+              .split(/[\s,;]+/)
+              .map((entry) => entry.trim().replace(/^@+/, "").toLowerCase())
+              .filter(Boolean),
+          );
+
+          if (!token || !repo || !prNumber || !headSha || allowlist.size === 0) {
+            console.log("Auto-approval skipped.");
+            process.exit(0);
+          }
+
+          // Require both PR author and triggering actor (or repo owner pushing to the PR) to be trusted.
+          const authorTrusted = allowlist.has(prAuthor);
+          const actorTrusted = allowlist.has(actor) || (repoOwner !== "" && actor === repoOwner);
+          if (!authorTrusted || !actorTrusted) {
+            console.log("Manual approval required.");
+            process.exit(0);
+          }
+
+          const headers = {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${token}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "HGhubX-Approve-Trusted-CI",
+          };
+
+          async function ghJson(url, init = {}) {
+            const res = await fetch(url, { ...init, headers });
+            const text = await res.text();
+            let body = null;
+            if (text) {
+              try {
+                body = JSON.parse(text);
+              } catch {
+                body = { message: text.slice(0, 200) };
+              }
+            }
+            return { ok: res.ok, status: res.status, body };
+          }
+
+          function touchesSensitiveGithubPath(file) {
+            for (const candidate of [file?.filename, file?.previous_filename]) {
+              if (typeof candidate !== "string") continue;
+              if (
+                candidate.startsWith(".github/workflows/") ||
+                candidate.startsWith(".github/actions/")
+              ) {
+                return true;
+              }
+            }
+            return false;
+          }
+
+          async function hasSensitiveWorkflowChanges() {
+            for (let page = 1; page <= 30; page += 1) {
+              const url = `https://api.github.com/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`;
+              const res = await ghJson(url);
+              if (!res.ok || !Array.isArray(res.body)) {
+                console.log(`::notice::Unable to verify PR file list (HTTP ${res.status}); manual approval required.`);
+                return true;
+              }
+              if (res.body.some(touchesSensitiveGithubPath)) {
+                console.log("::notice::PR modifies .github/workflows/ or .github/actions/; manual approval required.");
+                return true;
+              }
+              if (res.body.length < 100) {
+                return false;
+              }
+            }
+            console.log("::notice::PR file list exceeded inspection limit; manual approval required.");
+            return true;
+          }
+
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+          async function main() {
+            if (await hasSensitiveWorkflowChanges()) {
+              return;
+            }
+
+            const attempted = new Set();
+            let approved = 0;
+            let permissionDenied = false;
+
+            // Wait briefly for GitHub to materialize pending pull_request runs for HEAD_SHA.
+            await sleep(3000);
+
+            for (let round = 1; round <= 6; round += 1) {
+              const listUrl = `https://api.github.com/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(headSha)}&event=pull_request&per_page=50`;
+              const listRes = await ghJson(listUrl);
+              if (!listRes.ok || !Array.isArray(listRes.body?.workflow_runs)) {
+                console.log(`::warning::Failed to query pending workflow runs (HTTP ${listRes.status}).`);
+                return;
+              }
+
+              const pending = listRes.body.workflow_runs.filter(
+                (run) => run.conclusion === "action_required" && !attempted.has(run.id),
+              );
+
+              for (const run of pending) {
+                attempted.add(run.id);
+                const approveUrl = `https://api.github.com/repos/${repo}/actions/runs/${run.id}/approve`;
+                const approveRes = await ghJson(approveUrl, { method: "POST" });
+                if (approveRes.ok) {
+                  approved += 1;
+                } else if (approveRes.status === 403) {
+                  permissionDenied = true;
+                  console.log(
+                    "::warning::Approval request returned HTTP 403. Configure a repository secret CI_APPROVER_TOKEN (fine-grained PAT with Actions: Read and write on this repository) if GITHUB_TOKEN is not permitted to approve fork runs.",
+                  );
+                  return;
+                } else {
+                  console.log(`::notice::Skipped run ${run.id} (HTTP ${approveRes.status}).`);
+                }
+              }
+
+              if (approved > 0 && pending.length === 0) {
+                break;
+              }
+              if (round < 6) {
+                await sleep(4000);
+              }
+            }
+
+            if (!permissionDenied) {
+              console.log(`Approved ${approved} pending pull_request workflow run(s).`);
+            }
+          }
+
+          main().catch((err) => {
+            console.error(err instanceof Error ? err.message : String(err));
+            process.exit(1);
+          });
+          EOF
