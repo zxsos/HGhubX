@@ -82,13 +82,13 @@ export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bar
       {bare ? (
         <div className="shrink-0 flex items-center gap-2 px-4 pt-2.5 pb-2">
           <span className="text-[12px] text-mut">{tr("feed.epsTotalWithValue", episodes.length)}</span>
-          <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill !min-h-8 px-3 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
+          <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
         </div>
       ) : (
         <div className="shrink-0 flex items-center gap-2 px-4 py-2 min-h-[52px]">
           <span className="text-[14px] font-bold text-on">{tr("common.episodes")}</span>
           <span className="text-[12px] text-mut">{tr("feed.epsTotalWithValue", episodes.length)}</span>
-          <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill !min-h-8 px-3 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
+          <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
           <Button onClick={onClose} aria-label={tr("common.close")} className="ios-icon-button">
             <IClose size={15} />
           </Button>
@@ -289,16 +289,18 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
 
       {kind === "video" && capabilities.account && (
         <div className="comment-composer-bar shrink-0 px-4 pt-2.5 pb-3 border-t border-[var(--ios-edge)]">
-          <Form className="comment-composer-form flex items-center gap-2 px-2.5 py-1.5" onSubmit={(e) => { e.preventDefault(); send(); }}>
+          <Form className="comment-composer-form flex items-center gap-1.5 pl-3 pr-0.5 py-0.5 min-h-[44px]" onSubmit={(e) => { e.preventDefault(); send(); }}>
             {user && <Avatar size={28} name={user.nickname || tr("feed.me")} hue={322} />}
             <Input ref={inputRef} disabled={sending} value={text} onChange={(e) => setText(e.target.value)}
               readOnly={!user} onClick={() => { if (!user) setLoginOpen(true); }}
               onKeyDown={(event) => { if (!user && event.key === "Enter") { event.preventDefault(); setLoginOpen(true); } }}
               placeholder={user ? tr("feed.addAComment") : tr("feed.signInToComment")}
-              className="flex-1 min-w-0 h-8 px-1.5 text-[14px] text-on placeholder-mut outline-none" />
+              className="flex-1 min-w-0 min-h-[36px] px-1 text-[16px] text-on placeholder-mut outline-none" />
             <Button type="submit" aria-label={tr("feed.postComment")} disabled={!text.trim() || sending}
-              className={`comment-send-btn w-8 h-8 min-h-0 rounded-full flex items-center justify-center pressable ${text.trim() ? "brand-grad glow-neon" : "bg-s4 text-on/70"}`}>
-              {sending ? <Loader className="w-4 h-4 spinner" /> : <ISendF size={15} />}
+              className="comment-send-btn flex items-center justify-center pressable">
+              <span className={`comment-send-circle w-8 h-8 rounded-full flex items-center justify-center ${text.trim() ? "brand-grad glow-neon" : "bg-s4 text-on/70"}`}>
+                {sending ? <Loader className="w-4 h-4 spinner" /> : <ISendF size={15} />}
+              </span>
             </Button>
           </Form>
         </div>

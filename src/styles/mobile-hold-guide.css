@@ -41,7 +41,12 @@
   .mobile-hold-guide-zone { gap:4px; }
   .mobile-hold-guide-footer { margin-top:4px; }
 }
-.fs-landscape .mobile-hold-guide { padding:12px 0; }
+.fs-landscape .mobile-hold-guide {
+  padding: max(12px,var(--sar,0px),var(--native-sar,0px),env(safe-area-inset-right,0px))
+           max(12px,var(--sab,0px),var(--native-sab,0px),env(safe-area-inset-bottom,0px))
+           max(12px,var(--sal,0px),var(--native-sal,0px),env(safe-area-inset-left,0px))
+           max(12px,var(--sat,0px),var(--native-sat,0px),env(safe-area-inset-top,0px));
+}
 .fs-landscape .mobile-hold-guide h2 { font-size:18px; margin-bottom:6px; }
 @media(prefers-reduced-motion:reduce) {
   .ios-overlay.ios-overlay-guide,.mobile-hold-guide .ios-button { animation:none!important; transition:none!important; }

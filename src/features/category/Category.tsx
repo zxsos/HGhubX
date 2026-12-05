@@ -1,7 +1,7 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, catalogSortDefaultKey, fmt, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
+import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
@@ -11,6 +11,7 @@ import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/us
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Empty } from "../../shared/ui/ui";
+import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
@@ -37,9 +38,9 @@ function resolveCatalogIcon(icon?: string, fallback: typeof IFilm = IFilm): type
 /** Half-width shortcut used to fit two destinations in one collection cell. */
 function CompactCollectionLink({ icon, title, onClick }: { icon: ReactNode; title: string; onClick: () => void }) {
   return <Button onClick={onClick} aria-label={title}
-    className="ios-collection-link ios-compact-collection-link flex w-full h-full min-w-0 items-center justify-center gap-1.5 rounded-[20px] px-2 py-2 text-center overflow-hidden pressable">
+    className="ios-collection-link ios-compact-collection-link flex flex-col @[720px]:flex-row w-full h-full min-w-0 items-center justify-center gap-1 rounded-[20px] px-1.5 py-2 text-center overflow-hidden pressable">
     <span aria-hidden="true" className="ios-collection-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-pc text-on-pc">{icon}</span>
-    <span className="ios-collection-title inline-flex items-center whitespace-nowrap text-[12.5px] font-semibold leading-[1.2] text-on">{title}</span>
+    <span className="ios-collection-title block max-w-full truncate whitespace-nowrap text-[12px] font-semibold leading-[1.2] text-on">{title}</span>
   </Button>;
 }
 
@@ -236,9 +237,12 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
-        <div className="flex items-baseline gap-2.5">
-          <h1 className="ios-page-title text-on">{tr("nav.categories")}</h1>
-          <span className="text-[13px] font-medium text-mut">{tr("category.channels", totalChannels)}</span>
+        <div className="ios-category-heading-row">
+          <div className="ios-category-heading-title">
+            <h1 className="ios-page-title text-on shrink-0">{tr("nav.categories")}</h1>
+            <span className="text-[13px] font-medium text-mut whitespace-nowrap">{tr("category.channels", totalChannels)}</span>
+          </div>
+          {isMobile && <ActiveSourcePill className="ios-category-source-pill" />}
         </div>
       </div>
 
@@ -337,7 +341,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 function PreviewStatus({ name, loading, error, onRetry }: { name: string; loading: boolean; error?: string; onRetry: () => void }) {
   return <div role="status" aria-busy={loading} className="h-[150px] flex flex-col justify-center items-start gap-2 text-[12px] text-dim px-1">
     <span>{loading ? tr("common.loading") : error || tr("category.noContent")}</span>
-    {!loading && error && <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{tr("common.retry")}</Button>}
+    {!loading && <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{error ? tr("common.retry") : tr("common.refresh")}</Button>}
   </div>;
 }
 
@@ -590,7 +594,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><ChannelGlyph size={18} strokeWidth={1.9} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate">{name}</h1>
-            <div role="status" className="text-[12px] text-mut leading-tight mt-0.5">{replacing ? (!hasServerSorts ? (loading ? tr("common.loading") : tr("common.loadFailed")) : (loading && metricSort !== "default" ? tr("category.loadingAllResultsToSort") : (loading ? tr("category.updatingFilteredResults") : tr("category.failedToUpdateFilter")))) : tr("category.loadedTitlesPage", sortedItems.length, page, Math.max(pages, 1))}</div>
+            <div role="status" className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{replacing ? (!hasServerSorts ? (loading ? tr("common.loading") : tr("common.loadFailed")) : (loading && metricSort !== "default" ? tr("category.loadingAllResultsToSort") : (loading ? tr("category.updatingFilteredResults") : tr("category.failedToUpdateFilter")))) : loading && !sortedItems.length ? tr("common.loading") : tr("account.loadedTitles", sortedItems.length, "")}</div>
           </div>
           {!hasServerSorts && !isFeedChannel && (
             <VideoSortMenu value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
@@ -621,7 +625,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
           <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />
         ) : loading ? (
           <div className="flex justify-center py-10"><Loader className="w-8 h-8 spinner" /></div>
-        ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} />}
+        ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} action={tr("common.refresh")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
         {loading && visibleItems.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6 spinner" /></div>}
         {!loading && !err && !replacing && metricSort === "default" && page < pages && autoLoadPaused && (

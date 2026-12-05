@@ -103,6 +103,12 @@ html.theme-light .src-card.ios-surface.is-active {
   color: var(--p-star);
 }
 
+html.theme-light .src-badge-pin,
+html.theme-light .src-badge-demo {
+  background: color-mix(in srgb, #784909 12%, var(--p-s2));
+  color: #6e4208;
+}
+
 .src-badge-group {
   max-width: 100%;
   white-space: normal;
@@ -363,7 +369,16 @@ html.theme-light .src-menu {
 .src-menu-label {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.src-action-sheet-list .src-menu-item.ios-button {
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 14.5px;
 }
 
 .src-menu-hint {

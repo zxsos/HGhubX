@@ -185,7 +185,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   const close = () => { if (!applying.current) onClose(); };
 
   const body = (
-    <div className="flex flex-col min-h-0" style={{ maxHeight: isMobile ? "74dvh" : "min(72dvh, 620px)" }}>
+    <div data-sheet-body="" className="flex flex-col min-h-0 max-h-full" style={isMobile ? undefined : { maxHeight: "min(72dvh, 620px)" }}>
       <div className="shrink-0 flex items-center gap-2 px-4 pt-3 pb-2">
         <span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>
         <div className="flex-1 min-w-0">
@@ -195,7 +195,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
         <Button onClick={close} disabled={!!switching} aria-label={tr("common.close")} className="ios-icon-button"><IClose size={18} /></Button>
       </div>
 
-      <div className="flex-1 scroll-y px-3 pb-4">
+      <div className="flex-1 min-h-0 scroll-y overflow-y-auto px-3 pb-4">
         {stateError && <div role="alert" className="text-[13px] text-danger px-1">
           {stateError}<Button className="min-h-12 px-3 text-primary" onClick={() => readState(true)}>{tr("network.reload")}</Button>
         </div>}
@@ -204,7 +204,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
           <form noValidate onSubmit={event => { event.preventDefault(); saveCustom(); }}>
             <label htmlFor="custom-line-address" className="block text-[14px] text-on mb-2">{tr("network.mirrorUrl")}</label>
             <Input id="custom-line-address" aria-label={tr("network.mirrorUrl")} value={custom} disabled={busyAll}
-              className="min-h-12 w-full min-w-0 text-[14px]" type="url" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
+              className={`min-h-12 w-full min-w-0 ${isMobile ? "text-[16px]" : "text-[14px]"}`} type="url" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
               placeholder="https://mirror.example.com" aria-invalid={!!customError}
               aria-describedby={`custom-line-hint${customError ? " custom-line-error" : ""}`}
               onChange={event => { setCustom(event.target.value); setCustomError(""); }} />
@@ -275,6 +275,6 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   );
 
   return isMobile
-    ? <Sheet open={open} onClose={close} label={tr("network.selectPlaybackLine")}>{body}</Sheet>
+    ? <Sheet open={open} onClose={close} label={tr("network.selectPlaybackLine")} avoidNativeKeyboard>{body}</Sheet>
     : <Modal open={open} onClose={close} label={tr("network.selectPlaybackLine")} width={460}>{body}</Modal>;
 }

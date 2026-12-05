@@ -43,7 +43,10 @@ export default function PlaybackControlSettings() {
   };
 
   return <div className="playback-control-settings">
-    <div className="playback-control-heading text-[13px] text-mut">{tr("settings.onScreenButtons")}</div>
+    <div className="playback-control-heading space-y-0.5">
+      <div className="text-[13px] font-medium text-mut">{tr("settings.onScreenButtons")}</div>
+      <p className="text-[12px] text-dim leading-snug">{tr("settings.hiddenButtonsAvailableInMore")}</p>
+    </div>
     {PLAYBACK_BUTTONS.map(button => {
       const locked = isPlaybackButtonAlwaysVisible(button.id);
       const visible = locked || !hidden.has(button.id);

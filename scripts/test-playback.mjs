@@ -264,17 +264,31 @@ async function gestureChecks(page) {
   assert.equal(await clean(), 'false', 'Center play icon must resume playback without another double tap');
   const start = Date.now();
   await tap();
+  assert.equal(await clean(), 'false', 'First tap defers clean-mode toggle during double-tap window');
   await page.waitForFunction(() => document.querySelector('.player-root')?.dataset.clean === 'true');
   const singleTapMs = Date.now()-start;
-  assert(singleTapMs < 230, 'First tap must update before the old double-tap waiting window');
+  assert(singleTapMs >= 200 && singleTapMs < 1500, `Single tap must settle after DOUBLE_TAP_MS, got ${singleTapMs}ms`);
   await page.waitForTimeout(250);
   await tap();
   await page.waitForFunction(() => document.querySelector('.player-root')?.dataset.clean === 'false');
   await page.waitForTimeout(250);
   const wasPaused = await video.evaluate(v=>v.paused);
+  await page.evaluate(() => {
+    window.__cleanMutations = 0;
+    const root = document.querySelector('.player-root');
+    window.__cleanObserver?.disconnect();
+    window.__cleanObserver = new MutationObserver(() => { window.__cleanMutations += 1; });
+    if (root) window.__cleanObserver.observe(root, { attributes: true, attributeFilter: ['data-clean'] });
+  });
   await tap(); await tap();
   await page.waitForFunction(paused => document.querySelector('video').paused !== paused, wasPaused);
-  assert.equal(await clean(), 'false', 'Double tap restores chrome and toggles playback once');
+  await page.waitForTimeout(260);
+  const cleanMutations = await page.evaluate(() => {
+    window.__cleanObserver?.disconnect();
+    return window.__cleanMutations ?? 0;
+  });
+  assert.equal(cleanMutations, 0, 'Double tap must not flicker HUD/clean mode');
+  assert.equal(await clean(), 'false', 'Double tap keeps chrome visible and toggles playback once');
   await page.evaluate(() => {
     const surface = document.querySelector('video').parentElement.parentElement;
     const bounds = surface.getBoundingClientRect();

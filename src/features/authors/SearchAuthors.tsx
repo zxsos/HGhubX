@@ -70,7 +70,7 @@ export function SearchAuthors({ active }: { active: boolean }) {
     className="mt-4 rounded-(--r-md) bg-s2 p-3.5 a-rise">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IUserF size={15} className="text-primary" />{tr("authors.popularAuthors")}</h2>
-      <Button onClick={() => push({ kind: "authors" })} className="-mr-2 px-2 inline-flex items-center justify-end min-h-9 text-[12px] text-primary font-semibold pressable">{tr("authors.allAuthors2")}</Button>
+      <Button onClick={() => push({ kind: "authors" })} className="-mr-2 px-2 inline-flex items-center justify-end min-h-11 text-[12px] text-primary font-semibold pressable">{tr("authors.allAuthors2")}</Button>
     </div>
     {error && <p role="status" className="mt-2 text-[12px] text-mut break-words">
       {authors?.length ? tr("authors.refreshFailedKeepingLoadedAuthors") : tr("authors.authorsHaventLoaded")}{error}
@@ -83,11 +83,11 @@ export function SearchAuthors({ active }: { active: boolean }) {
     </p>}
     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
       <Button onClick={() => void load(true)} disabled={loading} aria-label={tr("authors.refreshAuthors")}
-        className="-ml-2 px-2 min-h-9 inline-flex items-center gap-1 text-[12px] text-mut pressable">
+        className="-ml-2 px-2 min-h-11 inline-flex items-center gap-1 text-[12px] text-mut pressable">
         {loading ? <Loader className="w-3 h-3" /> : <IRefresh size={13} />}{loading ? tr("common.loading") : tr("common.refresh")}
       </Button>
       {topAuthors.length > BATCH_SIZE && <Button onClick={() => setBatch(value => (value + 1) % batchCount)}
-        className="-mr-2 px-2 min-h-9 inline-flex items-center justify-end text-[12px] text-primary pressable">{tr("authors.shuffle")}</Button>}
+        className="-mr-2 px-2 min-h-11 inline-flex items-center justify-end text-[12px] text-primary pressable">{tr("authors.shuffle")}</Button>}
     </div>
   </Surface>;
 }

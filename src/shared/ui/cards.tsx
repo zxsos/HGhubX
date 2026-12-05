@@ -90,11 +90,11 @@ export function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badge
     <span className="ios-poster-title">{tr("shared.blockedContent")}</span>
     {progress && <span className="ios-poster-subtitle">{progress}</span>}
   </Button>;
-  const hasScore = typeof score === "number" && Number.isFinite(score) && score > 0;
+  const hasScore = !selectionMode && typeof score === "number" && Number.isFinite(score) && score > 0;
   const hasCornerBadges = Boolean(cornerBadges && cornerBadges.length > 0);
   const hasBottomMeta = Boolean(episode || progress);
   return <Button onClick={open} className={className} aria-label={ariaLabel} aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
-    <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}`}>
+    <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}${selectionMode ? " has-selection-badge" : ""}`}>
       <Img src={cover} fallbacks={coverFallbacks} alt="" eager={priority} fetchPriority={fetchPriority} />
       {hasCornerBadges ? (
         <span className="ios-poster-badges">

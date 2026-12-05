@@ -62,7 +62,7 @@
 | `hghubx_swipe_ep_v2` | `hghub_swipe_ep_v2` | 上下划切集的一次性迁移标记 |
 | `hghubx_theme` | `hghub_theme` | `light`/`dark`/`system` |
 | `hghubx_locale` | — | 界面语言偏好（规范 BCP-47 标签，默认 `zh-CN`；升级后本地缺包时保留不清空） |
-| `hghubx_locale_bar_dismissed_v1` | — | 方案 A 底部快捷语言浮岛胶囊已收起标记（主界面／TV 首页生效，清缓存保留不删） |
+| `hghubx_locale_bar_dismissed_v1` | — | 方案 A 底部快捷语言浮岛胶囊已收起标记（桌面端主界面、全端使用协议／首启无源引导页及 TV 首页生效；移动端进入主壳后不再叠加底栏，改由「设置 → 语言」切换；清缓存保留不删） |
 | `hghubx_haptic_v1` | — | 移动端按键与手势震动反馈强度（`off`/`light`/`medium`/`strong`，默认 `medium`） |
 | `hghubx_home_pages_v1` | — | 首页默认流与置顶标签按源记录的已知总页数（供跨页随机采样使用；原值损坏时保留不覆盖） |
 | `hghubx_tags_cache_v1` | — | 全部标签页按 `${sourceId}:${lineEpoch}` 缓存的已过滤非空标签目录（点击刷新强制重探；原值损坏时保留不覆盖） |
@@ -102,7 +102,7 @@
    迁移标记写入 `STORAGE_KEYS.swipeEp` 后才不再改用户后来选择的 `false`。`startupTab`
    只接受 `home`/`search`/`category`/`profile`，缺失或非法回退 `home`；启动时以它初始化
    当前标签页，修改后下次启动生效（#180-1）。「设置 → 通用 → 启动时打开的页面」只显示标题
-   与视频源支持的页面选项（「首页／搜索／分类／我的」），不另加副标题。
+   与视频源支持的页面选项（「首页／搜索／分类／我的」），不另加副标题；移动端对 4–5 档设置选项（启动页、缓存上限、日志上限）使用可折行的 `>=44px` 胶囊组（`SettingsOptionPicker`），桌面端继续保留 `SegmentedControl`。
    `hghubx_app_v1` 中 `enhanceMode`/`enhanceStrength` 与 `hghubx_tv_playback_v1` 中 `pictureEnhancement` 的 UI 开关在 `isLinuxWebKit` 上通过 `isPictureEnhanceSupported()` 隐藏，已写入本地存储的旧偏好值保留不删。
    `idleControlsTransparency` 保存淡化阶段的整数透明百分比（10–90，默认 60），旧记录缺字段时取默认。
    `hiddenPlaybackButtons` 保存全移动端（Android、iOS 与非 PC HarmonyOS）隐藏的画面按钮 ID（[`playbackControls.ts`](../../src/shared/model/playbackControls.ts)），读取与写入时均经 `normalizeHiddenPlaybackButtons` 过滤无效 ID 并强制剔除常驻不可隐藏的 `settings`（「更多」）。旧版本遗留的 `playbackWheel*` 轮盘配置键在 `loadPersist()` 升级读取时静默剥离，不影响其他用户数据与偏好。
@@ -137,7 +137,7 @@
   搜索同时匹配备注和组名；可以按「已置顶」「未分组」或自定义组筛选。筛选和编辑分组共用应用内单选面板，
   手机从底部展开，桌面使用对话框。选项标记当前值，返回或取消不会改值。筛选即时生效，编辑分组只更新草稿，
   点「保存」才写入。每个源最多属于一个组，
-  删除分组只解除归属，不删除源、置顶或备注。置顶、备注和分组在同一源更新、回滚或移除后重新导入时保留，
+  删除分组只解除归属，不删除源、置顶或备注。单个视频源卡片「移除」在删除前弹出二次确认对话框（移除当前正在使用的源时明确警示），移动端卡片 `···` 操作菜单改由嵌套底部操作 `Sheet` 承载（`>=44px` 行高）。置顶、备注和分组在同一源更新、回滚或移除后重新导入时保留，
   不上传账号，不随视频源推送到 TV。更新读取当前值并在写入成功后更新界面；读写失败保留原数据并提示。
 - 视频源检测：[`useSourceChecks.ts`](../../src/features/settings/useSourceChecks.ts) 在标准版面板打开后读取最近结果，
   单次或批次结束时保存完成项。源的版本或安装时间改变后不展示旧结果。只保存结果、计数与归一化失败原因/`reasonCode`（兼容仅有 `reason` 的旧快照），不保存检测地址、

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type CSSProperties, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type CSSProperties, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { fmtTime } from "../../shared/api/api";
@@ -110,6 +110,7 @@ type Props = {
   closePanels: () => void;
   pushPage: (page: PageInput) => void;
   toast: (msg: string, icon?: Toast["icon"], tag?: string) => void;
+  topTools?: ReactNode;
 };
 
 export function FeedPlayerShellChrome({
@@ -121,7 +122,7 @@ export function FeedPlayerShellChrome({
   follows, followPending, post, articleHtml, panel, setPanel, onSeatedDetailChange,
   scrub, barPct, onBarDown, onBarMove, onBarUp,
   pickEp, desktopNext, onNext, lockControls, landscapeVideo = false, enterFs, toggleFull, exitFs,
-  onFollow, openTag, openTagMenu, closePanels, pushPage, toast,
+  onFollow, openTag, openTagMenu, closePanels, pushPage, toast, topTools,
 }: Omit<Props, "clean">) {
   const { capabilities, lineEpoch, platform, hiddenPlaybackButtons } = useStore();
   const isHidden = (button: PlaybackButton) => !isDesktop
@@ -179,17 +180,24 @@ export function FeedPlayerShellChrome({
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
   const edgePad = landscapeStage ? 24 : 16;
-  const fsSafeLeft = rotated ? `calc(var(--sat, 0px) + ${edgePad}px)` : `calc(var(--sal, 0px) + ${edgePad}px)`;
-  const fsSafeRight = rotated ? `calc(var(--sab, 0px) + ${edgePad}px)` : `calc(var(--sar, 0px) + ${edgePad}px)`;
+  const fsSafeLeft = rotated
+    ? `calc(max(var(--sat, 0px), var(--native-sat, 0px), env(safe-area-inset-top, 0px)) + ${edgePad}px)`
+    : `calc(max(var(--sal, 0px), var(--native-sal, 0px), env(safe-area-inset-left, 0px)) + ${edgePad}px)`;
+  const fsSafeRight = rotated
+    ? `calc(max(var(--sab, 0px), var(--native-sab, 0px), env(safe-area-inset-bottom, 0px)) + ${edgePad}px)`
+    : `calc(max(var(--sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px)) + ${edgePad}px)`;
+  const fsHeaderRightEdge = rotated
+    ? "calc(max(var(--sab, 0px), var(--native-sab, 0px), env(safe-area-inset-bottom, 0px)) + 12px)"
+    : "calc(max(var(--sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px)) + 12px)";
   const fsBottomBase = rotated
-    ? "12px"
+    ? "calc(max(var(--sal, 0px), var(--native-sal, 0px), env(safe-area-inset-left, 0px)) + 12px)"
     : vpLandscape
-      ? "max(10px, var(--native-sab, env(safe-area-inset-bottom, 0px)))"
+      ? "max(10px, var(--native-sab, 0px), env(safe-area-inset-bottom, 0px))"
       : "calc(var(--sab, 0px) + 12px)";
   const fsTopBase = rotated
-    ? "10px"
+    ? "calc(max(var(--sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px)) + 6px)"
     : vpLandscape
-      ? "max(8px, var(--native-sat, env(safe-area-inset-top, 0px)))"
+      ? "max(8px, var(--native-sat, 0px), env(safe-area-inset-top, 0px))"
       : "calc(var(--sat, 0px) + 6px)";
   const fsHeaderRightPad = 24 + (hasQuality ? 50 : 0) + (!isHidden("mute") ? 42 : 0) + (hasMedia && !isHidden("lockControls") ? 42 : 0) + 36;
   const fsHeaderRightPadNarrow = 20 + (hasQuality ? 40 : 0) + (!isHidden("mute") ? 36 : 0) + (hasMedia && !isHidden("lockControls") ? 36 : 0) + 32;
@@ -239,34 +247,41 @@ export function FeedPlayerShellChrome({
       {!isDesktop && fs && !idle && (
         <>
           <div className="mobile-idle-chrome mobile-fs-top-scrim" aria-hidden="true" />
-          <div className="mobile-idle-chrome mobile-fs-header"
+          <div className={`mobile-idle-chrome mobile-fs-header${topTools ? " has-inline-tools" : ""}`}
             data-rotated={rotated || undefined}
             style={{
               top: fsTopBase,
               paddingLeft: fsSafeLeft,
-              paddingRight: rotated ? `calc(var(--sab, 0px) + ${fsHeaderRightPad}px)` : `calc(var(--sar, 0px) + ${fsHeaderRightPad}px)`,
+              paddingRight: topTools
+                ? fsHeaderRightEdge
+                : rotated
+                  ? `calc(max(var(--sab, 0px), var(--native-sab, 0px), env(safe-area-inset-bottom, 0px)) + ${fsHeaderRightPad}px)`
+                  : `calc(max(var(--sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px)) + ${fsHeaderRightPad}px)`,
               "--fs-hdr-pad-narrow": `${fsHeaderRightPadNarrow}px`,
             } as CSSProperties}>
-            <Button onClick={exitFs} aria-label={tr("common.back")}
-              className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
-              <IBack size={19} />
-            </Button>
-            <Button type="button" onClick={() => setPanel("detail")}
-              aria-label={meta.title ? tr("feed.viewDetails", meta.title) : tr("feed.videoDetails")}
-              className="mobile-fs-title-btn pressable">
-              <span className="mobile-fs-title">{meta.title}</span>
-            </Button>
-            {kind === "video" && episodes.length > 0 && (
-              capabilities.detail.episodes ? (
-                <Button type="button" onClick={() => setPanel("episodes")}
-                  aria-label={tr("feed.episodesCurrentlyEp", curEp, episodes.length)}
-                  className="mobile-fs-ep-pill mobile-fs-ep-btn pressable">
-                  {tr("feed.epWithValue", curEp, episodes.length)}
-                </Button>
-              ) : (
-                <span className="mobile-fs-ep-pill">{tr("feed.epWithValue", curEp, episodes.length)}</span>
-              )
-            )}
+            <div className="mobile-fs-header-main">
+              <Button onClick={exitFs} aria-label={tr("common.back")}
+                className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
+                <IBack size={19} />
+              </Button>
+              <Button type="button" onClick={() => setPanel("detail")}
+                aria-label={meta.title ? tr("feed.viewDetails", meta.title) : tr("feed.videoDetails")}
+                className="mobile-fs-title-btn pressable">
+                <span className="mobile-fs-title">{meta.title}</span>
+              </Button>
+              {kind === "video" && episodes.length > 0 && (
+                capabilities.detail.episodes ? (
+                  <Button type="button" onClick={() => setPanel("episodes")}
+                    aria-label={tr("feed.episodesCurrentlyEp", curEp, episodes.length)}
+                    className="mobile-fs-ep-pill mobile-fs-ep-btn pressable">
+                    <span className="truncate">{tr("feed.epWithValue", curEp, episodes.length)}</span>
+                  </Button>
+                ) : (
+                  <span className="mobile-fs-ep-pill">{tr("feed.epWithValue", curEp, episodes.length)}</span>
+                )
+              )}
+            </div>
+            {topTools}
           </div>
           <div className="mobile-idle-chrome mobile-fs-bottom-scrim" aria-hidden="true" />
         </>
@@ -284,7 +299,7 @@ export function FeedPlayerShellChrome({
             transition: "bottom .2s cubic-bezier(.2,0,0,1), opacity .25s ease",
           }}>
           <div ref={barRef} data-seek-bar data-scrubbing={scrubbing || undefined} className="relative h-full" style={{ touchAction: "none" }}
-            onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={(e) => onBarUp(e, false)} onPointerCancel={(e) => onBarUp(e, true)}>
+            onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={(e) => onBarUp(e, false)} onPointerCancel={(e) => onBarUp(e, true)} onLostPointerCapture={(e) => onBarUp(e, true)}>
             <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 rounded-full overflow-hidden"
               style={{
                 height: scrubbing ? 7 : 3,
@@ -340,13 +355,20 @@ export function FeedPlayerShellChrome({
                 <INext size={16} />
               </Button>
             )}
-            <PlaybackTime clock={playbackClock} duration={duration} padMinutes className="mobile-fs-time shrink-0 text-[12px] font-semibold hg-ink-2 tabular-nums" />
+            <PlaybackTime clock={playbackClock} duration={duration} padMinutes className="mobile-fs-time flex-1 min-w-0 truncate text-[12px] font-semibold hg-ink-2 tabular-nums" />
             <div className="ml-auto flex items-center gap-2 shrink-0">
               {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && !isHidden("episodePicker") && (
-                <Button onClick={() => setPanel("episodes")} aria-label={tr("common.episodes")}
-                  className="mobile-fs-pill hg-chip shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[12.5px] font-semibold hg-ink-2 pressable">
-                  <IList size={15} /><span>{tr("common.episodes")}</span>
-                </Button>
+                landscapeStage ? (
+                  <Button onClick={() => setPanel("episodes")} aria-label={tr("common.episodes")}
+                    className="mobile-fs-pill hg-chip shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[12.5px] font-semibold hg-ink-2 pressable">
+                    <IList size={15} /><span>{tr("common.episodes")}</span>
+                  </Button>
+                ) : (
+                  <Button onClick={() => setPanel("episodes")} aria-label={tr("common.episodes")} title={tr("common.episodes")}
+                    className="mobile-fs-btn mobile-fs-ep-icon hg-chip shrink-0 rounded-full flex items-center justify-center pressable">
+                    <IList size={17} />
+                  </Button>
+                )
               )}
               {!isHidden("rate") && <Button
                 aria-label={tr("feed.switchSpeedCurrentX", effRate)}
@@ -564,7 +586,7 @@ export function FeedPlayerShellChrome({
 }
 
 export function FeedMobileTopTools({
-  isDesktop, controlsLocked, active, fs, idle, rotated, vpLandscape = false, clean,
+  isDesktop, controlsLocked, active, fs, idle, rotated, vpLandscape = false, clean, inline = false,
   currentQuality, onToggleQuality, muted = false, onToggleMuted, onLock, onOpenMore,
   playbackDisabled = false, searchLabel, onSearch,
 }: {
@@ -576,6 +598,7 @@ export function FeedMobileTopTools({
   rotated: boolean;
   vpLandscape?: boolean;
   clean: boolean;
+  inline?: boolean;
   currentQuality: "HD" | "SD" | null;
   onToggleQuality?: () => void;
   muted?: boolean;
@@ -594,17 +617,19 @@ export function FeedMobileTopTools({
   const showFsLock = fs && !!onLock && !isHidden("lockControls");
   const showFsMore = fs && !!onOpenMore;
   return (
-    <div className={`mobile-idle-chrome feed-mobile-top-tools absolute z-40 flex items-center ${fs ? "gap-1.5" : "gap-2"}`}
+    <div className={`${inline ? "feed-mobile-top-tools is-inline shrink-0 pointer-events-auto" : "mobile-idle-chrome feed-mobile-top-tools absolute z-40"} flex items-center ${fs ? "gap-1.5" : "gap-2"}`}
       data-rotated={rotated || undefined}
-      style={{
+      style={inline ? undefined : {
         top: rotated
-          ? 12
+          ? "calc(max(var(--sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px)) + 8px)"
           : fs && vpLandscape
-            ? "max(10px, var(--native-sat, env(safe-area-inset-top, 0px)))"
+            ? "max(10px, var(--native-sat, 0px), env(safe-area-inset-top, 0px))"
             : fs
               ? "calc(var(--sat, 0px) + 8px)"
               : "calc(var(--sat, 0px) + 6px)",
-        right: rotated ? "calc(var(--sab, 0px) + 12px)" : "calc(var(--sar, 0px) + 12px)",
+        right: rotated
+          ? "calc(max(var(--sab, 0px), var(--native-sab, 0px), env(safe-area-inset-bottom, 0px)) + 12px)"
+          : "calc(max(var(--sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px)) + 12px)",
       }}>
       {onSearch && !fs && <Button type="button" aria-label={searchLabel ?? tr("common.search")} onClick={onSearch} className="feed-context-search pressable">
         <ISearch size={14} /><span>{searchLabel ?? tr("common.search")}</span>
@@ -618,7 +643,7 @@ export function FeedMobileTopTools({
           {currentQuality}
         </Button>
       ) : (
-        <span className="feed-current-quality" aria-label={tr("feed.currentQuality", currentQuality === "HD" ? tr("feed.hd") : tr("feed.sd"))}>{currentQuality}</span>
+        <span className="feed-current-quality is-static" aria-label={tr("feed.currentQuality", currentQuality === "HD" ? tr("feed.hd") : tr("feed.sd"))}>{currentQuality}</span>
       ))}
       {showFsMute && (
         <Button type="button" disabled={playbackDisabled}

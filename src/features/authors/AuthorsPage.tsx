@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../../shared/api/api";
+import { api, fmt } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
-import { IBack, IHeart, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
+import { IBack, IHeart, IHeartF, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
+import { triggerHaptic } from "../../shared/lib/haptics";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { AuthorChip } from "./AuthorChip";
 import { useAuthorFollow } from "./useAuthorFollow";
@@ -23,12 +24,13 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [searching, setSearching] = useState(false);
+  const [followEditing, setFollowEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
-  useEffect(() => { setFilterQuery(""); }, [cacheKey]);
+  useEffect(() => { setFilterQuery(""); setFollowEditing(false); }, [cacheKey]);
 
   const accept = useCallback((directory: AuthorDirectory) => {
     setSupported(directory.supported);
@@ -90,6 +92,26 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
 
   const openAuthor = (author: AuthorItem) => push({ kind: "user", id: author.id, name: author.name });
   const isFollowing = (id: number) => follows.includes(id);
+  const renderAuthorChip = (author: AuthorItem, { showFollowers = true, highlight = true }: { showFollowers?: boolean; highlight?: boolean } = {}) => {
+    const followed = isFollowing(author.id);
+    if (!followEditing) {
+      return <AuthorChip key={author.id} author={author} followed={followed} showFollowers={showFollowers} highlight={highlight}
+        busy={busyId === author.id} onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />;
+    }
+    return (
+      <Button key={author.id} type="button"
+        disabled={busyId === author.id}
+        aria-pressed={followed}
+        aria-label={followed ? tr("authors.longPressToUnfollowAuthor", author.name) : tr("authors.longPressToFollowAuthor", author.name)}
+        data-author-id={author.id} data-following={highlight && followed ? "true" : undefined}
+        onClick={() => { triggerHaptic("tap"); void toggleFollow(author); }}
+        className="ios-filter-pill tag-pin-pill max-w-full min-w-0 gap-1.5 text-left">
+        {followed ? <IHeartF size={12} aria-hidden="true" className="shrink-0 text-primary" /> : <IHeart size={12} aria-hidden="true" className="shrink-0 text-mut" />}
+        <span className="min-w-0 whitespace-normal break-words text-on/95">{author.name}</span>
+        {showFollowers && author.followers > 0 && <span aria-label={tr("authors.followers", fmt(author.followers))} className="shrink-0 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-dim tabular-nums"><IUserF size={11} className="text-primary/85" />{fmt(author.followers)}</span>}
+      </Button>
+    );
+  };
   const normalizedFilter = filterQuery.trim().toLowerCase();
   const filterTokens = useMemo(
     () => (normalizedFilter ? normalizedFilter.split(/\s+/).filter(Boolean) : []),
@@ -137,19 +159,33 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
           />
         </div>
       ) : null}
+      {canAuthors && supported && authors?.length && filterActive && followEditing ? (
+        <div className="mb-3 flex items-center justify-between gap-2 px-1">
+          <span className="text-[12.5px] font-semibold text-primary">{tr("authors.followedAuthors")}</span>
+          <Button type="button" onClick={() => setFollowEditing(false)}
+            className="min-h-11 px-3 rounded-full text-[12.5px] font-semibold text-primary pressable">
+            {tr("common.done")}
+          </Button>
+        </div>
+      ) : null}
       {canAuthors && supported && authors?.length && !filterActive ? <Surface data-followed-board aria-label={tr("authors.followedAuthors")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("authors.followedAuthors")}</h2>
-          <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("account.creators", follows.length)}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("account.creators", follows.length)}</span>
+            <Button type="button" aria-pressed={followEditing} onClick={() => setFollowEditing(v => !v)}
+              className="min-h-11 px-2.5 -mr-1.5 inline-flex items-center rounded-full text-[12.5px] font-semibold text-primary pressable">
+              {followEditing ? tr("common.done") : tr("account.manage")}
+            </Button>
+          </div>
         </div>
         <p className="mt-1 text-[12px] leading-relaxed text-mut">{follows.length ? tr("authors.longPressAnAuthorToFollow") : tr("authors.longPressAnAuthorBelowTo")}</p>
         {followedAuthors.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
-          {followedAuthors.map(author => <AuthorChip key={author.id} author={author} followed showFollowers={false} highlight={false}
-            busy={busyId === author.id} onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
+          {followedAuthors.map(author => renderAuthorChip(author, { showFollowers: false, highlight: false }))}
         </div>}
       </Surface> : null}
       {!canAuthors || !supported ? (
-        <Empty icon={<IUserF size={26} />} title={tr("authors.currentSourceDoesNotSupportThe")} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.currentSourceDoesNotSupportThe")} action={tr("common.back")} onAction={onBack} />
       ) : loading && !authors ? (
         <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
       ) : error && !authors ? (
@@ -171,13 +207,12 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
               </span>
             </div>
             <div className={`mt-3 flex flex-wrap gap-2 ${wide ? "max-w-4xl" : ""}`}>
-              {filteredAuthors.map(author => <AuthorChip key={author.id} author={author} followed={isFollowing(author.id)} busy={busyId === author.id}
-                onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
+              {filteredAuthors.map(author => renderAuthorChip(author))}
             </div>
           </Surface>
         )
       ) : (
-        <Empty icon={<IUserF size={26} />} title={tr("authors.noAuthorsYet")} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.noAuthorsYet")} action={tr("common.refresh")} onAction={() => void load(true)} />
       )}
       {wide && <div className="h-2" />}
     </div>

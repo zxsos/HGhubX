@@ -38,7 +38,7 @@ function extractUpdateSummary(notes?: string): string {
 
 export default function AppUpdatePrompt({ suppressed = false }: { suppressed?: boolean }) {
   useLocale();
-  const { toast } = useStore();
+  const { toast, stack } = useStore();
   const info = useAppUpdate();
   const visible = useAppUpdatePromptVisible();
   const dialogOpen = useAppUpdateDialog() !== null;
@@ -46,6 +46,7 @@ export default function AppUpdatePrompt({ suppressed = false }: { suppressed?: b
   if (suppressed || !visible || !info || dialogOpen) return null;
 
   const currentInfo = info;
+  const onSubpage = stack.length > 0;
   const summary = extractUpdateSummary(currentInfo.notes) || tr("update.newVersionAvailableTapToView");
   const sizeLabel = formatAssetSize(currentInfo.asset?.size);
 
@@ -60,7 +61,7 @@ export default function AppUpdatePrompt({ suppressed = false }: { suppressed?: b
 
   if (isMobile) {
     return (
-      <div className="hg-upd-prompt-mobile-wrap">
+      <div className="hg-upd-prompt-mobile-wrap" data-subpage={onSubpage ? "true" : undefined}>
         <aside className="hg-upd-prompt hg-upd-prompt-mobile" role="region" aria-label={tr("update.appUpdateNotification")}>
           <div className="hg-upd-prompt-top">
             <div className="hg-upd-prompt-logo">

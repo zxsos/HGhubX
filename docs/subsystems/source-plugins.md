@@ -56,7 +56,7 @@
 8. **多端快捷切源与原地恢复弹层**：
    - 当运行环境支持视频源插件（`sourceStateStatus === "ready"` / TV `sourceState !== "unsupported"`）时，支持直接呼出轻量级「切换视频源」面板（一键切换并关闭，底部提供「管理视频源」直达完整管理页）；当已安装源超过 6 个时自动展示搜索框与分组筛选胶囊，并直接读取已持久化的 `hghubx_source_checks_v1` 展示健康状态点（打开时不发起网络探测）：
    - 桌面端（Windows／macOS／Linux）：侧栏顶部常驻当前视频源胶囊（即使 `capabilities.home === false` 也可见），支持单击、`Ctrl/Cmd+Shift+S` 全局切换（输入框内忽略）以及长按／右键侧栏「首页」（及键盘聚焦按 `ContextMenu`／`Shift+F10`），弹出居中 `Modal`；
-   - 移动端（Android／iOS／HarmonyOS／iPhone Duo 含侧栏）：「搜索」顶栏、首页错误／空态及无首页无搜索源的顶部条展示当前视频源胶囊（不干扰视频流画面），长按「首页」约 420 ms（滑动超过 10 px 或触发底栏横划即取消）仍可呼出底部 `Sheet`；
+   - 移动端（Android／iOS／HarmonyOS／iPhone Duo 含侧栏）：「搜索」「分类」「我的」顶栏、首页错误／空态及无首页无搜索源的顶部条展示当前视频源胶囊（不干扰视频流画面），长按「首页」约 420 ms（滑动超过 10 px 或触发底栏横划即取消）仍可呼出底部 `Sheet`；
    - 原地故障恢复：标准版根部通过 [quickOverlays.ts](../../src/shared/model/quickOverlays.ts) 按需懒加载挂载 `LinePicker`、`ProxySettingsOverlay` 与 `SourceQuickSwitcher`，打开时使底层页面 `inert` 并暂停播放、关闭不弹栈；首页加载失败、Feed 与内嵌播放器报错页在「重试」下方按实际能力展示「切换线路」「切换视频源」「代理设置」，播放设置面板在 `capabilities.lines` 为真时同步提供「切换线路」快捷项；
    - Android TV：遥控器聚焦侧栏「首页」时按住确认键（OK／Enter 约 500 ms，短按松手仍正常回首页）或按菜单键（`ContextMenu`／`F2`／Android `KEYCODE_MENU`），亦兼容飞鼠／鼠标长按与右键，弹出 `TvModal` 并可通过「管理视频源」直达「设置 → 视频源」。
 

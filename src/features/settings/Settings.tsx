@@ -37,6 +37,51 @@ import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./s
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 
+/** On narrow mobile phones, 4–5 option labels like "Categories" or "Unlimited" clip inside equal-width segmented tracks; use wrapping 44px filter pills instead. */
+function SettingsOptionPicker({
+  ariaLabel,
+  activeIndex,
+  options,
+}: {
+  ariaLabel: string;
+  activeIndex: number;
+  options: readonly { key: string | number; label: string; active: boolean; disabled?: boolean; onSelect: () => void }[];
+}) {
+  if (isMobile) {
+    return (
+      <div role="group" aria-label={ariaLabel} className="w-full flex flex-wrap gap-2">
+        {options.map((opt) => (
+          <Button
+            key={opt.key}
+            type="button"
+            disabled={opt.disabled}
+            aria-pressed={opt.active}
+            onClick={opt.onSelect}
+            className="ios-filter-pill is-toolbar-action min-h-11 px-3.5 text-[13px] whitespace-nowrap"
+          >
+            {opt.label}
+          </Button>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <SegmentedControl className="w-full" aria-label={ariaLabel} activeIndex={activeIndex}>
+      {options.map((opt) => (
+        <Button
+          key={opt.key}
+          type="button"
+          disabled={opt.disabled}
+          aria-pressed={opt.active}
+          onClick={opt.onSelect}
+        >
+          {opt.label}
+        </Button>
+      ))}
+    </SegmentedControl>
+  );
+}
+
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, wide, initialSection }: { onBack: () => void; wide: boolean; initialSection?: "内容偏好" }) {
   const localeCatalog = useLocaleCatalog();
@@ -412,11 +457,16 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{tr("settings.startupPage")}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("settings.startupPage")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
-                {startupTabs.map(([value, label]) => (
-                  <Button key={value} type="button" aria-pressed={startupTab === value} onClick={() => setStartupTab(value)}>{label}</Button>
-                ))}
-              </SegmentedControl>
+              <SettingsOptionPicker
+                ariaLabel={tr("settings.startupPage")}
+                activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}
+                options={startupTabs.map(([value, label]) => ({
+                  key: value,
+                  label,
+                  active: startupTab === value,
+                  onSelect: () => setStartupTab(value),
+                }))}
+              />
             </div>
           </>)}
 
@@ -561,27 +611,29 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                   ? tr("settings.noCacheSizeLimitRecommendedWhen")
                   : tr("settings.evictsOldestCacheAbove", formatCacheLimitLabel(cacheLimitMb))}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("settings.cacheLimit")}
-                activeIndex={CACHE_LIMIT_TIERS.indexOf(cacheLimitMb as typeof CACHE_LIMIT_TIERS[number])}>
-                {CACHE_LIMIT_TIERS.map((mb) => (
-                  <Button key={mb} type="button" disabled={cacheSavingLimit} aria-pressed={cacheLimitMb === mb}
-                    onClick={() => {
-                      if (cacheSavingLimit || cacheLimitMb === mb) return;
-                      setCacheSavingLimit(true);
-                      void api.setCacheLimit(mb)
-                        .then((next) => {
-                          setCacheInfo(next);
-                          toast(mb === 0
-                            ? tr("settings.cacheLimitSetToUnlimited")
-                            : tr("settings.cacheLimitSetTo", formatCacheLimitLabel(mb)), "ok");
-                        })
-                        .catch((e) => toast(e instanceof Error ? e.message : tr("settings.failedToSavePleaseRetry"), "info"))
-                        .finally(() => setCacheSavingLimit(false));
-                    }}>
-                    {formatCacheLimitLabel(mb)}
-                  </Button>
-                ))}
-              </SegmentedControl>
+              <SettingsOptionPicker
+                ariaLabel={tr("settings.cacheLimit")}
+                activeIndex={CACHE_LIMIT_TIERS.indexOf(cacheLimitMb as typeof CACHE_LIMIT_TIERS[number])}
+                options={CACHE_LIMIT_TIERS.map((mb) => ({
+                  key: mb,
+                  label: formatCacheLimitLabel(mb),
+                  active: cacheLimitMb === mb,
+                  disabled: cacheSavingLimit,
+                  onSelect: () => {
+                    if (cacheSavingLimit || cacheLimitMb === mb) return;
+                    setCacheSavingLimit(true);
+                    void api.setCacheLimit(mb)
+                      .then((next) => {
+                        setCacheInfo(next);
+                        toast(mb === 0
+                          ? tr("settings.cacheLimitSetToUnlimited")
+                          : tr("settings.cacheLimitSetTo", formatCacheLimitLabel(mb)), "ok");
+                      })
+                      .catch((e) => toast(e instanceof Error ? e.message : tr("settings.failedToSavePleaseRetry"), "info"))
+                      .finally(() => setCacheSavingLimit(false));
+                  },
+                }))}
+              />
             </div>
             <Button onClick={() => { setClearError(""); void readCache(); setClearOpen(true); }} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IBroom size={16} /></span>
@@ -681,26 +733,28 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                   ? tr("settings.noLogSizeCapBestWhen")
                   : tr("settings.olderLogsRotateAutomaticallyPast", formatCacheLimitLabel(logLimitMb))}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("settings.logLimit")}
-                activeIndex={LOG_LIMIT_TIERS.indexOf(logLimitMb as typeof LOG_LIMIT_TIERS[number])}>
-                {LOG_LIMIT_TIERS.map((mb) => (
-                  <Button key={mb} type="button" disabled={!playbackLog.ready || playbackLog.pending || logSavingLimit} aria-pressed={logLimitMb === mb}
-                    onClick={() => {
-                      if (!playbackLog.ready || playbackLog.pending || logSavingLimit || logLimitMb === mb) return;
-                      setLogSavingLimit(true);
-                      void setPlaybackLogLimit(mb)
-                        .then(() => {
-                          toast(mb === 0
-                            ? tr("settings.logLimitSetToUnlimited")
-                            : tr("settings.logLimitSetTo", formatCacheLimitLabel(mb)), "ok");
-                        })
-                        .catch((e) => toast(e instanceof Error && e.message ? trDynamic(e.message) : tr("settings.failedToSavePleaseRetry"), "info"))
-                        .finally(() => setLogSavingLimit(false));
-                    }}>
-                    {formatCacheLimitLabel(mb)}
-                  </Button>
-                ))}
-              </SegmentedControl>
+              <SettingsOptionPicker
+                ariaLabel={tr("settings.logLimit")}
+                activeIndex={LOG_LIMIT_TIERS.indexOf(logLimitMb as typeof LOG_LIMIT_TIERS[number])}
+                options={LOG_LIMIT_TIERS.map((mb) => ({
+                  key: mb,
+                  label: formatCacheLimitLabel(mb),
+                  active: logLimitMb === mb,
+                  disabled: !playbackLog.ready || playbackLog.pending || logSavingLimit,
+                  onSelect: () => {
+                    if (!playbackLog.ready || playbackLog.pending || logSavingLimit || logLimitMb === mb) return;
+                    setLogSavingLimit(true);
+                    void setPlaybackLogLimit(mb)
+                      .then(() => {
+                        toast(mb === 0
+                          ? tr("settings.logLimitSetToUnlimited")
+                          : tr("settings.logLimitSetTo", formatCacheLimitLabel(mb)), "ok");
+                      })
+                      .catch((e) => toast(e instanceof Error && e.message ? trDynamic(e.message) : tr("settings.failedToSavePleaseRetry"), "info"))
+                      .finally(() => setLogSavingLimit(false));
+                  },
+                }))}
+              />
             </div>
             <Button disabled={!playbackLog.ready || playbackLog.pending || clearingLog}
               onClick={() => { setClearLogError(""); void refreshPlaybackLogStatus(); setClearLogOpen(true); }}
@@ -785,7 +839,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               try { await copyText(diagReport); toast(tr("settings.networkDiagnosticReportCopied"), "ok"); setDiagReport(null); }
               catch { toast(tr("settings.copyFailedPleaseSelectTheReport"), "info"); }
               finally { setCopyingReport(false); }
-            }} className="flex-1 min-h-11">{copyingReport ? tr("settings.copying") : tr("settings.copyReport")}</Button>
+            }} className="flex-1 min-h-11 px-4">{copyingReport ? tr("settings.copying") : tr("settings.copyReport")}</Button>
           </div>
         </div>
       </Modal>
@@ -826,7 +880,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               } catch (error) {
                 setClearError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
               } finally { clearBusy.current = false; setClearing(false); }
-            }} className="flex-1 min-h-11 font-semibold">
+            }} className="flex-1 min-h-11 px-4 font-semibold">
               {clearing ? tr("settings.clearing") : tr("settings.clearNow")}
             </Button>
           </div>
@@ -860,7 +914,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               } catch (error) {
                 setClearLogError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
               } finally { clearLogBusy.current = false; setClearingLog(false); }
-            }} className="flex-1 min-h-11 font-semibold">
+            }} className="flex-1 min-h-11 px-4 font-semibold">
               {clearingLog ? tr("settings.clearing") : tr("settings.clearNow")}
             </Button>
           </div>

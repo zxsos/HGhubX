@@ -1,7 +1,7 @@
 import { Button, Form, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { fmt } from "../../shared/api/api";
+import { fmt, isMobile } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { MediaCard, Masonry } from "../../shared/ui/cards";
@@ -15,6 +15,15 @@ import { useDialogFocusTrap } from "../../shared/ui/ios/dialogFocus";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
+
+const SEARCH_COUNT_SENTINEL = "\x1e__HG_COUNT__\x1e";
+function renderSearchLoadedSummary(keyword: string, count: number, total: number | null, kindLabel: string) {
+  const countText = `${count}${total !== null ? ` / ${total}` : ""}`;
+  const template = tr("search.loadedSummary", keyword, SEARCH_COUNT_SENTINEL, kindLabel);
+  const parts = template.split(SEARCH_COUNT_SENTINEL);
+  if (parts.length !== 2) return tr("search.loadedSummary", keyword, countText, kindLabel);
+  return <>{parts[0]}<span className="text-primary font-bold tabular-nums">{countText}</span>{parts[1]}</>;
+}
 
 function isEditableNode(el: HTMLElement | null): boolean {
   if (!el) return false;
@@ -132,7 +141,7 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
   return (
     <div ref={rootRef} role="dialog" aria-modal="true" aria-label={tr("search.search", label)} tabIndex={-1}
       onKeyDown={event => event.stopPropagation()}
-      className="ios-page ios-inplace-search absolute inset-0 z-30 bg-bg flex flex-col outline-none">
+      className="ios-page ios-inplace-search absolute inset-0 z-50 bg-bg flex flex-col outline-none">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
           <Button onClick={onClose} className="ios-nav-btn" aria-label={tr("search.exitSearch")}><IBack size={20} /></Button>
@@ -146,7 +155,7 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
                 if (!next && submitted) { setSubmitted(""); results.clear(); }
               }}
               placeholder={tr("search.searchWithValue", label)}
-              className="flex-1 min-w-0 bg-transparent text-[14px] text-on placeholder-dim outline-none" />
+              className={`flex-1 min-w-0 bg-transparent ${isMobile ? "text-[16px]" : "text-[16px] sm:text-[14px]"} text-on placeholder-dim outline-none`} />
             {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => { results.clear(); setQ(""); setSubmitted(""); inputRef.current?.focus(); }} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
           </Form>
         </div>
@@ -162,10 +171,10 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
         ) : <>
           <div role="status" aria-live="polite" className="text-[12px] text-mut mb-2.5">
             {loading && <span className="block">{request?.page === 1 ? tr("search.searchingWithValue", submitted) : tr("search.loadingMore")}</span>}
-            {result && <>「{result.keyword}{tr("search.loaded")}{" "}<span className="text-primary font-bold">{count}{result.total !== null ? ` / ${result.total}` : ""}</span>{" "}{tr("search.items")}{label}</>}
+            {result && renderSearchLoadedSummary(result.keyword, count, result.total, label)}
           </div>
           {error && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-            <span>「{submitted}」{request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed")}：{error}</span>
+            <span>{tr("search.failedSummary", submitted, request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed"), error)}</span>
             <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
           </div>}
           <section aria-label={tr("search.sectionSearchResults")} aria-busy={loading}>
@@ -180,7 +189,12 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
             </> : loading ? <div className="flex justify-center py-12"><Loader label={tr("search.searching")} className="w-8 h-8 spinner" /></div>
               : !error && <Empty icon={<ISearch size={26} />}
                 title={result && result.page < result.pages ? tr("search.noMatchingItemsInLoadedPages") : tr("search.noMatchingContentFound")}
-                sub={result && result.page < result.pages ? tr("search.loadMoreToCheckLaterSearch") : tr("search.tryAnotherKeyword")} />}
+                sub={result && result.page < result.pages ? tr("search.loadMoreToCheckLaterSearch") : tr("search.tryAnotherKeyword")}
+                action={result && result.page < result.pages ? tr("common.loadMore") : tr("common.clearSearch")}
+                onAction={() => {
+                  if (result && result.page < result.pages) results.loadMore(true);
+                  else { results.clear(); setQ(""); setSubmitted(""); inputRef.current?.focus(); }
+                }} />}
             <div ref={sentinelRef} className="h-6" aria-hidden="true" />
             {result && <div className="flex justify-center py-4">
               {loading && count > 0 ? <Loader label={tr("search.updatingSearchResults")} className="w-6 h-6 spinner" />

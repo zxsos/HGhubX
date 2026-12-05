@@ -1,7 +1,7 @@
 import { Button, Input } from "../../shared/ui/ios/controls";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fmtTime } from "../../shared/api/api";
+import { fmtTime, isMobile } from "../../shared/api/api";
 import { BufferingIndicator } from "./BufferingIndicator";
 import { useSeekInput } from "./useSeekInput";
 import PlaybackLock from "./PlaybackLock";
@@ -68,10 +68,14 @@ export default function Player({
   useEffect(() => clearWaitingTimer, []);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  useEffect(() => { setTime(0); setDuration(0); }, [src]);
+  const [controlsHidden, setControlsHidden] = useState(false);
+  useEffect(() => { setTime(0); setDuration(0); setControlsHidden(false); }, [src]);
   const [rate, setRate] = useState(1);
   const [errMsg, setErrMsg] = useState<string>("");
   const [controlsLocked, setControlsLocked] = useState(false);
+  useEffect(() => {
+    if (!playing || waiting || errMsg || !active || controlsLocked) setControlsHidden(false);
+  }, [playing, waiting, errMsg, active, controlsLocked]);
 
   const seek = useSeekInput({
     time, duration, enabled: active && !controlsLocked, resetKey: src,
@@ -175,11 +179,19 @@ export default function Player({
   }, [active, controlsLocked, wrapRef]);
 
   const pct = duration > 0 ? (seek.time / duration) * 100 : 0;
+  const hideInlineControls = isMobile && controls && controlsHidden && playing && !waiting && !errMsg && !seek.scrubbing && !controlsLocked;
+  const onSurfaceClick = () => {
+    if (isMobile && controls && playing) {
+      setControlsHidden((hidden) => !hidden);
+      return;
+    }
+    toggle();
+  };
 
   return (
     <div ref={slotRef} className={`post-player-slot ${className}`}>
       {createPortal(<div ref={wrapRef} className="post-player relative bg-black overflow-hidden"
-        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={seek.scrubbing || undefined}>
+        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={seek.scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}>
         <div className="absolute inset-0" inert={controlsLocked}>
           <VideoSurface
             ref={surfaceRef}
@@ -196,7 +208,7 @@ export default function Player({
             ambientGlow={ambientGlow}
             balanceVolume={balanceVolume}
             diagnosticContext={{ view: "post_detail", ...diagnosticContext }}
-            onClick={toggle}
+            onClick={onSurfaceClick}
             onTime={setTime}
             onDuration={setDuration}
             onPlay={() => { setPlaying(true); onTogglePlay?.(true); }}
@@ -235,7 +247,8 @@ export default function Player({
           )}
 
           {controls && !controlsLocked && (
-            <div className="player-inline-controls" role="group" aria-label={tr("feed.playbackControls")}>
+            <div className="player-inline-controls" role="group" aria-label={tr("feed.playbackControls")}
+              inert={hideInlineControls || undefined} aria-hidden={hideInlineControls || undefined}>
               <div className="post-player-seek-row">
                 <div className="post-player-seek-wrap">
                   {seek.scrubbing && (
@@ -266,7 +279,7 @@ export default function Player({
             </div>
           )}
         </div>
-        {controlsLocked && <PlaybackLock active={active} onUnlock={() => setControlsLocked(false)} />}
+        {controlsLocked && <PlaybackLock active={active} immersive={full} onUnlock={() => setControlsLocked(false)} />}
       </div>, host)}
     </div>
   );

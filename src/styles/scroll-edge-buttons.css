@@ -29,7 +29,8 @@
 /* Compact mobile TabBar in short landscape */
 @media (max-height: 500px) and (orientation: landscape) {
   :is(.plat-android, .plat-harmony, .plat-ios) .ios-tab-active .scroll-edge-controls[data-inset="tab"] {
-    bottom: calc(max(6px, var(--native-sab, var(--sab, 0px))) + 66px);
+    bottom: calc(var(--native-sab, 0px) + 72px);
+    bottom: calc(max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), 6px) + 66px);
   }
 }
 

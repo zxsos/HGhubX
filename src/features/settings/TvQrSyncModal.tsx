@@ -31,7 +31,7 @@ function notifySourceChanged() {
 
 function defaultPhoneName() {
   if (platform === "ios") return "iPhone";
-  if (platform === "android") return "Android 手机";
+  if (platform === "android") return tr("tvSync.androidPhone");
   if (platform === "harmony") return "HarmonyOS";
   if (platform === "macos") return "Mac";
   if (platform === "windows") return "Windows";
@@ -643,6 +643,7 @@ export default function TvQrSyncModal({
         aria-modal="true"
         aria-label={tr("account.scanQr")}
         className="tv-sync-camera fixed inset-0 z-[290] bg-black text-white flex flex-col select-none"
+        style={{ paddingBottom: "max(16px, var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), var(--native-ime-overlap, 0px))" }}
       >
         {fileInput}
         <video
@@ -656,7 +657,7 @@ export default function TvQrSyncModal({
         {/* Top bar */}
         <div
           className="relative z-10 flex items-center justify-between gap-3 px-4 pb-3"
-          style={{ paddingTop: "max(14px, var(--native-sat, env(safe-area-inset-top, 0px)))" }}
+          style={{ paddingTop: "max(14px, var(--native-sat, 0px), env(safe-area-inset-top, 0px))" }}
         >
           <Button onClick={handleClose} disabled={isBusy} aria-label={tr("common.close")} className="ios-icon-button">
             <IClose size={18} />
@@ -691,7 +692,7 @@ export default function TvQrSyncModal({
         </div>
 
         {/* Center viewport */}
-        <div className="relative z-10 flex-1 flex items-center justify-center px-6" onClick={triggerTapFocus}>
+        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto flex items-center justify-center px-6" onClick={triggerTapFocus}>
           {focusPulse && (
             <span
               aria-hidden
@@ -739,6 +740,7 @@ export default function TvQrSyncModal({
             <div className="w-full max-w-[340px] rounded-2xl bg-black/80 backdrop-blur-xl border border-white/15 p-4 space-y-3">
               <Input
                 aria-label={tr("common.importSource")}
+                placeholder={tr("tvSync.manualInputPlaceholder")}
                 value={manualText}
                 onChange={(e) => setManualText(e.target.value)}
                 className="tv-sync-input"
@@ -817,10 +819,7 @@ export default function TvQrSyncModal({
         </div>
 
         {/* Bottom LAN discovery tray */}
-        <div
-          className="relative z-10 mx-auto w-full max-w-[480px] px-4 pt-2"
-          style={{ paddingBottom: "max(16px, var(--native-sab, env(safe-area-inset-bottom, 0px)))" }}
-        >
+        <div className="relative z-10 shrink-0 mx-auto w-full max-w-[480px] px-4 pt-2">
           <div className="rounded-2xl bg-black/70 backdrop-blur-xl border border-white/12 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-semibold text-white/80">{tr("tvSync.tvsOnSameWiFi")}</span>
@@ -886,7 +885,7 @@ export default function TvQrSyncModal({
 
   // "hub" view: Paired & discovered TVs inside Settings Sheet/Modal
   const hubBody = (
-    <div className="flex flex-col min-h-0 max-h-[82dvh]">
+    <div data-sheet-body="" className={`flex flex-col min-h-0 ${isMobile ? "max-h-full" : "max-h-[82dvh]"}`}>
       {fileInput}
       <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3.5 border-b border-s3">
         <div className="flex items-center gap-2 min-w-0">
@@ -901,7 +900,7 @@ export default function TvQrSyncModal({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 scroll-y p-4 space-y-3">
+      <div className="flex-1 min-h-0 scroll-y overflow-y-auto p-4 space-y-3">
         {codeTarget && (
           <Surface className="rounded-(--r-md) bg-s2 p-3.5 space-y-2.5">
             <div className="text-[13px] font-semibold text-on">{tr("tvSync.enter4DigitPinOn", codeTarget.name)}</div>
@@ -990,6 +989,6 @@ export default function TvQrSyncModal({
   );
 
   return isMobile
-    ? <Sheet open={open} onClose={handleClose} label={tr("settings.connectTv")}>{hubBody}</Sheet>
+    ? <Sheet open={open} onClose={handleClose} label={tr("settings.connectTv")} avoidNativeKeyboard>{hubBody}</Sheet>
     : <Modal open={open} onClose={handleClose} label={tr("settings.connectTv")} width={460}>{hubBody}</Modal>;
 }

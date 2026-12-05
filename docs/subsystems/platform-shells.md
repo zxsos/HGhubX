@@ -66,7 +66,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   [`src/features/settings/UpdateDialog.tsx`](../../src/features/settings/UpdateDialog.tsx)（`UpdateDialog`、`UpdateDialogHost`）、
   [`src/features/settings/AppUpdateSettings.tsx`](../../src/features/settings/AppUpdateSettings.tsx) 与
   [`src/features/settings/AboutView.tsx`](../../src/features/settings/AboutView.tsx)。
-- 跨平台官方语言包与方案 A 底部快捷切换：Rust 跨平台模块 [`src-tauri/src/i18n_packs/mod.rs`](../../src-tauri/src/i18n_packs/mod.rs)（无平台 `cfg` 割裂，统一覆盖 Windows、macOS、Linux、Android、iOS 与 HarmonyOS `target_env = "ohos"`）；前端方案 A 底部浮岛胶囊 [`src/shared/ui/QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx) 与 [`src/styles/quick-language-bar.css`](../../src/styles/quick-language-bar.css)，挂载于使用协议页 [`src/shared/ui/UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx)、标准版启动后主壳以及 Android TV 版 [`src/tv/TvApp.tsx`](../../src/tv/TvApp.tsx)（遥控器作用域与模态隔离见 [`src/tv/remote.ts`](../../src/tv/remote.ts)）。
+- 跨平台官方语言包与方案 A 底部快捷切换：Rust 跨平台模块 [`src-tauri/src/i18n_packs/mod.rs`](../../src-tauri/src/i18n_packs/mod.rs)（无平台 `cfg` 割裂，统一覆盖 Windows、macOS、Linux、Android、iOS 与 HarmonyOS `target_env = "ohos"`）；前端方案 A 底部浮岛胶囊 [`src/shared/ui/QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx) 与 [`src/styles/quick-language-bar.css`](../../src/styles/quick-language-bar.css)，挂载于全端使用协议页 [`src/shared/ui/UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx) 与无源引导页 [`src/app/AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx)、桌面端主壳 [`src/app/App.tsx`](../../src/app/App.tsx) 以及 Android TV 版 [`src/tv/TvApp.tsx`](../../src/tv/TvApp.tsx)（移动端进入主壳后不叠加该浮岛，由「设置 → 语言」完成切换；遥控器作用域与模态隔离见 [`src/tv/remote.ts`](../../src/tv/remote.ts)）。
 
 ## 主运行时路径
 
@@ -293,7 +293,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    - Rust 侧 [`src-tauri/src/i18n_packs/`](../../src-tauri/src/i18n_packs/mod.rs) 采用纯跨平台实现（复用标准库、`crate::net`、`ring` 与 `app_data_dir()`，不含平台 `cfg` 割裂），在 Windows、macOS、Linux、Android、iOS 与 HarmonyOS（`target_env = "ohos"`）上具备一致的下载、验签与原子持久化能力。
    - 前端方案 A 底部浮岛胶囊（[`QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx)）保持桌面端、移动端（Android／iOS／HarmonyOS）与 Android TV 三端体验对等，且不暴露任何第三方导入入口：
      - **使用协议页**：浮岛挂在 `.hg-agreement-card` 外独立安全区以避免被卡片 `overflow: hidden` 裁切向上弹层，同时将 [`UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx) 的焦点陷阱根容器 `panelRef` 上移至 `.hg-agreement`，确保键盘 `Tab` 可完整覆盖协议操作与语言列表；打开／切换语言绝不误触协议同意，按下 `Escape` 或 Android／HarmonyOS 系统返回键优先收起语言弹层。
-     - **标准版启动后主壳**：在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 与 [`App.tsx`](../../src/app/App.tsx) 位于底部安全区（移动端抬升至 `TabBar` 上方）展示直至用户收起（写入 `hghubx_locale_bar_dismissed_v1`），进入「设置」页、全屏／清屏／锁屏播放、详情播放或打开模态弹层时自动隐藏。
+     - **标准版无源引导页与桌面端主壳**：[`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 在全端首次无源引导（`SourceOnboarding`）底部展示浮岛；进入有源主壳后，仅桌面端 [`App.tsx`](../../src/app/App.tsx) 保留底部浮岛直至用户收起（写入 `hghubx_locale_bar_dismissed_v1`，进入「设置」、全屏／清屏／锁屏播放、详情播放或打开模态弹层时自动隐藏），移动端（Android／iOS／HarmonyOS）主壳不叠加该浮岛以避免遮挡 `TabBar` 与播放 HUD，用户可在「设置 → 语言」随时切换。应用更新浮窗 [`AppUpdatePrompt`](../../src/features/settings/AppUpdatePrompt.tsx) 在移动端锚定于底栏上方安全区，更新详情 [`UpdateDialog`](../../src/features/settings/UpdateDialog.tsx) 在移动端以底部 `Sheet` 展示。
      - **Android TV 端**：在 TV 协议页与 TV 首页（以 `<nav>` 地标保护 `restoreFocus`）提供同等底部胶囊（进入设置、播放页或存在其他 `[data-tv-modal]` 时隐藏）；展开语言列表时通过 `data-tv-modal="locale-picker"` 与 `useRemoteScope` 建立独立遥控器焦点作用域，方向键在列表内移动，按返回键优先收起弹层并将焦点归还胶囊而非退出外层页面。
 
 ## 状态转换

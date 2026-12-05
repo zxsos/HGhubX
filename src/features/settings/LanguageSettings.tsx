@@ -185,7 +185,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
 
               return (
                 <div key={item.code} role="listitem" className={`hg-lang-item${active ? " is-active" : ""}`}>
-                  <div className="hg-lang-row">
+                  <div className="hg-lang-row has-actions">
                     <Button
                       type="button"
                       className="hg-lang-main"
@@ -214,28 +214,30 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                         )}
                       </span>
                     </Button>
-                    {hasUpdate && (
+                    <div className="hg-lang-row-actions">
+                      {hasUpdate && (
+                        <Button
+                          type="button"
+                          className="hg-lang-act"
+                          data-locale-update={item.code}
+                          aria-label={tr("i18n.updateWithValue", formatLocaleOptionSummary(item))}
+                          disabled={busyLocale !== null || downloading}
+                          onClick={() => void handleDownload(item.code)}
+                        >
+                          {downloading && task ? formatDownloadPhase(task) : tr("i18n.update")}
+                        </Button>
+                      )}
                       <Button
                         type="button"
-                        className="hg-lang-act"
-                        data-locale-update={item.code}
-                        aria-label={tr("i18n.updateWithValue", formatLocaleOptionSummary(item))}
+                        className="hg-lang-remove"
+                        data-locale-remove={item.code}
+                        aria-label={tr("i18n.remove", formatLocaleOptionSummary(item))}
                         disabled={busyLocale !== null || downloading}
-                        onClick={() => void handleDownload(item.code)}
+                        onClick={() => void handleRemove(item.code)}
                       >
-                        {downloading && task ? formatDownloadPhase(task) : tr("i18n.update")}
+                        {tr("common.remove")}
                       </Button>
-                    )}
-                    <Button
-                      type="button"
-                      className="hg-lang-remove"
-                      data-locale-remove={item.code}
-                      aria-label={tr("i18n.remove", formatLocaleOptionSummary(item))}
-                      disabled={busyLocale !== null || downloading}
-                      onClick={() => void handleRemove(item.code)}
-                    >
-                      {tr("common.remove")}
-                    </Button>
+                    </div>
                   </div>
                   {downloading && task && (
                     <div

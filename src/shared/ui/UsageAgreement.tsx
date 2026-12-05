@@ -6,6 +6,7 @@ import { acceptUsageAgreement, USAGE_AGREEMENT_VERSION } from "../storage/usageA
 import "../../styles/usage-agreement.css";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer, type RegisterStartupBack } from "../lib/back";
 import { tr, useLocale } from "../i18n";
+import { ICheck } from "./icons";
 import QuickLanguageBar from "./QuickLanguageBar";
 
 /** Shared verbatim text for first-run signing and read-only review in Settings. */
@@ -28,7 +29,21 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
   const [declined, setDeclined] = useState(false);
   const [error, setError] = useState("");
   const [exiting, setExiting] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
   const hasBackConsumer = useHasBackConsumer();
+
+  useEffect(() => {
+    const root = panelRef.current;
+    if (!active || !root || isTv || typeof MutationObserver === "undefined") {
+      setLangOpen(false);
+      return;
+    }
+    const sync = () => setLangOpen(Boolean(root.querySelector(".qlb-root.is-open")));
+    sync();
+    const mo = new MutationObserver(sync);
+    mo.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+    return () => mo.disconnect();
+  }, [active]);
 
   useEffect(() => { if (active) titleRef.current?.focus({ preventScroll: true }); }, [active, declined]);
   useEffect(() => {
@@ -40,7 +55,8 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         if (!runBack()) setDeclined(true);
       }
       if (event.key !== "Tab") return;
-      const controls = [...(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? [])];
+      const controls = [...(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? [])]
+        .filter(el => !el.closest("[inert]"));
       const first = controls[0], last = controls[controls.length - 1];
       if (!first) return;
       if (event.shiftKey && (document.activeElement === first || !controls.includes(document.activeElement as HTMLElement))) {
@@ -83,8 +99,9 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     void exitApp().catch(() => setError(tr("agreement.theMainWindowHasNotLoaded"))).finally(() => setExiting(false));
   };
 
-  return <div ref={panelRef} className="hg-agreement" inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
-    <div className="hg-agreement-card">
+  return <div ref={panelRef} className="hg-agreement" data-qlb-open={langOpen || undefined} inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
+    {!isTv && <QuickLanguageBar surface="agreement" suppressed={!active} />}
+    <div className="hg-agreement-card" inert={!active || langOpen || undefined}>
       <header className="hg-agreement-header">
         <h1 ref={titleRef} tabIndex={-1} id="hg-agreement-title">{declined ? tr("agreement.appHasNotFinishedStarting") : tr("common.termsOfUseAndDisclaimer")}</h1>
         <p id="hg-agreement-summary" className="hg-agreement-summary">{declined ? tr("agreement.youHaveNotAcceptedTheAgreement") : tr("agreement.pleaseReviewTheTermsBelowEspecially")}</p>
@@ -94,7 +111,15 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
       </div>}
       <footer className="hg-agreement-footer">
         {error && <p className="hg-agreement-error" role="alert">{error}</p>}
-        {!declined && <label className="hg-agreement-check"><input data-tv-focus="agreement-checkbox" type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+        {!declined && <label className="hg-agreement-check">
+          {isTv ? (
+            <input data-tv-focus="agreement-checkbox" type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+          ) : (
+            <span className="hg-agreement-checkbox">
+              <input data-tv-focus="agreement-checkbox" type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+              <span className="hg-agreement-checkbox-mark" aria-hidden="true"><ICheck size={14} strokeWidth={2.4} /></span>
+            </span>
+          )}
           <span>{tr("agreement.iHaveReadAndAgreeTo")}</span>
         </label>}
         <div className="hg-agreement-actions">
@@ -109,6 +134,6 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         <p className="hg-agreement-footnote">{tr("agreement.agreementVersion", USAGE_AGREEMENT_VERSION)}</p>
       </footer>
     </div>
-    <QuickLanguageBar surface={isTv ? "tv-agreement" : "agreement"} tv={isTv} suppressed={!active} />
+    {isTv && <QuickLanguageBar surface="tv-agreement" tv suppressed={!active} />}
   </div>;
 }

@@ -15,10 +15,18 @@ import { useSearchResults } from "./useSearchResults";
 import { SearchTags } from "./SearchTags";
 import { SearchAuthors } from "../authors/SearchAuthors";
 import { SearchHistory } from "./SearchHistory";
-import { useRankSwipe } from "./useRankSwipe";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { IBack, IChevR, IClose, IFireF, IPlayF, IRefresh, ISearch, ITrophy } from "../../shared/ui/icons";
 import { tr, N_ } from "../../shared/i18n";
+
+const SEARCH_COUNT_SENTINEL = "\x1e__HG_COUNT__\x1e";
+function renderSearchLoadedSummary(keyword: string, count: number, total: number | null, kindLabel: string) {
+  const countText = `${count}${total !== null ? ` / ${total}` : ""}`;
+  const template = tr("search.loadedSummary", keyword, SEARCH_COUNT_SENTINEL, kindLabel);
+  const parts = template.split(SEARCH_COUNT_SENTINEL);
+  if (parts.length !== 2) return tr("search.loadedSummary", keyword, countText, kindLabel);
+  return <>{parts[0]}<span className="text-primary font-bold tabular-nums">{countText}</span>{parts[1]}</>;
+}
 
 export default function Search({ active, wide }: { active: boolean; wide: boolean }) {
   const { push, searchHist, addSearch, removeSearch, clearSearchHist, lineEpoch, accountScope, capabilities } = useStore();
@@ -233,7 +241,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
               if (!next && submitted) { setSubmitted(""); results.clear(); }
             }}
             placeholder={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
-            className="flex-1 min-w-0 bg-transparent text-[14px] text-on placeholder-dim outline-none" />
+            className={`flex-1 min-w-0 bg-transparent ${isMobile ? "text-[16px]" : "text-[16px] sm:text-[14px]"} text-on placeholder-dim outline-none`} />
           {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
         </Form>
         {isMobile && capabilities.catalog.rankings && (
@@ -308,10 +316,10 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
             )}
             <div role="status" className="text-[12px] text-mut mb-2.5" aria-live="polite">
               {loading && <span className="block">{request?.page === 1 ? tr("search.searchingWithValue", submitted) : tr("search.loadingMore")}</span>}
-              {result && <>「{result.keyword}{tr("search.loaded")}{" "}<span className="text-primary font-bold">{count}{result.total !== null ? ` / ${result.total}` : ""}</span>{" "}{tr("search.items")}{result.kind === "post" ? tr("common.posts") : tr("common.video")}</>}
+              {result && renderSearchLoadedSummary(result.keyword, count, result.total, result.kind === "post" ? tr("common.posts") : tr("common.video"))}
             </div>
             {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-              <span>「{submitted}」{request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed")}：{err}</span>
+              <span>{tr("search.failedSummary", submitted, request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed"), err)}</span>
               <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
             </div>}
             <section aria-label={tr("search.searchResults")} aria-busy={loading}>
@@ -367,6 +375,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const pending = useRef(new Set<string>());
   const alive = useRef(true);
   const epochRef = useRef(lineEpoch);
+  const pageRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const load = async (kind: RankKind) => {
@@ -407,14 +416,16 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const max = Math.max(1, ...items.map((x) => x.metric_value || 0));
   const meta = RANK_TABS.find((t) => t.k === tab)!;
   const tabIndex = RANK_TABS.findIndex(item => item.k === tab);
-  const rankSwipe = useRankSwipe({
+  const rankSwipe = useTabSwipe<HTMLDivElement>({
+    rootRef: pageRef,
     tabIndex,
     tabCount: RANK_TABS.length,
     onTabChange: index => setTab(RANK_TABS[index].k),
+    ignoreSelector: "input, textarea, select, [role=dialog], [data-tab-swipe-ignore], [data-rank-swipe-ignore]",
   });
 
   return (
-    <div ref={rankSwipe.rootRef} {...rankSwipe.handlers} style={{ touchAction: "pan-y" }}
+    <div ref={pageRef} {...rankSwipe} style={{ touchAction: "pan-y" }}
       className="ios-page is-rank-page absolute inset-0 bg-bg flex flex-col">
       {showBack ? (
         <div className="ios-subpage-header shrink-0 relative overflow-hidden" style={{ paddingTop: "var(--sat, 0px)" }}>
@@ -469,7 +480,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
           </> : loading ? (
             <div className="flex justify-center py-12"><Loader label={tr("search.loadingRankings")} className="w-8 h-8 spinner" /></div>
           ) : !err && (
-            <Empty icon={<ITrophy size={26} />} title={tr("search.rankingsAreCurrentlyEmpty")} />
+            <Empty icon={<ITrophy size={26} />} title={tr("search.rankingsAreCurrentlyEmpty")} action={tr("common.refresh")} onAction={() => void load(tab)} />
           )}
         </section>
         {wide && <div className="h-2" />}

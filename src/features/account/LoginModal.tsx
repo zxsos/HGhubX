@@ -80,8 +80,8 @@ export default function LoginModal() {
         onChange={event => setUsername(event.target.value)} aria-invalid={!!err} aria-describedby={err ? errorId : undefined} /></label>
       <div className="ios-field"><span id={passwordId}>{tr("account.password")}</span><div className="relative">
         <Input aria-label={tr("account.password")} aria-labelledby={passwordId} autoComplete={mode === "login" ? "current-password" : "new-password"} name="password" type={showPassword ? "text" : "password"} readOnly={busy}
-          style={{ paddingRight: 56 }} placeholder={tr("account.enterPassword")} value={password} onChange={event => setPassword(event.target.value)} aria-invalid={!!err} aria-describedby={err ? errorId : undefined} />
-        <Button className="ios-icon-button absolute right-1 top-1/2 -translate-y-1/2 text-mut" aria-label={showPassword ? tr("account.hidePassword") : tr("account.showPassword")}
+          style={{ paddingRight: 52 }} placeholder={tr("account.enterPassword")} value={password} onChange={event => setPassword(event.target.value)} aria-invalid={!!err} aria-describedby={err ? errorId : undefined} />
+        <Button className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-11 h-11 min-w-11 min-h-11 p-0 border-0 rounded-full bg-transparent shadow-none text-mut hover:text-on" aria-label={showPassword ? tr("account.hidePassword") : tr("account.showPassword")}
           aria-pressed={showPassword} disabled={busy} onClick={() => setShowPassword(value => !value)}>{showPassword ? <IEyeOff size={20} /> : <IEye size={20} />}</Button>
       </div></div>
       {mode === "register" && <label className="ios-field"><span>{tr("account.email")}{" "}<small>{tr("account.optional")}</small></span><Input aria-label={tr("account.email")} type="email" autoComplete="email" readOnly={busy} name="email"

@@ -76,6 +76,11 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
       : Promise.resolve({ items: [] as Post[], pagination: { page: next, pages: 1, size: 20, total: 0 } }),
   });
   const activeTabIndex = Math.max(0, categories.findIndex((c) => c.route === selectedRoute));
+  const tabRailRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const active = tabRailRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    active?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  }, [selectedRoute]);
   const tabSwipe = useTabSwipe<HTMLDivElement>({
     rootRef: scrollRef,
     tabIndex: activeTabIndex,
@@ -102,18 +107,18 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
           )}
         </div>
         {categories.length > 1 && (
-          <div className="ios-subpage-inner ios-channel-tabs pb-3 flex flex-wrap items-center gap-1.5">
+          <div ref={tabRailRef} className="ios-subpage-inner ios-channel-tabs pb-3 scroll-x flex flex-nowrap items-center gap-1.5">
             {categories.map((cat) => (
               <Button key={cat.route} aria-pressed={selectedRoute === cat.route}
                 onClick={() => setSelectedRoute(cat.route)}
-                className="ios-filter-pill">
+                className="ios-filter-pill shrink-0 whitespace-nowrap">
                 {cat.name}
               </Button>
             ))}
           </div>
         )}
       </div>
-      <div ref={scrollRef} data-posts-scroll aria-busy={loading} className="flex-1 scroll-y pt-3.5 pb-8"
+      <div ref={scrollRef} data-posts-scroll aria-busy={loading} style={{ touchAction: "pan-y" }} className="flex-1 scroll-y pt-3.5 pb-8"
         onPointerDown={tabSwipe.onPointerDown}
         onPointerUp={tabSwipe.onPointerUp}
         onPointerCancel={tabSwipe.onPointerCancel}
@@ -123,7 +128,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         ) : categoriesErr ? (
           <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPostCategories")} sub={categoriesErr} action={tr("common.retry")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : !categoriesReady ? (
-          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} action={tr("common.refresh")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : items.length ? (
           <FilteredContent items={items} scopeKey="posts">{visible => (
           <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
@@ -137,7 +142,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         ) : err ? (
           <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPosts")} sub={err} action={tr("common.retry")} onAction={() => loadMore(true)} />
         ) : (
-          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostsAvailable")} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostsAvailable")} action={tr("common.refresh")} onAction={() => loadMore(true)} />
         )}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
         {err && items.length > 0 && (
@@ -278,13 +283,20 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     <Loader className="w-8 h-8 spinner" />
   </div>;
 
+  const mobileSafeInline = isMobile
+    ? { paddingLeft: "calc(16px + var(--sal, 0px))", paddingRight: "calc(16px + var(--sar, 0px))" }
+    : undefined;
+
   return (
     <div className="ios-page is-post-detail-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
         <div className="ios-subpage-bar">
           <Button aria-label={tr("common.back")} onClick={onBack} className={`ios-nav-btn ${isMobile ? "" : "-ml-2.5"}`}><IBack size={20} /></Button>
-          <span className="text-[16px] font-bold text-on">{tr("feed.articleDetails")}</span>
-          <Button disabled={!currentPost} onClick={() => { if (active && allowed) setTagMenu(true); }} className="ml-auto -mr-2 px-2.5 min-h-9 inline-flex items-center justify-end text-[13px] font-medium text-mut hover:text-on">{tr("posts.notInterested")}</Button>
+          <span aria-hidden="true" className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IFlame size={18} strokeWidth={1.9} /></span>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-[17px] font-bold text-on leading-tight truncate">{tr("feed.articleDetails")}</h1>
+          </div>
+          <Button disabled={!currentPost} onClick={() => { if (active && allowed) setTagMenu(true); }} className="-mr-2 px-2.5 min-h-11 inline-flex items-center justify-end text-[13px] font-medium text-mut hover:text-on shrink-0">{tr("posts.notInterested")}</Button>
         </div>
       </div>
 
@@ -323,9 +335,9 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
               )}
               {resolving && !src && <div className="absolute inset-0 flex items-center justify-center gap-3 pointer-events-none bg-black/40 text-white"><Loader label={tr("posts.resolvingVideo")} /><span>{tr("posts.resolvingVideoPending")}</span></div>}
             </div>
-            {mediaError && !src && <div role="alert" className="flex flex-wrap items-center justify-center gap-3 px-4 py-3 text-[13px] text-danger"><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button></div>}
+            {mediaError && !src && <div role="alert" style={mobileSafeInline} className="flex flex-wrap items-center justify-center gap-3 px-4 py-3 text-[13px] text-danger"><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button></div>}
               {segs.length > 1 && (
-                <div role="group" aria-label={tr("posts.videoParts")} className="flex items-center gap-2 px-4 py-3 overflow-x-auto">
+                <div role="group" aria-label={tr("posts.videoParts")} style={mobileSafeInline} className="flex items-center gap-2 px-4 py-3 overflow-x-auto">
                   {segs.map((_, i) => (
                     <Button aria-label={tr("posts.part", i + 1)} aria-pressed={i === seg} key={i} onClick={() => { setSeg(i); setPlay(true); }}
                       className="shrink-0 min-h-11 px-3 rounded-full text-[13px] font-semibold pressable"
@@ -337,7 +349,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                   ))}
                 </div>
               )}
-            <div className={`${isMobile ? "px-4 pt-3.5" : "px-0 pt-5"} select-text`}>
+            <div style={mobileSafeInline} className={`${isMobile ? "pt-3.5" : "px-0 pt-5"} select-text`}>
               <h1 className={`${isMobile ? "text-[18px]" : "text-[22px]"} font-bold text-on leading-snug`}>{currentPost.title}</h1>
               <div className="flex items-center gap-2 mt-2 text-[12px] text-mut">
                 {(() => {

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
-import { Button, Input, Surface } from "../../shared/ui/ios/controls";
+import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
+import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { Modal, Sheet } from "../../shared/ui/ui";
-import { ICheck, IClose, ILink, IPin, ISearch } from "../../shared/ui/icons";
+import { ICheck, IClose, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
@@ -167,8 +168,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   };
 
   const content = (
-    <div className="p-4 space-y-3" data-source-quick-switcher>
-      <div className="flex items-center justify-between gap-2">
+    <div data-sheet-body="" data-source-quick-switcher className={`flex flex-col min-h-0 ${isMobile ? "max-h-full" : "max-h-[82dvh]"}`}>
+      <div className="shrink-0 flex items-center justify-between gap-2 px-4 pt-4 pb-3">
         <h2 className="text-[16px] font-bold text-on">{tr("common.switchSource")}</h2>
         <Button className="ios-icon-button" aria-label={tr("common.close")} disabled={!!busyId} onClick={handleClose}>
           <IClose size={16} />
@@ -176,85 +177,81 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       </div>
 
       {loading && !state ? (
-        <div className="flex justify-center py-6"><Loader /></div>
+        <div className="flex justify-center px-4 py-6"><Loader /></div>
       ) : error && installed.length === 0 ? (
-        <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2.5">
-          <p role="alert" className="text-[13px] text-danger break-words">{error}</p>
-          <Button type="button" variant="secondary" disabled={loading} onClick={reload} className="min-h-10 px-4 text-[13px]">
-            {tr("common.retry")}
-          </Button>
-        </Surface>
+        <div className="px-4 pb-1">
+          <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2.5">
+            <p role="alert" className="text-[13px] text-danger break-words">{error}</p>
+            <Button type="button" variant="secondary" disabled={loading} onClick={reload} className="min-h-11 px-4 text-[13px]">
+              {tr("common.retry")}
+            </Button>
+          </Surface>
+        </div>
       ) : !state ? (
-        <div className="flex justify-center py-6"><Loader /></div>
+        <div className="flex justify-center px-4 py-6"><Loader /></div>
       ) : installed.length === 0 ? (
-        <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2">
-          <div className="text-[13px] text-mut">{tr("common.noSourcesYet")}</div>
-        </Surface>
+        <div className="px-4 pb-1">
+          <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2">
+            <div className="text-[13px] text-mut">{tr("common.noSourcesYet")}</div>
+          </Surface>
+        </div>
       ) : (
         <>
-          {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-          {showDiscovery && (
-            <div className="space-y-2">
-              <div className="relative flex items-center">
-                <ISearch size={15} className="pointer-events-none absolute left-3 text-mut" aria-hidden="true" />
-                <Input
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder={tr("settings.searchSourcesPending")}
-                  aria-label={tr("settings.searchSources")}
-                  className="w-full !min-h-10 !pl-9 !pr-9 !py-2 !text-[13.5px] !rounded-(--r-md) bg-s2"
-                />
-                {query && (
-                  <Button
-                    type="button"
-                    aria-label={tr("common.clearSearch")}
-                    onClick={() => setQuery("")}
-                    className="ios-icon-button absolute right-1 !w-8 !h-8 !min-w-8 !min-h-8 border-0 bg-transparent shadow-none text-mut"
-                  >
-                    <IClose size={14} />
-                  </Button>
-                )}
-              </div>
-              {organization.groups.length > 0 && (
-                <div
-                  role="group"
-                  aria-label={tr("settings.filterByGroup")}
-                  className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-                >
-                  <Button
-                    type="button"
-                    aria-pressed={activeGroupFilter === "all"}
-                    onClick={() => setGroupFilter("all")}
-                    className="ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap"
-                  >
-                    {tr("common.all")}
-                  </Button>
-                  {organization.groups.map((group) => (
-                    <Button
-                      key={group.id}
-                      type="button"
-                      aria-pressed={activeGroupFilter === group.id}
-                      onClick={() => setGroupFilter(group.id)}
-                      className="ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap max-w-[160px] truncate"
+          {(error || showDiscovery) && (
+            <div className="shrink-0 px-4 pb-3 space-y-2.5">
+              {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+              {showDiscovery && (
+                <>
+                  <LocalSearchInput
+                    value={query}
+                    onChange={setQuery}
+                    placeholder={tr("settings.searchSourcesPending")}
+                    ariaLabel={tr("settings.searchSources")}
+                    clearLabel={tr("common.clearSearch")}
+                  />
+                  {organization.groups.length > 0 && (
+                    <div
+                      role="group"
+                      aria-label={tr("settings.filterByGroup")}
+                      className="flex items-center gap-2 overflow-x-auto pb-0.5"
                     >
-                      {group.name}
-                    </Button>
-                  ))}
-                </div>
+                      <Button
+                        type="button"
+                        aria-pressed={activeGroupFilter === "all"}
+                        onClick={() => setGroupFilter("all")}
+                        className="ios-filter-pill is-toolbar-action min-h-11 shrink-0 whitespace-nowrap"
+                      >
+                        {tr("common.all")}
+                      </Button>
+                      {organization.groups.map((group) => (
+                        <Button
+                          key={group.id}
+                          type="button"
+                          aria-pressed={activeGroupFilter === group.id}
+                          onClick={() => setGroupFilter(group.id)}
+                          className="ios-filter-pill is-toolbar-action min-h-11 shrink-0 whitespace-nowrap max-w-[180px] truncate"
+                        >
+                          {group.name}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
           {orderedSources.length === 0 ? (
-            <Surface className="rounded-(--r-md) bg-s2 p-4 text-center text-[13px] text-mut">
-              {tr("settings.noMatchingSourcesFound")}
-            </Surface>
+            <div className="px-4 pb-1">
+              <Surface className="rounded-(--r-md) bg-s2 p-4 text-center text-[13px] text-mut">
+                {tr("settings.noMatchingSourcesFound")}
+              </Surface>
+            </div>
           ) : (
             <div
               role="radiogroup"
               aria-label={tr("common.switchSource")}
               onKeyDown={onRadioGroupKeyDown}
-              className="space-y-1.5 max-h-[55vh] overflow-y-auto pr-0.5"
+              className="flex-1 min-h-0 scroll-y overflow-y-auto px-4 pb-1 space-y-1.5"
             >
               {orderedSources.map((src) => {
                 const entry = organizationEntry(organization, src.id);
@@ -337,7 +334,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
         </>
       )}
 
-      <div className="pt-1">
+      <div className="shrink-0 px-4 pt-3 pb-4">
         <Button
           type="button"
           variant="secondary"
@@ -353,7 +350,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   );
 
   return isMobile ? (
-    <Sheet open={open} onClose={handleClose} label={tr("common.switchSource")}>{content}</Sheet>
+    <Sheet open={open} onClose={handleClose} label={tr("common.switchSource")} avoidNativeKeyboard>{content}</Sheet>
   ) : (
     <Modal open={open} onClose={handleClose} label={tr("common.switchSource")} width={460}>{content}</Modal>
   );

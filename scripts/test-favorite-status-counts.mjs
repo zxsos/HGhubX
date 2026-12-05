@@ -137,8 +137,9 @@ try {
 
   // Re-tapping 我的 resets content type and both filters.
   await resetAll();
-  await page.getByRole("button", { name: /帖子/ }).click();
-  await page.getByRole("button", { name: /视频/ }).click();
+  const contentTypeGroup = page.getByRole("group", { name: "收藏内容类型" });
+  await contentTypeGroup.getByRole("button", { name: /帖子/ }).click();
+  await contentTypeGroup.getByRole("button", { name: /视频/ }).click();
   await waitCards(6);
   assert.equal(await filterButton.count(), 1);
 

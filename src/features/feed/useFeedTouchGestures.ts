@@ -72,7 +72,13 @@ export function useFeedTouchGestures({
   /* 进度条拖动 */
   const barRef = useRef<HTMLDivElement>(null);
   const barScrub = useRef(false);
+  const barPointerId = useRef<number | null>(null);
   const [barPct, setBarPct] = useState<number | null>(null);
+  const resetBarScrub = () => {
+    barScrub.current = false;
+    barPointerId.current = null;
+    setBarPct(null);
+  };
   const gesture = useRef<{
     pointerId: number; x: number; y: number; clientX: number; clientY: number; startY: number; t: number; timer: number | null;
     mode: "idle" | "hold" | "scrub" | "pan"; base: number; width: number; playing: boolean;
@@ -348,20 +354,23 @@ export function useFeedTouchGestures({
       const first = lastTapRef.current;
       clearTap();
       if (first && first.zone === g.zone && Math.hypot(first.clientX - g.clientX, first.clientY - g.clientY) <= 48) {
-        setClean(first.clean);
-        if (fs) setIdle(first.idle);
         arm();
         if (g.zone === "center") videoRef.current?.toggle();
         else jump(g.zone);
       } else {
+        const nextClean = !clean;
+        const nextIdle = !idle;
+        const wasFs = fs;
+        const revealOnly = g.revealOnly;
         lastTapRef.current = {
           clean, idle, x: g.x, y: g.y, clientX: g.clientX, clientY: g.clientY, zone: g.zone,
-          timer: window.setTimeout(() => { lastTapRef.current = null; }, DOUBLE_TAP_MS),
+          timer: window.setTimeout(() => {
+            lastTapRef.current = null;
+            if (revealOnly || !activeRef.current) return;
+            setClean(nextClean);
+            if (wasFs) setIdle(nextIdle);
+          }, DOUBLE_TAP_MS),
         };
-        if (!g.revealOnly) {
-          setClean(!clean);
-          if (fs) setIdle(!idle);
-        }
       }
     }
   };
@@ -369,6 +378,7 @@ export function useFeedTouchGestures({
   useEffect(() => {
     const cancel = () => {
       onUp(true);
+      resetBarScrub();
       pointersRef.current.clear();
       pinchRef.current = null;
       clearTap();
@@ -424,29 +434,31 @@ export function useFeedTouchGestures({
     return pct;
   };
   useEffect(() => {
-    barScrub.current = false;
-    setBarPct(null);
+    resetBarScrub();
   }, [active, fs, clean, playKey]);
 
   const onBarDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType !== "touch") return;
     e.stopPropagation();
     barRef.current = e.currentTarget;
     videoRef.current?.trace("seek.input.down", { input: "mobile_bar" });
     barScrub.current = true;
+    barPointerId.current = e.pointerId;
     wake();
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
     barSeekTo(e.clientX, e.clientY);
   };
   const onBarMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!barScrub.current) return;
+    if (!barScrub.current || (barPointerId.current !== null && e.pointerId !== barPointerId.current)) return;
     e.stopPropagation();
     wake();
     videoRef.current?.trace("seek.input.move", { input: "mobile_bar" });
     barSeekTo(e.clientX, e.clientY);
   };
   const onBarUp = (e: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
-    if (!barScrub.current) return;
+    if (!barScrub.current || (barPointerId.current !== null && e.pointerId !== barPointerId.current)) return;
     barScrub.current = false;
+    barPointerId.current = null;
     e.stopPropagation();
     wake();
     const pct = !cancelled ? barPctAt(e.clientX, e.clientY) : null;

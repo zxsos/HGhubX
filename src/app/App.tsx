@@ -182,17 +182,45 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
     previewIndex: index,
   });
 
+  const tabKeysRef = useRef(tabKeys);
+  tabKeysRef.current = tabKeys;
+  const swipeRef = useRef(swipe);
+  swipeRef.current = swipe;
+
   const cancelBarDrag = useCallback(() => {
+    const drag = dragRef.current;
+    if (!drag) return;
     dragRef.current = null;
     if (dragRafRef.current) {
       window.cancelAnimationFrame(dragRafRef.current);
       dragRafRef.current = 0;
     }
     pendingDragRef.current = null;
+    if (drag.dragging) {
+      try {
+        if (glassRef.current?.hasPointerCapture(drag.pointerId)) {
+          glassRef.current.releasePointerCapture(drag.pointerId);
+        }
+      } catch { /* ignore */ }
+      swipeRef.current.endDrag(drag.startIndex, drag.startIndex, tabKeysRef.current);
+    }
     if (glowRef.current) glowRef.current.style.opacity = "0";
     setDragState({ active: false, previewIndex: index });
     homeIdle?.onActivity();
   }, [homeIdle, index]);
+
+  useEffect(() => {
+    const onBlur = () => cancelBarDrag();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") cancelBarDrag();
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [cancelBarDrag]);
 
   const homeLongPress = useLongPress({
     enabled: Boolean(onOpenSourceSwitcher),
@@ -385,6 +413,7 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
         homeIdle?.onActivity();
       }}>
       <div ref={glassRef} className="hg-glass" data-dragging={dragState.active ? "true" : undefined}
+        style={{ "--tab-count": Math.max(1, items.length) } as CSSProperties}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => finishDrag(e, false)}
@@ -696,9 +725,8 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
   );
 }
 
-function AppBody({ sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }: {
+function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
-  langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource, capabilities, sourceStateStatus } = useStore();
@@ -874,8 +902,12 @@ function AppBody({ sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }:
         {showDemoBanner && <DemoSourceBanner />}
         {showMobileSourceStrip && (
           <div
-            className="shrink-0 flex items-center justify-end bg-bg px-4 pb-1"
-            style={{ paddingTop: showDemoBanner ? "8px" : "calc(var(--sat, 0px) + 8px)" }}
+            className="shrink-0 flex items-center justify-end bg-bg pb-1"
+            style={{
+              paddingTop: showDemoBanner ? "8px" : "calc(var(--sat, 0px) + 8px)",
+              paddingLeft: "calc(16px + var(--sal, 0px))",
+              paddingRight: "calc(16px + var(--sar, 0px))",
+            }}
           >
             <ActiveSourcePill onClick={onOpenSourceSwitcher} />
           </div>
@@ -904,11 +936,6 @@ function AppBody({ sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }:
           {!fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar &&
             <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
         </div>
-        <QuickLanguageBar
-          surface="launch"
-          suppressed={langBarSuppressed}
-          aboveMobileTabBar={!fs && !clean && !locked && stack.length === 0 && !duoSideNav && !hideSeatedTabBar}
-        />
       </div>
     </div>
   );
@@ -1022,10 +1049,9 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
 const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("top", "max(1px, 2px)");
 
 /* ============ 移动端（无壳） ============ */
-function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppressed, onOpenSourceSwitcher }: {
+function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
   updatePromptSuppressed: boolean;
-  langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const { platform } = useStore();
@@ -1033,24 +1059,31 @@ function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppres
   const duoSide = duo.active && duo.barEdge !== "bottom";
   const minTop = "12px";
   const minBottom = platform === "android" ? "24px" : duoSide ? "10px" : "16px";
-  const safeStyle = supportsCssMax
-    ? {
-        "--sat": `max(var(--native-sat, 0px), env(safe-area-inset-top, 0px), ${minTop})`,
-        "--sab": `max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), ${minBottom})`,
-        "--sal": "max(var(--native-sal, 0px), env(safe-area-inset-left, 0px))",
-        "--sar": "max(var(--native-sar, 0px), env(safe-area-inset-right, 0px))",
-      }
-    : {
-        "--sat": `var(--native-sat, ${minTop})`,
-        "--sab": `var(--native-sab, ${minBottom})`,
-        "--sal": "var(--native-sal, 0px)",
-        "--sar": "var(--native-sar, 0px)",
-      };
+  const sat = supportsCssMax ? `max(var(--native-sat, 0px), env(safe-area-inset-top, 0px), ${minTop})` : `var(--native-sat, ${minTop})`;
+  const sab = supportsCssMax ? `max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), ${minBottom})` : `var(--native-sab, ${minBottom})`;
+  const sal = supportsCssMax ? "max(var(--native-sal, 0px), env(safe-area-inset-left, 0px))" : "var(--native-sal, 0px)";
+  const sar = supportsCssMax ? "max(var(--native-sar, 0px), env(safe-area-inset-right, 0px))" : "var(--native-sar, 0px)";
+  const safeStyle = { "--sat": sat, "--sab": sab, "--sal": sal, "--sar": sar };
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--sat", sat);
+    root.style.setProperty("--sab", sab);
+    root.style.setProperty("--sal", sal);
+    root.style.setProperty("--sar", sar);
+    return () => {
+      root.style.removeProperty("--sat");
+      root.style.removeProperty("--sab");
+      root.style.removeProperty("--sal");
+      root.style.removeProperty("--sar");
+    };
+  }, [sat, sab, sal, sar]);
+
   return (
     <div className={`absolute inset-0 flex flex-col bg-canvas plat-${platform}`}
       style={safeStyle as React.CSSProperties}>
       <div className="relative flex-1 min-h-0">
-        <AppBody sourceOverlayOpen={sourceOverlayOpen} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
+        <AppBody sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
       <AppUpdatePrompt suppressed={updatePromptSuppressed} />
     </div>
@@ -1117,10 +1150,13 @@ export default function App() {
   const updatePromptSuppressed =
     fs || clean || locked || loginOpen || rootOverlayOpen || topStackKind === "settings";
   const langBarSuppressed =
+    isMobile ||
     updatePromptSuppressed ||
     updateDialogOpen ||
     topStackKind === "feed" ||
     topStackKind === "post";
+  const toastBottomOffset =
+    isMobile && tab === "home" && stack.length === 0 && !fs && !clean && !locked ? 148 : 96;
   useEffect(() => {
     if (!availableTabs.includes(tab)) setTab(defaultTab);
   }, [availableTabs, tab, defaultTab, setTab]);
@@ -1195,7 +1231,7 @@ export default function App() {
   return (
     <>
       {isMobile
-        ? <MobileShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
+        ? <MobileShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
         : <DesktopShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
       {capabilities.account && <LoginModal />}
       {sourceSwitchAvailable && (sourceSwitcherVisited || sourceSwitcherOpen) && (
@@ -1226,7 +1262,7 @@ export default function App() {
           <ProxySettingsOverlay open={proxySettingsOpen} onClose={closeQuickOverlay} />
         </Suspense>
       )}
-      <ToastHost />
+      <ToastHost bottomOffset={toastBottomOffset} />
     </>
   );
 }

@@ -293,7 +293,10 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
       <div className="ios-subpage-bar">
         <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
-        <h1 className="flex-1 min-w-0 text-[17px] font-bold text-on leading-tight truncate">{profile?.nickname || name || tr("account.userProfile")}</h1>
+        <span aria-hidden="true" className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IUser size={18} /></span>
+        <div className="flex-1 min-w-0">
+          <h1 className="text-[17px] font-bold text-on leading-tight truncate">{profile?.nickname || name || tr("account.userProfile")}</h1>
+        </div>
         {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
       </div>
     </div>
@@ -329,9 +332,14 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
       </div>
       {worksLoading && !works.length ? <div className="flex justify-center py-12"><Loader /></div>
-        : worksError && !works.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore())} />
+        : worksError && !works.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))} />
         : works.length ? <Masonry videos={works} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
-        : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")} />}
+        : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")}
+          action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
+          onAction={() => {
+            if (workStatus !== "all") changeWorkStatus("all");
+            else { setInfoReload(value => value + 1); void state.loadMore(true); }
+          }} />}
       {!allWorksLoaded && !needsAllWorks ? (
         <PaginationFeedback state={state} />
       ) : needsAllWorks && works.length > 0 ? (

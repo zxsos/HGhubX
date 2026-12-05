@@ -163,7 +163,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
             ))}
           </div>
         ) : (
-          <Empty icon={<TopicIcon size={26} />} title={tr("discover.noCollectionsYet")} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("discover.noCollectionsYet")} action={tr("common.refresh")} onAction={() => void load()} />
         )}
         {wide && <div className="h-2" />}
       </div>
@@ -285,6 +285,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
           <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <span aria-hidden="true" className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TopicIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={topic?.title || name}>{topic?.title || name}</h1>
             <div className="text-[12px] text-mut leading-tight mt-0.5">{loading ? tr("common.loading") : tr("discover.loadedTitles", videos.length, total)}</div>
@@ -326,7 +327,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         ) : videos.length ? (
           <Masonry videos={videos} scopeKey={slug} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: topic?.title || name })} />
         ) : (
-          <Empty icon={<TopicIcon size={26} />} title={tr("category.noContent")} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("category.noContent")} action={tr("common.refresh")} onAction={() => void load(1, true)} />
         )}
         {error && videos.length > 0 && <div role="alert" className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[13px] text-danger">
           <span className="min-w-0 break-words">{tr("discover.failedToLoadMore", error)}</span>
@@ -348,9 +349,9 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
 const TAG_PIN_HOLD_MS = 600;
 const TAG_PIN_MOVE_PX = 10;
 
-/** A tag chip that opens on tap and toggles its pinned state on a deliberate hold. */
-function TagPinChip({ name, hotScore, pinned, board = false, onOpen, onTogglePin }: {
-  name: string; hotScore?: number; pinned: boolean; board?: boolean;
+/** A tag chip that opens on tap and toggles its pinned state on a deliberate hold (or single tap in manage mode). */
+function TagPinChip({ name, hotScore, pinned, board = false, editing = false, onOpen, onTogglePin }: {
+  name: string; hotScore?: number; pinned: boolean; board?: boolean; editing?: boolean;
   onOpen: () => void; onTogglePin: (name: string) => void;
 }) {
   const [pressing, setPressing] = useState(false);
@@ -374,6 +375,7 @@ function TagPinChip({ name, hotScore, pinned, board = false, onOpen, onTogglePin
   useEffect(() => () => clearTimer(), [clearTimer]);
 
   const pointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (editing) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     clearTimer();
     longPressed.current = false;
@@ -405,6 +407,11 @@ function TagPinChip({ name, hotScore, pinned, board = false, onOpen, onTogglePin
     suppressClick.current = false;
   };
   const click = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (editing) {
+      triggerHaptic("tap");
+      onTogglePin(name);
+      return;
+    }
     if (suppressClick.current) {
       suppressClick.current = false;
       event.preventDefault();
@@ -414,14 +421,20 @@ function TagPinChip({ name, hotScore, pinned, board = false, onOpen, onTogglePin
     onOpen();
   };
 
-  return <Button type="button" aria-label={pinned ? tr("discover.longPressToUnpin", name) : tr("discover.longPressToPin", name)}
+  return <Button type="button"
+    aria-pressed={editing ? pinned : undefined}
+    aria-label={editing
+      ? `${pinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")}: ${name}`
+      : pinned ? tr("discover.longPressToUnpin", name) : tr("discover.longPressToPin", name)}
     data-tag-name={name} data-pinned={pinned ? "true" : undefined} data-pin-surface={board ? "board" : "group"} data-pressing={pressing ? "true" : undefined}
-    onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}
-    onPointerLeave={cancelHold} onClick={click} onContextMenu={event => {
+    onPointerDown={editing ? undefined : pointerDown} onPointerMove={editing ? undefined : pointerMove}
+    onPointerUp={editing ? undefined : pointerUp} onPointerCancel={editing ? undefined : pointerCancel}
+    onPointerLeave={editing ? undefined : cancelHold} onClick={click} onContextMenu={event => {
       event.preventDefault();
       if (!isMobile) onTogglePin(name);
     }}
     className="ios-filter-pill tag-pin-pill max-w-full min-w-0 gap-1.5 text-left">
+    {editing && (pinned ? <IPinF size={12} aria-hidden="true" className="shrink-0 text-primary" /> : <IPin size={12} aria-hidden="true" className="shrink-0 text-mut" />)}
     <span className="min-w-0 whitespace-normal break-words text-on/95">{name}</span>
     {!!hotScore && <span aria-label={tr("discover.heat", fmt(hotScore))} className="shrink-0 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-dim tabular-nums"><IFireF size={11} className="text-primary/85" />{fmt(hotScore)}</span>}
   </Button>;
@@ -432,11 +445,12 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const { preferences, isTagPinned, togglePinnedTag } = useContentPreferences();
   const pinnedTags = preferences.pinnedTags;
   const [searching, setSearching] = useState(false);
+  const [pinEditing, setPinEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
-  useEffect(() => { setFilterQuery(""); }, [cacheKey]);
+  useEffect(() => { setFilterQuery(""); setPinEditing(false); }, [cacheKey]);
   const sourceReady = sourceStateStatus !== "loading";
   const [state, setState] = useState<{ key: string; groups: TagGroup[] | null; loading: boolean; error: string }>(() => {
     const cached = sourceReady ? peekTagDirectory(cacheKey) : null;
@@ -567,14 +581,29 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
             )}
           </div>
         )}
+        {groups.length > 0 && filterActive && pinEditing && (
+          <div className="mb-3 flex items-center justify-between gap-2 px-1">
+            <span className="text-[12.5px] font-semibold text-primary">{tr("discover.pinnedTags")}</span>
+            <Button type="button" onClick={() => setPinEditing(false)}
+              className="min-h-11 px-3 rounded-full text-[12.5px] font-semibold text-primary pressable">
+              {tr("common.done")}
+            </Button>
+          </div>
+        )}
         {groups.length > 0 && !filterActive && <Surface data-pin-board className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise" aria-label={tr("discover.pinnedTags")}>
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IPin size={15} className="text-primary" />{tr("discover.pinnedTags")}</h2>
-            <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("discover.count", pinnedTags.length)}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("discover.count", pinnedTags.length)}</span>
+              <Button type="button" aria-pressed={pinEditing} onClick={() => setPinEditing(v => !v)}
+                className="min-h-11 px-2.5 -mr-1.5 inline-flex items-center rounded-full text-[12.5px] font-semibold text-primary pressable">
+                {pinEditing ? tr("common.done") : tr("account.manage")}
+              </Button>
+            </div>
           </div>
           <p className="mt-1 text-[12px] leading-relaxed text-mut">{pinnedTags.length ? tr("discover.longPressATagToPin") : tr("discover.longPressATagBelowTo")}</p>
           {pinnedTags.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
-            {pinnedTags.map(name => <TagPinChip key={name} name={name} pinned board onOpen={() => push({ kind: "tag", tag: name, name })} onTogglePin={togglePin} />)}
+            {pinnedTags.map(name => <TagPinChip key={name} name={name} pinned board editing={pinEditing} onOpen={() => push({ kind: "tag", tag: name, name })} onTogglePin={togglePin} />)}
           </div>}
         </Surface>}
         {loading && !groups.length ? (
@@ -598,7 +627,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {g.tags.map((t) => (
-                    <TagPinChip key={`${g.name}:${t.id}`} name={t.name} hotScore={t.hot_score} pinned={isTagPinned(t.name)}
+                    <TagPinChip key={`${g.name}:${t.id}`} name={t.name} hotScore={t.hot_score} pinned={isTagPinned(t.name)} editing={pinEditing}
                       onOpen={() => push({ kind: "tag", tag: t.name, name: t.name })} onTogglePin={togglePin} />
                   ))}
                 </div>
@@ -606,7 +635,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
             ))}</div>
           )
         ) : (
-          <Empty icon={<TagIcon size={26} />} title={tr("discover.noTags")} />
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.noTags")} action={tr("common.refresh")} onAction={() => void refresh()} />
         )}
         {wide && <div className="h-2" />}
       </div>
@@ -950,7 +979,14 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           {postLoading && visiblePosts.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6 spinner" /></div>}
           {!postLoading && !postErr && postPage < postPages && postAutoLoadPaused && <Button variant="secondary" onClick={() => { setPostEmptyStreak(0); void load("post", postPage + 1); }} className="my-2 text-[13px]">{tr("discover.loadMorePosts")}</Button>}
         </>}
-        {!videoLoading && (!capabilities.posts || !postLoading) && !videoErr && (!capabilities.posts || !postErr) && !visibleVideos.length && !visiblePosts.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.noContentUnderThisTag")} />}
+        {!videoLoading && (!capabilities.posts || !postLoading) && !videoErr && (!capabilities.posts || !postErr) && !visibleVideos.length && !visiblePosts.length && (
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.noContentUnderThisTag")}
+            action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
+            onAction={() => {
+              if (workStatus !== "all") changeWorkStatus("all");
+              else { void load("video", 1, true); if (capabilities.posts) void load("post", 1, true); }
+            }} />
+        )}
       </div>
       <ScrollEdgeButtons target={scrollContainer} inset="page" />
     </div>

@@ -184,8 +184,10 @@ html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .m
 
 html[data-ios-duo-pose="outer-land"][data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail,
 html[data-ios-duo-pose="outer-land"][data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail {
-  bottom: calc(max(52px, var(--sab, 0px) + 46px) + 214px) !important;
-  gap: 5px;
+  top: max(14px, var(--sat, 0px));
+  bottom: calc(max(52px, var(--sab, 0px) + 46px) + 184px) !important;
+  justify-content: center;
+  gap: 4px;
 }
 
 html[data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button,
@@ -211,6 +213,7 @@ html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobi
 }
 
 html[data-ios-duo-pose="outer-land"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button {
+  position: relative;
   width: 36px;
   height: 36px;
   min-width: 36px;
@@ -218,13 +221,20 @@ html[data-ios-duo-pose="outer-land"] .player-root:not([data-duo-docked="true"]) 
   min-inline-size: 36px;
   min-block-size: 36px;
 }
+html[data-ios-duo-pose="outer-land"] .player-root:not([data-duo-docked="true"]) .mobile-video-action-rail > .ios-button::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
 
 /* 点赞列移入侧边安全带后，释放视频标题与标签区原本为操作列预留的 84px 右侧宽度 */
 html[data-ios-duo-bar-edge="right"] .player-root:not([data-duo-docked="true"]) .mobile-video-meta-copy {
+  margin-right: 0;
   padding-right: calc(max(var(--sar, 0px), 68px) + 16px);
 }
 
 html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .mobile-video-meta-copy {
+  margin-right: 0;
   padding-left: calc(max(var(--sal, 0px), 68px) + 16px);
   padding-right: calc(var(--sar, 0px) + 16px);
 }
@@ -242,8 +252,11 @@ html[data-ios-duo-bar-edge="left"] .player-root:not(.fs-landscape):not([data-duo
   right: auto !important;
 }
 
-html[data-ios-duo-bar-edge="right"] .player-root:not(.fs-immersive):not(.fs-landscape):not([data-duo-docked="true"]) .feed-mobile-top-tools {
+html[data-ios-duo-bar-edge="right"] .player-root:not(.fs-immersive):not(.fs-landscape):not([data-duo-docked="true"]) .feed-mobile-top-tools:not(.is-inline) {
   right: calc(max(var(--sar, 0px), 68px) + 12px) !important;
+}
+html[data-ios-duo-bar-edge="right"] .player-root:not(.fs-immersive):not(.fs-landscape):not([data-duo-docked="true"]) .feed-context-top-bar.has-inline-tools {
+  padding-right: calc(max(var(--sar, 0px), 68px) + 12px) !important;
 }
 
 html[data-ios-duo-bar-edge="right"] .duo-page-safe-pad {
@@ -312,7 +325,7 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
 .player-root[data-duo-docked="true"] .mobile-feed-bottom-chrome {
   padding-right: 0;
 }
-.player-root[data-duo-docked="true"] .feed-context-top-bar {
+.player-root[data-duo-docked="true"] .feed-context-top-bar:not(.has-inline-tools) {
   padding-right: 164px !important;
 }
 .player-root[data-duo-docked="true"] .feed-zoom-reset {
@@ -322,7 +335,7 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
   right: 12px !important;
   width: auto;
 }
-.player-root[data-duo-docked="true"] .feed-mobile-top-tools {
+.player-root[data-duo-docked="true"] .feed-mobile-top-tools:not(.is-inline) {
   right: calc(var(--duo-panel-w, 0px) + var(--duo-hinge-gap, 0px) + 12px) !important;
 }
 
@@ -399,9 +412,27 @@ html.theme-light .duo-seated-deck .spinner {
   flex-wrap: wrap;
 }
 
+.duo-seated-actions {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding-block: 3px;
+  margin-block: -3px;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.duo-seated-actions::-webkit-scrollbar {
+  display: none;
+}
+
 .duo-seated-btn.ios-button {
-  min-height: 36px;
-  min-width: 36px;
+  position: relative;
+  flex: none;
+  height: 38px;
+  min-height: 38px !important;
+  min-block-size: 38px !important;
+  min-width: 38px;
+  min-inline-size: 38px !important;
   padding: 0 11px;
   border-radius: 999px;
   background: rgb(255 255 255 / .12);
@@ -413,6 +444,12 @@ html.theme-light .duo-seated-deck .spinner {
   align-items: center;
   justify-content: center;
   gap: 4px;
+  white-space: nowrap;
+}
+.duo-seated-btn.ios-button::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
 }
 
 .duo-seated-btn.ios-button.is-active {
@@ -423,6 +460,7 @@ html.theme-light .duo-seated-deck .spinner {
 
 /* 坐姿半折时上半屏保持纯净观影画面，隐藏冗余底部浮层 */
 .player-root[data-duo-seated="true"] .mobile-feed-bottom-chrome,
+.player-root[data-duo-seated="true"] .mobile-feed-bottom-scrim,
 .player-root[data-duo-seated="true"] .mobile-video-action-rail {
   display: none;
 }
@@ -469,7 +507,7 @@ html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay .ios-dialog
 html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog {
   width: 380px;
   margin-left: auto;
-  padding-right: 0;
+  padding: 0;
 }
 html[data-ios-duo-pose="inner-book"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer:not(.fs-landscape *) .ios-dialog {
   max-width: min(100% - var(--duo-more-start) - var(--duo-more-end), var(--duo-panel-w) - var(--duo-more-end));

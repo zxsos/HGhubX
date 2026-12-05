@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button } from "./ios/controls";
 import { ICheck, IFilter, ISortAsc, ISortDesc } from "./icons";
@@ -16,6 +16,7 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<{ upward: boolean; alignLeft: boolean }>({ upward: false, alignLeft: false });
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -68,6 +69,37 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
       document.removeEventListener("keydown", onEscape, true);
     };
   }, [open, close]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlacement({ upward: false, alignLeft: false });
+      return;
+    }
+    const updatePlacement = () => {
+      const trigger = buttonRef.current;
+      const menu = menuRef.current;
+      if (!trigger || !menu) return;
+      const triggerRect = trigger.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const nav = wrapRef.current?.closest(".ios-tab-active")
+        ? document.querySelector<HTMLElement>(".ios-mobile-nav:not([inert])")
+        : null;
+      const navTop = nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : window.innerHeight;
+      const bottomLimit = Math.min(window.innerHeight, navTop) - 12;
+      const spaceBelow = bottomLimit - triggerRect.bottom - 8;
+      const spaceAbove = triggerRect.top - 20;
+      const upward = menuRect.height > spaceBelow && spaceAbove > spaceBelow;
+      const alignLeft = triggerRect.right - menuRect.width < 8 && triggerRect.left + menuRect.width <= window.innerWidth - 8;
+      setPlacement(prev => (prev.upward === upward && prev.alignLeft === alignLeft ? prev : { upward, alignLeft }));
+    };
+    updatePlacement();
+    window.addEventListener("resize", updatePlacement);
+    window.addEventListener("scroll", updatePlacement, true);
+    return () => {
+      window.removeEventListener("resize", updatePlacement);
+      window.removeEventListener("scroll", updatePlacement, true);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -124,7 +156,9 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
           : <IFilter size={19} strokeWidth={1.8} />}
       </Button>
       {open && (
-        <div ref={menuRef} id={menuId} role="menu" aria-label={tr("shared.sortBy")} className="ios-sort-menu"
+        <div ref={menuRef} id={menuId} role="menu" aria-label={tr("shared.sortBy")}
+          className={`ios-sort-menu${placement.upward ? " is-upward" : ""}${placement.alignLeft ? " is-align-left" : ""}`}
+          data-placement={placement.upward ? "top" : "bottom"}
           onKeyDown={onMenuKeyDown}>
           <span className="ios-sort-menu-title">{tr("shared.sortBy")}</span>
           <button type="button" role="menuitemradio" aria-checked={value === DEFAULT_SORT}

@@ -528,6 +528,20 @@ export default function Feed({
 
   const duoDocked = !isDesktop && !fs && (duo.splitMode === "side-third" || duo.splitMode === "side-half") && !!panel && panel !== "more";
   const duoSeated = !isDesktop && !fs && duo.splitMode === "seated";
+  const inlineTopTools = !isDesktop && (fs || mode === "context");
+  const mobileTopTools = !isDesktop ? (
+    <FeedMobileTopTools inline={inlineTopTools}
+      isDesktop={isDesktop} controlsLocked={controlsLocked} active={active && !searching} fs={fs} idle={chromeIdle}
+      rotated={rotated} vpLandscape={vpLandscape} clean={clean} currentQuality={playUrl ? (preferHevc && hevcUrl && playUrl === hevcUrl ? "HD" : "SD") : null}
+      onToggleQuality={playUrl && hevcUrl && mainUrl && hevcUrl !== mainUrl ? () => { const next = !preferHevc; setPreferHevc(next); toast(next ? tr("feed.switchedToHdHevc") : tr("feed.switchedBackToStandardQuality"), "ok", "playback-hint"); } : undefined}
+      muted={muted} onToggleMuted={() => setMuted(value => !value)}
+      onLock={kind === "video" || post?.video_url ? lockControls : undefined}
+      onOpenMore={() => setPanel("more")}
+      playbackDisabled={kind === "video" && !capabilities.playback.hls && !capabilities.playback.mp4}
+      searchLabel={kind === "post" ? tr("feed.searchPosts") : tr("feed.searchVideos")}
+      onSearch={mode === "context" && capabilities.search ? () => { closePanels(); setSearching(true); } : undefined}
+    />
+  ) : null;
   return (
     <div
       ref={playerRootRef}
@@ -636,6 +650,7 @@ export default function Feed({
                     else setProxyRetry(value => value + 1);
                   }}
                   toast={toast}
+                  topTools={!fs && mode === "context" ? mobileTopTools : undefined}
                 />}
               </section>
             );
@@ -644,7 +659,7 @@ export default function Feed({
 
         <FeedPlayerShellChrome
           videoRef={videoRef} barRef={barRef} playbackClock={playbackClock}
-          isDesktop={isDesktop} active={active} fs={fs} idle={chromeIdle} rotated={rotated} vpLandscape={vpLandscape}
+          isDesktop={isDesktop} active={active && !searching} fs={fs} idle={chromeIdle} rotated={rotated} vpLandscape={vpLandscape}
           theater={theater} setTheater={setTheater} fullscreen={fullscreen} controlsLocked={controlsLocked}
           paused={paused} duration={duration} rate={rate} setRate={setRate} effRate={effRate} gestureCue={cue} lockedRate={lockedRate} onUnlockSpeed={unlockSpeed}
           muted={muted} setMuted={setMuted} volume={volume} setVolume={setVolume} swipeEp={swipeEp} setSwipeEp={setSwipeEp}
@@ -656,20 +671,11 @@ export default function Feed({
           scrub={scrub} barPct={barPct} onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
           pickEp={pickEp} desktopNext={desktopNext} onNext={() => stepDir(1)} lockControls={lockControls} landscapeVideo={landscapeVideo} enterFs={enterFs} toggleFull={toggleFull} exitFs={exitFs}
           onFollow={onFollow} openTag={openTag} openTagMenu={openTagMenu} closePanels={closePanels} pushPage={store.push} toast={toast}
+          topTools={fs ? mobileTopTools : undefined}
         />
       </div>
 
-      <FeedMobileTopTools
-        isDesktop={isDesktop} controlsLocked={controlsLocked} active={active && !searching} fs={fs} idle={chromeIdle}
-        rotated={rotated} vpLandscape={vpLandscape} clean={clean} currentQuality={playUrl ? (preferHevc && hevcUrl && playUrl === hevcUrl ? "HD" : "SD") : null}
-        onToggleQuality={playUrl && hevcUrl && mainUrl && hevcUrl !== mainUrl ? () => { const next = !preferHevc; setPreferHevc(next); toast(next ? tr("feed.switchedToHdHevc") : tr("feed.switchedBackToStandardQuality"), "ok", "playback-hint"); } : undefined}
-        muted={muted} onToggleMuted={() => setMuted(value => !value)}
-        onLock={kind === "video" || post?.video_url ? lockControls : undefined}
-        onOpenMore={() => setPanel("more")}
-        playbackDisabled={kind === "video" && !capabilities.playback.hls && !capabilities.playback.mp4}
-        searchLabel={kind === "post" ? tr("feed.searchPosts") : tr("feed.searchVideos")}
-        onSearch={mode === "context" && capabilities.search ? () => { closePanels(); setSearching(true); } : undefined}
-      />
+      {!inlineTopTools && mobileTopTools}
       {searching && mode === "context" && active && capabilities.search && (
         <Suspense fallback={null}>
           <InplaceSearch kind={kind} wide={isDesktop} onClose={() => setSearching(false)}

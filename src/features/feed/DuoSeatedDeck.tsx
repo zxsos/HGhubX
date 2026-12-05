@@ -111,7 +111,7 @@ export function DuoSeatedDeck({
               <div ref={barRef} data-seek-bar data-scrubbing={scrubbing || undefined}
                 className="relative flex-1 h-8 cursor-pointer"
                 style={{ touchAction: "none" }}
-                onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={(e) => onBarUp(e, false)} onPointerCancel={(e) => onBarUp(e, true)}>
+                onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={(e) => onBarUp(e, false)} onPointerCancel={(e) => onBarUp(e, true)} onLostPointerCapture={(e) => onBarUp(e, true)}>
                 <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-white/20 overflow-hidden">
                   <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} className="h-full rounded-full bg-white" />
                 </div>
@@ -125,7 +125,7 @@ export function DuoSeatedDeck({
 
           <div className="duo-seated-transport">
             {hasMedia && (
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="duo-seated-actions scroll-x flex items-center gap-1.5 flex-nowrap min-w-0">
                 <Button type="button" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} onClick={() => videoRef.current?.toggle()}
                   className="duo-seated-btn pressable">
                   {paused ? <IPlayF size={15} /> : <IPauseF size={15} />}

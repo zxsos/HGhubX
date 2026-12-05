@@ -177,7 +177,7 @@ export function PlaybackSettingsPanel({
     </header>
     <div className="playback-settings-list">
       {tiles.length > 0 && (
-        <div className="playback-quick-grid" role="group" aria-label={tr("feed.quickActions")}>
+        <div className="playback-quick-grid" data-tile-count={tiles.length} role="group" aria-label={tr("feed.quickActions")}>
           {tiles.map(tile => (
             <Button
               key={tile.id}
@@ -223,11 +223,18 @@ export function PlaybackSettingsPanel({
             <span className="ios-setting-icon"><IClock size={16} /></span>
             <div className="flex-1 min-w-0">
               <div className="text-[14px] text-on">{tr("common.speed")}</div>
-              <div className="text-[12px] text-mut">{tr("feed.appliesImmediatelyToCurrentVideo")}</div>
             </div>
-            <SegmentedControl className="playback-setting-rates" aria-label={tr("feed.playbackSpeed")} activeIndex={RATES.indexOf(rate as (typeof RATES)[number])}>
-              {RATES.map(value => <Button key={value} aria-pressed={rate === value} aria-label={tr("feed.speedX", value)} onClick={() => onRate(value)}>{value}×</Button>)}
-            </SegmentedControl>
+            <div className="playback-setting-rates scroll-x" role="group" aria-label={tr("feed.playbackSpeed")}>
+              <div className="ios-segmented-items playback-rate-pills">
+                {RATES.map(value => (
+                  <Button key={value} type="button"
+                    className={`playback-rate-pill pressable${rate === value ? " is-active" : ""}`}
+                    aria-pressed={rate === value} aria-label={tr("feed.speedX", value)} onClick={() => onRate(value)}>
+                    {value}×
+                  </Button>
+                ))}
+              </div>
+            </div>
           </div>
         </Surface>
       )}

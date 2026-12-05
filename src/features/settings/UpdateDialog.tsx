@@ -1,13 +1,13 @@
 import { Channel } from "@tauri-apps/api/core";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { api, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
+import { api, isMobile, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
 import { copyText } from "../../shared/lib/clipboard";
 import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, formatAssetSize, useAppUpdateDialog } from "../../shared/model/appUpdater";
 import { useStore } from "../../shared/model/store";
-import { ICheck, IInfo, ILink, ILockF, IRefresh, Logo } from "../../shared/ui/icons";
+import { ICheck, IClose, IInfo, ILink, ILockF, IRefresh, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
-import { Modal } from "../../shared/ui/ui";
+import { Modal, Sheet } from "../../shared/ui/ui";
 import ReleaseNotes from "./ReleaseNotes";
 import "./update-about.css";
 
@@ -341,10 +341,13 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
     : androidSupported ? (cached ? tr("tv.installDownloadedUpdate") : tr("update.downloadAndInstall"))
     : tr("update.download2");
 
-  return (
-    <Modal label={tr("update.newVersionAvailable")} open onClose={() => { if (!action && !checking) onClose(); }} width={440}>
-      <div className="hg-upd-dialog">
-        <header className="hg-upd-hero">
+  const canClose = !action && !checking;
+  const handleClose = () => { if (canClose) onClose(); };
+
+  const dialogBody = (
+    <div data-sheet-body="" className={`hg-upd-dialog ${isMobile ? "is-mobile" : ""}`}>
+      <header className="hg-upd-hero">
+        <div className="hg-upd-hero-main">
           <div className="hg-upd-hero-left">
             <div className="hg-upd-hero-logo">
               <Logo size={40} />
@@ -363,7 +366,18 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
               {sizeLabel && <span className="hg-upd-hero-pkg">{sizeLabel}</span>}
             </div>
           )}
-        </header>
+        </div>
+        {isMobile && (
+          <Button
+            className="hg-upd-hero-close ios-icon-button"
+            aria-label={tr("common.close")}
+            disabled={!canClose}
+            onClick={handleClose}
+          >
+            <IClose size={18} />
+          </Button>
+        )}
+      </header>
 
         <div className="hg-upd-body">
           {!!info.notes && (
@@ -616,8 +630,11 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
           </footer>
         </div>
       </div>
-    </Modal>
   );
+
+  return isMobile
+    ? <Sheet label={tr("update.newVersionAvailable")} open onClose={handleClose}>{dialogBody}</Sheet>
+    : <Modal label={tr("update.newVersionAvailable")} open onClose={handleClose} width={440}>{dialogBody}</Modal>;
 }
 
 export default function UpdateDialogHost() {

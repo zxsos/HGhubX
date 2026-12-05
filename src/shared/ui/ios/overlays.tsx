@@ -90,21 +90,47 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
     return () => clearTimeout(timeout);
   }, [open, motion]);
   useLayoutEffect(() => {
+    if (!mounted) return;
+    const panel = ref.current?.querySelector<HTMLElement>("[role=dialog]");
+    if (!panel) return;
+    const syncSheetBody = () => {
+      const hasSheetBody = Array.from(panel.children).some(child => child.hasAttribute("data-sheet-body"));
+      panel.classList.toggle("ios-dialog-sheet-scroll", hasSheetBody);
+    };
+    syncSheetBody();
+    if (typeof MutationObserver === "undefined") return;
+    const mo = new MutationObserver(syncSheetBody);
+    mo.observe(panel, { childList: true });
+    return () => mo.disconnect();
+  }, [mounted, open]);
+  useLayoutEffect(() => {
     if (!open || !mounted || !avoidNativeKeyboard || typeof ResizeObserver === "undefined") return;
     const panel = ref.current?.querySelector<HTMLElement>("[role=dialog]");
     if (!panel) return;
     let height = panel.clientHeight;
+    const findScroller = (field: HTMLElement): HTMLElement => {
+      let node: HTMLElement | null = field.parentElement;
+      while (node && node !== panel) {
+        const style = getComputedStyle(node);
+        const canScrollY = (style.overflowY === "auto" || style.overflowY === "scroll")
+          && node.scrollHeight > node.clientHeight + 1;
+        if (canScrollY) return node;
+        node = node.parentElement;
+      }
+      return panel;
+    };
     const observer = new ResizeObserver(() => {
       const nextHeight = panel.clientHeight;
       const shrank = nextHeight < height;
       height = nextHeight;
       const active = document.activeElement;
-      if (!shrank || !active?.matches("input, textarea") || !panel.contains(active)) return;
-      // Move only the panel's scroller, not the background or visual viewport.
+      if (!shrank || !(active instanceof HTMLElement) || !active.matches("input, textarea") || !panel.contains(active)) return;
+      // Move only the nearest scrollable ancestor inside the panel, not the background or visual viewport.
+      const scroller = findScroller(active);
       const field = active.getBoundingClientRect();
-      const viewport = panel.getBoundingClientRect();
-      if (field.bottom > viewport.bottom) panel.scrollTop += field.bottom - viewport.bottom + 12;
-      else if (field.top < viewport.top) panel.scrollTop += field.top - viewport.top - 12;
+      const viewport = scroller.getBoundingClientRect();
+      if (field.bottom > viewport.bottom) scroller.scrollTop += field.bottom - viewport.bottom + 12;
+      else if (field.top < viewport.top) scroller.scrollTop += field.top - viewport.top - 12;
     });
     observer.observe(panel);
     return () => observer.disconnect();

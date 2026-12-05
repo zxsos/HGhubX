@@ -63,6 +63,11 @@ html.theme-light .qlb-root:not(.is-tv) {
   z-index: 30;
 }
 
+.qlb-root.is-agreement:not(.is-tv) {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
 .qlb-root.is-launch {
   position: absolute;
   left: 0;
@@ -85,12 +90,15 @@ html.theme-light .qlb-root:not(.is-tv) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  max-width: 100%;
   pointer-events: auto;
 }
 
 .qlb-pill-group {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: calc(100vw - 24px - var(--sal, 0px) - var(--sar, 0px));
   border-radius: 999px;
   border: 1px solid var(--qlb-border);
   background: var(--qlb-bg);
@@ -109,6 +117,8 @@ html.theme-light .qlb-root:not(.is-tv) {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
   gap: 7px;
   min-height: 40px;
   padding: 0 14px;
@@ -181,6 +191,14 @@ html.theme-light .qlb-root:not(.is-tv) {
   transform: rotate(180deg);
 }
 
+.qlb-root.is-agreement:not(.is-tv) .qlb-chevron {
+  transform: rotate(180deg);
+}
+
+.qlb-root.is-agreement:not(.is-tv) .qlb-chevron.is-open {
+  transform: rotate(0deg);
+}
+
 .qlb-restore-dot {
   width: 7px;
   height: 7px;
@@ -225,9 +243,9 @@ html.theme-light .qlb-root:not(.is-tv) {
   bottom: calc(100% + 10px);
   transform: translateX(-50%);
   width: 344px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - 24px - var(--sal, 0px) - var(--sar, 0px));
   max-height: 66vh;
-  max-height: min(430px, 66vh);
+  max-height: min(430px, calc(100dvh - 160px - var(--sat, 0px) - var(--sab, 0px)));
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -243,10 +261,29 @@ html.theme-light .qlb-root:not(.is-tv) {
   animation: qlb-pop-in 180ms var(--qlb-ease) both;
 }
 
+.qlb-root.is-agreement:not(.is-tv) .qlb-popover {
+  top: calc(100% + 8px);
+  bottom: auto;
+  max-height: 55vh;
+  max-height: min(360px, calc(100dvh - 280px - var(--sat, 0px) - var(--sab, 0px)));
+  animation: qlb-pop-down-in 180ms var(--qlb-ease) both;
+}
+
 @keyframes qlb-pop-in {
   from {
     opacity: 0;
     transform: translate(-50%, 8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes qlb-pop-down-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -654,12 +691,34 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
     min-height: 46px;
   }
   .qlb-root:not(.is-tv) .qlb-icon-btn {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
   .qlb-root:not(.is-tv) .qlb-action-btn {
-    min-height: 38px;
-    padding: 6px 14px;
+    min-height: 44px;
+    padding: 8px 16px;
+  }
+}
+
+/* Keep popover comfortably within short / landscape viewports */
+@media (max-height: 500px) {
+  .qlb-root.is-launch.is-above-tabbar {
+    bottom: calc(var(--native-sab, 0px) + 64px);
+    bottom: calc(max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), 6px) + 58px);
+  }
+  .qlb-root:not(.is-tv) .qlb-popover {
+    max-height: 56vh;
+    max-height: min(260px, calc(100dvh - 104px - var(--sat, 0px) - var(--sab, 0px)));
+  }
+  .qlb-root.is-launch.is-above-tabbar:not(.is-tv) .qlb-popover {
+    max-height: 50vh;
+    max-height: min(220px, calc(100dvh - 144px - var(--sat, 0px) - var(--sab, 0px)));
+  }
+  .qlb-root.is-agreement:not(.is-tv) .qlb-popover {
+    max-height: 56vh;
+    max-height: min(240px, calc(100dvh - 96px - var(--sat, 0px) - var(--sab, 0px)));
   }
 }
 
