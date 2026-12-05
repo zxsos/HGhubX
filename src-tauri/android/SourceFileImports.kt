@@ -74,8 +74,8 @@ object SourceFileImports {
       pendingReads.add(key)
       intent.putExtra(HANDLED_EXTRA, true)
       val appContext = context.applicationContext
-      val name = displayName(appContext, uri)
       worker.execute {
+        val name = displayName(appContext, uri)
         val message = read(appContext, id, name, key, uri)
         synchronized(lock) {
           pendingReads.remove(key)

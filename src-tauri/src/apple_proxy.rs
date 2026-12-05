@@ -1,11 +1,20 @@
 //! 与 reqwest 的系统代理匹配规则保持一致；iOS 仅匹配进程代理环境变量，VPN/TUN 由系统接管。
 use hyper_util::client::proxy::matcher::Matcher;
 
+#[cfg(test)]
 pub(crate) fn routes_target(matcher: &Matcher, target: &str) -> bool {
-    target
-        .parse::<tauri::http::Uri>()
-        .ok()
-        .is_some_and(|uri| matcher.intercept(&uri).is_some())
+    proxy_info(matcher, target).is_some()
+}
+
+/// Returns `Some((proxy_host, uses_local_dns_socks))` when `matcher` intercepts `target`.
+pub(crate) fn proxy_info(matcher: &Matcher, target: &str) -> Option<(Option<String>, bool)> {
+    let uri = target.parse::<tauri::http::Uri>().ok()?;
+    let intercept = matcher.intercept(&uri)?;
+    let proxy_uri = intercept.uri();
+    let local_dns_socks = proxy_uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("socks4") || s.eq_ignore_ascii_case("socks5"));
+    Some((proxy_uri.host().map(str::to_owned), local_dns_socks))
 }
 
 #[cfg(test)]

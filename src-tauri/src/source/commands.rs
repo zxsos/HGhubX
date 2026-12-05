@@ -676,6 +676,33 @@ pub(crate) async fn invoke_active(
     super::runtime::invoke_source_with_ctx(store, pkg, method, input, auth_token, base_override, None).await
 }
 
+pub(crate) async fn invoke_active_with_fallback(
+    method: &str,
+    input: Value,
+    fallback_method: &str,
+    fallback_input: Value,
+    auth_token: Option<String>,
+    base_override: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<Value, String> {
+    let store = store_arc();
+    let pkg = store
+        .active_package()
+        .ok_or_else(|| "尚未导入视频源，请先在「视频源」中导入口令或链接".to_string())?;
+    super::runtime::invoke_source_with_fallback(
+        store,
+        pkg,
+        method,
+        input,
+        fallback_method,
+        fallback_input,
+        auth_token,
+        base_override,
+        timeout_secs,
+    )
+    .await
+}
+
 fn non_empty_str(v: Option<&Value>) -> Option<&Value> {
     v.filter(|x| !x.is_null() && x.as_str().is_some_and(|s| !s.trim().is_empty()))
 }

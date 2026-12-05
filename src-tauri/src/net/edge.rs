@@ -75,7 +75,7 @@ pub async fn fetch_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String>
 
 pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, Vec<u8>), String> {
     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-    let resource = crate::playback_log::resource_id(url);
+    let resource = if crate::playback_log::enabled() { crate::playback_log::resource_id(url) } else { String::new() };
     let mut attempt = 0;
     let url = url.to_string();
     let target = url::Url::parse(&url).ok();
@@ -108,10 +108,10 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
             let attempt_timeout = remaining.min(Duration::from_secs(11));
             let using_public_dns = public_dns.load(Ordering::Relaxed);
             let started = Instant::now();
-            crate::playback_log::record(
-                "network.begin",
-                json!({"request": request, "resource": resource, "attempt": attempt}),
-            );
+            let res_id = || if resource.is_empty() { crate::playback_log::resource_id(&url) } else { resource.clone() };
+            if crate::playback_log::enabled() {
+                crate::playback_log::record("network.begin", json!({"request": request, "resource": res_id(), "attempt": attempt}));
+            }
             let mut status = None;
             let mut headers_ms = None;
             let result = async {
@@ -164,16 +164,14 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
                     !super::client::proxy_active(target) && crate::media_dns::eligible(target, error)
                 }) {
                     public_dns.store(!using_public_dns, Ordering::Relaxed);
-                    crate::playback_log::record(
-                        "network.dns_fallback",
-                        json!({"resource": resource, "attempt": attempt, "public_dns": !using_public_dns, "error_kind": crate::playback_log::error_kind(error)}),
-                    );
+                    if crate::playback_log::enabled() {
+                        crate::playback_log::record("network.dns_fallback", json!({"resource": res_id(), "attempt": attempt, "public_dns": !using_public_dns, "error_kind": crate::playback_log::error_kind(error)}));
+                    }
                 }
             }
-            crate::playback_log::record(
-                "network.end",
-                json!({"request": request, "resource": resource, "attempt": attempt, "public_dns": using_public_dns, "status": status, "headers_ms": headers_ms, "elapsed_ms": started.elapsed().as_millis() as u64, "bytes": result.as_ref().ok().map(|(_, _, bytes)| bytes.len()), "error_kind": result.as_ref().err().map(|e: &String| crate::playback_log::error_kind(e))}),
-            );
+            if crate::playback_log::enabled() {
+                crate::playback_log::record("network.end", json!({"request": request, "resource": res_id(), "attempt": attempt, "public_dns": using_public_dns, "status": status, "headers_ms": headers_ms, "elapsed_ms": started.elapsed().as_millis() as u64, "bytes": result.as_ref().ok().map(|(_, _, bytes)| bytes.len()), "error_kind": result.as_ref().err().map(|e: &String| crate::playback_log::error_kind(e))}));
+            }
             result
         }
     })

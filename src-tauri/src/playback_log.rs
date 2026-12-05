@@ -2,8 +2,8 @@
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -29,6 +29,9 @@ struct Journal {
     limit_mb: u64,
     error: Option<String>,
     last_export: Option<PathBuf>,
+    writer: Option<BufWriter<File>>,
+    writer_path: Option<PathBuf>,
+    writer_bytes: u64,
 }
 
 impl Default for Journal {
@@ -40,6 +43,9 @@ impl Default for Journal {
             limit_mb: DEFAULT_LOG_LIMIT_MB,
             error: None,
             last_export: None,
+            writer: None,
+            writer_path: None,
+            writer_bytes: 0,
         }
     }
 }
@@ -244,7 +250,39 @@ impl Journal {
             .saturating_add(export_bytes)
     }
 
-    fn status(&self) -> Status {
+    fn flush_writer(&mut self) {
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = writer.flush();
+        }
+    }
+
+    fn close_writer(&mut self) {
+        self.flush_writer();
+        self.writer = None;
+        self.writer_path = None;
+        self.writer_bytes = 0;
+    }
+
+    fn ensure_writer(&mut self, path: &Path) -> Result<&mut BufWriter<File>, String> {
+        if self.writer.is_none() || self.writer_path.as_deref() != Some(path) {
+            self.close_writer();
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|_| "无法写入诊断日志".to_string())?;
+            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            self.writer = Some(BufWriter::with_capacity(16 * 1024, file));
+            self.writer_path = Some(path.to_path_buf());
+            self.writer_bytes = len;
+        }
+        self.writer
+            .as_mut()
+            .ok_or_else(|| "无法写入诊断日志".to_string())
+    }
+
+    fn status(&mut self) -> Status {
+        self.flush_writer();
         let unlimited = self.limit_mb == 0;
         Status {
             enabled: self.enabled,
@@ -272,13 +310,29 @@ impl Journal {
     }
 
     fn append(&mut self, event: &str, data: Value, limit: Option<u64>) -> Result<(), String> {
-        let dir = self.dir.as_ref().ok_or("日志目录尚未初始化")?;
+        self.append_inner(event, data, limit, true)
+    }
+
+    fn append_inner(
+        &mut self,
+        event: &str,
+        data: Value,
+        limit: Option<u64>,
+        flush_now: bool,
+    ) -> Result<(), String> {
+        let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
         let path = dir.join("playback.log");
         let ts = crate::logging::utc_timestamp()?;
         let line = json!({ "ts": ts, "pid": std::process::id(), "seq": SEQ.fetch_add(1, Ordering::Relaxed), "event": event, "strict": crate::network_policy::strict_security(), "data": scrub(&data, 0) }).to_string() + "\n";
+        let line_len = line.len() as u64;
         if let Some(max_bytes) = limit {
-            let current_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if current_len > 0 && current_len.saturating_add(line.len() as u64) > max_bytes {
+            let current_len = if self.writer.is_some() && self.writer_path.as_deref() == Some(path.as_path()) {
+                self.writer_bytes
+            } else {
+                fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+            };
+            if current_len > 0 && current_len.saturating_add(line_len) > max_bytes {
+                self.close_writer();
                 let previous = dir.join("playback.previous.log");
                 if previous.exists() {
                     fs::remove_file(&previous).map_err(|_| "无法轮转诊断日志")?;
@@ -288,16 +342,23 @@ impl Journal {
                 }
             }
         }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .map_err(|_| "无法写入诊断日志".to_string())
+        {
+            let writer = self.ensure_writer(&path)?;
+            writer
+                .write_all(line.as_bytes())
+                .map_err(|_| "无法写入诊断日志".to_string())?;
+            if flush_now {
+                writer
+                    .flush()
+                    .map_err(|_| "无法写入诊断日志".to_string())?;
+            }
+        }
+        self.writer_bytes = self.writer_bytes.saturating_add(line_len);
+        Ok(())
     }
 
     fn set(&mut self, on: bool) -> Result<(), String> {
-        let dir = self.dir.as_ref().ok_or("日志目录尚未初始化")?;
+        let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
         if on {
             OpenOptions::new()
                 .create(true)
@@ -316,6 +377,9 @@ impl Journal {
         ) {
             self.error = Some(e);
         }
+        if !on {
+            self.close_writer();
+        }
         Ok(())
     }
 
@@ -325,6 +389,7 @@ impl Journal {
         let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
         self.persist_config(self.enabled, valid)?;
         self.limit_mb = valid;
+        self.close_writer();
         let (playback_limit, debug_limit) = log_file_limits(valid);
         set_debug_file_limit(debug_limit);
         if let Some(pb_limit) = playback_limit {
@@ -339,6 +404,7 @@ impl Journal {
 
     fn clear_logs(&mut self) -> Result<ClearReport, String> {
         let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
+        self.close_writer();
         let mut freed = 0u64;
         for name in ["playback.log", "playback.previous.log"] {
             let path = dir.join(name);
@@ -376,6 +442,7 @@ fn app_version() -> &'static str {
 
 pub fn bind(dir: &Path) {
     if let Ok(mut log) = LOG.lock() {
+        log.close_writer();
         log.dir = Some(dir.to_path_buf());
         let saved = fs::read_to_string(dir.join("playback-diagnostics.json"))
             .ok()
@@ -451,6 +518,12 @@ pub fn playback_log_clear() -> Result<ClearReport, String> {
     log.clear_logs()
 }
 
+pub fn flush() {
+    if let Ok(mut log) = LOG.lock() {
+        log.flush_writer();
+    }
+}
+
 #[tauri::command]
 pub fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
     if !enabled() {
@@ -472,10 +545,12 @@ pub fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
             || entry.data.to_string().len() > 8192
         {
+            log.flush_writer();
             return Err("日志条目无效".into());
         }
-        log.append(&format!("web.{}", entry.event), entry.data, limit)?;
+        log.append_inner(&format!("web.{}", entry.event), entry.data, limit, false)?;
     }
+    log.flush_writer();
     Ok(())
 }
 
@@ -486,13 +561,21 @@ pub async fn playback_log_export_full(
     title: Option<String>,
 ) -> Result<FullExport, String> {
     let dir = {
-        let log = LOG.lock().map_err(|_| "日志锁失败")?;
+        let mut log = LOG.lock().map_err(|_| "日志锁失败")?;
+        log.flush_writer();
         log.dir.clone().ok_or("日志目录尚未初始化")?
     };
-    let (content, line_count, truncated) = export_full(&dir)?;
-    let bytes = content.len();
     let filename = export_filename();
-    let saved = write_export_file(&app, &dir, &filename, &content);
+    let app_io = app.clone();
+    let filename_io = filename.clone();
+    let (content, line_count, truncated, saved) = tokio::task::spawn_blocking(move || {
+        let (content, line_count, truncated) = export_full(&dir)?;
+        let saved = write_export_file(&app_io, &dir, &filename_io, &content);
+        Ok::<_, String>((content, line_count, truncated, saved))
+    })
+    .await
+    .map_err(|_| "导出诊断日志任务异常".to_string())??;
+    let bytes = content.len();
     if let Some(ref saved_path) = saved {
         if let Ok(mut log) = LOG.lock() {
             log.last_export = Some(saved_path.clone());
@@ -1049,6 +1132,7 @@ mod tests {
         log.dir = Some(dir.join("missing"));
         assert!(log.set(false).is_err());
         assert!(log.enabled);
+        drop(log);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1080,6 +1080,7 @@ pub(crate) fn build_maccms_package(
         code,
         update_urls: vec![],
         signature: None,
+        code_sha256: Default::default(),
     };
     validate_package(&pkg)?;
     Ok(pkg)

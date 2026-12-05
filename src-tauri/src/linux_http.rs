@@ -1,5 +1,5 @@
-//! Linux 桌面端的媒体通道：把 [`crate::media::handle`] 挂到一个只监听
-//! 127.0.0.1 的 HTTP 服务上。
+//! Linux 桌面端的媒体通道：把 [`crate::media::handle_body`] 挂到一个只监听
+//! 127.0.0.1 的异步 HTTP/1.1 keep-alive 服务上。
 //!
 //! 为什么需要它：Tauri 的自定义协议只对 WebView 自己的资源加载生效，而
 //! WebKitGTK 的 `<video>` 是交给 GStreamer 播放的，GStreamer 只认 http/https/file
@@ -9,10 +9,11 @@
 //!
 //! 端口固定，前端 `src/shared/api/api.ts` 的 `LOCAL` 必须与 [`ORIGIN`] 一致。
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 /// 监听端口。前端硬编码同一个值，两边必须同时改。
 pub const PORT: u16 = 17650;
@@ -20,14 +21,17 @@ pub const PORT: u16 = 17650;
 /// 前端与 m3u8 分片改写共用的 origin。
 pub const ORIGIN: &str = "http://127.0.0.1:17650";
 
-const MAX_CONNECTIONS: usize = 24;
+const MAX_CONNECTIONS: usize = 64;
 const MAX_HEADERS: usize = 64;
-const MAX_LINE_BYTES: u64 = 8 * 1024;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_KEEPALIVE_REQUESTS: usize = 256;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 在后台线程里起服务。绑定失败时记日志并退出，本地媒体服务不可用，播放会失败。
+/// 在 Tauri Tokio 运行时上起异步服务。绑定失败时记日志并退出，本地媒体服务不可用，播放会失败。
 pub fn start() {
-    std::thread::spawn(|| {
-        let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
+    tauri::async_runtime::spawn(async {
+        let listener = match TcpListener::bind(("127.0.0.1", PORT)).await {
             Ok(listener) => listener,
             Err(err) => {
                 eprintln!("[hg] 媒体端口 {PORT} 绑定失败：{err}");
@@ -35,25 +39,28 @@ pub fn start() {
             }
         };
         eprintln!("[hg] 媒体代理就绪：{ORIGIN}");
-        let active = Arc::new(AtomicUsize::new(0));
-        for stream in listener.incoming().flatten() {
-            if !stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback()) {
-                continue;
-            }
-            if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
-                active.fetch_sub(1, Ordering::AcqRel);
-                continue;
-            }
-            let active = active.clone();
-            std::thread::spawn(move || {
-                struct Guard(Arc<AtomicUsize>);
-                impl Drop for Guard {
-                    fn drop(&mut self) {
-                        self.0.fetch_sub(1, Ordering::AcqRel);
-                    }
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        loop {
+            let Ok(permit) = slots.clone().acquire_owned().await else {
+                break;
+            };
+            let (stream, peer) = match listener.accept().await {
+                Ok(conn) => conn,
+                Err(err) => {
+                    drop(permit);
+                    eprintln!("[hg] 媒体代理接收连接失败：{err}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
                 }
-                let _guard = Guard(active);
-                if let Err(err) = serve(stream) {
+            };
+            if !peer.ip().is_loopback() {
+                drop(permit);
+                continue;
+            }
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = stream.set_nodelay(true);
+                if let Err(err) = serve(stream).await {
                     eprintln!("[hg] 媒体请求失败：{err}");
                 }
             });
@@ -61,88 +68,213 @@ pub fn start() {
     });
 }
 
-fn read_bounded_line(reader: &mut BufReader<TcpStream>, buf: &mut String) -> std::io::Result<usize> {
-    buf.clear();
-    let n = reader.take(MAX_LINE_BYTES).read_line(buf)?;
-    if n as u64 == MAX_LINE_BYTES && !buf.ends_with('\n') {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header line too long"));
-    }
-    Ok(n)
+enum ReadHead {
+    Ready(Vec<u8>),
+    Eof,
+    TooLarge,
+    BadRequest,
 }
 
-fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    let timeout = Some(std::time::Duration::from_secs(30));
-    stream.set_read_timeout(timeout)?;
-    stream.set_write_timeout(timeout)?;
-
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    if read_bounded_line(&mut reader, &mut request_line)? == 0 {
-        return Ok(());
-    }
-    let mut request = request_line.split_whitespace();
-    let method = request.next().unwrap_or_default();
-    let target = request.next().unwrap_or("/");
-    let mut range = None;
-    let mut range_count = 0;
-    let mut if_range = false;
-    let mut header_pairs = Vec::new();
-    let mut header_count = 0;
+async fn read_header_block(stream: &mut TcpStream, buf: &mut Vec<u8>) -> ReadHead {
+    let mut tmp = [0u8; 2048];
     loop {
-        let mut line = String::new();
-        if read_bounded_line(&mut reader, &mut line)? == 0 || line.trim_end().is_empty() {
-            break;
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let block = buf.drain(..end + 4).collect();
+            return ReadHead::Ready(block);
         }
-        header_count += 1;
-        if header_count > MAX_HEADERS {
-            return write_plain(&mut stream, method, 431, "request header fields too large");
+        if buf.len() >= MAX_HEADER_BYTES {
+            return ReadHead::TooLarge;
         }
-        if let Some((name, value)) = line.split_once(':') {
+        let limit = tmp.len().min(MAX_HEADER_BYTES - buf.len());
+        match stream.read(&mut tmp[..limit]).await {
+            Ok(0) => {
+                return if buf.is_empty() {
+                    ReadHead::Eof
+                } else {
+                    ReadHead::BadRequest
+                };
+            }
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => return ReadHead::BadRequest,
+        }
+    }
+}
+
+fn has_connection_token(value: &str, token: &str) -> bool {
+    value
+        .split(',')
+        .any(|part| part.trim().eq_ignore_ascii_case(token))
+}
+
+async fn serve(mut stream: TcpStream) -> std::io::Result<()> {
+    let mut buf = Vec::with_capacity(2048);
+    for req_idx in 0..MAX_KEEPALIVE_REQUESTS {
+        let read_timeout = if req_idx == 0 { IO_TIMEOUT } else { IDLE_TIMEOUT };
+        let header_bytes = match tokio::time::timeout(
+            read_timeout,
+            read_header_block(&mut stream, &mut buf),
+        )
+        .await
+        {
+            Ok(ReadHead::Ready(bytes)) => bytes,
+            Ok(ReadHead::Eof) => return Ok(()),
+            Ok(ReadHead::TooLarge) => {
+                let head = if buf.starts_with(b"HEAD ") { "HEAD" } else { "GET" };
+                let _ = write_plain_async(&mut stream, head, 431, "request header fields too large").await;
+                return Ok(());
+            }
+            Ok(ReadHead::BadRequest) => {
+                if req_idx == 0 && !buf.is_empty() {
+                    let head = if buf.starts_with(b"HEAD ") { "HEAD" } else { "GET" };
+                    let _ = write_plain_async(&mut stream, head, 400, "bad request").await;
+                }
+                return Ok(());
+            }
+            Err(_) => {
+                if req_idx > 0 && buf.is_empty() {
+                    return Ok(());
+                }
+                let head = if buf.starts_with(b"HEAD ") { "HEAD" } else { "GET" };
+                let _ = write_plain_async(&mut stream, head, 408, "request timeout").await;
+                return Ok(());
+            }
+        };
+
+        let Ok(text) = std::str::from_utf8(&header_bytes) else {
+            let _ = write_plain_async(&mut stream, "GET", 400, "bad request").await;
+            return Ok(());
+        };
+        let Some(text) = text.strip_suffix("\r\n\r\n") else {
+            let _ = write_plain_async(&mut stream, "GET", 400, "bad request").await;
+            return Ok(());
+        };
+        let mut lines = text.split("\r\n");
+        let Some(request_line) = lines.next() else {
+            return Ok(());
+        };
+        let mut request = request_line.split(' ');
+        let (Some(method), Some(target), Some(version), None) = (
+            request.next(),
+            request.next(),
+            request.next(),
+            request.next(),
+        ) else {
+            let head = if request_line.starts_with("HEAD ") { "HEAD" } else { "GET" };
+            let _ = write_plain_async(&mut stream, head, 400, "bad request").await;
+            return Ok(());
+        };
+        if !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+            || !target.starts_with('/')
+            || target.contains('#')
+            || target.bytes().any(|b| b.is_ascii_control())
+        {
+            let _ = write_plain_async(&mut stream, method, 400, "bad request").await;
+            return Ok(());
+        }
+
+        let mut range = None;
+        let mut range_count = 0;
+        let mut if_range = false;
+        let mut conn_close = false;
+        let mut conn_keep_alive = false;
+        let mut header_pairs = Vec::new();
+        let mut header_count = 0;
+        let mut invalid_framing = false;
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            header_count += 1;
+            if header_count > MAX_HEADERS {
+                let _ = write_plain_async(&mut stream, method, 431, "request header fields too large").await;
+                return Ok(());
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                let _ = write_plain_async(&mut stream, method, 400, "bad request").await;
+                return Ok(());
+            };
             let name = name.trim();
             let value = value.trim();
             if name.eq_ignore_ascii_case("Host") || name.eq_ignore_ascii_case("Origin") {
-                header_pairs.push((name.to_owned(), value.to_owned()));
+                header_pairs.push((name, value));
             } else if name.eq_ignore_ascii_case("Range") {
                 range_count += 1;
-                range = Some(value.to_owned());
+                range = Some(value);
             } else if name.eq_ignore_ascii_case("If-Range") {
                 if_range = true;
+            } else if name.eq_ignore_ascii_case("Connection") {
+                if has_connection_token(value, "close") {
+                    conn_close = true;
+                }
+                if has_connection_token(value, "keep-alive") {
+                    conn_keep_alive = true;
+                }
+            } else if name.eq_ignore_ascii_case("Transfer-Encoding")
+                || (name.eq_ignore_ascii_case("Content-Length") && value != "0")
+            {
+                invalid_framing = true;
             }
         }
-    }
-    let borrowed: Vec<(&str, &str)> = header_pairs
-        .iter()
-        .map(|(n, v)| (n.as_str(), v.as_str()))
-        .collect();
-    if !headers_allowed(&borrowed) {
-        return write_plain(&mut stream, method, 403, "forbidden");
-    }
-    if method != "GET" && method != "HEAD" {
-        return write_plain(&mut stream, method, 405, "method not allowed");
-    }
+        if invalid_framing {
+            let _ = write_plain_async(&mut stream, method, 400, "bad request").await;
+            return Ok(());
+        }
+        if !headers_allowed(&header_pairs) {
+            let _ = write_plain_async(&mut stream, method, 403, "forbidden").await;
+            return Ok(());
+        }
+        if method != "GET" && method != "HEAD" {
+            let _ = write_plain_async(&mut stream, method, 405, "method not allowed").await;
+            return Ok(());
+        }
 
-    let (path, query) = match target.split_once('?') {
-        Some((path, query)) => (path, query),
-        None => (target, ""),
-    };
+        let (path, query) = match target.split_once('?') {
+            Some((path, query)) => (path, query),
+            None => (target, ""),
+        };
+        let range = if method == "GET" && range_count == 1 && !if_range {
+            range
+        } else {
+            None
+        };
+        let keep_alive = req_idx + 1 < MAX_KEEPALIVE_REQUESTS
+            && if version == "HTTP/1.1" {
+                !conn_close
+            } else {
+                conn_keep_alive && !conn_close
+            };
 
-    let range = if method == "GET" && range_count == 1 && !if_range {
-        range.as_deref()
-    } else {
-        None
-    };
-    let response = tauri::async_runtime::block_on(crate::media::handle_body(path, query, ORIGIN, range));
-    let (parts, body) = response.into_parts();
-
-    write_response(&mut stream, method, parts, body.as_slice())
+        let response = crate::media::handle_body(path, query, ORIGIN, range).await;
+        let (parts, body) = response.into_parts();
+        match tokio::time::timeout(
+            IO_TIMEOUT,
+            write_response_async(&mut stream, method, parts, body.as_slice(), keep_alive),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(err),
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "response write timeout",
+                ));
+            }
+        }
+        if !keep_alive {
+            let _ = stream.shutdown().await;
+            return Ok(());
+        }
+    }
+    let _ = stream.shutdown().await;
+    Ok(())
 }
 
-fn write_response(
-    stream: &mut impl Write,
-    method: &str,
-    parts: tauri::http::response::Parts,
-    body: &[u8],
-) -> std::io::Result<()> {
+fn format_response_head(
+    parts: &tauri::http::response::Parts,
+    body_len: usize,
+    keep_alive: bool,
+) -> (String, bool) {
     use std::fmt::Write as _;
 
     let no_body = parts.status == tauri::http::StatusCode::NO_CONTENT;
@@ -154,15 +286,14 @@ fn write_response(
         parts.status.canonical_reason().unwrap_or("OK")
     );
     if !no_body {
-        let _ = write!(head, "Content-Length: {}\r\n", body.len());
+        let _ = write!(head, "Content-Length: {body_len}\r\n");
     }
     for (name, value) in parts.headers.iter() {
-        // This server sends a complete body and closes the connection. Do not
-        // duplicate media::handle's length/CORS headers or forward framing for
-        // an upstream connection (WebKit rejects ambiguous HTTP framing).
+        // Emit one authoritative framing & CORS header set so WebKit/GStreamer
+        // never observes duplicate Content-Length or upstream Transfer-Encoding.
         if matches!(
             name.as_str(),
-            "content-length" | "transfer-encoding" | "connection" | "access-control-allow-origin"
+            "content-length" | "transfer-encoding" | "connection" | "keep-alive" | "access-control-allow-origin"
         ) {
             continue;
         }
@@ -171,12 +302,54 @@ fn write_response(
         }
     }
     head.push_str("Access-Control-Allow-Origin: *\r\n");
-    head.push_str("Connection: close\r\n\r\n");
-    stream.write_all(head.as_bytes())?;
-    if method != "HEAD" && !no_body && !body.is_empty() {
-        stream.write_all(body)?;
+    if keep_alive {
+        head.push_str("Connection: keep-alive\r\nKeep-Alive: timeout=20\r\n\r\n");
+    } else {
+        head.push_str("Connection: close\r\n\r\n");
     }
-    stream.flush()
+    (head, no_body)
+}
+
+async fn write_response_async(
+    stream: &mut TcpStream,
+    method: &str,
+    parts: tauri::http::response::Parts,
+    body: &[u8],
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    let (head, no_body) = format_response_head(&parts, body.len(), keep_alive);
+    stream.write_all(head.as_bytes()).await?;
+    if method != "HEAD" && !no_body && !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    stream.flush().await
+}
+
+fn format_plain_head(status: u16, body_len: usize) -> String {
+    let reason = tauri::http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|code| code.canonical_reason())
+        .unwrap_or("Error");
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+async fn write_plain_async(
+    stream: &mut TcpStream,
+    method: &str,
+    status: u16,
+    message: &str,
+) -> std::io::Result<()> {
+    let body = message.as_bytes();
+    let head = format_plain_head(status, body.len());
+    stream.write_all(head.as_bytes()).await?;
+    if method != "HEAD" {
+        stream.write_all(body).await?;
+    }
+    stream.flush().await?;
+    let _ = stream.shutdown().await;
+    Ok(())
 }
 
 fn headers_allowed(headers: &[(&str, &str)]) -> bool {
@@ -196,20 +369,30 @@ fn headers_allowed(headers: &[(&str, &str)]) -> bool {
     host_count == 1 && host_ok && origin_count <= 1 && origin_ok
 }
 
-fn write_plain(stream: &mut TcpStream, method: &str, status: u16, message: &str) -> std::io::Result<()> {
-    write_plain_to(stream, method, status, message)
+#[cfg(test)]
+fn write_response(
+    stream: &mut impl std::io::Write,
+    method: &str,
+    parts: tauri::http::response::Parts,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let (head, no_body) = format_response_head(&parts, body.len(), false);
+    stream.write_all(head.as_bytes())?;
+    if method != "HEAD" && !no_body && !body.is_empty() {
+        stream.write_all(body)?;
+    }
+    stream.flush()
 }
 
-fn write_plain_to(stream: &mut impl Write, method: &str, status: u16, message: &str) -> std::io::Result<()> {
-    let reason = tauri::http::StatusCode::from_u16(status)
-        .ok()
-        .and_then(|code| code.canonical_reason())
-        .unwrap_or("Error");
+#[cfg(test)]
+fn write_plain_to(
+    stream: &mut impl std::io::Write,
+    method: &str,
+    status: u16,
+    message: &str,
+) -> std::io::Result<()> {
     let body = message.as_bytes();
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
+    let head = format_plain_head(status, body.len());
     stream.write_all(head.as_bytes())?;
     if method != "HEAD" {
         stream.write_all(body)?;

@@ -25,95 +25,13 @@ pub(super) fn system_explicit_proxy() -> Option<String> {
     gnome_proxy()
 }
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-fn unquote(s: &str) -> String {
-    let s = s.trim();
-    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
-        s[1..s.len() - 1].to_string()
-    } else {
-        s.to_string()
-    }
-}
-
-/// 读 GNOME 系统代理配置（gsettings）。gsettings 不存在 / schema 缺失时返回 None。
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-fn gsettings_get(schema: &str, key: &str) -> Option<String> {
-    let out = std::process::Command::new("gsettings")
-        .args(["get", schema, key])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(unquote(&String::from_utf8_lossy(&out.stdout)))
-}
-
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-fn format_proxy_url(scheme: &str, host: &str, port: &str) -> String {
-    let host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    format!("{scheme}://{host}:{port}")
-}
-
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-type GnomeProxyCache = Option<(std::time::Instant, Option<String>)>;
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-static GNOME_PROXY_CACHE: once_cell::sync::Lazy<std::sync::Mutex<GnomeProxyCache>> =
-    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
-
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-const GNOME_PROXY_TTL: std::time::Duration = std::time::Duration::from_secs(10);
-
 pub(super) fn clear_proxy_env_cache() {
-    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-    if let Ok(mut guard) = GNOME_PROXY_CACHE.lock() {
-        *guard = None;
-    }
+    crate::net_pool::clear_proxy_caches();
 }
 
-/// Linux 桌面（GNOME）的固定手动代理：`mode=manual` 时取 http，为空再试 socks。
-/// PAC（mode=auto）不支持，返回 None。结果短时缓存，避免每次媒体分片请求反复拉起 gsettings 进程。
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+/// Linux 桌面（GNOME）的固定手动代理（单飞 SWR 缓存实现见 `crate::net_pool`）。
 pub(crate) fn gnome_proxy() -> Option<String> {
-    let now = std::time::Instant::now();
-    if let Ok(guard) = GNOME_PROXY_CACHE.lock() {
-        if let Some((expires, cached)) = guard.as_ref() {
-            if now < *expires {
-                return cached.clone();
-            }
-        }
-    }
-    let detected = probe_gnome_proxy();
-    if let Ok(mut guard) = GNOME_PROXY_CACHE.lock() {
-        *guard = Some((now + GNOME_PROXY_TTL, detected.clone()));
-    }
-    detected
-}
-
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-fn probe_gnome_proxy() -> Option<String> {
-    if gsettings_get("org.gnome.system.proxy", "mode").as_deref() != Some("manual") {
-        return None;
-    }
-    let http_host = gsettings_get("org.gnome.system.proxy.http", "host").unwrap_or_default();
-    let http_port = gsettings_get("org.gnome.system.proxy.http", "port").unwrap_or_default();
-    if !http_host.is_empty() && !http_port.is_empty() {
-        return Some(format_proxy_url("http", &http_host, &http_port));
-    }
-    let socks_host = gsettings_get("org.gnome.system.proxy.socks", "host").unwrap_or_default();
-    let socks_port = gsettings_get("org.gnome.system.proxy.socks", "port").unwrap_or_default();
-    if !socks_host.is_empty() && !socks_port.is_empty() {
-        return Some(format_proxy_url("socks5", &socks_host, &socks_port));
-    }
-    None
-}
-
-#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-pub(crate) fn gnome_proxy() -> Option<String> {
-    None
+    crate::net_pool::gnome_proxy()
 }
 
 /// Windows 系统代理：读 `HKCU\...\Internet Settings`，`ProxyEnable=1` 且 `ProxyServer`

@@ -33,10 +33,15 @@ pub fn bind(app_data_dir: &Path) {
     crate::net::sync_base_for_source(&active_default_origin(), true);
 }
 
+pub fn flush_kv() {
+    STORE.flush_kv();
+}
+
 #[allow(unused_imports)]
 pub(crate) use commands::{
     accepts_persisted_line, active_allowed_origins, active_default_origin, active_image_decrypt,
     active_origins, active_source_id, active_source_id_opt, active_supports_account, invoke_active,
+    invoke_active_with_fallback,
 };
 
 #[cfg(test)]
@@ -115,6 +120,7 @@ mod tests {
             code: code.into(),
             update_urls: vec![],
             signature: None,
+            code_sha256: Default::default(),
         }
     }
 
@@ -308,7 +314,7 @@ module.exports = {
         let mut m: SourceManifest = serde_json::from_str(&std::fs::read_to_string(base.join("manifest.json")).unwrap()).unwrap();
         m.runtime.entry = "inline".into();
         let code = std::fs::read_to_string(base.join("source.js")).unwrap();
-        let mut ex = SourcePackage { schema_version: 1, manifest: m, code, update_urls: vec![], signature: None };
+        let mut ex = SourcePackage { schema_version: 1, manifest: m, code, update_urls: vec![], signature: None, code_sha256: Default::default() };
         let (pkcs8, pub_b64) = ephemeral_keypair();
         let trusted = [("test-ephemeral", pub_b64.as_str())];
         sign_for_test(&mut ex, &pkcs8, "test-ephemeral", true);

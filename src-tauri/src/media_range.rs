@@ -8,8 +8,8 @@
 //! without buffering the entire media file into memory.
 
 use crate::media::{
-    apply_byte_range, is_cached_segment, load_segment, load_segment_raw, proxy_err_status, respond,
-    rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
+    apply_byte_range, get_cached_segment, load_segment, load_segment_raw, proxy_err_status,
+    respond, rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
 };
 use crate::net::{
     base, client_for_dns, err_text, heal_client, mark_public_dns, prefers_public_dns,
@@ -600,7 +600,7 @@ fn build_unsatisfiable_response(content_range: &str) -> Response<Vec<u8>> {
 
 async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Response<Vec<u8>>> {
     let raw_range = range?;
-    if is_cached_segment(url) || looks_like_playlist_url(url) {
+    if looks_like_playlist_url(url) {
         return None;
     }
     let req_range = parse_and_clamp_range(raw_range)?;
@@ -704,15 +704,22 @@ pub(crate) async fn serve_segment(
     origin: &str,
     preheat: bool,
 ) -> Response<MediaBody> {
-    if !preheat {
-        if let Some(resp) = try_range(url, range, origin).await {
-            return resp.map(MediaBody::Owned);
+    let loaded = if let Some((ctype, bytes)) = get_cached_segment(url) {
+        if !preheat {
+            crate::media_prefetch::on_segment_access(url);
         }
-    }
-    let loaded = if preheat {
-        load_segment_raw(url).await
+        Ok((Some(ctype), bytes))
     } else {
-        load_segment(url).await
+        if !preheat {
+            if let Some(resp) = try_range(url, range, origin).await {
+                return resp.map(MediaBody::Owned);
+            }
+        }
+        if preheat {
+            load_segment_raw(url).await
+        } else {
+            load_segment(url).await
+        }
     };
     match loaded {
         Ok((ctype, bytes)) => {

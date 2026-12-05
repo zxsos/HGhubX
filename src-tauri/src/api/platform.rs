@@ -10,7 +10,7 @@ use tauri::State;
 pub async fn debug_log(app: tauri::AppHandle, msg: String) -> Result<(), String> {
     use tauri::Manager;
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    crate::logging::append_debug(&dir, &msg)
+    tokio::task::spawn_blocking(move || crate::logging::append_debug(&dir, &msg)).await.map_err(|e| e.to_string())?
 }
 
 /// 网络自检：系统代理 / DNS / 连通性快照，用于远程定位「打不开」。
@@ -93,7 +93,7 @@ pub async fn security_set(strict: bool) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn cache_stats(app: tauri::AppHandle) -> Result<crate::cache::CacheStatsReport, String> {
-    Ok(crate::cache::cache_stats(&app))
+    tokio::task::spawn_blocking(move || crate::cache::cache_stats(&app)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -103,5 +103,5 @@ pub async fn cache_clear(webview: tauri::Webview) -> Result<crate::cache::CacheC
 
 #[tauri::command]
 pub async fn cache_set_limit(app: tauri::AppHandle, limit_mb: u64) -> Result<crate::cache::CacheStatsReport, String> {
-    crate::cache::set_limit_mb(&app, limit_mb)
+    tokio::task::spawn_blocking(move || crate::cache::set_limit_mb(&app, limit_mb)).await.map_err(|e| e.to_string())?
 }

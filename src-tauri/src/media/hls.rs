@@ -15,6 +15,7 @@ const PL_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /* ───────────────────────── HLS ───────────────────────── */
 
+#[cfg(test)]
 pub(super) fn enc(s: &str) -> String {
     utf8_percent_encode(s, NON_ALPHANUMERIC).to_string()
 }
@@ -23,13 +24,13 @@ pub(super) fn dec(s: &str) -> String {
     percent_decode_str(s).decode_utf8_lossy().to_string()
 }
 
-fn absolutize(base: &str, target: &str) -> String {
+fn absolutize_parsed(base: Option<&url::Url>, target: &str) -> String {
     if target.starts_with("http://") || target.starts_with("https://") {
         return target.to_string();
     }
-    if let Ok(b) = url::Url::parse(base) {
+    if let Some(b) = base {
         if let Ok(j) = b.join(target) {
-            return j.to_string();
+            return j.into();
         }
     }
     target.to_string()
@@ -69,6 +70,7 @@ fn map_uri_attributes(line: &str, mut rewrite: impl FnMut(&str) -> String) -> St
     format!("{tag}:{}", mapped.join(","))
 }
 
+#[cfg(test)]
 fn rewrite_uri_attr(line: &str, prefix: &str) -> String {
     map_uri_attributes(line, |uri| format!("{prefix}/seg?u={}", enc(uri)))
 }
@@ -97,7 +99,10 @@ pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc
 }
 
 pub(crate) fn rewrite_playlist(url: &str, text: &str, prefix: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 512);
+    use std::fmt::Write as _;
+
+    let parsed_base = url::Url::parse(url).ok();
+    let mut out = String::with_capacity(text.len().saturating_mul(3).max(512));
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim_end();
         if line.is_empty() {
@@ -111,32 +116,40 @@ pub(crate) fn rewrite_playlist(url: &str, text: &str, prefix: &str) -> String {
             }
             if line.starts_with("#EXT-X-DATERANGE:") {
                 if let Some((tag, attributes)) = hls_attributes(line) {
-                    let safe: Vec<&str> = attributes
-                        .into_iter()
-                        .filter(|attribute| {
-                            let key = attribute
-                                .split('=')
-                                .next()
-                                .unwrap_or("")
-                                .trim()
-                                .to_ascii_uppercase();
-                            !key.contains("URI") && key != "X-ASSET-LIST"
-                        })
-                        .collect();
-                    out.push_str(&format!("{tag}:{}\n", safe.join(",")));
+                    out.push_str(tag);
+                    out.push(':');
+                    let mut first = true;
+                    for attribute in attributes {
+                        let key = attribute.split('=').next().unwrap_or("").trim();
+                        if !key.to_ascii_uppercase().contains("URI")
+                            && !key.eq_ignore_ascii_case("X-ASSET-LIST")
+                        {
+                            if !first {
+                                out.push(',');
+                            }
+                            first = false;
+                            out.push_str(attribute);
+                        }
+                    }
+                    out.push('\n');
                 }
                 continue;
             }
-            if line.to_ascii_uppercase().contains("URI") && line.contains('"') {
+            if line.contains('"') && line.to_ascii_uppercase().contains("URI") {
                 // KEY/MAP/MEDIA/SESSION-KEY/PART/PRELOAD-HINT 等 URI 都必须经过目标检查。
-                let absolute = absolutize_uri_in_attr(url, line);
-                out.push_str(&rewrite_uri_attr(&absolute, prefix));
+                let rewritten = map_uri_attributes(line, |uri| {
+                    let abs = absolutize_parsed(parsed_base.as_ref(), uri);
+                    format!("{prefix}/seg?u={}", utf8_percent_encode(&abs, NON_ALPHANUMERIC))
+                });
+                out.push_str(&rewritten);
             } else {
                 out.push_str(line);
             }
         } else {
-            let absolute = absolutize(url, line);
-            out.push_str(&format!("{prefix}/seg?u={}", enc(&absolute)));
+            let absolute = absolutize_parsed(parsed_base.as_ref(), line);
+            out.push_str(prefix);
+            out.push_str("/seg?u=");
+            let _ = write!(out, "{}", utf8_percent_encode(&absolute, NON_ALPHANUMERIC));
         }
         out.push('\n');
     }
@@ -144,8 +157,10 @@ pub(crate) fn rewrite_playlist(url: &str, text: &str, prefix: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn absolutize_uri_in_attr(base: &str, line: &str) -> String {
-    map_uri_attributes(line, |uri| absolutize(base, uri))
+    let parsed = url::Url::parse(base).ok();
+    map_uri_attributes(line, |uri| absolutize_parsed(parsed.as_ref(), uri))
 }
 
 pub(super) fn clear_cache() {

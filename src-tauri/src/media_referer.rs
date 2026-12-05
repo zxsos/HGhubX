@@ -90,11 +90,18 @@ pub(crate) fn remember_no_referer(base_origin: &str, target: Option<&url::Url>) 
     };
     let now = Instant::now();
     let mut hosts = lock_hosts();
+    let key = cache_key(base_origin, host);
     hosts.retain(|_, expires| now < *expires);
-    if hosts.len() >= MAX_NO_REFERER_ENTRIES {
-        hosts.clear();
+    if !hosts.contains_key(&key) && hosts.len() >= MAX_NO_REFERER_ENTRIES {
+        if let Some(oldest) = hosts
+            .iter()
+            .min_by_key(|(_, expires)| *expires)
+            .map(|(k, _)| k.clone())
+        {
+            hosts.remove(&oldest);
+        }
     }
-    hosts.insert(cache_key(base_origin, host), now + NO_REFERER_TTL);
+    hosts.insert(key, now + NO_REFERER_TTL);
 }
 
 pub(crate) fn forget_no_referer(base_origin: &str, target: Option<&url::Url>) {
@@ -130,10 +137,17 @@ pub(crate) async fn get_with_fallback(
         referer.is_some(),
         resp.status().as_u16(),
     ) {
-        crate::playback_log::record(
-            "network.referer_fallback",
-            json!({"resource": resource, "attempt": attempt}),
-        );
+        if crate::playback_log::enabled() {
+            let res_id = if resource.is_empty() {
+                crate::playback_log::resource_id(url)
+            } else {
+                resource.to_string()
+            };
+            crate::playback_log::record(
+                "network.referer_fallback",
+                json!({"resource": res_id, "attempt": attempt}),
+            );
+        }
         let retry_remaining = deadline.saturating_duration_since(Instant::now());
         if retry_remaining >= Duration::from_secs(2) {
             let retry_timeout = retry_remaining.min(Duration::from_secs(11));

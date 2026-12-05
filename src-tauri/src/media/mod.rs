@@ -17,7 +17,7 @@ pub(crate) use response::fixture_response;
 use hls::{dec, load_playlist};
 pub(crate) use hls::rewrite_playlist;
 use image::load_image;
-pub(crate) use segment::{is_cached_segment, load_segment, load_segment_raw};
+pub(crate) use segment::{get_cached_segment, is_cached_segment, load_segment, load_segment_raw};
 use response::PROXIED_IMAGE_CACHE_CONTROL;
 pub(crate) use response::{apply_byte_range, respond, segment_response, PROXIED_MEDIA_CACHE_CONTROL};
 pub(super) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }

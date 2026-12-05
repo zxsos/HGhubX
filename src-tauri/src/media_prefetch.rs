@@ -35,16 +35,19 @@ static INDEX: Lazy<Mutex<PlaylistIndex>> = Lazy::new(|| Mutex::new(PlaylistIndex
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static SEM: Lazy<Arc<Semaphore>> = Lazy::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PREFETCH)));
 
-fn absolutize(base: &str, target: &str) -> Option<String> {
+fn absolutize(base: Option<&url::Url>, target: &str) -> Option<String> {
     let resolved = if target.starts_with("http://") || target.starts_with("https://") {
         url::Url::parse(target).ok()?
     } else {
-        url::Url::parse(base).ok()?.join(target).ok()?
+        base?.join(target).ok()?
     };
     matches!(resolved.scheme(), "http" | "https").then(|| resolved.into())
 }
 
 fn extract_quoted_uri(line: &str) -> Option<&str> {
+    if !line.contains('"') {
+        return None;
+    }
     let upper = line.to_ascii_uppercase();
     let pos = upper.find("URI=\"")?;
     let rest = &line[pos + 5..];
@@ -54,6 +57,7 @@ fn extract_quoted_uri(line: &str) -> Option<&str> {
 }
 
 fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>) {
+    let parsed_base = url::Url::parse(base_url).ok();
     let mut init_urls = Vec::new();
     let mut segments = Vec::new();
     let mut got_key = false;
@@ -68,7 +72,7 @@ fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>
         }
         if line.starts_with("#EXT-X-KEY:") {
             if !got_key && !line.to_ascii_uppercase().contains("METHOD=NONE") {
-                if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(base_url, u)) {
+                if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(parsed_base.as_ref(), u)) {
                     if !init_urls.contains(&uri) {
                         init_urls.push(uri);
                     }
@@ -79,7 +83,7 @@ fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>
         }
         if line.starts_with("#EXT-X-MAP:") {
             if !got_map {
-                if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(base_url, u)) {
+                if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(parsed_base.as_ref(), u)) {
                     if !init_urls.contains(&uri) {
                         init_urls.push(uri);
                     }
@@ -94,7 +98,7 @@ fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>
         if segments.len() >= MAX_SEGMENTS_PER_PLAYLIST {
             break;
         }
-        if let Some(url) = absolutize(base_url, line) {
+        if let Some(url) = absolutize(parsed_base.as_ref(), line) {
             segments.push(url);
         }
     }

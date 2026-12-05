@@ -438,6 +438,9 @@ async fn probe_proxy_origin(
     config: &crate::proxy::Config,
     strict: bool,
 ) -> Result<Value, String> {
+    if config.mode == crate::proxy::Mode::System {
+        crate::net_pool::ensure_proxy_caches_warm().await;
+    }
     let mut next = network_policy::parse_target_with_mode(&format!("{origin}/"), strict)?;
     for hop in 0..=5 {
         let route = ProxyRoute::for_config(config, &next);
@@ -596,6 +599,9 @@ where
 pub async fn diagnose() -> Value {
     let cur = base();
     if cur.is_empty() {
+        let env = tokio::task::spawn_blocking(diag_env_json)
+            .await
+            .unwrap_or_else(|_| diag_env_json());
         return json!({
             "verdict": "no_source",
             "summary": "尚未导入视频源，请先导入视频源后再做网络诊断",
@@ -605,7 +611,7 @@ pub async fn diagnose() -> Value {
             "dns": { "skipped": true, "reason": "尚未导入视频源" },
             "tcp": { "skipped": true, "reason": "尚未导入视频源" },
             "http": { "skipped": true, "reason": "尚未导入视频源", "proxy_configured": false },
-            "env": diag_env_json(),
+            "env": env,
             "runtime": diag_runtime_json(),
         });
     }
@@ -649,6 +655,7 @@ pub async fn diagnose() -> Value {
     // TCP 探测绕过应用 HTTP 代理；它的结果只表示 socket 直连路径，不代表 HTTP 路径。
     let tcp = tcp_probe(first_addr, Duration::from_secs(5)).await;
 
+    crate::net_pool::ensure_proxy_caches_warm().await;
     let proxy_configured = url::Url::parse(&cur)
         .ok()
         .is_some_and(|target| proxy_active(&target));
@@ -665,6 +672,9 @@ pub async fn diagnose() -> Value {
     .await;
 
     let (code, summary, advice) = verdict(&dns, &tcp, &http);
+    let env = tokio::task::spawn_blocking(diag_env_json)
+        .await
+        .unwrap_or_else(|_| diag_env_json());
 
     json!({
         "verdict": code,
@@ -675,7 +685,7 @@ pub async fn diagnose() -> Value {
         "dns": dns,
         "tcp": tcp,
         "http": http,
-        "env": diag_env_json(),
+        "env": env,
         "runtime": diag_runtime_json(),
     })
 }

@@ -12,12 +12,12 @@ use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
 use ring::hkdf::{self, HKDF_SHA256};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
-use rquickjs::{CatchResultExt, CaughtError, Context, Function, Module, Object, Runtime, WriteOptions};
+use rquickjs::{Array, CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Runtime, WriteOptions};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
@@ -33,6 +33,12 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_EPHEMERAL_KEYS: usize = 16;
 const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
 const BYTECODE_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const QUICKJS_MAX_CONCURRENT: usize = 10;
+
+static QUICKJS_SEM: Lazy<tokio::sync::Semaphore> =
+    Lazy::new(|| tokio::sync::Semaphore::new(QUICKJS_MAX_CONCURRENT));
+static HOST_SHIM_BC: OnceLock<Vec<u8>> = OnceLock::new();
+static INVOKE_SCRIPT_BC: OnceLock<Vec<u8>> = OnceLock::new();
 
 static BYTECODE_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<u8>>>>> = Lazy::new(|| {
     Mutex::new(crate::cache::LruCache::new(
@@ -42,17 +48,37 @@ static BYTECODE_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<u8>>>>> = Lazy:
 });
 
 fn bytecode_cache_key(pkg: &SourcePackage) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, pkg.code.as_bytes());
-    let mut key = String::with_capacity(pkg.manifest.id.len() + pkg.manifest.version.len() + 66);
+    let sha = pkg.code_sha256();
+    let mut key = String::with_capacity(pkg.manifest.id.len() + pkg.manifest.version.len() + sha.len() + 2);
     key.push_str(&pkg.manifest.id);
     key.push('\0');
     key.push_str(&pkg.manifest.version);
     key.push('\0');
-    for b in digest.as_ref() {
-        use std::fmt::Write;
-        let _ = write!(&mut key, "{b:02x}");
-    }
+    key.push_str(sha);
     key
+}
+
+fn eval_cached_module<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    source: &str,
+    cache: &OnceLock<Vec<u8>>,
+) -> rquickjs::Result<()> {
+    let module = if let Some(bc) = cache.get() {
+        // SAFETY: `bc` was serialized in-process by `Module::write` on the same QuickJS build.
+        match unsafe { Module::load(ctx.clone(), bc) }.catch(ctx) {
+            Ok(loaded) => loaded,
+            Err(_) => Module::declare(ctx.clone(), name, source)?,
+        }
+    } else {
+        let declared = Module::declare(ctx.clone(), name, source)?;
+        if let Ok(bytes) = declared.write(WriteOptions::default()) {
+            let _ = cache.set(bytes);
+        }
+        declared
+    };
+    let (_, promise) = module.eval()?;
+    promise.finish::<()>()
 }
 
 fn wrap_source_script(code: &str) -> String {
@@ -126,8 +152,15 @@ async fn send_host_attempt(
     })
 }
 
-/// Strictly validated HTTP fetch shared by `host.fetch` and `source_import` / `source_check_update`.
-pub(crate) async fn host_http_request(
+struct HostHttpResponse {
+    ok: bool,
+    status: u16,
+    url: String,
+    headers: HashMap<String, String>,
+    text: String,
+}
+
+async fn host_http_request_raw(
     method: &str,
     raw_url: &str,
     headers: &HashMap<String, String>,
@@ -135,7 +168,7 @@ pub(crate) async fn host_http_request(
     allowed_origins: Option<&[String]>,
     max_response_bytes: usize,
     timeout_secs: u64,
-) -> Result<Value, String> {
+) -> Result<HostHttpResponse, String> {
     let method_upper = method.trim().to_ascii_uppercase();
     if !matches!(method_upper.as_str(), "GET" | "POST" | "HEAD" | "PUT" | "DELETE") {
         return Err(format!("不支持的 HTTP 方法：{method_upper}"));
@@ -252,38 +285,105 @@ pub(crate) async fn host_http_request(
             continue;
         }
 
-        let mut resp_headers = serde_json::Map::new();
+        let mut resp_headers = HashMap::with_capacity(resp.headers().len());
         for (k, v) in resp.headers() {
             let name = k.as_str().to_ascii_lowercase();
             if name == "set-cookie" {
                 continue;
             }
             if let Ok(val) = v.to_str() {
-                resp_headers.insert(name, json!(val));
+                resp_headers.insert(name, val.to_string());
             }
         }
 
-        let mut bytes = Vec::new();
+        let initial_cap = resp
+            .content_length()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(|n| n.min(max_response_bytes))
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(initial_cap);
         while let Some(chunk) = resp.chunk().await.map_err(|e| crate::net::err_text(&e))? {
             if bytes.len() + chunk.len() > max_response_bytes {
                 return Err(format!("响应体超出上限（{} KB）", max_response_bytes / 1024));
             }
             bytes.extend_from_slice(&chunk);
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        return Ok(json!({
-            "ok": (200..300).contains(&status),
-            "status": status,
-            "url": current.as_str(),
-            "headers": resp_headers,
-            "text": text,
-        }));
+        let text = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        return Ok(HostHttpResponse {
+            ok: (200..300).contains(&status),
+            status,
+            url: current.into(),
+            headers: resp_headers,
+            text,
+        });
     }
     Err("重定向异常终止".into())
 }
 
+/// Strictly validated HTTP fetch shared by `host.fetch` and `source_import` / `source_check_update`.
+pub(crate) async fn host_http_request(
+    method: &str,
+    raw_url: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&str>,
+    allowed_origins: Option<&[String]>,
+    max_response_bytes: usize,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    let resp = host_http_request_raw(
+        method,
+        raw_url,
+        headers,
+        body,
+        allowed_origins,
+        max_response_bytes,
+        timeout_secs,
+    )
+    .await?;
+    let mut resp_headers = serde_json::Map::with_capacity(resp.headers.len());
+    for (k, v) in resp.headers {
+        resp_headers.insert(k, Value::String(v));
+    }
+    Ok(json!({
+        "ok": resp.ok,
+        "status": resp.status,
+        "url": resp.url,
+        "headers": resp_headers,
+        "text": resp.text,
+    }))
+}
+
+fn fast_html_hash(bytes: &[u8]) -> (u64, u64) {
+    const K1: u64 = 0x517c_c1b7_2722_0a95;
+    const K2: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut h1 = (bytes.len() as u64).wrapping_mul(K1) ^ 0xcbf2_9ce4_8422_2325;
+    let mut h2 = (bytes.len() as u64).wrapping_mul(K2) ^ 0x8422_2325_cbf2_9ce4;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let w = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        h1 = (h1.rotate_left(5) ^ w).wrapping_mul(K1);
+        h2 = (h2.rotate_left(13) ^ w.wrapping_add(K2)).wrapping_mul(K2);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        let w = u64::from_le_bytes(tail);
+        h1 = (h1.rotate_left(5) ^ w).wrapping_mul(K1);
+        h2 = (h2.rotate_left(13) ^ w.wrapping_add(K2)).wrapping_mul(K2);
+    }
+    h1 ^= h1 >> 33;
+    h2 ^= h2 >> 29;
+    (h1, h2)
+}
+
 struct HtmlDocCache {
-    entries: Vec<([u8; 32], usize, Document)>,
+    entries: Vec<((u64, u64), usize, Document)>,
     total_bytes: usize,
 }
 
@@ -296,9 +396,7 @@ impl HtmlDocCache {
     }
 
     fn get_or_parse(&mut self, html: &str) -> &Document {
-        let digest = ring::digest::digest(&ring::digest::SHA256, html.as_bytes());
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(digest.as_ref());
+        let hash = fast_html_hash(html.as_bytes());
         let bytes = html.len();
         if let Some(idx) = self
             .entries
@@ -323,30 +421,123 @@ impl HtmlDocCache {
     }
 }
 
-fn run_html_query(cache: &RefCell<HtmlDocCache>, html: &str, selector: &str) -> Result<Value, String> {
+fn host_error_obj<'js>(ctx: &Ctx<'js>, err: String) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let obj = Object::new(ctx.clone())?;
+    obj.set("__hostError", err)?;
+    Ok(obj.into_value())
+}
+
+fn run_html_query_js<'js>(
+    ctx: &Ctx<'js>,
+    cache: &RefCell<HtmlDocCache>,
+    html: &str,
+    selector: &str,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
     if html.len() > MAX_HTML_BYTES {
-        return Err("HTML 文本超出解析上限（2 MB）".into());
+        return host_error_obj(ctx, "HTML 文本超出解析上限（2 MB）".into());
     }
     if selector.trim().is_empty() || selector.len() > 256 {
-        return Err("CSS 选择器无效".into());
+        return host_error_obj(ctx, "CSS 选择器无效".into());
     }
     let mut cache_guard = cache.borrow_mut();
     let doc = cache_guard.get_or_parse(html);
-    let mut items = Vec::new();
-    for node in doc.select(selector).iter().take(MAX_HTML_RESULTS) {
-        let mut attrs = serde_json::Map::new();
+    let arr = Array::new(ctx.clone())?;
+    for (idx, node) in doc.select(selector).iter().take(MAX_HTML_RESULTS).enumerate() {
+        let item = Object::new(ctx.clone())?;
+        let attrs = Object::new(ctx.clone())?;
         if let Some(el) = node.nodes().first() {
             for attr in el.attrs() {
-                attrs.insert(attr.name.local.to_string(), json!(attr.value.to_string()));
+                attrs.set(&*attr.name.local, &*attr.value)?;
             }
         }
-        items.push(json!({
-            "text": node.text().to_string(),
-            "html": node.inner_html().to_string(),
-            "attrs": attrs,
-        }));
+        item.set("text", &*node.text())?;
+        item.set("html", &*node.inner_html())?;
+        item.set("attrs", attrs)?;
+        arr.set(idx, item)?;
     }
-    Ok(Value::Array(items))
+    Ok(arr.into_value())
+}
+
+fn make_fetch_fn<'js>(
+    ctx: Ctx<'js>,
+    fetch_origins: Rc<Vec<String>>,
+    fetch_handle: tokio::runtime::Handle,
+    check_only: bool,
+    deadline: Instant,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx,
+        move |ctx: Ctx<'js>, req_json: String| -> rquickjs::Result<rquickjs::Value<'js>> {
+            let parsed: Value = match serde_json::from_str(&req_json) {
+                Ok(v) => v,
+                Err(e) => return host_error_obj(&ctx, format!("fetch 参数无效：{e}")),
+            };
+            let url = parsed.get("url").and_then(Value::as_str).unwrap_or("");
+            let method = parsed.get("method").and_then(Value::as_str).unwrap_or("GET");
+            let body = parsed.get("body").and_then(Value::as_str);
+            let timeout_ms = parsed.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000);
+            let mut headers = HashMap::new();
+            if let Some(obj) = parsed.get("headers").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        headers.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            let origins = fetch_origins.as_slice();
+            let request = host_http_request_raw(
+                method,
+                url,
+                &headers,
+                body,
+                Some(origins),
+                MAX_RESPONSE_BYTES,
+                (timeout_ms / 1000).max(2),
+            );
+            let result = fetch_handle.block_on(async {
+                if check_only {
+                    return tokio::time::timeout(
+                        deadline.saturating_duration_since(Instant::now()),
+                        request,
+                    )
+                    .await
+                    .map_err(|_| "请求超时".to_string())?;
+                }
+                request.await
+            });
+            match result {
+                Ok(resp) => {
+                    let obj = Object::new(ctx.clone())?;
+                    obj.set("ok", resp.ok)?;
+                    obj.set("status", resp.status)?;
+                    obj.set("url", resp.url)?;
+                    let hdrs = Object::new(ctx.clone())?;
+                    for (k, v) in resp.headers {
+                        hdrs.set(k, v)?;
+                    }
+                    obj.set("headers", hdrs)?;
+                    obj.set("text", resp.text)?;
+                    Ok(obj.into_value())
+                }
+                Err(e) => host_error_obj(&ctx, e),
+            }
+        },
+    )
+}
+
+fn make_html_fn<'js>(
+    ctx: Ctx<'js>,
+    html_ref: Rc<RefCell<HtmlDocCache>>,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx,
+        move |ctx: Ctx<'js>,
+              html: rquickjs::CString<'js>,
+              selector: rquickjs::CString<'js>|
+              -> rquickjs::Result<rquickjs::Value<'js>> {
+            run_html_query_js(&ctx, &html_ref, html.as_str(), selector.as_str())
+        },
+    )
 }
 
 struct CryptoVault {
@@ -575,23 +766,25 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
 const HOST_SHIM_JS: &str = r#"
 (function() {
   const raw = globalThis.__HOST_BRIDGE__;
-  function unwrap(jsonStr) {
-    const res = JSON.parse(jsonStr);
-    if (res && res.__hostError) {
+  function unwrapObj(res) {
+    if (res && !Array.isArray(res) && res.__hostError) {
       const err = new Error(String(res.__hostError));
       err.__isHostError = true;
       throw err;
     }
     return res;
   }
+  function unwrap(jsonStr) {
+    return unwrapObj(JSON.parse(jsonStr));
+  }
   globalThis.host = Object.freeze({
     info: Object.freeze(JSON.parse(raw.infoJson)),
     auth: Object.freeze({ token: raw.authToken || null }),
     fetch(req) {
-      return unwrap(raw.fetch(JSON.stringify(req || {})));
+      return unwrapObj(raw.fetch(JSON.stringify(req || {})));
     },
     htmlQuery(html, selector) {
-      return unwrap(raw.htmlQuery(String(html ?? ""), String(selector ?? "")));
+      return unwrapObj(raw.htmlQuery(String(html ?? ""), String(selector ?? "")));
     },
     crypto: Object.freeze({
       sha256Hex(text) { return unwrap(raw.crypto(JSON.stringify({ op: "sha256Hex", text: String(text ?? "") }))).hex; },
@@ -620,6 +813,62 @@ const HOST_SHIM_JS: &str = r#"
 })();
 "#;
 
+const INVOKE_SCRIPT_JS: &str = r#"
+(function() {
+  const src = globalThis.__SOURCE__;
+  if (!src || typeof src !== "object") {
+    throw new Error("视频源未导出有效对象（module.exports）");
+  }
+  const method = globalThis.__CALL_METHOD__;
+  let fn = src[method];
+  let inputJson = globalThis.__CALL_INPUT__;
+  if (typeof fn !== "function") {
+    const fb = globalThis.__CALL_FALLBACK_METHOD__;
+    if (fb && typeof src[fb] === "function") {
+      fn = src[fb];
+      inputJson = globalThis.__CALL_FALLBACK_INPUT__;
+    }
+  }
+  if (typeof fn !== "function") {
+    if (method === "init") {
+      globalThis.__CALL_RESULT__ = JSON.stringify({ ok: true });
+      return;
+    }
+    globalThis.__CALL_RESULT__ = JSON.stringify({ __unsupported: true, method });
+    return;
+  }
+  const input = JSON.parse(inputJson);
+  try {
+    const out = fn.call(src, input, globalThis.host);
+    globalThis.__CALL_RESULT__ = JSON.stringify(out === undefined ? null : out);
+  } catch (err) {
+    const msg = err && typeof err === "object" && "message" in err
+      ? String(err.message ?? "")
+      : String(err ?? "");
+    const trimmed = msg.trim();
+    const status = err && typeof err === "object" && "status" in err
+      ? Number(err.status)
+      : NaN;
+    if (trimmed === "401" || status === 401 || /^HTTP 401\b/.test(trimmed)) {
+      globalThis.__CALL_RESULT__ = JSON.stringify({ __authError: 401 });
+      return;
+    }
+    if (/^HTTP \d{3}\b/.test(trimmed)) {
+      globalThis.__CALL_RESULT__ = JSON.stringify({ __httpError: trimmed });
+      return;
+    }
+    if (err && typeof err === "object" && err.__isHostError) {
+      globalThis.__CALL_RESULT__ = JSON.stringify({ __hostError: trimmed });
+      return;
+    }
+    const name = err && typeof err === "object" && "name" in err && err.name && err.name !== "Error"
+      ? String(err.name) + ": "
+      : "";
+    globalThis.__CALL_RESULT__ = JSON.stringify({ __sourceError: (name + trimmed).trim() || "未知脚本异常" });
+  }
+})();
+"#;
+
 /// Execute one method on a QuickJS source package in a bounded, isolated sandbox.
 pub async fn invoke_source(
     store: Arc<SourceStore>,
@@ -641,7 +890,31 @@ pub async fn invoke_source_with_ctx(
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
     invoke_source_in_scope(
-        store, pkg, method, input, Some((auth_token, base_override)), timeout_secs,
+        store, pkg, method, input, None, Some((auth_token, base_override)), timeout_secs,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn invoke_source_with_fallback(
+    store: Arc<SourceStore>,
+    pkg: Arc<SourcePackage>,
+    method: &str,
+    input: Value,
+    fallback_method: &str,
+    fallback_input: Value,
+    auth_token: Option<String>,
+    base_override: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<Value, String> {
+    invoke_source_in_scope(
+        store,
+        pkg,
+        method,
+        input,
+        Some((fallback_method, fallback_input)),
+        Some((auth_token, base_override)),
+        timeout_secs,
     )
     .await
 }
@@ -653,7 +926,7 @@ pub(super) async fn invoke_source_for_check(
     method: &str,
     input: Value,
 ) -> Result<Value, String> {
-    invoke_source_in_scope(store, pkg, method, input, None, Some(12)).await
+    invoke_source_in_scope(store, pkg, method, input, None, None, Some(12)).await
 }
 
 async fn invoke_source_in_scope(
@@ -661,13 +934,26 @@ async fn invoke_source_in_scope(
     pkg: Arc<SourcePackage>,
     method: &str,
     input: Value,
+    fallback: Option<(&str, Value)>,
     line_context: Option<(Option<String>, Option<String>)>,
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
     let method_owned = method.to_string();
     let input_json = serde_json::to_string(&input).map_err(|e| format!("序列化输入失败：{e}"))?;
+    let fallback_owned = match fallback {
+        Some((fb_method, fb_input)) => {
+            let fb_json = serde_json::to_string(&fb_input)
+                .map_err(|e| format!("序列化回退输入失败：{e}"))?;
+            Some((fb_method.to_string(), fb_json))
+        }
+        None => None,
+    };
     let handle = tokio::runtime::Handle::current();
     let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
+    let _permit = tokio::time::timeout(Duration::from_secs(timeout), QUICKJS_SEM.acquire())
+        .await
+        .map_err(|_| "视频源脚本执行超时，已强制中止".to_string())?
+        .map_err(|_| "视频源沙箱并发信号量已关闭".to_string())?;
 
     tokio::task::spawn_blocking(move || {
         let rt = Runtime::new().map_err(|e| format!("初始化 QuickJS 运行时失败：{e}"))?;
@@ -744,56 +1030,20 @@ async fn invoke_source_in_scope(
                 .set("authToken", auth_token.unwrap_or_default())
                 .map_err(|e| format!("写入 authToken 失败：{e}"))?;
 
-            let fetch_origins = Rc::clone(&allowed_rc);
-            let fetch_handle = handle.clone();
-            let fetch_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
-                let parsed: Value = match serde_json::from_str(&req_json) {
-                    Ok(v) => v,
-                    Err(e) => return json!({ "__hostError": format!("fetch 参数无效：{e}") }).to_string(),
-                };
-                let url = parsed.get("url").and_then(Value::as_str).unwrap_or("");
-                let method = parsed.get("method").and_then(Value::as_str).unwrap_or("GET");
-                let body = parsed.get("body").and_then(Value::as_str);
-                let timeout_ms = parsed.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000);
-                let mut headers = HashMap::new();
-                if let Some(obj) = parsed.get("headers").and_then(Value::as_object) {
-                    for (k, v) in obj {
-                        if let Some(s) = v.as_str() {
-                            headers.insert(k.clone(), s.to_string());
-                        }
-                    }
-                }
-                let origins = fetch_origins.as_slice();
-                let request = host_http_request(
-                    method, url, &headers, body, Some(origins),
-                    MAX_RESPONSE_BYTES, (timeout_ms / 1000).max(2),
-                );
-                let result = fetch_handle.block_on(async {
-                    if check_only {
-                        return tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), request)
-                            .await
-                            .map_err(|_| "请求超时".to_string())?;
-                    }
-                    request.await
-                });
-                match result {
-                    Ok(v) => v.to_string(),
-                    Err(e) => json!({ "__hostError": e }).to_string(),
-                }
-            })
+            let fetch_fn = make_fetch_fn(
+                ctx.clone(),
+                Rc::clone(&allowed_rc),
+                handle.clone(),
+                check_only,
+                deadline,
+            )
             .map_err(|e| format!("注册 host.fetch 失败：{e}"))?;
             bridge
                 .set("fetch", fetch_fn)
                 .map_err(|e| format!("绑定 host.fetch 失败：{e}"))?;
 
-            let html_ref = Rc::clone(&html_cache);
-            let html_fn = Function::new(ctx.clone(), move |html: String, selector: String| -> String {
-                match run_html_query(&html_ref, &html, &selector) {
-                    Ok(v) => v.to_string(),
-                    Err(e) => json!({ "__hostError": e }).to_string(),
-                }
-            })
-            .map_err(|e| format!("注册 host.htmlQuery 失败：{e}"))?;
+            let html_fn = make_html_fn(ctx.clone(), Rc::clone(&html_cache))
+                .map_err(|e| format!("注册 host.htmlQuery 失败：{e}"))?;
             bridge
                 .set("htmlQuery", html_fn)
                 .map_err(|e| format!("绑定 host.htmlQuery 失败：{e}"))?;
@@ -845,7 +1095,7 @@ async fn invoke_source_in_scope(
                 .set("__HOST_BRIDGE__", bridge)
                 .map_err(|e| format!("注入宿主桥接失败：{e}"))?;
 
-            ctx.eval::<(), _>(HOST_SHIM_JS)
+            eval_cached_module(&ctx, "host_shim.js", HOST_SHIM_JS, &HOST_SHIM_BC)
                 .catch(&ctx)
                 .map_err(|e| format!("初始化宿主桥接脚本失败：{e}"))?;
 
@@ -889,50 +1139,16 @@ async fn invoke_source_in_scope(
             globals
                 .set("__CALL_INPUT__", input_json)
                 .map_err(|e| format!("写入方法参数失败：{e}"))?;
+            if let Some((fb_method, fb_input_json)) = fallback_owned {
+                globals
+                    .set("__CALL_FALLBACK_METHOD__", fb_method)
+                    .map_err(|e| format!("写入回退方法名失败：{e}"))?;
+                globals
+                    .set("__CALL_FALLBACK_INPUT__", fb_input_json)
+                    .map_err(|e| format!("写入回退方法参数失败：{e}"))?;
+            }
 
-            let invoke_script = r#"
-                (function() {
-                  const src = globalThis.__SOURCE__;
-                  if (!src || typeof src !== "object") {
-                    throw new Error("视频源未导出有效对象（module.exports）");
-                  }
-                  const method = globalThis.__CALL_METHOD__;
-                  const fn = src[method];
-                  if (typeof fn !== "function") {
-                    if (method === "init") return JSON.stringify({ ok: true });
-                    return JSON.stringify({ __unsupported: true, method });
-                  }
-                  const input = JSON.parse(globalThis.__CALL_INPUT__);
-                  try {
-                    const out = fn.call(src, input, globalThis.host);
-                    return JSON.stringify(out === undefined ? null : out);
-                  } catch (err) {
-                    const msg = err && typeof err === "object" && "message" in err
-                      ? String(err.message ?? "")
-                      : String(err ?? "");
-                    const trimmed = msg.trim();
-                    const status = err && typeof err === "object" && "status" in err
-                      ? Number(err.status)
-                      : NaN;
-                    if (trimmed === "401" || status === 401 || /^HTTP 401\b/.test(trimmed)) {
-                      return JSON.stringify({ __authError: 401 });
-                    }
-                    if (/^HTTP \d{3}\b/.test(trimmed)) {
-                      return JSON.stringify({ __httpError: trimmed });
-                    }
-                    if (err && typeof err === "object" && err.__isHostError) {
-                      return JSON.stringify({ __hostError: trimmed });
-                    }
-                    const name = err && typeof err === "object" && "name" in err && err.name && err.name !== "Error"
-                      ? String(err.name) + ": "
-                      : "";
-                    return JSON.stringify({ __sourceError: (name + trimmed).trim() || "未知脚本异常" });
-                  }
-                })()
-            "#;
-
-            let result_json: String = ctx
-                .eval(invoke_script)
+            eval_cached_module(&ctx, "invoke.js", INVOKE_SCRIPT_JS, &INVOKE_SCRIPT_BC)
                 .catch(&ctx)
                 .map_err(|e| {
                     let msg = e.to_string();
@@ -943,6 +1159,10 @@ async fn invoke_source_in_scope(
                         format!("视频源执行失败：{first_line}")
                     }
                 })?;
+
+            let result_json: String = globals
+                .get("__CALL_RESULT__")
+                .map_err(|e| format!("读取视频源返回值失败：{e}"))?;
 
             let parsed: Value = serde_json::from_str(&result_json)
                 .map_err(|e| format!("视频源返回 JSON 无效：{e}"))?;

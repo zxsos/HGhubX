@@ -248,6 +248,25 @@ pub struct SourceSignature {
     pub sig: String,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct CachedCodeSha256(std::sync::OnceLock<String>);
+
+impl Clone for CachedCodeSha256 {
+    fn clone(&self) -> Self {
+        // Start uninitialized on deep clone so mutating `code` afterwards never returns a stale digest;
+        // `Arc<SourcePackage>` clones share the initialized cache in place.
+        Self::default()
+    }
+}
+
+impl PartialEq for CachedCodeSha256 {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CachedCodeSha256 {}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourcePackage {
@@ -258,6 +277,22 @@ pub struct SourcePackage {
     pub update_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SourceSignature>,
+    #[serde(skip)]
+    pub(crate) code_sha256: CachedCodeSha256,
+}
+
+impl SourcePackage {
+    pub(crate) fn code_sha256(&self) -> &str {
+        self.code_sha256.0.get_or_init(|| {
+            let digest = ring::digest::digest(&ring::digest::SHA256, self.code.as_bytes());
+            let mut hex = String::with_capacity(64);
+            for b in digest.as_ref() {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            hex
+        })
+    }
 }
 
 /// Encode a `SourcePackage` as a Legado-style clipboard share code (`hghubx-src://<gzip+b64url>`).

@@ -26,24 +26,23 @@ const IMG_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
 /* ───────────────────────── AES ───────────────────────── */
 
-fn aes_cbc_decrypt(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Option<Vec<u8>> {
+fn aes_cbc_decrypt(mut data: Vec<u8>, key: &[u8; 16], iv: &[u8; 16]) -> Option<Vec<u8>> {
     if data.is_empty() || !data.len().is_multiple_of(16) {
         return None;
     }
     let cipher = Aes128::new_from_slice(key).ok()?;
     let mut prev = *iv;
-    let mut out = Vec::with_capacity(data.len());
-    for chunk in data.chunks(16) {
+    for chunk in data.chunks_exact_mut(16) {
         let mut ct = [0u8; 16];
         ct.copy_from_slice(chunk);
         let mut block = ct;
         cipher.decrypt_block((&mut block).into());
         for i in 0..16 {
-            out.push(block[i] ^ prev[i]);
+            chunk[i] = block[i] ^ prev[i];
         }
         prev = ct;
     }
-    Some(out)
+    Some(data)
 }
 
 fn strip_padding(mut buf: Vec<u8>) -> Vec<u8> {
@@ -110,7 +109,7 @@ async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::Reque
     let plain = if bytes.is_empty() { return Err("封面内容为空".into()); } else if image_kind(&bytes).is_some() {
         bytes
     } else if let Some((key, iv)) = crate::source::active_image_decrypt() {
-        tokio::task::spawn_blocking(move || aes_cbc_decrypt(&bytes, &key, &iv).map(strip_padding))
+        tokio::task::spawn_blocking(move || aes_cbc_decrypt(bytes, &key, &iv).map(strip_padding))
             .await.ok().flatten().ok_or_else(|| "封面解密失败".to_string())?
     } else {
         return Err("封面格式无效（当前视频源未声明加密封面参数）".into());
@@ -169,7 +168,7 @@ mod tests {
             prev = out_block;
         }
 
-        let decrypted = aes_cbc_decrypt(&encrypted, &test_key, &test_iv).expect("decrypt");
+        let decrypted = aes_cbc_decrypt(encrypted, &test_key, &test_iv).expect("decrypt");
         let stripped = strip_padding(decrypted);
         assert_eq!(stripped, plain);
         assert_eq!(image_kind(&stripped), Some("image/jpeg"));

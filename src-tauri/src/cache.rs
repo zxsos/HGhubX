@@ -465,18 +465,23 @@ pub struct CacheClearReport {
 
 pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, String> {
     use tauri::Manager;
-    let app = webview.app_handle();
-    let before = cache_stats(app).used_bytes;
+    let app = webview.app_handle().clone();
+    let app_before = app.clone();
+    let before = tokio::task::spawn_blocking(move || cache_stats(&app_before).used_bytes)
+        .await
+        .unwrap_or(0);
     crate::media::clear_caches();
-    if let Ok(cache_dir) = app.path().app_cache_dir() {
-        crate::updater::cleanup_tv_updates(&cache_dir);
-    }
+    let cache_dir = app.path().app_cache_dir().ok();
 
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     let web_cache = {
         linux::clear(webview).await?;
-        if let Ok(cache_dir) = app.path().app_cache_dir() {
-            remove_dir_contents_best_effort(&cache_dir, &["webkit"]);
+        if let Some(dir) = cache_dir {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::updater::cleanup_tv_updates(&dir);
+                remove_dir_contents_best_effort(&dir, &["webkit"]);
+            })
+            .await;
         }
         true
     };
@@ -484,32 +489,44 @@ pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, Str
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let web_cache = {
         apple::clear();
-        if let Ok(cache_dir) = app.path().app_cache_dir() {
-            remove_dir_contents_best_effort(&cache_dir, &[]);
+        if let Some(dir) = cache_dir {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::updater::cleanup_tv_updates(&dir);
+                remove_dir_contents_best_effort(&dir, &[]);
+            })
+            .await;
         }
         true
     };
 
     #[cfg(target_os = "windows")]
     let web_cache = {
-        if let Ok(cache_dir) = app.path().app_cache_dir() {
-            // Only remove WebView2 disk/code/GPU cache folders; never touch Local Storage or Cookies.
-            for sub in [
-                "EBWebView/Default/Cache/Cache_Data",
-                "EBWebView/Default/Code Cache",
-                "EBWebView/Default/GPUCache",
-            ] {
-                remove_dir_contents_best_effort(&cache_dir.join(sub), &[]);
-            }
+        if let Some(dir) = cache_dir {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::updater::cleanup_tv_updates(&dir);
+                // Only remove WebView2 disk/code/GPU cache folders; never touch Local Storage or Cookies.
+                for sub in [
+                    "EBWebView/Default/Cache/Cache_Data",
+                    "EBWebView/Default/Code Cache",
+                    "EBWebView/Default/GPUCache",
+                ] {
+                    remove_dir_contents_best_effort(&dir.join(sub), &[]);
+                }
+            })
+            .await;
         }
         true
     };
 
     #[cfg(target_os = "android")]
     let web_cache = {
-        if let Ok(cache_dir) = app.path().app_cache_dir() {
-            // Live Chromium WebView HTTP cache is cleared via MainActivity's WebView.clearCache(true).
-            remove_dir_contents_best_effort(&cache_dir, &["webview"]);
+        if let Some(dir) = cache_dir {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::updater::cleanup_tv_updates(&dir);
+                // Live Chromium WebView HTTP cache is cleared via MainActivity's WebView.clearCache(true).
+                remove_dir_contents_best_effort(&dir, &["webview"]);
+            })
+            .await;
         }
         false
     };
@@ -521,9 +538,20 @@ pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, Str
         target_os = "windows",
         target_os = "android"
     )))]
-    let web_cache = false;
+    let web_cache = {
+        if let Some(dir) = cache_dir {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::updater::cleanup_tv_updates(&dir);
+            })
+            .await;
+        }
+        false
+    };
 
-    let after = cache_stats(app).used_bytes;
+    let app_after = app.clone();
+    let after = tokio::task::spawn_blocking(move || cache_stats(&app_after).used_bytes)
+        .await
+        .unwrap_or(0);
     Ok(CacheClearReport {
         web_cache,
         platform: std::env::consts::OS,

@@ -138,7 +138,8 @@ where
     result
 }
 
-pub(crate) fn is_cached_segment(url: &str) -> bool { cached_segment(segment_scope(), url).is_some() }
+pub(crate) fn get_cached_segment(url: &str) -> Option<(String, Arc<Vec<u8>>)> { cached_segment(segment_scope(), url) }
+pub(crate) fn is_cached_segment(url: &str) -> bool { get_cached_segment(url).is_some() }
 
 /// 分片 / AES Key 带内存缓存：拖动进度条时避免重复拉取同一片造成卡顿；同时触发滑窗并发预读。
 pub async fn load_segment(url: &str) -> SegmentResult {

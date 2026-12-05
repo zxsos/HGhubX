@@ -21,11 +21,18 @@ impl Routes {
 
     pub(crate) fn remember(&mut self, host: &str, now: Instant) {
         self.0.retain(|_, expires| now < *expires);
-        if self.0.len() >= 64 {
-            self.0.clear();
+        if !self.0.contains_key(host) && self.0.len() >= 64 {
+            if let Some(oldest) = self
+                .0
+                .iter()
+                .min_by_key(|(_, expires)| *expires)
+                .map(|(k, _)| k.clone())
+            {
+                self.0.remove(&oldest);
+            }
         }
         self.0
-            .insert(host.to_string(), now + Duration::from_secs(30));
+            .insert(host.to_string(), now + Duration::from_secs(300));
     }
 
     pub(crate) fn forget(&mut self, host: &str) {
@@ -53,7 +60,7 @@ fn answers(value: &Value, port: u16) -> Result<Resolution, String> {
     }
     let records = value["Answer"].as_array().ok_or("备用 DNS 没有可用地址")?;
     let mut addresses = Vec::new();
-    let mut ttl = 30;
+    let mut ttl = 180;
     for record in records {
         if let Some(r_ttl) = record["TTL"].as_u64() {
             ttl = ttl.min(r_ttl.max(1));
@@ -188,8 +195,8 @@ mod tests {
         let mut routes = Routes::default();
         assert!(!routes.prefers_public("media.example", now));
         routes.remember("media.example", now);
-        assert!(routes.prefers_public("media.example", now + Duration::from_secs(29)));
+        assert!(routes.prefers_public("media.example", now + Duration::from_secs(299)));
         assert!(!routes.prefers_public("other.example", now));
-        assert!(!routes.prefers_public("media.example", now + Duration::from_secs(30)));
+        assert!(!routes.prefers_public("media.example", now + Duration::from_secs(300)));
     }
 }

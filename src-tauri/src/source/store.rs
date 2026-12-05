@@ -5,12 +5,14 @@ use super::manifest::{
 };
 use super::verify::SignatureInfo;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const KV_FLUSH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,15 +91,28 @@ struct StoredRecord {
 struct Inner {
     root: Option<PathBuf>,
     registry: RegistryFile,
-    /// In-memory cache of installed packages keyed by `(id, version)` (also supports unbound tests).
+    /// In-memory cache of loaded packages keyed by `(id, version)` (lazy-loaded on demand when bound).
     packages: HashMap<(String, String), Arc<SourcePackage>>,
     /// Per-source isolated key-value storage.
     kv: HashMap<String, HashMap<String, String>>,
+    /// Source IDs whose `state.json` has already been loaded from disk.
+    kv_loaded: HashSet<String>,
+    /// Monotonic dirty sequence per source ID awaiting debounced disk flush.
+    kv_dirty: HashMap<String, u64>,
+    /// Source IDs with an active debounced flush task scheduled.
+    kv_flush_scheduled: HashSet<String>,
+    kv_seq: u64,
+}
+
+struct StoreState {
+    inner: RwLock<Inner>,
+    /// Serializes KV disk writes and source directory removal.
+    /// Lock ordering invariant: always acquire `kv_io_lock` BEFORE `inner`.
+    kv_io_lock: Mutex<()>,
 }
 
 pub struct SourceStore {
-    inner: RwLock<Inner>,
-    kv_io_lock: Mutex<()>,
+    state: Arc<StoreState>,
 }
 
 fn unix_secs() -> u64 {
@@ -122,16 +137,85 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
+fn read_package_from_disk(root: &Path, id: &str, ver: &str) -> Option<Arc<SourcePackage>> {
+    let pkg_path = root.join(id).join("releases").join(ver).join("package.json");
+    let bytes = fs::read(&pkg_path).ok()?;
+    let pkg = serde_json::from_slice::<SourcePackage>(&bytes).ok()?;
+    let _ = pkg.code_sha256();
+    Some(Arc::new(pkg))
+}
+
+fn read_kv_from_disk(root: &Path, id: &str) -> Option<HashMap<String, String>> {
+    let kv_path = root.join(id).join("state.json");
+    let bytes = fs::read(&kv_path).ok()?;
+    serde_json::from_slice::<HashMap<String, String>>(&bytes).ok()
+}
+
+fn flush_one_kv(state: &StoreState, source_id: &str) -> Result<bool, String> {
+    let _io_guard = state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = {
+        let g = state.inner.read().unwrap_or_else(|e| e.into_inner());
+        let Some(&seq) = g.kv_dirty.get(source_id) else {
+            drop(g);
+            let mut w = state.inner.write().unwrap_or_else(|e| e.into_inner());
+            w.kv_flush_scheduled.remove(source_id);
+            return Ok(false);
+        };
+        g.root.as_ref().map(|root| {
+            let bytes = g
+                .kv
+                .get(source_id)
+                .map(serde_json::to_vec)
+                .unwrap_or_else(|| Ok(b"{}".to_vec()));
+            (seq, root.join(source_id).join("state.json"), bytes)
+        })
+    };
+    let Some((seq, path, bytes_res)) = snapshot else {
+        let mut w = state.inner.write().unwrap_or_else(|e| e.into_inner());
+        w.kv_dirty.remove(source_id);
+        w.kv_flush_scheduled.remove(source_id);
+        return Ok(false);
+    };
+    let write_res = bytes_res
+        .map_err(|e| format!("保存源状态失败：{e}"))
+        .and_then(|bytes| write_atomic(&path, &bytes));
+    let mut w = state.inner.write().unwrap_or_else(|e| e.into_inner());
+    match write_res {
+        Ok(()) => {
+            if w.kv_dirty.get(source_id) == Some(&seq) {
+                w.kv_dirty.remove(source_id);
+                w.kv_flush_scheduled.remove(source_id);
+                Ok(false)
+            } else if w.kv_dirty.contains_key(source_id) {
+                Ok(true)
+            } else {
+                w.kv_flush_scheduled.remove(source_id);
+                Ok(false)
+            }
+        }
+        Err(e) => {
+            w.kv_flush_scheduled.remove(source_id);
+            Err(e)
+        }
+    }
+}
+
 impl SourceStore {
     pub fn new() -> Self {
         Self {
-            inner: RwLock::new(Inner {
-                root: None,
-                registry: RegistryFile::default(),
-                packages: HashMap::new(),
-                kv: HashMap::new(),
+            state: Arc::new(StoreState {
+                inner: RwLock::new(Inner {
+                    root: None,
+                    registry: RegistryFile::default(),
+                    packages: HashMap::new(),
+                    kv: HashMap::new(),
+                    kv_loaded: HashSet::new(),
+                    kv_dirty: HashMap::new(),
+                    kv_flush_scheduled: HashSet::new(),
+                    kv_seq: 0,
+                }),
+                kv_io_lock: Mutex::new(()),
             }),
-            kv_io_lock: Mutex::new(()),
         }
     }
 
@@ -144,30 +228,32 @@ impl SourceStore {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
 
+        // Eagerly load ONLY the active source's current release and KV; inactive sources and
+        // rollback versions are lazy-loaded on demand to keep multi-source cold start fast.
         let mut packages = HashMap::new();
         let mut kv = HashMap::new();
-        for rec in registry.records.values() {
-            for ver in std::iter::once(&rec.version).chain(rec.previous_version.iter()) {
-                let pkg_path = root.join(&rec.id).join("releases").join(ver).join("package.json");
-                if let Ok(bytes) = fs::read(&pkg_path) {
-                    if let Ok(pkg) = serde_json::from_slice::<SourcePackage>(&bytes) {
-                        packages.insert((rec.id.clone(), ver.clone()), Arc::new(pkg));
-                    }
+        let mut kv_loaded = HashSet::new();
+        if let Some(active_id) = registry.active_source_id.as_deref() {
+            if let Some(rec) = registry.records.get(active_id) {
+                if let Some(pkg) = read_package_from_disk(&root, &rec.id, &rec.version) {
+                    packages.insert((rec.id.clone(), rec.version.clone()), pkg);
                 }
-            }
-            let kv_path = root.join(&rec.id).join("state.json");
-            if let Ok(bytes) = fs::read(&kv_path) {
-                if let Ok(map) = serde_json::from_slice::<HashMap<String, String>>(&bytes) {
+                if let Some(map) = read_kv_from_disk(&root, &rec.id) {
                     kv.insert(rec.id.clone(), map);
                 }
+                kv_loaded.insert(rec.id.clone());
             }
         }
 
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         g.root = Some(root);
         g.registry = registry;
         g.packages = packages;
         g.kv = kv;
+        g.kv_loaded = kv_loaded;
+        g.kv_dirty.clear();
+        g.kv_flush_scheduled.clear();
     }
 
     fn save_registry(inner: &Inner) -> Result<(), String> {
@@ -210,7 +296,7 @@ impl SourceStore {
     }
 
     pub fn snapshot(&self) -> SourceStateSnapshot {
-        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
         let active = g.registry.active_source_id.as_deref();
         let mut sources: Vec<InstalledSourceSummary> = g
             .registry
@@ -227,7 +313,8 @@ impl SourceStore {
     }
 
     pub fn allow_untrusted(&self) -> bool {
-        self.inner
+        self.state
+            .inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .registry
@@ -235,24 +322,56 @@ impl SourceStore {
     }
 
     pub fn set_allow_untrusted(&self, allow: bool) -> Result<SourceStateSnapshot, String> {
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         g.registry.allow_untrusted = allow;
         Self::save_registry(&g)?;
         drop(g);
         Ok(self.snapshot())
     }
 
+    fn load_or_get_package(&self, id: &str, version: &str) -> Option<Arc<SourcePackage>> {
+        let root = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(pkg) = g.packages.get(&(id.to_string(), version.to_string())) {
+                return Some(Arc::clone(pkg));
+            }
+            g.root.clone()?
+        };
+        let loaded = read_package_from_disk(&root, id, version)?;
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+        if g.root.as_deref() == Some(root.as_path()) && g.registry.records.contains_key(id) {
+            let entry = g
+                .packages
+                .entry((id.to_string(), version.to_string()))
+                .or_insert_with(|| Arc::clone(&loaded));
+            return Some(Arc::clone(entry));
+        }
+        Some(loaded)
+    }
+
     pub fn active_package(&self) -> Option<Arc<SourcePackage>> {
-        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        let id = g.registry.active_source_id.as_ref()?;
-        let rec = g.registry.records.get(id)?;
-        g.packages.get(&(id.clone(), rec.version.clone())).map(Arc::clone)
+        let (id, ver) = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            let id = g.registry.active_source_id.as_ref()?;
+            let rec = g.registry.records.get(id)?;
+            if let Some(pkg) = g.packages.get(&(id.clone(), rec.version.clone())) {
+                return Some(Arc::clone(pkg));
+            }
+            (id.clone(), rec.version.clone())
+        };
+        self.load_or_get_package(&id, &ver)
     }
 
     pub fn get_package(&self, id: &str) -> Option<Arc<SourcePackage>> {
-        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        let rec = g.registry.records.get(id)?;
-        g.packages.get(&(rec.id.clone(), rec.version.clone())).map(Arc::clone)
+        let ver = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            let rec = g.registry.records.get(id)?;
+            if let Some(pkg) = g.packages.get(&(rec.id.clone(), rec.version.clone())) {
+                return Some(Arc::clone(pkg));
+            }
+            rec.version.clone()
+        };
+        self.load_or_get_package(id, &ver)
     }
 
     pub fn install(
@@ -262,11 +381,12 @@ impl SourceStore {
         activate_if_none: bool,
     ) -> Result<InstalledSourceSummary, String> {
         let pkg = pkg.into();
+        let _ = pkg.code_sha256();
         let id = pkg.manifest.id.clone();
         if !is_safe_id(&id) {
             return Err("视频源 id 非法".into());
         }
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let prev_ver = g.registry.records.get(&id).and_then(|old| {
             if old.version != pkg.manifest.version {
                 Some(old.version.clone())
@@ -308,7 +428,7 @@ impl SourceStore {
     }
 
     pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ref target) = id {
             if !g.registry.records.contains_key(target) {
                 return Err("目标视频源不存在".into());
@@ -321,7 +441,25 @@ impl SourceStore {
     }
 
     pub fn rollback(&self, id: &str) -> Result<InstalledSourceSummary, String> {
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        // Lazy-load the previous release package from disk outside the write lock if needed.
+        let prev_needed = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            let rec = g
+                .registry
+                .records
+                .get(id)
+                .ok_or_else(|| "视频源不存在".to_string())?;
+            let prev = rec
+                .previous_version
+                .clone()
+                .ok_or_else(|| "没有可回滚的上一版本".to_string())?;
+            (!g.packages.contains_key(&(id.to_string(), prev.clone()))).then_some(prev)
+        };
+        if let Some(prev) = prev_needed {
+            let _ = self.load_or_get_package(id, &prev);
+        }
+
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let rec = g
             .registry
             .records
@@ -362,7 +500,8 @@ impl SourceStore {
     }
 
     pub fn remove(&self, id: &str) -> Result<SourceStateSnapshot, String> {
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if g.registry.records.remove(id).is_none() {
             return Err("视频源不存在".into());
         }
@@ -371,11 +510,15 @@ impl SourceStore {
         }
         g.packages.retain(|(k, _), _| k != id);
         g.kv.remove(id);
+        g.kv_loaded.remove(id);
+        g.kv_dirty.remove(id);
+        g.kv_flush_scheduled.remove(id);
         if let Some(root) = &g.root {
             let _ = fs::remove_dir_all(root.join(id));
         }
         Self::save_registry(&g)?;
         drop(g);
+        drop(_io_guard);
         Ok(self.snapshot())
     }
 
@@ -383,7 +526,8 @@ impl SourceStore {
         if ids.is_empty() {
             return Err("请至少选择一个视频源".into());
         }
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut removed = Vec::new();
         for id in ids {
             if g.registry.records.remove(id.as_str()).is_some() {
@@ -401,6 +545,9 @@ impl SourceStore {
         for id in &removed {
             g.packages.retain(|(k, _), _| k != id);
             g.kv.remove(id);
+            g.kv_loaded.remove(id);
+            g.kv_dirty.remove(id);
+            g.kv_flush_scheduled.remove(id);
             if let Some(root) = &g.root {
                 let _ = fs::remove_dir_all(root.join(id));
             }
@@ -408,19 +555,40 @@ impl SourceStore {
         Self::save_registry(&g)?;
         let count = removed.len();
         drop(g);
+        drop(_io_guard);
         Ok((self.snapshot(), count))
     }
 
     pub fn is_newer_than_installed(&self, id: &str, version: &str) -> bool {
-        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
         match g.registry.records.get(id) {
             Some(rec) => semver_gt(version, &rec.version),
             None => true,
         }
     }
 
+    fn ensure_kv_loaded(&self, source_id: &str) {
+        let root = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            if g.root.is_none() || g.kv_loaded.contains(source_id) {
+                return;
+            }
+            g.root.clone()
+        };
+        let Some(root) = root else { return };
+        let loaded = read_kv_from_disk(&root, source_id);
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+        if g.root.as_deref() == Some(root.as_path()) && !g.kv_loaded.contains(source_id) {
+            if let Some(map) = loaded {
+                g.kv.insert(source_id.to_string(), map);
+            }
+            g.kv_loaded.insert(source_id.to_string());
+        }
+    }
+
     pub fn kv_get(&self, source_id: &str, key: &str) -> Option<String> {
-        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        self.ensure_kv_loaded(source_id);
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
         g.kv.get(source_id).and_then(|m| m.get(key)).cloned()
     }
 
@@ -431,8 +599,10 @@ impl SourceStore {
         if val.as_deref().is_some_and(|v| v.len() > 32 * 1024) {
             return Err("storage value 超出上限（32 KB）".into());
         }
-        let has_root = {
-            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        self.ensure_kv_loaded(source_id);
+        let async_handle = tokio::runtime::Handle::try_current().ok();
+        let (has_root, spawn_flush) = {
+            let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
             let map = g.kv.entry(source_id.to_string()).or_default();
             if map.get(key) == val.as_ref() {
                 return Ok(());
@@ -444,26 +614,53 @@ impl SourceStore {
                 Some(v) => { map.insert(key.to_string(), v); }
                 None => { map.remove(key); }
             }
-            g.root.is_some()
+            let has_root = g.root.is_some();
+            if has_root {
+                g.kv_seq = g.kv_seq.wrapping_add(1).max(1);
+                let seq = g.kv_seq;
+                g.kv_dirty.insert(source_id.to_string(), seq);
+                let spawn = async_handle.is_some()
+                    && g.kv_flush_scheduled.insert(source_id.to_string());
+                (true, spawn)
+            } else {
+                (false, false)
+            }
         };
         if has_root {
-            let _io_guard = self.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let snapshot = {
-                let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
-                g.root.as_ref().map(|root| {
-                    let bytes = g
-                        .kv
-                        .get(source_id)
-                        .map(serde_json::to_vec)
-                        .unwrap_or_else(|| Ok(b"{}".to_vec()));
-                    (root.join(source_id).join("state.json"), bytes)
-                })
-            };
-            if let Some((path, bytes_res)) = snapshot {
-                let bytes = bytes_res.map_err(|e| format!("保存源状态失败：{e}"))?;
-                write_atomic(&path, &bytes)?;
+            if let Some(handle) = async_handle {
+                if spawn_flush {
+                    let state = Arc::clone(&self.state);
+                    let sid = source_id.to_string();
+                    handle.spawn(async move {
+                        loop {
+                            tokio::time::sleep(KV_FLUSH_DEBOUNCE).await;
+                            let state_blocking = Arc::clone(&state);
+                            let sid_blocking = sid.clone();
+                            let more = tokio::task::spawn_blocking(move || {
+                                flush_one_kv(&state_blocking, &sid_blocking).unwrap_or(false)
+                            })
+                            .await
+                            .unwrap_or(false);
+                            if !more {
+                                break;
+                            }
+                        }
+                    });
+                }
+            } else {
+                let _ = flush_one_kv(&self.state, source_id)?;
             }
         }
         Ok(())
+    }
+
+    pub fn flush_kv(&self) {
+        let dirty_ids: Vec<String> = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            g.kv_dirty.keys().cloned().collect()
+        };
+        for id in dirty_ids {
+            let _ = flush_one_kv(&self.state, &id);
+        }
     }
 }

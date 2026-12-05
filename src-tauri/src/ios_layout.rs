@@ -178,7 +178,9 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         // WKWebView subclasses UIView; use UIKit's typed geometry methods rather than
         // hand-declaring CGRect/UIEdgeInsets Objective-C return ABIs.
         let Some(view) = platform.inner().cast::<UIView>().as_ref() else {
-            let _ = crate::logging::append_debug(&dir, "[ios-layout] webview unavailable");
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = crate::logging::append_debug(&dir, "[ios-layout] webview unavailable");
+            });
             return;
         };
         let scroll: Retained<UIScrollView> = msg_send![view, scrollView];
@@ -325,9 +327,14 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
             scroll.contentInsetAdjustmentBehavior().0,
             scroll.contentOffset(),
         );
-        let _ = crate::logging::append_debug(&dir, &message);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = crate::logging::append_debug(&dir, &message);
+        });
     }) {
-        let _ = crate::logging::append_debug(&error_dir, &format!("[ios-layout] capture failed: {error}"));
+        let msg = format!("[ios-layout] capture failed: {error}");
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = crate::logging::append_debug(&error_dir, &msg);
+        });
     }
 }
 

@@ -24,6 +24,7 @@ mod media_referer;
 mod media_stats;
 mod net;
 mod net_diag;
+mod net_pool;
 mod network_policy;
 #[cfg(target_env = "ohos")]
 mod ohos_haptic;
@@ -313,7 +314,9 @@ pub fn run() {
             }
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 playback_log::bind_export_dir(&cache_dir.join("exports"));
-                updater::cleanup_tv_updates(&cache_dir);
+                tauri::async_runtime::spawn_blocking(move || {
+                    updater::cleanup_tv_updates(&cache_dir);
+                });
             }
             // Linux 的 <video> 由 GStreamer 播放，它只认常规 HTTP scheme；
             // 这里起一个 loopback 代理，前端与 m3u8 改写都指向它（见 linux_http.rs）
@@ -554,6 +557,13 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     ios_layout::install_cold_start_file_open_hook();
     app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            source::flush_kv();
+            playback_log::flush();
+        }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = event {
             let mut has_file = false;
@@ -571,6 +581,6 @@ pub fn run() {
             let _ = has_file;
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        let _ = (app_handle, event);
+        let _ = app_handle;
     });
 }

@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::mirror::{is_fixed, is_trusted_mirror, mirrors, MIRROR_MAX};
@@ -9,6 +10,8 @@ use super::mirror::{is_fixed, is_trusted_mirror, mirrors, MIRROR_MAX};
 const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const MAIN_AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const AUTO_MIRROR_MAX: usize = 10;
+const AUTO_MIRROR_CONCURRENCY: usize = 5;
+const AUTO_MIRROR_GRACE: Duration = Duration::from_millis(300);
 
 /// Validate normalized feed/probe data returned by the active source plugin.
 pub(crate) fn healthy_video_data(data: &Value) -> bool {
@@ -82,28 +85,15 @@ async fn probe_hit_with_timeout(tier: &'static str, raw: &str, timeout: Duration
     };
     hit.url = origin.clone();
     let started = Instant::now();
-    let fut = async {
-        match crate::source::invoke_active(
-            "probeLine",
-            json!({ "baseUrl": origin }),
-            None,
-            Some(origin.clone()),
-        )
-        .await
-        {
-            Ok(v) => Ok(v),
-            Err(e) if e.contains("未实现") => {
-                crate::source::invoke_active(
-                    "home",
-                    json!({ "page": 1, "size": 1 }),
-                    None,
-                    Some(origin.clone()),
-                )
-                .await
-            }
-            Err(e) => Err(e),
-        }
-    };
+    let fut = crate::source::invoke_active_with_fallback(
+        "probeLine",
+        json!({ "baseUrl": origin }),
+        "home",
+        json!({ "page": 1, "size": 1 }),
+        None,
+        Some(origin.clone()),
+        Some(timeout.as_secs().max(1)),
+    );
     match tokio::time::timeout(timeout, fut).await {
         Ok(Ok(data)) => {
             hit.reachable = true;
@@ -201,15 +191,42 @@ pub async fn auto_pick() -> Value {
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let mut handles = Vec::new();
+        let sem = Arc::new(tokio::sync::Semaphore::new(AUTO_MIRROR_CONCURRENCY));
+        let mut set = tokio::task::JoinSet::new();
         for origin in auto_candidates(items, &crate::net::base(), is_trusted_mirror) {
-            handles.push(tokio::spawn(async move { probe_hit("mirror", &origin).await }));
+            let permit_sem = Arc::clone(&sem);
+            set.spawn(async move {
+                let _permit = permit_sem.acquire_owned().await.ok();
+                probe_hit("mirror", &origin).await
+            });
         }
-        for handle in handles {
-            if let Ok(hit) = handle.await {
-                hits.push(hit);
+        let mut grace_deadline: Option<Instant> = None;
+        loop {
+            let next = match grace_deadline {
+                Some(deadline) => {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    match tokio::time::timeout(rem, set.join_next()).await {
+                        Ok(item) => item,
+                        Err(_) => break,
+                    }
+                }
+                None => set.join_next().await,
+            };
+            match next {
+                Some(Ok(hit)) => {
+                    if hit.ok && grace_deadline.is_none() {
+                        grace_deadline = Some(Instant::now() + AUTO_MIRROR_GRACE);
+                    }
+                    hits.push(hit);
+                }
+                Some(Err(_)) => {}
+                None => break,
             }
         }
+        set.abort_all();
     }
     let mut result = pick_from_hits(&hits);
     if let Err(error) = listing {
@@ -230,7 +247,7 @@ pub async fn try_main() -> Value {
 }
 
 pub async fn health() -> Value {
-    crate::net::refresh_client();
+    crate::net::refresh_client_if_transport_changed().await;
     let cur = crate::net::base();
     if cur.is_empty() {
         return json!({ "ok": false, "base": "", "tier": "none", "ms": 0, "status": null, "error": "尚未导入视频源" });
