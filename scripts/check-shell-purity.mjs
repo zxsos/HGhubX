@@ -16,6 +16,7 @@ const SCAN_DIRS = [
   "scripts",
   "examples",
   "docs",
+  "i18n",
   ".github",
 ];
 

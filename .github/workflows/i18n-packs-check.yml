@@ -1,0 +1,120 @@
+name: i18n Packs Check
+run-name: "i18n Packs Check · PR #${{ github.event.pull_request.number }}"
+
+# 社区与官方语言包 PR 五层防线（层 1–3）：
+# - 无 paths 过滤，确保即便未来开启 Branch Protection 也不会让非翻译 PR 永久挂起；
+# - 凡触及 i18n/packs/** 的 PR，先以纯 git diff 拦截越界文件（防夹带改代码／工作流／更新源）；
+# - 随后仅检出受信任的 base 分支运行校验脚本，绝不执行 PR 分支代码或锁文件。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: i18n-packs-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Validate i18n packs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.base_ref }}
+          fetch-depth: 0
+
+      - name: Fetch PR head ref (read-only, never checked out)
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head"
+
+      - name: Layer 1 · Path isolation & scope gate
+        id: gate
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          HAS_INFRA_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'i18n-infra') }}
+        run: |
+          CHANGED="$(git diff --name-only "origin/${BASE_REF}...origin/pr-head")"
+          PACK_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^i18n/packs/.*\.json$' || true)"
+          ANY_I18N="$(printf '%s\n' "$CHANGED" | grep -E '^i18n/packs/' || true)"
+          if [ -z "$ANY_I18N" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No i18n/packs/ changes in this PR; skipping."
+            exit 0
+          fi
+          OUTSIDE="$(printf '%s\n' "$CHANGED" | grep -Ev '^i18n/packs/[^/]+\.json$' || true)"
+          if [ -n "$OUTSIDE" ]; then
+            if [ "${PR_AUTHOR,,}" != "${REPO_OWNER,,}" ] && [ "$HAS_INFRA_LABEL" != "true" ]; then
+              echo "::error::翻译 PR 只允许新增或修改 i18n/packs/<locale>.json，禁止同时改动其他路径："
+              printf '  %s\n' $OUTSIDE
+              exit 1
+            fi
+            echo "::notice::检测到维护者／i18n-infra 基建 PR，允许跨目录变更。"
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "Pack files changed:"
+          printf '  %s\n' $PACK_FILES
+
+      - uses: ./.github/actions/setup-node-pnpm
+        if: steps.gate.outputs.run == 'true'
+
+      - name: Layer 2 & 3 · Export PR packs into isolated temp dir & validate
+        if: steps.gate.outputs.run == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          HAS_INFRA_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'i18n-infra') }}
+        run: |
+          if [ ! -f scripts/check-i18n-packs.mjs ]; then
+            if [ "${PR_AUTHOR,,}" = "${REPO_OWNER,,}" ] || [ "$HAS_INFRA_LABEL" = "true" ]; then
+              echo "::notice::Base branch does not yet contain scripts/check-i18n-packs.mjs; bootstrap check runs in CI frontend job."
+              exit 0
+            fi
+            echo "::error::Missing scripts/check-i18n-packs.mjs on base branch."
+            exit 1
+          fi
+          TMP_PACKS="$RUNNER_TEMP/pr-i18n-packs"
+          rm -rf "$TMP_PACKS"
+          mkdir -p "$TMP_PACKS"
+          # Mirror existing base packs first so case-insensitive collision check covers all locales.
+          if [ -d i18n/packs ]; then
+            cp -a i18n/packs/. "$TMP_PACKS/"
+          fi
+          mapfile -t PR_PACKS < <(git diff --name-only --diff-filter=ACMR "origin/${BASE_REF}...origin/pr-head" -- 'i18n/packs/*.json')
+          mapfile -t DELETED_PACKS < <(git diff --name-only --diff-filter=D "origin/${BASE_REF}...origin/pr-head" -- 'i18n/packs/*.json')
+          for f in "${DELETED_PACKS[@]}"; do
+            [ -n "$f" ] || continue
+            rm -f "$TMP_PACKS/$(basename "$f")"
+          done
+          for f in "${PR_PACKS[@]}"; do
+            [ -n "$f" ] || continue
+            git show "origin/pr-head:${f}" > "$TMP_PACKS/$(basename "$f")"
+          done
+
+          if [ "${#PR_PACKS[@]}" -eq 0 ]; then
+            echo "No added/modified JSON packs to validate."
+            exit 0
+          fi
+
+          # Validate each touched pack against trusted base src/ keys and emit 30s maintainer review card.
+          for f in "${PR_PACKS[@]}"; do
+            [ -n "$f" ] || continue
+            loc="$(basename "$f" .json)"
+            node scripts/check-i18n-packs.mjs --dir "$TMP_PACKS" --base-ref "origin/${BASE_REF}" --locale "$loc"
+          done
+
+          # Run shell purity check over the exported PR packs without checking out PR code.
+          mkdir -p i18n/packs
+          cp -f "$TMP_PACKS"/*.json i18n/packs/
+          node scripts/check-shell-purity.mjs
+          git checkout -- i18n/packs 2>/dev/null || true
+          git clean -fd i18n/packs 2>/dev/null || true

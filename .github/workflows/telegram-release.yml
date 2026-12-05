@@ -17,6 +17,10 @@ jobs:
   notify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.prerelease &&
+        (startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'tv-v')))
     steps:
       - name: 确定版本号
         id: tag
@@ -26,14 +30,20 @@ jobs:
           EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
           if [ -n "$INPUT_TAG" ]; then
-            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+            TAG="$INPUT_TAG"
           elif [ -n "$EVENT_TAG" ]; then
-            echo "tag=$EVENT_TAG" >> "$GITHUB_OUTPUT"
+            TAG="$EVENT_TAG"
           else
-            echo "tag=$(gh release list --repo "${{ github.repository }}" --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName')" >> "$GITHUB_OUTPUT"
+            TAG="$(gh release list --repo "${{ github.repository }}" --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName')"
           fi
+          if [[ ! "$TAG" =~ ^(v|tv-v)[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::notice::跳过非正式应用发版标签：$TAG"
+            exit 0
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: 下载发版资产
+        if: steps.tag.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
@@ -43,6 +53,7 @@ jobs:
           ls -la assets
 
       - name: 发到 Telegram 群
+        if: steps.tag.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

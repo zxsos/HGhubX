@@ -2,7 +2,7 @@ name: CI
 run-name: "CI · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('{0} ({1})', inputs.mode, github.ref_name) || (github.event_name == 'schedule' && 'scheduled audit' || github.ref_name)) }}"
 
 # 标准版持续集成（CI）：PR、推送 main 或手动触发时执行前端、Rust、Smoke 与播放诊断。
-# 纯文档变更（docs/** / *.md）仅跑前端与文档链接校验，跳过耗时的 Rust / Smoke / Playback。
+# 纯文档／纯语言包变更（docs/** / *.md / i18n/**）仅跑前端与校验脚本，跳过耗时的 Rust / Smoke / Playback。
 # 每周定时与手动 mode=audit 仅运行依赖安全审计，不阻塞日常 PR。
 # 打包与正式发版（v*）见独立 CD 工作流 .github/workflows/release.yml。
 on:
@@ -40,7 +40,8 @@ jobs:
     timeout-minutes: 5
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.mode != 'audit')
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      docs_only: ${{ steps.scope.outputs.non_app_only }}
+      non_app_only: ${{ steps.scope.outputs.non_app_only }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name != 'workflow_dispatch'
@@ -55,7 +56,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "non_app_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           FILES=""
@@ -66,20 +67,20 @@ jobs:
             FILES="$(git diff --name-only "${BEFORE_SHA}" "${HEAD_SHA}" 2>/dev/null || true)"
           fi
           if [ -z "$FILES" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "non_app_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          DOCS_ONLY="true"
+          NON_APP_ONLY="true"
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in
-              docs/*|*.md) ;;
-              *) DOCS_ONLY="false"; break ;;
+              docs/*|*.md|i18n/*) ;;
+              *) NON_APP_ONLY="false"; break ;;
             esac
           done <<< "$FILES"
           echo "Changed files:"
           echo "$FILES"
-          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+          echo "non_app_only=$NON_APP_ONLY" >> "$GITHUB_OUTPUT"
 
   frontend:
     name: Frontend build
@@ -93,6 +94,8 @@ jobs:
         run: node scripts/check-version-sync.mjs
       - name: i18n dictionaries
         run: node scripts/check-i18n.mjs
+      - name: i18n packs
+        run: node scripts/check-i18n-packs.mjs --no-summary
       - name: Documentation links
         run: node scripts/check-doc-links.mjs
       - name: Source plugin SDK declarations

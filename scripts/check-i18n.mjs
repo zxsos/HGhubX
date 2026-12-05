@@ -99,6 +99,17 @@ for (const [name, rel] of [
     if (extra.length) console.error("  extra sample:", extra.slice(0, 10));
     if (badPlaceholders.length) console.error("  placeholder mismatch sample:", badPlaceholders.slice(0, 10));
   }
+  // Transitional parity guard while static locales/*.ts coexist with i18n/packs/*.json (PR 1-2).
+  const packPath = path.join(root, "i18n", "packs", `${name}.json`);
+  if (fs.existsSync(packPath)) {
+    const pack = JSON.parse(fs.readFileSync(packPath, "utf8"));
+    const packMsgs = pack?.messages || {};
+    const drifted = keys.filter((k) => dict.get(k) !== packMsgs[k]);
+    if (drifted.length) {
+      failed = true;
+      console.error(`i18n(${name}): i18n/packs/${name}.json drifted from ${rel} on ${drifted.length} key(s):`, drifted.slice(0, 5));
+    }
+  }
 }
 
 if (failed) process.exit(1);

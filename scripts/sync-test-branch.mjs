@@ -98,6 +98,8 @@ export function isNonAppFile(file) {
     (file.startsWith(".github/") && !file.startsWith(".github/actions/")) ||
     file === "docs" ||
     file.startsWith("docs/") ||
+    file === "i18n" ||
+    file.startsWith("i18n/") ||
     file === "sdk" ||
     file.startsWith("sdk/") ||
     /^scripts\/test-[^/]+\.mjs$/.test(file) ||
