@@ -11,7 +11,6 @@ import { tr, trDynamic } from "../shared/i18n";
 import type {
   LanCatalogItem,
   LanCatalogStatus,
-  LanDeviceKind,
   LanDiscoveredPeer,
 } from "../shared/lan/types";
 import { useLanInterconnect } from "../shared/lan/useLanInterconnect";
@@ -24,6 +23,7 @@ import { useRemoteScope, type RemoteKey } from "./remote";
 import { useTv } from "./TvProvider";
 import { applyTvSyncEnvelope } from "./tvSync";
 import { TvModal } from "./ui";
+import LanSpace, { DeviceGlyph, deviceKindLabel } from "./lan/LanSpace";
 
 type Props = {
   compact?: boolean;
@@ -32,7 +32,10 @@ type Props = {
   onError?: (msg: string) => void;
 };
 
-type SessionSubView = "actions" | "pull";
+type SessionSubView = "actions" | "more" | "pull";
+
+/** Show the network hint only after discovery stays empty this long. */
+const QUIET_HINT_MS = 8000;
 
 const MANUAL_KEYS = [
   "1", "2", "3", ".",
@@ -58,12 +61,6 @@ const NAME_KEYS = [
 
 const isDigitKey = (key: RemoteKey): key is "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" =>
   key.length === 1 && key >= "0" && key <= "9";
-
-function deviceKindLabel(kind: LanDeviceKind): string {
-  if (kind === "phone") return tr("lan.devicePhone");
-  if (kind === "desktop") return tr("lan.deviceDesktop");
-  return tr("lan.deviceTv");
-}
 
 function catalogStatusLabel(status: LanCatalogStatus): string {
   switch (status) {
@@ -105,10 +102,6 @@ function formatCodeDigits(code: string): string {
   return code.trim().split("").join(" ");
 }
 
-function peerStableKey(peer: LanDiscoveredPeer): string {
-  return peer.deviceId || peer.pairId || `${peer.ip}:${peer.port}`;
-}
-
 export default function TvLanInterconnect({
   compact = false,
   onImported,
@@ -143,6 +136,7 @@ export default function TvLanInterconnect({
   const [nameBusy, setNameBusy] = useState(false);
   const [nameError, setNameError] = useState("");
   const [legacyNotice, setLegacyNotice] = useState("");
+  const [quiet, setQuiet] = useState(false);
 
   const onImportedRef = useRef(onImported);
   const onMessageRef = useRef(onMessage);
@@ -304,6 +298,17 @@ export default function TvLanInterconnect({
     }
   }, [lan.config?.allowBackground, tv.setLanBackgroundEnabled]);
 
+  // Surface the network hint only when discovery stays empty for a while.
+  const peerCount = lan.peers.length;
+  useEffect(() => {
+    if (peerCount > 0) {
+      setQuiet(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setQuiet(true), QUIET_HINT_MS);
+    return () => window.clearTimeout(timer);
+  }, [peerCount]);
+
   // Reset remember checkbox whenever a fresh incoming request arrives.
   useEffect(() => {
     if (lan.incomingRequest) {
@@ -418,6 +423,15 @@ export default function TvLanInterconnect({
     const catActive = lan.catalog?.localSources?.find((s) => s.active && !s.isDemo);
     return catActive?.id ?? null;
   }, [tv.activeSource, lan.catalog?.localSources]);
+
+  // Sources the peer lacks or holds an older version of; null until the catalog arrives.
+  const recommendedPushIds = useMemo(() => {
+    const local = lan.catalog?.localSources;
+    if (!local) return null;
+    return local
+      .filter((s) => !s.isDemo && (s.statusWithPeer === "new" || s.statusWithPeer === "upgrade"))
+      .map((s) => s.id);
+  }, [lan.catalog?.localSources]);
 
   const peerSources: LanCatalogItem[] = useMemo(
     () => (lan.catalog?.peerSources ?? []).filter((s) => !s.isDemo),
@@ -699,118 +713,18 @@ export default function TvLanInterconnect({
     }
   };
 
-  const renderPeerButton = (peer: LanDiscoveredPeer) => {
-    const key = peerStableKey(peer);
-    const connected = isPeerConnected(peer);
-    const syncTime = peer.paired ? formatSyncTime(peer.lastSyncedAt) : "";
-    const meta = [peer.ip, syncTime].filter(Boolean).join(" · ");
-    return (
-      <button
-        key={key}
-        type="button"
-        className={`tv-lan-peer-btn${connected ? " is-connected" : ""}${peer.online ? " is-online" : ""}`}
-        data-tv-focus={`lan-peer-${key}`}
-        disabled={lan.busy}
-        onClick={() => void handleConnectPeer(peer)}
-      >
-        <span className="tv-lan-peer-main">
-          <span className={`tv-lan-kind-badge is-${peer.kind}`}>
-            {deviceKindLabel(peer.kind)}
-          </span>
-          <span className="tv-lan-peer-copy">
-            <strong>
-              {peer.name}
-              {peer.protocolVersion === 1 && (
-                <span className="tv-lan-mini-tag">{tr("lan.legacyTv")}</span>
-              )}
-            </strong>
-            {meta && <small>{meta}</small>}
-          </span>
-        </span>
-        <span className="tv-lan-peer-state">
-          {connected ? (
-            <span className="tv-lan-pill is-connected">{tr("lan.statusConnected")}</span>
-          ) : peer.online ? (
-            <span className="tv-lan-pill is-online">
-              <i className="tv-lan-dot" aria-hidden="true" />
-              {peer.paired ? tr("lan.statusPaired") : tr("lan.statusOnline")}
-            </span>
-          ) : (
-            <span className="tv-lan-pill is-offline">{tr("lan.statusPaired")}</span>
-          )}
-        </span>
-      </button>
-    );
-  };
-
   const activePairId = lan.activeSession?.pairId ?? lan.activeSession?.peer.pairId ?? null;
   const statusBanner = lan.notice || legacyNotice;
+  // Sync becomes the lead action once there is nothing worth sending.
+  const syncLeads = recommendedPushIds ? recommendedPushIds.length === 0 : !activeSendableSourceId;
+  const onlinePeers = useMemo(() => [...pairedOnline, ...nearbyOnline], [pairedOnline, nearbyOnline]);
 
   return (
     <div className={`tv-lan-root${compact ? " is-compact" : ""}`}>
-      <div className={`tv-lan-grid${compact ? " is-compact" : ""}`}>
-        {/* Left column: identity header, background toggle & D-pad peer list */}
-        <div className="tv-lan-left">
-          <div className="tv-lan-identity">
-            <div className="tv-lan-identity-info">
-              <span className="tv-lan-kind-badge is-tv">{tr("lan.deviceTv")}</span>
-              <div className="tv-lan-identity-copy">
-                <div className="tv-lan-identity-name">
-                  <strong>{deviceName}</strong>
-                  <span className="tv-lan-self-tag">{tr("lan.thisDevice")}</span>
-                </div>
-                {localAddress && (
-                  <div className="tv-lan-identity-ip">
-                    <span className="tv-lan-dot" aria-hidden="true" />
-                    <span>{localAddress}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="tv-lan-identity-actions" data-tv-region="lan-identity-actions">
-              <button
-                type="button"
-                data-tv-focus="lan-edit-name"
-                disabled={lan.busy}
-                onClick={openEditNameModal}
-              >
-                {tr("lan.editName")}
-              </button>
-              <button
-                type="button"
-                data-tv-focus="lan-refresh"
-                disabled={refreshing || lan.busy}
-                onClick={() => void handleRefresh()}
-              >
-                {tr("lan.refresh")}
-              </button>
-            </div>
-          </div>
-
-          {!compact && (
-            <div className="tv-lan-bg-card" data-tv-region="lan-bg-toggle">
-              <div className="tv-lan-bg-copy">
-                <strong id="tv-lan-bg-label">{tr("lan.backgroundSyncTitle")}</strong>
-                <p>{tr("lan.backgroundSyncHint")}</p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-labelledby="tv-lan-bg-label"
-                aria-checked={allowBackground}
-                data-tv-focus="lan-bg-sync"
-                disabled={bgBusy}
-                onClick={() => void handleToggleBackground()}
-              >
-                {allowBackground ? tr("common.enabled") : tr("common.disabled")}
-              </button>
-            </div>
-          )}
-
+      {(lan.sessionInfo?.localNetworkError || lan.error || statusBanner) && (
+        <div className="tv-lan-banners">
           {lan.sessionInfo?.localNetworkError && (
-            <p role="alert" className="tv-lan-alert">
-              {tr("lan.localNetworkRestricted")}
-            </p>
+            <p role="alert" className="tv-lan-alert">{tr("lan.localNetworkRestricted")}</p>
           )}
           {lan.error && (
             <div role="alert" className="tv-lan-alert">
@@ -818,82 +732,82 @@ export default function TvLanInterconnect({
               <small>{tr("lan.apIsolationHint")}</small>
             </div>
           )}
-          {statusBanner && (
-            <p role="status" className="tv-lan-status-banner">{statusBanner}</p>
-          )}
+          {statusBanner && <p role="status" className="tv-lan-status-banner">{statusBanner}</p>}
+        </div>
+      )}
 
-          <div className="tv-lan-peers-box" data-tv-region="lan-peers" data-tv-columns="1">
-            {lan.peers.length === 0 ? (
-              <div className="tv-lan-empty">
-                <p>{tr("lan.emptyHint")}</p>
-              </div>
-            ) : (
-              <>
-                {pairedOnline.length > 0 && (
-                  <>
-                    <div className="tv-lan-group-head">
-                      {tr("lan.statusPaired")} · {tr("lan.statusOnline")}
-                    </div>
-                    {pairedOnline.map(renderPeerButton)}
-                  </>
-                )}
-                {nearbyOnline.length > 0 && (
-                  <>
-                    <div className="tv-lan-group-head">{tr("lan.sectionNearby")}</div>
-                    {nearbyOnline.map(renderPeerButton)}
-                  </>
-                )}
-                {pairedOffline.length > 0 && (
-                  <>
-                    <div className="tv-lan-group-head">{tr("lan.sectionPairedOffline")}</div>
-                    {pairedOffline.map(renderPeerButton)}
-                  </>
-                )}
-              </>
-            )}
-          </div>
+      <div className="tv-lan-grid">
+        <div className="tv-lan-left">
+          <LanSpace
+            peers={onlinePeers}
+            offline={pairedOffline}
+            selfName={deviceName}
+            selfIp={lan.sessionInfo?.ip || ""}
+            isConnected={isPeerConnected}
+            onPeer={(peer) => void handleConnectPeer(peer)}
+            onSelf={openEditNameModal}
+            busy={lan.busy}
+          />
+          {quiet && !lan.error && lan.peers.length === 0 && (
+            <div className="tv-lan-quiet" data-tv-region="lan-quiet">
+              <p>{tr("lan.apIsolationHint")}</p>
+              <button
+                type="button"
+                data-tv-focus="lan-refresh"
+                disabled={refreshing}
+                onClick={() => void handleRefresh()}
+              >
+                {tr("lan.refresh")}
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Right column: always-visible local QR, 4-digit pairCode & manual fallback */}
-        <div className="tv-lan-right" data-tv-region="lan-qr" data-tv-columns="1">
-          <div className="tv-lan-qr-card">
-            <div className="tv-lan-qr-head">{tr("lan.myQrCode")}</div>
-            {qrUrl ? (
-              <div className="tv-lan-qr-wrap">
-                <QrCode
-                  value={qrUrl}
-                  size={compact ? 188 : 204}
-                  quietZone={2}
-                  ariaLabel={tr("lan.myQrCode")}
-                />
-              </div>
-            ) : (
-              <div className="tv-lan-qr-placeholder" role="status">
-                {tr("common.loadingPending")}
-              </div>
-            )}
-            {pairCode && (
-              <div className="tv-lan-code-row">
-                <span className="tv-lan-code-label">{tr("lan.pairCode")}</span>
-                <span className="tv-lan-code-digits">{formatCodeDigits(pairCode)}</span>
-              </div>
-            )}
-            {localAddress && (
-              <div className="tv-lan-addr-line">http://{localAddress}</div>
-            )}
-            <p className="tv-lan-browser-hint">{tr("lan.browserPushHint")}</p>
-            <button
-              type="button"
-              className="tv-lan-manual-btn"
-              data-tv-focus="lan-manual-connect"
-              disabled={lan.busy}
-              onClick={openManualModal}
-            >
-              {tr("lan.manualConnect")}
-            </button>
-          </div>
+        <div className="tv-lan-connect" data-tv-region="lan-qr" data-tv-columns="1">
+          <span className="tv-lan-connect-label">{tr("lan.pairCode")}</span>
+          <strong className="tv-lan-code" aria-live="polite">
+            {pairCode ? formatCodeDigits(pairCode) : "– – – –"}
+          </strong>
+          {localAddress && <span className="tv-lan-addr">{localAddress}</span>}
+          {qrUrl ? (
+            <span className="tv-lan-qr">
+              <QrCode value={qrUrl} size={160} quietZone={2} ariaLabel={tr("lan.myQrCode")} />
+            </span>
+          ) : (
+            <span className="tv-lan-qr is-pending" role="status">{tr("common.loadingPending")}</span>
+          )}
+          <p className="tv-lan-browser-hint">{tr("lan.browserPushHint")}</p>
+          <button
+            type="button"
+            className="tv-lan-manual-btn"
+            data-tv-focus="lan-manual-connect"
+            disabled={lan.busy}
+            onClick={openManualModal}
+          >
+            {tr("lan.manualConnect")}
+          </button>
         </div>
       </div>
+
+      {!compact && (
+        <div className="tv-pref-card tv-pref-toggle-row tv-lan-bg-row" data-tv-region="lan-bg-toggle">
+          <div className="tv-pref-toggle-copy">
+            <h3 id="tv-lan-bg-label">{tr("lan.backgroundSyncTitle")}</h3>
+            <p className="tv-pref-effect">{tr("lan.backgroundSyncHint")}</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-labelledby="tv-lan-bg-label"
+            aria-checked={allowBackground}
+            data-tv-focus="lan-bg-sync"
+            disabled={bgBusy}
+            onClick={() => void handleToggleBackground()}
+          >
+            {allowBackground ? tr("common.enabled") : tr("common.disabled")}
+          </button>
+        </div>
+      )}
 
       {/* Zero-typing Incoming SAS Confirmation Modal */}
       {lan.incomingRequest && (
@@ -905,7 +819,8 @@ export default function TvLanInterconnect({
           onClose={() => void lan.respondIncoming(false, false)}
         >
           <div className="tv-lan-sas-meta">
-            <span className={`tv-lan-kind-badge is-${lan.incomingRequest.fromKind}`}>
+            <span className="tv-lan-kind-chip">
+              <DeviceGlyph kind={lan.incomingRequest.fromKind} />
               {deviceKindLabel(lan.incomingRequest.fromKind)}
             </span>
             <span>{lan.incomingRequest.ip}</span>
@@ -982,11 +897,17 @@ export default function TvLanInterconnect({
           title={
             sessionSubView === "pull"
               ? tr("lan.pullSources")
-              : tr("lan.connectedTo", lan.activeSession.peer.name)
+              : sessionSubView === "more"
+                ? tr("lan.moreActions")
+                : tr("lan.connectedTo", lan.activeSession.peer.name)
           }
-          compact={sessionSubView === "actions"}
+          compact={sessionSubView !== "pull"}
           onClose={() => {
             if (sessionSubView === "pull") {
+              setSessionSubView("more");
+              return;
+            }
+            if (sessionSubView === "more") {
               setSessionSubView("actions");
               return;
             }
@@ -994,7 +915,8 @@ export default function TvLanInterconnect({
           }}
         >
           <div className="tv-lan-sas-meta">
-            <span className={`tv-lan-kind-badge is-${lan.activeSession.peer.kind}`}>
+            <span className="tv-lan-kind-chip">
+              <DeviceGlyph kind={lan.activeSession.peer.kind} />
               {deviceKindLabel(lan.activeSession.peer.kind)}
             </span>
             <span>{lan.activeSession.peer.ip}</span>
@@ -1005,16 +927,31 @@ export default function TvLanInterconnect({
 
           {sessionSubView === "actions" ? (
             <div className="tv-lan-action-list" data-tv-region="lan-session-actions" data-tv-columns="1">
-              <button
-                type="button"
-                className={activeSendableSourceId ? "tv-primary" : undefined}
-                data-tv-initial={activeSendableSourceId ? "" : undefined}
-                data-tv-focus="lan-act-send-active"
-                disabled={lan.busy || !activeSendableSourceId}
-                onClick={() => activeSendableSourceId && void handleSendSources([activeSendableSourceId])}
-              >
-                {tr("lan.sendActiveSource")}
-              </button>
+              {recommendedPushIds === null ? (
+                <button
+                  type="button"
+                  className={activeSendableSourceId ? "tv-primary" : undefined}
+                  data-tv-initial={activeSendableSourceId ? "" : undefined}
+                  data-tv-focus="lan-act-send-active"
+                  disabled={lan.busy || !activeSendableSourceId}
+                  onClick={() => activeSendableSourceId && void handleSendSources([activeSendableSourceId])}
+                >
+                  {tr("lan.sendActiveSource")}
+                </button>
+              ) : recommendedPushIds.length > 0 ? (
+                <button
+                  type="button"
+                  className="tv-primary"
+                  data-tv-initial=""
+                  data-tv-focus="lan-act-send-missing"
+                  disabled={lan.busy}
+                  onClick={() => void handleSendSources(recommendedPushIds)}
+                >
+                  {tr("lan.sendMissingSources", recommendedPushIds.length)}
+                </button>
+              ) : (
+                <p className="tv-lan-action-note" role="status">{tr("lan.sourcesUpToDate")}</p>
+              )}
               <button
                 type="button"
                 data-tv-focus="lan-act-send-all"
@@ -1023,10 +960,35 @@ export default function TvLanInterconnect({
               >
                 {tr("lan.sendAllSources", localSendableIds.length)}
               </button>
+              <i className="tv-lan-action-rule" aria-hidden="true" />
               <button
                 type="button"
-                className={!activeSendableSourceId ? "tv-primary" : undefined}
-                data-tv-initial={!activeSendableSourceId ? "" : undefined}
+                className={syncLeads ? "tv-primary" : undefined}
+                data-tv-initial={syncLeads ? "" : undefined}
+                data-tv-focus="lan-act-sync"
+                disabled={lan.busy}
+                onClick={() => void handleSyncData()}
+              >
+                {lan.busy ? tr("lan.syncing") : tr("lan.syncData")}
+              </button>
+              <i className="tv-lan-action-rule" aria-hidden="true" />
+              <button
+                type="button"
+                data-tv-focus="lan-act-more"
+                onClick={() => {
+                  setSessionError("");
+                  setSessionStatus("");
+                  setSessionSubView("more");
+                }}
+              >
+                {tr("lan.moreActions")}
+              </button>
+            </div>
+          ) : sessionSubView === "more" ? (
+            <div className="tv-lan-action-list" data-tv-region="lan-session-more" data-tv-columns="1">
+              <button
+                type="button"
+                data-tv-initial=""
                 data-tv-focus="lan-act-pull"
                 disabled={lan.busy}
                 onClick={() => {
@@ -1040,11 +1002,14 @@ export default function TvLanInterconnect({
               </button>
               <button
                 type="button"
-                data-tv-focus="lan-act-sync"
+                data-tv-focus="lan-act-disconnect"
                 disabled={lan.busy}
-                onClick={() => void handleSyncData()}
+                onClick={() => {
+                  setSessionModalOpen(false);
+                  void lan.disconnect();
+                }}
               >
-                {lan.busy ? tr("lan.syncing") : tr("lan.syncData")}
+                {tr("lan.disconnect")}
               </button>
               {activePairId && (
                 <button
@@ -1060,16 +1025,13 @@ export default function TvLanInterconnect({
                   {tr("lan.unpair")}
                 </button>
               )}
+              <i className="tv-lan-action-rule" aria-hidden="true" />
               <button
                 type="button"
-                data-tv-focus="lan-act-disconnect"
-                disabled={lan.busy}
-                onClick={() => {
-                  setSessionModalOpen(false);
-                  void lan.disconnect();
-                }}
+                data-tv-focus="lan-more-return"
+                onClick={() => setSessionSubView("actions")}
               >
-                {tr("lan.disconnect")}
+                {tr("common.back")}
               </button>
             </div>
           ) : (
@@ -1137,7 +1099,7 @@ export default function TvLanInterconnect({
                   type="button"
                   data-tv-focus="lan-pull-return"
                   data-tv-initial={peerSources.length === 0 ? "" : undefined}
-                  onClick={() => setSessionSubView("actions")}
+                  onClick={() => setSessionSubView("more")}
                 >
                   {tr("common.back")}
                 </button>
@@ -1156,7 +1118,8 @@ export default function TvLanInterconnect({
           onClose={() => setOfflinePeer(null)}
         >
           <div className="tv-lan-sas-meta">
-            <span className={`tv-lan-kind-badge is-${offlinePeer.kind}`}>
+            <span className="tv-lan-kind-chip">
+              <DeviceGlyph kind={offlinePeer.kind} />
               {deviceKindLabel(offlinePeer.kind)}
             </span>
             <span>{[offlinePeer.ip, formatSyncTime(offlinePeer.lastSyncedAt)].filter(Boolean).join(" · ")}</span>

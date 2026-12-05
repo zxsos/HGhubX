@@ -4,25 +4,19 @@ import { api, fmtTime } from "../shared/api/api";
 import { tr, trDynamic } from "../shared/i18n";
 import {
   LAN_EVENTS,
-  type LanDeviceKind,
   type LanDiscoveredPeer,
   type LanHandoffPayload,
   type LanPairedPeerSummary,
 } from "../shared/lan/types";
 import { mergeAndSortLanPeers } from "../shared/lan/useLanInterconnect";
 import { TvModal } from "./ui";
+import { DeviceGlyph, deviceKindLabel } from "./lan/LanSpace";
 
 export type TvHandoffModalProps = {
   payload: LanHandoffPayload;
   onClose: () => void;
   onSent?: (peerName: string, sourceInstalled: boolean) => void;
 };
-
-function deviceKindLabel(kind: LanDeviceKind): string {
-  if (kind === "phone") return tr("lan.devicePhone");
-  if (kind === "desktop") return tr("lan.deviceDesktop");
-  return tr("lan.deviceTv");
-}
 
 function cleanError(err: unknown): string {
   const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").replace(/^Error:\s*/i, "").trim();
@@ -167,12 +161,12 @@ export default function TvHandoffModal({ payload, onClose, onSent }: TvHandoffMo
                   onClick={() => void sendToPeer(peer)}
                 >
                   <span className="tv-lan-peer-main">
-                    <span className={`tv-lan-kind-badge is-${peer.kind}`}>
-                      {deviceKindLabel(peer.kind)}
+                    <span className="tv-lan-orb is-sm">
+                      <DeviceGlyph kind={peer.kind} />
                     </span>
                     <span className="tv-lan-peer-copy">
                       <strong>{peer.name}</strong>
-                      <small>{peer.ip || ""}</small>
+                      <small>{[deviceKindLabel(peer.kind), peer.ip].filter(Boolean).join(" · ")}</small>
                     </span>
                   </span>
                   <span className="tv-lan-peer-state">
