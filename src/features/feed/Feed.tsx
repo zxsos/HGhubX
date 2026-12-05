@@ -700,7 +700,7 @@ export default function Feed({
                   playbackClock={playbackClock} onBack={onBack} enterFs={enterFs} stepDir={stepDir} canStep={canStep}
                   onLike={onLike} onFav={onFav} setPanel={setPanel} openTag={openTag} openTagMenu={openTagMenu}
                   muted={muted} onToggleMuted={() => setMuted(value => !value)}
-                  swipeEnabled={kind === "video" && episodes.length > 1} swipeEp={swipeEp} onToggleSwipe={toggleSwipeEp}
+                  swipeEnabled={kind === "video"} swipeEp={swipeEp} onToggleSwipe={toggleSwipeEp}
                   onLock={lockControls}
                   onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
                   onRetryStream={() => {

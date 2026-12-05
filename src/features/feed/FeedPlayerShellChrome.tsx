@@ -438,7 +438,7 @@ export function FeedPlayerShellChrome({
               collected={collected} collectPending={collectPending} onFav={onFav}
               liked={liked} likePending={likePending} onLike={onLike}
               canComments={capabilities.detail.comments} onOpenComments={() => setPanel("comments")}
-              canSwipeEpisode={kind === "video" && capabilities.detail.episodes && episodes.length > 1}
+              canSwipeEpisode={kind === "video" && capabilities.detail.episodes}
               swipeEp={swipeEp}
               onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("上下划切集已开启") : tr("上下划切集已关闭"), "info", "playback-hint"); }}
               canEpisodes={kind === "video" && capabilities.detail.episodes}
