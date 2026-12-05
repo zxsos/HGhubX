@@ -304,9 +304,19 @@ html:not([data-ios-duo-bar-edge]) .plat-ios .ios-tab-active .ios-page>.scroll-y 
 .ios-auth-tabs { margin:20px 0; }
 .ios-auth-form { display:flex; flex-direction:column; gap:18px; }
 .ios-field { display:flex; flex-direction:column; gap:8px; min-width:0; }
-.ios-field>span { font-size:14px; font-weight:600; padding-inline:4px; }
+.ios-field>span, .ios-field>.ios-field-label { display:inline-flex; align-items:baseline; gap:6px; font-size:14px; font-weight:600; padding-inline:4px; }
 .ios-field small { font-size:12px; font-weight:400; color:var(--p-dim); }
+.ios-field-hint { margin:0; padding-inline:4px; font-size:12px; line-height:1.45; color:var(--p-dim); }
 .ios-field .ios-input { width:100%; background:var(--p-s1); }
+.ios-auth-inline { display:flex; align-items:stretch; gap:8px; min-width:0; }
+.ios-auth-inline>.ios-input { flex:1; min-width:0; }
+.ios-auth-code-btn.ios-button { flex:none; min-height:44px; padding:0 14px; border-radius:var(--r-sm); border:1px solid var(--ios-edge); background:var(--p-s2); color:var(--p-on); font-size:13px; font-weight:600; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+.ios-auth-code-btn.ios-button:hover:not(:disabled) { background:var(--p-s3); }
+.ios-auth-code-btn.ios-button:disabled { opacity:.6; }
+.ios-auth-captcha-btn.ios-button { flex:none; width:116px; min-height:44px; padding:2px; border-radius:var(--r-sm); border:1px solid var(--ios-edge); background:var(--p-s2); color:var(--p-mut); font-size:12px; font-weight:500; overflow:hidden; display:inline-flex; align-items:center; justify-content:center; gap:4px; }
+.ios-auth-captcha-btn.ios-button:hover:not(:disabled) { background:var(--p-s3); color:var(--p-on); }
+.ios-auth-captcha-img { width:100%; height:40px; object-fit:contain; display:block; border-radius:calc(var(--r-sm) - 2px); }
+.ios-auth-turnstile-notice { display:flex; align-items:flex-start; gap:8px; padding:10px 12px; border-radius:var(--r-sm); border:1px solid var(--ios-edge); background:var(--p-s2); color:var(--p-mut); font-size:12.5px; line-height:1.5; }
 .ios-field-error { color:var(--p-danger); font-size:14px; }
 .ios-auth-submit { min-height:50px; width:100%; display:flex; align-items:center; justify-content:center; gap:10px; border-radius:999px; font-size:16px; font-weight:600; }
 .ios-auth-note { margin:20px 0 0; font-size:12px; }
