@@ -269,7 +269,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
           ))}
         </Surface>
 
-        <div className="text-[12px] text-dim leading-relaxed px-1 mt-4">{tr("切换后立即生效。这里的「检测」只探这一次； 日常的自动选线在 设置 → 视频源与连接 → 自动选择线路。")}</div>
+        <div className="text-[12px] text-dim leading-relaxed px-1 mt-4">{tr("切换后立即生效。这里的「检测」只探这一次；日常的自动选线在 设置 → 网络与安全 → 自动选择线路。")}</div>
       </div>
     </div>
   );

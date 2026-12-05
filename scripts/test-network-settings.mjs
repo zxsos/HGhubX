@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 
 const root = resolve(process.env.NETWORK_SETTINGS_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const expectMissing = process.argv.includes("--expect-missing");
-const connectionGroupLabel = expectMissing ? "网络设置" : "视频源与连接设置";
+const connectionGroupLabel = expectMissing ? "网络设置" : "网络与安全设置";
 const output = join(root, "test-results", "network-settings", new Date().toISOString().replace(/[:.]/g, "-"));
 await mkdir(output, { recursive: true });
 const report = { environment: "Actual Settings/LinePicker/ProxySettings/store, Chromium, mocked IPC", passed: [], errors: [], external: [] };

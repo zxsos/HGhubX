@@ -103,7 +103,7 @@ try {
     }, { seed, MAIN, MIRROR });
     await page.goto(`${origin}tests/line-selection.html`);
     await page.waitForFunction(() => window.lineSelectionSnapshot?.ready);
-    const networkGroup = page.getByRole("button", { name: "视频源与连接设置", exact: true });
+    const networkGroup = page.getByRole("button", { name: "网络与安全设置", exact: true });
     assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
     await networkGroup.click();
     assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");

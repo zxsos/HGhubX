@@ -236,7 +236,7 @@ try {
   const sourcesBtn = page.locator("#settings-title-sources");
   if ((await sourcesBtn.getAttribute("aria-expanded")) !== "true") await sourcesBtn.click();
   await page.locator("#settings-panel-sources").getByRole("button").first().click();
-  await page.getByRole("heading", { name: "视频源", exact: true }).waitFor();
+  await page.getByRole("dialog", { name: "视频源" }).getByRole("heading", { name: "视频源", exact: true }).waitFor();
 
   // Pre-seeded legacy entry renders without error
   await page.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
@@ -260,15 +260,15 @@ try {
 
   // Close SourceManager, switch locale to English, reopen Sources -> re-translates immediately
   await page.getByRole("dialog", { name: "视频源" }).getByRole("button", { name: "关闭", exact: true }).click();
-  const generalBtn = page.locator("#settings-title-general");
-  if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
+  const langBtn = page.locator("#settings-title-language");
+  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
   await page.locator('[data-locale="en"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "en");
 
   const sourcesBtnEn = page.locator("#settings-title-sources");
   if ((await sourcesBtnEn.getAttribute("aria-expanded")) !== "true") await sourcesBtnEn.click();
   await page.locator("#settings-panel-sources").getByRole("button").first().click();
-  await page.getByRole("heading", { name: "Sources", exact: true }).waitFor();
+  await page.getByRole("dialog", { name: "Sources" }).getByRole("heading", { name: "Sources", exact: true }).waitFor();
 
   const enReason = "Source redirected to an unauthorized external domain; it may be expired, moved, or hijacked. Switch or update the source (NET_REDIRECT)";
   await page.getByText(enReason, { exact: true }).waitFor();
@@ -282,7 +282,7 @@ try {
   const sourcesBtnReload = page.locator("#settings-title-sources");
   if ((await sourcesBtnReload.getAttribute("aria-expanded")) !== "true") await sourcesBtnReload.click();
   await page.locator("#settings-panel-sources").getByRole("button").first().click();
-  await page.getByRole("heading", { name: "Sources", exact: true }).waitFor();
+  await page.getByRole("dialog", { name: "Sources" }).getByRole("heading", { name: "Sources", exact: true }).waitFor();
   await page.getByText(enReason, { exact: true }).waitFor();
   await page.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
 
