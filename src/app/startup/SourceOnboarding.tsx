@@ -157,20 +157,25 @@ export default function SourceOnboarding({
   };
 
   return (
-    <div className="fixed inset-0 bg-bg flex flex-col overflow-y-auto">
-      <div className="shrink-0 flex items-center justify-between px-4 py-3" style={{ paddingTop: "calc(var(--sat, 0px) + 12px)" }}>
-        <div className="flex items-center gap-2">
-          <Logo size={24} />
-          <span className="text-[15px] font-bold text-on">HGhubX</span>
-        </div>
-        <Button onClick={onOpenSettings} aria-describedby={updateDescription} className="h-9 px-3 rounded-(--r-ctl) bg-s2 text-[13px] text-on inline-flex items-center gap-1.5 pressable">
+    <div className="absolute inset-0 bg-bg flex flex-col overflow-y-auto">
+      <div
+        className={`shrink-0 flex items-center ${isMobile ? "justify-between" : "justify-end"} px-4 py-3`}
+        style={isMobile ? { paddingTop: "calc(var(--sat, 0px) + 12px)" } : undefined}
+      >
+        {isMobile && (
+          <div className="flex items-center gap-2">
+            <Logo size={24} />
+            <span className="text-[15px] font-bold text-on">HGhubX</span>
+          </div>
+        )}
+        <Button onClick={onOpenSettings} aria-describedby={updateDescription} className="h-9 px-3.5 rounded-(--r-ctl) bg-s2 text-[13px] text-on inline-flex items-center gap-1.5 pressable">
           <span className="relative inline-flex"><ISettings size={15} /><AppUpdateDot descriptionId={updateDescription} /></span>
           <span>{tr("nav.settings")}</span>
         </Button>
       </div>
 
-      <div className="flex-1 flex items-center justify-center p-4 pb-10">
-        <div className="w-full max-w-[460px] space-y-4">
+      <div className="flex-1 flex justify-center p-4 pb-20">
+        <div className={`w-full ${isMobile ? "max-w-[460px]" : "max-w-[560px]"} space-y-4 my-auto`}>
           <div className="text-center space-y-1.5">
             <div className="w-11 h-11 mx-auto rounded-(--r-md) bg-s2 flex items-center justify-center text-primary">
               <ILink size={22} />
@@ -194,13 +199,14 @@ export default function SourceOnboarding({
             ) : (
               <>
                 <div className="flex items-center justify-end gap-2">
-                  {isMobile && <Button onClick={() => setScanOpen(true)} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable inline-flex items-center gap-1"><IScan size={12} /> {tr("source.scan")}</Button>}
-                  <Button onClick={pasteClipboard} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable">{tr("source.paste")}</Button>
-                  <Button disabled={busy} onClick={() => fileRef.current?.click()} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable">{tr("source.file")}</Button>
+                  {isMobile && <Button onClick={() => setScanOpen(true)} className="h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable inline-flex items-center gap-1"><IScan size={12} /> {tr("source.scan")}</Button>}
+                  <Button onClick={pasteClipboard} className="h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable">{tr("source.paste")}</Button>
+                  <Button disabled={busy} onClick={() => fileRef.current?.click()} className="h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable">{tr("source.file")}</Button>
                   <input ref={fileRef} type="file" accept=".json,.hgsrc,.txt" className="hidden" onChange={(e) => void onFilePick(e.target.files?.[0])} />
                 </div>
                 <TextArea
                   aria-label={tr("common.importSource")}
+                  placeholder={tr("source.importPlaceholder")}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   className="w-full h-24 p-3 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono resize-none"
@@ -211,7 +217,7 @@ export default function SourceOnboarding({
                     {errorNetwork && (
                       <Button
                         onClick={onOpenSettings}
-                        className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on inline-flex items-center gap-1 pressable"
+                        className="h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on inline-flex items-center gap-1 pressable"
                       >
                         <ISettings size={12} />
                         <span>{tr("source.networkAndProxySettings")}</span>
@@ -230,33 +236,33 @@ export default function SourceOnboarding({
             )}
           </Surface>
 
-          <Surface className="rounded-(--r-md) bg-s2 p-2 space-y-2">
-            <ProjectFeedbackButton channel="issues" />
-            <ProjectFeedbackButton channel="telegram" className="px-2.5" />
-          </Surface>
-
-          <Surface className="rounded-(--r-md) bg-s2 p-3.5 flex items-center justify-between gap-3">
+          <Surface className="rounded-(--r-lg) bg-s2 p-3.5 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-on">{tr("source.tryOfflineDemoSource")}</div>
             </div>
             <Button
               disabled={busy}
               onClick={() => void tryDemoOffline()}
-              className="shrink-0 h-8 px-3 rounded-(--r-ctl) bg-s3 text-[12px] font-medium text-on pressable disabled:opacity-50"
+              className="shrink-0 h-8 min-h-0 px-3.5 rounded-(--r-ctl) bg-s3 text-[12px] font-medium text-on pressable disabled:opacity-50"
             >
               {tr("source.tryDemo")}
             </Button>
           </Surface>
 
+          <Surface className="rounded-(--r-lg) bg-s2 p-2 space-y-2">
+            <ProjectFeedbackButton channel="issues" />
+            <ProjectFeedbackButton channel="telegram" className="px-2.5" />
+          </Surface>
+
           {state.sources.length > 0 && (
-            <Surface className="rounded-(--r-md) bg-s2 p-3.5 space-y-2">
+            <Surface className="rounded-(--r-lg) bg-s2 p-3.5 space-y-2">
               <div className="text-[12px] font-semibold text-dim">{tr("i18n.installed")}</div>
               {state.sources.map((src) => (
                 <div key={src.id} className="flex items-center gap-2 py-1">
                   <div className="flex-1 min-w-0 text-[13px] font-medium text-on truncate">
                     {src.name} <span className="text-[11px] text-mut font-mono">v{src.version}</span>
                   </div>
-                  <Button disabled={busy} onClick={() => void activateExisting(src.id, src.name)} className="h-8 px-3 rounded-(--r-sm) bg-primary text-[12px] font-medium text-on-primary pressable">
+                  <Button disabled={busy} onClick={() => void activateExisting(src.id, src.name)} className="h-8 min-h-0 px-3.5 rounded-(--r-ctl) bg-primary text-[12px] font-medium text-on-primary pressable">
                     {tr("common.enable")}
                   </Button>
                 </div>

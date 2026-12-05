@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { isMobile } from "../../shared/api/api";
 import { Button } from "../../shared/ui/ios/controls";
 import { IClose, IHistory } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -100,26 +101,51 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
           )}
         </div>
       </div>
+      {!isMobile && (
+        <p className="mt-1 text-[12px] leading-relaxed text-mut">{tr("search.desktopHistoryHint")}</p>
+      )}
       <div className="flex flex-wrap gap-2 mt-2.5">
-        {items.map((term) => (
-          <Button
-            key={term}
-            aria-label={editing ? tr("search.deleteSearchHistory", term) : undefined}
-            onClick={() => clickTerm(term)}
-            onPointerDown={editing ? clearHold : startHold}
-            onPointerMove={editing ? undefined : moveHold}
-            onPointerUp={finishHold}
-            onPointerCancel={finishHold}
-            onPointerLeave={cancelHold}
-            onContextMenu={(event) => { event.preventDefault(); setEditing(true); }}
-            aria-description={editing ? undefined : tr("search.holdToDelete")}
-            title={editing ? tr("search.tapToDelete") : tr("search.holdToDelete")}
-            className="ios-filter-pill relative text-on/90"
-          >
-            {term}
-            {editing && <span aria-hidden="true" className="ios-history-chip-remove"><IClose size={11} /></span>}
-          </Button>
-        ))}
+        {items.map((term) => {
+          const chipButton = (
+            <Button
+              key={term}
+              aria-label={editing ? tr("search.deleteSearchHistory", term) : undefined}
+              onClick={() => clickTerm(term)}
+              onPointerDown={isMobile ? (editing ? clearHold : startHold) : undefined}
+              onPointerMove={isMobile && !editing ? moveHold : undefined}
+              onPointerUp={isMobile ? finishHold : undefined}
+              onPointerCancel={isMobile ? finishHold : undefined}
+              onPointerLeave={isMobile ? cancelHold : undefined}
+              onContextMenu={(event) => { event.preventDefault(); setEditing(true); }}
+              aria-description={isMobile && !editing ? tr("search.holdToDelete") : undefined}
+              title={editing ? tr("search.tapToDelete") : isMobile ? tr("search.holdToDelete") : term}
+              className="ios-filter-pill relative text-on/90"
+            >
+              {term}
+              {editing && <span aria-hidden="true" className="ios-history-chip-remove"><IClose size={11} /></span>}
+            </Button>
+          );
+          if (isMobile) return chipButton;
+          return (
+            <span key={term} className="group/chip relative inline-flex max-w-full">
+              {chipButton}
+              {!editing && (
+                <button
+                  type="button"
+                  aria-label={tr("search.deleteSearchHistory", term)}
+                  title={tr("search.deleteSearchHistory", term)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    removeTerm(term);
+                  }}
+                  className="ios-history-chip-remove z-[1] cursor-pointer opacity-0 pointer-events-none transition-opacity duration-150 group-hover/chip:opacity-100 group-hover/chip:pointer-events-auto group-focus-within/chip:opacity-100 group-focus-within/chip:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-2 focus-visible:outline-[var(--p-primary)] focus-visible:outline-offset-2"
+                >
+                  <IClose size={11} />
+                </button>
+              )}
+            </span>
+          );
+        })}
       </div>
     </section>
   );

@@ -50,7 +50,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   [`src/features/playback/mediaTransport.ts`](../../src/features/playback/mediaTransport.ts) 的
   `playbackSource()` 承担：按 `${LOCAL}/` 前缀与 `/hls`、`/seg` 路径识别已包装地址；桌面壳：
   [`src/app/shell/DesktopChrome.tsx`](../../src/app/shell/DesktopChrome.tsx) 的
-  `DesktopTitleBar`/`win-titlebar`、`DesktopRail`，以及 [`src/app/shell/ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx)；移动壳见
+  `DesktopWindowBar`/`DesktopTitleBar`/`win-titlebar`、`DesktopRail`，以及 [`src/app/shell/ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx)（`DesktopWindowBar` 与 `ResizeHandles` 同时挂载于桌面端启动协议页与无源引导页）；移动壳见
   [`src/app/App.tsx`](../../src/app/App.tsx) 的 `TabBar`/`MobileShell` 和
   [`src/shared/ui/ios/`](../../src/shared/ui/ios/)。
 - 运行期错误边界、全局诊断与壳级交互守卫：[`src/shared/ui/ErrorBoundary.tsx`](../../src/shared/ui/ErrorBoundary.tsx)、
@@ -130,7 +130,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 ### Windows
 
 1. `tauri.conf.json` 的窗口 `decorations:false`，前端 `DesktopChrome` 用
-   `data-tauri-drag-region` 提供标题栏；[`ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx) 由 `App.tsx` 挂载，只在 Windows/Linux 渲染。
+   `data-tauri-drag-region` 提供标题栏（非 macOS 窗口控制键贴齐右上边缘 `46×44px`）；无状态 `DesktopWindowBar` 与 [`ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx) 除主壳 `App.tsx` 外，也挂载在桌面端协议页（[`UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx)）与无源引导页（[`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx)），保证 Windows/Linux 无边框窗口在首启与导入源阶段始终可拖拽、缩放及最小化／最大化／关闭。
 2. 媒体 `LOCAL_ORIGIN` 是 `http://hg.localhost`（Tauri 自定义协议在 Windows WebView2 上的
    形态）。导航守卫仅将精确匹配的 `tauri.localhost`、`hg.localhost`、`ipc.localhost`（`network_policy::is_internal_webview_host`）当作进程内地址（不放行泛 `*.localhost`），后端仍按严格模式做 SSRF 校验。
 3. 系统代理判断读 `HKCU\...\Internet Settings` 的 `ProxyEnable`/`ProxyServer`；真正的代理
@@ -160,9 +160,9 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 
 ### 标准版应用更新提醒、更新弹窗与关于页
 
-1. **浮窗更新提醒与红点同步**：[`AppUpdatePrompt`](../../src/features/settings/AppUpdatePrompt.tsx) 在 [`App.tsx`](../../src/app/App.tsx) 的 `DesktopShell`（右下角浮卡）与 `MobileShell`（顶部安全区内避让 `--sat`/`--sal`/`--sar` 及 iPhone Duo 侧边竖栏）统一挂载，当全屏、清屏、锁屏、登录弹窗、视频源弹窗或栈顶为「设置」页时由 `suppressed` 抑制显示，且 `UpdateDialogHost` 打开期间自动隐藏。用户点击桌面「此版忽略」／`×` 或移动端「忽略」后，经 `dismissAppUpdate()` 将当前版本标识（`tag` 或 `latest`）写入 `hghubx_update_dismissed_v1` 并弹出 `toast` 提示「本版本不再显示更新提醒，可在设置中随时更新」；浮窗关闭后，桌面侧栏设置图标与移动端底栏 `TabBar`（及 iPhone Duo 竖栏）「我的」页签上的 [`AppUpdateDot`](../../src/shared/ui/AppUpdateDot.tsx) 仍保持显示直至更新或无新版本。
-2. **全局更新弹窗与仪表盘进度面板**：[`UpdateDialogHost`](../../src/features/settings/UpdateDialog.tsx) 在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 的 `SourceGate` 中单点挂载，供浮窗「立即查看」／「查看」、设置页高亮卡片「去更新」与关于页更新条经 `openAppUpdateDialog()` 统一打开；下载／校验／安装期间以自定义 `role="progressbar"` 进度条（8px 轨道、确定态百分比与按 `asset.size` 估算的已下载／总字节读数、不定态扫光动画）配合三节点步骤轨（`1. 下载安装包 → 2. 校验完整性 → 3. 启动安装`）呈现全流程，不使用原生 `<progress>`，并分别提供完成卡片、失败恢复操作卡片及 iOS／HarmonyOS 自签提示。设置页 [`AppUpdateSettings`](../../src/features/settings/AppUpdateSettings.tsx) 在存在可用更新时切换为带发布日期／安装包体积与「去更新」按钮的高亮横幅卡片，无更新时保持常规「检查更新」行。
-3. **品牌卡关于页（桌面弹窗 / 移动全屏子页）**：[`AboutView`](../../src/features/settings/AboutView.tsx) 在桌面端及宽屏以 456px `Modal` 打开，在窄屏移动端（`isMobile && !wide`）以全屏 Portal 子页呈现（带 `.ios-subpage-header` 返回栏、`registerOverlayBack`、`useEdgeSwipeBack` 与 `useDialogFocusTrap`，硬件返回键、Escape 与左缘右滑先关闭关于页再回到设置页）。内容采用品牌头卡（Logo、点击复制 `HGhubX v{APP_VERSION} ({platform})` 的版本胶囊与内嵌更新状态／检查条）、双列「项目仓库」／「TG 反馈群」快捷瓷贴、≥44px 的「问题反馈」／「开源许可」／「使用条款与免责声明」列表行与可折叠的「非商业使用与地区说明」，点击「使用条款与免责声明」可在其上叠层打开协议弹窗。
+1. **浮窗更新提醒与红点同步**：[`AppUpdatePrompt`](../../src/features/settings/AppUpdatePrompt.tsx) 在 [`App.tsx`](../../src/app/App.tsx) 的 `DesktopShell`（右上角 `top: 56px; right: 24px` 浮卡，与桌面底部 `bottom: 24px` 的 `ToastHost` 分离不重叠）与 `MobileShell`（顶部安全区内避让 `--sat`/`--sal`/`--sar` 及 iPhone Duo 侧边竖栏）统一挂载，当全屏、清屏、锁屏、登录弹窗、视频源弹窗或栈顶为「设置」页时由 `suppressed` 抑制显示，且 `UpdateDialogHost` 打开期间自动隐藏。用户点击桌面「此版忽略」／`×` 或移动端「忽略」后，经 `dismissAppUpdate()` 将当前版本标识（`tag` 或 `latest`）写入 `hghubx_update_dismissed_v1` 并弹出 `toast` 提示「本版本不再显示更新提醒，可在设置中随时更新」；浮窗关闭后，桌面侧栏设置图标与移动端底栏 `TabBar`（及 iPhone Duo 竖栏）「我的」页签上的 [`AppUpdateDot`](../../src/shared/ui/AppUpdateDot.tsx) 仍保持显示直至更新或无新版本。
+2. **全局更新弹窗与仪表盘进度面板**：[`UpdateDialogHost`](../../src/features/settings/UpdateDialog.tsx) 在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 的 `SourceGate` 中单点挂载，供浮窗「立即查看」／「查看」、设置页高亮卡片「去更新」与关于页更新条经 `openAppUpdateDialog()` 统一打开；弹窗宽度 `520px` 并采用统一 `DialogHeader`（下载进行中禁用关闭键并展示可见锁止提示 `.hg-upd-lock-note`），下载／校验／安装期间以自定义 `role="progressbar"` 进度条（8px 轨道、确定态百分比与按 `asset.size` 估算的已下载／总字节读数、不定态扫光动画）配合三节点步骤轨（`1. 下载安装包 → 2. 校验完整性 → 3. 启动安装`）呈现全流程，不使用原生 `<progress>`，并分别提供完成卡片、失败恢复操作卡片及 iOS／HarmonyOS 自签提示。设置页 [`AppUpdateSettings`](../../src/features/settings/AppUpdateSettings.tsx) 在存在可用更新时切换为带发布日期／安装包体积与「去更新」按钮的高亮横幅卡片，无更新时保持常规「检查更新」行。
+3. **品牌卡关于页（桌面弹窗 / 移动全屏子页）**：[`AboutView`](../../src/features/settings/AboutView.tsx) 在桌面端及宽屏以 `DialogHeader` + `Modal` 打开，在窄屏移动端（`isMobile && !wide`）以全屏 Portal 子页呈现（带 `.ios-subpage-header` 返回栏、`registerOverlayBack`、`useEdgeSwipeBack` 与 `useDialogFocusTrap`，硬件返回键、Escape 与左缘右滑先关闭关于页再回到设置页）。内容采用品牌头卡（Logo、点击复制 `HGhubX v{APP_VERSION} ({platform})` 的版本胶囊与内嵌更新状态／检查条）、双列「项目仓库」／「TG 反馈群」快捷瓷贴、≥44px 的桌面「快捷键」（派发 `hg:open-shortcuts`）／「问题反馈」／「开源许可」／「使用条款与免责声明」列表行与可折叠的「非商业使用与地区说明」，点击「使用条款与免责声明」可在其上叠层打开协议弹窗。
 
 ### Android
 
@@ -258,10 +258,9 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 
 ### 共享页面壳几何
 
-`src/styles/ios.css` 的 `.ios-page` 标题栏内容与滚动体共用一条宽度规则：窄屏全宽，
-宽屏以容器单位 `clamp(720px, 92cqi, 960px)` 限宽居中；不支持 `clamp()` 时用 `960px` 作上限。
+`src/styles/ios.css` 的 `.ios-page` 标题栏内容与滚动体统一采用通栏滚动容器（`width: 100%`，保持滚动条贴齐视口右缘）加对称水平内边距（`--ios-page-inset: clamp(18px, 2.4cqi, 32px)`）将内容居中在分层上限 `--ios-content-max` 内：默认目录／列表页 `1720px`、排行榜 `.is-rank-page` `1120px`、图文详情 `.is-post-detail-page` `960px`、设置页 `.ios-settings-page` `1380px`（不支持 `max()` 的旧 WebView 保留 `calc()` 边距回退）。
 子页的 `.ios-subpage-header` 外层底色与分隔线铺满页面面板。导航、榜单切换、分类筛选及页内搜索框
-仍与正文列对齐；普通标题和滚动体维持原来的限宽与安全区内边距。
+与正文列共享同一套对称内边距与安全区变量。
 移动壳合并 Android 原生 inset 与 iOS WebView 的 CSS 安全区；标题、内容和浮动底栏按左、右
 分别留出内边距，底栏在原生手势区之上，同级滚动页继续留出最后一项的可见距离。移动端底栏（`TabBar`）采用纯合成器沉浸光感液态玻璃胶囊（常规 `--glass-blur` 为深色 `18px`／浅色 `20px` 增艳毛玻璃 + 顶/底镜面高光描边 + `transform/opacity` GPU 光斑 + 液态玻璃滑块，视频页 `14px`、拖动中降为 `10px`，Android 与 HarmonyOS `.plat-android`/`.plat-harmony` 基础模糊为 `8px` 且在压住首页硬件视频或拖动中按 `#240` 关闭 `backdrop-filter` 保留光边与液态滑块，弱透明/高对比/减弱动效自动退回实体样式）；横向拖动或轻弹时，通过直写 `MainTabs` 可见页签容器的 `translate3d` 与底栏胶囊同步跟手滑动（两端带轻微橡皮筋阻尼，预览页签保持 `active={false}` 与 `inert` 不抢跑加载或播放），松手后以 280ms 缓动落位并清零 `transform`、恢复非活跃页 `.ios-tab-pane-hidden`（`visibility: hidden; content-visibility: hidden; contain: strict`），静止态不常驻合成层。
 挂到移动壳外的模态框与半屏面板直接读取同一套原生变量和 `env()`，低高度横屏缩小外边距，
@@ -273,8 +272,8 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 防止 Android WebView 在跳转播放后因合成层、动画节点与瓦片预算溢出出现错层遮盖与闪烁（#240）。
 
 `scripts/test-ui-feedback.mjs` 的同一组几何断言覆盖 320/390px 竖屏、667px 横屏
-（模拟左右非对称安全区）、768/1024px 平板及 1280px 桌面视口。Chromium 模拟不等同于原生设备验收。
-标准版设置页（[`Settings.tsx`](../../src/features/settings/Settings.tsx)、[`settingsSearch.ts`](../../src/features/settings/settingsSearch.ts) 与共享本地输入框 [`LocalSearchInput.tsx`](../../src/shared/ui/LocalSearchInput.tsx)）顶部提供多语言即时搜索（按本地化分组名、设置项标签与状态摘要匹配，自动展开命中分组并在无匹配时展示清空入口），并划分独立的「语言」（`#settings-language`）、「视频源」（`#settings-sources`）与「网络与安全」（`#settings-network`）分组；宽屏桌面端在未输入搜索词时于设置列左侧显示吸顶分组跳转栏（`.ios-settings-rail`，设置页容器扩展至 `clamp(720px, 92cqi, 1120px)`、侧栏宽度 `clamp(220px, 23cqi, 252px)` 且允许标签自然换行不裁切，确保英文及较长语种在常规宽屏与全屏下均完整显示，配合上视口重叠区间与底端检测精确同步当前高亮分组），移动端与窄屏维持单列布局。依不变量 14，桌面端窗口形态不具备手机 OLED 屏幕烧屏防护需求，[`Settings.tsx`](../../src/features/settings/Settings.tsx) 与 [`settingsSearch.ts`](../../src/features/settings/settingsSearch.ts) 仅在移动端（`isMobile`，覆盖 Android／iOS／HarmonyOS）展示与检索「OLED 防烧屏」，[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx) 同步仅在移动端及 TV 版启用像素偏移保护（桌面端即便存在旧存储标记也不触发）。桌面侧栏（[`DesktopChrome.tsx`](../../src/app/shell/DesktopChrome.tsx) 与 [`desktop-chrome.css`](../../src/app/shell/desktop-chrome.css)）移除「首页」项上的右键切源入口（避免与顶栏常驻的 `ActiveSourcePill` 切源按钮重复，保留点击 `ActiveSourcePill` 与 `Ctrl/Cmd+Shift+S`），并对齐左下角版本标签内边距防止裁切；视频源管理卡片（[`SourceManager.tsx`](../../src/features/settings/SourceManager.tsx) 与 [`source-manager.css`](../../src/features/settings/source-manager.css)）保留主操作（启用／停用）、「测试」与「更多操作」（`···`）浮层菜单，将置顶、编辑备注与分组、复制口令、检查更新、回滚及危险操作「移除」收拢于不裁切且支持键盘导航／`Escape` 优先关闭的菜单中。
+（模拟左右非对称安全区）、768/1024px 平板、1280px 桌面及 1920px 超宽视口（校验通栏滚动体、对称留白与 `1720px` 内容上限）。Chromium 模拟不等同于原生设备验收。
+标准版设置页（[`Settings.tsx`](../../src/features/settings/Settings.tsx)、[`SettingsSection.tsx`](../../src/features/settings/SettingsSection.tsx)、[`settingsSearch.ts`](../../src/features/settings/settingsSearch.ts) 与共享本地输入框 [`LocalSearchInput.tsx`](../../src/shared/ui/LocalSearchInput.tsx)）顶部提供多语言即时搜索（桌面支持 `/` 与 `Ctrl/Cmd+F` 直接聚焦搜索框；按本地化分组名、设置项标签与状态摘要匹配，自动展开命中分组并在无匹配时展示清空入口），并划分独立的「语言」（`#settings-language`）、「视频源」（`#settings-sources`）与「网络与安全」（`#settings-network`）分组；从无源引导页打开设置时始终保留返回键。宽屏桌面端（`wideDesktop` 且容器宽度 `>= 820px`，非搜索态）切换为主从分栏布局（`.ios-settings-layout.is-master-detail`）：左侧吸顶分组栏（`clamp(224px, 20cqi, 260px)`，使用 `aria-current="location"` 标示当前组），右侧单页展示激活分组面板（非激活分组保持挂载加 `hidden` 以保留草稿与异步状态），并在「视频源」面板内直接内嵌 `<SourceManager embedded />` 消除二次弹窗嵌套、在「语言」面板宽容器（`>= 620px`）下启用双列卡片网格；搜索态及移动端／窄窗保持可折叠手风琴（`aria-expanded`）与弹窗／底栏交互。依不变量 14，桌面端窗口形态不具备手机 OLED 屏幕烧屏防护需求，[`Settings.tsx`](../../src/features/settings/Settings.tsx) 与 [`settingsSearch.ts`](../../src/features/settings/settingsSearch.ts) 仅在移动端（`isMobile`，覆盖 Android／iOS／HarmonyOS）展示与检索「OLED 防烧屏」，[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx) 同步仅在移动端及 TV 版启用像素偏移保护（桌面端即便存在旧存储标记也不触发）。桌面侧栏（[`DesktopChrome.tsx`](../../src/app/shell/DesktopChrome.tsx) 与 [`desktop-chrome.css`](../../src/app/shell/desktop-chrome.css)）将「我的」入口统一收敛在底部账号卡（`data-tab="profile"`，不再与上方主导航重复），为折叠态导航项、顶栏工具及「快捷键」（`?`，派发 `hg:open-shortcuts`）补齐 `title` 提示，移除「首页」项上的右键切源入口（保留顶栏 `ActiveSourcePill` 与 `Ctrl/Cmd+Shift+S`），并对齐左下角版本标签内边距防止裁切；视频源管理卡片（[`SourceManager.tsx`](../../src/features/settings/SourceManager.tsx) 与 [`source-manager.css`](../../src/features/settings/source-manager.css)）保留主操作（启用／停用）、「测试」与「更多操作」（`···`）浮层菜单，移除单条源与已下载社区语言包前统一弹出共享 `ConfirmDialog` 确认。
 
 ### 跨平台错误边界、运行期诊断与 TV 壳契约
 
@@ -294,7 +293,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    - Rust 侧 [`src-tauri/src/i18n_packs/`](../../src-tauri/src/i18n_packs/mod.rs) 采用纯跨平台实现（复用标准库、`crate::net`、`ring` 与 `app_data_dir()`，不含平台 `cfg` 割裂），在 Windows、macOS、Linux、Android、iOS 与 HarmonyOS（`target_env = "ohos"`）上具备一致的下载、验签与原子持久化能力。
    - 前端方案 A 底部浮岛胶囊（[`QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx)）保持桌面端、移动端（Android／iOS／HarmonyOS）与 Android TV 三端体验对等，且不暴露任何第三方导入入口：
      - **使用协议页**：浮岛挂在 `.hg-agreement-card` 外独立安全区以避免被卡片 `overflow: hidden` 裁切向上弹层，同时将 [`UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx) 的焦点陷阱根容器 `panelRef` 上移至 `.hg-agreement`，确保键盘 `Tab` 可完整覆盖协议操作与语言列表；打开／切换语言绝不误触协议同意，按下 `Escape` 或 Android／HarmonyOS 系统返回键优先收起语言弹层。
-     - **标准版启动后主壳**：在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 与 [`App.tsx`](../../src/app/App.tsx) 位于底部安全区（移动端抬升至 `TabBar` 上方）展示直至用户收起（写入 `hghubx_locale_bar_dismissed_v1`），进入「设置」页、全屏／清屏／锁屏播放、详情播放或打开模态弹层时自动隐藏。
+     - **标准版启动后主壳**：在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 与 [`App.tsx`](../../src/app/App.tsx) 位于底部安全区（移动端抬升至 `TabBar` 上方）展示直至用户收起（写入 `hghubx_locale_bar_dismissed_v1`），处于首页根播放页（`tab === "home" && stack.length === 0`）、进入「设置」页、全屏／清屏／锁屏播放、详情播放或打开模态弹层时自动隐藏，避免遮挡播控条。
      - **Android TV 端**：底部胶囊收敛于首启使用协议页与无源引导页（`needsSource` `SourceGate`），已启用视频源进入内容页后不再浮盖首页／浏览／搜索／片库（常规语言切换在「设置 → 通用与安全」完成）；展开语言列表时通过 `data-tv-modal="locale-picker"`、`aria-modal="true"` 与 `useRemoteScope` 建立独立遥控器焦点作用域，方向键在列表内移动，按返回键优先收起弹层并将焦点归还胶囊而非退出外层页面。
 
 ## 状态转换

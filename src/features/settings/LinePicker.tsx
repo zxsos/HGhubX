@@ -5,8 +5,8 @@ import { api, hostOf, isMobile, type LineApply, type LineItem, type LineProbe, t
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
 import { useStore } from "../../shared/model/store";
-import { Modal, Sheet } from "../../shared/ui/ui";
-import { ICheck, IClose, IRefresh, ISettings } from "../../shared/ui/icons";
+import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
+import { ICheck, IRefresh, ISettings } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import "../../styles/line-picker.css";
 
@@ -18,7 +18,7 @@ function Row({ item, current, probe, busy, disabled, onPick, onProbe }: {
   onPick: (url: string) => void; onProbe: (url: string) => void;
 }) {
   return (
-    <div className={`flex items-center gap-2 px-3.5 py-2.5 ${current ? "bg-s3/70" : ""}`}>
+    <div className={`flex items-center gap-2 px-3.5 py-2.5 transition-colors ${current ? "bg-s3/70" : "hover:bg-[var(--p-hover)]"}`}>
       <Button onClick={() => onPick(item.url)} disabled={disabled} className="flex-1 min-w-0 text-left pressable disabled:opacity-60">
         <div className="flex items-center gap-1.5 text-[14px] text-on">
           <span className="truncate">{item.name || item.host || hostOf(item.url)}</span>
@@ -186,16 +186,15 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
 
   const body = (
     <div className="flex flex-col min-h-0" style={{ maxHeight: isMobile ? "74dvh" : "min(72dvh, 620px)" }}>
-      <div className="shrink-0 flex items-center gap-2 px-4 pt-3 pb-2">
-        <span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>
-        <div className="flex-1 min-w-0">
-          <div className="text-[15px] font-bold text-on leading-tight">{tr("network.line")}</div>
-          <div className="text-[12px] text-mut mt-0.5 truncate">{tr("network.current", state ? (hostOf(state.base) || tr("common.notSet")) : tr("network.loading"))}</div>
-        </div>
-        <Button onClick={close} disabled={!!switching} aria-label={tr("common.close")} className="ios-icon-button"><IClose size={18} /></Button>
-      </div>
+      <DialogHeader
+        leading={<span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>}
+        title={tr("network.selectPlaybackLine")}
+        subtitle={tr("network.current", state ? (hostOf(state.base) || tr("common.notSet")) : tr("network.loading"))}
+        onClose={close}
+        closeDisabled={!!switching}
+      />
 
-      <div className="flex-1 scroll-y px-3 pb-4">
+      <div className="flex-1 scroll-y px-4 pt-3 pb-4">
         {stateError && <div role="alert" className="text-[13px] text-danger px-1">
           {stateError}<Button className="min-h-12 px-3 text-primary" onClick={() => readState(true)}>{tr("network.reload")}</Button>
         </div>}
@@ -275,6 +274,6 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   );
 
   return isMobile
-    ? <Sheet open={open} onClose={close} label={tr("network.selectPlaybackLine")}>{body}</Sheet>
-    : <Modal open={open} onClose={close} label={tr("network.selectPlaybackLine")} width={460}>{body}</Modal>;
+    ? <Sheet open={open} onClose={close} label={tr("network.selectPlaybackLine")} dismissible={!switching}>{body}</Sheet>
+    : <Modal open={open} onClose={close} label={tr("network.selectPlaybackLine")} width={560} dismissible={!switching}>{body}</Modal>;
 }

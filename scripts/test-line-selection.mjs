@@ -103,10 +103,17 @@ try {
     }, { seed, MAIN, MIRROR });
     await page.goto(`${origin}tests/line-selection.html`);
     await page.waitForFunction(() => window.lineSelectionSnapshot?.ready);
-    const networkGroup = page.getByRole("button", { name: "网络与安全设置", exact: true });
-    assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
-    await networkGroup.click();
-    assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");
+    const networkGroup = page.locator("#settings-title-network");
+    await networkGroup.waitFor();
+    if (mobile) {
+      assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
+      await networkGroup.click();
+      assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");
+    } else {
+      assert.notEqual(await networkGroup.getAttribute("aria-current"), "location");
+      await networkGroup.click();
+      assert.equal(await networkGroup.getAttribute("aria-current"), "location");
+    }
     return { context, page };
   }
 

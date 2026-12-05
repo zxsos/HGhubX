@@ -36,7 +36,7 @@ export default function DemoSourceBanner() {
       <Button
         disabled={busy}
         onClick={() => void removeDemo()}
-        className="shrink-0 h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[11px] font-medium text-on pressable disabled:opacity-50"
+        className="shrink-0 h-7 min-h-0 px-2.5 rounded-(--r-sm) bg-s3 text-[11px] font-medium text-on pressable disabled:opacity-50"
       >
         {tr("source.removeDemo")}
       </Button>

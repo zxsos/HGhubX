@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isMobile } from "../../shared/api/api";
 import { IClock } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { useStore } from "../../shared/model/store";
@@ -87,7 +88,7 @@ function SkipSecondsRow({
         </Button>
       </div>
       <SegmentedControl
-        className="ios-skip-seconds-presets"
+        className={`ios-skip-seconds-presets${isMobile ? "" : " is-compact"}`}
         aria-label={tr("settings.presets", title)}
         activeIndex={PRESETS.indexOf(value as typeof PRESETS[number])}
       >

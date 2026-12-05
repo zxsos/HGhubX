@@ -52,3 +52,13 @@
   .content-tag-menu-header,.content-tag-menu-body,.content-tag-menu-footer { padding-inline:14px; }
   .content-preferences-settings { padding-inline:12px; }
 }
+@media (pointer:fine) {
+  .content-tag-option.ios-button { min-height:36px; padding:6px 11px; border-radius:10px; }
+  .content-preference-tag-list .ios-button { width:34px; height:34px; border-radius:10px; }
+}
+@media (hover:hover) and (pointer:fine) {
+  .content-tag-option.ios-button:not([data-selected=true]):not(:disabled):hover { background:var(--p-s4); border-color:var(--p-s4); }
+  .content-tag-option[data-selected=true]:not(:disabled):hover { opacity:.88; }
+  .content-preference-tag-list .ios-button:not(:disabled):hover { background:var(--p-hover); color:var(--p-on); }
+  .content-tag-menu-expand.ios-button:not(:disabled):hover { text-decoration:underline; text-underline-offset:3px; }
+}

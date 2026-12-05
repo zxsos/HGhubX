@@ -230,26 +230,33 @@ try {
     "Source redirected to an unauthorized external domain; it may be expired, moved, or hijacked. Switch or update the source (NET_REDIRECT)",
   );
 
-  // 2. Real Settings -> SourceManager UI persistence & cross-locale re-translation
+  // 2. Real Settings -> inline desktop SourceManager UI persistence & cross-locale re-translation
+  const openSourcesPane = async () => {
+    const btn = page.locator("#settings-title-sources");
+    await btn.waitFor();
+    if ((await btn.getAttribute("aria-current")) !== "location" && (await btn.getAttribute("aria-expanded")) !== "true") {
+      await btn.click();
+    }
+    const panel = page.locator("#settings-panel-sources");
+    await panel.waitFor({ state: "visible" });
+    return panel;
+  };
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
-  const sourcesBtn = page.locator("#settings-title-sources");
-  if ((await sourcesBtn.getAttribute("aria-expanded")) !== "true") await sourcesBtn.click();
-  await page.locator("#settings-panel-sources").getByRole("button").first().click();
-  await page.getByRole("dialog", { name: "视频源" }).getByRole("heading", { name: "视频源", exact: true }).waitFor();
+  const sourcesPanel = await openSourcesPane();
 
   // Pre-seeded legacy entry renders without error
-  await page.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
+  await sourcesPanel.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
 
   // Run source test on Redirect Source
-  const redirectCard = page.locator("div", { hasText: "Redirect Source" }).filter({
+  const redirectCard = sourcesPanel.locator("div", { hasText: "Redirect Source" }).filter({
     has: page.getByRole("button", { name: "测试", exact: true }),
   }).last();
   await redirectCard.getByRole("button", { name: "测试", exact: true }).click();
 
-  await page.getByText("本次检测未通过", { exact: true }).waitFor();
+  await sourcesPanel.getByText("本次检测未通过", { exact: true }).waitFor();
   const zhReason = "视频源跳转到未授权的外部域名，可能已失效、换域或被劫持，请更换或更新视频源（NET_REDIRECT）";
-  await page.getByText(zhReason, { exact: true }).waitFor();
+  await sourcesPanel.getByText(zhReason, { exact: true }).waitFor();
 
   // Verify persisted localStorage contains reasonCode for redirect-source and preserves legacy entry
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("hghubx_source_checks_v1") || "{}"));
@@ -258,40 +265,34 @@ try {
   assert.equal(stored.results?.["legacy-source"]?.reason, "请求超时，请检查网络或切换线路（NET_TIMEOUT）");
   assert.equal(stored.results?.["legacy-source"]?.reasonCode, undefined);
 
-  // Close SourceManager, switch locale to English, reopen Sources -> re-translates immediately
-  await page.getByRole("dialog", { name: "视频源" }).getByRole("button", { name: "关闭", exact: true }).click();
+  // Switch locale to English, switch back to Sources pane -> re-translates immediately
   const langBtn = page.locator("#settings-title-language");
-  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
+  if ((await langBtn.getAttribute("aria-current")) !== "location" && (await langBtn.getAttribute("aria-expanded")) !== "true") {
+    await langBtn.click();
+  }
   await page.locator('[data-locale="en"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "en");
 
-  const sourcesBtnEn = page.locator("#settings-title-sources");
-  if ((await sourcesBtnEn.getAttribute("aria-expanded")) !== "true") await sourcesBtnEn.click();
-  await page.locator("#settings-panel-sources").getByRole("button").first().click();
-  await page.getByRole("dialog", { name: "Sources" }).getByRole("heading", { name: "Sources", exact: true }).waitFor();
-
+  const sourcesPanelEn = await openSourcesPane();
   const enReason = "Source redirected to an unauthorized external domain; it may be expired, moved, or hijacked. Switch or update the source (NET_REDIRECT)";
-  await page.getByText(enReason, { exact: true }).waitFor();
-  await page.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
+  await sourcesPanelEn.getByText(enReason, { exact: true }).waitFor();
+  await sourcesPanelEn.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
 
   // Reload in English and verify translated reason still renders cleanly
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".hg-launch").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
   await page.waitForFunction(() => document.documentElement.lang === "en");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const sourcesBtnReload = page.locator("#settings-title-sources");
-  if ((await sourcesBtnReload.getAttribute("aria-expanded")) !== "true") await sourcesBtnReload.click();
-  await page.locator("#settings-panel-sources").getByRole("button").first().click();
-  await page.getByRole("dialog", { name: "Sources" }).getByRole("heading", { name: "Sources", exact: true }).waitFor();
-  await page.getByText(enReason, { exact: true }).waitFor();
-  await page.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
+  const sourcesPanelReload = await openSourcesPane();
+  await sourcesPanelReload.getByText(enReason, { exact: true }).waitFor();
+  await sourcesPanelReload.getByText("请求超时，请检查网络或切换线路（NET_TIMEOUT）", { exact: true }).waitFor();
 
   // Verify APP_ERROR persists reason without reasonCode
-  const legacyCardEn = page.locator("div", { hasText: "Legacy Source" }).filter({
+  const legacyCardEn = sourcesPanelReload.locator("div", { hasText: "Legacy Source" }).filter({
     has: page.getByRole("button", { name: "Test", exact: true }),
   }).last();
   await legacyCardEn.getByRole("button", { name: "Test", exact: true }).click();
-  await page.getByText("自定义业务提示", { exact: true }).waitFor();
+  await sourcesPanelReload.getByText("自定义业务提示", { exact: true }).waitFor();
   const storedAfterAppErr = await page.evaluate(() => JSON.parse(localStorage.getItem("hghubx_source_checks_v1") || "{}"));
   assert.equal(storedAfterAppErr.results?.["legacy-source"]?.reason, "自定义业务提示");
   assert.equal(storedAfterAppErr.results?.["legacy-source"]?.reasonCode, undefined);

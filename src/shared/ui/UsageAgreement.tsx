@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { isTv } from "../../edition";
-import { platform } from "../api/api";
+import { isMobile, platform } from "../api/api";
 import { exitApp } from "../lib/appLifecycle";
 import { acceptUsageAgreement, USAGE_AGREEMENT_VERSION } from "../storage/usageAgreement";
 import "../../styles/usage-agreement.css";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer, type RegisterStartupBack } from "../lib/back";
 import { tr, useLocale } from "../i18n";
 import QuickLanguageBar from "./QuickLanguageBar";
+import { DesktopWindowBar, ResizeHandles } from "../../app/shell/DesktopChrome";
 
 /** Shared verbatim text for first-run signing and read-only review in Settings. */
 export function UsageAgreementText() {
@@ -97,7 +98,7 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     void exitApp().catch(() => setError(tr("agreement.theMainWindowHasNotLoaded"))).finally(() => setExiting(false));
   };
 
-  return <div ref={panelRef} className="hg-agreement" inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
+  const card = (
     <div className="hg-agreement-card">
       <header className="hg-agreement-header">
         <h1 ref={titleRef} tabIndex={-1} id="hg-agreement-title">{declined ? tr("agreement.appHasNotFinishedStarting") : tr("common.termsOfUseAndDisclaimer")}</h1>
@@ -123,6 +124,34 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         <p className="hg-agreement-footnote">{tr("agreement.agreementVersion", USAGE_AGREEMENT_VERSION)}</p>
       </footer>
     </div>
+  );
+
+  if (!isMobile && !isTv) {
+    return (
+      <div
+        ref={panelRef}
+        className={`fixed inset-0 z-[10000] flex flex-col bg-canvas win-root plat-${platform}`}
+        inert={!active}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hg-agreement-title"
+        aria-describedby="hg-agreement-summary"
+      >
+        <DesktopWindowBar />
+        <div
+          className="hg-agreement flex-1 min-h-0"
+          style={{ position: "relative", top: "auto", right: "auto", bottom: "auto", left: "auto", height: "auto", zIndex: "auto" }}
+        >
+          {card}
+          <QuickLanguageBar surface="agreement" tv={false} suppressed={!active} />
+        </div>
+        {(platform === "windows" || platform === "linux") && <ResizeHandles />}
+      </div>
+    );
+  }
+
+  return <div ref={panelRef} className="hg-agreement" inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
+    {card}
     <QuickLanguageBar surface={isTv ? "tv-agreement" : "agreement"} tv={isTv} suppressed={!active} />
   </div>;
 }

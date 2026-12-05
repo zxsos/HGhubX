@@ -36,7 +36,7 @@
 .hg-about-modal-body {
   flex: 1;
   min-height: 0;
-  padding: 4px 20px 20px;
+  padding: 14px 20px 20px;
 }
 
 /* Mobile Full-Screen Subpage Portal */
@@ -298,7 +298,7 @@ html.theme-light .hg-about-logo-wrap {
   text-align: left;
   gap: 10px;
   min-width: 0;
-  transition: background-color .15s ease, border-color .15s ease, scale .22s var(--motion-spring, cubic-bezier(.34, 1.56, .64, 1));
+  transition: background-color .15s ease, border-color .15s ease, scale .18s var(--motion-glide, cubic-bezier(.22, 1, .36, 1));
 }
 
 .hg-about-subpage .hg-about-quick-tile.ios-button {

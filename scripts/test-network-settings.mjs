@@ -117,14 +117,21 @@ try {
     }, { theme });
     await page.goto(`${origin}tests/line-selection.html`);
     await page.waitForFunction(() => window.lineSelectionSnapshot?.ready);
-    const networkGroup = page.getByRole("button", { name: connectionGroupLabel, exact: true });
+    const networkGroup = expectMissing
+      ? page.getByRole("button", { name: connectionGroupLabel, exact: true })
+      : page.locator("#settings-title-network");
     // Historical baselines can predate the collapsible settings groups.
     if (!expectMissing || await networkGroup.count()) {
       await networkGroup.waitFor();
-      assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
-      await networkGroup.click();
-      await page.getByRole("button", { name: connectionGroupLabel, exact: true, expanded: true }).waitFor();
-      assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");
+      if (mobile || expectMissing) {
+        assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
+        await networkGroup.click();
+        assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");
+      } else {
+        assert.notEqual(await networkGroup.getAttribute("aria-current"), "location");
+        await networkGroup.click();
+        assert.equal(await networkGroup.getAttribute("aria-current"), "location");
+      }
     }
     return { page, context };
   }

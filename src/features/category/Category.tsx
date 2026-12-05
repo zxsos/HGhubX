@@ -1,7 +1,7 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, catalogSortDefaultKey, fmt, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
+import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
@@ -10,7 +10,8 @@ import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
-import { Empty } from "../../shared/ui/ui";
+import { Empty, PosterGridSkeleton, ShelfSkeleton } from "../../shared/ui/ui";
+import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
@@ -47,53 +48,10 @@ function CompactCollectionLink({ icon, title, onClick }: { icon: ReactNode; titl
 function ShelfRow({ label, active = true, itemCount, children }: {
   label: string; active?: boolean; itemCount: number; children: ReactNode;
 }) {
-  const railRef = useRef<HTMLDivElement>(null);
-  const [fade, setFade] = useState({ left: false, right: false });
-  const sync = useCallback(() => {
-    const el = railRef.current;
-    if (!el) return;
-    const left = el.scrollLeft > 4;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
-    setFade(prev => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-  useEffect(() => {
-    if (!active) return;
-    sync();
-    const el = railRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(sync);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [sync, active]);
-  useEffect(() => {
-    if (active) sync();
-  }, [sync, active, itemCount]);
-  const step = (dir: -1 | 1) => {
-    const el = railRef.current;
-    if (!el) return;
-    el.scrollBy({ left: dir * Math.max(240, Math.round(el.clientWidth * 0.78)), behavior: "smooth" });
-  };
   return (
-    <div className="ios-shelf-wrap">
-      <div ref={railRef} className="scroll-x ios-shelf-rail snap-x" role="group" aria-label={label}
-        data-fade-left={fade.left ? "true" : undefined} data-fade-right={fade.right ? "true" : undefined}
-        onScroll={sync}
-        onWheel={(e) => {
-          const el = railRef.current;
-          if (!el || !e.shiftKey || !e.deltaY || el.scrollWidth <= el.clientWidth) return;
-          el.scrollLeft += e.deltaY;
-        }}>
-        {children}
-      </div>
-      <Button type="button" aria-label={tr("category.scrollLeft")} onClick={() => step(-1)} tabIndex={fade.left ? 0 : -1}
-        className={`ios-icon-button ios-shelf-arrow is-prev ${fade.left ? "is-visible" : ""}`}>
-        <IBack size={16} />
-      </Button>
-      <Button type="button" aria-label={tr("category.scrollRight")} onClick={() => step(1)} tabIndex={fade.right ? 0 : -1}
-        className={`ios-icon-button ios-shelf-arrow is-next ${fade.right ? "is-visible" : ""}`}>
-        <IChevR size={16} />
-      </Button>
-    </div>
+    <HorizontalShelf label={label} active={active} itemCount={itemCount}>
+      {children}
+    </HorizontalShelf>
   );
 }
 
@@ -242,7 +200,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         </div>
       </div>
 
-      <div ref={scrollRef} className="flex-1 scroll-y pb-24 pt-2" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
+      <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-2`} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         {hasShortcuts && (
           <CollectionLinks className="ios-category-links mb-6">
             {declaredShortcuts.map((sc, idx) => {
@@ -257,7 +215,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 onClick={() => push({ kind: "topics" })} />
             )}
             {capabilities.catalog.tags && capabilities.catalog.authors ? (
-              <div className="ios-compact-collection-group grid min-w-0 h-full grid-cols-2 gap-2">
+              <div className="ios-compact-collection-group min-w-0 h-full">
                 <CompactCollectionLink icon={<ITag size={15} />} title={tr("common.tags")}
                   onClick={() => push({ kind: "tags" })} />
                 <CompactCollectionLink icon={<IUser size={15} />} title={tr("authors.authors")}
@@ -276,20 +234,26 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         {channels.map((c, ci) => {
           const ChannelIcon = c.Icon;
           const preview = previewFor(c.id);
+          const loadingPreview = preview?.loading !== false;
           if (c.kind === "post") {
             const list = preview?.posts || [];
             return (
               <section key={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
                 <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                   onOpenAll={() => push({ kind: "posts" })} />
-                <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
-                  {visible.map((post, idx) => (
-                    <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
-                      fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
-                      subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
-                  ))}
-                  {!list.length && <PreviewStatus name={c.label} loading={preview?.loading !== false} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />}
-                </ShelfRow>}</FilteredContent>
+                {!list.length && loadingPreview ? (
+                  <ShelfSkeleton count={wide ? 7 : 4} />
+                ) : !list.length ? (
+                  <PreviewStatus name={c.label} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />
+                ) : (
+                  <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
+                    {visible.map((post, idx) => (
+                      <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                        fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
+                        subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
+                    ))}
+                  </ShelfRow>}</FilteredContent>
+                )}
               </section>
             );
           }
@@ -301,12 +265,17 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 onOpenAll={() => c.preview?.moreKind === "ranks" && capabilities.catalog.rankings
                   ? push({ kind: "ranks" })
                   : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
-              <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("category.videoPreview", c.label)} active={active} itemCount={visible.length}>
-                {visible.map((v, idx) => (
-                  <RowCard key={v.id} v={v} fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />
-                ))}
-                {!list.length && <PreviewStatus name={c.label} loading={preview?.loading !== false} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />}
-              </ShelfRow>}</FilteredContent>
+              {!list.length && loadingPreview ? (
+                <ShelfSkeleton count={wide ? 7 : 4} />
+              ) : !list.length ? (
+                <PreviewStatus name={c.label} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />
+              ) : (
+                <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("category.videoPreview", c.label)} active={active} itemCount={visible.length}>
+                  {visible.map((v, idx) => (
+                    <RowCard key={v.id} v={v} fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />
+                  ))}
+                </ShelfRow>}</FilteredContent>
+              )}
             </section>
           );
         })}
@@ -315,29 +284,33 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           <section aria-label={tr("category.posts")} className="mb-5 a-rise">
             <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("category.posts")}
               onOpenAll={() => push({ kind: "posts" })} />
-            <FilteredContent items={defaultPostPreview?.posts || []} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
-              {visible.map((post, idx) => (
-                <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
-                  fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
-                  subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
-              ))}
-              {!defaultPostPreview?.posts?.length && <PreviewStatus name={tr("category.posts")} loading={defaultPostPreview?.loading !== false} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />}
-            </ShelfRow>}</FilteredContent>
+            {!defaultPostPreview?.posts?.length && defaultPostPreview?.loading !== false ? (
+              <ShelfSkeleton count={wide ? 7 : 4} />
+            ) : !defaultPostPreview?.posts?.length ? (
+              <PreviewStatus name={tr("category.posts")} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />
+            ) : (
+              <FilteredContent items={defaultPostPreview.posts} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
+                {visible.map((post, idx) => (
+                  <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                    fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
+                    subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
+                ))}
+              </ShelfRow>}</FilteredContent>
+            )}
           </section>
         )}
 
         <div className="text-center text-[12px] text-dim pt-1">{tr("category.allChannelsShown")}</div>
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="tab" active={active} />
-      {wide && <div />}
     </div>
   );
 }
 
-function PreviewStatus({ name, loading, error, onRetry }: { name: string; loading: boolean; error?: string; onRetry: () => void }) {
-  return <div role="status" aria-busy={loading} className="h-[150px] flex flex-col justify-center items-start gap-2 text-[12px] text-dim px-1">
-    <span>{loading ? tr("common.loading") : error || tr("category.noContent")}</span>
-    {!loading && error && <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{tr("common.retry")}</Button>}
+function PreviewStatus({ name, error, onRetry }: { name: string; error?: string; onRetry: () => void }) {
+  return <div role="status" className="min-h-[120px] flex flex-col justify-center items-start gap-2 text-[12px] text-dim px-1">
+    <span>{error || tr("category.noContent")}</span>
+    {error && <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{tr("common.retry")}</Button>}
   </div>;
 }
 
@@ -581,7 +554,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   });
 
   useInplaceSearchShortcut(capabilities.search && (hasServerSorts || isFeedChannel) && !searching, () => setSearching(true), scrollContainer);
-  const ChannelGlyph = CHANNELS.find(c => c.cate === cate)?.Icon ?? IFilm;
+  const ChannelGlyph = resolveCatalogIcon(channelMeta?.icon, IFilm);
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
@@ -620,10 +593,10 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
         ) : err ? (
           <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />
         ) : loading ? (
-          <div className="flex justify-center py-10"><Loader className="w-8 h-8 spinner" /></div>
+          <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} />}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
-        {loading && visibleItems.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6 spinner" /></div>}
+        {loading && visibleItems.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6" /></div>}
         {!loading && !err && !replacing && metricSort === "default" && page < pages && autoLoadPaused && (
           <div className="flex justify-center"><Button variant="secondary" onClick={() => { setEmptyStreak(0); void loadMore(); }} className="my-3 text-[13px]">{tr("common.loadMore")}</Button></div>
         )}
