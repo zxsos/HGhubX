@@ -5,7 +5,7 @@
 构建子系统负责前端打包、Tauri 桌面/移动构建、CI 门禁、版本字段同步、平台产物命名和 release
 workflow。它不负责产品功能；发布是维护者/CI 的动作，agent 不在本地 tag、签名或上传 Release。
 
-平台签名密钥与发布通知凭据只在 GitHub Actions secrets 中存在（Android keystore `ANDROID_KEY_*`、桌面更新私钥 `TAURI_SIGNING_PRIVATE_KEY`、Telegram 通知 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`），不应进入仓库或本机脚本输出；iOS 未签名包与 macOS ad-hoc 签名无需私钥。
+平台签名密钥与发布通知凭据只在 GitHub Actions secrets 中存在（Android keystore `ANDROID_KEY_*`、桌面更新私钥 `TAURI_SIGNING_PRIVATE_KEY`、官方语言包签名私钥 `I18N_PACKS_SIGNING_PRIVATE_KEY`、Telegram 通知 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`），不应进入仓库或本机脚本输出；iOS 未签名包与 macOS ad-hoc 签名无需私钥。
 
 ## 事实来源
 
@@ -23,18 +23,23 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
   `custom-protocol` feature、`opt-level = "z"`、`reqwest` 精简为 `gzip`（移除 `brotli`/`charset`）及复用 `ring::digest::SHA256`（移除运行期 `sha2`）；[`src-tauri/Cargo.lock`](../../src-tauri/Cargo.lock) 的 `hghubx` 包。
 - CI 与 CD 拆分工作流（+ 公共 Composite Actions 与测试预览合成）：
   - 公共环境动作：`.github/actions/setup-node-pnpm`、`.github/actions/install-webkitgtk`、`.github/actions/setup-ffmpeg-chrome`、`.github/actions/setup-android-sdk`、`.github/actions/setup-ios-project`，供 `ci.yml`、`release.yml`、`tv.yml`、`tv-release.yml`、`test-preview.yml` 5 个工作流统一复用。
-  - 标准版 CI：[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)（名称 `CI`），负责标准版日常校验（`changes`、`frontend`、`rust`、`smoke`、`playback` 矩阵）以及每周定时／手动 `mode=audit` 的依赖安全审计（`audit` job，运行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`，不阻塞日常 PR）；纯文档变更（`docs/**`、`*.md`）仅运行 `frontend`（含文档链接与预算检查），跳过 `rust`/`smoke`/`playback`。
+  - 标准版 CI：[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)（名称 `CI`），负责标准版日常校验（`changes`、`frontend`、`rust`、`smoke`、`playback` 矩阵）以及每周定时／手动 `mode=audit` 的依赖安全审计（`audit` job，运行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`，不阻塞日常 PR）；纯文档或纯语言包变更（`docs/**`、`*.md`、`i18n/**`，由 `changes` 输出 `non_app_only`）仅运行 `frontend`（含 `check-i18n`、`check-i18n-packs`、文档链接、纯壳与预算检查），跳过 `rust`/`smoke`/`playback`。
+  - 语言包 PR 门禁：[`.github/workflows/i18n-packs-check.yml`](../../.github/workflows/i18n-packs-check.yml)（名称 `i18n Packs Check`，权限仅 `contents: read`，不设 `paths:` 过滤以免未来开启分支保护时挂起非翻译 PR），对触及 `i18n/packs/**` 的 PR 实施三层不可信隔离：层 1 仅靠 `git diff --name-only` 阻断夹带 `i18n/packs/<locale>.json` 之外路径的外部翻译 PR（维护者或 `i18n-infra` 标签基建 PR 例外；当维护者／`i18n-infra` PR 同时修改 `src/` 与 `i18n/packs/` 时交由 `CI / Frontend build` 基于 PR head 源键统一校验）；层 2 仅检出受信任 `github.base_ref` 安装依赖并经 `git show` 导出待检语言包至临时目录，绝不执行 PR 分支代码或锁文件；层 3 调用 [`scripts/check-i18n-packs.mjs`](../../scripts/check-i18n-packs.mjs)（输出维护者 30 秒审阅卡到 `GITHUB_STEP_SUMMARY`）与 [`scripts/check-shell-purity.mjs`](../../scripts/check-shell-purity.mjs)。
+  - 语言包滚动发布：[`.github/workflows/i18n-packs-publish.yml`](../../.github/workflows/i18n-packs-publish.yml)（名称 `Publish i18n Packs`，`environment: i18n-packs-publish`，权限 `contents: write`），在 `main` 合并语言包／前端文案改动或手动 `workflow_dispatch`（支持 `force: true`）时调用 [`scripts/build-i18n-registry.mjs`](../../scripts/build-i18n-registry.mjs) 构建内容寻址 `<locale>.<sha8>.json`、`registry.json`、可选 Ed25519 签名 `registry.json.sig`、`template.json` 与 `SHA256SUMS.txt`；规范化摘要未变化时跳过上传；滚动更新预发布 Release `i18n-packs`（`--prerelease --latest=false`，首次创建后永不移动 Git tag），强制先上传不可变包文件再更新 `registry.json(.sig)`，并按 ≥ 24 小时 TTL 清理过期旧哈希资产。
   - 标准版 CD：[`.github/workflows/release.yml`](../../.github/workflows/release.yml)（名称 `Release`），先执行 `preflight`（版本号格式、`check-i18n`、`check-doc-links` 与发布说明提示），再并行执行 6 平台构建（`windows`、`android`、`macos`、`ios`、`linux`、`harmonyos`），按需执行 `verify-desktop-update` / `sign-desktop-update` 桌面更新签名校验，最后进入 `release`（具备 `contents: write`、`id-token: write`、`attestations: write` 权限，产出并自检 `SHA256SUMS.txt` 并经 `actions/attest-build-provenance` 生成 SLSA 构建溯源证明）。
   - TV 版 CI：[`.github/workflows/tv.yml`](../../.github/workflows/tv.yml)（名称 `TV CI`），负责 TV 版按路径过滤的构建、遥控器验收与 TV 回归检查（`acceptance`，依次运行 `scripts/test-tv-remote.mjs` 与 `scripts/test-tv-fixes.mjs`）。
   - TV 版 CD：[`.github/workflows/tv-release.yml`](../../.github/workflows/tv-release.yml)（名称 `TV Release`），先执行 `preflight` 校验 TV 版本号/字典/文档，再执行 `package` 与 `release`（产出并自检 `SHA256SUMS.txt` 与 SLSA 构建溯源证明，`--latest=false` 不抢占仓库 `Latest` 徽章）。
   - 测试预览：[`.github/workflows/sync-test-branch.yml`](../../.github/workflows/sync-test-branch.yml)（名称 `Sync Test Branch`）、[`.github/workflows/test-preview.yml`](../../.github/workflows/test-preview.yml)（名称 `Test Preview`）与 [`scripts/sync-test-branch.mjs`](../../scripts/sync-test-branch.mjs)。`Sync Test Branch` 拆分为 `label-gate`（按 PR 独立并发组处理 `test` 标签继承/撤销，仅面向 `base=main` 且含应用改动的非草稿 PR；仓库所有者移除单条 PR 标签不连坐历史 PR，人工移除后 `synchronize` 不再自动贴回，外部作者撤销先全量分页收集再清理）与 `sync-test`（全局串行合并可信 PR 到 `test` 分支，拦截外部 PR 修改 `.github/`、`src-tauri/build.rs`、`vite.config.ts` 及非测试脚本；仅在文档、`*.md`、`sdk/`、`scripts/test-*.mjs`、`.github/workflows/` 或 `package.json` 无冲突字段/`test:*` 脚本发生冲突时自动解决并保留业务代码，真实代码冲突在说明中列出冲突文件；树未变时原地刷新 `test-pre` 的 PR 合并/跳过清单；全部测试 PR 撤回导致 `test-pre` 落后 `main` 时触发重建）。`Test Preview` 通过 `workflow_run` 异步承接 7 平台（Windows、Android、Android TV、macOS、iOS、Linux、HarmonyOS）无密钥隔离编译与独立干净运行器 JDK 17 APK 签名；所有预览构建禁用共享 `main` pnpm 缓存并使用独立 `preview-` 前缀的 Rust/APT/OHOS 缓存键以与正式发布隔离，`workflow_run` 触发下仅只读恢复缓存而不扩权写入（手动 `workflow_dispatch` 保留缓存写入）。全量发布同步更新 `refs/tags/test-pre`、`--target` 与缺失平台说明；手动单平台重编锁定当前 `refs/tags/test-pre` 对应提交，仅替换该平台资产与对应旧版本残留，不移动标签或覆盖全量说明，并在补传 iOS／HarmonyOS 后自动清理对应缺失提示。`Test Preview` 将 `concurrency` 下沉至各平台构建 job（`cancel-in-progress: true`）与发布 job（`cancel-in-progress: false`）；`sync-test-branch.mjs` 比对 `refs/tags/test-pre` 树及活跃全量构建 job，忽略单平台手动重编与空跑，在不打断真实运行中构建的前提下自动补建未发布的 `test` 提交。
-  - 发布通知：[`.github/workflows/telegram-release.yml`](../../.github/workflows/telegram-release.yml)（名称 `发布到 Telegram 群`，显式声明最小权限 `contents: read` 与 15 分钟超时），在 Release 发布后或手动触发，读取 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`，裁剪说明中的 `## 验证` 段并上传 ≤50 MB 的 Release 资产。
-- 安全与贡献规范：[`SECURITY.md`](../../SECURITY.md)（安全支持版本、私密漏洞报告渠道、核心信任边界与 `SHA256SUMS.txt`／SLSA 产物校验说明）、[`CONTRIBUTING.md`](../../CONTRIBUTING.md)（本地开发与门禁命令、提交流程与核心不可协商红线）。
+  - 发布通知：[`.github/workflows/telegram-release.yml`](../../.github/workflows/telegram-release.yml)（名称 `发布到 Telegram 群`，显式声明最小权限 `contents: read` 与 15 分钟超时），内置非预发布与 `v*`／`tv-v*` 正式标签守卫（自动跳过 `i18n-packs` 等预发布或非语义化应用标签，防误群发 `.json`），在正式 Release 发布后或手动触发时读取 `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`，裁剪说明中的 `## 验证` 段并上传 ≤50 MB 的 Release 资产。
+- 安全与贡献规范：[`SECURITY.md`](../../SECURITY.md)（安全支持版本、私密漏洞报告渠道、核心信任边界、语言包五层防护与 `SHA256SUMS.txt`／SLSA 产物校验说明）、[`CONTRIBUTING.md`](../../CONTRIBUTING.md)（本地开发与门禁命令、语言包翻译入口、提交流程与核心不可协商红线）、[`.github/CODEOWNERS`](../../.github/CODEOWNERS)（`/i18n/ @zxsos`）。
 - 版本/纯壳/预算/更新门禁：[`scripts/set-version.mjs`](../../scripts/set-version.mjs)（支持 `--target standard|tv`）、
   [`scripts/check-version-sync.mjs`](../../scripts/check-version-sync.mjs)（支持 `--target all|standard|tv`）、
-  [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs)（同时覆盖标准版与 TV 版 `src/tv/` 全部 `tr()`/`N_()` 键）、
-  [`scripts/check-doc-links.mjs`](../../scripts/check-doc-links.mjs)、
-  [`scripts/check-shell-purity.mjs`](../../scripts/check-shell-purity.mjs)、
+  [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs)（覆盖标准版与 `src/tv/` 全部 `tr()`/`N_()` 键提取并校验官方包语法与占位符；官方包缺词仅输出非阻断告警）、
+  [`scripts/check-i18n-packs.mjs`](../../scripts/check-i18n-packs.mjs)（`i18n/packs/*.json` Schema、防投毒／换皮与覆盖率门禁 + 维护者审阅卡）、
+  [`scripts/i18n-pack.mjs`](../../scripts/i18n-pack.mjs)（译者零 Rust 本地 CLI：`pnpm i18n:init|sync|apply|format|check|preview`）、
+  [`scripts/build-i18n-registry.mjs`](../../scripts/build-i18n-registry.mjs)（官方语言包产物构建、`--keygen` 与 Ed25519 签名）、
+  [`scripts/check-doc-links.mjs`](../../scripts/check-doc-links.mjs)（含 `i18n/` 文档）、
+  [`scripts/check-shell-purity.mjs`](../../scripts/check-shell-purity.mjs)（含 `i18n/` 扫描）、
   [`scripts/check-apple-workflows.mjs`](../../scripts/check-apple-workflows.mjs)、
   [`scripts/check-size-budgets.mjs`](../../scripts/check-size-budgets.mjs)、
   [`tools/size-budgets.json`](../../tools/size-budgets.json)、
@@ -77,7 +82,7 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
    `node scripts/check-shell-purity.mjs`、`node scripts/check-apple-workflows.mjs`。它**不包含**
    `pnpm test:smoke` 与 TV 验收；smoke 由 CI 的独立 job 和 `make test-smoke` 执行。
 4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
-   - `frontend`：Node 22、pnpm 12、版本字段检查（同时校验标准版与 TV 版）、i18n 字典检查（同时覆盖标准版与 `src/tv/`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
+   - `frontend`：Node 22、pnpm 12、版本字段检查（同时校验标准版与 TV 版）、i18n 源键与官方包检查（`check-i18n.mjs`，官方包缺词仅作非阻断告警）、语言包静态安全与覆盖率检查（`check-i18n-packs.mjs --no-summary`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`，覆盖 `i18n/`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
    - `rust`：Linux 系统依赖、`cargo fmt -- --check -l`（普通日志提示模式，不发 PR `::warning::` 注解，避免在独立格式化与预算重算 PR 前误阻断历史紧凑排版文件）、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
    - `smoke`：安装 Chromium，运行 `pnpm test:smoke`（含 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等离线浏览器常驻回归）。
    - `playback`：优先使用运行器的 FFmpeg 和浏览器；需要安装 FFmpeg 时沿用维护者指定的清华源
@@ -156,6 +161,17 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
   `quick=false` 且 `tag` 留空。验证任务使用临时签名密钥，只上传 Actions 产物，不发布、不使用正式签名密钥。
   打包和签名验证不等于实机覆盖验证。
 
+### 官方语言包发布与 Ed25519 签名配置
+
+- **滚动预发布通道（`i18n-packs`）**：[`i18n-packs-publish.yml`](../../.github/workflows/i18n-packs-publish.yml) 在 `environment: i18n-packs-publish` 下维护独立的滚动预发布 GitHub Release `i18n-packs`（`--prerelease --latest=false`，不抢占标准版 `Latest` 徽章，也被 `telegram-release.yml` 非预发布 `v*`/`tv-v*` 守卫排除）。首次创建后永不强推或移动 `i18n-packs` Git tag；每次变更严格**先上传不可变内容寻址包 `<locale>.<sha8>.json`**（与 Git 内 `i18n/packs/<locale>.json` 字节 1:1 一致），再原子覆盖 `registry.json`（及可选 `registry.json.sig`）、`template.json` 与 `SHA256SUMS.txt`；被替换的旧哈希资产保留至少 24 小时后按 TTL 自动清理，客户端遇 404 时会自动强刷一次目录并重试。
+- **官方包缺词门禁策略（发版仅告警）**：[`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs) 校验源码 `tr()`/`N_()` 键提取与官方包 `i18n/packs/{zh-TW,en}.json` 的语法和占位符等价性；官方包缺失词条仅输出非阻断告警提示（发版仅告警），运行期缺失词条自动平滑回退至内置简体中文源键，而占位符失配、重复键、Schema 非法或安全扫描违规仍强制阻断。
+- **维护者启用 Ed25519 签名步骤**：
+  1. 在本地执行 `node scripts/build-i18n-registry.mjs --keygen` 生成专用 Ed25519 密钥对（默认 `keyId` 为 `k1`，可通过仓库变量 `I18N_PACKS_SIGNING_KEY_ID` 轮换）；
+  2. 将输出的公钥元组 `("k1", "<base64url-32-byte-public-key>")` 提交至 [`src-tauri/src/i18n_packs/verify.rs`](../../src-tauri/src/i18n_packs/verify.rs) 的 `TRUSTED_KEYS`；
+  3. 将生成的 PKCS#8 私钥 PEM 仅存入 GitHub Environment `i18n-packs-publish` 的 secret `I18N_PACKS_SIGNING_PRIVATE_KEY`（须离线备份，严禁入仓）；
+  4. 在 GitHub Actions 手动运行 `Publish i18n Packs`（`workflow_dispatch`）并勾选 `force=true`，签出并上传 `registry.json.sig`。
+- **双轨引导期安全策略（`TRUSTED_KEYS` 为空时）**：当客户端内置 `TRUSTED_KEYS` 为空、尚未启用 Ed25519 签名时，[`src-tauri/src/i18n_packs/net.rs`](../../src-tauri/src/i18n_packs/net.rs) 自动运行于严格双轨模式——`registry.json` **只直连官方 `github.com`**（含 DoH 回退与仅放行 `release-assets.githubusercontent.com`／`objects.githubusercontent.com` 的逐跳 HTTPS 重定向白名单，绝不经第三方镜像拉取未签名目录），而加速镜像（`gh-proxy.com`、`ghfast.top`）**仅**用于下载已由 `registry.json` 锁定 `fileSha256` 的语言包文件；配置 `TRUSTED_KEYS` 后，客户端允许经镜像拉取 `registry.json` 与 `registry.json.sig`，并强制执行 `ring::signature::ED25519` 验签及单调 `revision` 防回滚校验。
+
 ## 状态转换
 
 - 版本：源版本（tag 或 `tauri.conf.json` / `tauri.tv.conf.json`）→ `set-version.mjs` 校验 `major.minor.patch`（支持预发布后缀）→
@@ -207,6 +223,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 make check
 make test-tv
+node scripts/check-i18n.mjs
+node scripts/check-i18n-packs.mjs --no-summary
 node scripts/check-doc-links.mjs
 node scripts/check-shell-purity.mjs
 node scripts/check-apple-workflows.mjs

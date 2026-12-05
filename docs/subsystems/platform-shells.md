@@ -66,6 +66,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   [`src/features/settings/UpdateDialog.tsx`](../../src/features/settings/UpdateDialog.tsx)（`UpdateDialog`、`UpdateDialogHost`）、
   [`src/features/settings/AppUpdateSettings.tsx`](../../src/features/settings/AppUpdateSettings.tsx) 与
   [`src/features/settings/AboutView.tsx`](../../src/features/settings/AboutView.tsx)。
+- 跨平台官方语言包与方案 A 底部快捷切换：Rust 跨平台模块 [`src-tauri/src/i18n_packs/mod.rs`](../../src-tauri/src/i18n_packs/mod.rs)（无平台 `cfg` 割裂，统一覆盖 Windows、macOS、Linux、Android、iOS 与 HarmonyOS `target_env = "ohos"`）；前端方案 A 底部浮岛胶囊 [`src/shared/ui/QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx) 与 [`src/styles/quick-language-bar.css`](../../src/styles/quick-language-bar.css)，挂载于使用协议页 [`src/shared/ui/UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx)、标准版启动后主壳以及 Android TV 版 [`src/tv/TvApp.tsx`](../../src/tv/TvApp.tsx)（遥控器作用域与模态隔离见 [`src/tv/remote.ts`](../../src/tv/remote.ts)）。
 
 ## 主运行时路径
 
@@ -285,9 +286,15 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    - [`ScrollEdgeButtons`](../../src/shared/ui/ScrollEdgeButtons.tsx) 通过 `safeMatches()` 安全包裹 `:focus-visible` 与 `:hover` 查询，避免不支持 `:focus-visible` 的老 WebView 抛 `SyntaxError`；除既有的频道、专题／标签详情、图文列表与详情、搜索、作者、创作者主页、「我的」与详情面板外，补齐分类（`Category`）、专题列表（`TopicsPage`）、全部标签（`TagsPage`）、排行榜（`RankPage`）、我的关注（`FollowingContent`）及设置页（`Settings`）6 个长滚动视图，并在搜索／弹窗展开时由 `active` 门控隐藏。
    - [`TvQrSyncModal`](../../src/features/settings/TvQrSyncModal.tsx) 的全屏扫码 Portal 接入 `useDialogFocusTrap`（焦点陷阱、背景兄弟节点 `inert`、关闭还原触发焦点）与 `registerOverlayBack`，`triggerTapFocus` 忽略按钮／输入框／链接等交互子控件点击以免误触发对焦光环，并在配对或同步进行中（`isBusy`）禁止关闭按钮、遮罩或返回键中断流程。
 3. **TV 端界面多语言、日志设置、焦点恢复与规范 ID**：
-   - `src/tv/` 全量接入 `tr()`/`N_()` 词条并纳入 `scripts/check-i18n.mjs` 统一校验；[`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 补齐「日志」分组（开关、上限档位 `LOG_LIMIT_TIERS`、清理日志与释放字节提示、路径展示）与「语言」分组（`LOCALE_OPTIONS` 实时切换并持久化）。
+   - `src/tv/` 全量接入 `tr()`/`N_()` 词条并纳入 `scripts/check-i18n.mjs` 统一校验；[`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 补齐「日志」分组（开关、上限档位 `LOG_LIMIT_TIERS`、清理日志与释放字节提示、路径展示）与「语言」分组（内置简体中文 + 已安装语言包秒切／卸载 + 懒加载官方语言库一键下载并校验，支持遥控器焦点导航与失败重试）。
    - TV 设置分组聚焦 ID（如 `settings-启动密码`、`settings-视频源`、`settings-日志`、`settings-语言`）与 [`src/tv/HomePage.tsx`](../../src/tv/HomePage.tsx) 片架区域使用规范稳定 `id` 与 `kind`：内置片架固定 `home-继续观看`、`home-推荐`、`home-热门`（切至英文／繁体仍保持区域标识不变），外部源频道固定使用 `ch-${idx}-${ch.id}` 避免与内置片架撞名。
    - [`TvApp`](../../src/tv/TvApp.tsx) 捕获 `removeDemoOffline` 失败并写入全局 `.tv-notice`（切源时自动清除）；[`TvSourceSwitcher`](../../src/tv/TvSourceSwitcher.tsx) 区分源加载失败（展示错误与「重试」，不误显空态）与真实空列表；[`LibraryPage`](../../src/tv/LibraryPage.tsx) 清空观看记录弹窗默认聚焦「取消」并在异步清理（`busy`）期间锁死按钮与返回键；[`BrowsePage`](../../src/tv/BrowsePage.tsx) 隐藏标签全被屏蔽的空分组；[`DetailPage`](../../src/tv/DetailPage.tsx) 与 [`PlayerPage`](../../src/tv/PlayerPage.tsx) 统一经 `focusElement()` 聚焦，[`TvModal`](../../src/tv/ui.tsx) 关闭时优先同步还原触发焦点并保留 `rAF` 兜底。
+4. **跨平台官方语言包与方案 A 底部快捷切换（不变量 14 全端对等）**：
+   - Rust 侧 [`src-tauri/src/i18n_packs/`](../../src-tauri/src/i18n_packs/mod.rs) 采用纯跨平台实现（复用标准库、`crate::net`、`ring` 与 `app_data_dir()`，不含平台 `cfg` 割裂），在 Windows、macOS、Linux、Android、iOS 与 HarmonyOS（`target_env = "ohos"`）上具备一致的下载、验签与原子持久化能力。
+   - 前端方案 A 底部浮岛胶囊（[`QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx)）保持桌面端、移动端（Android／iOS／HarmonyOS）与 Android TV 三端体验对等，且不暴露任何第三方导入入口：
+     - **使用协议页**：浮岛挂在 `.hg-agreement-card` 外独立安全区以避免被卡片 `overflow: hidden` 裁切向上弹层，同时将 [`UsageAgreement.tsx`](../../src/shared/ui/UsageAgreement.tsx) 的焦点陷阱根容器 `panelRef` 上移至 `.hg-agreement`，确保键盘 `Tab` 可完整覆盖协议操作与语言列表；打开／切换语言绝不误触协议同意，按下 `Escape` 或 Android／HarmonyOS 系统返回键优先收起语言弹层。
+     - **标准版启动后主壳**：在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 与 [`App.tsx`](../../src/app/App.tsx) 位于底部安全区（移动端抬升至 `TabBar` 上方）展示直至用户收起（写入 `hghubx_locale_bar_dismissed_v1`），进入「设置」页、全屏／清屏／锁屏播放、详情播放或打开模态弹层时自动隐藏。
+     - **Android TV 端**：在 TV 协议页与 TV 首页（以 `<nav>` 地标保护 `restoreFocus`）提供同等底部胶囊（进入设置、播放页或存在其他 `[data-tv-modal]` 时隐藏）；展开语言列表时通过 `data-tv-modal="locale-picker"` 与 `useRemoteScope` 建立独立遥控器焦点作用域，方向键在列表内移动，按返回键优先收起弹层并将焦点归还胶囊而非退出外层页面。
 
 ## 状态转换
 

@@ -14,6 +14,7 @@ import { tr, useLocale } from "../shared/i18n";
 import { Button } from "../shared/ui/ios/controls";
 import { Modal, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
+import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { initAutoLine } from "../shared/network/autoLine";
 
 const Settings = lazy(() => import("../features/settings/Settings"));
@@ -211,6 +212,9 @@ function SourceGate() {
   const { sourceState, activeSource, refreshSourceState, oledGuard } = useStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [wide, setWide] = useState(() => window.innerWidth >= 860);
+  const updateDialogOpen = useAppUpdateDialog() !== null;
+  const [pendingDeepLink] = usePendingDeepLink();
+  const [pendingSourceFile] = usePendingSourceFile();
 
   useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
 
@@ -301,6 +305,10 @@ function SourceGate() {
               </Suspense>
             </div>
           )}
+          <QuickLanguageBar
+            surface="launch"
+            suppressed={settingsOpen || updateDialogOpen || Boolean(pendingDeepLink || pendingSourceFile)}
+          />
           <ToastHost />
         </div>
       ) : (

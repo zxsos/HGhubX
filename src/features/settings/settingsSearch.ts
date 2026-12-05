@@ -1,4 +1,4 @@
-import { LOCALE_OPTIONS, N_, tr } from "../../shared/i18n";
+import { getKnownLocaleLabels, N_, tr } from "../../shared/i18n";
 import { PLAYBACK_BUTTONS } from "../../shared/model/playbackControls";
 
 export const SETTING_GROUP_TITLES = {
@@ -49,9 +49,9 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("深色"),
       N_("语言"),
       N_("界面语言"),
+      N_("语言包"),
       N_("启动时打开的页面"),
     ],
-    raw: LOCALE_OPTIONS.map((option) => option.label),
   },
   playback: {
     localized: [
@@ -141,8 +141,9 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
     ...spec.localized.map((key) => tr(key)),
     ...(spec.raw ?? []),
   ];
-  if (group === "general" && env.isMobile) {
-    parts.push(tr(N_("按键震动反馈")));
+  if (group === "general") {
+    parts.push(...getKnownLocaleLabels());
+    if (env.isMobile) parts.push(tr(N_("按键震动反馈")));
   }
   if (group === "playback") {
     if (env.hasPictureEnhance) {
