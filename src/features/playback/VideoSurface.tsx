@@ -400,7 +400,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         attachHls(cachedHlsCtor);
       } else {
         void loadHls().then(attachHls, () => {
-          if (!disposed) onError?.(tr("视频加载失败，请重试"));
+          if (!disposed) onError?.(tr("player.videoFailedToLoadPleaseRetry"));
         });
       }
     } else {
@@ -465,7 +465,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       v.currentTime = target;
       onTime?.(target);
       trace("skip.intro", { target });
-      store?.toast(tr("已跳过片头（{0}秒）", intro), "info", "playback-skip");
+      store?.toast(tr("player.skippedIntroS", intro), "info", "playback-skip");
     } catch { /* ignore */ }
   };
 
@@ -475,7 +475,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     if (!v || v.paused || !activity.isActive() || nearEndFiredRef.current) return;
     nearEndFiredRef.current = true;
     trace("skip.outro", { time: v.currentTime, duration: v.duration, outro: skipPrefsRef.current.outro, immediate });
-    store?.toast(tr("已跳过片尾，即将播放下一集"), "info", "playback-skip");
+    store?.toast(tr("player.skippedOutroPlayingNextEpisode"), "info", "playback-skip");
     onEnded?.();
   };
 
@@ -585,20 +585,20 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
             boxShadow: "inset 0 0 0 1px rgba(255,255,255,.16), 0 6px 20px rgba(0,0,0,.45)",
           }}
         >
-          <span className="tabular-nums font-medium">{tr("{0} 秒后跳过片尾", outroCountdown)}</span>
+          <span className="tabular-nums font-medium">{tr("player.skippingOutroInS", outroCountdown)}</span>
           <button
             type="button"
             onClick={() => setOutroCountdown(null)}
             className="px-2 py-0.5 rounded-full text-[11.5px] text-white/85 hover:text-white bg-white/12 pressable"
           >
-            {tr("取消")}
+            {tr("common.cancel")}
           </button>
           <button
             type="button"
             onClick={() => finishOutroSkip(true)}
             className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold text-white bg-primary/85 hover:bg-primary pressable"
           >
-            {tr("立即下一集")}
+            {tr("player.nextNow")}
           </button>
         </div>,
         outroPortalHost,

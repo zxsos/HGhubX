@@ -63,7 +63,7 @@ export function useFeedTouchGestures({
   const lockControls = () => {
     setPanel(null);
     setControlsLocked(true);
-    toast(tr("已锁定屏幕"), "info", "playback-hint");
+    toast(tr("feed.screenLocked"), "info", "playback-hint");
   };
   const [cue, setCue] = useState<MobileGestureCue | null>(null);
   const cueTimer = useRef<number | undefined>(undefined);
@@ -328,7 +328,7 @@ export function useFeedTouchGestures({
           if (result) {
             const want = result.target;
             setEpMap((m) => ({ ...m, [curId]: want }));
-            episodeToast(tr("第 {0}集{1}", want, total ? ` / ${total}` : ""));
+            episodeToast(tr("feed.ep2", want, total ? ` / ${total}` : ""));
             triggerHaptic("tick");
             return;
           }
@@ -337,7 +337,7 @@ export function useFeedTouchGestures({
         const want = dir === 1 ? (total > 1 && ep < total ? ep + 1 : 0) : (ep > 1 ? ep - 1 : 0);
         if (swipeEp && kind === "video" && want) {
           setEpMap((m) => ({ ...m, [curId]: want }));
-          episodeToast(tr("第 {0}集{1}", want, total ? ` / ${total}` : ""));
+          episodeToast(tr("feed.ep2", want, total ? ` / ${total}` : ""));
           triggerHaptic("tick");
           return;
         }

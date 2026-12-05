@@ -36,22 +36,22 @@ export function ErrorRecoveryActions({
   return (
     <div
       role="group"
-      aria-label={tr("快捷恢复操作")}
+      aria-label={tr("shared.quickRecoveryActions")}
       data-error-recovery-actions
       className={`hg-recovery-actions flex flex-wrap items-center justify-center gap-2 ${className}`.trim()}
     >
       {canSwitchLines && (
         <Button type="button" disabled={disabled} className={btnClass} onClick={openLinePicker}>
-          {tr("切换线路")}
+          {tr("common.switchLine")}
         </Button>
       )}
       {canSwitchSources && (
         <Button type="button" disabled={disabled} className={btnClass} onClick={openSourceSwitcher}>
-          {tr("切换视频源")}
+          {tr("common.switchSource")}
         </Button>
       )}
       <Button type="button" disabled={disabled} className={btnClass} onClick={openProxySettings}>
-        {tr("代理设置")}
+        {tr("app.proxySettings")}
       </Button>
     </div>
   );

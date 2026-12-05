@@ -30,7 +30,7 @@ export function loadLibraryMetadata(content: TvContent, source: string, isCurren
         if (!current()) return;
         const value = content.kind === "video" ? await api.video(content.id) : await api.post(content.id);
         if (!current()) return;
-        if (value.id !== content.id || !value.title?.trim()) throw new Error(tr("影片信息暂未加载，请重试"));
+        if (value.id !== content.id || !value.title?.trim()) throw new Error(tr("tv.titleInfoFailedToLoadPlease"));
         const metadata = detailContent(content, value);
         const saved = await hydrateLibraryContent(metadata, current);
         if (saved && current()) void indexMetadata(source, [metadata]).catch(() => {});

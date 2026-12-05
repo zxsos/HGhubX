@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
-import { N_, tr } from "../shared/i18n";
+import { N_, tr, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { rankCard, videoCard } from "./catalogCards";
@@ -9,7 +9,10 @@ import { useTv } from "./TvProvider";
 import { TvCard, TvStatus } from "./ui";
 import { LibraryCard } from "./LibraryCard";
 
-type HomeRow = { id: string; title: string; items: TvContent[]; kind?: "history" | "builtin" };
+type HomeRow = (
+  | { kind: "history" | "builtin"; title: MessageKey }
+  | { kind?: undefined; title: string }
+) & { id: string; items: TvContent[] };
 
 export default function HomePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
   const { source, sourceKey, library, activeSource, sourceState } = useTv(), { blockReason, revision } = useContentPreferences();
@@ -32,10 +35,10 @@ export default function HomePage({ onOpen, active = true }: { onOpen: (content: 
       try {
         const next: HomeRow[] = [];
         const recommendation = await api.feed(1, 15); if (!current) return;
-        next.push({ id: "推荐", title: N_("推荐"), kind: "builtin", items: recommendation.items.map(videoCard) });
+        next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recommendation.items.map(videoCard) });
         if (canRank) {
           const popular = await api.rank("hot"); if (!current) return;
-          next.push({ id: "热门", title: N_("热门"), kind: "builtin", items: popular.items.slice(0, 15).map(rankCard) });
+          next.push({ id: "热门", title: N_("common.popular"), kind: "builtin", items: popular.items.slice(0, 15).map(rankCard) });
         }
         if (shelfChannels.length) {
           const settled = await Promise.allSettled(
@@ -53,10 +56,10 @@ export default function HomePage({ onOpen, active = true }: { onOpen: (content: 
     })(); return () => { current = false; };
   }, [sourceKey, source, retry, revision, active, identity, canHome, canRank, shelfChannelKey]);
   const history = library.filter(entry => entry.progress).sort((a,b) => b.progress!.updatedAt - a.progress!.updatedAt).slice(0,15).map(entry => entry.content);
-  const allRows: HomeRow[] = [...(history.length ? [{ id: "继续观看", title: N_("继续观看"), kind: "history" as const, items: history }] : []), ...rows];
-  return <><header className="tv-page-heading"><h1>{tr("首页")}</h1></header>
+  const allRows: HomeRow[] = [...(history.length ? [{ id: "继续观看", title: N_("feed.continueWatching"), kind: "history" as const, items: history }] : []), ...rows];
+  return <><header className="tv-page-heading"><h1>{tr("nav.home")}</h1></header>
     {canHome && <TvStatus busy={busy} error={error} onRetry={() => setRetry(r=>r+1)} />}
-    {!canHome && !history.length && <p className="tv-status">{tr("当前视频源未开启首页推荐")}</p>}
+    {!canHome && !history.length && <p className="tv-status">{tr("tv.homeRecommendationsAreDisabledForThe")}</p>}
     {allRows.map(row => <section className="tv-shelf" key={row.id}><h2>{row.kind ? tr(row.title) : row.title}</h2><div className="tv-shelf-track" data-tv-region={`home-${row.id}`} data-tv-scroll-id={`home-${row.id}`}>
       {row.items.filter(content=>row.kind === "history" || !blockReason(content.tags)).map(content=>row.kind === "history" ? <LibraryCard key={contentKey(content)} content={content} onOpen={onOpen} active={active}/> : <TvCard key={contentKey(content)} content={content} onOpen={onOpen}/>)}
     </div></section>)}

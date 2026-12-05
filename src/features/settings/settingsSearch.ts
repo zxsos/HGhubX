@@ -1,17 +1,17 @@
-import { getKnownLocaleLabels, N_, tr } from "../../shared/i18n";
+import { getKnownLocaleLabels, N_, tr, type MessageKey } from "../../shared/i18n";
 import { PLAYBACK_BUTTONS } from "../../shared/model/playbackControls";
 
 export const SETTING_GROUP_TITLES = {
-  general: N_("通用"),
-  language: N_("语言"),
-  playback: N_("播放"),
-  controls: N_("播放控件"),
-  content: N_("内容偏好"),
-  sources: N_("视频源"),
-  network: N_("网络与安全"),
-  storage: N_("存储与缓存"),
-  diagnostics: N_("诊断与日志"),
-  about: N_("更新与关于"),
+  general: N_("settings.group.general"),
+  language: N_("settings.language.title"),
+  playback: N_("settings.group.playback"),
+  controls: N_("settings.group.controls"),
+  content: N_("settings.group.content"),
+  sources: N_("nav.sources"),
+  network: N_("settings.group.network"),
+  storage: N_("settings.group.storage"),
+  diagnostics: N_("settings.group.diagnostics"),
+  about: N_("settings.group.about"),
 } as const;
 
 export type SettingGroup = keyof typeof SETTING_GROUP_TITLES;
@@ -38,107 +38,107 @@ export type SettingsSearchEnv = {
 };
 
 type KeywordSpec = {
-  localized: readonly string[];
+  localized: readonly MessageKey[];
   raw?: readonly string[];
 };
 
 const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
   general: {
     localized: [
-      N_("通用"),
-      N_("外观模式"),
-      N_("主题"),
-      N_("跟随"),
-      N_("浅色"),
-      N_("深色"),
-      N_("启动时打开的页面"),
+      N_("settings.group.general"),
+      N_("settings.appearanceMode"),
+      N_("settings.theme"),
+      N_("settings.auto"),
+      N_("settings.light"),
+      N_("settings.dark"),
+      N_("settings.startupPage"),
     ],
   },
   language: {
     localized: [
-      N_("语言"),
-      N_("界面语言"),
-      N_("语言包"),
+      N_("settings.language.title"),
+      N_("i18n.interfaceLanguage"),
+      N_("settings.languagePack"),
     ],
   },
   playback: {
     localized: [
-      N_("播放"),
-      N_("启动时静音"),
-      N_("静音"),
-      N_("优先高清"),
-      N_("跳过片头"),
-      N_("跳过片尾"),
-      N_("闲置时自动隐藏控件"),
-      N_("淡化透明度"),
+      N_("settings.group.playback"),
+      N_("settings.muteOnStartup"),
+      N_("common.mute"),
+      N_("feed.preferHd"),
+      N_("settings.skipIntro"),
+      N_("settings.skipOutro"),
+      N_("settings.autoHideIdlePlaybackControls"),
+      N_("settings.fadeTransparency"),
     ],
     raw: ["HEVC"],
   },
   controls: {
     localized: [
-      N_("播放控件"),
-      N_("画面按钮"),
-      N_("极简画面"),
-      N_("恢复画面按钮"),
+      N_("settings.group.controls"),
+      N_("settings.onScreenButtons"),
+      N_("settings.minimalView"),
+      N_("settings.restoreScreenButtons"),
       ...PLAYBACK_BUTTONS.map((button) => button.label),
     ],
   },
   content: {
     localized: [
-      N_("内容偏好"),
-      N_("内容屏蔽"),
-      N_("隐藏无标签视频"),
-      N_("添加屏蔽标签"),
-      N_("屏蔽标签"),
-      N_("已屏蔽标签"),
+      N_("settings.group.content"),
+      N_("content.contentFiltering"),
+      N_("content.hideUntaggedVideos"),
+      N_("content.addBlockedTag"),
+      N_("common.blockedTags"),
+      N_("content.blockedTags"),
     ],
   },
   sources: {
     localized: [
-      N_("视频源"),
+      N_("nav.sources"),
     ],
   },
   network: {
     localized: [
-      N_("网络与安全"),
-      N_("网络"),
-      N_("代理访问"),
-      N_("代理模式"),
-      N_("代理地址"),
-      N_("自定义代理"),
-      N_("直连"),
-      N_("严格安全模式"),
-      N_("兼容模式"),
+      N_("settings.group.network"),
+      N_("settings.network"),
+      N_("network.proxyAccess"),
+      N_("network.proxyMode"),
+      N_("network.proxyUrl"),
+      N_("network.customProxy"),
+      N_("common.direct"),
+      N_("settings.strictSecurityMode"),
+      N_("settings.compatibilityMode"),
     ],
     raw: ["HTTP", "HTTPS", "SOCKS"],
   },
   storage: {
     localized: [
-      N_("存储与缓存"),
-      N_("本地片库"),
-      N_("缓存上限"),
-      N_("清理缓存"),
-      N_("无上限"),
+      N_("settings.group.storage"),
+      N_("settings.localLibrary"),
+      N_("settings.cacheLimit"),
+      N_("settings.clearCache"),
+      N_("settings.unlimited"),
     ],
   },
   diagnostics: {
     localized: [
-      N_("诊断与日志"),
-      N_("网络诊断"),
-      N_("播放诊断日志"),
-      N_("导出诊断日志"),
-      N_("日志上限"),
-      N_("清理日志"),
-      N_("查看日志保存位置"),
+      N_("settings.group.diagnostics"),
+      N_("settings.networkDiagnostics"),
+      N_("settings.playbackDiagnosticLog"),
+      N_("settings.exportDiagnosticLog"),
+      N_("settings.logLimit"),
+      N_("settings.clearLogs"),
+      N_("settings.logStorageLocation"),
     ],
     raw: ["DNS", "HTTP"],
   },
   about: {
     localized: [
-      N_("更新与关于"),
-      N_("检查更新"),
-      N_("关于 HGhubX"),
-      N_("使用条款与免责声明"),
+      N_("settings.group.about"),
+      N_("common.checkForUpdates"),
+      N_("settings.aboutHghubx"),
+      N_("common.termsOfUseAndDisclaimer"),
     ],
     raw: ["HGhubX"],
   },
@@ -155,30 +155,30 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
     ...(spec.raw ?? []),
   ];
   if (group === "general" && env.isMobile) {
-    parts.push(tr(N_("按键震动反馈")));
+    parts.push(tr(N_("settings.hapticFeedback")));
   }
   if (group === "language") {
     parts.push(...getKnownLocaleLabels());
   }
   if (group === "playback") {
     if (env.isMobile) {
-      parts.push(tr(N_("OLED 防烧屏")), "OLED");
+      parts.push(tr(N_("settings.oledBurnInProtection")), "OLED");
     }
     if (env.hasPictureEnhance) {
-      parts.push(tr(N_("画面增强")), tr(N_("增强强度")));
+      parts.push(tr(N_("common.pictureEnhancement")), tr(N_("player.enhancementStrength")));
     }
     if (env.hasAmbientGlow) {
-      parts.push(tr(N_("微光效果")));
+      parts.push(tr(N_("settings.ambientGlow")));
     }
     if (env.hasBalanceVolume) {
-      parts.push(tr(N_("平衡音量")));
+      parts.push(tr(N_("settings.balanceVolume")));
     }
   }
   if (group === "sources" && env.isMobile) {
-    parts.push(tr(N_("连接 TV")), "TV", "QR");
+    parts.push(tr(N_("settings.connectTv")), "TV", "QR");
   }
   if (group === "network" && env.hasLines) {
-    parts.push(tr(N_("播放线路")), tr(N_("自动选择线路")));
+    parts.push(tr(N_("settings.playbackLine")), tr(N_("settings.autoLineSelection")));
   }
   if (summary) parts.push(summary);
   return parts.join("\n").toLowerCase();

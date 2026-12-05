@@ -58,7 +58,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         setCategories([]);
         setSelectedRoute("");
         const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-        setCategoriesErr(msg.trim() || tr("加载失败，请重试"));
+        setCategoriesErr(msg.trim() || tr("common.failedToLoadPleaseRetry"));
         setCategoriesLoading(false);
       });
     return () => { alive = false; };
@@ -92,13 +92,13 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IFlame size={18} strokeWidth={1.9} /></span>
           <div className="flex-1 min-w-0">
-            <h1 className="text-[17px] font-bold text-on leading-tight">{tr("图文帖子")}</h1>
+            <h1 className="text-[17px] font-bold text-on leading-tight">{tr("category.posts")}</h1>
           </div>
           {capabilities.search && (
-            <Button onClick={() => setSearching(true)} aria-label={tr("搜索帖子")} className="ios-nav-btn"><ISearch size={18} /></Button>
+            <Button onClick={() => setSearching(true)} aria-label={tr("posts.searchPosts")} className="ios-nav-btn"><ISearch size={18} /></Button>
           )}
         </div>
         {categories.length > 1 && (
@@ -121,36 +121,36 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         {categoriesLoading ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : categoriesErr ? (
-          <Empty icon={<IFireF size={26} />} title={tr("帖子分类加载失败")} sub={categoriesErr} action={tr("重试")} onAction={() => setCategoriesReload(n => n + 1)} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPostCategories")} sub={categoriesErr} action={tr("common.retry")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : !categoriesReady ? (
-          <Empty icon={<IFireF size={26} />} title={tr("暂无帖子分类")} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} />
         ) : items.length ? (
           <FilteredContent items={items} scopeKey="posts">{visible => (
           <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
             {visible.map((p) => (
-              <MediaCard key={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} subtitle={tr("{0} 次浏览", fmt(p.hot))} onOpen={() => push({ kind: "post", id: p.id })} />
+              <MediaCard key={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} subtitle={tr("common.views", fmt(p.hot))} onOpen={() => push({ kind: "post", id: p.id })} />
             ))}
           </div>
           )}</FilteredContent>
         ) : loading ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : err ? (
-          <Empty icon={<IFireF size={26} />} title={tr("帖子内容加载失败")} sub={err} action={tr("重试")} onAction={() => loadMore(true)} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPosts")} sub={err} action={tr("common.retry")} onAction={() => loadMore(true)} />
         ) : (
-          <Empty icon={<IFireF size={26} />} title={tr("暂无帖子内容")} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostsAvailable")} />
         )}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
         {err && items.length > 0 && (
           <div className="flex flex-wrap items-center justify-center gap-3 py-2 text-[13px] text-danger" role="alert">
-            <span>{tr("加载更多失败：{0}", err)}</span>
-            <Button disabled={loading} onClick={() => loadMore()} className="text-primary pressable">{tr("重试")}</Button>
+            <span>{tr("discover.failedToLoadMore", err)}</span>
+            <Button disabled={loading} onClick={() => loadMore()} className="text-primary pressable">{tr("common.retry")}</Button>
           </div>
         )}
-        {!loading && !err && items.length > 0 && page < pages && autoLoadPaused && <Button variant="secondary" onClick={() => loadMore()} className="w-full mt-3 text-[13px]">{tr("加载更多")}</Button>}
+        {!loading && !err && items.length > 0 && page < pages && autoLoadPaused && <Button variant="secondary" onClick={() => loadMore()} className="w-full mt-3 text-[13px]">{tr("common.loadMore")}</Button>}
         {loading && items.length > 0 && <div className="flex justify-center py-2"><Loader className="w-6 h-6 spinner" /></div>}
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
-      {searching && capabilities.search && <InplaceSearch kind="post" postLabel={tr("图文帖子")} wide={wide} onClose={() => setSearching(false)} onOpenPost={(p) => push({ kind: "post", id: p.id })} />}
+      {searching && capabilities.search && <InplaceSearch kind="post" postLabel={tr("category.posts")} wide={wide} onClose={() => setSearching(false)} onOpenPost={(p) => push({ kind: "post", id: p.id })} />}
     </div>
   );
 }
@@ -183,7 +183,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     const key = String(id);
     if (autoBackKey.current === key) return;
     autoBackKey.current = key;
-    toast(tr("该内容命中屏蔽标签，已自动返回"), "info");
+    toast(tr("posts.contentMatchedABlockedTagReturned"), "info");
     onBack();
   }, [active, filtering, currentPost, blocked, id, onBack, toast]);
   useEffect(() => { if (!allowed) { setTagMenu(false); setCommentsOpen(false); } }, [allowed]);
@@ -212,11 +212,11 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const openSafeLink = (url: string) => {
     const videoId = parseInternalVideoId(url, activeSource?.origins ?? [], activeSource?.links?.videoIdPathPattern);
     if (videoId !== null) {
-      push({ kind: "feed", videoIds: [videoId], index: 0, title: post?.title || tr("图文详情") });
+      push({ kind: "feed", videoIds: [videoId], index: 0, title: post?.title || tr("feed.articleDetails") });
       return;
     }
     api.openUrl(url).catch(() => {
-      copyText(url).then(() => toast(tr("链接已复制"), "ok")).catch(() => toast(tr("复制失败"), "info"));
+      copyText(url).then(() => toast(tr("common.linkCopied"), "ok")).catch(() => toast(tr("common.copyFailed"), "info"));
     });
   };
 
@@ -249,7 +249,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
       .catch((e) => {
         if (!alive) return;
         /* 后台刷新失败不打断正在阅读的内容；首次加载失败才显示整页错误。 */
-        if (latestView.current.loadedId !== id) setErr((e as Error).message || tr("加载失败"));
+        if (latestView.current.loadedId !== id) setErr((e as Error).message || tr("common.loadFailed"));
       });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -267,14 +267,14 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
         const list = (r?.videos || []).map((v) => v?.url || "").filter(Boolean);
         if (list.length) { setSegs(list); setPlay(true); }
       })
-      .catch(e => { if (alive && !silent) setMediaError(e instanceof Error ? e.message : tr("视频解析失败")); })
+      .catch(e => { if (alive && !silent) setMediaError(e instanceof Error ? e.message : tr("posts.failedToResolveVideo")); })
       .finally(() => { if (alive) setResolving(false); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, reload, mediaRetry, allowed, lineEpoch, accountScope]);
 
   // Keep blocked content out of the surface while the host navigates back.
-  if (currentPost && blocked) return <div className="absolute inset-0 flex items-center justify-center bg-bg" aria-label={tr("正在返回")}>
+  if (currentPost && blocked) return <div className="absolute inset-0 flex items-center justify-center bg-bg" aria-label={tr("posts.goingBack")}>
     <Loader className="w-8 h-8 spinner" />
   </div>;
 
@@ -282,20 +282,20 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     <div className="ios-page is-post-detail-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className={`ios-nav-btn ${isMobile ? "" : "-ml-2.5"}`}><IBack size={20} /></Button>
-          <span className="text-[16px] font-bold text-on">{tr("图文详情")}</span>
-          <Button disabled={!currentPost} onClick={() => { if (active && allowed) setTagMenu(true); }} className="ml-auto -mr-2 px-2.5 min-h-9 inline-flex items-center justify-end text-[13px] font-medium text-mut hover:text-on">{tr("不感兴趣")}</Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className={`ios-nav-btn ${isMobile ? "" : "-ml-2.5"}`}><IBack size={20} /></Button>
+          <span className="text-[16px] font-bold text-on">{tr("feed.articleDetails")}</span>
+          <Button disabled={!currentPost} onClick={() => { if (active && allowed) setTagMenu(true); }} className="ml-auto -mr-2 px-2.5 min-h-9 inline-flex items-center justify-end text-[13px] font-medium text-mut hover:text-on">{tr("posts.notInterested")}</Button>
         </div>
       </div>
 
-      <div role="progressbar" aria-label={tr("阅读进度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={readProgress} className="h-[2px] shrink-0 bg-transparent overflow-hidden"><div className="h-full bg-primary transition-[width] duration-100" style={{ width: `${readProgress}%` }} /></div>
+      <div role="progressbar" aria-label={tr("posts.readingProgress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={readProgress} className="h-[2px] shrink-0 bg-transparent overflow-hidden"><div className="h-full bg-primary transition-[width] duration-100" style={{ width: `${readProgress}%` }} /></div>
       <div ref={scrollRef} data-post-scroll className={`flex-1 scroll-y pb-8 ${isMobile ? "!px-0" : "pt-4"}`} onScroll={event => {
         const el = event.currentTarget;
         const range = el.scrollHeight - el.clientHeight;
         setReadProgress(range > 0 ? Math.round(el.scrollTop / range * 100) : 100);
       }}>
         {err ? (
-          <Empty icon={<IFireF size={26} />} title={tr("加载失败")} sub={err} action={tr("重试")} onAction={() => setReload(n => n + 1)} />
+          <Empty icon={<IFireF size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => setReload(n => n + 1)} />
         ) : !currentPost ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : (
@@ -310,7 +310,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                     if (seg < segs.length - 1) setSeg(seg + 1);
                   }} />
               ) : src ? (
-                <Button aria-label={tr("播放视频")} onClick={() => setPlay(true)} className="absolute inset-0">
+                <Button aria-label={tr("posts.playVideo")} onClick={() => setPlay(true)} className="absolute inset-0">
                   <Img src={currentPost.cover} fallbacks={currentPost.cover_fallbacks} eager />
                     <span className="absolute inset-0 flex items-center justify-center">
                       <span className="w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center elev-2">
@@ -321,13 +321,13 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
               ) : (
                 <div className="absolute inset-0"><Img src={currentPost.cover} fallbacks={currentPost.cover_fallbacks} eager /></div>
               )}
-              {resolving && !src && <div className="absolute inset-0 flex items-center justify-center gap-3 pointer-events-none bg-black/40 text-white"><Loader label={tr("正在解析视频")} /><span>{tr("正在解析视频…")}</span></div>}
+              {resolving && !src && <div className="absolute inset-0 flex items-center justify-center gap-3 pointer-events-none bg-black/40 text-white"><Loader label={tr("posts.resolvingVideo")} /><span>{tr("posts.resolvingVideoPending")}</span></div>}
             </div>
-            {mediaError && !src && <div role="alert" className="flex flex-wrap items-center justify-center gap-3 px-4 py-3 text-[13px] text-danger"><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("重新解析")}</Button></div>}
+            {mediaError && !src && <div role="alert" className="flex flex-wrap items-center justify-center gap-3 px-4 py-3 text-[13px] text-danger"><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button></div>}
               {segs.length > 1 && (
-                <div role="group" aria-label={tr("视频分段")} className="flex items-center gap-2 px-4 py-3 overflow-x-auto">
+                <div role="group" aria-label={tr("posts.videoParts")} className="flex items-center gap-2 px-4 py-3 overflow-x-auto">
                   {segs.map((_, i) => (
-                    <Button aria-label={tr("第 {0} 段", i + 1)} aria-pressed={i === seg} key={i} onClick={() => { setSeg(i); setPlay(true); }}
+                    <Button aria-label={tr("posts.part", i + 1)} aria-pressed={i === seg} key={i} onClick={() => { setSeg(i); setPlay(true); }}
                       className="shrink-0 min-h-11 px-3 rounded-full text-[13px] font-semibold pressable"
                       style={i === seg
                         ? { background: "var(--p-primary)", color: "var(--p-on-primary)" }
@@ -365,26 +365,26 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                   return <>
                     <Button aria-pressed={liked} disabled={likeBusy} onClick={() => {
                       void setLiked("post", id, 1, !liked)
-                        .then(() => toast(!liked ? tr("已加入喜欢") : tr("已取消喜欢"), !liked ? "heart" : "info", ACTION_TOAST_SLOT))
-                        .catch(e => toast(e instanceof Error ? e.message : tr("操作失败"), "info", ACTION_TOAST_SLOT));
+                        .then(() => toast(!liked ? tr("feed.addedToLikes") : tr("feed.removedFromLikes"), !liked ? "heart" : "info", ACTION_TOAST_SLOT))
+                        .catch(e => toast(e instanceof Error ? e.message : tr("account.actionFailed"), "info", ACTION_TOAST_SLOT));
                     }} className="ios-filter-pill ios-post-action pressable">
                       {liked ? <IHeartF size={15} className="text-neon" /> : <IHeart size={15} />}
-                      <span>{likeCount > 0 ? fmt(likeCount) : tr("喜欢")}</span>
+                      <span>{likeCount > 0 ? fmt(likeCount) : tr("posts.like")}</span>
                     </Button>
                     <Button aria-pressed={fav} disabled={favBusy} onClick={() => {
                       void setCollected("post", id, !fav)
-                        .then(() => toast(!fav ? tr("已收藏") : tr("已取消收藏"), !fav ? "star" : "info", ACTION_TOAST_SLOT))
-                        .catch(e => toast(e instanceof Error ? e.message : tr("操作失败"), "info", ACTION_TOAST_SLOT));
+                        .then(() => toast(!fav ? tr("feed.savedToFavorites") : tr("common.removedFromFavorites"), !fav ? "star" : "info", ACTION_TOAST_SLOT))
+                        .catch(e => toast(e instanceof Error ? e.message : tr("account.actionFailed"), "info", ACTION_TOAST_SLOT));
                     }} className="ios-filter-pill ios-post-action pressable">
                       {fav ? <IStarF size={15} className="text-amber" /> : <IStar size={15} />}
-                      <span>{favCount > 0 ? fmt(favCount) : tr("收藏")}</span>
+                      <span>{favCount > 0 ? fmt(favCount) : tr("common.favorites")}</span>
                     </Button>
                     {capabilities.detail.comments && (() => {
                       const commentTotal = loadedComments?.id === id ? loadedComments.total : postCommentCount(currentPost);
                       return (
                         <Button onClick={() => setCommentsOpen(true)} className="ios-filter-pill ios-post-action pressable">
                           <IComment size={15} />
-                          <span>{commentTotal > 0 ? fmt(commentTotal) : tr("评论")}</span>
+                          <span>{commentTotal > 0 ? fmt(commentTotal) : tr("common.comments")}</span>
                         </Button>
                       );
                     })()}

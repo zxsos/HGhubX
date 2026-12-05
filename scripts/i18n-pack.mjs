@@ -56,26 +56,29 @@ function writeCanonicalPack(full, pack) {
   fs.writeFileSync(full, JSON.stringify(canonical, null, 2) + "\n", "utf8");
 }
 
-function loadEnReference() {
-  const enPath = path.join(packsDir, "en.json");
-  if (!fs.existsSync(enPath)) return {};
+function loadPackMessages(locale) {
+  const full = path.join(packsDir, `${locale}.json`);
+  if (!fs.existsSync(full)) return {};
   try {
-    return readJson(enPath).messages || {};
+    return readJson(full).messages || {};
   } catch {
     return {};
   }
 }
 
 function writeMissingWorklist(locale, existingMessages, sourceInfo) {
-  const enRef = loadEnReference();
+  const zhRef = loadPackMessages("zh-CN");
+  const enRef = loadPackMessages("en");
   const worklist = {};
   let count = 0;
   for (const key of sourceInfo.keys) {
     if (existingMessages[key] && typeof existingMessages[key] === "string" && existingMessages[key].trim()) {
       continue;
     }
-    const placeholders = extractPlaceholders(key);
+    const zhText = zhRef[key] || "";
+    const placeholders = extractPlaceholders(zhText);
     worklist[key] = {
+      zhCN: zhText,
       en: enRef[key] || "",
       placeholders: placeholders ? placeholders.split(",") : [],
       refs: (sourceInfo.refsByKey.get(key) || []).slice(0, 4),
@@ -194,7 +197,7 @@ if (cmd === "init") {
   const sourceInfo = extractSourceKeysWithRefs(root);
   const { todoPath, count } = writeMissingWorklist(locale, pack.messages, sourceInfo);
   console.log(`Created ${path.relative(root, packPath)}`);
-  console.log(`Exported ${count} keys with English references to ${path.relative(root, todoPath)}`);
+  console.log(`Exported ${count} semantic keys with Simplified Chinese & English references to ${path.relative(root, todoPath)}`);
   console.log(`Next: fill "translation" fields, then run "pnpm i18n:apply ${locale}" and "pnpm i18n:check ${locale}".`);
 } else if (cmd === "sync") {
   if (!locale) usage();

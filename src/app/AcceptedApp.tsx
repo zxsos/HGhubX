@@ -81,10 +81,10 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
   const autoStartedRef = useRef(false);
 
   const readError = !file?.error ? "" : file.error === "too_large"
-    ? tr("视频源文件超出大小上限（最大 512 KB）")
-    : file.error === "empty" ? tr("视频源文件为空")
-    : file.error === "invalid_json" ? tr("文件不是有效的 JSON 视频源或订阅")
-    : tr("读取文件失败");
+    ? tr("app.theSourceFileExceedsTheSize")
+    : file.error === "empty" ? tr("app.theSourceFileIsEmpty")
+    : file.error === "invalid_json" ? tr("app.theFileIsNotAValid")
+    : tr("app.failedToReadFile");
   const autoFile = Boolean(file && !readError && input);
   const close = useCallback(() => {
     setSubscription(null);
@@ -105,7 +105,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       close();
       window.dispatchEvent(new CustomEvent("hg:line-changed"));
       window.dispatchEvent(new CustomEvent("hg:source-changed"));
-      toast(tr("已导入 {0} v{1}", res.summary.name, res.summary.version), "ok");
+      toast(tr("common.importedV", res.summary.name, res.summary.version), "ok");
       onImported();
     } catch (e) {
       setError(formatSourceImportError(e).message);
@@ -129,8 +129,8 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       if (!res.imported.length) {
         // 全部失败：留在订阅清单并展示失败原因，便于调整勾选后重试。
         setError(res.failed.length > 0
-          ? tr("{0} 个站点导入失败：{1}", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
-          : tr("失败"));
+          ? tr("app.sitesFailedToImport", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
+          : tr("common.failed"));
         return;
       }
       close();
@@ -138,13 +138,13 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       window.dispatchEvent(new CustomEvent("hg:source-changed"));
       toast(
         res.failed.length > 0
-          ? tr("已导入 {0} 个视频源（{1} 个失败）", res.imported.length, res.failed.length)
-          : tr("已导入 {0} 个视频源", res.imported.length),
+          ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
+          : tr("app.importedVideoSources", res.imported.length),
         res.failed.length > 0 ? "info" : "ok",
       );
       onImported();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("失败")));
+      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -154,7 +154,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
   if (autoFile && !subscription && !error) return null;
 
   return (
-    <Modal open onClose={() => { if (!busy) close(); }} label={tr("导入视频源")} width={subscription ? 480 : 420}>
+    <Modal open onClose={() => { if (!busy) close(); }} label={tr("common.importSource")} width={subscription ? 480 : 420}>
       <div className="p-4 space-y-3">
         {subscription ? (
           <>
@@ -176,17 +176,17 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
           </>
         ) : (
           <>
-            <div className="text-[15px] font-bold text-on">{tr("导入视频源")}</div>
+            <div className="text-[15px] font-bold text-on">{tr("common.importSource")}</div>
             <div className="p-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono break-all max-h-28 overflow-y-auto">
               {file ? file.name : input}
             </div>
             {readError && <p role="alert" className="text-[12px] text-danger break-words">{readError}</p>}
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
             <div className="flex gap-2">
-              <Button disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on pressable">{file ? tr("关闭") : tr("取消")}</Button>
+              <Button disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on pressable">{file ? tr("common.close") : tr("common.cancel")}</Button>
               {(!file || (!readError && !!input)) && (
                 <Button disabled={busy || !!readError || !input} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
-                  {busy ? tr("导入中…") : file ? tr("重试") : tr("导入")}
+                  {busy ? tr("common.importing") : file ? tr("common.retry") : tr("common.import")}
                 </Button>
               )}
             </div>

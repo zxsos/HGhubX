@@ -85,11 +85,11 @@ function ShelfRow({ label, active = true, itemCount, children }: {
         }}>
         {children}
       </div>
-      <Button type="button" aria-label={tr("向左滚动")} onClick={() => step(-1)} tabIndex={fade.left ? 0 : -1}
+      <Button type="button" aria-label={tr("category.scrollLeft")} onClick={() => step(-1)} tabIndex={fade.left ? 0 : -1}
         className={`ios-icon-button ios-shelf-arrow is-prev ${fade.left ? "is-visible" : ""}`}>
         <IBack size={16} />
       </Button>
-      <Button type="button" aria-label={tr("向右滚动")} onClick={() => step(1)} tabIndex={fade.right ? 0 : -1}
+      <Button type="button" aria-label={tr("category.scrollRight")} onClick={() => step(1)} tabIndex={fade.right ? 0 : -1}
         className={`ios-icon-button ios-shelf-arrow is-next ${fade.right ? "is-visible" : ""}`}>
         <IChevR size={16} />
       </Button>
@@ -98,7 +98,7 @@ function ShelfRow({ label, active = true, itemCount, children }: {
 }
 
 /** Section heading with a dedicated "all" hit target; the row itself must stay inert for vertical scrolling. */
-function ChannelHeading({ icon, label, allLabel = tr("全部"), onOpenAll }: {
+function ChannelHeading({ icon, label, allLabel = tr("common.all"), onOpenAll }: {
   icon: ReactNode; label: string; allLabel?: string; onOpenAll: () => void;
 }) {
   return <div className="flex items-center gap-3 mb-3">
@@ -162,7 +162,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     }
     const list: ResolvedChannel[] = [];
     if (capabilities.home) {
-      list.push({ id: "__feed__", label: tr("推荐发现"), kind: "feed", Icon: IFilm });
+      list.push({ id: "__feed__", label: tr("category.discover"), kind: "feed", Icon: IFilm });
     }
     return list;
   }, [declaredChannels, capabilities.posts, capabilities.catalog.categories, capabilities.home]);
@@ -214,7 +214,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         publish({ loading: false, videos: cap === undefined ? items : items.slice(0, cap) });
       }
     } catch (error) {
-      publish({ loading: false, error: (error as Error).message || tr("加载失败") });
+      publish({ loading: false, error: (error as Error).message || tr("common.loadFailed") });
     } finally {
       pending.current.delete(inFlightKey);
     }
@@ -237,8 +237,8 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
         <div className="flex items-baseline gap-2.5">
-          <h1 className="ios-page-title text-on">{tr("分类")}</h1>
-          <span className="text-[13px] font-medium text-mut">{tr("{0} 个频道", totalChannels)}</span>
+          <h1 className="ios-page-title text-on">{tr("nav.categories")}</h1>
+          <span className="text-[13px] font-medium text-mut">{tr("category.channels", totalChannels)}</span>
         </div>
       </div>
 
@@ -253,21 +253,21 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               );
             })}
             {capabilities.catalog.topics && (
-              <CollectionLink icon={<ILayers size={18} />} title={tr("专题")}
+              <CollectionLink icon={<ILayers size={18} />} title={tr("common.collections")}
                 onClick={() => push({ kind: "topics" })} />
             )}
             {capabilities.catalog.tags && capabilities.catalog.authors ? (
               <div className="ios-compact-collection-group grid min-w-0 h-full grid-cols-2 gap-2">
-                <CompactCollectionLink icon={<ITag size={15} />} title={tr("标签")}
+                <CompactCollectionLink icon={<ITag size={15} />} title={tr("common.tags")}
                   onClick={() => push({ kind: "tags" })} />
-                <CompactCollectionLink icon={<IUser size={15} />} title={tr("作者")}
+                <CompactCollectionLink icon={<IUser size={15} />} title={tr("authors.authors")}
                   onClick={() => push({ kind: "authors" })} />
               </div>
             ) : capabilities.catalog.tags ? (
-              <CollectionLink icon={<ITag size={18} />} title={tr("标签")}
+              <CollectionLink icon={<ITag size={18} />} title={tr("common.tags")}
                 onClick={() => push({ kind: "tags" })} />
             ) : capabilities.catalog.authors ? (
-              <CollectionLink icon={<IUser size={18} />} title={tr("作者")}
+              <CollectionLink icon={<IUser size={18} />} title={tr("authors.authors")}
                 onClick={() => push({ kind: "authors" })} />
             ) : null}
           </CollectionLinks>
@@ -282,11 +282,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               <section key={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
                 <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                   onOpenAll={() => push({ kind: "posts" })} />
-                <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("{0}内容预览", c.label)} active={active} itemCount={visible.length}>
+                <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
                   {visible.map((post, idx) => (
                     <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
                       fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
-                      subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
+                      subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
                   ))}
                   {!list.length && <PreviewStatus name={c.label} loading={preview?.loading !== false} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />}
                 </ShelfRow>}</FilteredContent>
@@ -301,7 +301,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 onOpenAll={() => c.preview?.moreKind === "ranks" && capabilities.catalog.rankings
                   ? push({ kind: "ranks" })
                   : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
-              <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("{0}影片预览", c.label)} active={active} itemCount={visible.length}>
+              <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("category.videoPreview", c.label)} active={active} itemCount={visible.length}>
                 {visible.map((v, idx) => (
                   <RowCard key={v.id} v={v} fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />
                 ))}
@@ -312,21 +312,21 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         })}
 
         {showDefaultPosts && (
-          <section aria-label={tr("图文帖子")} className="mb-5 a-rise">
-            <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("图文帖子")}
+          <section aria-label={tr("category.posts")} className="mb-5 a-rise">
+            <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("category.posts")}
               onOpenAll={() => push({ kind: "posts" })} />
-            <FilteredContent items={defaultPostPreview?.posts || []} scopeKey="posts">{visible => <ShelfRow label={tr("帖子内容预览")} active={active} itemCount={visible.length}>
+            <FilteredContent items={defaultPostPreview?.posts || []} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
               {visible.map((post, idx) => (
                 <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
                   fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
-                  subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
+                  subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
               ))}
-              {!defaultPostPreview?.posts?.length && <PreviewStatus name={tr("图文帖子")} loading={defaultPostPreview?.loading !== false} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />}
+              {!defaultPostPreview?.posts?.length && <PreviewStatus name={tr("category.posts")} loading={defaultPostPreview?.loading !== false} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />}
             </ShelfRow>}</FilteredContent>
           </section>
         )}
 
-        <div className="text-center text-[12px] text-dim pt-1">{tr("— 已展示全部频道 —")}</div>
+        <div className="text-center text-[12px] text-dim pt-1">{tr("category.allChannelsShown")}</div>
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="tab" active={active} />
       {wide && <div />}
@@ -336,16 +336,16 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
 function PreviewStatus({ name, loading, error, onRetry }: { name: string; loading: boolean; error?: string; onRetry: () => void }) {
   return <div role="status" aria-busy={loading} className="h-[150px] flex flex-col justify-center items-start gap-2 text-[12px] text-dim px-1">
-    <span>{loading ? tr("加载中…") : error || tr("暂无内容")}</span>
-    {!loading && error && <Button aria-label={tr("重试{0}", name)} onClick={onRetry} className="text-primary pressable">{tr("重试")}</Button>}
+    <span>{loading ? tr("common.loading") : error || tr("category.noContent")}</span>
+    {!loading && error && <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{tr("common.retry")}</Button>}
   </div>;
 }
 
 /* ================= 频道详情页 ================= */
 function sortLabel(sort: string): string {
-  if (sort === "latest" || sort === "new") return tr("最近更新");
-  if (sort === "hot" || sort === "hot_window") return tr("当前热播");
-  if (sort === "random" || sort === "recommend") return tr("精选推荐");
+  if (sort === "latest" || sort === "new") return tr("category.recentlyUpdated");
+  if (sort === "hot" || sort === "hot_window") return tr("category.trendingNow");
+  if (sort === "random" || sort === "recommend") return tr("category.featured");
   return sort;
 }
 
@@ -456,7 +456,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
         setPages(totalPages);
         setDisplayedFilter(filterKey(sortOverride, metric));
       }
-      setErr((e as Error).message || tr("加载失败"));
+      setErr((e as Error).message || tr("common.loadFailed"));
     } finally {
       if (seq === requestSeq.current) {
         busy.current = false;
@@ -494,7 +494,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       setPages(res?.pagination?.pages || next);
       setErr(null);
     } catch (e) {
-      if (seq === requestSeq.current) setErr((e as Error).message || tr("加载失败"));
+      if (seq === requestSeq.current) setErr((e as Error).message || tr("common.loadFailed"));
     } finally {
       if (seq === requestSeq.current) {
         busy.current = false;
@@ -586,17 +586,17 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><ChannelGlyph size={18} strokeWidth={1.9} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate">{name}</h1>
-            <div role="status" className="text-[12px] text-mut leading-tight mt-0.5">{replacing ? (!hasServerSorts ? (loading ? tr("加载中…") : tr("加载失败")) : (loading && metricSort !== "default" ? tr("正在加载全部结果以排序…") : (loading ? tr("正在更新筛选结果…") : tr("筛选更新失败")))) : tr("已加载 {0} 部 · {1}/{2} 页", sortedItems.length, page, Math.max(pages, 1))}</div>
+            <div role="status" className="text-[12px] text-mut leading-tight mt-0.5">{replacing ? (!hasServerSorts ? (loading ? tr("common.loading") : tr("common.loadFailed")) : (loading && metricSort !== "default" ? tr("category.loadingAllResultsToSort") : (loading ? tr("category.updatingFilteredResults") : tr("category.failedToUpdateFilter")))) : tr("category.loadedTitlesPage", sortedItems.length, page, Math.max(pages, 1))}</div>
           </div>
           {!hasServerSorts && !isFeedChannel && (
             <VideoSortMenu value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
           )}
           {capabilities.search && (hasServerSorts || isFeedChannel) && (
-            <Button onClick={() => setSearching(true)} aria-label={tr("搜索")} className="ios-nav-btn"><ISearch size={18} /></Button>
+            <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>
           )}
         </div>
         {hasServerSorts && (
@@ -611,28 +611,28 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       </div>
       <div ref={scrollContainer} {...channelTabSwipe} style={{ touchAction: "pan-y" }}
         className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
-        {sortedItems.length > 0 && replacing && <p role="status" className="mb-3 text-[12px] text-mut">{loading ? tr("正在更新，暂时保留上次结果…") : tr("当前显示上次结果，请重试以更新筛选。")}</p>}
-        {sortedItems.length > 0 && err && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut"><span>{err}</span><Button className="px-3 text-primary" onClick={() => void (metricSort === "default" ? loadMore(replacing) : loadMetricPages(metricSort))}>{tr("重试")}</Button></div>}
+        {sortedItems.length > 0 && replacing && <p role="status" className="mb-3 text-[12px] text-mut">{loading ? tr("category.updatingKeepingPreviousResults") : tr("category.showingPreviousResultsRetryToUpdate")}</p>}
+        {sortedItems.length > 0 && err && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut"><span>{err}</span><Button className="px-3 text-primary" onClick={() => void (metricSort === "default" ? loadMore(replacing) : loadMetricPages(metricSort))}>{tr("common.retry")}</Button></div>}
         {visibleItems.length ? (
           <div inert={replacing || undefined} className={replacing ? "opacity-60" : undefined}>
             <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
           </div>
         ) : err ? (
-          <Empty icon={<ChannelGlyph size={26} />} title={tr("加载失败")} sub={err} action={tr("重试")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />
+          <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />
         ) : loading ? (
           <div className="flex justify-center py-10"><Loader className="w-8 h-8 spinner" /></div>
-        ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("暂无内容") : tr("该筛选下暂无内容")} sub={!hasServerSorts ? undefined : tr("换个筛选试试")} />}
+        ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} />}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
         {loading && visibleItems.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6 spinner" /></div>}
         {!loading && !err && !replacing && metricSort === "default" && page < pages && autoLoadPaused && (
-          <div className="flex justify-center"><Button variant="secondary" onClick={() => { setEmptyStreak(0); void loadMore(); }} className="my-3 text-[13px]">{tr("加载更多")}</Button></div>
+          <div className="flex justify-center"><Button variant="secondary" onClick={() => { setEmptyStreak(0); void loadMore(); }} className="my-3 text-[13px]">{tr("common.loadMore")}</Button></div>
         )}
         {!loading && !replacing && !err && (metricSort === "default" ? page >= pages : metricVisible >= sortedItems.length) && visibleItems.length > 0 && (
-          <div className="text-center text-[12px] text-dim py-3">{tr("— 已经到底啦 —")}</div>
+          <div className="text-center text-[12px] text-dim py-3">{tr("category.youveReachedTheEnd")}</div>
         )}
       </div>
       <ScrollEdgeButtons target={scrollContainer} inset="page" active={!searching} />
-      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索 · {0}", name) })} />}
+      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("common.searchWithValue", name) })} />}
     </div>
   );
 }

@@ -51,12 +51,12 @@ type StepStatus = "pending" | "active" | "done";
 
 function StepRail({ step1, step2, step3 }: { step1: StepStatus; step2: StepStatus; step3: StepStatus }) {
   const steps: { num: number; label: string; status: StepStatus }[] = [
-    { num: 1, label: tr("下载安装包"), status: step1 },
-    { num: 2, label: tr("校验完整性"), status: step2 },
-    { num: 3, label: tr("启动安装"), status: step3 },
+    { num: 1, label: tr("update.download"), status: step1 },
+    { num: 2, label: tr("update.verify"), status: step2 },
+    { num: 3, label: tr("update.install"), status: step3 },
   ];
   return (
-    <div className="hg-upd-step-rail" aria-label={tr("更新阶段")}>
+    <div className="hg-upd-step-rail" aria-label={tr("update.updateSteps")}>
       {steps.map((step, idx) => (
         <Fragment key={step.num}>
           <div className={`hg-upd-step-node is-${step.status}`}>
@@ -234,8 +234,8 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
       await api.openUrl(info.url);
     } catch {
       await copyText(info.url)
-        .then(() => toast(tr("下载地址已复制，可在浏览器粘贴打开"), "ok"))
-        .catch(() => toast(tr("打开失败"), "info"));
+        .then(() => toast(tr("update.downloadUrlCopiedPasteInBrowser"), "ok"))
+        .catch(() => toast(tr("update.failedToOpen"), "info"));
     } finally {
       active.current = false;
       setAction(null);
@@ -245,8 +245,8 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
   async function copyReleaseUrl() {
     if (!info.url) return;
     await copyText(info.url)
-      .then(() => toast(tr("下载地址已复制，可在浏览器粘贴打开"), "ok"))
-      .catch(() => toast(tr("复制失败"), "info"));
+      .then(() => toast(tr("update.downloadUrlCopiedPasteInBrowser"), "ok"))
+      .catch(() => toast(tr("common.copyFailed"), "info"));
   }
 
   function startPrimaryAction() {
@@ -274,30 +274,30 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
     : null;
   const indeterminate = fetching && (canceling || connectingPhase || verifying || installing || determinatePct === null);
 
-  const dashLabel = canceling ? tr("正在取消…")
-    : installing ? tr("正在安装更新…")
-    : verifying ? tr("正在校验更新包…")
-    : downloadingPhase ? tr("正在下载更新包…")
-    : tr("正在连接更新源…");
+  const dashLabel = canceling ? tr("update.canceling")
+    : installing ? tr("update.installingTheUpdate")
+    : verifying ? tr("update.verifyingTheUpdate")
+    : downloadingPhase ? tr("update.downloadingTheUpdate")
+    : tr("update.connectingToUpdateSource");
 
-  const dashSub = canceling ? tr("正在停止当前下载任务")
-    : installing ? tr("请按系统提示完成更新")
-    : verifying ? tr("核对安装包完整性与签名")
-    : downloadingPhase ? (info.asset?.name || tr("下载完成后将自动校验"))
-    : (info.asset?.name || tr("正在获取安装包信息"));
+  const dashSub = canceling ? tr("update.stoppingCurrentDownload")
+    : installing ? tr("update.followSystemPromptsToCompleteThe")
+    : verifying ? tr("update.checkingPackageIntegrityAndSignature")
+    : downloadingPhase ? (info.asset?.name || tr("update.willVerifyAutomaticallyAfterDownload"))
+    : (info.asset?.name || tr("update.fetchingPackageDetails"));
 
   const dashBytes = canceling ? ""
-    : installing ? tr("校验已通过")
+    : installing ? tr("update.verified2")
     : verifying ? (totalBytes ? formatProgressBytes(totalBytes, totalBytes) : "")
     : downloadingPhase
       ? (totalBytes && determinatePct !== null ? formatProgressBytes((totalBytes * determinatePct) / 100, totalBytes) : sizeLabel)
       : (totalBytes ? formatProgressBytes(0, totalBytes) : "");
 
-  const indetBadge = canceling ? tr("正在取消…")
-    : installing ? tr("安装中")
-    : verifying ? tr("校验中")
-    : downloadingPhase ? tr("下载中")
-    : tr("连接中");
+  const indetBadge = canceling ? tr("update.canceling")
+    : installing ? tr("update.installing")
+    : verifying ? tr("update.verifying")
+    : downloadingPhase ? tr("update.downloading")
+    : tr("update.connecting2");
 
   const activeSteps: [StepStatus, StepStatus, StepStatus] = installing
     ? ["done", "done", "active"]
@@ -305,44 +305,44 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
       ? ["done", "active", "pending"]
       : ["active", "pending", "pending"];
 
-  const doneTitle = result === "restart_required" ? tr("更新已安装，重启应用后生效。")
-    : result === "installer_opened" ? tr("已打开更新安装程序。")
-    : result === "launched" ? tr("请在系统安装界面确认更新。")
-    : tr("请允许安装未知应用，返回后将打开系统安装界面。");
+  const doneTitle = result === "restart_required" ? tr("update.theUpdateIsInstalledRestartThe")
+    : result === "installer_opened" ? tr("update.theUpdateInstallerIsOpen")
+    : result === "launched" ? tr("update.confirmTheUpdateInTheSystem")
+    : tr("update.allowInstallationFromThisAppThen");
 
-  const doneSub = result === "restart_required" ? tr("关闭并重新打开 HGhubX 即可使用新版本")
-    : result === "installer_opened" ? tr("请按安装向导完成更新")
-    : result === "launched" ? tr("安装包已通过完整性校验")
-    : tr("授权完成后可点击下方按钮继续安装");
+  const doneSub = result === "restart_required" ? tr("update.closeAndReopenHghubxToUse")
+    : result === "installer_opened" ? tr("update.followTheInstallerToFinishUpdating")
+    : result === "launched" ? tr("update.packageIntegrityVerified")
+    : tr("update.afterGrantingPermissionTapBelowTo");
 
   const doneSteps: [StepStatus, StepStatus, StepStatus] = result === "permission_requested"
     ? ["done", "done", "active"]
     : ["done", "done", "done"];
 
-  const errorTitle = result === "release_changed" ? tr("最新版本已变化")
-    : result === "desktop_failed" ? tr("更新未安装")
-    : result === "download_failed" ? tr("更新包下载或校验失败")
-    : tr("未能打开系统安装界面");
+  const errorTitle = result === "release_changed" ? tr("update.latestVersionChanged")
+    : result === "desktop_failed" ? tr("update.updateNotInstalled")
+    : result === "download_failed" ? tr("update.downloadOrVerificationFailed")
+    : tr("update.couldNotOpenSystemInstaller");
 
-  const errorReason = result === "release_changed" ? tr("最新版本已变化，请重新检查更新")
-    : result === "desktop_failed" ? tr("更新未安装，请重试或前往下载。")
-    : result === "download_failed" ? tr("更新包下载或校验失败，请重试。")
-    : tr("未能打开系统安装界面，请重试或前往下载。");
+  const errorReason = result === "release_changed" ? tr("update.theLatestVersionChangedCheckAgain")
+    : result === "desktop_failed" ? tr("update.theUpdateWasntInstalledTryAgain")
+    : result === "download_failed" ? tr("update.theUpdateCouldNotBeDownloaded")
+    : tr("update.couldNotOpenTheSystemInstaller");
 
-  const busyButtonText = canceling ? tr("正在取消…")
-    : installing ? tr("正在安装…")
-    : verifying ? tr("正在校验…")
-    : determinatePct !== null ? tr("下载中 {0}%", determinatePct)
-    : tr("正在连接…");
+  const busyButtonText = canceling ? tr("update.canceling")
+    : installing ? tr("update.installingPending")
+    : verifying ? tr("update.verifyingPending")
+    : determinatePct !== null ? tr("update.downloadingPercent", determinatePct)
+    : tr("update.connecting");
 
-  const primaryButtonText = action === "browser" ? tr("打开中…")
-    : desktopPending ? tr("检查中…")
-    : desktopSupported ? tr("下载并安装")
-    : androidSupported ? (cached ? tr("安装已下载更新") : tr("下载并安装"))
-    : tr("前往下载");
+  const primaryButtonText = action === "browser" ? tr("update.opening")
+    : desktopPending ? tr("update.checking")
+    : desktopSupported ? tr("update.downloadAndInstall")
+    : androidSupported ? (cached ? tr("tv.installDownloadedUpdate") : tr("update.downloadAndInstall"))
+    : tr("update.download2");
 
   return (
-    <Modal label={tr("发现新版本")} open onClose={() => { if (!action && !checking) onClose(); }} width={440}>
+    <Modal label={tr("update.newVersionAvailable")} open onClose={() => { if (!action && !checking) onClose(); }} width={440}>
       <div className="hg-upd-dialog">
         <header className="hg-upd-hero">
           <div className="hg-upd-hero-left">
@@ -352,9 +352,9 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
             <div className="hg-upd-hero-ver-block">
               <div className="hg-upd-hero-ver-line">
                 <span className="hg-upd-ver-badge hg-upd-tnum">v{info.latest}</span>
-                <span className="hg-upd-ver-current hg-upd-tnum">{tr("当前 v{0}", info.current)}</span>
+                <span className="hg-upd-ver-current hg-upd-tnum">{tr("update.currentV", info.current)}</span>
               </div>
-              <h2 className="hg-upd-hero-title">{tr("发现新版本")}</h2>
+              <h2 className="hg-upd-hero-title">{tr("update.newVersionAvailable")}</h2>
             </div>
           </div>
           {(publishedDate || sizeLabel) && (
@@ -368,7 +368,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
         <div className="hg-upd-body">
           {!!info.notes && (
             <div className="hg-upd-notes-section">
-              <div className="hg-upd-eyebrow">{tr("更新内容")}</div>
+              <div className="hg-upd-eyebrow">{tr("update.releaseNotes")}</div>
               <div className="hg-upd-notes-wrap">
                 <ReleaseNotes notes={info.notes} />
               </div>
@@ -397,7 +397,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
               <div
                 className="hg-upd-track"
                 role="progressbar"
-                aria-label={tr("更新下载进度")}
+                aria-label={tr("update.updateDownloadProgress")}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={indeterminate ? undefined : (determinatePct ?? undefined)}
@@ -423,14 +423,14 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                 <div className="hg-upd-dash-readout">
                   <span className="hg-upd-dash-pct hg-upd-tnum">100%</span>
                   <span className="hg-upd-dash-bytes hg-upd-tnum">
-                    {sizeLabel ? `${sizeLabel} · ${tr("已校验")}` : tr("已校验")}
+                    {sizeLabel ? `${sizeLabel} · ${tr("update.verified")}` : tr("update.verified")}
                   </span>
                 </div>
               </div>
               <div
                 className="hg-upd-track"
                 role="progressbar"
-                aria-label={tr("更新下载进度")}
+                aria-label={tr("update.updateDownloadProgress")}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={100}
@@ -459,7 +459,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                     disabled={!!action || checking}
                     onClick={() => { setResult(""); onRecheck(); }}
                   >
-                    {checking ? tr("检查中…") : tr("重新检查")}
+                    {checking ? tr("update.checking") : tr("tv.checkAgain")}
                   </Button>
                 ) : (
                   <Button
@@ -468,7 +468,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                     disabled={!!action || checking || desktopPending}
                     onClick={startPrimaryAction}
                   >
-                    {androidSupported && cached ? tr("安装已下载更新") : tr("重试下载")}
+                    {androidSupported && cached ? tr("tv.installDownloadedUpdate") : tr("update.retryDownload")}
                   </Button>
                 )}
                 <Button
@@ -477,7 +477,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                   disabled={!!action || checking}
                   onClick={() => void openRelease()}
                 >
-                  {action === "browser" ? tr("打开中…") : tr("浏览器前往下载")}
+                  {action === "browser" ? tr("update.opening") : tr("update.openInBrowser")}
                 </Button>
               </div>
             </div>
@@ -485,31 +485,31 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
             <div className="hg-upd-strip" role="status">
               <span className="hg-upd-strip-icon" aria-hidden="true"><IInfo size={16} /></span>
               <div className="hg-upd-strip-copy">
-                <div className="hg-upd-strip-title">{tr("已取消下载。")}</div>
+                <div className="hg-upd-strip-title">{tr("update.downloadCanceled")}</div>
               </div>
             </div>
           ) : !info.asset && !desktopSupported && !desktopPending ? (
             <div className="hg-upd-strip">
               <span className="hg-upd-strip-icon" aria-hidden="true"><IInfo size={16} /></span>
               <div className="hg-upd-strip-copy">
-                <div className="hg-upd-strip-title">{tr("此版本暂未提供适用于本机的安装包。")}</div>
+                <div className="hg-upd-strip-title">{tr("update.noInstallerForThisDeviceIs")}</div>
               </div>
             </div>
           ) : selfSignPlatform ? (
             <div className="hg-upd-strip">
               <span className="hg-upd-strip-icon" aria-hidden="true"><ILockF size={16} /></span>
               <div className="hg-upd-strip-copy">
-                <div className="hg-upd-strip-title">{tr("安装包需自行签名后安装。")}</div>
-                <div className="hg-upd-strip-sub">{tr("请前往发布页获取安装包并自行签名")}</div>
+                <div className="hg-upd-strip-title">{tr("update.signThePackageBeforeInstallingIt")}</div>
+                <div className="hg-upd-strip-sub">{tr("update.getThePackageFromTheRelease")}</div>
               </div>
             </div>
           ) : (desktopSupported || androidSupported) ? (
             <div className="hg-upd-strip">
               <span className="hg-upd-strip-icon" aria-hidden="true"><UpdateDownloadIcon size={16} /></span>
               <div className="hg-upd-strip-copy">
-                <div className="hg-upd-strip-title">{cached ? tr("安装包已下载就绪") : tr("支持应用内直接下载并安装")}</div>
+                <div className="hg-upd-strip-title">{cached ? tr("update.updatePackageReadyToInstall") : tr("update.inAppDownloadAndInstallSupported")}</div>
                 <div className="hg-upd-strip-sub hg-upd-tnum">
-                  {info.asset?.name ? `${info.asset.name} · ${tr("下载后自动校验完整性")}` : tr("下载后自动校验完整性")}
+                  {info.asset?.name ? `${info.asset.name} · ${tr("update.integrityVerifiedAutomaticallyAfter")}` : tr("update.integrityVerifiedAutomaticallyAfter")}
                 </div>
               </div>
             </div>
@@ -517,7 +517,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
             <div className="hg-upd-strip">
               <span className="hg-upd-strip-icon" aria-hidden="true"><UpdateDownloadIcon size={16} /></span>
               <div className="hg-upd-strip-copy">
-                <div className="hg-upd-strip-title">{tr("可前往发布页下载更新")}</div>
+                <div className="hg-upd-strip-title">{tr("update.downloadTheUpdateFromTheRelease")}</div>
                 {info.asset?.name && <div className="hg-upd-strip-sub hg-upd-tnum">{info.asset.name}</div>}
               </div>
             </div>
@@ -527,7 +527,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
             <div className="hg-upd-actions">
               {desktopDone ? (
                 <Button variant="primary" onClick={onClose} disabled={checking} className="hg-upd-action-btn">
-                  {tr("完成")}
+                  {tr("common.done")}
                 </Button>
               ) : fetching ? (
                 <>
@@ -537,7 +537,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                     disabled={installing || canceling}
                     className="hg-upd-action-btn"
                   >
-                    {canceling ? tr("正在取消…") : tr("取消下载")}
+                    {canceling ? tr("update.canceling") : tr("tv.cancelDownload")}
                   </Button>
                   <Button variant="primary" disabled className="hg-upd-action-btn hg-upd-tnum">
                     {busyButtonText}
@@ -551,7 +551,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                     disabled={action === "browser" || checking}
                     className="hg-upd-action-btn"
                   >
-                    {tr("稍后")}
+                    {tr("update.later")}
                   </Button>
                   {result !== "release_changed" && (
                     <Button
@@ -561,7 +561,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                       onClick={() => { setResult(""); onRecheck(); }}
                       className="hg-upd-action-btn"
                     >
-                      {checking ? tr("检查中…") : tr("重新检查")}
+                      {checking ? tr("update.checking") : tr("tv.checkAgain")}
                     </Button>
                   )}
                 </>
@@ -573,7 +573,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                     disabled={action === "browser" || checking}
                     className="hg-upd-action-btn"
                   >
-                    {result === "launched" ? tr("完成") : tr("稍后")}
+                    {result === "launched" ? tr("common.done") : tr("update.later")}
                   </Button>
                   <Button
                     variant="primary"
@@ -598,7 +598,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                     onClick={() => { setResult(""); onRecheck(); }}
                   >
                     <IRefresh size={13} />
-                    <span>{checking ? tr("检查中…") : tr("重新检查")}</span>
+                    <span>{checking ? tr("update.checking") : tr("tv.checkAgain")}</span>
                   </button>
                   <span className="hg-upd-utility-sep" aria-hidden="true">·</span>
                 </>
@@ -610,7 +610,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                 onClick={() => void copyReleaseUrl()}
               >
                 <ILink size={13} />
-                <span>{tr("复制发布页地址")}</span>
+                <span>{tr("update.copyReleaseUrl")}</span>
               </button>
             </div>
           </footer>
@@ -635,10 +635,10 @@ export default function UpdateDialogHost() {
       const next = await checkAppUpdate();
       if (!next.has_update) {
         closeAppUpdateDialog();
-        toast(tr("已是最新版本 v{0}", next.current), "ok");
+        toast(tr("update.alreadyOnLatestVersionV", next.current), "ok");
       }
     } catch {
-      toast(tr("检查更新失败"), "info");
+      toast(tr("update.updateCheckFailed"), "info");
     } finally {
       checkingRef.current = false;
       setChecking(false);

@@ -45,14 +45,14 @@ try {
         htmlLang: "ja",
         dir: "ltr",
         tier: "community",
-        packVersion: "1.0.0",
+        packVersion: "2.0.0",
         author: "@community",
         translatedKeys: 1200,
         totalKeys: 1500,
         coverage: 80,
         sizeBytes: 52000,
         fileSha256: "c".repeat(64),
-        asset: "ja.cccccccc.json",
+        asset: "ja.v2.cccccccc.json",
       },
     ],
   });
@@ -64,17 +64,17 @@ try {
     window.__I18N_FIXTURE__ = {
       packPayloads: {
         ja: {
-          schemaVersion: "hghubx-i18n-pack/v1",
+          schemaVersion: "hghubx-i18n-pack/v2",
           locale: "ja",
           name: "Japanese",
           nativeName: "日本語",
           htmlLang: "ja",
           dir: "ltr",
-          packVersion: "1.0.0",
+          packVersion: "2.0.0",
           author: "@community",
           messages: {
-            "设置": "設定（日本語）",
-            "语言": "言語",
+            "nav.settings": "設定（日本語）",
+            "settings.language.title": "言語",
           },
         },
       },

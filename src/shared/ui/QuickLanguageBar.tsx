@@ -120,7 +120,7 @@ function DownloadProgressBadge({ task }: { task: DownloadTaskState }) {
     return (
       <span className="qlb-dl-pill">
         <span className="qlb-spinner" aria-hidden="true" />
-        <span>{tr("校验中…")}</span>
+        <span>{tr("i18n.verifying")}</span>
       </span>
     );
   }
@@ -134,7 +134,7 @@ function DownloadProgressBadge({ task }: { task: DownloadTaskState }) {
           style={clamped === null ? undefined : { width: `${clamped}%` }}
         />
       </span>
-      <span>{clamped === null ? tr("下载中…") : `${clamped}%`}</span>
+      <span>{clamped === null ? tr("i18n.downloading") : `${clamped}%`}</span>
     </span>
   );
 }
@@ -273,7 +273,7 @@ export default function QuickLanguageBar({
       await setLocale(meta.code);
       closePopover(true);
     } catch (err) {
-      setSwitchError(err instanceof Error && err.message ? err.message : tr("切换语言失败"));
+      setSwitchError(err instanceof Error && err.message ? err.message : tr("i18n.failedToSwitchLanguage"));
     }
   };
 
@@ -284,7 +284,7 @@ export default function QuickLanguageBar({
       const ok = await downloadAndApplyLocale(localeCode);
       if (ok) closePopover(true);
     } catch (err) {
-      setSwitchError(err instanceof Error && err.message ? err.message : tr("下载失败，点击重试"));
+      setSwitchError(err instanceof Error && err.message ? err.message : tr("i18n.downloadFailedTapToRetry"));
     }
   };
 
@@ -383,8 +383,8 @@ export default function QuickLanguageBar({
             <button
               type="button"
               className="qlb-dismiss"
-              aria-label={tr("收起语言快捷切换")}
-              title={tr("收起语言快捷切换")}
+              aria-label={tr("i18n.hideQuickLanguageSwitcher")}
+              title={tr("i18n.hideQuickLanguageSwitcher")}
               data-lang-dismiss=""
               data-tv-focus={isTvSurface ? "qlb-dismiss" : undefined}
               onClick={() => {
@@ -423,7 +423,7 @@ export default function QuickLanguageBar({
             {missingCode && (
               <div className="qlb-restore-row">
                 <div className="qlb-restore-copy">
-                  <span className="qlb-restore-title">{tr("恢复上次语言")}</span>
+                  <span className="qlb-restore-title">{tr("i18n.restorePreviousLanguage")}</span>
                   <span className="qlb-restore-sub">{missingLabel}</span>
                 </div>
                 {missingTask && isDownloadActive(missingTask) ? (
@@ -434,17 +434,17 @@ export default function QuickLanguageBar({
                     className="qlb-action-btn"
                     data-tv-focus={isTvSurface ? "qlb-restore" : undefined}
                     disabled={missingBusy}
-                    aria-label={tr("恢复 {0}", missingLabel)}
+                    aria-label={tr("i18n.restoreWithValue", missingLabel)}
                     onClick={() => void handleDownloadAndApply(missingCode)}
                   >
-                    {missingBusy ? tr("下载中…") : tr("恢复")}
+                    {missingBusy ? tr("i18n.downloading") : tr("i18n.restore")}
                   </button>
                 )}
               </div>
             )}
 
             <div className="qlb-group-head">
-              <span>{tr("已安装")}</span>
+              <span>{tr("i18n.installed")}</span>
               <span className="qlb-count">{catalog.installed.length}</span>
             </div>
 
@@ -474,7 +474,7 @@ export default function QuickLanguageBar({
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
                       <span>{englishName}</span>
-                      {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("推荐")}</span>}
+                      {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("common.recommended")}</span>}
                     </span>
                     {subParts.length > 0 && (
                       <span className="qlb-item-sub">{subParts.join(" · ")}</span>
@@ -485,7 +485,7 @@ export default function QuickLanguageBar({
                     {isCurrent && (
                       <span className="qlb-badge qlb-badge-active">
                         <ICheck size={12} />
-                        <span>{tr("当前")}</span>
+                        <span>{tr("i18n.active")}</span>
                       </span>
                     )}
                   </span>
@@ -494,14 +494,14 @@ export default function QuickLanguageBar({
             })}
 
             <div className="qlb-group-head is-second">
-              <span>{tr("更多官方语言包")}</span>
+              <span>{tr("i18n.moreOfficialPacks")}</span>
               <span className="qlb-group-tools">
                 {catalog.registry && <span className="qlb-count">{downloadable.length}</span>}
                 <button
                   type="button"
                   className="qlb-icon-btn"
-                  aria-label={tr("刷新语言列表")}
-                  title={tr("刷新")}
+                  aria-label={tr("i18n.refreshLanguageList")}
+                  title={tr("common.refresh")}
                   disabled={catalog.registryStatus === "loading"}
                   data-tv-focus={isTvSurface ? "qlb-refresh" : undefined}
                   onClick={() => void refreshLocaleRegistry(true)}
@@ -514,14 +514,14 @@ export default function QuickLanguageBar({
             {catalog.registryStatus === "loading" && !catalog.registry && (
               <div className="qlb-state-row" role="status">
                 <span className="qlb-spinner" aria-hidden="true" />
-                <span>{tr("正在加载…")}</span>
+                <span>{tr("common.loadingPending")}</span>
               </div>
             )}
 
             {catalog.registryStatus === "error" && (
               <div className="qlb-error-box" role="alert">
                 <span className="qlb-error-text">
-                  {catalog.registryError || tr("语言列表加载失败")}
+                  {catalog.registryError || tr("i18n.failedToLoadLanguageList")}
                 </span>
                 <button
                   type="button"
@@ -529,14 +529,14 @@ export default function QuickLanguageBar({
                   data-tv-focus={isTvSurface ? "qlb-retry" : undefined}
                   onClick={() => void refreshLocaleRegistry(true)}
                 >
-                  {tr("重试")}
+                  {tr("common.retry")}
                 </button>
               </div>
             )}
 
             {catalog.registry && catalog.registryStatus !== "error" && downloadable.length === 0 && (
               <div className="qlb-state-row" role="status">
-                <span>{tr("暂无更多可下载语言包")}</span>
+                <span>{tr("i18n.noMorePacks")}</span>
               </div>
             )}
 
@@ -562,7 +562,7 @@ export default function QuickLanguageBar({
                   className="qlb-item"
                   disabled={active}
                   aria-busy={active || undefined}
-                  aria-label={tr("下载 {0}", formatLocaleOptionSummary(pack))}
+                  aria-label={tr("i18n.downloadWithValue", formatLocaleOptionSummary(pack))}
                   data-qlb-locale={pack.locale}
                   data-tv-focus={isTvSurface ? `qlb-pack-${pack.locale}` : undefined}
                   onClick={() => void handleDownloadAndApply(pack.locale)}
@@ -571,12 +571,12 @@ export default function QuickLanguageBar({
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
                       <span>{englishName}</span>
-                      {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("推荐")}</span>}
+                      {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("common.recommended")}</span>}
                       {hasPartial && <span className="qlb-badge qlb-badge-cov">{pack.coverage}%</span>}
                     </span>
                     {failed ? (
                       <span className="qlb-item-err" role="alert">
-                        {task.error || tr("下载失败，点击重试")}
+                        {task.error || tr("i18n.downloadFailedTapToRetry")}
                       </span>
                     ) : subParts.length > 0 ? (
                       <span className="qlb-item-sub">{subParts.join(" · ")}</span>

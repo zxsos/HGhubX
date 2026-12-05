@@ -19,9 +19,9 @@ export async function applyTvSyncEnvelope(env: TvSyncEnvelope): Promise<string> 
       postFavs: sync.postFavs,
       history: sync.history,
     }, source?.id);
-    if (lib.favs > 0) parts.push(tr("{0} 部收藏", lib.favs));
-    if (lib.postFavs > 0) parts.push(tr("{0} 条帖子收藏", lib.postFavs));
-    if (lib.history > 0) parts.push(tr("{0} 条记录", lib.history));
+    if (lib.favs > 0) parts.push(tr("tv.favorites", lib.favs));
+    if (lib.postFavs > 0) parts.push(tr("tv.savedPosts", lib.postFavs));
+    if (lib.history > 0) parts.push(tr("tv.historyItems", lib.history));
   }
 
   let prefsApplied = false;
@@ -46,6 +46,6 @@ export async function applyTvSyncEnvelope(env: TvSyncEnvelope): Promise<string> 
     prefsApplied = true;
   }
 
-  if (prefsApplied) parts.push(tr("偏好设置"));
-  return parts.length ? tr("已同步：{0}", parts.join(" · ")) : tr("已接收同步");
+  if (prefsApplied) parts.push(tr("tv.preferences"));
+  return parts.length ? tr("tv.synced", parts.join(" · ")) : tr("tv.syncReceived");
 }

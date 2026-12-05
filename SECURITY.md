@@ -46,11 +46,11 @@ HGhubX 仅针对以下最新正式发布渠道提供安全修复：
    - Android／TV 应用内 APK 下载来源限制、SHA-256 校验、签名校验或 `FileProvider` 边界绕过。
    - 相关契约见 [构建与发布](docs/subsystems/build-release.md) 与 [平台壳](docs/subsystems/platform-shells.md)。
 5. **官方可下载语言包五层供应链防护**
-   - **层 1 · PR 路径硬隔离**：`.github/workflows/i18n-packs-check.yml`（只读权限 `contents: read`）先以纯 `git diff --name-only` 拦截任何夹带 `i18n/packs/<locale>.json` 之外文件的外部翻译 PR（不运行 `pnpm install`）；
+   - **层 1 · PR 路径硬隔离**：`.github/workflows/i18n-packs-check.yml`（只读权限 `contents: read`）先以纯 `git diff --name-only` 拦截任何夹带 `i18n/packs/<locale>.json` 之外文件或触碰统一基准模板 `i18n/packs/zh-CN.json` 的外部翻译 PR（不运行 `pnpm install`）；
    - **层 2 · 受信任基准分支执行隔离**：通过路径检查后仅检出受信任 `github.base_ref` 安装依赖并运行校验脚本，通过 `git show` 导出 PR 语言包至临时目录送检，绝不执行 PR 分支代码或锁文件；
-   - **层 3 · 静态防投毒／换皮扫描**：校验 9 字段 Schema（`hghubx-i18n-pack/v1`）、无 BOM UTF-8、≤ `512 KB`、无重复键与原型污染键、增量未知键拦截、NFKC 规范化防全角 URL／裸域／协议绕过、`HGhubX` 品牌与 `PolyForm Noncommercial 1.0.0` 许可条款保护、脚本注入与控制／BiDi 欺骗字符拦截、占位符严格匹配及纯壳黑名单扫描；
-   - **层 4 · 维护者审阅合并与受控发布**：经 `.github/CODEOWNERS`（`/i18n/ @zxsos`）审阅合并 `main` 后，由受保护环境 `i18n-packs-publish` 内的 `Publish i18n Packs` 工作流按源字节 1:1 发布内容寻址包 `<locale>.<sha8>.json`、`registry.json`（不放任意 URL）、可选 Ed25519 签名 `registry.json.sig` 与 `SHA256SUMS.txt`；
-   - **层 5 · 客户端单一官方信任根与零第三方导入**：[`src-tauri/src/i18n_packs/`](src-tauri/src/i18n_packs/mod.rs) 仅从 `zxsos/HGhubX` Release `i18n-packs` 拼装下载地址，**刻意不提供第三方本地文件或任意 URL 语言包导入接口**；配置 `TRUSTED_KEYS` 后强制验证 `registry.json.sig`（`ring::signature::ED25519`）与单调递增 `revision` 防回滚；在 `TRUSTED_KEYS` 为空的引导期强制双轨策略——`registry.json` 仅直连官方 `github.com`（仅放行 `release-assets.githubusercontent.com`／`objects.githubusercontent.com` HTTPS 重定向，禁用镜像），加速镜像仅用于下载已由 `fileSha256` 锁定的包文件；落盘与读取均强校验体积、Schema 与 `installed.json` 索引中的 `fileSha256`。
+   - **层 3 · 静态防投毒／换皮扫描**：校验 9 字段 Schema（`hghubx-i18n-pack/v2`）、无 BOM UTF-8、≤ `512 KB`、点分语义键格式与统一基准模板 `zh-CN.json` 对齐、无重复键与原型污染键、未知键拦截、NFKC 规范化防全角 URL／裸域／协议绕过、`HGhubX` 品牌与 `PolyForm Noncommercial 1.0.0` 许可条款保护、脚本注入与控制／BiDi 欺骗字符拦截、占位符严格匹配及纯壳黑名单扫描；
+   - **层 4 · 维护者审阅合并与受控发布**：经 `.github/CODEOWNERS`（`/i18n/ @zxsos`）审阅合并 `main` 后，由受保护环境 `i18n-packs-publish` 内的 `Publish i18n Packs` 工作流按源字节 1:1 发布 v2 内容寻址包 `<locale>.v2.<sha8>.json`、`registry.v2.json`（不放任意 URL）、可选 Ed25519 签名 `registry.v2.json.sig`、`template.v2.json` 与 `SHA256SUMS.v2.txt`（不触碰共存的历史 v1 资产）；
+   - **层 5 · 客户端单一官方信任根与零第三方导入**：[`src-tauri/src/i18n_packs/`](src-tauri/src/i18n_packs/mod.rs) 仅从 `zxsos/HGhubX` Release `i18n-packs` 拼装下载地址，**刻意不提供第三方本地文件或任意 URL 语言包导入接口**；配置 `TRUSTED_KEYS` 后强制验证 `registry.v2.json.sig`（`ring::signature::ED25519`）与单调递增 `revision` 防回滚；在 `TRUSTED_KEYS` 为空的引导期强制双轨策略——`registry.v2.json` 仅直连官方 `github.com`（仅放行 `release-assets.githubusercontent.com`／`objects.githubusercontent.com` HTTPS 重定向，禁用镜像），加速镜像仅用于下载已由 `fileSha256` 锁定的 v2 包文件；落盘与读取隔离于 `<app_data_dir>/i18n/v2/`，均强校验体积、`hghubx-i18n-pack/v2` 语义键 Schema 与 `installed.json` 索引中的 `fileSha256`。
    - 相关契约见 [存储与偏好](docs/subsystems/storage-and-preferences.md) 与 [构建与发布](docs/subsystems/build-release.md)。
 
 ## 不在范围内

@@ -31,7 +31,7 @@ import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
-import { formatLocaleOptionSummary, tr, useLocaleCatalog } from "../../shared/i18n";
+import { formatLocaleOptionSummary, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
@@ -47,10 +47,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
   const startupTabs = ([
-    ...(capabilities.home ? [["home", tr("首页")] as const] : []),
-    ...(capabilities.search ? [["search", tr("搜索")] as const] : []),
-    ...(canCategory ? [["category", tr("分类")] as const] : []),
-    ["profile", tr("我的")] as const,
+    ...(capabilities.home ? [["home", tr("nav.home")] as const] : []),
+    ...(capabilities.search ? [["search", tr("common.search")] as const] : []),
+    ...(canCategory ? [["category", tr("nav.categories")] as const] : []),
+    ["profile", tr("nav.profile")] as const,
   ]);
   const [about, setAbout] = useState(false);
   const [agreementOpen, setAgreementOpen] = useState(false);
@@ -108,11 +108,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
   useEffect(() => { void initPlaybackLog(); }, []);
 
-  const readLine = () => { api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("线路读取失败，点击重新选择"))); };
+  const readLine = () => { api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo"))); };
   const readSource = () => {
     api.sourceState().then((s) => {
       const active = s.sources.find((x) => x.active);
-      setSourceHint(active ? `${active.name} v${active.version}` : tr("未设置"));
+      setSourceHint(active ? `${active.name} v${active.version}` : tr("common.notSet"));
     }).catch(() => setSourceHint(""));
   };
   const refreshPeers = () => {
@@ -130,7 +130,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     return bytes > 0 ? "< 1 KB" : "0 KB";
   };
   const formatCacheLimitLabel = (mb: number) =>
-    mb === 0 ? tr("无上限") : mb >= 1024 && mb % 1024 === 0 ? `${mb / 1024} GB` : `${mb} MB`;
+    mb === 0 ? tr("settings.unlimited") : mb >= 1024 && mb % 1024 === 0 ? `${mb / 1024} GB` : `${mb} MB`;
   const cacheLimitMb = cacheInfo
     ? (cacheInfo.unlimited || cacheInfo.limitMb === 0 ? 0 : (cacheInfo.limitMb ?? Math.round(cacheInfo.limitBytes / (1024 * 1024))))
     : 128;
@@ -149,38 +149,38 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   }, [capabilities.lines]);
 
   const showBack = isMobile || stack.length > 1;
-  const themeSummary = themePreference === "system" ? tr("跟随") : theme === "dark" ? tr("深色") : tr("浅色");
+  const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
   const generalSummary = [themeSummary, startupTabLabel].filter(Boolean).join(" · ");
   const languageSummary = formatLocaleOptionSummary(localeCatalog.activeMeta);
   const playbackSummary = [
-    preferHevc && tr("优先高清"),
-    skipIntroSecs > 0 && tr("片头 {0}秒", skipIntroSecs),
-    skipOutroSecs > 0 && tr("片尾 {0}秒", skipOutroSecs),
+    preferHevc && tr("feed.preferHd"),
+    skipIntroSecs > 0 && tr("settings.introS", skipIntroSecs),
+    skipOutroSecs > 0 && tr("settings.outroS", skipOutroSecs),
   ].filter(Boolean).join(" · ");
   const contentSummary = contentPrefs.paused
-    ? tr("屏蔽已暂停")
+    ? tr("settings.blockingPaused")
     : contentPrefs.blockedTags.length > 0
-      ? tr("已屏蔽 {0} 个标签", contentPrefs.blockedTags.length)
-      : tr("未设置屏蔽");
+      ? tr("settings.blockedTags", contentPrefs.blockedTags.length)
+      : tr("settings.noBlockedTags");
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
-    : tr("{0} 部收藏 · {1} 条观看记录", favs.length, history.length);
+    : tr("settings.favoritesWatchHistoryItems", favs.length, history.length);
   const sourceSummary = [
-    sourceHint || tr("未设置"),
-    isMobile && pairedCount > 0 ? tr("已配对 {0} 台", pairedCount) : "",
+    sourceHint || tr("common.notSet"),
+    isMobile && pairedCount > 0 ? tr("settings.paired", pairedCount) : "",
   ].filter(Boolean).join(" · ");
   const networkSummary = [
     capabilities.lines && lineBase ? hostOf(lineBase) : "",
-    strictSecurityReady && !strictSecurity ? tr("兼容模式") : "",
-  ].filter(Boolean).join(" · ") || (strictSecurityReady ? tr("严格安全模式") : undefined);
+    strictSecurityReady && !strictSecurity ? tr("settings.compatibilityMode") : "",
+  ].filter(Boolean).join(" · ") || (strictSecurityReady ? tr("settings.strictSecurityMode") : undefined);
   const logLimitMb = playbackLog.unlimited || playbackLog.limitMb === 0 ? 0 : playbackLog.limitMb;
   const logUnlimited = logLimitMb === 0;
   const diagSummary = playbackLog.ready && playbackLog.usedBytes > 0
-    ? `${playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志")} · ${formatLogSize(playbackLog.usedBytes)}`
-    : (playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志"));
-  const aboutSummary = appUpdate?.has_update ? tr("发现新版本 v{0}", appUpdate.latest) : `v${APP_VERSION}`;
-  const controlsSummary = hiddenPlaybackButtons.length > 0 ? tr("已隐藏 {0} 个", hiddenPlaybackButtons.length) : tr("全部显示");
+    ? `${playbackLog.enabled ? tr("settings.detailedLogsOn") : tr("settings.basicLogsOnly")} · ${formatLogSize(playbackLog.usedBytes)}`
+    : (playbackLog.enabled ? tr("settings.detailedLogsOn") : tr("settings.basicLogsOnly"));
+  const aboutSummary = appUpdate?.has_update ? tr("common.newVersionV", appUpdate.latest) : `v${APP_VERSION}`;
+  const controlsSummary = hiddenPlaybackButtons.length > 0 ? tr("settings.hidden", hiddenPlaybackButtons.length) : tr("settings.allShown");
 
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
@@ -319,14 +319,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
       {showBack ? (
         <div data-settings-header className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
           <div className={`ios-subpage-bar ${columnClass}`}>
-            <Button onClick={onBack} aria-label={tr("返回")} className="ios-nav-btn"><IBack size={20} /></Button>
-            <h1 className="text-[17px] font-bold text-on">{tr("设置")}</h1>
+            <Button onClick={onBack} aria-label={tr("common.back")} className="ios-nav-btn"><IBack size={20} /></Button>
+            <h1 className="text-[17px] font-bold text-on">{tr("nav.settings")}</h1>
           </div>
         </div>
       ) : (
         <div data-settings-header className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
           <div className={columnClass}>
-            <h1 className="ios-page-title text-on">{tr("设置")}</h1>
+            <h1 className="ios-page-title text-on">{tr("nav.settings")}</h1>
           </div>
         </div>
       )}
@@ -337,15 +337,15 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               ref={searchInputRef}
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder={tr("搜索设置…")}
-              ariaLabel={tr("搜索设置")}
-              clearLabel={tr("清空搜索")}
+              placeholder={tr("settings.searchSettingsPending")}
+              ariaLabel={tr("settings.searchSettings")}
+              clearLabel={tr("common.clearSearch")}
               data-settings-search=""
             />
           </div>
           <div className={`ios-settings-layout ${showRail ? "has-rail" : ""}`}>
             {showRail && (
-              <nav aria-label={tr("设置分组")} data-settings-rail="" className="ios-settings-rail">
+              <nav aria-label={tr("settings.settingsSections")} data-settings-rail="" className="ios-settings-rail">
                 {visibleGroups.map((group) => (
                   <Button
                     key={group}
@@ -366,8 +366,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               {searchActive && visibleGroups.length === 0 ? (
                 <Empty
                   icon={<ISearch size={24} />}
-                  title={tr("未找到匹配的设置项")}
-                  action={tr("清空搜索")}
+                  title={tr("settings.noMatchingSettingsFound")}
+                  action={tr("common.clearSearch")}
                   onAction={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}
                 />
               ) : <>
@@ -375,13 +375,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <div className="ios-appearance-row items-center">
               <span className="ios-setting-icon">{themePreference === "system" ? <IRefresh size={16} /> : theme === "dark" ? <IMoon size={16} /> : <ISun size={16} />}</span>
               <div className="flex-1">
-                <div className="text-[14px] text-on">{tr("外观模式")}</div>
+                <div className="text-[14px] text-on">{tr("settings.appearanceMode")}</div>
                 {themePreference === "system" && (
-                  <div className="text-[12px] text-mut">{tr("跟随系统（当前{0}）", theme === "dark" ? tr("深色") : tr("浅色"))}</div>
+                  <div className="text-[12px] text-mut">{tr("settings.systemCurrently", theme === "dark" ? tr("settings.dark") : tr("settings.light"))}</div>
                 )}
               </div>
-              <SegmentedControl className="ios-appearance-picker" aria-label={tr("外观模式")} activeIndex={(["system", "light", "dark"] as const).indexOf(themePreference)}>
-                {([['system', tr("跟随")], ['light', tr("浅色")], ['dark', tr("深色")]] as const).map(([value, label]) => (
+              <SegmentedControl className="ios-appearance-picker" aria-label={tr("settings.appearanceMode")} activeIndex={(["system", "light", "dark"] as const).indexOf(themePreference)}>
+                {([['system', tr("settings.auto")], ['light', tr("settings.light")], ['dark', tr("settings.dark")]] as const).map(([value, label]) => (
                   <Button key={value} type="button" aria-pressed={themePreference === value}
                     onClick={() => setTheme(value)}>
                     {label}
@@ -392,11 +392,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("按键震动反馈")}</div>
-                <div className="text-[12px] text-mut">{tr("点击按键与手势操作时的触感反馈强度")}</div>
+                <div className="text-[14px] text-on">{tr("settings.hapticFeedback")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.vibrationStrengthForButtonTapsAnd")}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("按键震动反馈")} activeIndex={HAPTIC_LEVELS.indexOf(hapticLevel)}>
-                {([["off", tr("关")], ["light", tr("轻")], ["medium", tr("中")], ["strong", tr("强")]] as readonly [HapticLevel, string][]).map(([level, label]) => (
+              <SegmentedControl className="w-full" aria-label={tr("settings.hapticFeedback")} activeIndex={HAPTIC_LEVELS.indexOf(hapticLevel)}>
+                {([["off", tr("common.off")], ["light", tr("settings.light2")], ["medium", tr("settings.medium")], ["strong", tr("player.strong")]] as readonly [HapticLevel, string][]).map(([level, label]) => (
                   <Button key={level} type="button" data-no-haptic aria-pressed={hapticLevel === level}
                     onClick={() => {
                       setHapticLevel(level);
@@ -410,9 +410,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IHome size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("启动时打开的页面")}</div>
+                <div className="text-[14px] text-on">{tr("settings.startupPage")}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("启动时打开的页面")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
+              <SegmentedControl className="w-full" aria-label={tr("settings.startupPage")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
                 {startupTabs.map(([value, label]) => (
                   <Button key={value} type="button" aria-pressed={startupTab === value} onClick={() => setStartupTab(value)}>{label}</Button>
                 ))}
@@ -428,44 +428,44 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVolMute size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("启动时静音")}</div>
-                <div className="text-[12px] text-mut">{tr("默认开启，每次启动均静音；关闭后记住上次静音状态。下次启动生效。")}</div>
+                <div className="text-[14px] text-on">{tr("settings.muteOnStartup")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.enabledByDefaultSoEveryLaunch")}</div>
               </div>
-              <Toggle desktop on={muteOnStartup} onChange={setMuteOnStartup} label={tr("启动时静音")} />
+              <Toggle desktop on={muteOnStartup} onChange={setMuteOnStartup} label={tr("settings.muteOnStartup")} />
             </div>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("优先高清")}</div>
-                <div className="text-[12px] text-mut">{tr("有高清就用 HEVC，播不了会自动切回标准")}</div>
+                <div className="text-[14px] text-on">{tr("feed.preferHd")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.useHevcWhenAvailableAndAutomatically")}</div>
               </div>
-              <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("优先高清")} />
+              <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("feed.preferHd")} />
             </div>
             {isPictureEnhanceSupported() && <PictureEnhanceSetting />}
             {isAmbientGlowSupported() && <div className="ios-settings-row">
               <span className="ios-setting-icon"><ISun size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("微光效果")}</div>
-                <div className="text-[12px] text-mut">{tr("画面颜色会轻微扩散到黑边，关闭可省电")}</div>
+                <div className="text-[14px] text-on">{tr("settings.ambientGlow")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.softlyExtendsVideoColorsIntoBlack")}</div>
               </div>
-              <Toggle desktop on={ambientGlow} onChange={setAmbientGlow} label={tr("微光效果")} />
+              <Toggle desktop on={ambientGlow} onChange={setAmbientGlow} label={tr("settings.ambientGlow")} />
             </div>}
             {isBalanceVolumeSupported() && <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVol size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("平衡音量")}</div>
-                <div className="text-[12px] text-mut">{tr("自动压低突然变大的音效，让台词更稳；音乐和现场内容可能被轻微压缩")}</div>
+                <div className="text-[14px] text-on">{tr("settings.balanceVolume")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.lowersSuddenLoudEffectsToKeep")}</div>
               </div>
-              <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("平衡音量")} />
+              <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("settings.balanceVolume")} />
             </div>}
             <SkipIntroOutroSetting />
             {isMobile && (
               <div className="ios-settings-row">
                 <span className="ios-setting-icon"><IMoon size={16} /></span>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("OLED 防烧屏")}</div>
+                  <div className="text-[14px] text-on">{tr("settings.oledBurnInProtection")}</div>
                 </div>
-                <Toggle desktop on={oledGuard} onChange={setOledGuard} label={tr("OLED 防烧屏")} />
+                <Toggle desktop on={oledGuard} onChange={setOledGuard} label={tr("settings.oledBurnInProtection")} />
               </div>
             )}
             <IdleControlsSetting />
@@ -479,8 +479,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("视频源")}</div>
-                <div className="text-[12px] text-mut truncate">{sourceHint || tr("未设置")}</div>
+                <div className="text-[14px] text-on">{tr("nav.sources")}</div>
+                <div className="text-[12px] text-mut truncate">{sourceHint || tr("common.notSet")}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
@@ -488,8 +488,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <Button onClick={() => setQrOpen(true)} className="ios-settings-row text-left pressable">
                 <span className="ios-setting-icon"><IScan size={16} /></span>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("连接 TV")}</div>
-                  {pairedCount > 0 && <div className="text-[12px] text-mut">{tr("已配对 {0} 台", pairedCount)}</div>}
+                  <div className="text-[14px] text-on">{tr("settings.connectTv")}</div>
+                  {pairedCount > 0 && <div className="text-[12px] text-mut">{tr("settings.paired", pairedCount)}</div>}
                 </div>
                 <IChevR size={15} className="text-mut" />
               </Button>
@@ -501,8 +501,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
                 <span className="ios-setting-icon"><IBoltF size={16} /></span>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("播放线路")}</div>
-                  <div className="text-[12px] text-mut truncate">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("未设置") : tr("读取中…"))}</div>
+                  <div className="text-[14px] text-on">{tr("settings.playbackLine")}</div>
+                  <div className="text-[12px] text-mut truncate">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("common.notSet") : tr("network.loading"))}</div>
                 </div>
                 <IChevR size={15} className="text-mut" />
               </Button>
@@ -511,13 +511,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <div className="ios-settings-row">
                 <span className="ios-setting-icon"><IRefresh size={15} /></span>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("自动选择线路")}</div>
-                  <div className="text-[12px] text-mut">{tr("默认线路不可用时检测备选线路；关闭后保留手动选择")}</div>
+                  <div className="text-[14px] text-on">{tr("settings.autoLineSelection")}</div>
+                  <div className="text-[12px] text-mut">{tr("settings.probeAlternativeLinesWhenDefaultIs")}</div>
                 </div>
-                <Toggle desktop label={tr("自动选择线路")} on={autoLineOn} onChange={(on) => {
-                  void setAutoLine(on).catch(() => toast(tr("自动选线暂停失败，请重试"), "info"));
+                <Toggle desktop label={tr("settings.autoLineSelection")} on={autoLineOn} onChange={(on) => {
+                  void setAutoLine(on).catch(() => toast(tr("settings.failedToPauseAutoLineSelection"), "info"));
                   setAutoLineOn(on);
-                  toast(on ? tr("已开启自动选择线路") : tr("已关闭自动选线，可手动选择播放线路"), "info");
+                  toast(on ? tr("settings.autoLineSelectionEnabled") : tr("settings.autoLineSelectionDisabledChooseA"), "info");
                 }} />
               </div>
             )}
@@ -525,11 +525,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><ILockF size={15} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("严格安全模式")}</div>
+                <div className="text-[14px] text-on">{tr("settings.strictSecurityMode")}</div>
                 <div className="text-[12px] text-mut">
                   {strictSecurityReady && !strictSecurity
-                    ? tr("当前为兼容模式，可重新开启保护")
-                    : tr("为外部内容和网络请求提供额外保护")}
+                    ? tr("settings.compatibilityModeIsActiveYouCan")
+                    : tr("settings.addsProtectionForExternalContentAnd")}
                 </div>
               </div>
               <Toggle desktop
@@ -537,10 +537,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 disabled={!strictSecurityReady || securityPending}
                 onChange={(on) => {
                   void setStrictSecurity(on).then(() => {
-                    toast(on ? tr("已开启严格安全模式") : tr("已切换为兼容模式"), "info");
-                  }).catch(() => toast(tr("安全设置保存失败，已保持原模式"), "info"));
+                    toast(on ? tr("settings.strictSecurityModeEnabled") : tr("settings.switchedToCompatibilityMode"), "info");
+                  }).catch(() => toast(tr("settings.failedToSaveSecuritySettingPrevious"), "info"));
                 }}
-                label={tr("严格安全模式")}
+                label={tr("settings.strictSecurityMode")}
               />
             </div>
           </>)}
@@ -549,19 +549,19 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeart size={16} /></span>
               <div className="flex-1">
-                <div className="text-[14px] text-on">{tr("本地片库")}</div>
-                <div className="text-[12px] text-mut">{tr("{0} 部收藏 · {1} 条观看记录", favs.length, history.length)}</div>
+                <div className="text-[14px] text-on">{tr("settings.localLibrary")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.favoritesWatchHistoryItems", favs.length, history.length)}</div>
               </div>
             </div>
             <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><ICompress size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("缓存上限")}</div>
+                <div className="text-[14px] text-on">{tr("settings.cacheLimit")}</div>
                 <div className="text-[12px] text-mut">{cacheUnlimited
-                  ? tr("当前不限制缓存大小，建议空间充足时使用")
-                  : tr("超出 {0} 后自动淘汰较早缓存", formatCacheLimitLabel(cacheLimitMb))}</div>
+                  ? tr("settings.noCacheSizeLimitRecommendedWhen")
+                  : tr("settings.evictsOldestCacheAbove", formatCacheLimitLabel(cacheLimitMb))}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("缓存上限")}
+              <SegmentedControl className="w-full" aria-label={tr("settings.cacheLimit")}
                 activeIndex={CACHE_LIMIT_TIERS.indexOf(cacheLimitMb as typeof CACHE_LIMIT_TIERS[number])}>
                 {CACHE_LIMIT_TIERS.map((mb) => (
                   <Button key={mb} type="button" disabled={cacheSavingLimit} aria-pressed={cacheLimitMb === mb}
@@ -572,10 +572,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                         .then((next) => {
                           setCacheInfo(next);
                           toast(mb === 0
-                            ? tr("缓存上限已设为无上限")
-                            : tr("缓存上限已设为 {0}", formatCacheLimitLabel(mb)), "ok");
+                            ? tr("settings.cacheLimitSetToUnlimited")
+                            : tr("settings.cacheLimitSetTo", formatCacheLimitLabel(mb)), "ok");
                         })
-                        .catch((e) => toast(e instanceof Error ? e.message : tr("保存失败，请重试"), "info"))
+                        .catch((e) => toast(e instanceof Error ? e.message : tr("settings.failedToSavePleaseRetry"), "info"))
                         .finally(() => setCacheSavingLimit(false));
                     }}>
                     {formatCacheLimitLabel(mb)}
@@ -586,14 +586,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <Button onClick={() => { setClearError(""); void readCache(); setClearOpen(true); }} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IBroom size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("清理缓存")}</div>
+                <div className="text-[14px] text-on">{tr("settings.clearCache")}</div>
                 <div className="text-[12px] text-mut">{cacheInfo && cacheInfo.usedBytes > 0
                   ? (cacheUnlimited
-                      ? tr("当前已占用 {0} · 无上限", formatCacheBytes(cacheInfo.usedBytes))
-                      : tr("当前已占用 {0} / {1}", formatCacheBytes(cacheInfo.usedBytes), formatCacheLimitLabel(cacheLimitMb)))
+                      ? tr("settings.usingUnlimited", formatCacheBytes(cacheInfo.usedBytes))
+                      : tr("settings.usingOf", formatCacheBytes(cacheInfo.usedBytes), formatCacheLimitLabel(cacheLimitMb)))
                   : (cacheUnlimited
-                      ? tr("当前无缓存占用 · 上限无上限")
-                      : tr("当前无缓存占用 · 上限 {0}", formatCacheLimitLabel(cacheLimitMb)))}</div>
+                      ? tr("settings.noCacheUsedUnlimited")
+                      : tr("settings.noCacheUsedLimit", formatCacheLimitLabel(cacheLimitMb)))}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
@@ -619,14 +619,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 const report = formatNetDiag(diag);
                 try {
                   await copyText(report);
-                  toast(tr("诊断已复制 · {0}", shortVerdict(diag)), "ok");
+                  toast(tr("settings.diagnosticsCopied", shortVerdict(diag)), "ok");
                 } catch {
                   setDiagReport(report);
-                  toast(tr("诊断已完成，复制失败，可在报告中重试"), "info");
+                  toast(tr("settings.diagnosticsFinishedCopyFailedRetryFrom"), "info");
                 }
               } catch (e) {
-                const detail = e instanceof Error ? e.message : typeof e === "string" ? e : tr("请稍后重试");
-                toast(tr("网络诊断失败：{0}", detail), "info");
+                const detail = e instanceof Error ? e.message : typeof e === "string" ? e : tr("settings.pleaseTryAgainLater");
+                toast(tr("settings.networkDiagnosticsFailed", detail), "info");
               } finally {
                 setDiagnosing(false);
                 void refreshPlaybackLogStatus();
@@ -634,33 +634,33 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             }} className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1">
-                <div className="text-[14px] text-on">{diagnosing ? tr("正在诊断…") : tr("网络诊断")}</div>
-                <div className="text-[12px] text-mut">{tr("检查连接并复制诊断报告")}</div>
+                <div className="text-[14px] text-on">{diagnosing ? tr("settings.runningDiagnostics") : tr("settings.networkDiagnostics")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.checkTheConnectionAndCopyA")}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IInfo size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("播放诊断日志")}</div>
-                <div className="text-[12px] text-mut">{tr("版本、平台、当前线路和播放失败原因始终记录；开关只额外记录拖动与缓冲细节")}</div>
+                <div className="text-[14px] text-on">{tr("settings.playbackDiagnosticLog")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.versionPlatformActiveLineAndPlayback")}</div>
                 {playbackLog.error && <div role="alert" className="text-[12px] text-danger">{playbackLog.error}</div>}
               </div>
-              <Toggle desktop label={tr("播放诊断日志")} on={playbackLog.enabled} disabled={!playbackLog.ready || playbackLog.pending}
-                onChange={(on) => { void setPlaybackLog(on).then(() => toast(on ? tr("已开启播放诊断，请复现问题") : tr("已关闭播放诊断，已有日志保留"), "ok")).catch(() => toast(tr("日志设置保存失败，请重试"), "info")); }} />
+              <Toggle desktop label={tr("settings.playbackDiagnosticLog")} on={playbackLog.enabled} disabled={!playbackLog.ready || playbackLog.pending}
+                onChange={(on) => { void setPlaybackLog(on).then(() => toast(on ? tr("settings.playbackDiagnosticsEnabledPlease") : tr("settings.playbackDiagnosticsDisabledExisting"), "ok")).catch(() => toast(tr("settings.failedToSaveLogSettingPlease"), "info")); }} />
             </div>
             <Button disabled={!playbackLog.ready || playbackLog.pending || exportingLog} onClick={async () => {
               setExportingLog(true);
               try {
-                const res = await exportPlaybackLog({ title: tr("HGhubX 诊断日志"), isMobile, platform });
+                const res = await exportPlaybackLog({ title: tr("settings.hghubxDiagnosticLog"), isMobile, platform });
                 if (res.method === "cancelled") return;
                 const size = formatLogSize(res.bytes);
-                if (res.method === "share") toast(tr("已调起分享（{0}）", size), "ok");
-                else if (res.method === "reveal") toast(tr("诊断日志已保存并打开位置（{0}）", size), "ok");
-                else if (res.path && !isMobile) toast(tr("诊断日志已保存（{0}）：{1}", size, res.path), "ok");
-                else toast(tr("诊断日志已导出（{0}）", size), "ok");
+                if (res.method === "share") toast(tr("settings.shareSheetOpened", size), "ok");
+                else if (res.method === "reveal") toast(tr("settings.diagnosticLogSavedAndRevealed", size), "ok");
+                else if (res.path && !isMobile) toast(tr("settings.diagnosticLogSaved", size, res.path), "ok");
+                else toast(tr("settings.diagnosticLogExported", size), "ok");
               } catch (e) {
-                toast((e as Error).message ? tr((e as Error).message) : tr("导出日志失败"), "info");
+                toast((e as Error).message ? trDynamic((e as Error).message) : tr("settings.failedToExportLog"), "info");
               } finally {
                 setExportingLog(false);
                 void refreshPlaybackLogStatus();
@@ -668,20 +668,20 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             }} className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><IShare size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{exportingLog ? tr("正在导出…") : tr("导出诊断日志")}</div>
-                <div className="text-[12px] text-mut">{(isMobile || platform === "harmony") ? tr("导出完整日志（含轮转与错误记录），直接调起系统分享") : tr("导出完整日志到下载目录并打开位置")}</div>
+                <div className="text-[14px] text-on">{exportingLog ? tr("settings.exporting") : tr("settings.exportDiagnosticLog")}</div>
+                <div className="text-[12px] text-mut">{(isMobile || platform === "harmony") ? tr("settings.exportFullLogsIncludingRotatedAnd") : tr("settings.exportFullLogsToDownloadsAnd")}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
             <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><ICompress size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("日志上限")}</div>
+                <div className="text-[14px] text-on">{tr("settings.logLimit")}</div>
                 <div className="text-[12px] text-mut">{logUnlimited
-                  ? tr("当前不限制日志大小，建议空间充足时使用")
-                  : tr("超出 {0} 后自动轮转旧日志", formatCacheLimitLabel(logLimitMb))}</div>
+                  ? tr("settings.noLogSizeCapBestWhen")
+                  : tr("settings.olderLogsRotateAutomaticallyPast", formatCacheLimitLabel(logLimitMb))}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("日志上限")}
+              <SegmentedControl className="w-full" aria-label={tr("settings.logLimit")}
                 activeIndex={LOG_LIMIT_TIERS.indexOf(logLimitMb as typeof LOG_LIMIT_TIERS[number])}>
                 {LOG_LIMIT_TIERS.map((mb) => (
                   <Button key={mb} type="button" disabled={!playbackLog.ready || playbackLog.pending || logSavingLimit} aria-pressed={logLimitMb === mb}
@@ -691,10 +691,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                       void setPlaybackLogLimit(mb)
                         .then(() => {
                           toast(mb === 0
-                            ? tr("日志上限已设为无上限")
-                            : tr("日志上限已设为 {0}", formatCacheLimitLabel(mb)), "ok");
+                            ? tr("settings.logLimitSetToUnlimited")
+                            : tr("settings.logLimitSetTo", formatCacheLimitLabel(mb)), "ok");
                         })
-                        .catch((e) => toast(e instanceof Error && e.message ? tr(e.message) : tr("保存失败，请重试"), "info"))
+                        .catch((e) => toast(e instanceof Error && e.message ? trDynamic(e.message) : tr("settings.failedToSavePleaseRetry"), "info"))
                         .finally(() => setLogSavingLimit(false));
                     }}>
                     {formatCacheLimitLabel(mb)}
@@ -707,18 +707,18 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><IBroom size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("清理日志")}</div>
+                <div className="text-[14px] text-on">{tr("settings.clearLogs")}</div>
                 <div className="text-[12px] text-mut">{playbackLog.usedBytes > 0
                   ? (logUnlimited
-                      ? tr("当前已占用 {0} · 无上限", formatLogSize(playbackLog.usedBytes))
-                      : tr("当前已占用 {0} / {1}", formatLogSize(playbackLog.usedBytes), formatCacheLimitLabel(logLimitMb)))
+                      ? tr("settings.usingUnlimited", formatLogSize(playbackLog.usedBytes))
+                      : tr("settings.usingOf", formatLogSize(playbackLog.usedBytes), formatCacheLimitLabel(logLimitMb)))
                   : (logUnlimited
-                      ? tr("当前无日志占用 · 上限无上限")
-                      : tr("当前无日志占用 · 上限 {0}", formatCacheLimitLabel(logLimitMb)))}</div>
+                      ? tr("settings.noLogUsageUnlimited")
+                      : tr("settings.noLogUsageLimit", formatCacheLimitLabel(logLimitMb)))}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-            {playbackLog.path && <SettingsDisclosure title={tr("查看日志保存位置")} icon={<IFileText size={16} />}>
+            {playbackLog.path && <SettingsDisclosure title={tr("settings.logStorageLocation")} icon={<IFileText size={16} />}>
               {playbackLog.path}
             </SettingsDisclosure>}
           </>)}
@@ -727,16 +727,16 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <Button onClick={() => setAbout(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IInfo size={16} /></span>
               <div className="flex-1">
-                <div className="text-[14px] text-on">{tr("关于 HGhubX")}</div>
-                <div className="text-[12px] text-mut">{tr("版本 {0} · 仅限非商业使用", APP_VERSION)}</div>
+                <div className="text-[14px] text-on">{tr("settings.aboutHghubx")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.versionNonCommercialUseOnly", APP_VERSION)}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
             <Button onClick={() => setAgreementOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILockF size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("使用条款与免责声明")}</div>
-                <div className="text-[12px] text-mut">{tr("查看完整协议与中国大陆下载传播限制")}</div>
+                <div className="text-[14px] text-on">{tr("common.termsOfUseAndDisclaimer")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.viewFullAgreementAndMainlandChina")}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
@@ -745,7 +745,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             </div>
           </div>
 
-          {isMobile && <div className="text-center text-[12px] text-dim mt-5">{tr("HGhubX {0} · {1} 客户端", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
+          {isMobile && <div className="text-center text-[12px] text-dim mt-5">{tr("account.hghubxClient", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
         </div>
       </div>
       <ScrollEdgeButtons
@@ -758,34 +758,34 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
       <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />
       {isMobile && <TvQrSyncModal open={qrOpen} initialView={pairedCount > 0 ? "hub" : "scan"} onClose={() => { setQrOpen(false); readSource(); refreshPeers(); }} onSuccess={() => { readSource(); refreshPeers(); }} />}
 
-      <Modal label={tr("使用条款与免责声明")} open={agreementOpen} onClose={() => setAgreementOpen(false)} width={680}>
+      <Modal label={tr("common.termsOfUseAndDisclaimer")} open={agreementOpen} onClose={() => setAgreementOpen(false)} width={680}>
         <div className="flex flex-col min-h-0 max-h-[78dvh]">
           <div className="shrink-0 flex items-center justify-between gap-3 p-4 border-b border-s3">
-            <h2 className="text-[17px] font-bold text-on">{tr("使用条款与免责声明")}</h2>
-            <Button className="ios-icon-button" aria-label={tr("关闭")} onClick={() => setAgreementOpen(false)}><IClose size={18} /></Button>
+            <h2 className="text-[17px] font-bold text-on">{tr("common.termsOfUseAndDisclaimer")}</h2>
+            <Button className="ios-icon-button" aria-label={tr("common.close")} onClick={() => setAgreementOpen(false)}><IClose size={18} /></Button>
           </div>
-          <div className="flex-1 min-h-0 scroll-y p-4 select-text" tabIndex={0} aria-label={tr("协议正文")}>
-            <p className="text-[12px] text-mut mb-4">{tr("协议版本 {0} · 查看协议不会更改本机确认记录", USAGE_AGREEMENT_VERSION)}</p>
+          <div className="flex-1 min-h-0 scroll-y p-4 select-text" tabIndex={0} aria-label={tr("agreement.agreementText")}>
+            <p className="text-[12px] text-mut mb-4">{tr("settings.agreementVViewingDoesNotAlter", USAGE_AGREEMENT_VERSION)}</p>
             <UsageAgreementText />
           </div>
         </div>
       </Modal>
 
-      <Modal label={tr("网络诊断报告")} open={diagReport !== null} onClose={() => setDiagReport(null)} width={520}>
+      <Modal label={tr("settings.networkDiagnosticReport")} open={diagReport !== null} onClose={() => setDiagReport(null)} width={520}>
         <div className="p-5">
-          <h2 className="text-[15px] font-bold text-on">{tr("网络诊断报告")}</h2>
-          <p className="text-[13px] text-mut mt-2">{tr("诊断已完成，自动复制未成功。可以重试复制，或在下方选择报告文字。")}</p>
-          <TextArea readOnly aria-label={tr("网络诊断报告")} value={diagReport ?? ""}
+          <h2 className="text-[15px] font-bold text-on">{tr("settings.networkDiagnosticReport")}</h2>
+          <p className="text-[13px] text-mut mt-2">{tr("settings.diagnosticsCompleteButAutoCopyFailed")}</p>
+          <TextArea readOnly aria-label={tr("settings.networkDiagnosticReport")} value={diagReport ?? ""}
             className="w-full h-64 mt-3 p-3 rounded-(--r-sm) bg-s3 text-[12px] text-on resize-none" />
           <div className="flex gap-2 mt-4">
-            <Button variant="secondary" onClick={() => setDiagReport(null)} className="flex-1 min-h-11">{tr("关闭")}</Button>
+            <Button variant="secondary" onClick={() => setDiagReport(null)} className="flex-1 min-h-11">{tr("common.close")}</Button>
             <Button variant="primary" disabled={copyingReport} onClick={async () => {
               if (diagReport === null) return;
               setCopyingReport(true);
-              try { await copyText(diagReport); toast(tr("网络诊断报告已复制"), "ok"); setDiagReport(null); }
-              catch { toast(tr("复制失败，请选择报告文字手动复制"), "info"); }
+              try { await copyText(diagReport); toast(tr("settings.networkDiagnosticReportCopied"), "ok"); setDiagReport(null); }
+              catch { toast(tr("settings.copyFailedPleaseSelectTheReport"), "info"); }
               finally { setCopyingReport(false); }
-            }} className="flex-1 min-h-11">{copyingReport ? tr("正在复制…") : tr("复制报告")}</Button>
+            }} className="flex-1 min-h-11">{copyingReport ? tr("settings.copying") : tr("settings.copyReport")}</Button>
           </div>
         </div>
       </Modal>
@@ -797,17 +797,17 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
         wide={wide}
       />
 
-      <Modal label={tr("清理缓存")} open={clearOpen} onClose={() => { if (!clearBusy.current) setClearOpen(false); }} width={330}>
+      <Modal label={tr("settings.clearCache")} open={clearOpen} onClose={() => { if (!clearBusy.current) setClearOpen(false); }} width={330}>
         <div className="p-5">
-          <div className="text-[15px] font-bold text-on">{tr("清理缓存")}</div>
+          <div className="text-[15px] font-bold text-on">{tr("settings.clearCache")}</div>
           <p className="text-[13px] text-mut leading-relaxed mt-2">
             {cacheUnlimited
-              ? tr("将彻底清理已缓存的图片、视频缓冲与网页媒体文件，释放占用空间。当前上限为无上限；登录状态、收藏、观看记录与设置均会保留。")
-              : tr("将彻底清理已缓存的图片、视频缓冲与网页媒体文件，释放占用空间。超出 {0} 时也会自动淘汰较早缓存；登录状态、收藏、观看记录与设置均会保留。", formatCacheLimitLabel(cacheLimitMb))}
+              ? tr("settings.thoroughlyClearsCachedImagesVideo")
+              : tr("settings.thoroughlyClearsCachedImagesVideoWithValue", formatCacheLimitLabel(cacheLimitMb))}
           </p>
           {clearError && <p role="alert" className="text-[13px] text-danger mt-3">{clearError}</p>}
           <div className="flex gap-2 mt-5">
-            <Button variant="secondary" disabled={clearing} onClick={() => setClearOpen(false)} className="flex-1 min-h-11">{tr("取消")}</Button>
+            <Button variant="secondary" disabled={clearing} onClick={() => setClearOpen(false)} className="flex-1 min-h-11">{tr("common.cancel")}</Button>
             <Button variant="primary" disabled={clearing} onClick={async () => {
               if (clearBusy.current) return;
               clearBusy.current = true;
@@ -819,31 +819,31 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 setClearOpen(false);
                 toast(
                   res.freedBytes && res.freedBytes > 0
-                    ? tr("缓存已清理，释放 {0}", formatCacheBytes(res.freedBytes))
-                    : tr("缓存已清理"),
+                    ? tr("settings.cacheClearedFreed", formatCacheBytes(res.freedBytes))
+                    : tr("settings.cacheCleared"),
                   "ok",
                 );
               } catch (error) {
-                setClearError(error instanceof Error ? error.message : String(error || tr("清理失败，请重试")));
+                setClearError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
               } finally { clearBusy.current = false; setClearing(false); }
             }} className="flex-1 min-h-11 font-semibold">
-              {clearing ? tr("清理中…") : tr("确定清理")}
+              {clearing ? tr("settings.clearing") : tr("settings.clearNow")}
             </Button>
           </div>
         </div>
       </Modal>
 
-      <Modal label={tr("清理日志")} open={clearLogOpen} onClose={() => { if (!clearLogBusy.current) setClearLogOpen(false); }} width={330}>
+      <Modal label={tr("settings.clearLogs")} open={clearLogOpen} onClose={() => { if (!clearLogBusy.current) setClearLogOpen(false); }} width={330}>
         <div className="p-5">
-          <div className="text-[15px] font-bold text-on">{tr("清理日志")}</div>
+          <div className="text-[15px] font-bold text-on">{tr("settings.clearLogs")}</div>
           <p className="text-[13px] text-mut leading-relaxed mt-2">
             {logUnlimited
-              ? tr("将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。当前上限为无上限；诊断开关、上限设置与账号数据均会保留。")
-              : tr("将清理本机保存的播放诊断日志、基础错误日志及临时导出文件，释放占用空间。超出 {0} 时也会自动轮转旧日志；诊断开关、上限设置与账号数据均会保留。", formatCacheLimitLabel(logLimitMb))}
+              ? tr("settings.removesLocallyStoredPlaybackDiagnostic")
+              : tr("settings.removesLocallyStoredPlaybackDiagnosticWithValue", formatCacheLimitLabel(logLimitMb))}
           </p>
           {clearLogError && <p role="alert" className="text-[13px] text-danger mt-3">{clearLogError}</p>}
           <div className="flex gap-2 mt-5">
-            <Button variant="secondary" disabled={clearingLog} onClick={() => setClearLogOpen(false)} className="flex-1 min-h-11">{tr("取消")}</Button>
+            <Button variant="secondary" disabled={clearingLog} onClick={() => setClearLogOpen(false)} className="flex-1 min-h-11">{tr("common.cancel")}</Button>
             <Button variant="primary" disabled={clearingLog} onClick={async () => {
               if (clearLogBusy.current) return;
               clearLogBusy.current = true;
@@ -853,15 +853,15 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 setClearLogOpen(false);
                 toast(
                   res.freedBytes > 0
-                    ? tr("日志已清理，释放 {0}", formatLogSize(res.freedBytes))
-                    : tr("日志已清理"),
+                    ? tr("settings.logsClearedFreed", formatLogSize(res.freedBytes))
+                    : tr("settings.logsCleared"),
                   "ok",
                 );
               } catch (error) {
-                setClearLogError(error instanceof Error ? error.message : String(error || tr("清理失败，请重试")));
+                setClearLogError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
               } finally { clearLogBusy.current = false; setClearingLog(false); }
             }} className="flex-1 min-h-11 font-semibold">
-              {clearingLog ? tr("清理中…") : tr("确定清理")}
+              {clearingLog ? tr("settings.clearing") : tr("settings.clearNow")}
             </Button>
           </div>
         </div>

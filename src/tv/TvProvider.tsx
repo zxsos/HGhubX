@@ -303,7 +303,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       await setFavorite(content, !entry?.favorite);
       await reload();
     } catch (e) {
-      setError(tr("收藏保存失败：{0}", String(e)));
+      setError(tr("tv.failedToSaveFavorite", String(e)));
       throw e;
     } finally {
       pendingFavorites.current.delete(key);
@@ -314,7 +314,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
     try {
       await saveProgress(value.content, value);
     } catch (e) {
-      setError(tr("进度保存失败：{0}", String(e)));
+      setError(tr("tv.failedToSaveProgress", String(e)));
       throw e;
     }
   }, []);

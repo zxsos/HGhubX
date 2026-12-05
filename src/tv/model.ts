@@ -38,7 +38,7 @@ export type PendingMigrationIdentity = { origin: string; user_id: number };
 /** Explicit allowlist prevents temporary playback URLs leaking into IndexedDB. */
 export function metadataOnly(content: TvContent): TvContent {
   if ((content.kind !== "video" && content.kind !== "post") || !Number.isSafeInteger(content.id) || content.id <= 0) {
-    throw new Error(tr("内容身份无效"));
+    throw new Error(tr("tv.invalidContentId"));
   }
   return {
     kind: content.kind, id: content.id,

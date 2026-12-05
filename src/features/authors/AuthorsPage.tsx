@@ -47,7 +47,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     }
     setLoading(true); setError("");
     try { accept(await loadAuthors(cacheKey, force)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : tr("作者加载失败，请重试")); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
     finally { setLoading(false); }
   }, [accept, cacheKey, canAuthors]);
 
@@ -69,7 +69,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     const finish = (loaded: AuthorItem[]) => {
       if (!alive) return;
       const byId = new Map([...known, ...loaded].map(author => [author.id, author]));
-      setFollowedAuthors(ids.map(id => byId.get(id) ?? { id, name: tr("用户 {0}", id), followers: 0 }));
+      setFollowedAuthors(ids.map(id => byId.get(id) ?? { id, name: tr("account.user", id), followers: 0 }));
     };
     if (!missing.length) { finish([]); return; }
     Promise.all(missing.map(async id => {
@@ -109,17 +109,17 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
     <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
       <div className="ios-subpage-bar">
-        <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+        <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
         <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IUserF size={18} /></span>
         <div className="flex-1 min-w-0">
-          <h1 className="text-[17px] font-bold text-on leading-tight">{tr("作者")}</h1>
-          <div className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{!canAuthors || !supported ? tr("当前视频源不支持作者目录") : loading && !authors ? tr("加载中…") : tr("{0} 位作者 · {1} 位已关注", total, follows.length)}</div>
+          <h1 className="text-[17px] font-bold text-on leading-tight">{tr("authors.authors")}</h1>
+          <div className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{!canAuthors || !supported ? tr("authors.currentSourceDoesNotSupportThe") : loading && !authors ? tr("common.loading") : tr("authors.authorsFollowed", total, follows.length)}</div>
         </div>
         {capabilities.search && (
-          <Button aria-label={tr("搜索")} onClick={() => setSearching(true)} className="ios-nav-btn"><ISearch size={18} /></Button>
+          <Button aria-label={tr("common.search")} onClick={() => setSearching(true)} className="ios-nav-btn"><ISearch size={18} /></Button>
         )}
         {canAuthors && supported && (
-          <Button aria-label={tr("刷新作者")} disabled={loading} aria-busy={loading} onClick={() => void load(true)} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
+          <Button aria-label={tr("authors.refreshAuthors")} disabled={loading} aria-busy={loading} onClick={() => void load(true)} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
         )}
       </div>
     </div>
@@ -130,44 +130,44 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
             ref={filterInputRef}
             value={filterQuery}
             onChange={setFilterQuery}
-            placeholder={tr("筛选作者…")}
-            ariaLabel={tr("筛选作者")}
-            clearLabel={tr("清空筛选")}
+            placeholder={tr("authors.filterAuthorsPending")}
+            ariaLabel={tr("authors.filterAuthors")}
+            clearLabel={tr("common.clearFilter")}
             data-authors-filter=""
           />
         </div>
       ) : null}
-      {canAuthors && supported && authors?.length && !filterActive ? <Surface data-followed-board aria-label={tr("已关注作者")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
+      {canAuthors && supported && authors?.length && !filterActive ? <Surface data-followed-board aria-label={tr("authors.followedAuthors")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
         <div className="flex items-baseline justify-between gap-2">
-          <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("已关注作者")}</h2>
-          <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("共 {0} 位", follows.length)}</span>
+          <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("authors.followedAuthors")}</h2>
+          <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("account.creators", follows.length)}</span>
         </div>
-        <p className="mt-1 text-[12px] leading-relaxed text-mut">{follows.length ? tr("长按作者可关注或取消关注") : tr("长按下方作者可关注")}</p>
+        <p className="mt-1 text-[12px] leading-relaxed text-mut">{follows.length ? tr("authors.longPressAnAuthorToFollow") : tr("authors.longPressAnAuthorBelowTo")}</p>
         {followedAuthors.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
           {followedAuthors.map(author => <AuthorChip key={author.id} author={author} followed showFollowers={false} highlight={false}
             busy={busyId === author.id} onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
         </div>}
       </Surface> : null}
       {!canAuthors || !supported ? (
-        <Empty icon={<IUserF size={26} />} title={tr("当前视频源不支持作者目录")} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.currentSourceDoesNotSupportThe")} />
       ) : loading && !authors ? (
         <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
       ) : error && !authors ? (
-        <Empty icon={<IUserF size={26} />} title={tr("作者加载失败")} sub={error} action={tr("重试")} onAction={() => void load(true)} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(true)} />
       ) : authors?.length ? (
         filterActive && filteredAuthors.length === 0 ? (
           <Empty
             icon={<IUserF size={26} />}
-            title={tr("未找到匹配的作者")}
-            action={tr("清空筛选")}
+            title={tr("authors.noMatchingAuthorsFound")}
+            action={tr("common.clearFilter")}
             onAction={() => { setFilterQuery(""); filterInputRef.current?.focus(); }}
           />
         ) : (
           <Surface data-author-list className="rounded-[22px] bg-s1 p-4 a-rise">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-[14.5px] font-bold text-on">{tr("全部作者")}</h2>
+              <h2 className="text-[14.5px] font-bold text-on">{tr("authors.allAuthors")}</h2>
               <span className="text-[12px] text-dim tabular-nums" data-author-total={total}>
-                {filterActive ? tr("{0} / {1} 位", filteredAuthors.length, authors.length) : tr("{0} 位", total)}
+                {filterActive ? tr("authors.fractionCount", filteredAuthors.length, authors.length) : tr("authors.count", total)}
               </span>
             </div>
             <div className={`mt-3 flex flex-wrap gap-2 ${wide ? "max-w-4xl" : ""}`}>
@@ -177,7 +177,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
           </Surface>
         )
       ) : (
-        <Empty icon={<IUserF size={26} />} title={tr("暂无作者")} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.noAuthorsYet")} />
       )}
       {wide && <div className="h-2" />}
     </div>
@@ -186,7 +186,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)}
         onOpenVideo={(v, list, kw) => push({
           kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id),
-          title: kw ? tr("搜索 · {0}", kw) : tr("搜索 · 作者"),
+          title: kw ? tr("common.searchWithValue", kw) : tr("authors.searchAuthors"),
         })} />
     )}
   </div>;

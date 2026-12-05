@@ -42,7 +42,7 @@ const formatClock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0")
 
 export default function PlayerControls({
   paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false, dockInset = 0,
-  visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("下一个"), swipeEp = false, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onLock, onTheater, onFullscreen, onNext, onToggleSwipe,
+  visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onLock, onTheater, onFullscreen, onNext, onToggleSwipe,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -104,11 +104,11 @@ export default function PlayerControls({
             <strong>{formatClock(seek.time)}</strong><span> / {formatClock(duration)}</span>
           </span>
         )}
-        <Input aria-label={tr("播放进度")} type="range" {...seek.inputProps} />
+        <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps} />
       </div>
 
       <div className="desktop-control-row">
-        <Button className="player-control primary-play" aria-label={paused ? tr("播放") : tr("暂停")} data-tooltip={paused ? tr("播放 Space") : tr("暂停 Space")} onClick={onToggle}>
+        <Button className="player-control primary-play" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} data-tooltip={paused ? tr("player.playSpace") : tr("player.pauseSpace")} onClick={onToggle}>
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
         </Button>
         {onNext && (
@@ -117,20 +117,20 @@ export default function PlayerControls({
           </Button>
         )}
         {onToggleSwipe && (
-          <Button className={`player-control ${swipeEp ? "is-on" : ""}`} aria-label={tr("上下划切集")} aria-pressed={swipeEp}
-            data-tooltip={swipeEp ? tr("上下划切集：开") : tr("上下划切集：关")} onClick={onToggleSwipe}>
+          <Button className={`player-control ${swipeEp ? "is-on" : ""}`} aria-label={tr("player.swipeForEpisodes")} aria-pressed={swipeEp}
+            data-tooltip={swipeEp ? tr("player.episodeSwipeOn") : tr("player.episodeSwipeOff")} onClick={onToggleSwipe}>
             <IVertSwap size={19} strokeWidth={1.7} />
           </Button>
         )}
         <span className="player-timecode"><span>{formatClock(seek.time)}</span><span className="player-time-separator">/</span>{formatClock(duration)}</span>
         <div className="player-control-spacer" />
         <div className="player-speed-slot">
-          <Button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label={tr("倍速")} aria-haspopup="menu" aria-expanded={speedOpen}
-            data-tooltip={tr("播放速度")} onClick={() => setSpeedOpen((v) => !v)}>
+          <Button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label={tr("common.speed")} aria-haspopup="menu" aria-expanded={speedOpen}
+            data-tooltip={tr("player.playbackSpeed")} onClick={() => setSpeedOpen((v) => !v)}>
             {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
           </Button>
           {speedOpen && (
-            <div className="player-speed-menu" role="menu" aria-label={tr("播放速度")} onKeyDownCapture={event => {
+            <div className="player-speed-menu" role="menu" aria-label={tr("player.playbackSpeed")} onKeyDownCapture={event => {
               const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
               const index = entries.indexOf(document.activeElement as HTMLButtonElement);
               if (event.key === "Escape") {
@@ -146,34 +146,34 @@ export default function PlayerControls({
                 entries[next]?.focus();
               }
             }}>
-              <span className="player-menu-title">{tr("播放速度")}</span>
+              <span className="player-menu-title">{tr("player.playbackSpeed")}</span>
               {PLAYBACK_RATES.map((v) => (
                 <Button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => {
                   onRate(v); setSpeedOpen(false);
                   boxRef.current?.querySelector<HTMLButtonElement>('.player-speed')?.focus();
                 }}>
-                  <span>{v === 1 ? tr("正常") : `${v}x`}</span>{rate === v && <ICheck size={14} />}
+                  <span>{v === 1 ? tr("player.normal") : `${v}x`}</span>{rate === v && <ICheck size={14} />}
                 </Button>
               ))}
             </div>
           )}
         </div>
         <div className="player-volume">
-          <Button className="player-control" aria-label={muted ? tr("开启声音") : tr("静音")} data-tooltip={tr("静音 M")} onClick={onMute}>
+          <Button className="player-control" aria-label={muted ? tr("player.unmuteAudio") : tr("common.mute")} data-tooltip={tr("player.muteM")} onClick={onMute}>
             {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
           </Button>
           <div className="player-volume-slider">
-            <Input aria-label={tr("音量")} type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
+            <Input aria-label={tr("player.volume")} type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
               style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
               onChange={(e) => onVolume(Number(e.target.value))} />
           </div>
         </div>
-        <Button className="player-control" aria-label={tr("锁定播放控制")} aria-pressed={false} data-tooltip={tr("锁定播放控制")} onClick={onLock}><ILockF size={18} /></Button>
+        <Button className="player-control" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
         {!fullscreen && onTheater && (
-          <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("影院模式")} aria-pressed={theater}
-            data-tooltip={tr("影院模式 T")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>
+          <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("feed.theaterMode")} aria-pressed={theater}
+            data-tooltip={tr("player.theaterModeT")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>
         )}
-        <Button className="player-control" aria-label={fullscreen ? tr("退出全屏") : tr("全屏")} data-tooltip={fullscreen ? tr("退出全屏 Esc") : tr("全屏 F")} onClick={onFullscreen}>
+        <Button className="player-control" aria-label={fullscreen ? tr("feed.exitFullscreen") : tr("common.fullscreen")} data-tooltip={fullscreen ? tr("player.exitFullscreenEsc") : tr("player.fullscreenF")} onClick={onFullscreen}>
           {fullscreen ? <ICompress size={19} strokeWidth={1.6} /> : <IExpand size={19} strokeWidth={1.6} />}
         </Button>
       </div>

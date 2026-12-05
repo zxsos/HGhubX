@@ -283,8 +283,8 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
         <Button
           className="scroll-edge-btn"
           data-scroll-edge="top"
-          aria-label={tr("回到顶端")}
-          title={tr("回到顶端")}
+          aria-label={tr("shared.scrollToTop")}
+          title={tr("shared.scrollToTop")}
           onClick={() => scrollToEdge("top")}
         >
           <IToTop size={18} strokeWidth={2.1} />
@@ -294,8 +294,8 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
         <Button
           className="scroll-edge-btn"
           data-scroll-edge="bottom"
-          aria-label={tr("滚到底端")}
-          title={tr("滚到底端")}
+          aria-label={tr("shared.scrollToBottom")}
+          title={tr("shared.scrollToBottom")}
           onClick={() => scrollToEdge("bottom")}
         >
           <IToBottom size={18} strokeWidth={2.1} />

@@ -773,7 +773,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setStrictSecurity = useCallback(async (on: boolean) => {
-    if (!strictSecurityReady) throw new Error(tr("安全设置尚未读取，请重新启动应用"));
+    if (!strictSecurityReady) throw new Error(tr("shared.securitySettingNotReadyYetPlease"));
     setSecurityPending(true);
     try {
       const saved = await api.securitySet(on);
@@ -809,7 +809,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const now = Date.now();
       if (now - last < 60_000) return;
       last = now;
-      pushToastItem({ msg: tr("线路全部不可用，请检查网络或代理"), icon: "info" }, 3600);
+      pushToastItem({ msg: tr("shared.allLinesUnreachableCheckYourNetwork"), icon: "info" }, 3600);
     };
     window.addEventListener("hg:line-down", onDown);
     return () => window.removeEventListener("hg:line-down", onDown);
@@ -892,7 +892,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     await accountRef.current.logout();
-    toast(tr("已退出登录"), "info");
+    toast(tr("shared.signedOut"), "info");
   }, [toast]);
 
   const setTheater = useCallback((v: boolean | ((prev: boolean) => boolean)) => {

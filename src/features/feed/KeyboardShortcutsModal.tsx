@@ -46,54 +46,54 @@ export default function KeyboardShortcutsModal({
   const playbackRows: ShortcutRow[] = [];
   if (canPlay) {
     playbackRows.push(
-      { keys: ["Space", "K"], label: tr("播放 / 暂停") },
-      { keys: ["←", "→"], label: tr("快退 / 快进 5 秒") },
-      { keys: ["[", "]"], label: tr("减速 / 加速") },
-      { keys: ["R"], label: tr("重播本集") },
-      { keys: ["M"], label: tr("静音 / 取消静音") },
+      { keys: ["Space", "K"], label: tr("feed.playPause") },
+      { keys: ["←", "→"], label: tr("feed.seek5sPlus5s") },
+      { keys: ["[", "]"], label: tr("feed.slowerFaster") },
+      { keys: ["R"], label: tr("feed.replayEpisode") },
+      { keys: ["M"], label: tr("feed.muteUnmute") },
     );
     if (isDesktop) {
-      playbackRows.push({ keys: ["Shift+↑", "Shift+↓"], label: tr("调高 / 调低音量") });
+      playbackRows.push({ keys: ["Shift+↑", "Shift+↓"], label: tr("feed.volumeUpDown") });
     }
   }
-  playbackRows.push({ keys: ["F"], label: tr("全屏 / 退出全屏") });
+  playbackRows.push({ keys: ["F"], label: tr("feed.fullscreenExitFullscreen") });
   if (isDesktop) {
-    playbackRows.push({ keys: ["T"], label: tr("影院模式") });
+    playbackRows.push({ keys: ["T"], label: tr("feed.theaterMode") });
   }
 
   const browseRows: ShortcutRow[] = [
-    { keys: ["↑", "↓"], label: tr("上一个 / 下一个") },
-    { keys: ["D"], label: kind === "post" && !hasVideoUrl ? tr("图文详情") : tr("详情面板") },
+    { keys: ["↑", "↓"], label: tr("feed.previousNext") },
+    { keys: ["D"], label: kind === "post" && !hasVideoUrl ? tr("feed.articleDetails") : tr("feed.detailsPanel") },
   ];
   if (kind === "video" && canEpisodes) {
-    browseRows.push({ keys: ["E"], label: tr("选集面板") });
+    browseRows.push({ keys: ["E"], label: tr("feed.episodesPanel2") });
   }
   if (canComments) {
-    browseRows.push({ keys: ["C"], label: tr("评论面板") });
+    browseRows.push({ keys: ["C"], label: tr("feed.commentsPanel") });
   }
   browseRows.push(
-    { keys: ["L"], label: tr("点赞") },
-    { keys: ["S"], label: tr("收藏") },
+    { keys: ["L"], label: tr("common.likes") },
+    { keys: ["S"], label: tr("common.favorites") },
   );
   if (canSearch) {
-    browseRows.push({ keys: ["/"], label: mode === "context" ? tr("页内搜索") : tr("搜索") });
+    browseRows.push({ keys: ["/"], label: mode === "context" ? tr("feed.searchInPage") : tr("common.search") });
   }
   browseRows.push(
-    { keys: ["Esc"], label: tr("关闭面板 / 返回") },
-    { keys: ["?"], label: tr("键盘快捷键") },
+    { keys: ["Esc"], label: tr("feed.closePanelBack") },
+    { keys: ["?"], label: tr("feed.keyboardShortcuts") },
   );
 
   const groups: ShortcutGroup[] = [
-    { title: tr("播放控制"), rows: playbackRows },
-    { title: tr("浏览与面板"), rows: browseRows },
+    { title: tr("feed.playbackControls"), rows: playbackRows },
+    { title: tr("feed.browseAndPanels"), rows: browseRows },
   ];
 
   return (
-    <Modal open={open} onClose={onClose} width={460} label={tr("键盘快捷键")}>
+    <Modal open={open} onClose={onClose} width={460} label={tr("feed.keyboardShortcuts")}>
       <div className="shortcuts-modal">
         <header className="shortcuts-modal-header">
-          <h2>{tr("键盘快捷键")}</h2>
-          <Button type="button" onClick={onClose} aria-label={tr("关闭")} className="ios-icon-button">
+          <h2>{tr("feed.keyboardShortcuts")}</h2>
+          <Button type="button" onClick={onClose} aria-label={tr("common.close")} className="ios-icon-button">
             <IClose size={16} />
           </Button>
         </header>

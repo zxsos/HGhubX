@@ -78,7 +78,7 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
       }
       attach(`${origin.replace(/\/$/, "")}${source.route}`);
     }).catch(() => {
-      if (current()) callbacks.onError(tr("本地媒体服务启动失败，请切换视频或重试"));
+      if (current()) callbacks.onError(tr("player.localMediaServiceFailedToStart"));
     });
   } else attach(source.url);
   return () => {

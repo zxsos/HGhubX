@@ -6,40 +6,45 @@ import {
   type SubscriptionProbeResult,
   type SubscriptionSiteInput,
 } from "../../shared/api/api";
-import { N_, tr } from "../../shared/i18n";
+import { BASE_MESSAGES, N_, tr, trDynamic, type MessageKey } from "../../shared/i18n";
 import { Button, Input } from "../../shared/ui/ios/controls";
 import SourceCheckbox from "./SourceCheckbox";
 
 const PROBE_BATCH_SIZE = 6;
 const SUBSCRIPTION_ACTION = "min-h-11 max-w-full text-[13px] font-medium";
 
-const PROBE_REASON_KEYS: ReadonlySet<string> = new Set([
-  N_("仅支持 HTTPS"),
-  N_("地址无效"),
-  N_("返回格式无效"),
-  N_("暂无片源"),
-  N_("清单格式无效"),
-  N_("片源非 HTTPS"),
-  N_("无直链片源"),
-  N_("超时"),
-  N_("DNS 失败"),
-  N_("响应过大"),
-  N_("不可达"),
-  N_("片源超时"),
-  N_("片源DNS 失败"),
-  N_("片源响应过大"),
-  N_("片源不可达"),
-  N_("跨域跳转"),
-]);
+const PROBE_REASON_KEYS: readonly MessageKey[] = [
+  N_("source.httpsOnly"),
+  N_("source.invalidUrl"),
+  N_("source.invalidResponse"),
+  N_("source.noStreams"),
+  N_("source.invalidManifest"),
+  N_("source.streamNotHttps"),
+  N_("source.noDirectStream"),
+  N_("source.timeout"),
+  N_("source.dnsFailed"),
+  N_("source.responseTooLarge"),
+  N_("source.unreachable"),
+  N_("source.streamTimeout"),
+  N_("source.streamDnsFailed"),
+  N_("source.streamTooLarge"),
+  N_("source.streamUnreachable"),
+  N_("source.crossOriginRedirect"),
+];
+
+const PROBE_REASON_BY_ZH = new Map<string, MessageKey>(
+  PROBE_REASON_KEYS.map((key) => [BASE_MESSAGES[key], key]),
+);
 
 function probeReasonLabel(reason?: string | null): string {
-  if (!reason) return tr("不可用");
-  if (PROBE_REASON_KEYS.has(reason)) return tr(reason);
+  if (!reason) return tr("source.unavailable");
+  const exactKey = PROBE_REASON_BY_ZH.get(reason);
+  if (exactKey) return tr(exactKey);
   const restricted = /^片源受限 \((\d+)\)$/.exec(reason);
-  if (restricted) return tr("片源受限 ({0})", restricted[1]);
+  if (restricted) return tr("source.streamRestricted", restricted[1]);
   const streamErr = /^片源异常 \((\d+)\)$/.exec(reason);
-  if (streamErr) return tr("片源异常 ({0})", streamErr[1]);
-  return reason;
+  if (streamErr) return tr("source.streamError", streamErr[1]);
+  return trDynamic(reason);
 }
 
 export default function SubscriptionPicker({
@@ -200,10 +205,10 @@ export default function SubscriptionPicker({
 
   const skipNotes: string[] = [];
   if (preview.skippedHttpCount > 0) {
-    skipNotes.push(tr("已跳过 {0} 个非 HTTPS 站点", preview.skippedHttpCount));
+    skipNotes.push(tr("source.nonHttpsSkipped", preview.skippedHttpCount));
   }
   if (preview.skippedUnsupportedCount > 0) {
-    skipNotes.push(tr("已忽略 {0} 个不兼容条目", preview.skippedUnsupportedCount));
+    skipNotes.push(tr("source.incompatibleIgnored", preview.skippedUnsupportedCount));
   }
 
   const allSearchedTested = searched.length > 0 && searched.every((item) => !!probes[item.id]);
@@ -212,14 +217,14 @@ export default function SubscriptionPicker({
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-on">{tr("订阅清单")}</div>
+          <div className="text-[13px] font-semibold text-on">{tr("source.subscriptionList")}</div>
           <div className="text-[11px] text-mut">
-            {tr("发现 {0} 个可用站点", preview.items.length)}
+            {tr("source.availableSourcesFound", preview.items.length)}
             {skipNotes.length > 0 ? ` · ${skipNotes.join(" · ")}` : ""}
           </div>
           {testedCount > 0 && (
             <div className="text-[11px] text-mint tabular-nums mt-0.5">
-              {tr("已测 {0}/{1} · {2} 个可播", testedCount, preview.items.length, availableCount)}
+              {tr("source.testedPlayable", testedCount, preview.items.length, availableCount)}
             </div>
           )}
         </div>
@@ -229,7 +234,7 @@ export default function SubscriptionPicker({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={tr("筛选站点名称或域名")}
+          placeholder={tr("source.filterBySiteNameOrDomain")}
           className="w-full h-8 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on"
         />
       )}
@@ -242,10 +247,10 @@ export default function SubscriptionPicker({
           className={`${SUBSCRIPTION_ACTION} tabular-nums`}
         >
           {probing
-            ? <span className="text-amber">{tr("停止测试（{0}/{1}）", probeDone, probeTotal)}</span>
+            ? <span className="text-amber">{tr("source.stop", probeDone, probeTotal)}</span>
             : allSearchedTested
-              ? tr("重新测试")
-              : tr("测试可用性")}
+              ? tr("source.retest")
+              : tr("source.testAvailability")}
         </Button>
         {availableSelectable.length > 0 && (
           <Button
@@ -254,7 +259,7 @@ export default function SubscriptionPicker({
             onClick={selectAvailable}
             className={`${SUBSCRIPTION_ACTION} tabular-nums`}
           >
-            <span className="text-mint">{tr("一键选可用（{0}）", availableSelectable.length)}</span>
+            <span className="text-mint">{tr("source.selectWorking", availableSelectable.length)}</span>
           </Button>
         )}
         {testedCount > 0 && (
@@ -265,24 +270,24 @@ export default function SubscriptionPicker({
             className="ios-filter-pill"
             style={{ minBlockSize: 44 }}
           >
-            {tr("仅看可用")}
+            {tr("source.workingOnly")}
           </Button>
         )}
         <Button variant="secondary" disabled={busy} onClick={selectAllVisible} className={SUBSCRIPTION_ACTION}>
-          {tr("全选")}
+          {tr("common.selectAll")}
         </Button>
         <Button variant="secondary" disabled={busy} onClick={selectUninstalledVisible} className={SUBSCRIPTION_ACTION}>
-          {tr("未安装")}
+          {tr("source.notInstalled")}
         </Button>
         <Button variant="secondary" disabled={busy} onClick={() => setSelected(new Set())} className={SUBSCRIPTION_ACTION}>
-          {tr("清空")}
+          {tr("common.clear")}
         </Button>
       </div>
 
       <div className="max-h-[34vh] overflow-y-auto space-y-1 pr-0.5">
         {filtered.length === 0 ? (
           <div className="py-4 text-center text-[12px] text-mut">
-            {onlyAvailable ? tr("暂无可用的已测站点") : tr("未找到匹配的视频源")}
+            {onlyAvailable ? tr("source.noWorkingSitesTestedYet") : tr("settings.noMatchingSourcesFound")}
           </div>
         ) : filtered.map((item) => {
           const checked = selected.has(item.id);
@@ -305,7 +310,7 @@ export default function SubscriptionPicker({
                   <span className="text-[12.5px] font-medium text-on truncate">{item.name}</span>
                   {item.installed && (
                     <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-s4 text-mut">
-                      {tr("已安装")}
+                      {tr("i18n.installed")}
                     </span>
                   )}
                 </div>
@@ -313,12 +318,12 @@ export default function SubscriptionPicker({
               </div>
               {testing ? (
                 <span className="shrink-0 text-[10.5px] px-1.5 py-0.5 rounded bg-s4/90 text-mut tabular-nums">
-                  {tr("测速中…")}
+                  {tr("source.testing")}
                 </span>
               ) : probe ? (
                 probe.ok ? (
                   <span className="shrink-0 text-[10.5px] px-1.5 py-0.5 rounded bg-mint/15 text-mint font-medium tabular-nums">
-                    {tr("可用 · {0}ms", probe.ms)}
+                    {tr("network.availableMs", probe.ms)}
                   </span>
                 ) : (() => {
                   const label = probeReasonLabel(probe.reason);
@@ -336,7 +341,7 @@ export default function SubscriptionPicker({
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <Button variant="secondary" disabled={busy} onClick={handleCancel} className={SUBSCRIPTION_ACTION}>
-          {tr("返回")}
+          {tr("common.back")}
         </Button>
         <Button
           variant="primary"
@@ -344,7 +349,7 @@ export default function SubscriptionPicker({
           onClick={submit}
           className="min-h-11 min-w-0 flex-[1_1_10rem] px-5 text-[13px] font-semibold [overflow-wrap:anywhere]"
         >
-          {busy ? tr("导入中…") : tr("导入所选（{0}）", selected.size)}
+          {busy ? tr("common.importing") : tr("source.importSelected", selected.size)}
         </Button>
       </div>
     </div>

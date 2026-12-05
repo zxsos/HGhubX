@@ -1,8 +1,8 @@
 //! Official downloadable i18n language packs: registry fetch, Ed25519/SHA-256 verification,
-//! atomic on-disk persistence under `<app_data_dir>/i18n/`, and Tauri IPC commands.
+//! atomic on-disk persistence under `<app_data_dir>/i18n/v2/`, and Tauri IPC commands.
 //!
-//! Only official packs published from `zxsos/HGhubX` Release `i18n-packs` are accepted;
-//! there is intentionally no arbitrary URL or local-file import path.
+//! Only official v2 semantic-key packs published from `zxsos/HGhubX` Release `i18n-packs`
+//! are accepted; there is intentionally no arbitrary URL or local-file import path.
 
 pub(crate) mod commands;
 mod net;
@@ -17,8 +17,10 @@ pub use store::bind;
 
 pub(crate) const REPO: &str = "zxsos/HGhubX";
 pub(crate) const RELEASE_TAG: &str = "i18n-packs";
-pub(crate) const PACK_SCHEMA_VERSION: &str = "hghubx-i18n-pack/v1";
-pub(crate) const REGISTRY_SCHEMA_VERSION: &str = "hghubx-i18n-registry/v1";
+pub(crate) const PACK_SCHEMA_VERSION: &str = "hghubx-i18n-pack/v2";
+pub(crate) const REGISTRY_SCHEMA_VERSION: &str = "hghubx-i18n-registry/v2";
+pub(crate) const REGISTRY_ASSET_NAME: &str = "registry.v2.json";
+pub(crate) const REGISTRY_SIG_ASSET_NAME: &str = "registry.v2.json.sig";
 pub(crate) const MAX_PACK_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_REGISTRY_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SIG_BYTES: usize = 4 * 1024;

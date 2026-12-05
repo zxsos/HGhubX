@@ -30,8 +30,8 @@ export function computeAutoResumePlan(
   if (ep <= 1 && !hasRemainingTime) return null;
   const resumeTime = hasRemainingTime ? rawTime : 0;
   const toastMessage = ep > 1
-    ? (resumeTime > 0 ? tr("已续播至第 {0} 集 {1}", ep, fmtTime(resumeTime)) : tr("已续播至第 {0} 集", ep))
-    : tr("已续播至 {0}", fmtTime(resumeTime));
+    ? (resumeTime > 0 ? tr("feed.resumedEpAt", ep, fmtTime(resumeTime)) : tr("feed.resumedEp", ep))
+    : tr("feed.resumedAt", fmtTime(resumeTime));
   return { ep, resumeTime, toastMessage };
 }
 

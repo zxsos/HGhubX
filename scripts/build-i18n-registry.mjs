@@ -17,7 +17,7 @@ import {
   validatePackBuffer,
 } from "./check-i18n-packs.mjs";
 
-const REGISTRY_SCHEMA = "hghubx-i18n-registry/v1";
+const REGISTRY_SCHEMA = "hghubx-i18n-registry/v2";
 
 function runKeygen() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -91,6 +91,7 @@ function main() {
 
   const entries = [];
   const checksums = [];
+  let zhCnMessages = {};
   let enMessages = {};
 
   for (const file of files) {
@@ -103,11 +104,16 @@ function main() {
       process.exit(1);
     }
     const s = check.stats;
+    if (s.locale === "zh-CN") {
+      zhCnMessages = JSON.parse(buffer.toString("utf8")).messages || {};
+      // Base template zh-CN is always compiled into the client; not published as a downloadable pack.
+      continue;
+    }
     if (s.locale === "en") {
       enMessages = JSON.parse(buffer.toString("utf8")).messages || {};
     }
     const sha8 = s.fileSha256.slice(0, 8);
-    const asset = `${s.locale}.${sha8}.json`;
+    const asset = `${s.locale}.v2.${sha8}.json`;
     // Copy exact source bytes so Git and Release hashes match 1:1.
     fs.writeFileSync(path.join(opts.outDir, asset), buffer);
     checksums.push(`${s.fileSha256}  ${asset}`);
@@ -151,8 +157,8 @@ function main() {
 
   const registryJson = JSON.stringify(candidate, null, 2) + "\n";
   const registryBuf = Buffer.from(registryJson, "utf8");
-  fs.writeFileSync(path.join(opts.outDir, "registry.json"), registryBuf);
-  checksums.push(`${sha256Hex(registryBuf)}  registry.json`);
+  fs.writeFileSync(path.join(opts.outDir, "registry.v2.json"), registryBuf);
+  checksums.push(`${sha256Hex(registryBuf)}  registry.v2.json`);
 
   let signed = false;
   const rawPriv = (process.env[opts.signKeyEnv] || "").trim();
@@ -162,16 +168,18 @@ function main() {
     const sig = crypto.sign(null, registryBuf, keyObj).toString("base64url");
     const sigDoc = JSON.stringify({ keyId: opts.keyId, algorithm: "ed25519", signature: sig }, null, 2) + "\n";
     const sigBuf = Buffer.from(sigDoc, "utf8");
-    fs.writeFileSync(path.join(opts.outDir, "registry.json.sig"), sigBuf);
-    checksums.push(`${sha256Hex(sigBuf)}  registry.json.sig`);
+    fs.writeFileSync(path.join(opts.outDir, "registry.v2.json.sig"), sigBuf);
+    checksums.push(`${sha256Hex(sigBuf)}  registry.v2.json.sig`);
     signed = true;
   }
 
-  // Build translator template.json with English copy + source refs + placeholders.
+  // Build translator template.v2.json with Simplified Chinese + English copy + source refs + placeholders.
   const templateMessages = {};
   for (const key of sourceInfo.keys) {
-    const ph = extractPlaceholders(key);
+    const zhText = zhCnMessages[key] || sourceInfo.baseMessages?.[key] || "";
+    const ph = extractPlaceholders(zhText);
     templateMessages[key] = {
+      zhCN: zhText,
       en: enMessages[key] || "",
       missingEnRef: !enMessages[key],
       placeholders: ph ? ph.split(",") : [],
@@ -182,7 +190,7 @@ function main() {
   const templateBuf = Buffer.from(
     JSON.stringify(
       {
-        schemaVersion: "hghubx-i18n-template/v1",
+        schemaVersion: "hghubx-i18n-template/v2",
         sourceKeyCount: sourceInfo.keys.length,
         sourceKeysSha256,
         messages: templateMessages,
@@ -192,11 +200,11 @@ function main() {
     ) + "\n",
     "utf8",
   );
-  fs.writeFileSync(path.join(opts.outDir, "template.json"), templateBuf);
-  checksums.push(`${sha256Hex(templateBuf)}  template.json`);
+  fs.writeFileSync(path.join(opts.outDir, "template.v2.json"), templateBuf);
+  checksums.push(`${sha256Hex(templateBuf)}  template.v2.json`);
 
   checksums.sort();
-  fs.writeFileSync(path.join(opts.outDir, "SHA256SUMS.txt"), checksums.join("\n") + "\n", "utf8");
+  fs.writeFileSync(path.join(opts.outDir, "SHA256SUMS.v2.txt"), checksums.join("\n") + "\n", "utf8");
 
   if (opts.githubOutput) {
     fs.appendFileSync(

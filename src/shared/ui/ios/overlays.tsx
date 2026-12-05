@@ -180,7 +180,7 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
         }}
         data-avoid-native-keyboard={avoidNativeKeyboard || undefined}
         aria-hidden={!open || undefined} inert={!open ? true : undefined}>
-        {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("关闭对话框")} onClick={onClose} tabIndex={-1} />}
+        {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("shared.closeDialog")} onClick={onClose} tabIndex={-1} />}
         <div role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} className="ios-dialog" onKeyDown={event => event.stopPropagation()}
           style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>
           {kind === "sheet" && <div className="ios-sheet-grip" aria-hidden="true" />}
@@ -192,10 +192,10 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
 }
 
 export function Modal(props: { open: boolean; onClose: () => void; children: ReactNode; width?: number; label?: string }) {
-  return <DialogFrame {...props} kind="modal" label={props.label ?? tr("对话框")} />;
+  return <DialogFrame {...props} kind="modal" label={props.label ?? tr("shared.dialog")} />;
 }
 export function Sheet(props: { open: boolean; onClose: () => void; children: ReactNode; z?: string; label?: string; avoidNativeKeyboard?: boolean }) {
-  return <DialogFrame {...props} kind="sheet" label={props.label ?? tr("详情面板")} />;
+  return <DialogFrame {...props} kind="sheet" label={props.label ?? tr("feed.detailsPanel")} />;
 }
 
 /** Full-player coach marks retain the shared focus trap, inert background and back handling. */

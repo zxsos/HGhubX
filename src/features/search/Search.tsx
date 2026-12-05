@@ -78,7 +78,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
       hotLoadedAt.current = Date.now();
     } catch (e) {
       if (!aliveRef.current || seq !== hotSeq.current || reqEpoch !== hotEpoch.current) return;
-      setHotError(e instanceof Error ? e.message : tr("热搜榜加载失败，请重试"));
+      setHotError(e instanceof Error ? e.message : tr("search.failedToLoadTrendingSearchesPlease"));
     } finally {
       if (seq === hotSeq.current) {
         hotBusy.current = false;
@@ -188,8 +188,8 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     <ol className="ios-search-hot-grid mt-2.5" aria-busy={hotLoading || hotTagPending}>
       {list.map((video, i) => (
         <li key={video.video_id} className="min-w-0">
-          <Button aria-label={tr("播放 {0}", video.title)} title={video.title} className="ios-search-hot-item"
-            onClick={() => push({ kind: "feed", videoIds: list.map(item => item.video_id), index: i, title: tr("热搜榜") })}>
+          <Button aria-label={tr("search.play", video.title)} title={video.title} className="ios-search-hot-item"
+            onClick={() => push({ kind: "feed", videoIds: list.map(item => item.video_id), index: i, title: tr("search.trendingSearches") })}>
             <span aria-hidden="true" className={`ios-search-hot-rank ${i < 3 ? "text-primary" : "text-mut"}`}>{String(i + 1).padStart(2, "0")}</span>
             <span className="ios-search-hot-title">{video.title}</span>
             {video.plays && <span className="ios-search-hot-plays"><IPlayF size={9} />{video.plays}</span>}
@@ -217,7 +217,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
         <div className="flex items-center justify-between gap-3">
-          <h1 className="ios-page-title">{tr("搜索")}</h1>
+          <h1 className="ios-page-title">{tr("common.search")}</h1>
           {isMobile && <ActiveSourcePill />}
         </div>
       </div>
@@ -226,18 +226,18 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"
           onSubmit={(e) => { e.preventDefault(); submit(q); }}>
           <ISearch size={17} className="text-mut shrink-0" />
-          <Input aria-label={capabilities.posts ? tr("搜索视频、帖子、题材…") : tr("搜索视频、题材…")} ref={inputRef} value={q}
+          <Input aria-label={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")} ref={inputRef} value={q}
             onChange={(e) => {
               const next = e.target.value;
               setQ(next);
               if (!next && submitted) { setSubmitted(""); results.clear(); }
             }}
-            placeholder={capabilities.posts ? tr("搜索视频、帖子、题材…") : tr("搜索视频、题材…")}
+            placeholder={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
             className="flex-1 min-w-0 bg-transparent text-[14px] text-on placeholder-dim outline-none" />
-          {(q || submitted) && <Button aria-label={tr("清空搜索")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
+          {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
         </Form>
         {isMobile && capabilities.catalog.rankings && (
-          <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("排行榜")}
+          <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("app.rankings")}
             className="ios-icon-button ios-search-shortcut">
             <ITrophy size={19} />
           </Button>
@@ -248,22 +248,22 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         {!querying ? (
           <>
             {capabilities.catalog.rankings && (
-              <Surface role="region" aria-label={tr("热搜榜")} className="mt-1 rounded-(--r-md) bg-s2 p-3.5 a-rise">
+              <Surface role="region" aria-label={tr("search.trendingSearches")} className="mt-1 rounded-(--r-md) bg-s2 p-3.5 a-rise">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IFireF size={15} className="text-primary" />{tr("热搜榜")}</h2>
-                  <Button onClick={() => void refreshHot()} disabled={hotLoading} aria-label={tr("刷新热搜榜")}
+                  <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IFireF size={15} className="text-primary" />{tr("search.trendingSearches")}</h2>
+                  <Button onClick={() => void refreshHot()} disabled={hotLoading} aria-label={tr("search.refreshTrendingSearches")}
                     className="-mr-2 px-2 inline-flex items-center justify-end gap-1 text-[12px] text-mut pressable">
-                    {hotLoading ? <Loader className="w-3 h-3" /> : <IRefresh size={12} />}{hotLoading ? tr("刷新中") : tr("刷新")}
+                    {hotLoading ? <Loader className="w-3 h-3" /> : <IRefresh size={12} />}{hotLoading ? tr("search.refreshing") : tr("common.refresh")}
                   </Button>
                 </div>
                 {hotError && <p role="status" className="mt-2 text-[12px] text-mut leading-relaxed">
-                  {hotVideos.length > 0 ? tr("刷新失败，保留上次榜单。") : tr("热搜榜暂不可用。")}{hotError}
+                  {hotVideos.length > 0 ? tr("search.refreshFailedKeepingPreviousRankings") : tr("search.trendingSearchesUnavailable")}{hotError}
                 </p>}
                 {hotVideos.length > 0 ? (
                   filtering ? (
                     <>
                       {hotTagPending && !verifiedHotVideos.length && (
-                        <p role="status" className="mt-3 text-[12px] text-mut">{tr("正在按屏蔽偏好核验热搜榜…")}</p>
+                        <p role="status" className="mt-3 text-[12px] text-mut">{tr("search.checkingTrendingItemsAgainstBlocked")}</p>
                       )}
                       {verifiedHotVideos.length > 0 && (
                         <FilteredContent items={verifiedHotVideos} scopeKey={`hot:${lineEpoch}`} className="mt-3 mb-0 bg-s3/80">
@@ -272,18 +272,18 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                       )}
                       {!hotTagPending && currentHotFailed.length > 0 && (
                         <div role="status" className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-mut">
-                          <span>{tr("{0} 条热搜未能核验标签，已暂缓展示", currentHotFailed.length)}</span>
+                          <span>{tr("search.trendingItemsHeldBackDueTo", currentHotFailed.length)}</span>
                           <Button onClick={() => setHotTagState(prev => ({
                             epoch: lineEpoch,
                             tags: prev.epoch === lineEpoch ? prev.tags : {},
                             failed: [],
                             retry: prev.retry + 1,
-                          }))} className="-mr-2 px-2 min-h-9 inline-flex items-center text-primary">{tr("重试核验")}</Button>
+                          }))} className="-mr-2 px-2 min-h-9 inline-flex items-center text-primary">{tr("search.retryVerification")}</Button>
                         </div>
                       )}
                     </>
                   ) : renderHotList(verifiedHotVideos)
-                ) : !hotError && <p role="status" className="mt-3 text-[12px] text-mut">{hotLoading ? tr("加载中…") : tr("暂无热搜影片")}</p>}
+                ) : !hotError && <p role="status" className="mt-3 text-[12px] text-mut">{hotLoading ? tr("common.loading") : tr("search.noTrendingVideos")}</p>}
               </Surface>
             )}
 
@@ -300,43 +300,43 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         ) : (
           <>
             {capabilities.posts && (
-              <SegmentedControl className="mt-1 mb-3" aria-label={tr("搜索结果类型")} activeIndex={tab === "video" ? 0 : 1}>
-                {([["video", tr("视频")], ["post", tr("帖子")]] as const).map(([k, label]) => (
+              <SegmentedControl className="mt-1 mb-3" aria-label={tr("search.searchResultType")} activeIndex={tab === "video" ? 0 : 1}>
+                {([["video", tr("common.video")], ["post", tr("common.posts")]] as const).map(([k, label]) => (
                   <Button aria-pressed={tab === k} key={k} onClick={() => changeTab(k)}>{label}</Button>
                 ))}
               </SegmentedControl>
             )}
             <div role="status" className="text-[12px] text-mut mb-2.5" aria-live="polite">
-              {loading && <span className="block">{request?.page === 1 ? tr("正在搜索「{0}」…", submitted) : tr("正在加载更多…")}</span>}
-              {result && <>「{result.keyword}{tr("」已加载")}{" "}<span className="text-primary font-bold">{count}{result.total !== null ? ` / ${result.total}` : ""}</span>{" "}{tr("条")}{result.kind === "post" ? tr("帖子") : tr("视频")}</>}
+              {loading && <span className="block">{request?.page === 1 ? tr("search.searchingWithValue", submitted) : tr("search.loadingMore")}</span>}
+              {result && <>「{result.keyword}{tr("search.loaded")}{" "}<span className="text-primary font-bold">{count}{result.total !== null ? ` / ${result.total}` : ""}</span>{" "}{tr("search.items")}{result.kind === "post" ? tr("common.posts") : tr("common.video")}</>}
             </div>
             {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-              <span>「{submitted}」{request?.page && request.page > 1 ? tr("加载更多失败") : tr("搜索失败")}：{err}</span>
-              <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("重试")}</Button>
+              <span>「{submitted}」{request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed")}：{err}</span>
+              <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
             </div>}
-            <section aria-label={tr("搜索结果")} aria-busy={loading}>
+            <section aria-label={tr("search.searchResults")} aria-busy={loading}>
               {result && count > 0 ? <>
                 {result.kind === "video" ? (
-                  <Masonry videos={items} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: tr("搜索 · {0}", result.keyword) })} />
+                  <Masonry videos={items} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: tr("common.searchWithValue", result.keyword) })} />
                 ) : (
                   <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
                     {visible.map((post) => (
-                      <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} />
+                      <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} />
                     ))}
                   </div>}</FilteredContent>
                 )}
                 <div ref={sentinelRef} className="h-6" aria-hidden="true" />
                 <div className="flex justify-center py-4">
-                  {loading ? <Loader label={tr("搜索结果更新中")} className="w-6 h-6 spinner" />
+                  {loading ? <Loader label={tr("search.updatingSearchResults")} className="w-6 h-6 spinner" />
                     : !err && result.keyword === submitted && (result.page < result.pages ? (
-                      results.autoLoadPaused && <Button variant="secondary" onClick={() => results.loadMore(true)} className="text-[13px]">{tr("加载更多")}</Button>
-                    ) : <span className="text-[12px] text-dim">{tr("— 已经到底啦 —")}</span>)}
+                      results.autoLoadPaused && <Button variant="secondary" onClick={() => results.loadMore(true)} className="text-[13px]">{tr("common.loadMore")}</Button>
+                    ) : <span className="text-[12px] text-dim">{tr("category.youveReachedTheEnd")}</span>)}
                 </div>
               </> : loading ? (
-                <div className="flex justify-center py-12"><Loader label={tr("正在搜索")} className="w-8 h-8 spinner" /></div>
+                <div className="flex justify-center py-12"><Loader label={tr("search.searching")} className="w-8 h-8 spinner" /></div>
               ) : !err && (
-                <Empty icon={<ISearch size={26} />} title={tr("没有找到相关内容")} sub={tr("换个关键词试试")}
-                  action={capabilities.catalog.rankings ? tr("看看排行榜") : undefined}
+                <Empty icon={<ISearch size={26} />} title={tr("search.noMatchingContentFound")} sub={tr("search.tryAnotherKeyword")}
+                  action={capabilities.catalog.rankings ? tr("search.viewRankings") : undefined}
                   onAction={capabilities.catalog.rankings ? () => push({ kind: "ranks" }) : undefined} />
               )}
             </section>
@@ -350,9 +350,9 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
 
 /* ================= 排行榜 ================= */
 const RANK_TABS = [
-  { k: "hot", label: N_("热播榜") },
-  { k: "recommend", label: N_("推荐榜") },
-  { k: "potential", label: N_("潜力榜") },
+  { k: "hot", label: N_("search.topHits") },
+  { k: "recommend", label: N_("search.recommended") },
+  { k: "potential", label: N_("search.rising") },
 ] as const;
 
 export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
@@ -387,7 +387,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
     } catch (error) {
       if (reqEpoch !== epochRef.current) return;
       update({ items: previous?.items ?? [], loadedAt: previous?.loadedAt ?? 0, loading: false,
-        error: error instanceof Error ? error.message : tr("榜单加载失败，请重试") });
+        error: error instanceof Error ? error.message : tr("search.failedToLoadRankingsPleaseRetry") });
     } finally { pending.current.delete(inflightKey); }
   };
   useEffect(() => {
@@ -421,17 +421,17 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
           <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(90% 120% at 100% 0%, var(--p-pc) 0%, transparent 60%)", opacity: 0.32 }} />
           <div className="ios-subpage-inner relative">
             <div className="ios-subpage-bar">
-              <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+              <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
               <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><ITrophy size={19} /></span>
               <div className="flex-1 min-w-0">
-                <h1 className="text-[17px] font-bold text-on leading-tight">{tr("排行榜")}</h1>
+                <h1 className="text-[17px] font-bold text-on leading-tight">{tr("app.rankings")}</h1>
                 <div className="text-[12px] text-mut leading-tight mt-0.5">{tr(meta.label)}{items.length ? ` · TOP ${items.length}` : ""}</div>
               </div>
-              <Button aria-label={tr("刷新榜单")} disabled={loading} onClick={() => void load(tab)} className="ios-nav-btn">
-                {loading ? <Loader label={tr("正在更新榜单")} className="w-4 h-4" /> : <IRefresh size={18} />}
+              <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={() => void load(tab)} className="ios-nav-btn">
+                {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
               </Button>
             </div>
-            <SegmentedControl className="mb-3" aria-label={tr("榜单类型")} activeIndex={tabIndex}>
+            <SegmentedControl className="mb-3" aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
               {RANK_TABS.map((t) => (
                 <Button aria-pressed={tab === t.k} key={t.k} onClick={() => setTab(t.k)}>{tr(t.label)}</Button>
               ))}
@@ -441,12 +441,12 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
       ) : (
         <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
           <div className="flex items-center justify-between gap-3">
-            <h1 className="ios-page-title text-on">{tr("排行榜")}</h1>
-            <Button aria-label={tr("刷新榜单")} disabled={loading} onClick={() => void load(tab)} className="ios-nav-btn">
-              {loading ? <Loader label={tr("正在更新榜单")} className="w-4 h-4" /> : <IRefresh size={18} />}
+            <h1 className="ios-page-title text-on">{tr("app.rankings")}</h1>
+            <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={() => void load(tab)} className="ios-nav-btn">
+              {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
             </Button>
           </div>
-          <SegmentedControl className="mt-3.5" aria-label={tr("榜单类型")} activeIndex={tabIndex}>
+          <SegmentedControl className="mt-3.5" aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
             {RANK_TABS.map((t) => (
               <Button aria-pressed={tab === t.k} key={t.k} onClick={() => setTab(t.k)}>{tr(t.label)}</Button>
             ))}
@@ -456,20 +456,20 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
 
       <div ref={scrollRef} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className="flex-1 scroll-y pt-3.5 pb-8">
         {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-          <span>{tr("榜单加载失败：{0}{1}", err, items.length > 0 ? tr("；已保留上次榜单") : "")}</span>
-          <Button onClick={() => void load(tab)} disabled={loading} className="px-3 text-primary">{tr("重试")}</Button>
+          <span>{tr("search.failedToLoadRankings", err, items.length > 0 ? tr("search.previousRankingsRetained") : "")}</span>
+          <Button onClick={() => void load(tab)} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
         </div>}
         <section aria-label={tr(meta.label)} aria-busy={loading}>
           {items.length > 0 ? <>
-            {loading && <p role="status" className="text-[12px] text-mut mb-2">{tr("正在刷新，当前显示上次榜单…")}</p>}
+            {loading && <p role="status" className="text-[12px] text-mut mb-2">{tr("search.refreshingShowingPreviousRankings")}</p>}
             <FilteredContent items={items} scopeKey={tab}>{visible => visible.map((it, index) => (
               <RankRow key={`${it.video_id}-${it.rank}`} item={it} metricMax={max} priority={index < 4}
                 onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.video_id), index: visible.findIndex((x) => x.video_id === it.video_id), title: tr(meta.label) })} />
             ))}</FilteredContent>
           </> : loading ? (
-            <div className="flex justify-center py-12"><Loader label={tr("正在加载榜单")} className="w-8 h-8 spinner" /></div>
+            <div className="flex justify-center py-12"><Loader label={tr("search.loadingRankings")} className="w-8 h-8 spinner" /></div>
           ) : !err && (
-            <Empty icon={<ITrophy size={26} />} title={tr("榜单暂时为空")} />
+            <Empty icon={<ITrophy size={26} />} title={tr("search.rankingsAreCurrentlyEmpty")} />
           )}
         </section>
         {wide && <div className="h-2" />}

@@ -26,8 +26,8 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
   const { capabilities } = useStore();
   return <div className="video-details-panel" data-video-details>
     {onClose && <div className="video-details-heading">
-      <h2>{tr("视频详情")}</h2>
-      <Button className="ios-icon-button" aria-label={tr("关闭视频详情")} onClick={onClose}><IClose size={18} /></Button>
+      <h2>{tr("feed.videoDetails")}</h2>
+      <Button className="ios-icon-button" aria-label={tr("feed.closeVideoDetails")} onClick={onClose}><IClose size={18} /></Button>
     </div>}
     <div className="video-details-scroll scroll-y">
       <div className="video-details-overview">
@@ -35,17 +35,17 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
         <div className="video-details-copy">
           <h3>{meta.title}</h3>
           <div className="video-details-stats">
-            {!!meta.score && <span className="text-amber font-bold">{tr("{0} 分", meta.score.toFixed(1))}</span>}
-            {episodeCount > 0 && <span>{tr("共 {0} 集", episodeCount)}</span>}
+            {!!meta.score && <span className="text-amber font-bold">{tr("feed.pts", meta.score.toFixed(1))}</span>}
+            {episodeCount > 0 && <span>{tr("feed.epsTotalWithValue", episodeCount)}</span>}
           </div>
-          <div className="video-details-stats"><span>{tr("点赞 {0}", fmt(meta.like))}</span><span>{tr("收藏 {0}", fmt(meta.collect))}</span><span>{tr("评论 {0}", fmt(meta.comment))}</span></div>
+          <div className="video-details-stats"><span>{tr("feed.like", fmt(meta.like))}</span><span>{tr("feed.favorite", fmt(meta.collect))}</span><span>{tr("feed.comments", fmt(meta.comment))}</span></div>
         </div>
       </div>
 
-      <section className="video-details-section" aria-label={tr("标签导航")}>
+      <section className="video-details-section" aria-label={tr("feed.tagNavigation")}>
         <div className="video-details-section-heading">
-          <h3>{tr("标签")}</h3>
-          {meta.tags.length > 0 && <span>{onBlockTag ? tr("点按查看同类 · 长按屏蔽") : tr("点按查看同类")}</span>}
+          <h3>{tr("common.tags")}</h3>
+          {meta.tags.length > 0 && <span>{onBlockTag ? tr("feed.tapToBrowseHoldToBlock") : tr("feed.tapToBrowseSimilarTitles")}</span>}
         </div>
         <ContentTags tags={meta.tags} onOpen={onTag} onBlock={onBlockTag} />
       </section>
@@ -55,7 +55,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
           {capabilities.catalog.authors && meta.authorId > 0 ? (
             <Button onClick={onAuthor} className="video-details-author-link" title={meta.author}>
               <Avatar size={36} name={meta.author} hue={220} />
-              <span className="flex-1 min-w-0"><span className="block text-[14px] font-semibold truncate">{meta.author}</span><span className="text-[12px] text-mut">{tr("作者主页")}</span></span>
+              <span className="flex-1 min-w-0"><span className="block text-[14px] font-semibold truncate">{meta.author}</span><span className="text-[12px] text-mut">{tr("feed.creatorProfile")}</span></span>
             </Button>
           ) : (
             <div className="video-details-author-link" title={meta.author}>
@@ -65,18 +65,18 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
           )}
           {capabilities.catalog.authors && meta.authorId > 0 && <Button onClick={onFollow} disabled={followPending} aria-busy={followPending} aria-pressed={following}
             className={`video-details-follow ${following ? "bg-s3 text-mut" : "bg-primary text-on-primary"}`}>
-            {followPending ? tr("处理中…") : following ? tr("已关注") : tr("+ 关注")}
+            {followPending ? tr("account.processing") : following ? tr("account.following2") : tr("account.plusFollow")}
           </Button>}
         </Surface>
       )}
 
       <section className="video-details-section">
-        <h3 className="video-details-section-heading">{tr("简介")}</h3>
-        <p className="video-details-description">{meta.desc || tr("暂无简介")}</p>
+        <h3 className="video-details-section-heading">{tr("feed.overview")}</h3>
+        <p className="video-details-description">{meta.desc || tr("feed.noDescription")}</p>
       </section>
 
       {capabilities.detail.related && related.length > 0 && <section className="video-details-section">
-        <h3 className="video-details-section-heading">{tr("相关推荐")}</h3>
+        <h3 className="video-details-section-heading">{tr("feed.relatedVideos")}</h3>
         <FilteredContent items={related.slice(0, 12)} scopeKey={videoId}>{visible => <div className="scroll-x flex gap-2.5 snap-x">
           {visible.map(video => <RowCard key={video.id} v={video} onOpen={() => onRelated(video, visible)} />)}
         </div>}</FilteredContent>

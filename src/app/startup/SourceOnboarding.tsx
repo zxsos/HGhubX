@@ -55,7 +55,7 @@ export default function SourceOnboarding({
         return;
       }
       if (!fromOverride) setDraft("");
-      toast(tr("已导入 {0} v{1}", res.summary.name, res.summary.version), "ok");
+      toast(tr("common.importedV", res.summary.name, res.summary.version), "ok");
       notify();
     } catch (e) {
       const formatted = formatSourceImportError(e);
@@ -75,21 +75,21 @@ export default function SourceOnboarding({
       if (!res.imported.length) {
         // 全部失败：留在订阅清单并展示失败原因，便于调整勾选后重试。
         setError(res.failed.length > 0
-          ? tr("{0} 个站点导入失败：{1}", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
-          : tr("失败"));
+          ? tr("app.sitesFailedToImport", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
+          : tr("common.failed"));
         return;
       }
       setSubscription(null);
       setDraft("");
       toast(
         res.failed.length > 0
-          ? tr("已导入 {0} 个视频源（{1} 个失败）", res.imported.length, res.failed.length)
-          : tr("已导入 {0} 个视频源", res.imported.length),
+          ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
+          : tr("app.importedVideoSources", res.imported.length),
         res.failed.length > 0 ? "info" : "ok",
       );
       notify();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("失败")));
+      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
     } finally {
       setBusy(false);
     }
@@ -99,9 +99,9 @@ export default function SourceOnboarding({
     try {
       const text = (await pasteText()).trim();
       if (text) setDraft(text);
-      else toast(tr("剪贴板为空"), "info");
+      else toast(tr("source.clipboardIsEmpty"), "info");
     } catch {
-      toast(tr("读取剪贴板失败，请手动粘贴"), "info");
+      toast(tr("source.failedToReadClipboardPleasePaste"), "info");
     }
   };
 
@@ -112,14 +112,14 @@ export default function SourceOnboarding({
       raw = (await file.text()).trim();
     } catch {
       setErrorNetwork(false);
-      setError(tr("读取文件失败"));
+      setError(tr("app.failedToReadFile"));
       return;
     } finally {
       if (fileRef.current) fileRef.current.value = "";
     }
     if (!raw) {
       setErrorNetwork(false);
-      setError(tr("视频源文件为空"));
+      setError(tr("app.theSourceFileIsEmpty"));
       return;
     }
     await doImport(raw);
@@ -131,7 +131,7 @@ export default function SourceOnboarding({
     setErrorNetwork(false);
     try {
       await api.sourceActivate(id);
-      toast(tr("已启用视频源：{0}", name), "ok");
+      toast(tr("source.enabled", name), "ok");
       notify();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -147,10 +147,10 @@ export default function SourceOnboarding({
     setErrorNetwork(false);
     try {
       await api.sourceImport(buildDemoOfflinePackageJson(), true);
-      toast(tr("已启用离线示例源"), "ok");
+      toast(tr("source.offlineDemoSourceEnabled"), "ok");
       notify();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("失败")));
+      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
     } finally {
       setBusy(false);
     }
@@ -165,7 +165,7 @@ export default function SourceOnboarding({
         </div>
         <Button onClick={onOpenSettings} aria-describedby={updateDescription} className="h-9 px-3 rounded-(--r-ctl) bg-s2 text-[13px] text-on inline-flex items-center gap-1.5 pressable">
           <span className="relative inline-flex"><ISettings size={15} /><AppUpdateDot descriptionId={updateDescription} /></span>
-          <span>{tr("设置")}</span>
+          <span>{tr("nav.settings")}</span>
         </Button>
       </div>
 
@@ -175,7 +175,7 @@ export default function SourceOnboarding({
             <div className="w-11 h-11 mx-auto rounded-(--r-md) bg-s2 flex items-center justify-center text-primary">
               <ILink size={22} />
             </div>
-            <h1 className="text-[20px] font-bold text-on">{tr("导入视频源")}</h1>
+            <h1 className="text-[20px] font-bold text-on">{tr("common.importSource")}</h1>
           </div>
 
           <Surface className="rounded-(--r-lg) bg-s2 p-4 space-y-3">
@@ -194,13 +194,13 @@ export default function SourceOnboarding({
             ) : (
               <>
                 <div className="flex items-center justify-end gap-2">
-                  {isMobile && <Button onClick={() => setScanOpen(true)} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable inline-flex items-center gap-1"><IScan size={12} /> {tr("扫码")}</Button>}
-                  <Button onClick={pasteClipboard} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable">{tr("粘贴")}</Button>
-                  <Button disabled={busy} onClick={() => fileRef.current?.click()} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable">{tr("文件")}</Button>
+                  {isMobile && <Button onClick={() => setScanOpen(true)} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable inline-flex items-center gap-1"><IScan size={12} /> {tr("source.scan")}</Button>}
+                  <Button onClick={pasteClipboard} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable">{tr("source.paste")}</Button>
+                  <Button disabled={busy} onClick={() => fileRef.current?.click()} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on pressable">{tr("source.file")}</Button>
                   <input ref={fileRef} type="file" accept=".json,.hgsrc,.txt" className="hidden" onChange={(e) => void onFilePick(e.target.files?.[0])} />
                 </div>
                 <TextArea
-                  aria-label={tr("导入视频源")}
+                  aria-label={tr("common.importSource")}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   className="w-full h-24 p-3 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono resize-none"
@@ -214,7 +214,7 @@ export default function SourceOnboarding({
                         className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on inline-flex items-center gap-1 pressable"
                       >
                         <ISettings size={12} />
-                        <span>{tr("网络与代理设置")}</span>
+                        <span>{tr("source.networkAndProxySettings")}</span>
                       </Button>
                     )}
                   </div>
@@ -224,7 +224,7 @@ export default function SourceOnboarding({
                   onClick={() => void doImport()}
                   className="w-full h-10 rounded-(--r-ctl) brand-grad text-[14px] font-semibold text-on-primary pressable disabled:opacity-50"
                 >
-                  {busy ? tr("导入中…") : tr("导入")}
+                  {busy ? tr("common.importing") : tr("common.import")}
                 </Button>
               </>
             )}
@@ -237,27 +237,27 @@ export default function SourceOnboarding({
 
           <Surface className="rounded-(--r-md) bg-s2 p-3.5 flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-on">{tr("试用离线示例源")}</div>
+              <div className="text-[13px] font-medium text-on">{tr("source.tryOfflineDemoSource")}</div>
             </div>
             <Button
               disabled={busy}
               onClick={() => void tryDemoOffline()}
               className="shrink-0 h-8 px-3 rounded-(--r-ctl) bg-s3 text-[12px] font-medium text-on pressable disabled:opacity-50"
             >
-              {tr("试用")}
+              {tr("source.tryDemo")}
             </Button>
           </Surface>
 
           {state.sources.length > 0 && (
             <Surface className="rounded-(--r-md) bg-s2 p-3.5 space-y-2">
-              <div className="text-[12px] font-semibold text-dim">{tr("已安装")}</div>
+              <div className="text-[12px] font-semibold text-dim">{tr("i18n.installed")}</div>
               {state.sources.map((src) => (
                 <div key={src.id} className="flex items-center gap-2 py-1">
                   <div className="flex-1 min-w-0 text-[13px] font-medium text-on truncate">
                     {src.name} <span className="text-[11px] text-mut font-mono">v{src.version}</span>
                   </div>
                   <Button disabled={busy} onClick={() => void activateExisting(src.id, src.name)} className="h-8 px-3 rounded-(--r-sm) bg-primary text-[12px] font-medium text-on-primary pressable">
-                    {tr("启用")}
+                    {tr("common.enable")}
                   </Button>
                 </div>
               ))}

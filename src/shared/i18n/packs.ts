@@ -1,3 +1,4 @@
+import zhCNPack from "../../../i18n/packs/zh-CN.json";
 import type {
   I18nInstalledPack,
   I18nLoadedPack,
@@ -11,6 +12,27 @@ export const BUILTIN_LOCALES = ["zh-CN", "zh-TW", "en"] as const;
 
 export type BuiltinLocale = (typeof BUILTIN_LOCALES)[number];
 export type Locale = string;
+export type MessageKey = keyof typeof zhCNPack.messages;
+
+/** Canonical Simplified Chinese message catalog (single source of truth for v2 semantic keys). */
+export const BASE_MESSAGES: Readonly<Record<MessageKey, string>> = zhCNPack.messages;
+
+let reverseBaseMap: Map<string, MessageKey> | null = null;
+
+export function isMessageKey(value: string): value is MessageKey {
+  return Object.prototype.hasOwnProperty.call(BASE_MESSAGES, value);
+}
+
+/** Lazily map a known Simplified Chinese runtime string (e.g. Rust error text) to its semantic MessageKey. */
+export function findKeyByBaseText(text: string): MessageKey | null {
+  if (!reverseBaseMap) {
+    reverseBaseMap = new Map();
+    for (const [k, v] of Object.entries(BASE_MESSAGES) as [MessageKey, string][]) {
+      if (!reverseBaseMap.has(v)) reverseBaseMap.set(v, k);
+    }
+  }
+  return reverseBaseMap.get(text) ?? null;
+}
 
 export type LocaleMeta = {
   code: string;

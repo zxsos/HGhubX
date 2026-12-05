@@ -9,19 +9,19 @@ import { LibraryCard } from "./LibraryCard";
 function formatPartLabel(kind: TvContent["kind"], part: string) {
   if (kind === "post") {
     const idx = Number(part);
-    return Number.isInteger(idx) && idx >= 0 ? tr("分段 {0}", idx + 1) : tr("分段 {0}", part);
+    return Number.isInteger(idx) && idx >= 0 ? tr("tv.segment", idx + 1) : tr("tv.segment", part);
   }
-  return tr("第 {0} 集", part);
+  return tr("common.ep", part);
 }
 
 function formatLibraryProgress(content: TvContent, part: string, seconds: number, duration: number, showNewHint: boolean) {
   const watchedEp = content.kind === "video" ? Number(part) || 0 : 0;
   const finishedPart = duration > 0 && seconds >= Math.max(1, duration - 3);
   const base = finishedPart && watchedEp > 0
-    ? tr("已看完第 {0} 集", watchedEp)
+    ? tr("shared.finishedEp", watchedEp)
     : `${formatPartLabel(content.kind, part)} · ${fmtTime(seconds)}`;
   if (showNewHint && watchedEp > 0 && content.episodeCount && content.episodeCount > watchedEp && finishedPart) {
-    return tr("{0} · 新更 {1} 集", base, content.episodeCount - watchedEp);
+    return tr("tv.new", base, content.episodeCount - watchedEp);
   }
   return base;
 }
@@ -51,10 +51,10 @@ export default function LibraryPage({onOpen,active=true}:{onOpen:(content:TvCont
       setBusy(false);
     }
   };
-  return <><header className="tv-page-heading"><h1>{tr("我的片库")}</h1></header>
-    <div className="tv-tabs" data-tv-region="library-tabs"><button data-tv-focus="favorites" aria-pressed={tab==="favorites"} onClick={()=>setTab("favorites")}>{tr("本地收藏")}</button><button data-tv-focus="history" aria-pressed={tab==="history"} onClick={()=>setTab("history")}>{tr("观看历史与续播")}</button>{tab==="history"&&items.length>0&&<button data-tv-focus="clear-history" onClick={()=>{setError("");setConfirm(true);}}>{tr("清空历史")}</button>}</div>
+  return <><header className="tv-page-heading"><h1>{tr("tv.myLibrary")}</h1></header>
+    <div className="tv-tabs" data-tv-region="library-tabs"><button data-tv-focus="favorites" aria-pressed={tab==="favorites"} onClick={()=>setTab("favorites")}>{tr("tv.favorites2")}</button><button data-tv-focus="history" aria-pressed={tab==="history"} onClick={()=>setTab("history")}>{tr("tv.watchHistory")}</button>{tab==="history"&&items.length>0&&<button data-tv-focus="clear-history" onClick={()=>{setError("");setConfirm(true);}}>{tr("tv.clearHistory")}</button>}</div>
     <div className="tv-grid" data-tv-region="library-grid" data-tv-columns="5">{items.map(item=><div key={item.key}><LibraryCard content={item.content} onOpen={onOpen} active={active}/>{item.progress&&<small>{formatLibraryProgress(item.content,item.progress.part,item.progress.seconds,item.progress.duration,tab==="favorites")}</small>}</div>)}</div>
-    {!items.length&&<p className="tv-status">{tab==="favorites"?tr("当前视频源还没有收藏，进入详情即可收藏作品。"):tr("当前视频源观看后会在这里保存进度。")}</p>}
-    {confirm&&<TvModal id="clear-history" title={tr("清空当前视频源的观看历史？")} onClose={closeConfirm}><p>{tr("仅清空当前视频源的观看历史，收藏与其他视频源记录均会保留。")}</p>{error&&<p role="alert">{error}</p>}<div className="tv-options" data-tv-region="clear-history-actions"><button data-tv-initial="" data-tv-focus="cancel-clear-history" disabled={busy} onClick={closeConfirm}>{tr("取消")}</button><button className="tv-danger-btn" data-tv-focus="confirm-clear-history" disabled={busy} onClick={()=>void handleClearHistory()}>{busy?tr("清空中…"):tr("确认清空")}</button></div></TvModal>}
+    {!items.length&&<p className="tv-status">{tab==="favorites"?tr("tv.noFavoritesForTheCurrentSource"):tr("tv.watchProgressForTheCurrentSource")}</p>}
+    {confirm&&<TvModal id="clear-history" title={tr("tv.clearWatchHistoryForCurrentSource")} onClose={closeConfirm}><p>{tr("tv.onlyWatchHistoryForTheCurrent")}</p>{error&&<p role="alert">{error}</p>}<div className="tv-options" data-tv-region="clear-history-actions"><button data-tv-initial="" data-tv-focus="cancel-clear-history" disabled={busy} onClick={closeConfirm}>{tr("common.cancel")}</button><button className="tv-danger-btn" data-tv-focus="confirm-clear-history" disabled={busy} onClick={()=>void handleClearHistory()}>{busy?tr("account.clearing"):tr("common.clearAll")}</button></div></TvModal>}
   </>;
 }

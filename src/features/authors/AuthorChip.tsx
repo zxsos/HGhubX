@@ -79,14 +79,14 @@ export function AuthorChip({ author, followed, busy = false, showFollowers = tru
 
   return <Button type="button"
     aria-label={holdToFollow
-      ? followed ? tr("长按取消关注作者：{0}", author.name) : tr("长按关注作者：{0}", author.name)
-      : tr("打开作者：{0}", author.name)}
+      ? followed ? tr("authors.longPressToUnfollowAuthor", author.name) : tr("authors.longPressToFollowAuthor", author.name)
+      : tr("authors.openAuthor", author.name)}
     data-author-id={author.id} data-following={highlight && followed ? "true" : undefined} data-pressing={pressing ? "true" : undefined}
     onPointerDown={holdToFollow ? pointerDown : undefined} onPointerMove={holdToFollow ? pointerMove : undefined}
     onPointerUp={holdToFollow ? pointerUp : undefined} onPointerCancel={holdToFollow ? pointerCancel : undefined}
     onPointerLeave={holdToFollow ? cancelHold : undefined} onClick={click} onContextMenu={event => event.preventDefault()}
     className="ios-filter-pill tag-pin-pill max-w-full min-w-0 gap-1.5 text-left">
     <span className="min-w-0 whitespace-normal break-words text-on/95">{author.name}</span>
-    {showFollowers && author.followers > 0 && <span aria-label={tr("{0} 粉丝", fmt(author.followers))} className="shrink-0 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-dim tabular-nums"><IUserF size={11} className="text-primary/85" />{fmt(author.followers)}</span>}
+    {showFollowers && author.followers > 0 && <span aria-label={tr("authors.followers", fmt(author.followers))} className="shrink-0 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-dim tabular-nums"><IUserF size={11} className="text-primary/85" />{fmt(author.followers)}</span>}
   </Button>;
 }

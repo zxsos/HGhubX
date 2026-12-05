@@ -214,7 +214,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         setPostCache((previous) => ({ ...previous, ...loaded }));
         saveFavoriteSnapshot(snapshotScope, { posts: loaded }, keepSnapshot());
         setFailedIds(failedList);
-        toast(tr("收藏已刷新"), "ok", FAVORITE_REFRESH_TOAST_TAG);
+        toast(tr("account.favoritesRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
       } else {
         const targets = [...favsRef.current];
         let updatedShows = 0;
@@ -246,11 +246,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         setFailedIds(failedList);
         if (updatedShows > 0) {
           triggerHaptic("tap");
-          toast(tr("发现 {0} 部收藏更新，新增 {1} 集", updatedShows, addedEpisodes), "ok", FAVORITE_REFRESH_TOAST_TAG);
+          toast(tr("account.favoriteSUpdatedNewEpisodeS", updatedShows, addedEpisodes), "ok", FAVORITE_REFRESH_TOAST_TAG);
         } else if (targets.length > 0) {
-          toast(tr("收藏已刷新，暂无新集更新"), "info", FAVORITE_REFRESH_TOAST_TAG);
+          toast(tr("account.favoritesRefreshedNoNewEpisodesYet"), "info", FAVORITE_REFRESH_TOAST_TAG);
         } else {
-          toast(tr("收藏已刷新"), "ok", FAVORITE_REFRESH_TOAST_TAG);
+          toast(tr("account.favoritesRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
         }
       }
     } finally {
@@ -538,12 +538,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     }
     return { watchCounts, seriesCounts };
   }, [favs, viewVideoCache, historyById, favEpCounts, favFilter, favSeriesFilter]);
-  const activeFavoriteFilterLabel = favFilter === "watching" ? tr("未看完")
-    : favFilter === "watched" ? tr("已看完") : "";
+  const activeFavoriteFilterLabel = favFilter === "watching" ? tr("account.unwatched")
+    : favFilter === "watched" ? tr("account.caughtUp") : "";
   const activeFavoriteFilterCount = favFilter === "watching" ? favoriteFilterData.watchCounts.watching
     : favFilter === "watched" ? favoriteFilterData.watchCounts.watched : 0;
-  const activeSeriesFilterLabel = favSeriesFilter === "ongoing" ? tr("连载中")
-    : favSeriesFilter === "finished" ? tr("已完结") : "";
+  const activeSeriesFilterLabel = favSeriesFilter === "ongoing" ? tr("account.ongoing")
+    : favSeriesFilter === "finished" ? tr("account.completed") : "";
   const activeSeriesFilterCount = favSeriesFilter === "ongoing" ? favoriteFilterData.seriesCounts.ongoing
     : favSeriesFilter === "finished" ? favoriteFilterData.seriesCounts.finished : 0;
   const activeFilterCount = (favFilter !== "all" ? 1 : 0) + (favSeriesFilter !== "all" ? 1 : 0);
@@ -623,7 +623,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       const totalEps = detail ? detailEpisodeCount(detail) : 0;
       const showEp = ep > 1 || totalEps > 1;
       const progressText = showEp
-        ? (t >= 1 ? tr("第 {0} 集 · {1}", ep, fmtTime(t)) : tr("第 {0} 集", ep))
+        ? (t >= 1 ? tr("common.epWithValue", ep, fmtTime(t)) : tr("common.ep", ep))
         : fmtTime(t);
       const pct = row.dur > 0 ? Math.max(2, Math.min(100, Math.round((t / row.dur) * 100))) : null;
       return { row, detail, ep, t, progressText, pct };
@@ -724,7 +724,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       await logout();
       if (mounted.current) setLogoutOpen(false);
     } catch (error) {
-      if (mounted.current) setLogoutError(error instanceof Error ? error.message : tr("退出失败，请重试"));
+      if (mounted.current) setLogoutError(error instanceof Error ? error.message : tr("account.signOutFailedPleaseRetry"));
     } finally {
       logoutPending.current = false;
       if (mounted.current) setLogoutBusy(false);
@@ -802,17 +802,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         if (failed.length) {
           if (!current()) return;
           setSelectedIds(failed);
-          throw new Error(failed.length === targets.length ? tr("移除失败，请重试") : tr("已移除 {0} 项，{1} 项失败，请重试", targets.length - failed.length, failed.length));
+          throw new Error(failed.length === targets.length ? tr("account.removeFailedPleaseRetry") : tr("account.removedItemsFailedPleaseRetry", targets.length - failed.length, failed.length));
         }
       }
       if (current()) {
         setManaging(false);
         setSelectedIds([]);
         setRemoveOpen(false);
-        toast(tab === "history" ? tr("已删除 {0} 条观看历史", targets.length) : tr("已取消收藏 {0} 项", targets.length), "info");
+        toast(tab === "history" ? tr("account.deletedWatchHistoryItems", targets.length) : tr("account.removedItemsFromFavorites", targets.length), "info");
       }
     } catch (error) {
-      if (current()) setRemoveError(error instanceof Error ? error.message : tr("移除失败，请重试"));
+      if (current()) setRemoveError(error instanceof Error ? error.message : tr("account.removeFailedPleaseRetry"));
     } finally {
       removalPending.current = false;
       if (current()) setRemoving(false);
@@ -833,10 +833,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         setManaging(false);
         setSelectedIds([]);
         setLocalQuery("");
-        toast(tr("已清空观看历史"), "info");
+        toast(tr("account.watchHistoryCleared"), "info");
       }
     } catch (error) {
-      if (current()) setClearHistoryError(error instanceof Error ? error.message : tr("清空失败，请重试"));
+      if (current()) setClearHistoryError(error instanceof Error ? error.message : tr("account.failedToClearPleaseTryAgain"));
     } finally {
       clearHistoryPending.current = false;
       if (current()) setClearingHistory(false);
@@ -846,14 +846,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className={`ios-page-heading shrink-0 flex items-center ${scrolled ? "is-scrolled" : ""}`}>
-        <h1 className="ios-page-title text-on">{tr("我的")}</h1>
+        <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
         {isMobile && (
           <div className="ml-auto flex items-center gap-2">
-            <Button onClick={() => setScanOpen(true)} aria-label={tr("扫一扫")}
+            <Button onClick={() => setScanOpen(true)} aria-label={tr("account.scanQr")}
               className="ios-icon-button">
               <IScan size={17} strokeWidth={1.7} />
             </Button>
-            <Button onClick={() => push({ kind: "settings" })} aria-label={tr("设置")} aria-describedby={updateDescription}
+            <Button onClick={() => push({ kind: "settings" })} aria-label={tr("nav.settings")} aria-describedby={updateDescription}
               className="ios-icon-button">
               <span className="relative inline-flex"><ISettingsF size={19} /><AppUpdateDot descriptionId={updateDescription} /></span>
             </Button>
@@ -878,14 +878,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 </div>
               </div>
               <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
-                className="ios-icon-button" aria-label={tr("退出登录")}>
+                className="ios-icon-button" aria-label={tr("account.signOut2")}>
                 <ILogout size={17} />
               </Button>
             </div>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-mut tabular-nums">
-              <span className="whitespace-nowrap">{tr("点赞")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
-              <span className="whitespace-nowrap">{tr("收藏")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
-              <span className="whitespace-nowrap">{tr("关注")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+              <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
+              <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
+              <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
             </div>
           </Surface>
         ) : capabilities.account ? (
@@ -893,25 +893,25 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 pressable a-rise">
             <Avatar size={56} icon={<IUser size={26} />} hue={220} ring />
             <div className="flex-1 min-w-0">
-              <div className="text-[16px] font-bold text-on">{tr("未登录")}</div>
-              <div className="text-[12px] text-mut mt-0.5">{tr("登录后查看账号收藏、关注和观看记录")}</div>
+              <div className="text-[16px] font-bold text-on">{tr("account.notSignedIn")}</div>
+              <div className="text-[12px] text-mut mt-0.5">{tr("account.signInToViewAccountFavorites")}</div>
               <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px] text-mut">
-                <span className="whitespace-nowrap">{tr("收藏")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
-                <span className="whitespace-nowrap">{tr("观看")}{" "}<b className="text-on">{history.length}</b></span>
+                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
+                <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
               </div>
             </div>
-            <span className="inline-flex items-center gap-0.5 h-9 pl-3.5 pr-2.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0">{tr("登录")}<IChevR size={14} />
+            <span className="inline-flex items-center gap-0.5 h-9 pl-3.5 pr-2.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0">{tr("account.signIn2")}<IChevR size={14} />
             </span>
           </Button>
         ) : (
           <Surface className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 a-rise">
             <Avatar size={56} icon={<IUser size={26} />} hue={220} ring />
             <div className="flex-1 min-w-0">
-              <div className="text-[16px] font-bold text-on">{tr("本机片库")}</div>
-              <div className="text-[12px] text-mut mt-0.5">{tr("当前视频源仅支持本地收藏与观看记录")}</div>
+              <div className="text-[16px] font-bold text-on">{tr("account.localLibrary")}</div>
+              <div className="text-[12px] text-mut mt-0.5">{tr("account.currentSourceSupportsLocalFavoritesAnd")}</div>
               <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px] text-mut">
-                <span className="whitespace-nowrap">{tr("收藏")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
-                <span className="whitespace-nowrap">{tr("观看")}{" "}<b className="text-on">{history.length}</b></span>
+                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
+                <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
               </div>
             </div>
           </Surface>
@@ -922,19 +922,19 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           <div className="flex items-center gap-2 shrink-0">
             {accountSync.authError && (
               <Button onClick={() => setLoginOpen(true)}
-                className="inline-flex items-center min-h-9 px-3 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0">{tr("重新登录")}</Button>
+                className="inline-flex items-center min-h-9 px-3 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0">{tr("account.signInAgain")}</Button>
             )}
             <Button disabled={accountSync.busy} onClick={() => { void syncAccount({ manual: true }).catch(() => {}); }}
-              className="inline-flex items-center min-h-9 -mx-2 px-2 text-primary font-semibold shrink-0">{accountSync.busy ? tr("正在重试…") : tr("重试同步")}</Button>
+              className="inline-flex items-center min-h-9 -mx-2 px-2 text-primary font-semibold shrink-0">{accountSync.busy ? tr("account.retrying") : tr("account.retrySync")}</Button>
           </div>
         </div>}
 
         {/* 关注 / 我的主页 */}
         {user && capabilities.account && (
           <CollectionLinks className="ios-profile-links mt-4 shrink-0">
-            <CollectionLink icon={<IHeart size={18} />} title={tr("我的关注")}
+            <CollectionLink icon={<IHeart size={18} />} title={tr("account.following3")}
               onClick={() => push({ kind: "following" })} />
-            <CollectionLink icon={<IUser size={18} />} title={tr("我的主页")}
+            <CollectionLink icon={<IUser size={18} />} title={tr("account.myProfile")}
               onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} />
           </CollectionLinks>
         )}
@@ -957,14 +957,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 kind: "feed",
                 videoIds: list,
                 index: Math.max(0, list.indexOf(row.id)),
-                title: tr("继续观看"),
+                title: tr("feed.continueWatching"),
                 startEp: ep,
                 startTime: t > 1 ? t : undefined,
               });
             }}
             aria-label={continueWatching.detail?.title
-              ? `${tr("继续观看")} ${continueWatching.detail.title} ${continueWatching.progressText}`
-              : `${tr("继续观看")} ${continueWatching.progressText}`}
+              ? `${tr("feed.continueWatching")} ${continueWatching.detail.title} ${continueWatching.progressText}`
+              : `${tr("feed.continueWatching")} ${continueWatching.progressText}`}
             className="mt-4 shrink-0 w-full min-h-11 rounded-(--r-md) bg-s1 border border-[var(--ios-edge)] px-3 py-2.5 flex items-center gap-3 text-left pressable a-rise"
           >
             <span className="relative w-11 h-14 rounded-(--r-xs) overflow-hidden bg-s3 shrink-0 flex items-center justify-center">
@@ -985,7 +985,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               {continueWatching.detail?.title ? (
                 <>
                   <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[11.5px] font-semibold text-primary shrink-0">{tr("继续观看")}</span>
+                    <span className="text-[11.5px] font-semibold text-primary shrink-0">{tr("feed.continueWatching")}</span>
                     <span aria-hidden="true" className="text-[11px] text-mut shrink-0">·</span>
                     <span className="text-[12px] text-mut tabular-nums truncate">{continueWatching.progressText}</span>
                   </span>
@@ -993,7 +993,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 </>
               ) : (
                 <>
-                  <span className="text-[14.5px] font-semibold text-on leading-snug">{tr("继续观看")}</span>
+                  <span className="text-[14.5px] font-semibold text-on leading-snug">{tr("feed.continueWatching")}</span>
                   <span className="text-[12.5px] text-mut tabular-nums truncate">{continueWatching.progressText}</span>
                 </>
               )}
@@ -1008,41 +1008,41 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         )}
 
         {/* 我的内容 */}
-        <SegmentedControl className="mt-4 shrink-0" aria-label={tr("我的内容")} activeIndex={tabIndex}>
-          {([["fav", tr("我的收藏")], ["history", tr("观看历史")]] as const).map(([k, l]) => (
+        <SegmentedControl className="mt-4 shrink-0" aria-label={tr("account.myLibrary")} activeIndex={tabIndex}>
+          {([["fav", tr("account.favorites")], ["history", tr("account.watchHistory")]] as const).map(([k, l]) => (
             <Button aria-pressed={tab === k} key={k} onClick={() => { setTab(k); setManaging(false); setSelectedIds([]); setLocalQuery(""); }}>{l}</Button>
           ))}
         </SegmentedControl>
 
         {tab === "fav" && !favoriteStateUnknown && (favs.length > 0 || (capabilities.posts && (postFavs.length > 0 || favKind === "post"))) && (
-          <div className="mt-2.5 shrink-0 flex items-center gap-2" role="group" aria-label={tr("收藏内容类型")}>
+          <div className="mt-2.5 shrink-0 flex items-center gap-2" role="group" aria-label={tr("account.favoriteContentType")}>
             <div className="flex items-center gap-2 shrink-0">
               <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
-                <span>{tr("视频")}</span>
+                <span>{tr("common.video")}</span>
                 <span data-favorite-short-total className="text-[12px] opacity-80 tabular-nums">{favoriteFilterData.seriesCounts.all}</span>
               </Button>
               {capabilities.posts && (
                 <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setFavFilter("all"); setFavSeriesFilter("all"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
-                  <span>{tr("帖子")}</span>
+                  <span>{tr("common.posts")}</span>
                   {postFavs.length > 0 && <span className="text-[12px] opacity-80 tabular-nums">{postFavs.length}</span>}
                 </Button>
               )}
             </div>
             <div className="ml-auto flex items-center gap-1.5 shrink-0">
               {favKind === "video" && favs.length > 0 && (
-                <div ref={filterMenuRef} className="relative" role="group" aria-label={tr("收藏筛选")}>
+                <div ref={filterMenuRef} className="relative" role="group" aria-label={tr("account.favoriteFilters")}>
                 <Button ref={filterButtonRef} data-favorite-filter-trigger
-                  aria-label={activeFilterCount ? `${tr("收藏筛选")}: ${activeFilterSummary}` : tr("收藏筛选")}
+                  aria-label={activeFilterCount ? `${tr("account.favoriteFilters")}: ${activeFilterSummary}` : tr("account.favoriteFilters")}
                   aria-haspopup="menu" aria-expanded={filterMenuOpen} aria-pressed={activeFilterCount > 0}
                   className={`ios-filter-pill ${activeFilterCount === 0 ? "is-icon" : "is-labeled"}`}
                   onClick={() => setFilterMenuOpen(current => !current)}>
                   {activeFilterCount > 0 && (
-                    <span data-favorite-filter-summary className="ios-filter-active-label">{tr("筛选")} {activeFilterCount}</span>
+                    <span data-favorite-filter-summary className="ios-filter-active-label">{tr("account.filter")} {activeFilterCount}</span>
                   )}
                   <IFilter size={19} strokeWidth={1.8} />
                 </Button>
                 {filterMenuOpen && (
-                  <div className="ios-filter-menu" role="menu" aria-label={tr("收藏筛选")} onKeyDownCapture={event => {
+                  <div className="ios-filter-menu" role="menu" aria-label={tr("account.favoriteFilters")} onKeyDownCapture={event => {
                     const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
                     const index = entries.indexOf(document.activeElement as HTMLButtonElement);
                     if (event.key === "Escape") {
@@ -1058,16 +1058,16 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     }
                   }}>
                     <div className="ios-filter-menu-section">
-                      <span className="ios-filter-menu-title">{tr("观看状态")}</span>
+                      <span className="ios-filter-menu-title">{tr("account.watchStatus")}</span>
                       <button type="button" data-favorite-watch-filter-option="all" role="menuitemradio" aria-checked={favFilter === "all"}
                         className="ios-filter-menu-any"
                         onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
-                        {tr("不限")} {favoriteFilterData.watchCounts.all}
+                        {tr("account.any")} {favoriteFilterData.watchCounts.all}
                       </button>
                     </div>
                     {([
-                      ["watching", tr("未看完"), favoriteFilterData.watchCounts.watching],
-                      ["watched", tr("已看完"), favoriteFilterData.watchCounts.watched],
+                      ["watching", tr("account.unwatched"), favoriteFilterData.watchCounts.watching],
+                      ["watched", tr("account.caughtUp"), favoriteFilterData.watchCounts.watched],
                     ] as const).map(([key, label, count]) => (
                       <Button key={`watch-${key}`} data-favorite-watch-filter-option={key} role="menuitemradio" aria-checked={favFilter === key}
                         onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedIds([]); }}>
@@ -1079,16 +1079,16 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                       </Button>
                     ))}
                     <div className="ios-filter-menu-section" style={{ borderTop: "1px solid var(--ios-edge)", marginTop: 4, paddingTop: 9 }}>
-                      <span className="ios-filter-menu-title">{tr("连载状态")}</span>
+                      <span className="ios-filter-menu-title">{tr("account.releaseStatus")}</span>
                       <button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
                         className="ios-filter-menu-any"
                         onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
-                        {tr("不限")} {favoriteFilterData.seriesCounts.all}
+                        {tr("account.any")} {favoriteFilterData.seriesCounts.all}
                       </button>
                     </div>
                     {([
-                      ["ongoing", tr("连载中"), favoriteFilterData.seriesCounts.ongoing],
-                      ["finished", tr("已完结"), favoriteFilterData.seriesCounts.finished],
+                      ["ongoing", tr("account.ongoing"), favoriteFilterData.seriesCounts.ongoing],
+                      ["finished", tr("account.completed"), favoriteFilterData.seriesCounts.finished],
                     ] as const).map(([key, label, count]) => (
                       <Button key={`series-${key}`} data-favorite-series-filter-option={key} role="menuitemradio" aria-checked={favSeriesFilter === key}
                         onClick={() => { setFavSeriesFilter(key); setSelectedIds([]); }}>
@@ -1101,7 +1101,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     ))}
                     <Button onClick={() => { setFilterMenuOpen(false); filterButtonRef.current?.focus(); }}
                       className="ios-filter-menu-done">
-                      {tr("完成")}
+                      {tr("common.done")}
                     </Button>
                   </div>
                 )}
@@ -1114,7 +1114,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   onClick={toggleManaging}
                   className="ios-filter-pill is-toolbar-action shrink-0"
                 >
-                  {selectionMode ? tr("完成") : tr("管理")}
+                  {selectionMode ? tr("common.done") : tr("account.manage")}
                 </Button>
               )}
             </div>
@@ -1126,22 +1126,22 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               ref={localSearchRef}
               value={localQuery}
               onChange={setLocalQuery}
-              placeholder={tr("筛选已加载条目…")}
-              ariaLabel={tr("筛选已加载条目")}
-              clearLabel={tr("清空筛选")}
+              placeholder={tr("account.filterLoadedItemsPending")}
+              ariaLabel={tr("account.filterLoadedItems")}
+              clearLabel={tr("common.clearFilter")}
               data-library-search=""
             />
           </div>
         )}
         {tab === "history" && history.length > 0 && (
-          <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("观看历史操作")}>
+          <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("account.watchHistoryActions")}>
             <LocalSearchInput
               ref={localSearchRef}
               value={localQuery}
               onChange={setLocalQuery}
-              placeholder={tr("筛选已加载条目…")}
-              ariaLabel={tr("筛选已加载条目")}
-              clearLabel={tr("清空筛选")}
+              placeholder={tr("account.filterLoadedItemsPending")}
+              ariaLabel={tr("account.filterLoadedItems")}
+              clearLabel={tr("common.clearFilter")}
               className="flex-1 min-w-[180px]"
               data-library-search=""
             />
@@ -1152,14 +1152,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 onClick={toggleManaging}
                 className="ios-filter-pill is-toolbar-action shrink-0"
               >
-                {selectionMode ? tr("完成") : tr("管理")}
+                {selectionMode ? tr("common.done") : tr("account.manage")}
               </Button>
               <Button
                 data-history-clear=""
                 onClick={() => { setClearHistoryError(""); setClearHistoryOpen(true); }}
                 className="ios-filter-pill is-toolbar-action shrink-0"
               >
-                {tr("清空")}
+                {tr("common.clear")}
               </Button>
             </div>
           </div>
@@ -1167,19 +1167,19 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         {hasLocalQuery && (favoritesStillUnknown || unhydratedCount > 0) && (
           <span role="status" data-library-filter-note="" className="mt-1.5 shrink-0 block text-[12px] text-mut">
             {favoritesStillUnknown
-              ? tr("收藏尚未同步完成，仅筛选已加载条目")
-              : tr("仅筛选已加载条目（尚有 {0} 项未加载）", unhydratedCount)}
+              ? tr("account.favoritesAreStillSyncingFiltering")
+              : tr("account.filteringLoadedItemsOnlyNotYet", unhydratedCount)}
           </span>
         )}
         {filteringHydrating && (
-          <span role="status" className="mt-1 shrink-0 block text-[12px] text-mut">{tr("正在加载收藏内容…")}</span>
+          <span role="status" className="mt-1 shrink-0 block text-[12px] text-mut">{tr("account.loadingFavorites")}</span>
         )}
 
-        {selectionMode && <div role="region" aria-label={tr("批量管理")} className="sticky top-0 z-20 -mx-1 mt-2 shrink-0 flex items-center gap-2 bg-bg/95 px-1 py-2 text-[13px] backdrop-blur">
-          <span className="font-semibold text-on tabular-nums">{tr("已选 {0} 项", selectedIds.length)}</span>
-          <Button disabled={allSelected || !ids.length} className="ml-auto min-h-11 px-2 text-primary disabled:opacity-40" onClick={selectAll}>{tr("全选")}</Button>
-          <Button className="min-h-11 px-2 text-primary" onClick={exitSelectionMode}>{tr("取消")}</Button>
-          <Button variant="danger" disabled={!selectedIds.length} className="min-h-11 rounded-(--r-ctl) px-3.5" onClick={() => { setRemoveError(""); setRemoveOpen(true); }}>{tr("移除")}</Button>
+        {selectionMode && <div role="region" aria-label={tr("common.batchManage")} className="sticky top-0 z-20 -mx-1 mt-2 shrink-0 flex items-center gap-2 bg-bg/95 px-1 py-2 text-[13px] backdrop-blur">
+          <span className="font-semibold text-on tabular-nums">{tr("account.selected", selectedIds.length)}</span>
+          <Button disabled={allSelected || !ids.length} className="ml-auto min-h-11 px-2 text-primary disabled:opacity-40" onClick={selectAll}>{tr("common.selectAll")}</Button>
+          <Button className="min-h-11 px-2 text-primary" onClick={exitSelectionMode}>{tr("common.cancel")}</Button>
+          <Button variant="danger" disabled={!selectedIds.length} className="min-h-11 rounded-(--r-ctl) px-3.5" onClick={() => { setRemoveError(""); setRemoveOpen(true); }}>{tr("common.remove")}</Button>
         </div>}
 
         <div ref={favRefreshRegionRef} data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || syncingFavorites}>
@@ -1189,13 +1189,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               {pullRefreshing
                 ? <Loader className="w-4 h-4 spinner" />
                 : <IRefresh size={14} className={pullStage === "ready" ? "text-primary rotate-180 transition-transform" : "transition-transform"} />}
-              <span>{pullRefreshing ? tr("正在检查收藏更新…") : pullStage === "ready" ? tr("松开检查更新") : tr("下拉检查收藏更新")}</span>
+              <span>{pullRefreshing ? tr("account.checkingFavoritesForUpdates") : pullStage === "ready" ? tr("account.releaseToCheckUpdates") : tr("account.pullDownToCheckUpdates")}</span>
             </div>
           )}
           {favoriteSyncFailed ? (
-            <Empty icon={<IStar size={24} />} title={tr("收藏状态未知")}
-              sub={accountSync.authError ? tr("登录已过期，重新登录后继续同步") : tr("账号同步未完成，暂时无法确认收藏内容。")}
-              action={accountSync.authError ? tr("重新登录") : tr("重试")}
+            <Empty icon={<IStar size={24} />} title={tr("account.favoriteStatusUnknown")}
+              sub={accountSync.authError ? tr("account.sessionExpiredSignInAgainTo") : tr("account.accountSyncIncompleteUnableToConfirm")}
+              action={accountSync.authError ? tr("account.signInAgain") : tr("common.retry")}
               onAction={() => { if (accountSync.authError) setLoginOpen(true); else void syncAccount({ manual: true }).catch(() => {}); }} />
           ) : syncingFavorites ? (
             <FavoriteSyncState wide={wide} />
@@ -1206,7 +1206,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               {postCards.map((p) => {
                 const reason = blockReason(p.tags);
                 return <MediaCard key={p.id} blockedReason={reason} title={p.title} cover={p.cover}
-                  subtitle={p.tags?.slice(0, 2).join(" · ") || tr("{0} 次浏览", fmt(p.hot))}
+                  subtitle={p.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(p.hot))}
                   selectionMode={selectionMode} selected={selectedIds.includes(p.id)} onLongPress={() => beginSelection(p.id)}
                   onOpen={() => {
                     if (selectionMode) { toggleSelection(p.id); return; }
@@ -1226,8 +1226,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 const tagLine = c.tags?.slice(0, 2).join(" · ");
                 const episodeTotal = latestCount || c.episode_count;
                 const cardBadge = tab === "fav" && favFilter === "watching"
-                  ? tr("未看 {0} 集", unwatchedLeft)
-                  : c.is_finished ? tr("全 {0} 集", episodeTotal) : tr("更新至 {0} 集", episodeTotal);
+                  ? tr("account.unwatchedEps", unwatchedLeft)
+                  : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
                 return <MediaCard key={c.id} blockedReason={reason} title={c.title} cover={c.cover} score={c.score}
                   badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
                   subtitle={tagLine}
@@ -1250,7 +1250,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     const resume = resolveResumeTarget(c, progress);
                     push({
                       kind: "feed", videoIds: playableIds, index: targetIndex,
-                      title: tab === "fav" ? tr("我的收藏") : tr("观看历史"), startEp: resume.startEp, startTime: resume.startTime,
+                      title: tab === "fav" ? tr("account.favorites") : tr("account.watchHistory"), startEp: resume.startEp, startTime: resume.startTime,
                     });
                   }} />;
               })}
@@ -1258,38 +1258,38 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           ) : localFilterEmpty ? (
             <Empty
               icon={<ISearch size={24} />}
-              title={tr("未找到匹配的条目")}
+              title={tr("account.noMatchingItemsFound")}
               sub={favoritesStillUnknown
-                ? tr("收藏尚未同步完成，仅在已加载条目中查找。")
+                ? tr("account.favoritesAreStillSyncingSearching")
                 : unhydratedCount > 0
-                  ? tr("仅在已加载条目中查找，尚有 {0} 项未加载。", unhydratedCount)
-                  : tr("换个关键词试试，或清空筛选查看全部内容。")}
-              action={tr("清空筛选")}
+                  ? tr("account.searchingLoadedItemsOnlyNotYet", unhydratedCount)
+                  : tr("account.tryAnotherKeywordOrClearThe")}
+              action={tr("common.clearFilter")}
               onAction={() => { setLocalQuery(""); localSearchRef.current?.focus(); }}
             />
           ) : filterFailedIds.length ? (
-            <Empty icon={<IStar size={24} />} title={tr("收藏加载失败")}
-              sub={tr("部分收藏未能加载，筛选结果可能不完整。")} action={tr("重试")} onAction={() => setReload(n => n + 1)} />
+            <Empty icon={<IStar size={24} />} title={tr("account.failedToLoadFavorites")}
+              sub={tr("account.someFavoritesFailedToLoadFiltered")} action={tr("common.retry")} onAction={() => setReload(n => n + 1)} />
           ) : filterEmpty ? (
             <Empty icon={<IStar size={24} />}
-              title={favFilter === "watching" ? tr("没有未看完的收藏")
-                : favFilter === "watched" ? tr("没有已看完的收藏")
-                  : favSeriesFilter === "finished" ? tr("没有已完结的收藏") : tr("没有连载中的收藏")}
-              sub={tr("当前筛选条件下没有收藏。")}
-              action={tr("查看全部收藏")} onAction={() => { setFavFilter("all"); setFavSeriesFilter("all"); setLocalQuery(""); }} />
+              title={favFilter === "watching" ? tr("account.noUnwatchedFavorites")
+                : favFilter === "watched" ? tr("account.noCaughtUpFavorites")
+                  : favSeriesFilter === "finished" ? tr("account.noCompletedFavorites") : tr("account.noOngoingFavorites")}
+              sub={tr("account.noFavoritesMatchTheCurrentFilters")}
+              action={tr("account.showAllFavorites")} onAction={() => { setFavFilter("all"); setFavSeriesFilter("all"); setLocalQuery(""); }} />
           ) : failed.length ? (
             <Empty icon={tab === "fav" ? <IStar size={24} /> : <IClock size={24} />}
-              title={tab === "fav" ? tr("收藏加载失败") : tr("观看记录加载失败")}
-              sub={tr("记录仍在，重试后继续浏览。")} action={tr("重试")} onAction={() => setReload(n => n + 1)} />
+              title={tab === "fav" ? tr("account.failedToLoadFavorites") : tr("account.failedToLoadWatchHistory")}
+              sub={tr("account.yourRecordsAreSafeRetryTo")} action={tr("common.retry")} onAction={() => setReload(n => n + 1)} />
           ) : showingPosts ? (
-            <Empty icon={<IStar size={24} />} title={tr("还没有收藏帖子")}
-              sub={tr("在帖子页面点收藏，之后就能在这里找到")}
-              action={tr("去看帖子")} onAction={() => push({ kind: "posts" })} />
+            <Empty icon={<IStar size={24} />} title={tr("account.noFavoritePostsYet")}
+              sub={tr("account.bookmarkPostsOnThePostsPage")}
+              action={tr("account.browsePosts")} onAction={() => push({ kind: "posts" })} />
           ) : (
             <Empty icon={tab === "fav" ? <IStar size={24} /> : <IClock size={24} />}
-              title={tab === "fav" ? tr("还没有收藏") : tr("还没有观看记录")}
-              sub={tab === "fav" ? tr("在视频页面点收藏，之后就能在这里找到") : tr("看过的视频会出现在这里")}
-              action={capabilities.catalog.rankings || capabilities.home || capabilities.search ? tr("去逛逛") : undefined}
+              title={tab === "fav" ? tr("account.noFavoritesYet") : tr("account.noWatchHistoryYet")}
+              sub={tab === "fav" ? tr("account.bookmarkVideosOnThePlayerPage") : tr("account.videosYouWatchWillAppearHere")}
+              action={capabilities.catalog.rankings || capabilities.home || capabilities.search ? tr("account.explore") : undefined}
               onAction={capabilities.catalog.rankings ? () => push({ kind: "ranks" })
                 : capabilities.home ? () => setAppTab("home")
                 : capabilities.search ? () => setAppTab("search")
@@ -1298,89 +1298,89 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           {cardsCount > 0 && (filterFailedIds.length > 0 || failed.length > 0) && <div role="status" className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-mut">
             <span>{filterFailedIds.length > 0
               ? favFilter === "all"
-                ? tr("{0} 项收藏详情未能加载，分类计数可能不完整。", filterFailedIds.length)
-                : tr("{0} 项收藏未能加载，筛选结果可能不完整。", filterFailedIds.length)
-              : tr("{0} 项内容加载失败，已加载内容仍可浏览。", failed.length)}</span>
-            <Button disabled={loading} onClick={() => setReload(n => n + 1)} className="px-3 text-primary">{tr("重试失败内容")}</Button>
+                ? tr("account.favoriteDetailsFailedToLoadCategory", filterFailedIds.length)
+                : tr("account.favoritesFailedToLoadFilteredResults", filterFailedIds.length)
+              : tr("account.itemsFailedToLoadLoadedItems", failed.length)}</span>
+            <Button disabled={loading} onClick={() => setReload(n => n + 1)} className="px-3 text-primary">{tr("account.retryFailedItems")}</Button>
           </div>}
-          {cardsCount > 0 && loading && <div className="flex justify-center py-3"><Loader label={tr("加载更多内容")} /></div>}
-          {ids.length > 0 && <p role="status" className="mt-3 text-[12px] text-mut">{tr("已显示 {0} / {1} 项{2}", cardsCount, ids.length, user ? tr("账号记录") : tr("本机记录"))}</p>}
+          {cardsCount > 0 && loading && <div className="flex justify-center py-3"><Loader label={tr("account.loadMoreContent")} /></div>}
+          {ids.length > 0 && <p role="status" className="mt-3 text-[12px] text-mut">{tr("account.showing", cardsCount, ids.length, user ? tr("account.accountRecords") : tr("account.localRecords"))}</p>}
           {hasMore && <div ref={sentinelRef} className="h-4" aria-hidden="true" />}
         </div>
 
-        {isMobile && <div className="shrink-0 text-center text-[12px] text-dim mt-5">{tr("HGhubX {0} · {1} 客户端", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
+        {isMobile && <div className="shrink-0 text-center text-[12px] text-dim mt-5">{tr("account.hghubxClient", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
         </div>
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && !removeOpen && !clearHistoryOpen && !logoutOpen && !scanOpen && !blockedPrompt} />
-      <Modal open={clearHistoryOpen} onClose={() => { if (!clearHistoryPending.current) setClearHistoryOpen(false); }} label={tr("清空观看历史")}>
+      <Modal open={clearHistoryOpen} onClose={() => { if (!clearHistoryPending.current) setClearHistoryOpen(false); }} label={tr("account.clearWatchHistory")}>
         <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tr("清空观看历史")}</h2>
+          <h2 className="text-[18px] font-bold">{tr("account.clearWatchHistory")}</h2>
           <p className="mt-2 text-[14px] text-mut">
-            {tr("确认清空全部 {0} 条观看历史？收藏不会受影响。", history.length)}
-            {user ? tr("当前账号的云端数据与本机缓存都会更新。") : tr("此操作只会修改本机记录。")}
+            {tr("account.clearAllWatchHistoryEntriesFavorites", history.length)}
+            {user ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
           </p>
           {clearHistoryError && <p role="alert" className="mt-3 text-[13px] text-danger">{clearHistoryError}</p>}
           <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={clearingHistory} onClick={() => setClearHistoryOpen(false)} className="flex-1 min-h-11">{tr("取消")}</Button>
+            <Button variant="secondary" disabled={clearingHistory} onClick={() => setClearHistoryOpen(false)} className="flex-1 min-h-11">{tr("common.cancel")}</Button>
             <Button variant="danger" disabled={clearingHistory} aria-busy={clearingHistory} onClick={() => void confirmClearHistory()} className="flex-1 min-h-11 rounded-(--r-ctl) px-3">
-              {clearingHistory ? tr("清空中…") : tr("确认清空")}
+              {clearingHistory ? tr("account.clearing") : tr("common.clearAll")}
             </Button>
           </div>
         </div>
       </Modal>
-      <Modal open={removeOpen} onClose={() => { if (!removalPending.current) setRemoveOpen(false); }} label={tr("批量移除")}>
+      <Modal open={removeOpen} onClose={() => { if (!removalPending.current) setRemoveOpen(false); }} label={tr("account.batchRemove")}>
         <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tab === "history" ? tr("删除所选观看历史") : tr("取消收藏所选内容")}</h2>
+          <h2 className="text-[18px] font-bold">{tab === "history" ? tr("account.deleteSelectedWatchHistory") : tr("account.unfavoriteSelectedItems")}</h2>
           <p className="mt-2 text-[14px] text-mut">
             {tab === "history"
-              ? tr("确认删除选中的 {0} 条观看历史？收藏不会受影响。", selectedIds.length)
-              : tr("确认取消收藏选中的 {0} 项内容？观看历史不会受影响。", selectedIds.length)}
-            {user ? tr("当前账号的云端数据与本机缓存都会更新。") : tr("此操作只会修改本机记录。")}
+              ? tr("account.deleteSelectedWatchHistoryItems", selectedIds.length)
+              : tr("account.removeSelectedItemsFromFavoritesWatch", selectedIds.length)}
+            {user ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
           </p>
           {removeError && <p role="alert" className="mt-3 text-[13px] text-danger">{removeError}</p>}
           <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={removing} onClick={() => setRemoveOpen(false)} className="flex-1">{tr("取消")}</Button>
+            <Button variant="secondary" disabled={removing} onClick={() => setRemoveOpen(false)} className="flex-1">{tr("common.cancel")}</Button>
             <Button variant="danger" disabled={removing || !selectedIds.length} aria-busy={removing} onClick={() => void confirmRemoveSelected()} className="flex-1 rounded-(--r-ctl) px-3">
-              {removing ? tr("正在移除…") : tr("确认移除")}
+              {removing ? tr("account.removing") : tr("common.remove2")}
             </Button>
           </div>
         </div>
       </Modal>
-      <Modal open={!!blockedPrompt} onClose={() => { if (!removingBlocked) setBlockedPrompt(null); }} label={tr("内容已屏蔽")}>
+      <Modal open={!!blockedPrompt} onClose={() => { if (!removingBlocked) setBlockedPrompt(null); }} label={tr("account.contentBlocked")}>
         {blockedPrompt && (
           <div className="p-5">
-            <h2 className="text-[18px] font-bold">{tr("该内容命中屏蔽规则")}</h2>
-            <p className="mt-2 text-[14px] text-mut break-words">{tr("{0}。你可以在内容偏好中调整屏蔽标签{1}。", blockedPrompt.reason, blockedPrompt.removableFav ? tr("，或将此内容移出收藏") : "")}</p>
+            <h2 className="text-[18px] font-bold">{tr("account.contentMatchedBlockingRule")}</h2>
+            <p className="mt-2 text-[14px] text-mut break-words">{tr("account.youCanAdjustBlockedTagsIn", blockedPrompt.reason, blockedPrompt.removableFav ? tr("account.orRemoveThisItemFromFavorites") : "")}</p>
             <div className="mt-4 flex flex-wrap gap-2.5">
-              <Button variant="secondary" disabled={removingBlocked} onClick={() => setBlockedPrompt(null)} className="flex-1">{tr("关闭")}</Button>
+              <Button variant="secondary" disabled={removingBlocked} onClick={() => setBlockedPrompt(null)} className="flex-1">{tr("common.close")}</Button>
               {blockedPrompt.removableFav && (
                 <Button variant="danger" disabled={removingBlocked} onClick={() => {
                   setRemovingBlocked(true);
                   void setCollected(blockedPrompt.kind, blockedPrompt.id, false)
-                    .then(() => { if (mounted.current) { setBlockedPrompt(null); toast(tr("已取消收藏"), "info"); } })
-                    .catch(e => { if (mounted.current) toast(e instanceof Error ? e.message : tr("操作失败"), "info"); })
+                    .then(() => { if (mounted.current) { setBlockedPrompt(null); toast(tr("common.removedFromFavorites"), "info"); } })
+                    .catch(e => { if (mounted.current) toast(e instanceof Error ? e.message : tr("account.actionFailed"), "info"); })
                     .finally(() => { if (mounted.current) setRemovingBlocked(false); });
                 }} className="flex-1 rounded-(--r-ctl) px-3">
-                  {removingBlocked ? tr("处理中…") : tr("取消收藏")}
+                  {removingBlocked ? tr("account.processing") : tr("account.unfavorite")}
                 </Button>
               )}
               <Button variant="primary" disabled={removingBlocked} onClick={() => {
                 setBlockedPrompt(null);
                 push({ kind: "settings", section: "内容偏好" });
-              }} className="w-full rounded-(--r-ctl) min-h-11 px-4 font-semibold">{tr("管理屏蔽标签")}</Button>
+              }} className="w-full rounded-(--r-ctl) min-h-11 px-4 font-semibold">{tr("common.manageBlockedTags")}</Button>
             </div>
           </div>
         )}
       </Modal>
-      <Modal open={logoutOpen} onClose={() => { if (!logoutPending.current) setLogoutOpen(false); }} label={tr("退出登录")}>
+      <Modal open={logoutOpen} onClose={() => { if (!logoutPending.current) setLogoutOpen(false); }} label={tr("account.signOut2")}>
         <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tr("退出登录")}</h2>
-          <p className="mt-2 text-[14px] text-mut">{tr("退出当前账户？账号数据和本机进度会保留，退出后显示游客的本机记录。")}</p>
+          <h2 className="text-[18px] font-bold">{tr("account.signOut2")}</h2>
+          <p className="mt-2 text-[14px] text-mut">{tr("account.signOutOfCurrentAccountAccount")}</p>
           {logoutError && <p role="alert" className="mt-3 text-[13px] text-danger">{logoutError}</p>}
           <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={logoutBusy} onClick={() => setLogoutOpen(false)} className="flex-1">{tr("取消")}</Button>
+            <Button variant="secondary" disabled={logoutBusy} onClick={() => setLogoutOpen(false)} className="flex-1">{tr("common.cancel")}</Button>
             <Button variant="danger" disabled={logoutBusy} onClick={() => void confirmLogout()} className="flex-1 rounded-(--r-ctl) px-3">
-              {logoutBusy ? tr("正在退出…") : tr("确认退出")}
+              {logoutBusy ? tr("account.signingOut") : tr("account.signOut")}
             </Button>
           </div>
         </div>
@@ -1396,10 +1396,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
 function FavoriteSyncState({ wide }: { wide: boolean }) {
   return <>
-    <div role="status" aria-live="polite" aria-label={tr("正在同步收藏")}
+    <div role="status" aria-live="polite" aria-label={tr("account.syncingFavorites")}
       className="mb-4 flex items-center justify-center gap-2.5 text-[13px] text-mut">
       <span aria-hidden="true" className="ios-loader spinner w-5 h-5" />
-      <span>{tr("正在同步收藏…")}</span>
+      <span>{tr("account.syncingFavoritesPending")}</span>
     </div>
     <div aria-hidden="true" className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
       {[0, 1, 2, 3].map(index => (

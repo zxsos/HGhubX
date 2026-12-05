@@ -96,11 +96,30 @@ pub(crate) fn validate_sha256_hex(raw: &str) -> Result<String, String> {
     }
 }
 
+fn is_valid_semantic_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 96 {
+        return false;
+    }
+    let mut parts = key.split('.');
+    let mut count = 0usize;
+    for part in &mut parts {
+        let bytes = part.as_bytes();
+        if bytes.is_empty()
+            || !bytes[0].is_ascii_lowercase()
+            || !bytes[1..].iter().all(u8::is_ascii_alphanumeric)
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
+}
+
 pub(crate) fn validate_asset_name(asset: &str, locale: &str, sha256: &str) -> Result<(), String> {
     if sha256.len() < 8 {
         return Err("语言包校验摘要无效".into());
     }
-    let expected = format!("{locale}.{}.json", &sha256[..8]);
+    let expected = format!("{locale}.v2.{}.json", &sha256[..8]);
     if asset != expected
         || asset.contains('/')
         || asset.contains('\\')
@@ -159,9 +178,9 @@ pub(crate) fn validate_pack_bytes(
     if pack
         .messages
         .keys()
-        .any(|k| matches!(k.as_str(), "__proto__" | "constructor" | "prototype"))
+        .any(|k| !is_valid_semantic_key(k))
     {
-        return Err("语言包包含禁止的键名".into());
+        return Err("语言包包含无效的语义键名".into());
     }
     Ok((pack, actual_sha))
 }

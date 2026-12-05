@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import { IChevR } from "../../shared/ui/icons";
 import { Button, Surface } from "../../shared/ui/ios/controls";
-import { tr } from "../../shared/i18n";
+import { tr, type MessageKey } from "../../shared/i18n";
 
 /** Keep the panel mounted so collapsing a group preserves drafts and async state. */
 export default function SettingsSection({ group, title, icon, summary, open, onToggle, children }: {
   group: string;
-  title: string;
+  title: MessageKey;
   icon?: ReactNode;
   summary?: string;
   open: boolean;
@@ -18,7 +18,7 @@ export default function SettingsSection({ group, title, icon, summary, open, onT
   return <section id={`settings-${group}`} aria-labelledby={triggerId} className="ios-settings-section">
     <Surface className="ios-setting-group ios-settings-frame" data-open={open}>
       <h2 aria-label={tr(title)}>
-        <Button id={triggerId} aria-label={tr("{0}设置", tr(title))} aria-expanded={open} aria-controls={panelId}
+        <Button id={triggerId} aria-label={tr("settings.settings", tr(title))} aria-expanded={open} aria-controls={panelId}
           onClick={onToggle} className="ios-settings-trigger">
           {icon && <span className="ios-setting-icon" aria-hidden="true">{icon}</span>}
           <span className="ios-settings-heading">

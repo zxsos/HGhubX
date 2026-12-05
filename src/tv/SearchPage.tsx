@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { tr, useLocale } from "../shared/i18n";
+import { tr, trDynamic, useLocale } from "../shared/i18n";
 import { TvCoverImg } from "./ui";
 import { blockReason, useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
@@ -85,45 +85,45 @@ export default function SearchPage({ source, paused, allowVideos = true, allowPo
 
   const visible = results.identity === identity ? results : initial(identity);
   const progress = status.channels.map(channel => channel.kind === "video"
-    ? tr("视频 {0}/{1} 页", Math.max(0, channel.nextPage - 1), channel.pages ?? "?")
-    : tr("帖子 {0}/{1} 页", Math.max(0, channel.nextPage - 1), channel.pages ?? "?")).join(" · ");
-  return <section className="tv-search" aria-label={tr("首字母搜索")}>
-    <header><h1>{tr("搜索")}</h1></header>
+    ? tr("tv.videos", Math.max(0, channel.nextPage - 1), channel.pages ?? "?")
+    : tr("tv.posts", Math.max(0, channel.nextPage - 1), channel.pages ?? "?")).join(" · ");
+  return <section className="tv-search" aria-label={tr("tv.initialsSearch")}>
+    <header><h1>{tr("common.search")}</h1></header>
     <div className="tv-search-layout">
       <div className="tv-search-input">
-        <output className="tv-search-query" aria-live="polite" aria-label={tr("当前搜索")}>{query || tr("选择字母开始")}</output>
+        <output className="tv-search-query" aria-live="polite" aria-label={tr("tv.currentSearch")}>{query || tr("tv.pickLettersToSearch")}</output>
         <div className="tv-search-keyboard" data-tv-region="search-keyboard" data-tv-columns="6">
           {KEYS.map(key => <button key={key} data-tv-focus={`search:key:${key}`} type="button" onClick={() => setQuery(value => `${value}${key}`.slice(0, 48))}>{key}</button>)}
         </div>
         <div className="tv-search-actions" data-tv-region="search-edit" data-tv-columns="2">
-          <button data-tv-focus="search:delete" type="button" onClick={() => setQuery(value => value.slice(0, -1))}>{tr("删除")}</button>
-          <button data-tv-focus="search:clear" type="button" onClick={() => setQuery("")}>{tr("清空")}</button>
+          <button data-tv-focus="search:delete" type="button" onClick={() => setQuery(value => value.slice(0, -1))}>{tr("common.delete")}</button>
+          <button data-tv-focus="search:clear" type="button" onClick={() => setQuery("")}>{tr("common.clear")}</button>
         </div>
       </div>
       <div className="tv-search-results">
         <div className="tv-search-status" role="status">
-          <p>{status.complete ? tr("已收录 {0} 项 · 目录同步完成", status.count) : tr("已收录 {0} 项 · 目录尚未完成", status.count)}</p>
-          <p>{status.error ? tr("同步已停止：{0}", tr(status.error)) : status.paused ? tr("播放或后台期间暂停同步") : status.syncing ? tr("正在同步 · {0}", progress) : progress || tr("首次搜索正在准备目录")}</p>
-          {status.updatedAt > 0 && <p>{tr("最近完整更新：{0}", new Date(status.updatedAt).toLocaleString(locale))}</p>}
+          <p>{status.complete ? tr("tv.indexedCatalogSynced", status.count) : tr("tv.indexedSyncingCatalog", status.count)}</p>
+          <p>{status.error ? tr("tv.syncStopped", trDynamic(status.error)) : status.paused ? tr("tv.syncPausedDuringPlaybackOrIn") : status.syncing ? tr("tv.syncing", progress) : progress || tr("tv.preparingCatalogForFirstSearch")}</p>
+          {status.updatedAt > 0 && <p>{tr("tv.lastFullSync", new Date(status.updatedAt).toLocaleString(locale))}</p>}
         </div>
         <div className="tv-search-actions" data-tv-region="search-catalog-actions" data-tv-columns="2">
-          {status.error && <button data-tv-focus="search:retry-catalog" type="button" onClick={() => void retryCatalog(source, false, { videos: allowVideos, posts: allowPosts })}>{tr("重试同步")}</button>}
-          <button data-tv-focus="search:refresh-catalog" type="button" onClick={() => void retryCatalog(source, true, { videos: allowVideos, posts: allowPosts })}>{tr("刷新目录")}</button>
+          {status.error && <button data-tv-focus="search:retry-catalog" type="button" onClick={() => void retryCatalog(source, false, { videos: allowVideos, posts: allowPosts })}>{tr("account.retrySync")}</button>}
+          <button data-tv-focus="search:refresh-catalog" type="button" onClick={() => void retryCatalog(source, true, { videos: allowVideos, posts: allowPosts })}>{tr("tv.refreshCatalog")}</button>
         </div>
-        {visible.error && <p role="alert">{tr(visible.error)}</p>}
+        {visible.error && <p role="alert">{trDynamic(visible.error)}</p>}
         <div className="tv-search-grid" data-tv-region="search-results" data-tv-columns="3" aria-busy={visible.loading}>
           {visible.items.filter(item => !preferences.blockReason(item.tags)).map(item => <button key={contentKey(item)} type="button" className={`tv-card ${item.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={`search:${contentKey(item)}`} onClick={() => onOpen(item)}>
             <TvCoverImg src={item.cover} fallbacks={item.coverFallbacks} loading="lazy" />
             <span className="tv-card-title">{item.title}</span>
-            <span className="tv-muted">{item.kind === "post" ? tr("帖子") : tr("{0} 集", item.episodeCount ?? "—")}</span>
+            <span className="tv-muted">{item.kind === "post" ? tr("common.posts") : tr("tv.eps", item.episodeCount ?? "—")}</span>
           </button>)}
         </div>
-        {visible.loading && <p role="status">{tr("正在搜索并确认当前页视频…")}</p>}
-        {!visible.loading && !visible.items.length && !visible.error && <p>{status.complete ? tr("当前已收录目录中暂无可展示的匹配内容。") : tr("当前已收录目录暂无匹配；目录尚未完成，请稍后再试。")}</p>}
-        {visible.retryable > 0 && <p>{tr("{0} 项视频资格尚未确认，可重试。", visible.retryable)}</p>}
+        {visible.loading && <p role="status">{tr("tv.searchingAndVerifyingVideos")}</p>}
+        {!visible.loading && !visible.items.length && !visible.error && <p>{status.complete ? tr("tv.noMatchingTitlesInTheIndexed") : tr("tv.noMatchesYetCatalogSyncIs")}</p>}
+        {visible.retryable > 0 && <p>{tr("tv.itemsCouldNotBeVerifiedRetry", visible.retryable)}</p>}
         <div className="tv-search-actions" data-tv-region="search-load" data-tv-columns="2">
-          {(visible.hasMore || visible.loading) && <button data-tv-focus="search:load-more" disabled={visible.loading} type="button" onClick={() => void load(true)}>{tr("继续加载")}</button>}
-          {(visible.retryable > 0 || visible.error) && <button data-tv-focus="search:retry-results" disabled={visible.loading} type="button" onClick={() => void load(false, true)}>{tr("重试结果")}</button>}
+          {(visible.hasMore || visible.loading) && <button data-tv-focus="search:load-more" disabled={visible.loading} type="button" onClick={() => void load(true)}>{tr("feed.loadMore")}</button>}
+          {(visible.retryable > 0 || visible.error) && <button data-tv-focus="search:retry-results" disabled={visible.loading} type="button" onClick={() => void load(false, true)}>{tr("tv.retryResults")}</button>}
         </div>
       </div>
     </div>

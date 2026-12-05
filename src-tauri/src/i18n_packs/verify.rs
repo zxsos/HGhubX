@@ -1,13 +1,13 @@
 //! Ed25519 signature verification and SHA-256 helpers for official i18n packs.
 //!
-//! To enable mirror-accelerated `registry.json` fetching with Ed25519 trust anchor:
+//! To enable mirror-accelerated `registry.v2.json` fetching with Ed25519 trust anchor:
 //!   1. Run `node scripts/build-i18n-registry.mjs --keygen`
 //!   2. Add `("k1", "<base64url-32-byte-public-key>")` into `TRUSTED_KEYS` below
 //!   3. Store the generated PKCS#8 private key PEM in GitHub Environment `i18n-packs-publish`
 //!      secret `I18N_PACKS_SIGNING_PRIVATE_KEY`
 //!
 //! While `TRUSTED_KEYS` is empty, `net.rs` enforces strict dual-track mode:
-//! `registry.json` is fetched exclusively via direct GitHub Release (with redirect whitelist),
+//! `registry.v2.json` is fetched exclusively via direct GitHub Release (with redirect whitelist),
 //! while mirrors are only used to accelerate pack JSON downloads locked by `fileSha256`.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;

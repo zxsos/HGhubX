@@ -285,7 +285,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       });
       if (reset && options?.manual && ordered.length > 0) {
         setRefreshCycle((cycle) => cycle + 1);
-        toast(tr("已换一批推荐"), "info", HOME_REFRESH_TOAST_TAG);
+        toast(tr("feed.refreshedRecommendations"), "info", HOME_REFRESH_TOAST_TAG);
       }
       failStreak.current = 0;
       retryAt.current = 0;
@@ -299,7 +299,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         pinnedDeckRef.current.visited = prevPinnedVisited;
         pinnedDeckRef.current.exhausted = prevPinnedExhausted;
       }
-      const message = (e as Error).message || tr("加载失败");
+      const message = (e as Error).message || tr("common.loadFailed");
       const stale = requestScope !== feedScopeRef.current;
       if (!stale) {
         if (!options?.manual || !itemsRef.current.length) setError(message);
@@ -382,10 +382,10 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
               <ActiveSourcePill />
             </div>
           )}
-          <Empty icon={<ISearch size={26} />} title={tr("已隐藏不感兴趣的内容")}
-            sub={loading ? tr("正在补充其他内容…") : error ? tr("继续加载失败：{0}", error) : done ? tr("当前推荐已筛选完，可调整屏蔽标签。") : tr("已达到本次自动补充上限，可继续加载。")} />
-          {loading ? <Loader label={tr("正在补充内容")} /> : !done && <Button className="mt-3 px-5 rounded-full bg-s3" onClick={loadNextFilteredPage}>{error ? tr("重试加载") : tr("继续加载")}</Button>}
-          <Button className="mt-3 px-4 text-primary" onClick={() => push({ kind: "settings", section: "内容偏好" })}>{tr("管理屏蔽标签")}</Button>
+          <Empty icon={<ISearch size={26} />} title={tr("feed.hiddenContentMarkedNotInterested")}
+            sub={loading ? tr("feed.fetchingMoreItems") : error ? tr("feed.failedToLoadMore", error) : done ? tr("feed.allCurrentRecommendationsWereFiltered") : tr("feed.autoFetchLimitReachedTapTo")} />
+          {loading ? <Loader label={tr("feed.fetchingMoreContent")} /> : !done && <Button className="mt-3 px-5 rounded-full bg-s3" onClick={loadNextFilteredPage}>{error ? tr("feed.retryLoading") : tr("feed.loadMore")}</Button>}
+          <Button className="mt-3 px-4 text-primary" onClick={() => push({ kind: "settings", section: "内容偏好" })}>{tr("common.manageBlockedTags")}</Button>
         </div>
       ) : !loading && error ? (
         <div className="absolute inset-0 flex items-center justify-center bg-bg">
@@ -394,7 +394,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
               <ActiveSourcePill />
             </div>
           )}
-          <Empty icon={<ISearch size={26} />} title={tr("首页加载失败")} sub={error} action={tr("重试")} onAction={() => void load(true)}>
+          <Empty icon={<ISearch size={26} />} title={tr("feed.failedToLoadHomeFeed")} sub={error} action={tr("common.retry")} onAction={() => void load(true)}>
             <ErrorRecoveryActions variant="surface" className="mt-3" />
           </Empty>
         </div>
@@ -405,7 +405,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
               <ActiveSourcePill />
             </div>
           )}
-          <Empty icon={<ISearch size={26} />} title={tr("暂无视频")} sub={tr("稍后刷新试试")} action={tr("刷新")} onAction={() => void load(true)} />
+          <Empty icon={<ISearch size={26} />} title={tr("feed.noVideos")} sub={tr("feed.tryRefreshingLater")} action={tr("common.refresh")} onAction={() => void load(true)} />
         </div>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>

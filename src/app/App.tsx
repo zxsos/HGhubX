@@ -56,7 +56,7 @@ const FollowingPage = lazy(() => import("../features/account/User").then(module 
 const UserPage = lazy(() => import("../features/account/User").then(module => ({ default: module.UserPage })));
 
 function PageLoading() {
-  return <div className="absolute inset-0 grid place-items-center bg-bg"><Loader label={tr("页面加载中")} /></div>;
+  return <div className="absolute inset-0 grid place-items-center bg-bg"><Loader label={tr("app.loadingPage")} /></div>;
 }
 
 function OverlayLoading({ label }: { label: string }) {
@@ -141,10 +141,10 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
   const { tab, setTab } = useStore();
   const availableTabs = useAvailableTabs();
   const allItems = [
-    { key: "home", label: tr("首页"), Icon: IHome, Active: IHomeF },
-    { key: "search", label: tr("搜索"), Icon: ISearch, Active: ISearch },
-    { key: "category", label: tr("分类"), Icon: IGrid, Active: IGridF },
-    { key: "profile", label: tr("我的"), Icon: IUser, Active: IUserF },
+    { key: "home", label: tr("nav.home"), Icon: IHome, Active: IHomeF },
+    { key: "search", label: tr("common.search"), Icon: ISearch, Active: ISearch },
+    { key: "category", label: tr("nav.categories"), Icon: IGrid, Active: IGridF },
+    { key: "profile", label: tr("nav.profile"), Icon: IUser, Active: IUserF },
   ] as const;
   const duoVertical = duoEdge === "right" || duoEdge === "left";
   const allAvailable = allItems.filter(item => availableTabs.includes(item.key));
@@ -371,7 +371,7 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
   const idlePhase = homeIdle && (keyboardFocus || dragState.active ? "visible" : homeIdle.phase);
   const hidden = idlePhase === "hidden";
 
-  return <nav className="hg-tabbar ios-mobile-nav" aria-label={tr("主导航")} data-over-video={overVideo}
+  return <nav className="hg-tabbar ios-mobile-nav" aria-label={tr("app.mainNavigation")} data-over-video={overVideo}
       data-home-nav-idle={idlePhase || undefined} inert={hidden || undefined} aria-hidden={hidden || undefined}
       style={homeIdle ? { "--idle-controls-opacity": homeIdle.fadeOpacity } as CSSProperties : undefined}
       onPointerDownCapture={homeIdle?.onActivity}
@@ -469,7 +469,7 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
   page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; overlayOpen: boolean;
 }) {
   const { capabilities } = useStore();
-  const unsupported = <Empty icon={<IGrid size={26} />} title={tr("当前视频源不支持该功能")} action={tr("返回")} onAction={onBack} />;
+  const unsupported = <Empty icon={<IGrid size={26} />} title={tr("app.currentSourceDoesNotSupportThis")} action={tr("common.back")} onAction={onBack} />;
   if (page.kind === "feed") {
     return (
       <Feed videoIds={page.videoIds} startIndex={page.index} title={page.title} kind={page.feedKind || "video"}
@@ -1199,7 +1199,7 @@ export default function App() {
         : <DesktopShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
       {capabilities.account && <LoginModal />}
       {sourceSwitchAvailable && (sourceSwitcherVisited || sourceSwitcherOpen) && (
-        <Suspense fallback={sourceSwitcherOpen ? <OverlayLoading label={tr("切换视频源")} /> : null}>
+        <Suspense fallback={sourceSwitcherOpen ? <OverlayLoading label={tr("common.switchSource")} /> : null}>
           <SourceQuickSwitcher
             open={sourceSwitcherOpen}
             onClose={closeQuickOverlay}
@@ -1212,17 +1212,17 @@ export default function App() {
         </Suspense>
       )}
       {sourceSwitchAvailable && sourceManagerVisited && (
-        <Suspense fallback={sourceManagerOpen ? <OverlayLoading label={tr("管理视频源")} /> : null}>
+        <Suspense fallback={sourceManagerOpen ? <OverlayLoading label={tr("common.manageSources")} /> : null}>
           <SourceManager open={sourceManagerOpen} onClose={() => setSourceManagerOpen(false)} />
         </Suspense>
       )}
       {capabilities.lines && (linePickerVisited || linePickerOpen) && (
-        <Suspense fallback={linePickerOpen ? <OverlayLoading label={tr("切换线路")} /> : null}>
+        <Suspense fallback={linePickerOpen ? <OverlayLoading label={tr("common.switchLine")} /> : null}>
           <LinePicker open={linePickerOpen} onClose={closeQuickOverlay} />
         </Suspense>
       )}
       {(proxySettingsVisited || proxySettingsOpen) && (
-        <Suspense fallback={proxySettingsOpen ? <OverlayLoading label={tr("代理设置")} /> : null}>
+        <Suspense fallback={proxySettingsOpen ? <OverlayLoading label={tr("app.proxySettings")} /> : null}>
           <ProxySettingsOverlay open={proxySettingsOpen} onClose={closeQuickOverlay} />
         </Suspense>
       )}

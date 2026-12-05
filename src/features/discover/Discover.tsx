@@ -79,7 +79,7 @@ function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
       }
     } catch (error) {
       if (token === sequence.current) {
-        const message = error instanceof Error ? error.message : tr("加载失败，请重试");
+        const message = error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry");
         setState(previous => {
           const existing = previous.key === key && previous.data !== null ? previous.data : cached;
           return {
@@ -111,8 +111,8 @@ function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
 function RefreshStatus({ loading, error, onRetry }: { loading: boolean; error: string; onRetry: () => void }) {
   if (!loading && !error) return null;
   return <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut">
-    {loading ? <><Loader className="w-4 h-4" />{tr("正在刷新，保留当前内容…")}</>
-      : <><span className="min-w-0 break-words">{tr("刷新失败，保留当前内容。{0}", error)}</span><Button onClick={onRetry} className="px-3 text-primary">{tr("重试")}</Button></>}
+    {loading ? <><Loader className="w-4 h-4" />{tr("discover.refreshingWhileKeepingCurrentContent")}</>
+      : <><span className="min-w-0 break-words">{tr("discover.refreshFailedKeepingCurrentContent", error)}</span><Button onClick={onRetry} className="px-3 text-primary">{tr("common.retry")}</Button></>}
   </div>;
 }
 
@@ -129,14 +129,14 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TopicIcon size={18} /></span>
           <div className="flex-1 min-w-0">
-            <h1 className="text-[17px] font-bold text-on leading-tight">{tr("专题")}</h1>
-            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !items.length ? tr("加载中…") : tr("{0} 个专辑", items.length)}</div>
+            <h1 className="text-[17px] font-bold text-on leading-tight">{tr("common.collections")}</h1>
+            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !items.length ? tr("common.loading") : tr("discover.collections", items.length)}</div>
           </div>
-          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("搜索")} className="ios-nav-btn"><ISearch size={18} /></Button>}
-          <Button aria-label={tr("刷新")} disabled={loading} aria-busy={loading} onClick={() => void load()} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
+          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
+          <Button aria-label={tr("common.refresh")} disabled={loading} aria-busy={loading} onClick={() => void load()} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
         </div>
       </div>
 
@@ -145,7 +145,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
         {loading && !items.length ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : err && !items.length ? (
-          <Empty icon={<TopicIcon size={26} />} title={tr("专题加载失败")} sub={err} action={tr("重试")} onAction={load} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("discover.failedToLoadCollections")} sub={err} action={tr("common.retry")} onAction={load} />
         ) : items.length ? (
           <div className={`grid gap-3.5 ${wide ? "grid-cols-3 xl:grid-cols-4" : "grid-cols-2"}`}>
             {items.map((t, index) => (
@@ -154,7 +154,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
                 <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
                   <Img src={t.cover} fallbacks={t.cover_fallbacks} eager={index < 4} />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                  <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/72 border border-white/15 text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", t.video_count ?? 0)}</span>
+                  <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/72 border border-white/15 text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("discover.titles", t.video_count ?? 0)}</span>
                 </div>
                 <div className="px-3 py-2.5">
                   <div className="text-[14px] font-semibold text-on clamp-1 leading-snug">{t.title}</div>
@@ -163,12 +163,12 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
             ))}
           </div>
         ) : (
-          <Empty icon={<TopicIcon size={26} />} title={tr("暂无专题")} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("discover.noCollectionsYet")} />
         )}
         {wide && <div className="h-2" />}
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
-      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索 · 专题") })} />}
+      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("discover.searchCollections") })} />}
     </div>
   );
 }
@@ -243,7 +243,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
           ...previous,
           loading: false,
           loadingMore: false,
-          error: error instanceof Error ? error.message : tr("加载失败，请重试"),
+          error: error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry"),
         }));
       }
     } finally {
@@ -284,23 +284,23 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={topic?.title || name}>{topic?.title || name}</h1>
-            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading ? tr("加载中…") : tr("已加载 {0} / {1} 部", videos.length, total)}</div>
+            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading ? tr("common.loading") : tr("discover.loadedTitles", videos.length, total)}</div>
           </div>
-          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("搜索")} className="ios-nav-btn"><ISearch size={18} /></Button>}
+          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
         </div>
       </div>
 
       <div ref={scrollRef} className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
-        {topic?.intro && <section className="mb-4" aria-label={tr("专题简介")}>
+        {topic?.intro && <section className="mb-4" aria-label={tr("discover.collectionIntro")}>
           <p id={introId} className={`text-[13px] text-mut leading-relaxed break-words ${introExpanded ? "" : "clamp-3"}`}>{topic.intro}</p>
-          <Button aria-expanded={introExpanded} aria-controls={introId} onClick={() => setIntroExpanded(value => !value)} className="mt-1 inline-flex items-center min-h-9 px-0 text-[12px] font-medium text-primary">{introExpanded ? tr("收起简介") : tr("展开简介")}</Button>
+          <Button aria-expanded={introExpanded} aria-controls={introId} onClick={() => setIntroExpanded(value => !value)} className="mt-1 inline-flex items-center min-h-9 px-0 text-[12px] font-medium text-primary">{introExpanded ? tr("discover.collapseDescription") : tr("discover.expandDescription")}</Button>
         </section>}
         {related.length > 0 && (
           <div className="mb-5">
-            <h2 className="text-[13.5px] font-bold text-on/90 mb-2.5">{tr("相关专题")}</h2>
+            <h2 className="text-[13.5px] font-bold text-on/90 mb-2.5">{tr("discover.relatedCollections")}</h2>
             <div className="scroll-x flex gap-3 snap-x">
               {related.map((r, index) => (
                 <Button key={r.id} onClick={() => push({ kind: "topic", slug: r.slug, name: r.title })}
@@ -308,7 +308,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
                   <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
                     <Img src={r.cover} fallbacks={r.cover_fallbacks} fetchPriority={index >= 4 ? "low" : undefined} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
-                    <span className="absolute bottom-1.5 left-2 inline-flex items-center h-5 px-2 rounded-full bg-black/62 border border-white/15 text-[11px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", r.video_count ?? 0)}</span>
+                    <span className="absolute bottom-1.5 left-2 inline-flex items-center h-5 px-2 rounded-full bg-black/62 border border-white/15 text-[11px] font-semibold text-white/95 tabular-nums">{tr("discover.titles", r.video_count ?? 0)}</span>
                   </div>
                   <div className="px-2.5 py-2">
                     <div className="text-[12.5px] font-semibold text-on clamp-1 leading-snug">{r.title}</div>
@@ -322,24 +322,24 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         {loading && !videos.length ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : error && !videos.length ? (
-          <Empty icon={<TopicIcon size={26} />} title={tr("加载失败")} sub={error} action={tr("重试")} onAction={() => void load(1, true)} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("common.loadFailed")} sub={error} action={tr("common.retry")} onAction={() => void load(1, true)} />
         ) : videos.length ? (
           <Masonry videos={videos} scopeKey={slug} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: topic?.title || name })} />
         ) : (
-          <Empty icon={<TopicIcon size={26} />} title={tr("暂无内容")} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("category.noContent")} />
         )}
         {error && videos.length > 0 && <div role="alert" className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[13px] text-danger">
-          <span className="min-w-0 break-words">{tr("加载更多失败：{0}", error)}</span>
-          <Button disabled={loadingMore} onClick={loadMore} className="px-3 text-primary">{tr("重试")}</Button>
+          <span className="min-w-0 break-words">{tr("discover.failedToLoadMore", error)}</span>
+          <Button disabled={loadingMore} onClick={loadMore} className="px-3 text-primary">{tr("common.retry")}</Button>
         </div>}
-        {loadingMore && <div className="flex justify-center py-3"><Loader label={tr("正在加载更多专题影片")} className="w-6 h-6" /></div>}
-        {!loading && !loadingMore && !error && hasMore && autoLoadPaused && <Button variant="secondary" onClick={() => { setEmptyStreak(0); loadMore(); }} className="mt-3 w-full text-[13px]">{tr("加载更多（{0}/{1}）", videos.length, total)}</Button>}
-        {!loading && !loadingMore && !hasMore && videos.length > 0 && <div className="py-3 text-center text-[12px] text-dim">{tr("已加载全部 {0} 部", total)}</div>}
+        {loadingMore && <div className="flex justify-center py-3"><Loader label={tr("discover.loadingMoreCollectionVideos")} className="w-6 h-6" /></div>}
+        {!loading && !loadingMore && !error && hasMore && autoLoadPaused && <Button variant="secondary" onClick={() => { setEmptyStreak(0); loadMore(); }} className="mt-3 w-full text-[13px]">{tr("discover.loadMore", videos.length, total)}</Button>}
+        {!loading && !loadingMore && !hasMore && videos.length > 0 && <div className="py-3 text-center text-[12px] text-dim">{tr("discover.allTitlesLoaded", total)}</div>}
         <div ref={sentinelRef} className="h-6" aria-hidden="true" />
         {wide && <div className="h-2" />}
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
-      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })} />}
+      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("common.search") })} />}
     </div>
   );
 }
@@ -414,7 +414,7 @@ function TagPinChip({ name, hotScore, pinned, board = false, onOpen, onTogglePin
     onOpen();
   };
 
-  return <Button type="button" aria-label={pinned ? tr("长按取消置顶：{0}", name) : tr("长按置顶：{0}", name)}
+  return <Button type="button" aria-label={pinned ? tr("discover.longPressToUnpin", name) : tr("discover.longPressToPin", name)}
     data-tag-name={name} data-pinned={pinned ? "true" : undefined} data-pin-surface={board ? "board" : "group"} data-pressing={pressing ? "true" : undefined}
     onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}
     onPointerLeave={cancelHold} onClick={click} onContextMenu={event => {
@@ -423,7 +423,7 @@ function TagPinChip({ name, hotScore, pinned, board = false, onOpen, onTogglePin
     }}
     className="ios-filter-pill tag-pin-pill max-w-full min-w-0 gap-1.5 text-left">
     <span className="min-w-0 whitespace-normal break-words text-on/95">{name}</span>
-    {!!hotScore && <span aria-label={tr("热度 {0}", fmt(hotScore))} className="shrink-0 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-dim tabular-nums"><IFireF size={11} className="text-primary/85" />{fmt(hotScore)}</span>}
+    {!!hotScore && <span aria-label={tr("discover.heat", fmt(hotScore))} className="shrink-0 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-dim tabular-nums"><IFireF size={11} className="text-primary/85" />{fmt(hotScore)}</span>}
   </Button>;
 }
 
@@ -464,14 +464,14 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
       const categories = await loadTagDirectory(cacheKey, {
         force,
         postsEnabled: capabilities.posts,
-        fallbackLabel: tr("热门标签"),
+        fallbackLabel: tr("discover.hotTags"),
       });
       if (token === sequence.current) {
         setState({ key: cacheKey, groups: categories, loading: false, error: "" });
       }
     } catch (error) {
       if (token === sequence.current) {
-        const message = error instanceof Error ? error.message : tr("标签加载失败，请重试");
+        const message = error instanceof Error ? error.message : tr("discover.failedToLoadTagsPleaseRetry");
         setState(previous => {
           const existing = previous.key === cacheKey ? previous.groups : null;
           return { key: cacheKey, groups: existing, loading: false, error: message };
@@ -524,11 +524,11 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const togglePin = useCallback((name: string) => {
     const currentlyPinned = isTagPinned(name);
     if (!currentlyPinned && pinnedTags.length >= MAX_PINNED_TAGS) {
-      toast(tr("最多置顶 {0} 个标签", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
+      toast(tr("discover.upToPinnedTags", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
       return;
     }
     togglePinnedTag(name);
-    toast(currentlyPinned ? tr("已取消置顶：{0}", name) : tr("已置顶标签：{0}", name), currentlyPinned ? "info" : "ok", ACTION_TOAST_SLOT);
+    toast(currentlyPinned ? tr("discover.unpinned", name) : tr("discover.pinned", name), currentlyPinned ? "info" : "ok", ACTION_TOAST_SLOT);
   }, [isTagPinned, pinnedTags.length, toast, togglePinnedTag]);
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
@@ -536,14 +536,14 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TagIcon size={18} /></span>
           <div className="flex-1 min-w-0">
-            <h1 className="text-[17px] font-bold text-on leading-tight">{tr("标签")}</h1>
-            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !groups.length ? tr("加载中…") : tr("{0} 个标签 · {1} 组", totalTags, groups.length)}</div>
+            <h1 className="text-[17px] font-bold text-on leading-tight">{tr("common.tags")}</h1>
+            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !groups.length ? tr("common.loading") : tr("discover.tagsGroups", totalTags, groups.length)}</div>
           </div>
-          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("搜索")} className="ios-nav-btn"><ISearch size={18} /></Button>}
-          <Button aria-label={tr("刷新")} disabled={loading} aria-busy={loading} onClick={() => void refresh()} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
+          {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
+          <Button aria-label={tr("common.refresh")} disabled={loading} aria-busy={loading} onClick={() => void refresh()} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
         </div>
       </div>
 
@@ -555,24 +555,24 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
               ref={filterInputRef}
               value={filterQuery}
               onChange={setFilterQuery}
-              placeholder={tr("筛选标签…")}
-              ariaLabel={tr("筛选标签")}
-              clearLabel={tr("清空筛选")}
+              placeholder={tr("discover.filterTagsPending")}
+              ariaLabel={tr("discover.filterTags")}
+              clearLabel={tr("common.clearFilter")}
               data-tags-filter=""
             />
             {filterActive && filteredGroups.length > 0 && (
               <p role="status" className="mt-1.5 text-[12px] text-mut tabular-nums">
-                {tr("匹配 {0} / {1} 个标签", matchedTagCount, totalTags)}
+                {tr("discover.matchedTags", matchedTagCount, totalTags)}
               </p>
             )}
           </div>
         )}
-        {groups.length > 0 && !filterActive && <Surface data-pin-board className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise" aria-label={tr("置顶标签")}>
+        {groups.length > 0 && !filterActive && <Surface data-pin-board className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise" aria-label={tr("discover.pinnedTags")}>
           <div className="flex items-baseline justify-between gap-2">
-            <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IPin size={15} className="text-primary" />{tr("置顶标签")}</h2>
-            <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("{0} 个", pinnedTags.length)}</span>
+            <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IPin size={15} className="text-primary" />{tr("discover.pinnedTags")}</h2>
+            <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("discover.count", pinnedTags.length)}</span>
           </div>
-          <p className="mt-1 text-[12px] leading-relaxed text-mut">{pinnedTags.length ? tr("长按标签置顶，再长按取消") : tr("长按下方标签可置顶")}</p>
+          <p className="mt-1 text-[12px] leading-relaxed text-mut">{pinnedTags.length ? tr("discover.longPressATagToPin") : tr("discover.longPressATagBelowTo")}</p>
           {pinnedTags.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
             {pinnedTags.map(name => <TagPinChip key={name} name={name} pinned board onOpen={() => push({ kind: "tag", tag: name, name })} onTogglePin={togglePin} />)}
           </div>}
@@ -580,13 +580,13 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         {loading && !groups.length ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : err && !groups.length ? (
-          <Empty icon={<TagIcon size={26} />} title={tr("标签加载失败")} sub={err} action={tr("重试")} onAction={() => void refresh()} />
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadTags")} sub={err} action={tr("common.retry")} onAction={() => void refresh()} />
         ) : groups.length ? (
           filterActive && filteredGroups.length === 0 ? (
             <Empty
               icon={<TagIcon size={26} />}
-              title={tr("未找到匹配的标签")}
-              action={tr("清空筛选")}
+              title={tr("discover.noMatchingTagsFound")}
+              action={tr("common.clearFilter")}
               onAction={() => { setFilterQuery(""); filterInputRef.current?.focus(); }}
             />
           ) : (
@@ -594,7 +594,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
               <Surface key={g.name} className="rounded-[22px] bg-s1 p-4 a-rise">
                 <div className="flex items-baseline justify-between gap-2 mb-3">
                   <h2 className="text-[14.5px] font-bold text-on">{g.name}</h2>
-                  <span className="text-[12px] text-dim tabular-nums">{tr("{0} 个", g.tags?.length || 0)}</span>
+                  <span className="text-[12px] text-dim tabular-nums">{tr("discover.count", g.tags?.length || 0)}</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {g.tags.map((t) => (
@@ -606,12 +606,12 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
             ))}</div>
           )
         ) : (
-          <Empty icon={<TagIcon size={26} />} title={tr("暂无标签")} />
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.noTags")} />
         )}
         {wide && <div className="h-2" />}
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="page" active={!searching} />
-      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索 · 标签") })} />}
+      {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map((x) => x.id), index: list.findIndex((x) => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("discover.searchTags") })} />}
     </div>
   );
 }
@@ -731,7 +731,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
         setVideoPage(requestedPages);
         setVideoPages(totalPages);
       }
-      const message = error instanceof Error ? error.message : tr("加载失败，请重试");
+      const message = error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry");
       setVideoErr(message);
       setAllVideosLoaded(false);
     } finally {
@@ -795,7 +795,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
       }
     } catch (error) {
       if (sequence.current[kind] === token) {
-        const message = error instanceof Error ? error.message : tr("加载失败，请重试");
+        const message = error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry");
         if (kind === "video") setVideoErr(message); else setPostErr(message);
       }
     } finally {
@@ -807,11 +807,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
   }, [tag, name]);
   const togglePin = useCallback(() => {
     if (!tagPinned && preferences.pinnedTags.length >= MAX_PINNED_TAGS) {
-      toast(tr("最多置顶 {0} 个标签", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
+      toast(tr("discover.upToPinnedTags", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
       return;
     }
     togglePinnedTag(name);
-    toast(tagPinned ? tr("已取消置顶：{0}", name) : tr("已置顶标签：{0}", name), tagPinned ? "info" : "ok", ACTION_TOAST_SLOT);
+    toast(tagPinned ? tr("discover.unpinned", name) : tr("discover.pinned", name), tagPinned ? "info" : "ok", ACTION_TOAST_SLOT);
   }, [name, preferences.pinnedTags.length, tagPinned, toast, togglePinnedTag]);
   const changeMetricSort = (value: VideoSortMetric, direction: VideoSortDirection = "desc") => {
     if (value === metricSort && direction === metricDirection) return;
@@ -887,18 +887,18 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
         <div className="ios-subpage-bar">
-          <Button aria-label={tr("返回")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
+          <Button aria-label={tr("common.back")} onClick={onBack} className="ios-nav-btn"><IBack size={20} /></Button>
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TagIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={name}>{name}</h1>
             <div role="status" className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
               {capabilities.posts
-                ? tr("视频 {0} · 帖子 {1}", currentVideos ? videoTotal : 0, currentPosts ? postTotal : 0)
-                : tr("视频 {0}", currentVideos ? videoTotal : 0)}
+                ? tr("discover.videosPosts", currentVideos ? videoTotal : 0, currentPosts ? postTotal : 0)
+                : tr("discover.videos", currentVideos ? videoTotal : 0)}
             </div>
           </div>
-          <Button onClick={togglePin} aria-pressed={tagPinned} aria-label={tagPinned ? tr("取消置顶此标签") : tr("置顶此标签")}
-            title={tagPinned ? tr("取消置顶此标签") : tr("置顶此标签")} className="tag-page-pin">
+          <Button onClick={togglePin} aria-pressed={tagPinned} aria-label={tagPinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")}
+            title={tagPinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")} className="tag-page-pin">
             <IPinF size={18} className="tag-page-pin-icon" />
           </Button>
         </div>
@@ -906,21 +906,21 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
       <div ref={scrollContainer} className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={videoLoading || (capabilities.posts && (postLoading || !currentPosts)) || !currentVideos}>
         <Surface className="mb-4 rounded-[20px] px-3.5 py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            <p className="min-w-0 text-[13px] text-mut">{tagBlocked ? tr("此标签已加入屏蔽列表") : tr("标签筛选偏好")}</p>
+            <p className="min-w-0 text-[13px] text-mut">{tagBlocked ? tr("discover.thisTagIsAlreadyBlocked") : tr("discover.tagFilterPreferences")}</p>
             <div className="flex items-center gap-2 ml-auto">
               <Button className="inline-flex items-center min-h-10 px-2.5 text-[12.5px] font-medium text-mut hover:text-on"
-                onClick={() => push({ kind: "settings", section: "内容偏好" })}>{tr("管理屏蔽标签")}</Button>
+                onClick={() => push({ kind: "settings", section: "内容偏好" })}>{tr("common.manageBlockedTags")}</Button>
               <Button style={{ minBlockSize: 38 }} disabled={!tagBlocked && cannotAdd} aria-pressed={tagBlocked}
                 onClick={() => tagBlocked ? unblockTag(name) : blockTags([name])}
-                className={`inline-flex items-center justify-center rounded-(--r-ctl) px-3.5 text-[13px] font-semibold border ${tagBlocked ? "bg-pc text-on-pc border-transparent" : "bg-s1 text-on border-[var(--ios-edge)] shadow-xs"}`}>{tagBlocked ? tr("取消屏蔽此标签") : tr("屏蔽此标签")}</Button>
+                className={`inline-flex items-center justify-center rounded-(--r-ctl) px-3.5 text-[13px] font-semibold border ${tagBlocked ? "bg-pc text-on-pc border-transparent" : "bg-s1 text-on border-[var(--ios-edge)] shadow-xs"}`}>{tagBlocked ? tr("discover.unblockThisTag") : tr("discover.blockThisTag")}</Button>
             </div>
           </div>
-          {preferences.paused && <p role="status" className="mt-2 text-[12px] text-mut">{tr("屏蔽已暂停，新增标签会保存，恢复后生效。")}</p>}
-          {!tagBlocked && cannotAdd && <p role="status" className="mt-2 text-[12px] text-mut">{name.trim().length > MAX_TAG_LENGTH ? tr("标签过长，请在内容偏好中管理。") : tr("已达到 {0} 个标签上限。", MAX_BLOCKED_TAGS)}</p>}
+          {preferences.paused && <p role="status" className="mt-2 text-[12px] text-mut">{tr("discover.blockingIsPausedNewTagsAre")}</p>}
+          {!tagBlocked && cannotAdd && <p role="status" className="mt-2 text-[12px] text-mut">{name.trim().length > MAX_TAG_LENGTH ? tr("discover.tagIsTooLongManageIt") : tr("discover.reachedTheTagLimit", MAX_BLOCKED_TAGS)}</p>}
           {storageError && <p role="alert" className="mt-2 text-[13px] text-danger">{storageError}</p>}
         </Surface>
         {videoLoading && !visibleVideos.length && <div className="flex justify-center py-8"><Loader className="w-7 h-7 spinner" /></div>}
-        {videoErr && !visibleVideos.length && <Empty icon={<TagIcon size={26} />} title={tr("视频加载失败")} sub={videoErr} action={tr("重试")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} />}
+        {videoErr && !visibleVideos.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} />}
         {visibleVideos.length > 0 && <section className="mb-6">
           <div className="mb-3 flex items-center gap-2">
             <TagStatusMenu total={videoTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
@@ -929,16 +929,16 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           <Masonry videos={visibleVideos} scopeKey={`tag-video:${tag}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: name })} />
         </section>}
         <div ref={videoSentinel} className="h-2" aria-hidden="true" />
-        {videoErr && visibleVideos.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("视频加载失败：{0}", videoErr)}</span><Button onClick={() => void (localPaging ? loadAllVideos() : load("video", videoPage + 1))} className="px-3 text-primary">{tr("重试")}</Button></div>}
+        {videoErr && visibleVideos.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("discover.failedToLoadVideosWithValue", videoErr)}</span><Button onClick={() => void (localPaging ? loadAllVideos() : load("video", videoPage + 1))} className="px-3 text-primary">{tr("common.retry")}</Button></div>}
         {videoLoading && visibleVideos.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6 spinner" /></div>}
-        {metricSort === "default" && workStatus === "all" && !allVideosLoaded && !videoLoading && !videoErr && videoPage < videoPages && videoAutoLoadPaused && <Button variant="secondary" onClick={() => { setVideoEmptyStreak(0); void load("video", videoPage + 1); }} className="my-2 text-[13px]">{tr("加载更多视频")}</Button>}
+        {metricSort === "default" && workStatus === "all" && !allVideosLoaded && !videoLoading && !videoErr && videoPage < videoPages && videoAutoLoadPaused && <Button variant="secondary" onClick={() => { setVideoEmptyStreak(0); void load("video", videoPage + 1); }} className="my-2 text-[13px]">{tr("discover.loadMoreVideos")}</Button>}
 
         {capabilities.posts && <>
           {postLoading && !visiblePosts.length && <div className="flex justify-center py-8"><Loader className="w-7 h-7 spinner" /></div>}
-          {postErr && !visiblePosts.length && <Empty icon={<TagIcon size={26} />} title={tr("帖子加载失败")} sub={postErr} action={tr("重试")} onAction={() => void load("post", 1, true)} />}
+          {postErr && !visiblePosts.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadPosts")} sub={postErr} action={tr("common.retry")} onAction={() => void load("post", 1, true)} />}
           {visiblePosts.length > 0 && <section className="mb-6">
             <div className="mb-3 flex items-baseline gap-2">
-              <h2 className="text-[15px] font-bold text-on">{tr("帖子")}</h2>
+              <h2 className="text-[15px] font-bold text-on">{tr("common.posts")}</h2>
               <span className="text-[12px] text-mut tabular-nums">{postTotal}</span>
             </div>
             <FilteredContent items={visiblePosts} scopeKey={`tag-post:${tag}`}>{shownPosts => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
@@ -946,11 +946,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
             </div>}</FilteredContent>
           </section>}
           <div ref={postSentinel} className="h-2" aria-hidden="true" />
-          {postErr && visiblePosts.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("帖子加载失败：{0}", postErr)}</span><Button onClick={() => void load("post", postPage + 1)} className="px-3 text-primary">{tr("重试")}</Button></div>}
+          {postErr && visiblePosts.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("discover.failedToLoadPostsWithValue", postErr)}</span><Button onClick={() => void load("post", postPage + 1)} className="px-3 text-primary">{tr("common.retry")}</Button></div>}
           {postLoading && visiblePosts.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6 spinner" /></div>}
-          {!postLoading && !postErr && postPage < postPages && postAutoLoadPaused && <Button variant="secondary" onClick={() => { setPostEmptyStreak(0); void load("post", postPage + 1); }} className="my-2 text-[13px]">{tr("加载更多帖子")}</Button>}
+          {!postLoading && !postErr && postPage < postPages && postAutoLoadPaused && <Button variant="secondary" onClick={() => { setPostEmptyStreak(0); void load("post", postPage + 1); }} className="my-2 text-[13px]">{tr("discover.loadMorePosts")}</Button>}
         </>}
-        {!videoLoading && (!capabilities.posts || !postLoading) && !videoErr && (!capabilities.posts || !postErr) && !visibleVideos.length && !visiblePosts.length && <Empty icon={<TagIcon size={26} />} title={tr("该标签下暂无内容")} />}
+        {!videoLoading && (!capabilities.posts || !postLoading) && !videoErr && (!capabilities.posts || !postErr) && !visibleVideos.length && !visiblePosts.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.noContentUnderThisTag")} />}
       </div>
       <ScrollEdgeButtons target={scrollContainer} inset="page" />
     </div>

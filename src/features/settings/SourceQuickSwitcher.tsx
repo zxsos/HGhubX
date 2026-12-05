@@ -50,7 +50,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       if (!openRef.current || loadSeqRef.current !== seq) return;
       if (showError) {
         const msg = e instanceof Error ? e.message : String(e || "");
-        setError(msg.trim() || tr("加载失败"));
+        setError(msg.trim() || tr("common.loadFailed"));
       }
     } finally {
       if (openRef.current && loadSeqRef.current === seq && showError) {
@@ -157,10 +157,10 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       const next = await api.sourceActivate(id);
       setState(next);
       notifySourceChanged();
-      toast(tr("已启用：{0}", name), "ok");
+      toast(tr("settings.enabled", name), "ok");
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("失败")));
+      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
     } finally {
       setBusyId("");
     }
@@ -169,8 +169,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   const content = (
     <div className="p-4 space-y-3" data-source-quick-switcher>
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[16px] font-bold text-on">{tr("切换视频源")}</h2>
-        <Button className="ios-icon-button" aria-label={tr("关闭")} disabled={!!busyId} onClick={handleClose}>
+        <h2 className="text-[16px] font-bold text-on">{tr("common.switchSource")}</h2>
+        <Button className="ios-icon-button" aria-label={tr("common.close")} disabled={!!busyId} onClick={handleClose}>
           <IClose size={16} />
         </Button>
       </div>
@@ -181,14 +181,14 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
         <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2.5">
           <p role="alert" className="text-[13px] text-danger break-words">{error}</p>
           <Button type="button" variant="secondary" disabled={loading} onClick={reload} className="min-h-10 px-4 text-[13px]">
-            {tr("重试")}
+            {tr("common.retry")}
           </Button>
         </Surface>
       ) : !state ? (
         <div className="flex justify-center py-6"><Loader /></div>
       ) : installed.length === 0 ? (
         <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2">
-          <div className="text-[13px] text-mut">{tr("暂无视频源")}</div>
+          <div className="text-[13px] text-mut">{tr("common.noSourcesYet")}</div>
         </Surface>
       ) : (
         <>
@@ -201,14 +201,14 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                   type="search"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder={tr("搜索视频源…")}
-                  aria-label={tr("搜索视频源")}
+                  placeholder={tr("settings.searchSourcesPending")}
+                  aria-label={tr("settings.searchSources")}
                   className="w-full !min-h-10 !pl-9 !pr-9 !py-2 !text-[13.5px] !rounded-(--r-md) bg-s2"
                 />
                 {query && (
                   <Button
                     type="button"
-                    aria-label={tr("清空搜索")}
+                    aria-label={tr("common.clearSearch")}
                     onClick={() => setQuery("")}
                     className="ios-icon-button absolute right-1 !w-8 !h-8 !min-w-8 !min-h-8 border-0 bg-transparent shadow-none text-mut"
                   >
@@ -219,7 +219,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
               {organization.groups.length > 0 && (
                 <div
                   role="group"
-                  aria-label={tr("按分组筛选")}
+                  aria-label={tr("settings.filterByGroup")}
                   className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
                 >
                   <Button
@@ -228,7 +228,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     onClick={() => setGroupFilter("all")}
                     className="ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap"
                   >
-                    {tr("全部")}
+                    {tr("common.all")}
                   </Button>
                   {organization.groups.map((group) => (
                     <Button
@@ -247,12 +247,12 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
           )}
           {orderedSources.length === 0 ? (
             <Surface className="rounded-(--r-md) bg-s2 p-4 text-center text-[13px] text-mut">
-              {tr("未找到匹配的视频源")}
+              {tr("settings.noMatchingSourcesFound")}
             </Surface>
           ) : (
             <div
               role="radiogroup"
-              aria-label={tr("切换视频源")}
+              aria-label={tr("common.switchSource")}
               onKeyDown={onRadioGroupKeyDown}
               className="space-y-1.5 max-h-[55vh] overflow-y-auto pr-0.5"
             >
@@ -262,10 +262,10 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                 const checkResult = sourceCheckFor(checks, src);
                 const healthLabel = checkResult
                   ? checkResult.result === "passed"
-                    ? tr("检测通过")
+                    ? tr("settings.checkPassed")
                     : checkResult.result === "unreachable"
-                      ? tr("本次未连通")
-                      : tr("本次检测未通过")
+                      ? tr("settings.couldNotConnectThisTime")
+                      : tr("settings.checkDidNotPass")
                   : "";
                 const switching = busyId === src.id;
                 return (
@@ -309,7 +309,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                         <span className="text-[14px] font-semibold truncate">{src.name}</span>
                         <span className="shrink-0 text-[11px] font-mono text-dim">v{src.version}</span>
                         {isDemoOfflineSource(src) && (
-                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("示例")}</span>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("common.demo")}</span>
                         )}
                       </div>
                       {(groupName || entry.note) && (
@@ -321,11 +321,11 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     </div>
                     <div className="shrink-0 flex items-center gap-1 text-[12px] font-medium">
                       {switching ? (
-                        <span className="text-mut">{tr("切换中…")}</span>
+                        <span className="text-mut">{tr("settings.switching")}</span>
                       ) : src.active ? (
                         <span className="inline-flex items-center gap-1 text-primary">
                           <ICheck size={15} aria-hidden="true" />
-                          <span>{tr("使用中")}</span>
+                          <span>{tr("common.active")}</span>
                         </span>
                       ) : null}
                     </div>
@@ -346,15 +346,15 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
           className="w-full min-h-11 text-[13px] font-medium inline-flex items-center justify-center gap-1.5"
         >
           <ILink size={15} aria-hidden="true" />
-          <span>{tr("管理视频源")}</span>
+          <span>{tr("common.manageSources")}</span>
         </Button>
       </div>
     </div>
   );
 
   return isMobile ? (
-    <Sheet open={open} onClose={handleClose} label={tr("切换视频源")}>{content}</Sheet>
+    <Sheet open={open} onClose={handleClose} label={tr("common.switchSource")}>{content}</Sheet>
   ) : (
-    <Modal open={open} onClose={handleClose} label={tr("切换视频源")} width={460}>{content}</Modal>
+    <Modal open={open} onClose={handleClose} label={tr("common.switchSource")} width={460}>{content}</Modal>
   );
 }

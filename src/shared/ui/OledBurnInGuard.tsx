@@ -188,8 +188,8 @@ export default function OledBurnInGuard({
 
   if (!active || !dimmed) return null;
   const [leftPct, topPct] = HINT_POSITIONS[hintIdx % HINT_POSITIONS.length];
-  const title = edition === "tv" ? "OLED 防烧屏保护中" : tr("OLED 防烧屏保护中");
-  const hint = edition === "tv" ? "按任意键唤醒" : tr("轻触或按任意键唤醒");
+  const title = edition === "tv" ? "OLED 防烧屏保护中" : tr("shared.oledBurnInProtection");
+  const hint = edition === "tv" ? "按任意键唤醒" : tr("shared.tapOrPressAnyKeyTo");
 
   return (
     <div

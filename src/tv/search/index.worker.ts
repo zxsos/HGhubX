@@ -27,8 +27,8 @@ function openDatabase() {
       db.onversionchange = () => { db.close(); database = undefined; };
       resolve(db);
     };
-    request.onerror = () => { database = undefined; reject(request.error || new Error(N_("目录存储打开失败"))); };
-    request.onblocked = () => { database = undefined; reject(new Error(N_("目录存储正在升级，请重新打开应用"))); };
+    request.onerror = () => { database = undefined; reject(request.error || new Error(N_("tv.failedToOpenCatalogStorage"))); };
+    request.onblocked = () => { database = undefined; reject(new Error(N_("tv.catalogStorageIsUpgradingPleaseReopen"))); };
   });
   return database;
 }
@@ -38,7 +38,7 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 function completed(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => { writes.delete(transaction); resolve(); };
-    transaction.onabort = transaction.onerror = () => { writes.delete(transaction); reject(transaction.error || new Error(N_("目录保存已取消"))); };
+    transaction.onabort = transaction.onerror = () => { writes.delete(transaction); reject(transaction.error || new Error(N_("tv.catalogSaveCanceled"))); };
   });
 }
 function metadata(value: TvContent): TvContent {
@@ -75,7 +75,7 @@ async function handle(message: WorkerRequest): Promise<unknown> {
     } satisfies CatalogCheckpoint;
   }
   if (message.type === "metadata" || message.type === "save") {
-    if (message.source !== activeSource || message.generation !== activeGeneration) throw new Error(N_("来源已改变，丢弃旧目录请求"));
+    if (message.source !== activeSource || message.generation !== activeGeneration) throw new Error(N_("tv.sourceChangedDiscardedStaleCatalog"));
     const records = message.items.filter(item => (item.kind === "video" || item.kind === "post") && Number.isFinite(item.id) && item.id > 0 && !!item.title).map(item => indexed(message.source, item));
     const tx = db.transaction(["content", "checkpoints"], "readwrite");
     writes.add(tx);

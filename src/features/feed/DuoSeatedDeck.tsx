@@ -66,10 +66,10 @@ export function DuoSeatedDeck({
   }, [setSeatedMounted]);
 
   const availableTabs: readonly (readonly [SeatedTab, string])[] = [
-    ...(canArticle ? ([["article", tr("图文详情")]] as const) : []),
-    ["detail", tr("详情")],
-    ...(canEpisodes ? ([["episodes", tr("选集")]] as const) : []),
-    ...(canComments ? ([["comments", tr("评论")]] as const) : []),
+    ...(canArticle ? ([["article", tr("feed.articleDetails")]] as const) : []),
+    ["detail", tr("feed.details")],
+    ...(canEpisodes ? ([["episodes", tr("common.episodes")]] as const) : []),
+    ...(canComments ? ([["comments", tr("common.comments")]] as const) : []),
   ];
   const defaultTab: SeatedTab = canArticle ? "article" : canEpisodes ? "episodes" : "detail";
   const [tab, setTab] = useState<SeatedTab>(defaultTab);
@@ -126,13 +126,13 @@ export function DuoSeatedDeck({
           <div className="duo-seated-transport">
             {hasMedia && (
               <div className="flex items-center gap-1.5 flex-wrap">
-                <Button type="button" aria-label={paused ? tr("播放") : tr("暂停")} onClick={() => videoRef.current?.toggle()}
+                <Button type="button" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} onClick={() => videoRef.current?.toggle()}
                   className="duo-seated-btn pressable">
                   {paused ? <IPlayF size={15} /> : <IPauseF size={15} />}
                 </Button>
-                <Button type="button" aria-label={tr("快退 10 秒")} onClick={() => seekBy(-10)} className="duo-seated-btn pressable">-10s</Button>
-                <Button type="button" aria-label={tr("快进 10 秒")} onClick={() => seekBy(10)} className="duo-seated-btn pressable">+10s</Button>
-                <Button type="button" aria-label={tr("切换倍速，当前 {0} 倍", effRate)}
+                <Button type="button" aria-label={tr("feed.rewind10Seconds")} onClick={() => seekBy(-10)} className="duo-seated-btn pressable">-10s</Button>
+                <Button type="button" aria-label={tr("feed.forward10Seconds")} onClick={() => seekBy(10)} className="duo-seated-btn pressable">+10s</Button>
+                <Button type="button" aria-label={tr("feed.switchSpeedCurrentX", effRate)}
                   onClick={() => {
                     onUnlockSpeed();
                     const next = nextQuickRate(effRate);
@@ -142,12 +142,12 @@ export function DuoSeatedDeck({
                   className={`duo-seated-btn pressable ${effRate !== 1 ? "is-active" : ""}`}>
                   <IBoltF size={12} />{effRate}x
                 </Button>
-                <Button type="button" aria-label={muted ? tr("取消静音") : tr("静音")} aria-pressed={muted}
+                <Button type="button" aria-label={muted ? tr("feed.unmute") : tr("common.mute")} aria-pressed={muted}
                   onClick={() => setMuted(!muted)} className="duo-seated-btn pressable">
                   {muted ? <IVolMute size={15} /> : <IVol size={15} />}
                 </Button>
                 {onOpenMore && (
-                  <Button type="button" aria-label={tr("更多播放设置")}
+                  <Button type="button" aria-label={tr("feed.morePlaybackSettings")}
                     onClick={onOpenMore} className="duo-seated-btn pressable">
                     <IMore size={16} />
                   </Button>
@@ -155,7 +155,7 @@ export function DuoSeatedDeck({
               </div>
             )}
             {availableTabs.length > 1 && (
-              <SegmentedControl className={hasMedia ? "min-w-[164px]" : onOpenMore ? "flex-1 min-w-0" : "w-full"} aria-label={tr("剧集面板")}
+              <SegmentedControl className={hasMedia ? "min-w-[164px]" : onOpenMore ? "flex-1 min-w-0" : "w-full"} aria-label={tr("feed.episodesPanel")}
                 activeIndex={Math.max(0, availableTabs.findIndex(([k]) => k === activeTab))}>
                 {availableTabs.map(([k, label]) => (
                   <Button key={k} type="button" aria-pressed={activeTab === k} onClick={() => setTab(k)}>{label}</Button>
@@ -163,7 +163,7 @@ export function DuoSeatedDeck({
               </SegmentedControl>
             )}
             {!hasMedia && onOpenMore && (
-              <Button type="button" aria-label={tr("更多播放设置")}
+              <Button type="button" aria-label={tr("feed.morePlaybackSettings")}
                 onClick={onOpenMore} className={`duo-seated-btn pressable shrink-0${availableTabs.length <= 1 ? " ml-auto" : ""}`}>
                 <IMore size={16} />
               </Button>

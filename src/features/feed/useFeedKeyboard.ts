@@ -146,7 +146,7 @@ export function useFeedKeyboard(args: FeedKeyboardArgs) {
         s.videoRef.current?.seek(next, "keyboard_shortcut");
         s.playbackClock.publish(next);
         s.toast(
-          delta < 0 ? tr("快退 {0} 秒", SEEK_STEP_SECS) : tr("快进 {0} 秒", SEEK_STEP_SECS),
+          delta < 0 ? tr("feed.rewindS", SEEK_STEP_SECS) : tr("feed.forwardS", SEEK_STEP_SECS),
           "info",
           "playback-hint",
         );
@@ -162,7 +162,7 @@ export function useFeedKeyboard(args: FeedKeyboardArgs) {
         const next = Math.max(0, Math.min(1, Math.round((base + delta) * 10) / 10));
         if (next > 0 && s.muted) s.setMuted(false);
         s.setVolume(next);
-        s.toast(tr("音量 {0}%", Math.round(next * 100)), "info", "playback-hint");
+        s.toast(tr("feed.volumePercent", Math.round(next * 100)), "info", "playback-hint");
         return;
       }
 
@@ -193,7 +193,7 @@ export function useFeedKeyboard(args: FeedKeyboardArgs) {
         const next = stepPlaybackRate(s.effRate, key === "]" ? 1 : -1);
         s.setRate(next);
         s.videoRef.current?.rate(next);
-        s.toast(tr("倍速 {0}×", next), "info", "playback-hint");
+        s.toast(tr("feed.speedXWithValue", next), "info", "playback-hint");
         return;
       }
 
@@ -210,7 +210,7 @@ export function useFeedKeyboard(args: FeedKeyboardArgs) {
           e.stopPropagation();
           const next = !s.muted;
           s.setMuted(next);
-          s.toast(next ? tr("已静音") : tr("已取消静音"), "info", "playback-hint");
+          s.toast(next ? tr("feed.muted") : tr("feed.unmuted"), "info", "playback-hint");
           break;
         }
         case "f":
@@ -227,7 +227,7 @@ export function useFeedKeyboard(args: FeedKeyboardArgs) {
           s.videoRef.current?.seek(0, "keyboard_replay");
           s.playbackClock.publish(0);
           s.videoRef.current?.play("keyboard_replay");
-          s.toast(tr("已从头重播"), "info", "playback-hint");
+          s.toast(tr("feed.replayingFromStart"), "info", "playback-hint");
           break;
         case "t":
           if (!s.isDesktop) return;

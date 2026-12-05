@@ -111,7 +111,7 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
   return (
     <div ref={wrapRef} className={`ios-sort-control ${className}`.trim()}>
       <Button ref={buttonRef}
-        aria-label={active ? tr("排序：{0}", label) : tr("排序")}
+        aria-label={active ? tr("shared.sortWithValue", label) : tr("shared.sort")}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
         data-video-sort-trigger
         data-sort-icon={active ? "direction" : "filter"}
@@ -124,12 +124,12 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
           : <IFilter size={19} strokeWidth={1.8} />}
       </Button>
       {open && (
-        <div ref={menuRef} id={menuId} role="menu" aria-label={tr("排序方式")} className="ios-sort-menu"
+        <div ref={menuRef} id={menuId} role="menu" aria-label={tr("shared.sortBy")} className="ios-sort-menu"
           onKeyDown={onMenuKeyDown}>
-          <span className="ios-sort-menu-title">{tr("排序方式")}</span>
+          <span className="ios-sort-menu-title">{tr("shared.sortBy")}</span>
           <button type="button" role="menuitemradio" aria-checked={value === DEFAULT_SORT}
             onClick={() => apply(DEFAULT_SORT)}>
-            <span>{tr("默认排序")}</span>
+            <span>{tr("shared.default")}</span>
             {value === DEFAULT_SORT && <span className="ios-sort-dir" aria-hidden="true"><ICheck size={14} strokeWidth={2.2} /></span>}
           </button>
           {VIDEO_SORT_METRICS.map(metric => {

@@ -91,7 +91,7 @@ function sanitize(value: Partial<AccountData> | null | undefined): AccountData {
   };
 }
 const selected = (list: number[], id: number, on: boolean) => on ? [id, ...list.filter(x => x !== id)] : list.filter(x => x !== id);
-const message = (error: unknown) => error instanceof Error ? error.message : tr("账号同步失败，请重试");
+const message = (error: unknown) => error instanceof Error ? error.message : tr("shared.accountSyncFailedPleaseRetry");
 const isSourceUnsupported = (error: unknown) => {
   const msg = typeof error === "string" ? error : message(error);
   return /\bSRC_UNSUPPORTED\b/.test(msg) || /当前视频源未实现该方法/.test(msg);
@@ -210,7 +210,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const isCurrent = (generation: number) => mounted.current && state.current!.generation === generation;
   const identity = (): AccountIdentity => {
     const s = state.current!;
-    if (!s.user || !s.origin) throw new Error(tr("请先登录当前线路的账号"));
+    if (!s.user || !s.origin) throw new Error(tr("shared.pleaseSignInToYourAccount"));
     return { expectedUserId: s.user.id, expectedOrigin: s.origin };
   };
   const writeStorage = (data: AccountData, options?: { quietGuest?: boolean; flushGuest?: boolean }): boolean => {
@@ -228,7 +228,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         storageError.current = "";
         return false;
       } catch {
-        storageError.current = tr("本机账号缓存保存失败，请检查存储空间");
+        storageError.current = tr("shared.failedToSaveLocalAccountCache");
         s.sync = { ...s.sync, error: storageError.current };
         return true;
       }
@@ -239,7 +239,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       storageError.current = "";
       return false;
     } catch {
-      storageError.current = tr("本机账号缓存保存失败，请检查存储空间");
+      storageError.current = tr("shared.failedToSaveLocalAccountCache");
       s.sync = { ...s.sync, error: storageError.current };
       return true;
     }
@@ -337,7 +337,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     flushTimer.current = window.setTimeout(() => {
       flushTimer.current = undefined;
       if (isCurrent(generation) && accountEnabled.current && !accountUnsupported.current) void flushHistory().catch(error => {
-        if (isCurrent(generation)) { state.current!.sync = { ...state.current!.sync, error: tr("观看历史待同步：{0}", message(error)) }; render(); }
+        if (isCurrent(generation)) { state.current!.sync = { ...state.current!.sync, error: tr("shared.watchHistoryPendingSync", message(error)) }; render(); }
       });
     }, 1500);
   }
@@ -346,13 +346,13 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const seen = new Set<number>();
     for (let page = 1; page <= 200; page++) {
       const result = await api.accountHistory(auth, page, 100);
-      if (!isCurrent(generation)) throw new Error(tr("账号已切换"));
+      if (!isCurrent(generation)) throw new Error(tr("shared.accountSwitched"));
       if (!result || !Array.isArray(result.items) || !result.pagination || result.pagination.page !== page
-        || !Number.isInteger(result.pagination.pages) || result.pagination.pages < 0 || result.pagination.pages > 200) throw new Error(tr("账号历史返回格式异常"));
+        || !Number.isInteger(result.pagination.pages) || result.pagination.pages < 0 || result.pagination.pages > 200) throw new Error(tr("shared.invalidAccountHistoryResponseFormat"));
       for (const row of result.items) if (!seen.has(row.id)) { seen.add(row.id); rows.push(row); }
       if (page >= result.pagination.pages) return rows;
     }
-    throw new Error(tr("账号历史分页过多，请稍后重试"));
+    throw new Error(tr("shared.tooManyAccountHistoryPagesPlease"));
   };
   const authRejected = useRef(false);
   const authRejectedMsg = useRef("");
@@ -400,7 +400,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
             if (snapshot.origin !== s.origin || snapshot.user?.id !== state.current!.user?.id) {
               clearCredential();
               reloginPermanentFailure = true;
-              authRejectedMsg.current = tr("当前线路返回的账号与本地登录不一致，请手动重新登录");
+              authRejectedMsg.current = tr("shared.accountReturnedByCurrentLineDoes");
               reloginError = authRejectedMsg.current;
             } else {
               saveCredential(credential.username, credential.password, auth.expectedUserId, auth.expectedOrigin);
@@ -416,11 +416,11 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
             if (/账号与本地登录不一致|密码|账号不存在|用户名/.test(errMsg)) {
               clearCredential();
               reloginPermanentFailure = true;
-              authRejectedMsg.current = tr("自动重新登录失败，请重新登录");
+              authRejectedMsg.current = tr("shared.automaticReLoginFailedPleaseSign");
               reloginError = authRejectedMsg.current;
             } else if (/不适用|缺少账号或线路|登录期间线路已变化/.test(errMsg)) {
               reloginPermanentFailure = true;
-              authRejectedMsg.current = tr("自动重新登录失败，请重新登录");
+              authRejectedMsg.current = tr("shared.automaticReLoginFailedPleaseSign");
               reloginError = authRejectedMsg.current;
             } else {
               // 瞬时网络/线路错误：保留凭据并解除锁死，网络恢复后静默重登。
@@ -439,18 +439,18 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       let favoritesKnown = state.current!.sync.favoritesKnown;
       const errors: string[] = [];
       let authError = false;
-      const authFallback = reloginError || authRejectedMsg.current || tr("登录已过期，重新登录后继续同步");
+      const authFallback = reloginError || authRejectedMsg.current || tr("account.sessionExpiredSignInAgainTo");
       const unresolvedAuth401 = reloginPermanentFailure || !reloginError || reloginError === authRejectedMsg.current;
       if (profile.status === "fulfilled") {
         const snapshot = profile.value;
         if (snapshot?.origin !== auth.expectedOrigin || snapshot.user?.id !== auth.expectedUserId) {
-          errors.push(tr("账号资料身份不匹配，请重新登录"));
+          errors.push(tr("shared.accountIdentityMismatchPleaseSignIn"));
           authError = true;
         } else if (mutation.current === startMutation && pending.current.size === 0) {
           state.current!.user = snapshot.user;
           current = applyInteractions(current, snapshot.interactions);
           if (Array.isArray(snapshot.interactions?.favorite_video_ids)) favoritesKnown = true;
-          else if (!favoritesKnown) errors.push(tr("账号未返回收藏数据，请重试"));
+          else if (!favoritesKnown) errors.push(tr("shared.serverDidNotReturnFavoritesData"));
         } else if (pending.current.size === 0) needsResync.current = true;
       } else if (is401(profile)) {
         errors.push(authFallback);
@@ -585,7 +585,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const version = state.current!.generation;
     const loggedOutUserId = state.current!.user?.id ?? null;
     await api.logout(state.current!.user ? identity() : undefined);
-    if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+    if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
     clearUserFavoriteSnapshots(loggedOutUserId);
     setUser(null); clearCredential();
   }, [setUser]);
@@ -596,7 +596,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     mutation.current++;
     const run = (async () => {
       if (s.user) await request(identity());
-      if (!isCurrent(version)) throw new Error(tr("账号已切换，原操作不会影响当前账号"));
+      if (!isCurrent(version)) throw new Error(tr("shared.accountSwitchedPreviousOperationWill"));
       mutation.current++;
       persist(update(state.current!.data));
     })();
@@ -631,7 +631,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       return { ...data, likeEpisodes, likes: selected(data.likes, id, likeEpisodes.some(row => row.video_id === id)) };
     }), []);
   const setFollowing = useCallback((id: number, on: boolean) => {
-    if (!state.current!.user) return Promise.reject(new Error(tr("请先登录")));
+    if (!state.current!.user) return Promise.reject(new Error(tr("shared.pleaseSignInFirst")));
     return mutate(`follow:${id}`, auth => api.follow(id, on, auth), data => ({ ...data, follows: selected(data.follows, id, on) }));
   }, []);
   const currentGeneration = state.current.generation;
@@ -672,15 +672,15 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     try {
       if (state.current!.user) {
         if (upload.current?.generation === version) await upload.current.promise.catch(() => {});
-        if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+        if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         const auth = identity();
         const rows = await readHistory(auth, version);
-        if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+        if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         const rowIds = rows.filter(row => row.target_type === "video").map(row => row.id);
         // Empty IDs must never mean an implicit delete-all on the server.
         for (let offset = 0; offset < rowIds.length; offset += 100) {
           await api.accountHistoryDelete(auth, rowIds.slice(offset, offset + 100));
-          if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+          if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         }
       }
       if (isCurrent(version)) { historyMutation.current++; clearVersion.current++; sentHistory.current.clear(); persist({ ...state.current!.data, history: [], dirtyHistory: {}, localHistory: [] }); }
@@ -690,7 +690,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const targetIds = new Set(videoIds.filter(id => Number.isSafeInteger(id) && id > 0));
     if (!targetIds.size) return;
     const version = state.current!.generation;
-    if (clearing.current === version) throw new Error(tr("另一项观看记录操作正在进行，请稍后重试"));
+    if (clearing.current === version) throw new Error(tr("shared.anotherWatchHistoryOperationIsIn"));
     clearing.current = version;
     historyMutation.current++; clearVersion.current++;
     render();
@@ -698,15 +698,15 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     try {
       if (state.current!.user) {
         if (synchronizing.current?.generation === version) await synchronizing.current.promise.catch(() => {});
-        if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+        if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         if (upload.current?.generation === version) await upload.current.promise.catch(() => {});
-        if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+        if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         const auth = identity();
         const rows = await readHistory(auth, version);
         const rowIds = rows.filter(row => row.target_type === "video" && targetIds.has(row.video_id)).map(row => row.id);
         for (let offset = 0; offset < rowIds.length; offset += 100) {
           await api.accountHistoryDelete(auth, rowIds.slice(offset, offset + 100));
-          if (!isCurrent(version)) throw new Error(tr("账号已切换"));
+          if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         }
       }
       if (isCurrent(version)) {

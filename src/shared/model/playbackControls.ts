@@ -13,16 +13,16 @@ export type PlaybackButtonMeta = {
  * inside the Quick Control Center.
  */
 export const PLAYBACK_BUTTONS = [
-  { id: "like", label: N_("点赞"), hint: N_("竖屏右侧栏，隐藏后可在「更多」触发") },
-  { id: "favorite", label: N_("收藏"), hint: N_("竖屏右侧栏，隐藏后可在「更多」触发") },
-  { id: "comments", label: N_("评论"), hint: N_("竖屏右侧栏，隐藏后可在「更多」触发") },
-  { id: "episodePicker", label: N_("选集"), hint: N_("竖屏底栏与全屏底栏，隐藏后可在「更多」触发") },
-  { id: "mute", label: N_("静音"), hint: N_("竖屏底栏与全屏右上角，隐藏后可在「更多」触发") },
-  { id: "swipeEpisode", label: N_("上下划切集"), hint: N_("竖屏底栏，隐藏后可在「更多」触发") },
-  { id: "fullscreen", label: N_("全屏"), hint: N_("竖屏底栏与全屏底栏，隐藏后可在「更多」触发") },
-  { id: "rate", label: N_("倍速"), hint: N_("全屏底栏，隐藏后仍可长按画面或在「更多」调整") },
-  { id: "lockControls", label: N_("锁定屏幕"), hint: N_("全屏右上角与清屏侧边，隐藏后可在「更多」触发") },
-  { id: "settings", label: N_("更多"), hint: N_("始终保留，避免隐藏按钮后无法找回"), alwaysVisible: true },
+  { id: "like", label: N_("common.likes"), hint: N_("shared.portraitSideRailStillAvailableIn") },
+  { id: "favorite", label: N_("common.favorites"), hint: N_("shared.portraitSideRailStillAvailableIn") },
+  { id: "comments", label: N_("common.comments"), hint: N_("shared.portraitSideRailStillAvailableIn") },
+  { id: "episodePicker", label: N_("common.episodes"), hint: N_("shared.portraitAndFullscreenDockStill") },
+  { id: "mute", label: N_("common.mute"), hint: N_("shared.portraitDockAndFullscreenTopRight") },
+  { id: "swipeEpisode", label: N_("player.swipeForEpisodes"), hint: N_("shared.portraitDockStillAvailableInMore") },
+  { id: "fullscreen", label: N_("common.fullscreen"), hint: N_("shared.portraitAndFullscreenDockStill") },
+  { id: "rate", label: N_("common.speed"), hint: N_("shared.fullscreenBarHoldVideoOrOpen") },
+  { id: "lockControls", label: N_("feed.lockScreen"), hint: N_("shared.fullscreenTopRightAndCleanView") },
+  { id: "settings", label: N_("common.more"), hint: N_("shared.alwaysKeptVisibleSoHiddenControls"), alwaysVisible: true },
 ] as const;
 
 export type PlaybackButton = (typeof PLAYBACK_BUTTONS)[number]["id"];

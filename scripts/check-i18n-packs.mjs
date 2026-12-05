@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Validate i18n/packs/*.json against the hghubx-i18n-pack/v1 security, schema,
-// placeholder, brand/license, incremental-key, and coverage rules, and optionally
-// emit a structured maintainer review summary to GITHUB_STEP_SUMMARY.
+// Validate i18n/packs/*.json against the hghubx-i18n-pack/v2 semantic-key security,
+// schema, placeholder, brand/license, incremental-key, and coverage rules, and
+// optionally emit a structured maintainer review summary to GITHUB_STEP_SUMMARY.
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,11 +9,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-export const SCHEMA_VERSION = "hghubx-i18n-pack/v1";
+export const SCHEMA_VERSION = "hghubx-i18n-pack/v2";
 export const MAX_PACK_BYTES = 512 * 1024;
-export const OFFICIAL_LOCALES = new Set(["zh-TW", "en"]);
+export const OFFICIAL_LOCALES = new Set(["zh-CN", "zh-TW", "en"]);
 export const MIN_NEW_PACK_COVERAGE = 30;
 export const MAX_LEGACY_EXTRA_KEYS = 300;
+export const SEMANTIC_KEY_RE = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/;
+export const MAX_SEMANTIC_KEY_LEN = 96;
 export const ALLOWED_TOP_LEVEL_KEYS = [
   "schemaVersion",
   "locale",
@@ -92,7 +94,19 @@ export function extractSourceKeysWithRefs(root = process.cwd()) {
     visit(sf);
   }
   const keys = [...refsByKey.keys()].sort();
-  return { keys, keySet: new Set(keys), refsByKey, agreementKeys };
+  let baseMessages = {};
+  const zhCnPath = path.join(root, "i18n", "packs", "zh-CN.json");
+  if (fs.existsSync(zhCnPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(zhCnPath, "utf8"));
+      if (parsed && typeof parsed.messages === "object" && !Array.isArray(parsed.messages)) {
+        baseMessages = parsed.messages;
+      }
+    } catch {
+      baseMessages = {};
+    }
+  }
+  return { keys, keySet: new Set(keys), refsByKey, agreementKeys, baseMessages };
 }
 
 export function extractPlaceholders(str) {
@@ -225,7 +239,6 @@ export function validatePackBuffer({
   if (typeof data.locale !== "string" || !LOCALE_RE.test(data.locale) || data.locale.length > 16) {
     errors.push(`locale "${String(data.locale)}" 不是合法 BCP-47 标识（如 en、zh-TW、th、ja）`);
   } else {
-    if (data.locale === "zh-CN") errors.push("源语言 zh-CN 已内置，禁止作为外部语言包提交");
     if (data.locale !== expectedLocale) errors.push(`locale "${data.locale}" 与文件名 "${expectedLocale}.json" 不一致`);
   }
 
@@ -269,16 +282,22 @@ export function validatePackBuffer({
   let translatedKeys = 0;
   const extraKeys = [];
   const newlyAddedExtraKeys = [];
+  const badKeyNames = [];
   const badPlaceholders = [];
   const injectionHits = [];
   const domainHits = [];
   const brandHits = [];
   const lengthHits = [];
   const valueErrors = [];
+  const zhCnRef = data.locale === "zh-CN" ? messages : (sourceInfo.baseMessages || {});
 
   for (const key of msgKeys) {
     if (FORBIDDEN_MESSAGE_KEYS.has(key)) {
       errors.push(`messages 禁止包含保留键 "${key}"`);
+      continue;
+    }
+    if (key.length > MAX_SEMANTIC_KEY_LEN || !SEMANTIC_KEY_RE.test(key)) {
+      badKeyNames.push(key);
       continue;
     }
     const val = messages[key];
@@ -290,7 +309,8 @@ export function validatePackBuffer({
       injectionHits.push(key);
     }
 
-    const srcDomains = findSuspiciousDomains(key);
+    const srcText = typeof zhCnRef[key] === "string" ? zhCnRef[key] : "";
+    const srcDomains = findSuspiciousDomains(srcText);
     const valDomains = findSuspiciousDomains(val);
     for (const d of valDomains) {
       if (!srcDomains.has(d)) {
@@ -299,21 +319,21 @@ export function validatePackBuffer({
       }
     }
 
-    if (key.includes("HGhubX") && !val.includes("HGhubX")) {
+    if (srcText.includes("HGhubX") && !val.includes("HGhubX")) {
       brandHits.push(`${key}（缺少 HGhubX）`);
     }
-    if (key.includes("PolyForm Noncommercial 1.0.0") && !val.includes("PolyForm Noncommercial 1.0.0")) {
+    if (srcText.includes("PolyForm Noncommercial 1.0.0") && !val.includes("PolyForm Noncommercial 1.0.0")) {
       brandHits.push(`${key}（缺少 PolyForm Noncommercial 1.0.0）`);
     }
 
-    const maxLen = Math.min(Math.max(key.length * 8 + 40, 80), 1500);
+    const maxLen = Math.min(Math.max((srcText.length || key.length) * 8 + 40, 80), 1500);
     if (val.length > maxLen) {
       lengthHits.push(`${key}（${val.length} > ${maxLen}）`);
     }
 
     if (sourceInfo.keySet.has(key)) {
       translatedKeys += 1;
-      if (extractPlaceholders(key) !== extractPlaceholders(val) || (!hasStrayBraces(key) && hasStrayBraces(val))) {
+      if (srcText && (extractPlaceholders(srcText) !== extractPlaceholders(val) || (!hasStrayBraces(srcText) && hasStrayBraces(val)))) {
         badPlaceholders.push(key);
       }
     } else {
@@ -324,6 +344,7 @@ export function validatePackBuffer({
     }
   }
 
+  if (badKeyNames.length) errors.push(`存在 ${badKeyNames.length} 条非法语义键名（须为点分英文驼峰，如 settings.language.title；示例：${badKeyNames.slice(0, 5).join(", ")}）`);
   if (valueErrors.length) errors.push(`存在 ${valueErrors.length} 条非字符串或空值词条（示例：${valueErrors.slice(0, 5).join(", ")}）`);
   if (badPlaceholders.length) errors.push(`占位符不匹配（${badPlaceholders.length} 条，示例：${badPlaceholders.slice(0, 5).join(", ")}）`);
   if (injectionHits.length) errors.push(`检测到非法控制字符、BiDi 或脚本注入片段（${injectionHits.length} 条，示例：${injectionHits.slice(0, 5).join(", ")}）`);
@@ -369,33 +390,41 @@ export function validatePackBuffer({
   let modified = 0;
   let removed = 0;
   const sensitiveChanges = [];
+  const isSensitiveKey = (k) => {
+    const srcText = typeof zhCnRef[k] === "string" ? zhCnRef[k] : "";
+    return sourceInfo.agreementKeys.has(k) || srcText.includes("HGhubX");
+  };
+  const labelForKey = (k) => {
+    const srcText = typeof zhCnRef[k] === "string" ? zhCnRef[k] : "";
+    return srcText ? `\`${k}\` (${srcText.slice(0, 36)})` : `\`${k}\``;
+  };
   if (baseMessages) {
     for (const k of msgKeys) {
       if (!Object.prototype.hasOwnProperty.call(baseMessages, k)) {
         added += 1;
-        if (sourceInfo.agreementKeys.has(k) || k.includes("HGhubX")) {
-          sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: k, prev: null, next: messages[k] });
+        if (isSensitiveKey(k)) {
+          sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: labelForKey(k), prev: null, next: messages[k] });
         }
       } else if (baseMessages[k] !== messages[k]) {
         modified += 1;
-        if (sourceInfo.agreementKeys.has(k) || k.includes("HGhubX")) {
-          sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: k, prev: baseMessages[k], next: messages[k] });
+        if (isSensitiveKey(k)) {
+          sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: labelForKey(k), prev: baseMessages[k], next: messages[k] });
         }
       }
     }
     for (const k of Object.keys(baseMessages)) {
       if (!Object.prototype.hasOwnProperty.call(messages, k)) {
         removed += 1;
-        if (sourceInfo.agreementKeys.has(k) || k.includes("HGhubX")) {
-          sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: k, prev: baseMessages[k], next: null });
+        if (isSensitiveKey(k)) {
+          sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: labelForKey(k), prev: baseMessages[k], next: null });
         }
       }
     }
   } else {
     added = msgKeys.length;
     for (const k of msgKeys) {
-      if (sourceInfo.agreementKeys.has(k) || k.includes("HGhubX")) {
-        sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: k, prev: null, next: messages[k] });
+      if (isSensitiveKey(k)) {
+        sensitiveChanges.push({ kind: sourceInfo.agreementKeys.has(k) ? "协议" : "品牌", key: labelForKey(k), prev: null, next: messages[k] });
       }
     }
   }

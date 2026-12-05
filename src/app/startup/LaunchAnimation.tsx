@@ -109,7 +109,7 @@ export function LaunchAnimation({
     return subscribeNativeBack(platform, finish);
   }, [finish, registerBack]);
 
-  return <div className={exiting ? "hg-launch is-exiting" : "hg-launch"} role="dialog" aria-modal="true" aria-label={tr("HGhubX 启动动画")}
+  return <div className={exiting ? "hg-launch is-exiting" : "hg-launch"} role="dialog" aria-modal="true" aria-label={tr("app.hghubxLaunchAnimation")}
     onAnimationEnd={event => { if (event.target === event.currentTarget && event.animationName === "launch-exit") finish(); }}>
     <div className="hg-launch-stage" aria-hidden="true">
       <div className="hg-launch-halo" />

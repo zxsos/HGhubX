@@ -3,8 +3,8 @@ run-name: "Publish i18n Packs · ${{ github.ref_name }}"
 
 # 仅在 main 合入语言包／文案变更（或维护者手动触发）时自动构建并滚动发布到预发布 Release `i18n-packs`。
 # - 首次创建 Release 后永不强推或移动 `i18n-packs` Git tag；
-# - 先上传内容寻址 `<locale>.<sha8>.json`，再原子覆盖 `registry.json(.sig)`，旧哈希资产保留至少 24 小时；
-# - 当配置了 Environment secret `I18N_PACKS_SIGNING_PRIVATE_KEY` 时自动签出 Ed25519 `registry.json.sig`。
+# - 先上传内容寻址 `<locale>.v2.<sha8>.json`，再原子覆盖 `registry.v2.json(.sig)`，旧 v2 哈希资产保留至少 24 小时（不触碰历史 v1 资产）；
+# - 当配置了 Environment secret `I18N_PACKS_SIGNING_PRIVATE_KEY` 时自动签出 Ed25519 `registry.v2.json.sig`。
 on:
   push:
     branches: [main]
@@ -47,7 +47,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/prev-i18n"
           if gh release view i18n-packs --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            gh release download i18n-packs --repo "${{ github.repository }}" -p "registry.json" -D "$RUNNER_TEMP/prev-i18n" || true
+            gh release download i18n-packs --repo "${{ github.repository }}" -p "registry.v2.json" -D "$RUNNER_TEMP/prev-i18n" || true
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
@@ -59,15 +59,15 @@ jobs:
           I18N_PACKS_SIGNING_KEY_ID: ${{ vars.I18N_PACKS_SIGNING_KEY_ID || 'k1' }}
         run: |
           PREV_ARG=()
-          if [ -f "$RUNNER_TEMP/prev-i18n/registry.json" ]; then
-            PREV_ARG=(--prev-registry "$RUNNER_TEMP/prev-i18n/registry.json")
+          if [ -f "$RUNNER_TEMP/prev-i18n/registry.v2.json" ]; then
+            PREV_ARG=(--prev-registry "$RUNNER_TEMP/prev-i18n/registry.v2.json")
           fi
           node scripts/build-i18n-registry.mjs --out "$RUNNER_TEMP/i18n-dist" "${PREV_ARG[@]}"
 
       - name: Advisory notice when signing key is not configured yet
         if: steps.build.outputs.signed != 'true'
         run: |
-          echo "::notice::I18N_PACKS_SIGNING_PRIVATE_KEY 未配置；本次发布未生成 registry.json.sig，客户端将按双轨模式仅直连 GitHub 拉取 registry.json。运行 node scripts/build-i18n-registry.mjs --keygen 可生成专用 Ed25519 密钥对。"
+          echo "::notice::I18N_PACKS_SIGNING_PRIVATE_KEY 未配置；本次发布未生成 registry.v2.json.sig，客户端将按双轨模式仅直连 GitHub 拉取 registry.v2.json。运行 node scripts/build-i18n-registry.mjs --keygen 可生成专用 Ed25519 密钥对。"
 
       - name: Skip upload when registry content is unchanged
         if: steps.build.outputs.changed != 'true' && inputs.force != true && steps.prev.outputs.exists == 'true'
@@ -96,17 +96,17 @@ jobs:
         run: |
           DIST="$RUNNER_TEMP/i18n-dist"
           shopt -s nullglob
-          PACK_ASSETS=("$DIST"/*.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json)
+          PACK_ASSETS=("$DIST"/*.v2.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json)
           if [ "${#PACK_ASSETS[@]}" -gt 0 ]; then
             gh release upload i18n-packs "${PACK_ASSETS[@]}" --repo "${{ github.repository }}" --clobber
           fi
-          META_ASSETS=("$DIST/registry.json" "$DIST/template.json" "$DIST/SHA256SUMS.txt")
-          if [ -f "$DIST/registry.json.sig" ]; then
-            META_ASSETS+=("$DIST/registry.json.sig")
+          META_ASSETS=("$DIST/registry.v2.json" "$DIST/template.v2.json" "$DIST/SHA256SUMS.v2.txt")
+          if [ -f "$DIST/registry.v2.json.sig" ]; then
+            META_ASSETS+=("$DIST/registry.v2.json.sig")
           fi
           gh release upload i18n-packs "${META_ASSETS[@]}" --repo "${{ github.repository }}" --clobber
 
-      - name: Prune obsolete hashed pack assets older than 24 hours
+      - name: Prune obsolete v2 hashed pack assets older than 24 hours
         if: steps.build.outputs.changed == 'true' || inputs.force == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -115,13 +115,13 @@ jobs:
           node --input-type=commonjs -e '
             const { execFileSync } = require("node:child_process");
             const fs = require("node:fs");
-            const reg = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/i18n-dist/registry.json", "utf8"));
+            const reg = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/i18n-dist/registry.v2.json", "utf8"));
             const keep = new Set(reg.packs.map((p) => p.asset));
             const raw = execFileSync("gh", ["api", `repos/${process.env.REPO}/releases/tags/i18n-packs`], { encoding: "utf8" });
             const rel = JSON.parse(raw);
             const cutoff = Date.now() - 24 * 60 * 60 * 1000;
             for (const asset of rel.assets || []) {
-              if (!/^[A-Za-z0-9-]+\.[0-9a-f]{8}\.json$/.test(asset.name)) continue;
+              if (!/^[A-Za-z0-9-]+\.v2\.[0-9a-f]{8}\.json$/.test(asset.name)) continue;
               if (keep.has(asset.name)) continue;
               const updated = Date.parse(asset.updated_at || asset.created_at || "");
               if (Number.isFinite(updated) && updated < cutoff) {

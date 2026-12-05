@@ -1,5 +1,5 @@
 //! Atomic on-disk store for installed official i18n packs and cached registry under
-//! `<app_data_dir>/i18n/`. Immune to media/WebView cache clears (`cache.rs`).
+//! `<app_data_dir>/i18n/v2/`. Immune to media/WebView cache clears (`cache.rs`).
 
 use super::{
     schema, InstalledPackSummary, LoadedPack, RegistryDocument, RegistryPackEntry,
@@ -35,7 +35,7 @@ pub(crate) struct CachedRegistry {
 }
 
 pub fn bind(data_dir: &Path) {
-    let dir = data_dir.join("i18n");
+    let dir = data_dir.join("i18n").join("v2");
     if let Ok(mut guard) = ROOT_DIR.write() {
         *guard = Some(dir);
     }
@@ -51,7 +51,8 @@ pub(crate) fn resolve_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .path()
         .app_data_dir()
         .map_err(|_| "无法获取应用数据目录".to_string())?
-        .join("i18n");
+        .join("i18n")
+        .join("v2");
     if let Ok(mut guard) = ROOT_DIR.write() {
         *guard = Some(dir.clone());
     }

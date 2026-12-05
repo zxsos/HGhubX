@@ -170,7 +170,7 @@ export default function PlaybackLock({
     }}
     onClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
     {(!hideUnlockUntilTapped || showUnlock) && (
-      <Button ref={buttonRef} type="button" data-playback-unlock aria-label={tr("解锁屏幕")} title={tr("解锁屏幕")} aria-pressed
+      <Button ref={buttonRef} type="button" data-playback-unlock aria-label={tr("player.unlockScreen")} title={tr("player.unlockScreen")} aria-pressed
         style={{ right: rightInset }}
         onPointerEnter={e => {
           if (!active || e.pointerType === "touch") return;

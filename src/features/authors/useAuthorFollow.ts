@@ -16,7 +16,7 @@ export function useAuthorFollow() {
     const on = !follows.includes(author.id);
     if (!user) {
       const next = toggleFollowLocal(author.id);
-      toast(next ? tr("已关注 {0}", author.name) : tr("已取消关注 {0}", author.name), next ? "ok" : "info", FOLLOW_TOAST_SLOT);
+      toast(next ? tr("common.followed", author.name) : tr("authors.unfollowed", author.name), next ? "ok" : "info", FOLLOW_TOAST_SLOT);
       return;
     }
     if (actionPending(`follow:${author.id}`)) return;
@@ -25,9 +25,9 @@ export function useAuthorFollow() {
     void (async () => {
       try {
         await setFollowing(author.id, on);
-        toast(on ? tr("已关注 {0}", author.name) : tr("已取消关注 {0}", author.name), on ? "ok" : "info", FOLLOW_TOAST_SLOT);
+        toast(on ? tr("common.followed", author.name) : tr("authors.unfollowed", author.name), on ? "ok" : "info", FOLLOW_TOAST_SLOT);
       } catch (error) {
-        toast(error instanceof Error ? error.message : tr("关注失败，请重试"), "info", FOLLOW_TOAST_SLOT);
+        toast(error instanceof Error ? error.message : tr("authors.followFailedPleaseRetry"), "info", FOLLOW_TOAST_SLOT);
       } finally {
         if (busy.current === author.id) busy.current = null;
         setBusyId(null);

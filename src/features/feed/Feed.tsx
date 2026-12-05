@@ -159,7 +159,7 @@ export default function Feed({
   const openPreferences = () => { closePanels(); store.push({ kind: "settings", section: "内容偏好" }); };
   const openTagMenu = (selected: string[] = []) => { setTagSelection(selected); setPanel(null); setTagMenu(true); };
   const openTag = (tag: string) => { closePanels(); store.push({ kind: "tag", tag, name: tag }); };
-  const notifyLocked = useCallback(() => toast(tr("轻触即可解锁"), "info", "playback-hint"), [toast]);
+  const notifyLocked = useCallback(() => toast(tr("feed.tapButtonToUnlock"), "info", "playback-hint"), [toast]);
   const togglePlayback = useCallback(() => {
     if (capabilities.playback.hls || capabilities.playback.mp4) videoRef.current?.toggle();
   }, [capabilities.playback.hls, capabilities.playback.mp4]);
@@ -167,7 +167,7 @@ export default function Feed({
   const toggleSwipeEp = () => {
     const next = !swipeEp;
     setSwipeEp(next);
-    toast(next ? tr("上下划切集已开启") : tr("上下划切集已关闭"), "info", "playback-hint");
+    toast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"), "info", "playback-hint");
   };
 
   useEffect(() => { setTagMenu(false); setTagSelection([]); }, [curId, store.lineEpoch, accountScope]);
@@ -322,7 +322,7 @@ export default function Feed({
     holdEnabled: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle",
   });
   const pauseEpisodeHintVisible = !isDesktop && fs && active && kind === "video" && paused && !err && !scrub && barPct === null && !controlsLocked && episodes.length > 1;
-  useStickyToast(pauseEpisodeHintVisible, tr("第 {0}集{1}", curEp, ` / ${episodes.length}`), "playback-hint", "info");
+  useStickyToast(pauseEpisodeHintVisible, tr("feed.ep2", curEp, ` / ${episodes.length}`), "playback-hint", "info");
   useEffect(() => { setBarScrubbing(barPct !== null || scrub !== null || holdSpeed > 0 || showHoldGuide); }, [barPct, scrub, holdSpeed, showHoldGuide]);
 
   const effRate = holdSpeed || lockedRate || rate;
@@ -350,7 +350,7 @@ export default function Feed({
       request.then(value => {
         if (!mounted.current || actionContext.current.accountScope !== accountScope || actionContext.current.lineEpoch !== epoch) return;
         if (!value) {
-          setTagErrors(previous => ({ ...previous, [key]: tr("标签暂不可用，请重试") }));
+          setTagErrors(previous => ({ ...previous, [key]: tr("feed.tagsUnavailablePleaseRetry") }));
           return;
         }
         if (kind === "post") setPosts(previous => ({ ...previous, [id]: value as Post }));
@@ -359,7 +359,7 @@ export default function Feed({
         setChecked(previous => ({ ...previous, [key]: true }));
       }).catch(error => {
         if (mounted.current && actionContext.current.accountScope === accountScope && actionContext.current.lineEpoch === epoch) {
-          setTagErrors(previous => ({ ...previous, [key]: error instanceof Error ? error.message : tr("标签暂不可用，请重试") }));
+          setTagErrors(previous => ({ ...previous, [key]: error instanceof Error ? error.message : tr("feed.tagsUnavailablePleaseRetry") }));
         }
       });
     });
@@ -398,12 +398,12 @@ export default function Feed({
           video_id: curId, episode: curEp, resolved: !!streamUrl, kind: streamKind, host,
           status: raw.status ?? null, msg: String(raw.msg ?? "") || null,
         });
-        if (!streamUrl) throw new Error(tr("暂无播放地址"));
+        if (!streamUrl) throw new Error(tr("feed.noPlaybackStreamAvailable"));
         setPlayUrls((m) => ({ ...m, [playKey]: streamUrl }));
         if (hevcStream) setHevcUrls((m) => ({ ...m, [playKey]: hevcStream }));
         recordPlayStart(curId, curEp);
       })
-      .catch((e) => { if (alive) setErr((e as Error).message || tr("取播放地址失败")); });
+      .catch((e) => { if (alive) setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl")); });
       return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, capabilities.playback.hls, capabilities.playback.mp4]);
@@ -498,31 +498,31 @@ export default function Feed({
 
   if (curId && mode === "home" && blocked) {
     return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <Loader className="w-9 h-9 spinner" label={tr("正在跳过内容")} />
+      <Loader className="w-9 h-9 spinner" label={tr("feed.skippingBlockedItem")} />
     </div>;
   }
 
   if (curId && filtering && !tagsReady && !tagErrors[tagKey]) {
     return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <Loader className="w-9 h-9 spinner" label={tr("正在加载内容")} />
+      <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />
     </div>;
   }
 
   if (curId && filtering && !tagsReady && tagErrors[tagKey]) {
     return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <span className="text-[13px] text-white/70">{tr("暂时无法加载内容")}</span>
+      <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
       <Button onClick={() => {
         setTagErrors(previous => { const next = { ...previous }; delete next[tagKey]; return next; });
         setProxyRetry(value => value + 1);
-      }} className="min-h-11 rounded-full bg-white/10 px-4 text-white">{tr("重试")}</Button>
+      }} className="min-h-11 rounded-full bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
     </div>;
   }
 
   if (!effectiveVideoIds.length) {
     return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <span className="text-[14px] text-white/70">{tr("当前列表没有可播放内容")}</span>
+      <span className="text-[14px] text-white/70">{tr("feed.noPlayableItemsInCurrentList")}</span>
       <PreferenceStorageNotice className="mx-4 max-w-sm" />
-      {onBack && <Button onClick={onBack} className="min-h-11 rounded-full bg-white/10 px-5 text-white">{tr("返回")}</Button>}
+      {onBack && <Button onClick={onBack} className="min-h-11 rounded-full bg-white/10 px-5 text-white">{tr("common.back")}</Button>}
     </div>;
   }
 
@@ -594,7 +594,7 @@ export default function Feed({
                             setErr(m); setWaiting(false);
                             if (preferHevc && hevcUrl) {
                               setPreferHevc(false);
-                              toast(tr("高清播不了，已切回标准"), "info");
+                              toast(tr("feed.hdPlaybackFailedSwitchedBackTo"), "info");
                             }
                           }} />
                       </div>
@@ -662,18 +662,18 @@ export default function Feed({
       <FeedMobileTopTools
         isDesktop={isDesktop} controlsLocked={controlsLocked} active={active && !searching} fs={fs} idle={chromeIdle}
         rotated={rotated} vpLandscape={vpLandscape} clean={clean} currentQuality={playUrl ? (preferHevc && hevcUrl && playUrl === hevcUrl ? "HD" : "SD") : null}
-        onToggleQuality={playUrl && hevcUrl && mainUrl && hevcUrl !== mainUrl ? () => { const next = !preferHevc; setPreferHevc(next); toast(next ? tr("已切换高清 HEVC") : tr("已切回标准画质"), "ok", "playback-hint"); } : undefined}
+        onToggleQuality={playUrl && hevcUrl && mainUrl && hevcUrl !== mainUrl ? () => { const next = !preferHevc; setPreferHevc(next); toast(next ? tr("feed.switchedToHdHevc") : tr("feed.switchedBackToStandardQuality"), "ok", "playback-hint"); } : undefined}
         muted={muted} onToggleMuted={() => setMuted(value => !value)}
         onLock={kind === "video" || post?.video_url ? lockControls : undefined}
         onOpenMore={() => setPanel("more")}
         playbackDisabled={kind === "video" && !capabilities.playback.hls && !capabilities.playback.mp4}
-        searchLabel={kind === "post" ? tr("搜帖子") : tr("搜视频")}
+        searchLabel={kind === "post" ? tr("feed.searchPosts") : tr("feed.searchVideos")}
         onSearch={mode === "context" && capabilities.search ? () => { closePanels(); setSearching(true); } : undefined}
       />
       {searching && mode === "context" && active && capabilities.search && (
         <Suspense fallback={null}>
           <InplaceSearch kind={kind} wide={isDesktop} onClose={() => setSearching(false)}
-            onOpenVideo={(v, list, kw) => store.push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })}
+            onOpenVideo={(v, list, kw) => store.push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("common.search") })}
             onOpenPost={(p) => store.push({ kind: "post", id: p.id })} />
         </Suspense>
       )}
@@ -696,7 +696,7 @@ export default function Feed({
           setControlsLocked(false);
           setClean(false);
           wake();
-          toast(tr("已解锁"), "info", "playback-hint");
+          toast(tr("feed.unlocked"), "info", "playback-hint");
         }} />}
     </div>
   );

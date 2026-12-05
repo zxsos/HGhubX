@@ -43,7 +43,7 @@ export default function PlaybackControlSettings() {
   };
 
   return <div className="playback-control-settings">
-    <div className="playback-control-heading text-[13px] text-mut">{tr("画面按钮")}</div>
+    <div className="playback-control-heading text-[13px] text-mut">{tr("settings.onScreenButtons")}</div>
     {PLAYBACK_BUTTONS.map(button => {
       const locked = isPlaybackButtonAlwaysVisible(button.id);
       const visible = locked || !hidden.has(button.id);
@@ -52,7 +52,7 @@ export default function PlaybackControlSettings() {
         <div className="flex-1 min-w-0">
           <div className="playback-control-label-row text-[14px] text-on">
             <span>{tr(button.label)}</span>
-            {locked && <span className="playback-control-locked-badge">{tr("常驻")}</span>}
+            {locked && <span className="playback-control-locked-badge">{tr("settings.pinned")}</span>}
           </div>
           <div className="playback-control-hint text-[12px] text-mut">{tr(button.hint)}</div>
         </div>
@@ -61,7 +61,7 @@ export default function PlaybackControlSettings() {
           on={visible}
           disabled={locked}
           onChange={value => setScreenVisible(button.id, value)}
-          label={tr("在画面显示：{0}", tr(button.label))}
+          label={tr("settings.showOnScreen", tr(button.label))}
         />
       </div>;
     })}
@@ -72,7 +72,7 @@ export default function PlaybackControlSettings() {
         disabled={isMinimalPreset}
         onClick={() => setHiddenPlaybackButtons([...MINIMAL_HIDDEN_PLAYBACK_BUTTONS])}
       >
-        {tr("极简画面")}
+        {tr("settings.minimalView")}
       </Button>
       <Button
         variant="secondary"
@@ -80,7 +80,7 @@ export default function PlaybackControlSettings() {
         disabled={hidden.size === 0}
         onClick={() => setHiddenPlaybackButtons([])}
       >
-        {tr("恢复画面按钮")}
+        {tr("settings.restoreScreenButtons")}
       </Button>
     </div>
   </div>;

@@ -96,9 +96,9 @@ export default function AboutView({
   const copyVersion = async () => {
     try {
       await copyText(`HGhubX v${APP_VERSION} (${platformLabel})`);
-      toast(tr("版本信息已复制"), "ok");
+      toast(tr("update.versionInfoCopied"), "ok");
     } catch {
-      toast(tr("复制失败"), "info");
+      toast(tr("common.copyFailed"), "info");
     }
   };
 
@@ -110,7 +110,7 @@ export default function AboutView({
         await copyText(url);
         toast(copiedMessage, "ok");
       } catch {
-        toast(tr("复制失败"), "info");
+        toast(tr("common.copyFailed"), "info");
       }
     }
   };
@@ -124,10 +124,10 @@ export default function AboutView({
       if (info.has_update) {
         openAppUpdateDialog(info);
       } else {
-        toast(tr("已是最新版本 v{0}", info.current), "ok");
+        toast(tr("update.alreadyOnLatestVersionV", info.current), "ok");
       }
     } catch {
-      toast(tr("检查更新失败"), "info");
+      toast(tr("update.updateCheckFailed"), "info");
     } finally {
       checkingRef.current = false;
       setChecking(false);
@@ -144,8 +144,8 @@ export default function AboutView({
           <div className="hg-about-brand-name">HGhubX</div>
           <Button
             className="hg-about-version-btn"
-            aria-label={tr("复制版本信息")}
-            title={tr("复制版本信息")}
+            aria-label={tr("update.copyVersionInfo")}
+            title={tr("update.copyVersionInfo")}
             onClick={() => void copyVersion()}
           >
             <span className="hg-about-version-pill">
@@ -162,10 +162,10 @@ export default function AboutView({
           >
             <span className="hg-about-update-left">
               <span className="hg-about-update-dot" aria-hidden="true" />
-              <span className="hg-about-update-text">{tr("发现新版本 v{0}", appUpdate.latest)}</span>
+              <span className="hg-about-update-text">{tr("common.newVersionV", appUpdate.latest)}</span>
             </span>
             <span className="hg-about-update-right">
-              <span>{tr("去更新")}</span>
+              <span>{tr("update.update")}</span>
               <IChevR size={14} />
             </span>
           </Button>
@@ -176,8 +176,8 @@ export default function AboutView({
             onClick={() => void handleCheckUpdate()}
           >
             <span className="hg-about-update-left">
-              {checking ? <Loader label={tr("检查中…")} className="size-4" /> : <IRefresh size={15} className="text-mut" />}
-              <span className="hg-about-update-text">{checking ? tr("检查中…") : tr("检查更新")}</span>
+              {checking ? <Loader label={tr("update.checking")} className="size-4" /> : <IRefresh size={15} className="text-mut" />}
+              <span className="hg-about-update-text">{checking ? tr("update.checking") : tr("common.checkForUpdates")}</span>
             </span>
             <span className="hg-about-update-right text-dim">
               <IChevR size={14} />
@@ -189,30 +189,30 @@ export default function AboutView({
       <div className="hg-about-quick-grid">
         <Button
           className="hg-about-quick-tile"
-          aria-label={tr("打开项目仓库")}
-          onClick={() => void openExternal(REPO_URL, tr("仓库地址已复制"))}
+          aria-label={tr("update.openProjectRepository")}
+          onClick={() => void openExternal(REPO_URL, tr("update.repositoryUrlCopied"))}
         >
           <span className="hg-about-tile-top">
             <span className="hg-about-tile-icon"><GitHubGlyph /></span>
             <span className="hg-about-tile-ext"><ExternalGlyph /></span>
           </span>
           <span className="hg-about-tile-copy">
-            <span className="hg-about-tile-label">{tr("项目仓库")}</span>
+            <span className="hg-about-tile-label">{tr("update.repository")}</span>
             <span className="hg-about-tile-sub">zxsos/HGhubX</span>
           </span>
         </Button>
 
         <Button
           className="hg-about-quick-tile"
-          aria-label={tr("加入 TG 反馈群")}
-          onClick={() => void openExternal(TG_URL, tr("链接已复制"))}
+          aria-label={tr("shared.joinTheTelegramFeedbackGroup")}
+          onClick={() => void openExternal(TG_URL, tr("common.linkCopied"))}
         >
           <span className="hg-about-tile-top">
             <span className="hg-about-tile-icon"><ISendF size={16} /></span>
             <span className="hg-about-tile-ext"><ExternalGlyph /></span>
           </span>
           <span className="hg-about-tile-copy">
-            <span className="hg-about-tile-label">{tr("TG 反馈群")}</span>
+            <span className="hg-about-tile-label">{tr("update.telegramGroup")}</span>
             <span className="hg-about-tile-sub">t.me/HGhubX</span>
           </span>
         </Button>
@@ -221,11 +221,11 @@ export default function AboutView({
       <div className="hg-about-meta-card">
         <Button
           className="hg-about-meta-row"
-          onClick={() => void openExternal(ISSUES_URL, tr("链接已复制"))}
+          onClick={() => void openExternal(ISSUES_URL, tr("common.linkCopied"))}
         >
           <span className="hg-about-meta-left">
             <span className="hg-about-meta-icon"><ILink size={15} /></span>
-            <span>{tr("问题反馈")}</span>
+            <span>{tr("update.reportAnIssue")}</span>
           </span>
           <span className="hg-about-meta-right">
             <span className="hg-about-meta-val">GitHub Issues</span>
@@ -236,11 +236,11 @@ export default function AboutView({
         <div className="hg-about-meta-row">
           <span className="hg-about-meta-left">
             <span className="hg-about-meta-icon"><IInfo size={15} /></span>
-            <span>{tr("开源许可")}</span>
+            <span>{tr("update.openSourceLicense")}</span>
           </span>
           <div className="hg-about-license-right">
             <span className="hg-about-license-name">PolyForm Noncommercial 1.0.0</span>
-            <span className="hg-about-license-note">{tr("仅限非商业")}</span>
+            <span className="hg-about-license-note">{tr("update.nonCommercialOnly")}</span>
           </div>
         </div>
 
@@ -250,10 +250,10 @@ export default function AboutView({
         >
           <span className="hg-about-meta-left">
             <span className="hg-about-meta-icon"><ILockF size={15} /></span>
-            <span>{tr("使用条款与免责声明")}</span>
+            <span>{tr("common.termsOfUseAndDisclaimer")}</span>
           </span>
           <span className="hg-about-meta-right">
-            <span className="hg-about-meta-val">{tr("查看")}</span>
+            <span className="hg-about-meta-val">{tr("update.view")}</span>
             <IChevR size={14} className="text-dim" />
           </span>
         </Button>
@@ -263,14 +263,14 @@ export default function AboutView({
         <summary className="hg-about-legal-summary">
           <span className="hg-about-legal-summary-left">
             <IInfo size={14} className="text-mut shrink-0" />
-            <span>{tr("非商业使用与地区说明")}</span>
+            <span>{tr("update.nonCommercialAndRegionalNotice")}</span>
           </span>
           <span className="hg-about-legal-chev" aria-hidden="true">
             <IChevR size={14} />
           </span>
         </summary>
         <p className="hg-about-legal-body">
-          {tr("仅限符合使用条款的成年人使用；禁止在中国大陆地区下载和传播本软件及相关资源。 第三方内容的权利属于各自权利人，访问内容不代表获得下载或传播授权。")}
+          {tr("update.forEligibleAdultsUnderTheTerms")}
         </p>
       </details>
     </div>
@@ -284,17 +284,17 @@ export default function AboutView({
         ref={subpageRef}
         role="dialog"
         aria-modal="true"
-        aria-label={tr("关于 HGhubX")}
+        aria-label={tr("settings.aboutHghubx")}
         tabIndex={-1}
         onKeyDown={(event) => event.stopPropagation()}
         className={`hg-about-subpage plat-${platform}`}
       >
         <header className="ios-subpage-header hg-about-subpage-header shrink-0">
           <div className="ios-subpage-bar hg-about-subpage-bar">
-            <Button onClick={onClose} aria-label={tr("返回")} className="ios-nav-btn hg-about-back-btn">
+            <Button onClick={onClose} aria-label={tr("common.back")} className="ios-nav-btn hg-about-back-btn">
               <IBack size={20} />
             </Button>
-            <h1 className="hg-about-subpage-title">{tr("关于 HGhubX")}</h1>
+            <h1 className="hg-about-subpage-title">{tr("settings.aboutHghubx")}</h1>
             <span className="hg-about-subpage-spacer" aria-hidden="true" />
           </div>
         </header>
@@ -309,11 +309,11 @@ export default function AboutView({
   }
 
   return (
-    <Modal label={tr("关于 HGhubX")} open={open} onClose={onClose} width={456}>
+    <Modal label={tr("settings.aboutHghubx")} open={open} onClose={onClose} width={456}>
       <div className="hg-about-modal">
         <div className="hg-about-modal-topbar">
-          <h2 className="hg-about-modal-title">{tr("关于 HGhubX")}</h2>
-          <Button className="ios-icon-button" aria-label={tr("关闭")} onClick={onClose}>
+          <h2 className="hg-about-modal-title">{tr("settings.aboutHghubx")}</h2>
+          <Button className="ios-icon-button" aria-label={tr("common.close")} onClick={onClose}>
             <IClose size={18} />
           </Button>
         </div>

@@ -51,10 +51,16 @@ jobs:
             exit 0
           fi
           OUTSIDE="$(printf '%s\n' "$CHANGED" | grep -Ev '^i18n/packs/[^/]+\.json$' || true)"
-          if [ -n "$OUTSIDE" ]; then
+          TOUCHED_BASE_TEMPLATE="$(printf '%s\n' "$CHANGED" | grep -E '^i18n/packs/zh-CN\.json$' || true)"
+          if [ -n "$OUTSIDE" ] || [ -n "$TOUCHED_BASE_TEMPLATE" ]; then
             if [ "${PR_AUTHOR,,}" != "${REPO_OWNER,,}" ] && [ "$HAS_INFRA_LABEL" != "true" ]; then
-              echo "::error::翻译 PR 只允许新增或修改 i18n/packs/<locale>.json，禁止同时改动其他路径："
-              printf '  %s\n' $OUTSIDE
+              if [ -n "$TOUCHED_BASE_TEMPLATE" ]; then
+                echo "::error::i18n/packs/zh-CN.json 为官方统一基准模板，社区翻译 PR 不得修改此文件。"
+              fi
+              if [ -n "$OUTSIDE" ]; then
+                echo "::error::翻译 PR 只允许新增或修改 i18n/packs/<locale>.json，禁止同时改动其他路径："
+                printf '  %s\n' $OUTSIDE
+              fi
               exit 1
             fi
             SRC_CHANGED="$(printf '%s\n' "$OUTSIDE" | grep -E '^src/' || true)"

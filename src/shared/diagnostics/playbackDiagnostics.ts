@@ -140,14 +140,14 @@ export async function flushPlaybackLog() {
     for (let i = 0; i < entries.length; i += 128) await playbackLogApi.write(entries.slice(i, i + 128));
   });
   try { await writing; }
-  catch { publish({ error: tr("诊断日志写入失败，请检查可用空间后重新开启") }); }
+  catch { publish({ error: tr("diag.failedToWriteDiagnosticLogCheck") }); }
 }
 
 export function initPlaybackLog() {
   return init ??= playbackLogApi.status().then(saved => {
     publish({ ...normalizeStatus(saved), ready: true });
     tracePlayback("app.start", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: registeredHlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
-  }).catch(() => { init = undefined; publish({ error: tr("无法读取诊断日志设置") }); });
+  }).catch(() => { init = undefined; publish({ error: tr("diag.unableToReadDiagnosticLogSettings") }); });
 }
 
 export async function refreshPlaybackLogStatus() {
@@ -159,7 +159,7 @@ export async function refreshPlaybackLogStatus() {
 }
 
 export async function setPlaybackLog(on: boolean) {
-  if (!state.ready || state.pending) throw new Error(N_("日志设置尚未就绪"));
+  if (!state.ready || state.pending) throw new Error(N_("diag.logSettingsAreNotReadyYet"));
   publish({ pending: true });
   try {
     await flushPlaybackLog();
@@ -170,7 +170,7 @@ export async function setPlaybackLog(on: boolean) {
 }
 
 export async function setPlaybackLogLimit(limitMb: number) {
-  if (!state.ready || state.pending) throw new Error(N_("日志设置尚未就绪"));
+  if (!state.ready || state.pending) throw new Error(N_("diag.logSettingsAreNotReadyYet"));
   publish({ pending: true });
   try {
     await flushPlaybackLog();
@@ -182,7 +182,7 @@ export async function setPlaybackLogLimit(limitMb: number) {
 }
 
 export async function clearPlaybackLog(): Promise<ClearPlaybackLogResult> {
-  if (!state.ready || state.pending) throw new Error(N_("日志设置尚未就绪"));
+  if (!state.ready || state.pending) throw new Error(N_("diag.logSettingsAreNotReadyYet"));
   publish({ pending: true });
   try {
     // Discard buffered unsent entries and wait for any in-flight write so cleared files stay empty.
@@ -261,7 +261,7 @@ export async function exportPlaybackLog(opts: { title: string; isMobile: boolean
   const isHarmony = opts.platform === "harmony";
   const isIos = opts.platform === "ios";
   const res = await playbackLogApi.exportFull(!opts.isMobile || isHarmony || isIos, opts.title);
-  if (!res.content) throw new Error(N_("尚无诊断日志，请开启后复现问题"));
+  if (!res.content) throw new Error(N_("diag.noDiagnosticLogYetTurnIt"));
   const base = { filename: res.filename, path: res.path, bytes: res.bytes, lineCount: res.lineCount };
 
   if (!opts.isMobile && !isHarmony) {

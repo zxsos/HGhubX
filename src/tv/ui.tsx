@@ -33,10 +33,10 @@ export function TvCard({ content, onOpen, placeholder = false }: { content: TvCo
   const { blockReason } = useContentPreferences();
   const blocked = blockReason(content.tags);
   if (blocked && !placeholder) return null;
-  return <button className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={contentKey(content)} onClick={() => onOpen(content)} aria-label={blocked ? tr("已屏蔽的内容") : content.title}>
-    <div className="tv-card-art">{blocked ? <span className="tv-neutral">{tr("已屏蔽")}</span> : <TvCoverImg src={content.cover} fallbacks={content.coverFallbacks} loading="lazy" fallback={<span className="tv-neutral">{tr("暂无封面")}</span>} />}
+  return <button className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={contentKey(content)} onClick={() => onOpen(content)} aria-label={blocked ? tr("tv.blockedContent") : content.title}>
+    <div className="tv-card-art">{blocked ? <span className="tv-neutral">{tr("tv.blocked")}</span> : <TvCoverImg src={content.cover} fallbacks={content.coverFallbacks} loading="lazy" fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>} />}
       {!blocked && !!content.score && <span className="tv-score">{content.score.toFixed(1)}</span>}</div>
-    <strong>{blocked ? tr("已屏蔽的内容") : content.title}</strong><small>{blocked ? tr("记录已保留") : content.kind === "post" ? tr("帖子") : content.episodeCount ? tr("{0} 集", content.episodeCount) : tr("查看详情")}</small>
+    <strong>{blocked ? tr("tv.blockedContent") : content.title}</strong><small>{blocked ? tr("tv.recordKept") : content.kind === "post" ? tr("common.posts") : content.episodeCount ? tr("tv.eps", content.episodeCount) : tr("tv.viewDetails")}</small>
   </button>;
 }
 export function TvModal({ id, title, onClose, hideClose = false, compact = false, children }: { id: string; title: string; onClose: () => void; hideClose?: boolean; compact?: boolean; children: ReactNode }) {
@@ -60,9 +60,9 @@ export function TvModal({ id, title, onClose, hideClose = false, compact = false
   }, []);
   useRemoteScope({ id, priority: 100, onKey: key => { if (key === "back") { onClose(); return true; } } });
   return <div className="tv-modal-backdrop"><div ref={ref} data-tv-modal={id} className={compact ? "tv-modal tv-modal-compact" : "tv-modal"} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
-    <header data-tv-region={`${id}-header`}><h2 id={`${id}-title`}>{title}</h2>{!hideClose && <button data-tv-focus={`${id}-close`} onClick={onClose}>{tr("关闭")}</button>}</header>{children}
+    <header data-tv-region={`${id}-header`}><h2 id={`${id}-title`}>{title}</h2>{!hideClose && <button data-tv-focus={`${id}-close`} onClick={onClose}>{tr("common.close")}</button>}</header>{children}
   </div></div>;
 }
 export function TvStatus({ busy, error, onRetry, empty }: { busy?: boolean; error?: string; onRetry?: () => void; empty?: string }) {
-  return <div className="tv-status" role="status">{busy ? tr("正在加载…") : error || empty}{!busy && error && onRetry && <button data-tv-focus="retry" onClick={onRetry}>{tr("重试")}</button>}</div>;
+  return <div className="tv-status" role="status">{busy ? tr("common.loadingPending") : error || empty}{!busy && error && onRetry && <button data-tv-focus="retry" onClick={onRetry}>{tr("common.retry")}</button>}</div>;
 }

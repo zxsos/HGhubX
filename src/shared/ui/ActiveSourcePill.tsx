@@ -19,7 +19,7 @@ export function ActiveSourcePill({
   if (!store || store.sourceStateStatus !== "ready" || !store.activeSource) return null;
 
   const sourceName = store.activeSource.name;
-  const label = tr("切换视频源，当前：{0}", sourceName);
+  const label = tr("source.switchSourceCurrent", sourceName);
   const handleClick = onClick ?? openSourceSwitcher;
 
   if (variant === "sidebar") {

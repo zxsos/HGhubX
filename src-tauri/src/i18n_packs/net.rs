@@ -1,15 +1,16 @@
 //! Network transport for official i18n packs:
 //! - Hardcoded `zxsos/HGhubX` Release `i18n-packs` origin (never accepts arbitrary URLs).
 //! - Dual-track security:
-//!   * When `TRUSTED_KEYS` is populated, `registry.json` + `registry.json.sig` may use mirrors
+//!   * When `TRUSTED_KEYS` is populated, `registry.v2.json` + `registry.v2.json.sig` may use mirrors
 //!     and MUST pass Ed25519 signature verification + monotonic revision check.
-//!   * While `TRUSTED_KEYS` is empty (bootstrap mode), `registry.json` is fetched strictly via
+//!   * While `TRUSTED_KEYS` is empty (bootstrap mode), `registry.v2.json` is fetched strictly via
 //!     direct GitHub with `release-assets/objects.githubusercontent.com` redirect whitelist;
 //!     mirrors are only used for pack JSON files locked by `fileSha256`.
 
 use super::{
     schema, store, verify, DownloadProgressEvent, InstalledPackSummary, RegistryPackEntry,
-    RegistrySnapshot, MAX_PACK_BYTES, MAX_REGISTRY_BYTES, MAX_SIG_BYTES, RELEASE_TAG, REPO,
+    RegistrySnapshot, MAX_PACK_BYTES, MAX_REGISTRY_BYTES, MAX_SIG_BYTES, REGISTRY_ASSET_NAME,
+    REGISTRY_SIG_ASSET_NAME, RELEASE_TAG, REPO,
 };
 use serde_json::json;
 use std::path::Path;
@@ -215,8 +216,8 @@ where
 }
 
 async fn fetch_registry_bytes_signed() -> Result<(Vec<u8>, String), String> {
-    let reg_url = canonical_asset_url("registry.json")?;
-    let sig_url = canonical_asset_url("registry.json.sig")?;
+    let reg_url = canonical_asset_url(REGISTRY_ASSET_NAME)?;
+    let sig_url = canonical_asset_url(REGISTRY_SIG_ASSET_NAME)?;
     let direct_first = crate::net::proxy_active(&reg_url);
     let reg_candidates = mirror_and_direct_candidates_with_proxy(&reg_url, direct_first);
     let sig_candidates = mirror_and_direct_candidates_with_proxy(&sig_url, direct_first);
@@ -250,7 +251,7 @@ async fn fetch_registry_bytes_signed() -> Result<(Vec<u8>, String), String> {
 }
 
 async fn fetch_registry_bytes_direct() -> Result<Vec<u8>, String> {
-    let reg_url = canonical_asset_url("registry.json")?;
+    let reg_url = canonical_asset_url(REGISTRY_ASSET_NAME)?;
     let resp = get_direct_github(&reg_url, REGISTRY_TIMEOUT).await?;
     let (bytes, status) = read_bounded(resp, MAX_REGISTRY_BYTES, None, |_, _| {}).await?;
     if status == 404 {

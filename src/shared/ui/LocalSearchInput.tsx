@@ -55,7 +55,7 @@ export const LocalSearchInput = forwardRef<HTMLInputElement, LocalSearchInputPro
       {value && (
         <Button
           type="button"
-          aria-label={clearLabel ?? tr("清空搜索")}
+          aria-label={clearLabel ?? tr("common.clearSearch")}
           onClick={() => {
             onChange("");
             innerRef.current?.focus();

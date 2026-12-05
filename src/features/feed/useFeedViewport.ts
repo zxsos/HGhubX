@@ -264,13 +264,13 @@ export function useFeedViewport({
     // Fullscreen on desktop has always kept a multi-episode video in its series.
     const episodeMode = swipeEp || (inFullscreen && (!episodes || totalEpisodes > 1));
     if (kind !== "video" || curId === undefined || !canSelectEpisodes || !episodeMode) return { kind: "video" };
-    if (!episodes) return { kind: "blocked", message: tr("选集暂不可用") };
+    if (!episodes) return { kind: "blocked", message: tr("feed.episodesAreNotAvailableYet") };
     if (!totalEpisodes) return { kind: "video" };
-    if (desktopEpisodeIndex < 0) return { kind: "blocked", message: tr("请先选集") };
+    if (desktopEpisodeIndex < 0) return { kind: "blocked", message: tr("feed.selectAnEpisodeFirst") };
     const next = episodes[desktopEpisodeIndex + dir];
     if (next) return { kind: "episode", ep: next.ep_num };
     if (inFullscreen) {
-      return { kind: "blocked", message: dir < 0 ? tr("当前已是第一集") : tr("当前已是最后一集") };
+      return { kind: "blocked", message: dir < 0 ? tr("feed.alreadyAtTheFirstEpisode") : tr("feed.alreadyAtTheLastEpisode") };
     }
     return { kind: "video" };
   }, [swipeEp, kind, curId, canSelectEpisodes, episodes, totalEpisodes, desktopEpisodeIndex]);
@@ -283,7 +283,7 @@ export function useFeedViewport({
       else if (curId !== undefined) {
         setEpMap((m) => ({ ...m, [curId]: step.ep }));
         setPanel(null);
-        toast?.(tr("第 {0}集{1}", step.ep, ` / ${totalEpisodes}`), "info", "playback-hint");
+        toast?.(tr("feed.ep2", step.ep, ` / ${totalEpisodes}`), "info", "playback-hint");
       }
       return;
     }
@@ -297,7 +297,7 @@ export function useFeedViewport({
       if (result) {
         setEpMap((m) => ({ ...m, [curId]: result.target }));
         setPanel(null);
-        toast?.(tr("第 {0}集{1}", result.target, totalEpisodes ? ` / ${totalEpisodes}` : ""), "info", "playback-hint");
+        toast?.(tr("feed.ep2", result.target, totalEpisodes ? ` / ${totalEpisodes}` : ""), "info", "playback-hint");
         return;
       }
     }
@@ -307,7 +307,7 @@ export function useFeedViewport({
       if (want) {
         setEpMap((m) => ({ ...m, [curId]: want }));
         setPanel(null);
-        toast?.(tr("第 {0}集{1}", want, totalEpisodes ? ` / ${totalEpisodes}` : ""), "info", "playback-hint");
+        toast?.(tr("feed.ep2", want, totalEpisodes ? ` / ${totalEpisodes}` : ""), "info", "playback-hint");
         return;
       }
     }
@@ -362,7 +362,7 @@ export function useFeedViewport({
   const desktopNext = {
     disabled: !nextStep || nextStep.kind === "blocked" || (nextStep.kind === "video" && !hasAdjacentVideo(1)),
     title: nextStep?.kind === "blocked" ? nextStep.message
-      : nextStep?.kind === "episode" ? tr("下一集 ↓") : tr("下一部 ↓"),
+      : nextStep?.kind === "episode" ? tr("feed.nextEp") : tr("feed.nextVideo"),
   };
 
   /* 进出全屏：iOS 会在这时把播放打断，过渡期多补几次 play()（用户主动暂停时不恢复） */

@@ -41,10 +41,10 @@ function defaultPhoneName() {
 function formatLastSync(ts?: number | null): string {
   if (!ts) return "";
   const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  if (diff < 60) return tr("刚刚同步");
-  if (diff < 3600) return tr("{0} 分钟前", Math.floor(diff / 60));
-  if (diff < 86400) return tr("{0} 小时前", Math.floor(diff / 3600));
-  return tr("{0} 天前", Math.floor(diff / 86400));
+  if (diff < 60) return tr("tv.justNow");
+  if (diff < 3600) return tr("tvSync.mAgo", Math.floor(diff / 60));
+  if (diff < 86400) return tr("tvSync.hAgo", Math.floor(diff / 3600));
+  return tr("tvSync.dAgo", Math.floor(diff / 86400));
 }
 
 function isAuxRearLensLabel(label: string): boolean {
@@ -307,12 +307,12 @@ export default function TvQrSyncModal({
     const badges: string[] = [];
     if (res.importedSourceFromTv) badges.push(res.importedSourceFromTv.name);
     else if (res.sourceName) badges.push(res.sourceName);
-    if (pushed > 0) badges.push(tr("↑ 推 {0} 项", pushed));
-    if (pulled > 0) badges.push(tr("↓ 取 {0} 项", pulled));
+    if (pushed > 0) badges.push(tr("tvSync.pushed", pushed));
+    if (pulled > 0) badges.push(tr("tvSync.pulled", pulled));
 
     const title = res.legacySourceOnly
-      ? tr("已配置视频源，旧版电视暂不支持同步其他数据")
-      : tr("已与 {0} 同步", res.tvName);
+      ? tr("tvSync.sourceConfiguredOlderTvDoesntSupport")
+      : tr("tvSync.syncedWith", res.tvName);
     setDoneBanner({ title, badges });
     setStatus("done");
     toast(badges.length ? `${title} · ${badges.join(" · ")}` : title, res.legacySourceOnly ? "info" : "ok");
@@ -348,7 +348,7 @@ export default function TvQrSyncModal({
       } else {
         const res = await api.sourceResolveImport(raw, true);
         if (res.kind === "subscription") {
-          if (!onSubscription) throw new Error(tr("这是订阅清单，请在「视频源」中导入"));
+          if (!onSubscription) throw new Error(tr("tvSync.thisIsASubscriptionListImport"));
           setStatus("idle");
           onSubscription(res.preview);
           onClose();
@@ -356,9 +356,9 @@ export default function TvQrSyncModal({
         }
         const summary = res.summary;
         notifySourceChanged();
-        setDoneBanner({ title: tr("已导入 {0} v{1}", summary.name, summary.version), badges: [] });
+        setDoneBanner({ title: tr("common.importedV", summary.name, summary.version), badges: [] });
         setStatus("done");
-        toast(tr("已导入 {0} v{1}", summary.name, summary.version), "ok");
+        toast(tr("common.importedV", summary.name, summary.version), "ok");
         onSuccess?.();
         window.clearTimeout(autoCloseRef.current);
         autoCloseRef.current = window.setTimeout(() => onClose(), 900);
@@ -390,7 +390,7 @@ export default function TvQrSyncModal({
       );
       finishBidirectionalSync(res, view === "scan");
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e || tr("失败"));
+      const msg = e instanceof Error ? e.message : String(e || tr("common.failed"));
       setError(msg);
       if (view === "scan") setStatus("error");
       else toast(msg, "info");
@@ -422,7 +422,7 @@ export default function TvQrSyncModal({
       setPinCode("");
       finishBidirectionalSync(res, view === "scan");
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e || tr("失败"));
+      const msg = e instanceof Error ? e.message : String(e || tr("common.failed"));
       setError(msg);
       if (view === "scan") setStatus("idle");
     } finally {
@@ -436,7 +436,7 @@ export default function TvQrSyncModal({
     try {
       const next = await api.tvPeerRemove(pairId);
       setPairedPeers(next);
-      toast(tr("已解除配对"), "info");
+      toast(tr("tv.unpaired"), "info");
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "info");
     } finally {
@@ -579,12 +579,12 @@ export default function TvQrSyncModal({
     try {
       const val = await decodeQrFromFile(file);
       if (!val) {
-        toast(tr("未在图片中识别到二维码"), "info");
+        toast(tr("tvSync.noQrCodeDetectedInImage"), "info");
         return;
       }
       await handleDecodedRaw(val);
     } catch {
-      toast(tr("未在图片中识别到二维码"), "info");
+      toast(tr("tvSync.noQrCodeDetectedInImage"), "info");
     } finally {
       if (fileRef.current) fileRef.current.value = "";
     }
@@ -641,7 +641,7 @@ export default function TvQrSyncModal({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={tr("扫一扫")}
+        aria-label={tr("account.scanQr")}
         className="tv-sync-camera fixed inset-0 z-[290] bg-black text-white flex flex-col select-none"
       >
         {fileInput}
@@ -658,7 +658,7 @@ export default function TvQrSyncModal({
           className="relative z-10 flex items-center justify-between gap-3 px-4 pb-3"
           style={{ paddingTop: "max(14px, var(--native-sat, env(safe-area-inset-top, 0px)))" }}
         >
-          <Button onClick={handleClose} disabled={isBusy} aria-label={tr("关闭")} className="ios-icon-button">
+          <Button onClick={handleClose} disabled={isBusy} aria-label={tr("common.close")} className="ios-icon-button">
             <IClose size={18} />
           </Button>
 
@@ -669,7 +669,7 @@ export default function TvQrSyncModal({
                 onClick={cycleRearCamera}
                 className="tv-sync-action"
               >
-                {tr("切镜头")}
+                {tr("tvSync.switchLens")}
               </Button>
             )}
             <Button
@@ -677,7 +677,7 @@ export default function TvQrSyncModal({
               onClick={() => fileRef.current?.click()}
               className="tv-sync-action"
             >
-              {tr("相册")}
+              {tr("tvSync.photo")}
             </Button>
             <Button
               variant="secondary"
@@ -685,7 +685,7 @@ export default function TvQrSyncModal({
               onClick={() => { setError(""); setCodeTarget(null); setManualOpen((v) => !v); }}
               className="tv-sync-action"
             >
-              {tr("手动")}
+              {tr("tvSync.manual")}
             </Button>
           </div>
         </div>
@@ -702,7 +702,7 @@ export default function TvQrSyncModal({
           {status === "syncing" && (
             <div className="w-full max-w-[300px] rounded-2xl bg-black/75 backdrop-blur-xl border border-white/15 p-6 flex flex-col items-center gap-3 text-center">
               <Loader />
-              <div className="text-[14px] font-medium text-white">{tr("正在连接并同步…")}</div>
+              <div className="text-[14px] font-medium text-white">{tr("tvSync.connectingAndSyncing")}</div>
             </div>
           )}
 
@@ -730,7 +730,7 @@ export default function TvQrSyncModal({
                 onClick={() => { setError(""); setStatus("idle"); }}
                 className="tv-sync-action"
               >
-                {tr("重试")}
+                {tr("common.retry")}
               </Button>
             </div>
           )}
@@ -738,7 +738,7 @@ export default function TvQrSyncModal({
           {status === "idle" && manualOpen && (
             <div className="w-full max-w-[340px] rounded-2xl bg-black/80 backdrop-blur-xl border border-white/15 p-4 space-y-3">
               <Input
-                aria-label={tr("导入视频源")}
+                aria-label={tr("common.importSource")}
                 value={manualText}
                 onChange={(e) => setManualText(e.target.value)}
                 className="tv-sync-input"
@@ -751,7 +751,7 @@ export default function TvQrSyncModal({
                   onClick={() => { setError(""); setManualOpen(false); }}
                   className="tv-sync-action"
                 >
-                  {tr("取消")}
+                  {tr("common.cancel")}
                 </Button>
                 <Button
                   variant="primary"
@@ -759,7 +759,7 @@ export default function TvQrSyncModal({
                   onClick={() => void handleDecodedRaw(manualText)}
                   className="tv-sync-action flex-1"
                 >
-                  {tr("确认")}
+                  {tr("tvSync.confirm")}
                 </Button>
               </div>
             </div>
@@ -773,7 +773,7 @@ export default function TvQrSyncModal({
                 maxLength={4}
                 value={pinCode}
                 onChange={(e) => setPinCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                placeholder={tr("输入电视上的 4 位配对码")}
+                placeholder={tr("tvSync.enter4DigitTvPin")}
                 className="tv-sync-input tv-sync-pin"
                 autoFocus
               />
@@ -784,7 +784,7 @@ export default function TvQrSyncModal({
                   onClick={() => { setError(""); setPinCode(""); setCodeTarget(null); }}
                   className="tv-sync-action"
                 >
-                  {tr("取消")}
+                  {tr("common.cancel")}
                 </Button>
                 <Button
                   variant="primary"
@@ -792,7 +792,7 @@ export default function TvQrSyncModal({
                   onClick={() => void submitPinPair()}
                   className="tv-sync-action flex-1"
                 >
-                  {tr("配对并同步")}
+                  {tr("tvSync.pairAndSync")}
                 </Button>
               </div>
             </div>
@@ -802,7 +802,7 @@ export default function TvQrSyncModal({
             cameraState === "error" ? (
               <div className="w-full max-w-[300px] rounded-2xl bg-white/5 border border-white/10 p-5 text-center space-y-2">
                 <IScan size={28} className="mx-auto text-primary/80" />
-                <p className="text-[13px] text-white/75">{tr("相机未就绪，可直接点击下方电视或从相册识别")}</p>
+                <p className="text-[13px] text-white/75">{tr("tvSync.cameraUnavailableTapATvBelow")}</p>
               </div>
             ) : (
               <div className="relative w-[248px] h-[248px] max-w-[70vw] max-h-[70vw]">
@@ -823,11 +823,11 @@ export default function TvQrSyncModal({
         >
           <div className="rounded-2xl bg-black/70 backdrop-blur-xl border border-white/12 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-semibold text-white/80">{tr("同局域网电视")}</span>
+              <span className="text-[12px] font-semibold text-white/80">{tr("tvSync.tvsOnSameWiFi")}</span>
               <Button
                 disabled={discovering}
                 onClick={() => void refreshDevices()}
-                aria-label={tr("刷新")}
+                aria-label={tr("common.refresh")}
                 className="ios-icon-button"
               >
                 <IRefresh size={16} className={discovering ? "animate-spin" : ""} />
@@ -836,7 +836,7 @@ export default function TvQrSyncModal({
 
             {mergedTvs.length === 0 ? (
               <div className="text-[12px] text-white/80 py-1">
-                {discovering ? tr("正在搜索同 Wi-Fi 电视…") : tr("暂未发现可配对电视，请对准电视二维码")}
+                {discovering ? tr("tvSync.searchingForTvsOnWiFi") : tr("tvSync.noTvFoundYetPointCamera")}
               </div>
             ) : (
               <div className="space-y-1.5 max-h-[144px] overflow-y-auto">
@@ -859,7 +859,7 @@ export default function TvQrSyncModal({
                         onClick={() => void syncWithPairedTv(tv)}
                         className="tv-sync-action"
                       >
-                        {busyPairId === tv.pairId ? tr("同步中") : tr("双向同步")}
+                        {busyPairId === tv.pairId ? tr("tvSync.syncing") : tr("tvSync.sync")}
                       </Button>
                     ) : tv.pairing ? (
                       <Button
@@ -867,10 +867,10 @@ export default function TvQrSyncModal({
                         onClick={() => { setError(""); setPinCode(""); setCodeTarget({ name: tv.name, ip: tv.ip, port: tv.port }); }}
                         className="tv-sync-action"
                       >
-                        {tr("配对")}
+                        {tr("tvSync.pair")}
                       </Button>
                     ) : (
-                      <span className="text-[11px] text-white/80">{tr("请在 TV 打开扫码页")}</span>
+                      <span className="text-[11px] text-white/80">{tr("tvSync.openTvScanPage")}</span>
                     )}
                   </div>
                 ))}
@@ -891,22 +891,22 @@ export default function TvQrSyncModal({
       <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3.5 border-b border-s3">
         <div className="flex items-center gap-2 min-w-0">
           <IScan size={16} className="text-primary shrink-0" />
-          <h2 className="text-[16px] font-bold text-on truncate">{tr("连接 TV")}</h2>
+          <h2 className="text-[16px] font-bold text-on truncate">{tr("settings.connectTv")}</h2>
         </div>
         <div className="flex items-center gap-1.5">
-          <Button onClick={() => void refreshDevices()} aria-label={tr("刷新")} className="ios-icon-button">
+          <Button onClick={() => void refreshDevices()} aria-label={tr("common.refresh")} className="ios-icon-button">
             <IRefresh size={16} className={discovering ? "animate-spin" : ""} />
           </Button>
-          <Button onClick={handleClose} disabled={isBusy} aria-label={tr("关闭")} className="ios-icon-button"><IClose size={18} /></Button>
+          <Button onClick={handleClose} disabled={isBusy} aria-label={tr("common.close")} className="ios-icon-button"><IClose size={18} /></Button>
         </div>
       </div>
 
       <div className="flex-1 min-h-0 scroll-y p-4 space-y-3">
         {codeTarget && (
           <Surface className="rounded-(--r-md) bg-s2 p-3.5 space-y-2.5">
-            <div className="text-[13px] font-semibold text-on">{tr("输入 {0} 上的 4 位配对码", codeTarget.name)}</div>
+            <div className="text-[13px] font-semibold text-on">{tr("tvSync.enter4DigitPinOn", codeTarget.name)}</div>
             <Input
-              aria-label={tr("输入 {0} 上的 4 位配对码", codeTarget.name)}
+              aria-label={tr("tvSync.enter4DigitPinOn", codeTarget.name)}
               inputMode="numeric"
               maxLength={4}
               value={pinCode}
@@ -917,15 +917,15 @@ export default function TvQrSyncModal({
             />
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
             <div className="flex items-center gap-2">
-              <Button variant="secondary" onClick={() => { setCodeTarget(null); setPinCode(""); setError(""); }} className="tv-sync-action">{tr("取消")}</Button>
-              <Button variant="primary" disabled={pinCode.length !== 4 || Boolean(busyPairId)} onClick={() => void submitPinPair()} className="tv-sync-action flex-1">{tr("配对并同步")}</Button>
+              <Button variant="secondary" onClick={() => { setCodeTarget(null); setPinCode(""); setError(""); }} className="tv-sync-action">{tr("common.cancel")}</Button>
+              <Button variant="primary" disabled={pinCode.length !== 4 || Boolean(busyPairId)} onClick={() => void submitPinPair()} className="tv-sync-action flex-1">{tr("tvSync.pairAndSync")}</Button>
             </div>
           </Surface>
         )}
 
         {!mergedTvs.length ? (
           <Surface className="rounded-(--r-md) bg-s2 p-5 text-center text-[13px] text-mut">
-            {discovering ? tr("正在搜索同 Wi-Fi 电视…") : tr("暂未发现可配对电视")}
+            {discovering ? tr("tvSync.searchingForTvsOnWiFi") : tr("tvSync.noTvFoundOnWiFi")}
           </Surface>
         ) : (
           <div className="space-y-2">
@@ -950,7 +950,7 @@ export default function TvQrSyncModal({
                         onClick={() => void syncWithPairedTv(tv)}
                         className="tv-sync-action"
                       >
-                        {busyPairId === tv.pairId ? tr("同步中") : tr("双向同步")}
+                        {busyPairId === tv.pairId ? tr("tvSync.syncing") : tr("tvSync.sync")}
                       </Button>
                       <Button
                         variant="secondary"
@@ -958,7 +958,7 @@ export default function TvQrSyncModal({
                         onClick={() => void removePairedTv(tv.pairId!)}
                         className="tv-sync-action tv-sync-remove"
                       >
-                        {tr("解除")}
+                        {tr("tvSync.remove")}
                       </Button>
                     </>
                   ) : tv.pairing ? (
@@ -967,10 +967,10 @@ export default function TvQrSyncModal({
                       onClick={() => { setError(""); setPinCode(""); setCodeTarget({ name: tv.name, ip: tv.ip, port: tv.port }); }}
                       className="tv-sync-action"
                     >
-                      {tr("配对")}
+                      {tr("tvSync.pair")}
                     </Button>
                   ) : (
-                    <span className="text-[12px] text-mut">{tr("未开启配对")}</span>
+                    <span className="text-[12px] text-mut">{tr("tvSync.pairingOff")}</span>
                   )}
                 </div>
               </Surface>
@@ -983,13 +983,13 @@ export default function TvQrSyncModal({
           onClick={() => { setError(""); setCodeTarget(null); setView("scan"); }}
           className="tv-sync-action w-full inline-flex items-center justify-center gap-2"
         >
-          <IScan size={15} /> {tr("扫码添加或同步")}
+          <IScan size={15} /> {tr("tvSync.scanToPairOrSync")}
         </Button>
       </div>
     </div>
   );
 
   return isMobile
-    ? <Sheet open={open} onClose={handleClose} label={tr("连接 TV")}>{hubBody}</Sheet>
-    : <Modal open={open} onClose={handleClose} label={tr("连接 TV")} width={460}>{hubBody}</Modal>;
+    ? <Sheet open={open} onClose={handleClose} label={tr("settings.connectTv")}>{hubBody}</Sheet>
+    : <Modal open={open} onClose={handleClose} label={tr("settings.connectTv")} width={460}>{hubBody}</Modal>;
 }

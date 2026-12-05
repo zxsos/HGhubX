@@ -87,16 +87,16 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
   };
 
   return (
-    <section ref={sectionRef} role="region" aria-label={tr("搜索历史")} className={className}>
+    <section ref={sectionRef} role="region" aria-label={tr("search.searchHistory")} className={className}>
       <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IHistory size={15} className="text-primary" />{tr("搜索历史")}</h2>
+        <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IHistory size={15} className="text-primary" />{tr("search.searchHistory")}</h2>
         <div className="ios-history-actions">
-          <Button onClick={clearAll} className="ios-history-action">{tr("清空")}</Button>
+          <Button onClick={clearAll} className="ios-history-action">{tr("common.clear")}</Button>
           <span aria-hidden="true" className="ios-history-separator">|</span>
           {editing ? (
-            <Button onClick={() => setEditing(false)} aria-pressed={true} data-history-manage="" className="ios-history-action ios-history-done">{tr("完成")}</Button>
+            <Button onClick={() => setEditing(false)} aria-pressed={true} data-history-manage="" className="ios-history-action ios-history-done">{tr("common.done")}</Button>
           ) : (
-            <Button onClick={() => setEditing(true)} aria-pressed={false} data-history-manage="" className="ios-history-action">{tr("管理")}</Button>
+            <Button onClick={() => setEditing(true)} aria-pressed={false} data-history-manage="" className="ios-history-action">{tr("account.manage")}</Button>
           )}
         </div>
       </div>
@@ -104,7 +104,7 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
         {items.map((term) => (
           <Button
             key={term}
-            aria-label={editing ? tr("删除搜索历史 {0}", term) : undefined}
+            aria-label={editing ? tr("search.deleteSearchHistory", term) : undefined}
             onClick={() => clickTerm(term)}
             onPointerDown={editing ? clearHold : startHold}
             onPointerMove={editing ? undefined : moveHold}
@@ -112,8 +112,8 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
             onPointerCancel={finishHold}
             onPointerLeave={cancelHold}
             onContextMenu={(event) => { event.preventDefault(); setEditing(true); }}
-            aria-description={editing ? undefined : tr("长按可删除")}
-            title={editing ? tr("点击删除") : tr("长按可删除")}
+            aria-description={editing ? undefined : tr("search.holdToDelete")}
+            title={editing ? tr("search.tapToDelete") : tr("search.holdToDelete")}
             className="ios-filter-pill relative text-on/90"
           >
             {term}

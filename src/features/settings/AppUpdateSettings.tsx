@@ -21,9 +21,9 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
     try {
       const info = await checkAppUpdate();
       if (info.has_update) openAppUpdateDialog(info);
-      else toast(tr("已是最新版本 v{0}", info.current), "ok");
+      else toast(tr("update.alreadyOnLatestVersionV", info.current), "ok");
     } catch {
-      toast(tr("检查更新失败"), "info");
+      toast(tr("update.updateCheckFailed"), "info");
     } finally {
       checking.current = false;
       setBusy(false);
@@ -33,7 +33,7 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
   if (available?.has_update) {
     const publishedDate = available.published_at ? available.published_at.slice(0, 10) : "";
     const sizeLabel = formatAssetSize(available.asset?.size);
-    const meta = [publishedDate, sizeLabel].filter(Boolean).join(" · ") || tr("当前版本 v{0}", APP_VERSION);
+    const meta = [publishedDate, sizeLabel].filter(Boolean).join(" · ") || tr("update.currentVersionV", APP_VERSION);
     return (
       <div className="hg-upd-settings-slot">
         <Button
@@ -44,10 +44,10 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
             <UpdateDownloadIcon size={18} />
           </span>
           <span className="hg-upd-banner-copy">
-            <span className="hg-upd-banner-title hg-upd-tnum">{tr("发现新版本 v{0}", available.latest)}</span>
+            <span className="hg-upd-banner-title hg-upd-tnum">{tr("common.newVersionV", available.latest)}</span>
             <span className="hg-upd-banner-sub hg-upd-tnum">{meta}</span>
           </span>
-          <span className="hg-upd-banner-cta">{tr("去更新")}</span>
+          <span className="hg-upd-banner-cta">{tr("update.update")}</span>
         </Button>
       </div>
     );
@@ -60,12 +60,12 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
       className="ios-settings-row text-left pressable disabled:opacity-60"
     >
       <span className="ios-setting-icon">
-        {busy ? <Loader label={tr("正在检查更新")} className="size-4" /> : <IRefresh size={16} />}
+        {busy ? <Loader label={tr("update.checkingForUpdates")} className="size-4" /> : <IRefresh size={16} />}
       </span>
       <div className="flex-1 min-w-0">
-        <div className="text-[14px] text-on">{tr("检查更新")}</div>
+        <div className="text-[14px] text-on">{tr("common.checkForUpdates")}</div>
         <div className="text-[12px] text-mut hg-upd-tnum">
-          {busy ? tr("检查中…") : tr("当前版本 v{0}", APP_VERSION)}
+          {busy ? tr("update.checking") : tr("update.currentVersionV", APP_VERSION)}
         </div>
       </div>
       <IChevR size={15} className="text-mut" />

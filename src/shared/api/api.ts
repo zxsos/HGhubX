@@ -779,8 +779,8 @@ export async function selfTest(): Promise<string> {
 
 export const fmt = (n: number | undefined) => {
   const v = Number(n) || 0;
-  if (v >= 100_000_000) return tr("{0}亿", (v / 100_000_000).toFixed(1).replace(/\.0$/, ""));
-  if (v >= 10_000) return tr("{0}万", (v / 10_000).toFixed(1).replace(/\.0$/, ""));
+  if (v >= 100_000_000) return tr("shared.n00m", (v / 100_000_000).toFixed(1).replace(/\.0$/, ""));
+  if (v >= 10_000) return tr("shared.n0k", (v / 10_000).toFixed(1).replace(/\.0$/, ""));
   return String(v);
 };
 

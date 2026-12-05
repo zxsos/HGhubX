@@ -46,11 +46,11 @@ export function formatWatchProgress(
   if (!progress) return undefined;
   if (isEpisodeFinished(progress)) {
     if (isFinished && latestCount > 0 && progress.ep >= latestCount) {
-      return tr("已看完 · 全 {0} 集", latestCount);
+      return tr("shared.finishedAllEps", latestCount);
     }
-    return tr("已看完第 {0} 集", progress.ep);
+    return tr("shared.finishedEp", progress.ep);
   }
-  return progress.t >= 1 ? tr("第 {0} 集 · {1}", progress.ep, fmtTime(progress.t)) : tr("第 {0} 集", progress.ep);
+  return progress.t >= 1 ? tr("common.epWithValue", progress.ep, fmtTime(progress.t)) : tr("common.ep", progress.ep);
 }
 
 /** Episodes still unwatched from the recorded position, regardless of finish state. */

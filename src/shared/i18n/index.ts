@@ -10,6 +10,7 @@ import {
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
 import { hasAcceptedAgreement } from "../storage/usageAgreement";
 import {
+  BASE_MESSAGES,
   BUILTIN_LOCALE,
   BUILTIN_LOCALES,
   BUILTIN_META,
@@ -22,11 +23,13 @@ import {
   computeRecommendedLocale,
   enrichInstalledList,
   filterDownloadablePacks,
+  findKeyByBaseText,
   formatLocaleOptionSummary,
   getCachedBuiltinDictionary,
   getLocaleIndexLetter,
   isBuiltinLocale,
   isLocale,
+  isMessageKey,
   loadBuiltinDictionary,
   metaFromInstalledPack,
   metaFromLoadedPack,
@@ -39,9 +42,11 @@ import {
   type Locale,
   type LocaleCatalogState,
   type LocaleMeta,
+  type MessageKey,
 } from "./packs";
 
 export {
+  BASE_MESSAGES,
   BUILTIN_LOCALE,
   BUILTIN_LOCALES,
   BUILTIN_METAS,
@@ -52,11 +57,13 @@ export {
   getLocaleIndexLetter,
   isBuiltinLocale,
   isLocale,
+  isMessageKey,
   type BuiltinLocale,
   type DownloadTaskState,
   type Locale,
   type LocaleCatalogState,
   type LocaleMeta,
+  type MessageKey,
 };
 
 type Param = string | number | boolean | null | undefined;
@@ -259,14 +266,28 @@ function fill(text: string, params: Param[]): string {
   });
 }
 
-/** 翻译一条界面文案；`{0}`、`{1}` 是按顺序传入的参数。未收录的文案依次回退同语族词典与简体原文。 */
-export function tr(source: string, ...params: Param[]): string {
-  const translated = dictionary?.[source] || familyFallback?.[source] || source;
+/** 翻译一条语义 Key 文案；`{0}`、`{1}` 是按顺序传入的参数。未收录的文案依次回退同语族词典与简体中文模板。 */
+export function tr<K extends MessageKey>(key: K, ...params: Param[]): string {
+  const translated = dictionary?.[key] || familyFallback?.[key] || BASE_MESSAGES[key] || key;
   return fill(translated, params);
 }
 
+/** 语义 Key 翻译简写别名（与 `tr` 完全等价）。 */
+export const t = tr;
+
+/**
+ * 动态运行期文案翻译（仅用于 Rust 错误文本、动态渠道名等无法在编译期确定为 `MessageKey` 的边界）。
+ * 优先按 `MessageKey` 查找，再按简体中文基准文案反查并翻译；未收录则原样返回。
+ */
+export function trDynamic(value: string, ...params: Param[]): string {
+  if (isMessageKey(value)) return tr(value, ...params);
+  const mappedKey = findKeyByBaseText(value);
+  if (mappedKey) return tr(mappedKey, ...params);
+  return fill(value, params);
+}
+
 /** 只标记、不翻译：用于模块级常量。使用处必须再用 `tr()` 显示，语言切换后才会更新。 */
-export const N_ = <T extends string>(source: T): T => source;
+export const N_ = <K extends MessageKey>(key: K): K => key;
 
 export function getLocale(): Locale {
   return current;

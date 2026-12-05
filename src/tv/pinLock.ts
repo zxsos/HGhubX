@@ -117,7 +117,7 @@ function writeStoredPin(next: StoredPin): void {
       throw new Error("readback mismatch");
     }
   } catch {
-    throw new Error(tr("启动密码保存失败，请检查存储空间后重试"));
+    throw new Error(tr("tv.failedToSaveLaunchPinCheck"));
   }
 }
 
@@ -161,7 +161,7 @@ export function lockTvSession(): void {
 }
 
 export function enableTvPin(pin: string): void {
-  if (!isValidTvPin(pin)) throw new Error(tr("请输入 4 位数字 PIN 码"));
+  if (!isValidTvPin(pin)) throw new Error(tr("tv.enterA4DigitNumericPin"));
   const salt = randomSalt();
   const next: StoredPin = { version: 1, enabled: true, salt, hash: digestPin(salt, pin) };
   writeStoredPin(next);

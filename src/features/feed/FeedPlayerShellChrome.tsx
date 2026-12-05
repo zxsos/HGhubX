@@ -170,10 +170,10 @@ export function FeedPlayerShellChrome({
   const curEpIndex = episodes.findIndex((ep) => ep.ep_num === curEp);
   const nextEpisode = curEpIndex >= 0 ? episodes[curEpIndex + 1] : undefined;
   const desktopTabs: readonly (readonly [DuoDockPanel, string])[] = [
-    ...(canArticle ? ([["article", tr("图文详情")]] as const) : []),
-    ["detail", tr("详情")],
-    ...(kind === "video" && capabilities.detail.episodes ? ([["episodes", tr("选集")]] as const) : []),
-    ...(capabilities.detail.comments ? ([["comments", tr("评论")]] as const) : []),
+    ...(canArticle ? ([["article", tr("feed.articleDetails")]] as const) : []),
+    ["detail", tr("feed.details")],
+    ...(kind === "video" && capabilities.detail.episodes ? ([["episodes", tr("common.episodes")]] as const) : []),
+    ...(capabilities.detail.comments ? ([["comments", tr("common.comments")]] as const) : []),
   ];
   const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
@@ -200,7 +200,7 @@ export function FeedPlayerShellChrome({
       related={capabilities.detail.related ? related : []} following={follows.includes(meta.authorId)} followPending={followPending}
       onFollow={() => void onFollow()} onTag={openTag} onBlockTag={tag => openTagMenu([tag])} onClose={onClose}
       onAuthor={() => { if (capabilities.catalog.authors && meta.authorId > 0) { closePanels(); pushPage({ kind: "user", id: meta.authorId, name: meta.author }); } }}
-      onRelated={(video, visible) => { closePanels(); pushPage({ kind: "feed", videoIds: visible.map(item => item.id), index: visible.findIndex(item => item.id === video.id), title: tr("相关推荐") }); }} />
+      onRelated={(video, visible) => { closePanels(); pushPage({ kind: "feed", videoIds: visible.map(item => item.id), index: visible.findIndex(item => item.id === video.id), title: tr("feed.relatedVideos") }); }} />
   );
 
   return (
@@ -218,7 +218,7 @@ export function FeedPlayerShellChrome({
           nextDisabled={desktopNext.disabled}
           nextTitle={desktopNext.title}
           swipeEp={swipeEp}
-          onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("上下划切集已开启") : tr("上下划切集已关闭"), "info", "playback-hint"); }}
+          onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"), "info", "playback-hint"); }}
           onToggle={() => videoRef.current?.toggle()}
           onSeek={(t, source) => { videoRef.current?.seek(t, source); playbackClock.publish(t); }}
           onSeekInteraction={(phase, input, target, pointerTarget) => videoRef.current?.trace(`seek.input.${phase}`, { input, target, pointer_target: pointerTarget })}
@@ -247,24 +247,24 @@ export function FeedPlayerShellChrome({
               paddingRight: rotated ? `calc(var(--sab, 0px) + ${fsHeaderRightPad}px)` : `calc(var(--sar, 0px) + ${fsHeaderRightPad}px)`,
               "--fs-hdr-pad-narrow": `${fsHeaderRightPadNarrow}px`,
             } as CSSProperties}>
-            <Button onClick={exitFs} aria-label={tr("返回")}
+            <Button onClick={exitFs} aria-label={tr("common.back")}
               className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
               <IBack size={19} />
             </Button>
             <Button type="button" onClick={() => setPanel("detail")}
-              aria-label={meta.title ? tr("查看详情：{0}", meta.title) : tr("视频详情")}
+              aria-label={meta.title ? tr("feed.viewDetails", meta.title) : tr("feed.videoDetails")}
               className="mobile-fs-title-btn pressable">
               <span className="mobile-fs-title">{meta.title}</span>
             </Button>
             {kind === "video" && episodes.length > 0 && (
               capabilities.detail.episodes ? (
                 <Button type="button" onClick={() => setPanel("episodes")}
-                  aria-label={tr("选集，当前第 {0}/{1} 集", curEp, episodes.length)}
+                  aria-label={tr("feed.episodesCurrentlyEp", curEp, episodes.length)}
                   className="mobile-fs-ep-pill mobile-fs-ep-btn pressable">
-                  {tr("第 {0}/{1} 集", curEp, episodes.length)}
+                  {tr("feed.epWithValue", curEp, episodes.length)}
                 </Button>
               ) : (
-                <span className="mobile-fs-ep-pill">{tr("第 {0}/{1} 集", curEp, episodes.length)}</span>
+                <span className="mobile-fs-ep-pill">{tr("feed.epWithValue", curEp, episodes.length)}</span>
               )
             )}
           </div>
@@ -327,15 +327,15 @@ export function FeedPlayerShellChrome({
               paddingLeft: fsSafeLeft,
               paddingRight: fsSafeRight,
             }}>
-            <Button onClick={() => videoRef.current?.toggle()} aria-label={paused ? tr("播放") : tr("暂停")}
+            <Button onClick={() => videoRef.current?.toggle()} aria-label={paused ? tr("settings.group.playback") : tr("common.pause")}
               className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
               {paused ? <IPlayF size={18} /> : <IPauseF size={17} />}
             </Button>
             {landscapeStage && kind === "video" && capabilities.detail.episodes && episodes.length > 1 && nextEpisode && !playbackDisabled && (
               <Button onClick={() => {
                 pickEp(nextEpisode.ep_num);
-                toast(tr("第 {0}集{1}", nextEpisode.ep_num, ` / ${episodes.length}`), "info", "playback-hint");
-              }} aria-label={tr("下一集")} title={tr("下一集")}
+                toast(tr("feed.ep2", nextEpisode.ep_num, ` / ${episodes.length}`), "info", "playback-hint");
+              }} aria-label={tr("feed.nextEpisode")} title={tr("feed.nextEpisode")}
                 className="mobile-fs-btn mobile-fs-next hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
                 <INext size={16} />
               </Button>
@@ -343,13 +343,13 @@ export function FeedPlayerShellChrome({
             <PlaybackTime clock={playbackClock} duration={duration} padMinutes className="mobile-fs-time shrink-0 text-[12px] font-semibold hg-ink-2 tabular-nums" />
             <div className="ml-auto flex items-center gap-2 shrink-0">
               {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && !isHidden("episodePicker") && (
-                <Button onClick={() => setPanel("episodes")} aria-label={tr("选集")}
+                <Button onClick={() => setPanel("episodes")} aria-label={tr("common.episodes")}
                   className="mobile-fs-pill hg-chip shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[12.5px] font-semibold hg-ink-2 pressable">
-                  <IList size={15} /><span>{tr("选集")}</span>
+                  <IList size={15} /><span>{tr("common.episodes")}</span>
                 </Button>
               )}
               {!isHidden("rate") && <Button
-                aria-label={tr("切换倍速，当前 {0} 倍", effRate)}
+                aria-label={tr("feed.switchSpeedCurrentX", effRate)}
                 onClick={() => {
                   onUnlockSpeed();
                   const next = nextQuickRate(effRate);
@@ -359,7 +359,7 @@ export function FeedPlayerShellChrome({
                 className={`mobile-fs-pill shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[13px] font-bold pressable ${effRate !== 1 ? "bg-white text-[#191919]" : "hg-chip hg-ink-2"}`}>
                 <IBoltF size={12} />{effRate}x
               </Button>}
-              {!isHidden("fullscreen") && <Button onClick={exitFs} aria-label={tr("退出全屏")}
+              {!isHidden("fullscreen") && <Button onClick={exitFs} aria-label={tr("feed.exitFullscreen")}
                 className="mobile-fs-exit mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
                 <ICompress size={17} />
               </Button>}
@@ -376,16 +376,16 @@ export function FeedPlayerShellChrome({
               <>
                 <div className="shrink-0 flex items-center gap-2 px-4 pt-3 pb-2.5 border-b border-[var(--ios-edge)]">
                   {desktopTabs.length > 1 ? (
-                    <SegmentedControl className="flex-1 min-w-0" aria-label={tr("剧集面板")}
+                    <SegmentedControl className="flex-1 min-w-0" aria-label={tr("feed.episodesPanel")}
                       activeIndex={Math.max(0, desktopTabs.findIndex(([k]) => k === panel))}>
                       {desktopTabs.map(([k, l]) => (
                         <Button key={k} type="button" aria-pressed={panel === k} onClick={() => setPanel(k)}>{l}</Button>
                       ))}
                     </SegmentedControl>
                   ) : (
-                    <span className="flex-1 text-[15px] font-bold text-on">{tr("视频详情")}</span>
+                    <span className="flex-1 text-[15px] font-bold text-on">{tr("feed.videoDetails")}</span>
                   )}
-                  <Button type="button" onClick={() => setPanel(null)} aria-label={tr("关闭")} className="ios-icon-button">
+                  <Button type="button" onClick={() => setPanel(null)} aria-label={tr("common.close")} className="ios-icon-button">
                     <IClose size={15} />
                   </Button>
                 </div>
@@ -414,15 +414,15 @@ export function FeedPlayerShellChrome({
                     {(visibleDockPanel === "detail" || visibleDockPanel === "episodes") && (
                       <div className="shrink-0 flex items-center gap-2 px-4 pt-3 pb-2">
                         {capabilities.detail.episodes ? (
-                          <SegmentedControl className="flex-1" aria-label={tr("剧集面板")} activeIndex={visibleDockPanel === "detail" ? 0 : 1}>
-                            {([["detail", tr("详情")], ["episodes", tr("选集")]] as const).map(([k, l]) => (
+                          <SegmentedControl className="flex-1" aria-label={tr("feed.episodesPanel")} activeIndex={visibleDockPanel === "detail" ? 0 : 1}>
+                            {([["detail", tr("feed.details")], ["episodes", tr("common.episodes")]] as const).map(([k, l]) => (
                               <Button aria-pressed={visibleDockPanel === k} key={k} onClick={() => setPanel(k)}>{l}</Button>
                             ))}
                           </SegmentedControl>
                         ) : (
-                          <span className="flex-1 text-[15px] font-bold text-on">{tr("视频详情")}</span>
+                          <span className="flex-1 text-[15px] font-bold text-on">{tr("feed.videoDetails")}</span>
                         )}
-                        <Button onClick={() => setPanel(null)} aria-label={tr("关闭")} className="ios-icon-button">
+                        <Button onClick={() => setPanel(null)} aria-label={tr("common.close")} className="ios-icon-button">
                           <IClose size={15} />
                         </Button>
                       </div>
@@ -468,7 +468,7 @@ export function FeedPlayerShellChrome({
             />
           )}
 
-          <Sheet open={active && panel === "more"} label={tr("播放设置")} z={`playback-settings-overlay feed-panel-overlay${landscapeStage || duo.splitMode === "side-half" ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
+          <Sheet open={active && panel === "more"} label={tr("feed.playbackSettings")} z={`playback-settings-overlay feed-panel-overlay${landscapeStage || duo.splitMode === "side-half" ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <PlaybackSettingsPanel
               rate={effRate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
               preferHevc={preferHevc} onPreferHevc={setPreferHevc}
@@ -483,7 +483,7 @@ export function FeedPlayerShellChrome({
               canComments={capabilities.detail.comments} onOpenComments={() => setPanel("comments")}
               canSwipeEpisode={kind === "video" && capabilities.detail.episodes}
               swipeEp={swipeEp}
-              onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("上下划切集已开启") : tr("上下划切集已关闭"), "info", "playback-hint"); }}
+              onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"), "info", "playback-hint"); }}
               canEpisodes={kind === "video" && capabilities.detail.episodes}
               onOpenEpisodes={() => setPanel("episodes")}
               canLines={capabilities.lines}
@@ -493,7 +493,7 @@ export function FeedPlayerShellChrome({
                 playbackClock.publish(0);
                 videoRef.current?.play("mobile_replay");
                 setPanel(null);
-                toast(tr("已从头重播"), "info", "playback-hint");
+                toast(tr("feed.replayingFromStart"), "info", "playback-hint");
               }}
               fs={fs}
               fullscreenHidden={!duoSeatedActive && isHidden("fullscreen")}
@@ -523,20 +523,20 @@ export function FeedPlayerShellChrome({
             </div>
           </Sheet>
 
-          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && (panel === "detail" || (panel === "episodes" && capabilities.detail.episodes))} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} label={panel === "detail" ? tr("视频详情") : tr("选集")} onClose={() => setPanel(null)}>
+          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && (panel === "detail" || (panel === "episodes" && capabilities.detail.episodes))} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} label={panel === "detail" ? tr("feed.videoDetails") : tr("common.episodes")} onClose={() => setPanel(null)}>
             <div className="video-details-sheet">
               {/* 双栏抽屉：详情 / 选集 */}
               <div className="shrink-0 flex items-center gap-2 px-4 pb-2">
                 {capabilities.detail.episodes ? (
-                  <SegmentedControl className="flex-1" aria-label={tr("剧集面板")} activeIndex={panel === "detail" ? 0 : 1}>
-                    {([["detail", tr("详情")], ["episodes", tr("选集")]] as const).map(([k, l]) => (
+                  <SegmentedControl className="flex-1" aria-label={tr("feed.episodesPanel")} activeIndex={panel === "detail" ? 0 : 1}>
+                    {([["detail", tr("feed.details")], ["episodes", tr("common.episodes")]] as const).map(([k, l]) => (
                       <Button aria-pressed={panel === k} key={k} onClick={() => setPanel(k)}>{l}</Button>
                     ))}
                   </SegmentedControl>
                 ) : (
-                  <span className="flex-1 text-[15px] font-bold text-on">{tr("视频详情")}</span>
+                  <span className="flex-1 text-[15px] font-bold text-on">{tr("feed.videoDetails")}</span>
                 )}
-                <Button onClick={() => setPanel(null)} aria-label={tr("关闭")}
+                <Button onClick={() => setPanel(null)} aria-label={tr("common.close")}
                   className="ios-icon-button">
                   <IClose size={15} />
                 </Button>
@@ -606,23 +606,23 @@ export function FeedMobileTopTools({
               : "calc(var(--sat, 0px) + 6px)",
         right: rotated ? "calc(var(--sab, 0px) + 12px)" : "calc(var(--sar, 0px) + 12px)",
       }}>
-      {onSearch && !fs && <Button type="button" aria-label={searchLabel ?? tr("搜索")} onClick={onSearch} className="feed-context-search pressable">
-        <ISearch size={14} /><span>{searchLabel ?? tr("搜索")}</span>
+      {onSearch && !fs && <Button type="button" aria-label={searchLabel ?? tr("common.search")} onClick={onSearch} className="feed-context-search pressable">
+        <ISearch size={14} /><span>{searchLabel ?? tr("common.search")}</span>
       </Button>}
       {currentQuality && (onToggleQuality ? (
         <Button type="button"
           className={`feed-current-quality pressable${currentQuality === "HD" ? " is-hd" : ""}`}
           aria-pressed={currentQuality === "HD"}
-          aria-label={tr("切换清晰度，当前 {0}", currentQuality === "HD" ? tr("高清") : tr("标清"))}
+          aria-label={tr("feed.switchQualityCurrent", currentQuality === "HD" ? tr("feed.hd") : tr("feed.sd"))}
           onClick={onToggleQuality}>
           {currentQuality}
         </Button>
       ) : (
-        <span className="feed-current-quality" aria-label={tr("当前清晰度：{0}", currentQuality === "HD" ? tr("高清") : tr("标清"))}>{currentQuality}</span>
+        <span className="feed-current-quality" aria-label={tr("feed.currentQuality", currentQuality === "HD" ? tr("feed.hd") : tr("feed.sd"))}>{currentQuality}</span>
       ))}
       {showFsMute && (
         <Button type="button" disabled={playbackDisabled}
-          aria-label={muted ? tr("取消静音") : tr("静音")} aria-pressed={muted}
+          aria-label={muted ? tr("feed.unmute") : tr("common.mute")} aria-pressed={muted}
           onClick={onToggleMuted}
           className={`feed-top-tool-btn pressable${muted ? " is-active" : ""}`}>
           {muted ? <IVolMute size={16} /> : <IVol size={16} />}
@@ -630,7 +630,7 @@ export function FeedMobileTopTools({
       )}
       {showFsLock && (
         <Button type="button"
-          aria-label={tr("锁定屏幕")} title={tr("锁定屏幕")}
+          aria-label={tr("feed.lockScreen")} title={tr("feed.lockScreen")}
           onClick={onLock}
           className="feed-top-tool-btn pressable">
           <ILockF size={16} />
@@ -638,7 +638,7 @@ export function FeedMobileTopTools({
       )}
       {showFsMore && (
         <Button type="button"
-          aria-label={tr("更多播放设置")}
+          aria-label={tr("feed.morePlaybackSettings")}
           onClick={onOpenMore}
           className="feed-top-tool-btn pressable">
           <IMore size={17} />

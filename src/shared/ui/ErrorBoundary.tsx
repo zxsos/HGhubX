@@ -95,9 +95,9 @@ function ErrorFallbackView({
               }
         }
       >
-        <h2>{tr("页面出现异常")}</h2>
+        <h2>{tr("shared.somethingWentWrong")}</h2>
         <p style={{ color: "var(--tv-muted, #9aa3ad)", marginBottom: "1rem" }}>
-          {tr("当前视图加载异常，请重试或重新加载。")}
+          {tr("shared.thisViewFailedToLoadPlease")}
         </p>
         <div
           className="tv-options"
@@ -106,20 +106,20 @@ function ErrorFallbackView({
           style={{ justifyContent: "center" }}
         >
           <button type="button" data-tv-focus="error-retry" data-tv-initial onClick={onRetry}>
-            {tr("重试")}
+            {tr("common.retry")}
           </button>
           {onBack && (
             <button type="button" data-tv-focus="error-back" onClick={onBack}>
-              {tr("返回")}
+              {tr("common.back")}
             </button>
           )}
           {onHome && (
             <button type="button" data-tv-focus="error-home" onClick={onHome}>
-              {tr("返回首页")}
+              {tr("shared.backToHome")}
             </button>
           )}
           <button type="button" data-tv-focus="error-reload" onClick={onReload}>
-            {tr("重新加载")}
+            {tr("shared.reload")}
           </button>
         </div>
         {fallbackAddon}
@@ -136,9 +136,9 @@ function ErrorFallbackView({
           : "w-full h-full min-h-full flex flex-col items-center justify-center p-6 text-center bg-bg text-on"
       }
     >
-      <div className="text-[16px] font-semibold text-on">{tr("页面出现异常")}</div>
+      <div className="text-[16px] font-semibold text-on">{tr("shared.somethingWentWrong")}</div>
       <p className="text-[13px] text-mut mt-1.5 max-w-[320px] leading-relaxed">
-        {tr("当前视图加载异常，请重试或重新加载。")}
+        {tr("shared.thisViewFailedToLoadPlease")}
       </p>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
         <button
@@ -146,7 +146,7 @@ function ErrorFallbackView({
           className="ios-button ios-button-primary px-5 h-10 text-[14px] font-semibold"
           onClick={onRetry}
         >
-          {tr("重试")}
+          {tr("common.retry")}
         </button>
         {onBack && (
           <button
@@ -154,7 +154,7 @@ function ErrorFallbackView({
             className="ios-button ios-button-secondary px-5 h-10 text-[14px] font-medium"
             onClick={onBack}
           >
-            {tr("返回")}
+            {tr("common.back")}
           </button>
         )}
         {onHome && (
@@ -163,7 +163,7 @@ function ErrorFallbackView({
             className="ios-button ios-button-secondary px-5 h-10 text-[14px] font-medium"
             onClick={onHome}
           >
-            {tr("返回首页")}
+            {tr("shared.backToHome")}
           </button>
         )}
         <button
@@ -171,7 +171,7 @@ function ErrorFallbackView({
           className="ios-button ios-button-secondary px-5 h-10 text-[14px] font-medium"
           onClick={onReload}
         >
-          {tr("重新加载")}
+          {tr("shared.reload")}
         </button>
       </div>
       {fallbackAddon}

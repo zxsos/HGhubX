@@ -45,7 +45,7 @@ export function inspectPost(content: TvContent, context: EligibilityContext, ret
       const segments = (parsed.videos || []).filter(video => Number.isInteger(video.index) && !!video.url?.trim()).map(video => video.index);
       const value: PostEligibility = segments.length
         ? { status: "playable", segments }
-        : { status: "retryable", message: tr("暂未确认可播放，可重试") };
+        : { status: "retryable", message: tr("tv.playabilityUnconfirmedRetryAvailable") };
       // Deliberately retain no URL, response object or negative permanent verdict.
       cache.set(key, { until: Date.now() + (segments.length ? 5 * 60_000 : 15_000), value });
       return value;

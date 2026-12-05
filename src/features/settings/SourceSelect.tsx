@@ -77,7 +77,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   const body = <div className="source-select-panel">
     <div className="source-select-header">
       <h2>{label}</h2>
-      <Button type="button" className="ios-icon-button" onClick={close} aria-label={tr("关闭")}><IClose size={18} /></Button>
+      <Button type="button" className="ios-icon-button" onClick={close} aria-label={tr("common.close")}><IClose size={18} /></Button>
     </div>
     <ChoiceList key={revision} label={label} groups={groups} value={value} onPick={next => {
       if (next !== value) onChange(next);

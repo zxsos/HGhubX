@@ -31,7 +31,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
         if (showError) setError("");
       } catch (e) {
         if (alive && showError) {
-          setError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("加载失败"));
+          setError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("common.loadFailed"));
         }
       } finally {
         if (alive && showError) setLoading(false);
@@ -65,31 +65,31 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
       refreshSourceState();
       onClose();
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("切换失败"));
+      setError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("network.switchFailed"));
     } finally {
       setBusyId("");
     }
   };
 
   return (
-    <TvModal id="tv-source-switcher" title={tr("切换视频源")} onClose={handleClose}>
+    <TvModal id="tv-source-switcher" title={tr("common.switchSource")} onClose={handleClose}>
       {loading && sources.length === 0 ? (
-        <p className="tv-source-switch-empty" role="status">{tr("正在加载…")}</p>
+        <p className="tv-source-switch-empty" role="status">{tr("common.loadingPending")}</p>
       ) : error && sources.length === 0 ? (
         <>
           <p role="alert" className="tv-lan-error">{error}</p>
           <div className="tv-options" data-tv-region="tv-source-switcher-retry">
             <button data-tv-focus="switch-src-retry" data-tv-initial="" onClick={() => setRetryTick((n) => n + 1)}>
-              {tr("重试")}
+              {tr("common.retry")}
             </button>
           </div>
         </>
       ) : sources.length === 0 ? (
-        <p className="tv-source-switch-empty">{tr("暂无已安装视频源")}</p>
+        <p className="tv-source-switch-empty">{tr("source.noInstalledVideoSources")}</p>
       ) : (
         <>
           {error && <p role="alert" className="tv-lan-error">{error}</p>}
-          <div className="tv-source-list" role="radiogroup" aria-label={tr("切换视频源")} data-tv-region="tv-source-switcher-list" data-tv-columns="1">
+          <div className="tv-source-list" role="radiogroup" aria-label={tr("common.switchSource")} data-tv-region="tv-source-switcher-list" data-tv-columns="1">
             {sources.map((src) => {
               const switching = busyId === src.id;
               return (
@@ -107,10 +107,10 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
                   <span className="tv-source-head">
                     <span className="tv-source-name">{src.name}</span>
                     <span className="tv-source-ver">v{src.version}</span>
-                    {isDemoOfflineSource(src) && <span className="tv-badge">{tr("示例")}</span>}
+                    {isDemoOfflineSource(src) && <span className="tv-badge">{tr("common.demo")}</span>}
                   </span>
                   <span className="tv-source-switch-status">
-                    {switching ? tr("切换中…") : src.active ? tr("使用中") : ""}
+                    {switching ? tr("settings.switching") : src.active ? tr("common.active") : ""}
                   </span>
                 </button>
               );
@@ -120,7 +120,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
       )}
       <div className="tv-options tv-source-switch-footer" data-tv-region="tv-source-switcher-actions">
         <button data-tv-focus="switch-src-manage" disabled={!!busyId} onClick={() => { onClose(); onManage(); }}>
-          {tr("管理视频源")}
+          {tr("common.manageSources")}
         </button>
       </div>
     </TvModal>

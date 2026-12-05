@@ -44,7 +44,7 @@ const SRC_RUNTIME_RE = /视频源执行失败|加载视频源脚本失败|初始
 
 /** Append a unified error code to a user-facing reason using locale punctuation. */
 export function formatErrorWithCode(reason: string, code: string): string {
-  return tr("{0}（{1}）", reason, code);
+  return tr("error.withCode", reason, code);
 }
 
 /** Strip JS stacks and embedded URLs so diagnostic logs stay readable and URL-free. */
@@ -57,41 +57,41 @@ export function sanitizeErrorForLog(raw: string): string {
 /** Re-translate a persisted error reasonCode into the active locale. */
 export function formatApiErrorReason(reasonCode: string): string | null {
   if (reasonCode === "NET_CONN_EMPTY") {
-    return formatErrorWithCode(tr("请求失败，请检查网络"), "NET_CONN");
+    return formatErrorWithCode(tr("error.requestFailedPleaseCheckYourNetwork"), "NET_CONN");
   }
   if (reasonCode === "AUTH_401") return "401";
   if (reasonCode === "HTTP_429") {
-    return tr("请求过于频繁（HTTP 429），请稍后再试");
+    return tr("error.tooManyRequestsHttp429Please");
   }
   const httpMatch = /^HTTP_(\d{3})$/.exec(reasonCode);
   if (httpMatch) {
-    return tr("服务器请求失败（HTTP {0}），请稍后重试或在设置中切换线路", httpMatch[1]);
+    return tr("error.serverRequestFailedHttpRetryLater", httpMatch[1]);
   }
   switch (reasonCode) {
     case "NET_REDIRECT_CROSS_ORIGIN":
-      return formatErrorWithCode(tr("视频源跳转到未授权的外部域名，可能已失效、换域或被劫持，请更换或更新视频源"), "NET_REDIRECT");
+      return formatErrorWithCode(tr("error.sourceRedirectedToAnUnauthorized"), "NET_REDIRECT");
     case "SEC_POLICY":
-      return formatErrorWithCode(tr("请求被安全策略拦截，请检查线路、代理或视频源配置"), "SEC_POLICY");
+      return formatErrorWithCode(tr("error.requestBlockedBySecurityPolicyCheck"), "SEC_POLICY");
     case "NET_REDIRECT":
-      return formatErrorWithCode(tr("请求重定向异常，请切换线路或稍后重试"), "NET_REDIRECT");
+      return formatErrorWithCode(tr("error.requestRedirectErrorSwitchLineOr"), "NET_REDIRECT");
     case "NET_PROXY":
-      return formatErrorWithCode(tr("代理连接异常，请检查设置中的代理配置"), "NET_PROXY");
+      return formatErrorWithCode(tr("error.proxyConnectionFailedCheckProxy"), "NET_PROXY");
     case "NET_TIMEOUT":
-      return formatErrorWithCode(tr("请求超时，请检查网络或切换线路"), "NET_TIMEOUT");
+      return formatErrorWithCode(tr("error.requestTimedOutCheckYourNetwork"), "NET_TIMEOUT");
     case "NET_DNS":
-      return formatErrorWithCode(tr("域名解析失败，请检查网络或切换线路"), "NET_DNS");
+      return formatErrorWithCode(tr("error.dnsLookupFailedCheckYourNetwork"), "NET_DNS");
     case "NET_TLS":
-      return formatErrorWithCode(tr("安全连接握手失败，请检查代理、系统时间或切换线路"), "NET_TLS");
+      return formatErrorWithCode(tr("error.secureConnectionHandshakeFailedCheck"), "NET_TLS");
     case "NET_CONN":
-      return formatErrorWithCode(tr("网络连接失败，请检查网络或切换线路"), "NET_CONN");
+      return formatErrorWithCode(tr("error.networkConnectionFailedCheckYour"), "NET_CONN");
     case "SRC_TIMEOUT":
-      return formatErrorWithCode(tr("视频源脚本执行超时，请稍后重试"), "SRC_TIMEOUT");
+      return formatErrorWithCode(tr("error.videoSourceScriptTimedOutPlease"), "SRC_TIMEOUT");
     case "SRC_UNSUPPORTED":
-      return formatErrorWithCode(tr("当前视频源不支持该功能"), "SRC_UNSUPPORTED");
+      return formatErrorWithCode(tr("app.currentSourceDoesNotSupportThis"), "SRC_UNSUPPORTED");
     case "SRC_PARSE":
-      return formatErrorWithCode(tr("视频源返回数据异常，请重试或更新视频源"), "SRC_PARSE");
+      return formatErrorWithCode(tr("error.invalidDataReturnedByVideoSource"), "SRC_PARSE");
     case "SRC_RUNTIME":
-      return formatErrorWithCode(tr("视频源执行异常，请重试或更新视频源"), "SRC_RUNTIME");
+      return formatErrorWithCode(tr("error.videoSourceErrorRetryOrUpdate"), "SRC_RUNTIME");
     default:
       return null;
   }
@@ -134,7 +134,7 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
     const reasonCode = `HTTP_${Number(status)}`;
     const code = reasonCode as ApiErrorCode;
     const message = formatApiErrorReason(reasonCode)
-      ?? tr("服务器请求失败（HTTP {0}），请稍后重试或在设置中切换线路", status);
+      ?? tr("error.serverRequestFailedHttpRetryLater", status);
     return { code, reasonCode, message, networkish: false, status, logSummary };
   }
 
@@ -271,7 +271,7 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
   }
 
   // Pass through explicit Chinese/business messages (e.g. wrong password, all lines down) intact.
-  const clean = logSummary || tr("请求失败，请检查网络");
+  const clean = logSummary || tr("error.requestFailedPleaseCheckYourNetwork");
   return {
     code: "APP_ERROR",
     reasonCode: "APP_ERROR",
@@ -295,14 +295,14 @@ export function formatSourceImportError(rawError: unknown): { message: string; n
         ? rawError.message
         : ""
   ).trim();
-  if (!raw) return { message: tr("失败"), networkish: false };
+  if (!raw) return { message: tr("common.failed"), networkish: false };
   if (raw === SOURCE_HTML_PAGE_ERR) {
-    return { message: tr("该链接返回的是网页而非视频源文件，请填写原始文件链接或直接粘贴分享口令"), networkish: false };
+    return { message: tr("error.thisUrlReturnedAWebPage"), networkish: false };
   }
   const remoteHttp = REMOTE_SOURCE_HTTP_RE.exec(raw);
   if (remoteHttp) {
     return {
-      message: tr("远程视频源地址无法访问（HTTP {0}），请检查网络、代理或确认链接有效", remoteHttp[1]),
+      message: tr("error.remoteSourceUrlIsUnreachableHttp", remoteHttp[1]),
       networkish: true,
     };
   }
@@ -310,14 +310,14 @@ export function formatSourceImportError(rawError: unknown): { message: string; n
   const code = embeddedCode ?? classifyApiError(raw).code;
   if (code === "NET_PROXY") {
     return {
-      message: formatErrorWithCode(tr("代理连接异常，无法拉取远程视频源，请检查代理配置后重试"), "NET_PROXY"),
+      message: formatErrorWithCode(tr("error.proxyConnectionErrorWhileFetching"), "NET_PROXY"),
       networkish: true,
     };
   }
   if (code === "NET_TIMEOUT" || code === "NET_DNS" || code === "NET_TLS" || code === "NET_CONN") {
     return {
       message: formatErrorWithCode(
-        tr("无法连接远程视频源地址，当前网络可能不通，请检查网络或开启代理后重试；也可改用本地文件或直接粘贴口令导入"),
+        tr("error.cannotReachTheRemoteSourceUrl"),
         code,
       ),
       networkish: true,
