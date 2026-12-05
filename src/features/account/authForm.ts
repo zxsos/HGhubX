@@ -187,6 +187,7 @@ export function extractReusableLoginFields(
   values: Record<string, string>,
 ): Record<string, string> | undefined {
   if (!loginForm.isCustom) return undefined;
+  const loginPrimary = resolvePrimaryFields(loginForm);
   const submittedPrimary = resolvePrimaryFields(submittedForm);
   const submittedValues: Record<string, string> = {};
   for (const field of submittedForm.fields) {
@@ -198,18 +199,21 @@ export function extractReusableLoginFields(
     if (field.type === "code" || field.type === "captcha" || field.type === "turnstile") {
       return undefined;
     }
+    let resolved: string | undefined;
     if (Object.prototype.hasOwnProperty.call(submittedValues, field.name)) {
-      out[field.name] = submittedValues[field.name];
-    } else if (field.type === "password" && !field.confirmOf && submittedPrimary.passwordField) {
-      out[field.name] = submittedValues[submittedPrimary.passwordField] ?? "";
-    } else if (field.type === "email" && submittedPrimary.emailField) {
-      out[field.name] = submittedValues[submittedPrimary.emailField] ?? "";
-    } else if (
-      (field.type === "text" || field.type === "tel") &&
-      submittedPrimary.identifierField
-    ) {
-      out[field.name] = submittedValues[submittedPrimary.identifierField] ?? "";
+      resolved = submittedValues[field.name];
+    } else if (field.name === loginPrimary.passwordField && submittedPrimary.passwordField) {
+      resolved = submittedValues[submittedPrimary.passwordField];
+    } else if (field.name === loginPrimary.emailField && submittedPrimary.emailField) {
+      resolved = submittedValues[submittedPrimary.emailField];
+    } else if (field.name === loginPrimary.identifierField && submittedPrimary.identifierField) {
+      resolved = submittedValues[submittedPrimary.identifierField];
     }
+    if (resolved === undefined || resolved === "") {
+      if (field.required !== false) return undefined;
+      continue;
+    }
+    out[field.name] = resolved;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }

@@ -1831,7 +1831,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           <h2 className="text-[18px] font-bold">{tr("account.clearWatchHistory")}</h2>
           <p className="mt-2 text-[14px] text-mut">
             {tr("account.clearAllWatchHistoryEntriesFavorites", history.length)}
-            {user ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
+            {user && accountFeatures.history ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
           </p>
           {clearHistoryError && <p role="alert" className="mt-3 text-[13px] text-danger">{clearHistoryError}</p>}
           <div className="mt-4 flex gap-3">
@@ -1849,7 +1849,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             {tab === "history"
               ? tr("account.deleteSelectedWatchHistoryItems", selectedIds.length)
               : tr("account.removeSelectedItemsFromFavoritesWatch", selectedIds.length)}
-            {user ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
+            {user && (tab === "history" ? accountFeatures.history : accountFeatures.favorites) ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
           </p>
           {removeError && <p role="alert" className="mt-3 text-[13px] text-danger">{removeError}</p>}
           <div className="mt-4 flex gap-3">

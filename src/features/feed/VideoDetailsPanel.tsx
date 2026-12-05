@@ -24,7 +24,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
   onBlockTag?: (tag: string) => void;
   onAuthor: () => void; onRelated: (video: VideoCard, visible: VideoCard[]) => void; onClose?: () => void;
 }) {
-  const { capabilities } = useStore();
+  const { capabilities, accountFeatures } = useStore();
   return <div className="video-details-panel" data-video-details>
     {onClose && <div className="video-details-heading">
       <h2>{tr("feed.videoDetails")}</h2>
@@ -64,7 +64,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
               <span className="flex-1 min-w-0"><span className="block text-[14px] font-semibold leading-snug line-clamp-2 break-words">{meta.author}</span></span>
             </div>
           )}
-          {capabilities.catalog.authors && meta.authorId > 0 && <Button onClick={onFollow} disabled={followPending} aria-busy={followPending} aria-pressed={following}
+          {capabilities.catalog.authors && meta.authorId > 0 && (!capabilities.account || accountFeatures.following) && <Button onClick={onFollow} disabled={followPending} aria-busy={followPending} aria-pressed={following}
             className={`video-details-follow ${following ? "bg-s3 text-mut" : "bg-primary text-on-primary"}`}>
             {followPending ? tr("account.processing") : following ? tr("account.following2") : tr("account.plusFollow")}
           </Button>}

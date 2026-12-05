@@ -151,7 +151,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const { push } = useNavigationActions();
   const toast = useToast();
   const { followSet, setFollowing, toggleFollowLocal, actionPending, accountScope, user, setLoginOpen } = useAccount();
-  const { capabilities } = useSourceState();
+  const { capabilities, accountFeatures } = useSourceState();
   const [searching, setSearching] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.userStats>> | null>(null);
@@ -272,9 +272,10 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   };
 
   const isOwnProfile = user?.id === id;
+  const canFollow = !isOwnProfile && (!capabilities.account || accountFeatures.following);
   const following = followSet.has(id);
   const onFollow = async () => {
-    if (isOwnProfile || followPending.current || actionPending(`follow:${id}`)) return;
+    if (!canFollow || followPending.current || actionPending(`follow:${id}`)) return;
     if (!user) {
       const on = toggleFollowLocal(id);
       toast(on ? tr("common.followed", profile?.nickname || name || "") : tr("account.unfollowed"), on ? "ok" : "info", "playback-hint");
@@ -323,7 +324,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
             <span className="whitespace-nowrap">{tr("account.followers")}{" "}<b className="text-on font-semibold">{stat(stats?.followers)}</b></span>
             <span className="whitespace-nowrap">{tr("account.likes")}{" "}<b className="text-on font-semibold">{stat(stats?.like_count)}</b></span>
           </div>
-          {!isOwnProfile && <Button onClick={() => void onFollow()} disabled={followBusy || actionPending(`follow:${id}`)} aria-busy={followBusy || actionPending(`follow:${id}`)} aria-pressed={following}
+          {canFollow && <Button onClick={() => void onFollow()} disabled={followBusy || actionPending(`follow:${id}`)} aria-busy={followBusy || actionPending(`follow:${id}`)} aria-pressed={following}
             className={`min-h-11 px-3.5 rounded-full text-[13px] font-semibold shrink-0 ${following ? "bg-s3 text-mut" : "bg-primary text-on-primary"}`}>
             {followBusy || actionPending(`follow:${id}`) ? tr("account.processing") : following ? tr("account.following2") : tr("account.plusFollow")}
           </Button>}

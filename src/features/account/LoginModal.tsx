@@ -146,22 +146,17 @@ export default function LoginModal() {
 
   const activeFormRef = useRef(activeForm);
   activeFormRef.current = activeForm;
+  const prevFormKeyRef = useRef<string>("closed");
 
   useEffect(() => {
     mounted.current = true;
     const invalidate = () => {
+      // Only invalidate in-flight requests synchronously; captcha refetch happens post-commit
+      // once store.tsx has bumped lineEpoch so captureGuard() records the new lineEpoch.
       requestEpoch.current++;
       captchaSeq.current = {};
-      setCaptchas({});
       setCodeSending({});
       setCodeCooldowns({});
-      if (context.current.loginOpen) {
-        for (const field of activeFormRef.current.fields) {
-          if (field.type === "captcha") {
-            fetchCaptcha(field);
-          }
-        }
-      }
     };
     window.addEventListener("hg:line-changed", invalidate);
     window.addEventListener("hg:proxy-changed", invalidate);
@@ -172,7 +167,7 @@ export default function LoginModal() {
       window.removeEventListener("hg:proxy-changed", invalidate);
       window.removeEventListener("hg:source-changed", invalidate);
     };
-  }, [fetchCaptcha]);
+  }, []);
 
   useEffect(() => {
     if (!authConfig.register.enabled && mode !== "login") {
@@ -181,9 +176,13 @@ export default function LoginModal() {
   }, [authConfig.register.enabled, mode]);
 
   useEffect(() => {
+    const form = activeFormRef.current;
+    const nextKey = loginOpen ? `${sourceId}:${effectiveMode}` : "closed";
+    const keyChanged = prevFormKeyRef.current !== nextKey;
+    prevFormKeyRef.current = nextKey;
+
     requestEpoch.current++;
     captchaSeq.current = {};
-    setShowPasswords({});
     setCaptchas({});
     setCodeSending({});
     setCodeCooldowns({});
@@ -191,18 +190,35 @@ export default function LoginModal() {
     setErrField(undefined);
 
     if (!loginOpen) {
+      setShowPasswords({});
       setValues({});
-      return;
+      return () => {
+        requestEpoch.current++;
+      };
     }
 
-    const nextValues: Record<string, string> = {};
-    if (effectiveMode === "login" && user?.username) {
-      const { identifierField } = resolvePrimaryFields(activeForm);
-      if (identifierField) nextValues[identifierField] = user.username;
+    if (keyChanged) {
+      setShowPasswords({});
+      const nextValues: Record<string, string> = {};
+      if (effectiveMode === "login" && user?.username) {
+        const { identifierField } = resolvePrimaryFields(form);
+        if (identifierField) nextValues[identifierField] = user.username;
+      }
+      setValues(nextValues);
+    } else {
+      // Same open form after lineEpoch/proxy change: preserve typed credentials while clearing ephemeral challenges.
+      setValues((prev) => {
+        const next = { ...prev };
+        for (const field of form.fields) {
+          if (field.type === "captcha" || field.type === "code") {
+            next[field.name] = "";
+          }
+        }
+        return next;
+      });
     }
-    setValues(nextValues);
 
-    for (const field of activeForm.fields) {
+    for (const field of form.fields) {
       if (field.type === "captcha") {
         fetchCaptcha(field);
       }
@@ -210,7 +226,7 @@ export default function LoginModal() {
     return () => {
       requestEpoch.current++;
     };
-  }, [loginOpen, sourceId, effectiveMode, user?.username, activeForm, fetchCaptcha]);
+  }, [loginOpen, sourceId, effectiveMode, lineEpoch, user?.username, fetchCaptcha]);
 
   const hasActiveCooldown = Object.values(codeCooldowns).some((secs) => secs > 0);
   useEffect(() => {
@@ -352,8 +368,15 @@ export default function LoginModal() {
         setErr(tr("account.accountOrLineChangedPleaseSign"));
         return;
       }
-      if (authConfig.canSilentRelogin && payload.username && payload.password) {
-        const reusableFields = extractReusableLoginFields(authConfig.login, activeForm, values);
+      const reusableFields = authConfig.canSilentRelogin
+        ? extractReusableLoginFields(authConfig.login, activeForm, values)
+        : undefined;
+      if (
+        authConfig.canSilentRelogin &&
+        payload.username &&
+        payload.password &&
+        (!authConfig.login.isCustom || Boolean(reusableFields))
+      ) {
         saveCredential(payload.username, payload.password, result.user.id, result.origin, reusableFields);
       } else {
         clearCredential();
