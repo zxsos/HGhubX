@@ -19,11 +19,18 @@
 .hg-agreement-check { display:flex; gap:10px; align-items:flex-start; min-height:44px; padding:4px 0 10px; cursor:pointer; font-size:12px; line-height:1.65; }
 .hg-agreement-check input { flex:none; width:20px; height:20px; margin-top:2px; accent-color:var(--p-primary,#60cdff); }
 .hg-agreement-actions { display:flex; flex-wrap:wrap; gap:10px; }
-.hg-agreement-actions button { min-height:48px; flex:1; border-radius:999px; padding:10px 16px; font:inherit; font-size:14px; font-weight:600; cursor:pointer; transition:opacity 120ms,background-color 120ms; }
+.hg-agreement-actions button { min-height:48px; flex:1; border-radius:999px; padding:10px 16px; font:inherit; font-size:14px; font-weight:600; cursor:pointer; transition:opacity 140ms ease,background-color 140ms ease,border-color 140ms ease; }
 .hg-agreement-exit { border:1px solid var(--ios-edge,rgba(128,128,128,.3)); color:var(--p-on,#f2f3f5); background:var(--p-s2,#24272c); }
 .hg-agreement-accept { border:1px solid transparent; color:var(--p-on-primary,#101113); background:var(--p-primary,#60cdff); }
 .hg-agreement-actions button:disabled { opacity:.4; cursor:default; }
 .hg-agreement-actions button:not(:disabled):active { opacity:.75; }
+@media (pointer:fine) {
+  .hg-agreement-actions button { min-height:42px; }
+}
+@media (hover:hover) and (pointer:fine) {
+  .hg-agreement-exit:not(:disabled):hover { background:var(--p-s3,#2e3238); border-color:var(--p-s4,rgba(128,128,128,.5)); }
+  .hg-agreement-accept:not(:disabled):hover { opacity:.88; }
+}
 .hg-agreement :is(button,input,[tabindex="0"]):focus-visible { outline:2px solid var(--p-primary,#60cdff); outline-offset:3px; }
 .hg-agreement-footnote { margin-top:10px; text-align:center; font-size:11px; color:var(--p-mut,#a9adb6); }
 .hg-agreement-error { padding:8px 0; font-size:13px; line-height:1.6; color:var(--p-danger,#ff8585); }

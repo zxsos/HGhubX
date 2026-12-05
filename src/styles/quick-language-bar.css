@@ -37,8 +37,8 @@ html.theme-light .qlb-root:not(.is-tv) {
   --qlb-bg: rgba(249, 248, 244, 0.96);
   --qlb-border: rgba(60, 56, 48, 0.17);
   --qlb-text: var(--p-on, #25241f);
-  --qlb-mut: var(--p-mut, #524f48);
-  --qlb-dim: var(--p-dim, #4d4a43);
+  --qlb-mut: var(--p-mut, #57544d);
+  --qlb-dim: var(--p-dim, #66635b);
   --qlb-accent: var(--p-accent, #ad3429);
   --qlb-hover: rgba(25, 25, 25, 0.06);
   --qlb-tint: rgba(200, 75, 57, 0.12);
