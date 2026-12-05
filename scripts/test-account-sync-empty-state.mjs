@@ -329,6 +329,13 @@ try {
     const { context, page } = await openProfile({
       loggedIn: false,
       sourceAccount: {
+        login: {
+          fields: [
+            { name: "email", type: "email", label: "邮箱" },
+            { name: "tenantCode", type: "text", label: "租户码" },
+            { name: "password", type: "password", label: "密码" },
+          ],
+        },
         register: {
           enabled: true,
           notice: "请使用邮箱接收验证码完成注册",
@@ -375,7 +382,9 @@ try {
     assert.equal(regPayload.fields.emailCode, "654321");
     assert.equal(regPayload.fields.inviteCode, "INV-88");
     assert.equal(regPayload.password, "Secret!123");
-    report.checks.push("email OTP registration strips passwords from sendCode, starts cooldown, and submits custom fields");
+    assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_credential_v1")), null,
+      "Registration must not fabricate missing required login fields (tenantCode) into saved credentials");
+    report.checks.push("email OTP registration strips passwords from sendCode, starts cooldown, submits custom fields, and avoids fabricating missing login fields");
     await context.close();
   }
 
@@ -402,12 +411,23 @@ try {
     const initialCaptchaCalls = await page.evaluate(() => window.__API_CAPTCHA_CALLS__.length);
     assert.ok(initialCaptchaCalls >= 1, "Opening a captcha login form must auto-fetch captcha");
 
+    // Dispatch hg:line-changed while captcha modal is open: captcha must clear stale input and recover (not stay permanently disabled loading)
+    await dialog.locator('input[name="captcha"]').fill("STALE");
+    await page.evaluate(() => { window.dispatchEvent(new Event("hg:line-changed")); });
+    await page.waitForFunction(prev => window.__API_CAPTCHA_CALLS__.length > prev, initialCaptchaCalls);
+    await dialog.locator("img.ios-auth-captcha-img").waitFor();
+    assert.equal(await dialog.locator('[data-auth-captcha-refresh="captcha"]').isDisabled(), false,
+      "Captcha refresh button must recover to enabled state after hg:line-changed");
+    assert.equal(await dialog.locator('input[name="captcha"]').inputValue(), "",
+      "hg:line-changed must clear stale captcha input");
+    const afterLineCaptchaCalls = await page.evaluate(() => window.__API_CAPTCHA_CALLS__.length);
+
     await dialog.locator('input[name="email"]').fill("cap@example.com");
     await dialog.locator('input[name="password"]').fill("fixture-pass");
     await dialog.locator('input[name="captcha"]').fill("BAD1");
     await dialog.locator('button[type="submit"]').click();
     await dialog.getByRole("alert").filter({ hasText: "图形验证码错误" }).waitFor();
-    await page.waitForFunction(prev => window.__API_CAPTCHA_CALLS__.length > prev, initialCaptchaCalls);
+    await page.waitForFunction(prev => window.__API_CAPTCHA_CALLS__.length > prev, afterLineCaptchaCalls);
     const refreshedCaptchaCalls = await page.evaluate(() => window.__API_CAPTCHA_CALLS__.length);
     assert.equal(await dialog.locator('input[name="captcha"]').inputValue(), "",
       "Failed login must clear stale captcha input and auto-refresh");
@@ -483,7 +503,40 @@ try {
       "features.following=false must hide following entry");
     assert.equal(await page.getByRole("button", { name: "我的主页", exact: true }).count(), 0,
       "features.profile=false must hide profile entry");
-    report.checks.push("account sub-capabilities gate local-only favorites/history and hide unsupported profile links");
+
+    // Seed a local history item for this account and verify clear-history confirm says local-only (not cloud)
+    await page.evaluate(() => {
+      const key = JSON.stringify(["https://fixture.invalid", 9]);
+      localStorage.setItem("hghubx_accounts_v1", JSON.stringify({
+        version: 1,
+        accounts: {
+          [key]: { likes: [], favs: [], follows: [], history: [{ id: 1, ep: 1, t: 30, dur: 120, at: Date.now() }], postLikes: [], postFavs: [], dirtyHistory: {}, localHistory: [1] },
+        },
+      }));
+    });
+    await page.reload();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的", exact: true }).click();
+    await page.getByRole("button", { name: /观看历史/ }).click();
+    await page.getByRole("button", { name: "清空", exact: true }).click();
+    const clearDialog = page.getByRole("dialog", { name: "清空观看历史" });
+    await clearDialog.waitFor();
+    const clearCopy = await clearDialog.innerText();
+    assert.match(clearCopy, /只会修改本机记录/, "features.history=false clear dialog must report local-only modification");
+    assert.doesNotMatch(clearCopy, /云端数据/, "features.history=false clear dialog must not claim cloud deletion");
+    await clearDialog.getByRole("button", { name: "取消", exact: true }).click();
+
+    // Navigate to Authors -> Creator profile and verify follow board and + 关注 button are hidden when features.following=false
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
+    await page.getByRole("button", { name: /作者/ }).first().click();
+    await page.getByRole("heading", { name: "作者", exact: true }).waitFor();
+    assert.equal(await page.locator("[data-followed-board]").count(), 0,
+      "features.following=false must hide the followed-authors board on AuthorsPage");
+    await page.locator("[data-author-id]").first().click();
+    await page.getByText("示例作者", { exact: true }).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "+ 关注", exact: true }).count(), 0,
+      "features.following=false must hide follow button on UserPage");
+
+    report.checks.push("account sub-capabilities gate local-only favorites/history, local-only delete copy, and hide unsupported follow/profile controls");
     await context.close();
   }
 
