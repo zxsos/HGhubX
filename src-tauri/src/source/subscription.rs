@@ -74,6 +74,7 @@ fn sha256_short_hex(text: &str) -> String {
 }
 
 pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
+    const CHUNK_DIGITS: usize = 10;
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err("Base58 输入为空".into());
@@ -93,7 +94,33 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
             break;
         }
     }
-    let mut bytes: Vec<u8> = Vec::with_capacity(trimmed.len());
+    if leading_zeros > MAX_PACKAGE_JSON_BYTES {
+        return Err("订阅解码内容超出上限（最大 512 KB）".into());
+    }
+    // Fold up to 10 Base58 digits per pass into little-endian base-2^64 limbs (58^10 < 2^59,
+    // so limb * mult + carry < 2^123 < u128::MAX) to avoid O(N²) front-insertions.
+    let mut limbs: Vec<u64> = Vec::with_capacity(trimmed.len() / 10 + 1);
+    let mut chunk_val = 0u128;
+    let mut chunk_mult = 1u128;
+    let mut chunk_len = 0usize;
+    let flush_chunk = |limbs: &mut Vec<u64>, mult: u128, add: u128| -> Result<(), String> {
+        let mut carry = add;
+        for limb in limbs.iter_mut() {
+            let acc = (*limb as u128) * mult + carry;
+            *limb = acc as u64;
+            carry = acc >> 64;
+        }
+        if carry > 0 {
+            limbs.push(carry as u64);
+        }
+        if let Some(&top) = limbs.last() {
+            let byte_len = (limbs.len() - 1) * 8 + (8 - (top.leading_zeros() as usize / 8));
+            if byte_len + leading_zeros > MAX_PACKAGE_JSON_BYTES {
+                return Err("订阅解码内容超出上限（最大 512 KB）".into());
+            }
+        }
+        Ok(())
+    };
     for b in trimmed.bytes() {
         if b.is_ascii_whitespace() {
             continue;
@@ -105,22 +132,31 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
         if digit == 255 {
             return Err("非有效 Base58 字符".into());
         }
-        let mut carry = digit as u32;
-        for byte in bytes.iter_mut().rev() {
-            carry += (*byte as u32) * 58;
-            *byte = (carry & 0xff) as u8;
-            carry >>= 8;
-        }
-        while carry > 0 {
-            bytes.insert(0, (carry & 0xff) as u8);
-            if bytes.len() + leading_zeros > MAX_PACKAGE_JSON_BYTES {
-                return Err("订阅解码内容超出上限（最大 512 KB）".into());
-            }
-            carry >>= 8;
+        chunk_val = chunk_val * 58 + digit as u128;
+        chunk_mult *= 58;
+        chunk_len += 1;
+        if chunk_len == CHUNK_DIGITS {
+            flush_chunk(&mut limbs, chunk_mult, chunk_val)?;
+            chunk_val = 0;
+            chunk_mult = 1;
+            chunk_len = 0;
         }
     }
-    let mut out = vec![0u8; leading_zeros];
-    out.extend_from_slice(&bytes);
+    if chunk_len > 0 {
+        flush_chunk(&mut limbs, chunk_mult, chunk_val)?;
+    }
+    let payload_bytes = limbs
+        .last()
+        .map_or(0, |&top| (limbs.len() - 1) * 8 + (8 - (top.leading_zeros() as usize / 8)));
+    let mut out = Vec::with_capacity(leading_zeros + payload_bytes);
+    out.resize(leading_zeros, 0);
+    if let Some((&top, rest)) = limbs.split_last() {
+        let skip = top.leading_zeros() as usize / 8;
+        out.extend_from_slice(&top.to_be_bytes()[skip..]);
+        for &limb in rest.iter().rev() {
+            out.extend_from_slice(&limb.to_be_bytes());
+        }
+    }
     Ok(out)
 }
 
@@ -1076,6 +1112,7 @@ pub(crate) fn build_maccms_package(
             media: None,
             catalog,
             links: None,
+            account: None,
         },
         code,
         update_urls: vec![],

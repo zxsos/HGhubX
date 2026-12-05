@@ -22,6 +22,72 @@ export interface SourceManifest {
   media?: { imageDecrypt?: { algorithm: "aes-128-cbc"; key: string; iv: string } };
   catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[] };
   links?: { videoIdPathPattern?: string };
+  account?: SourceAccountConfig;
+}
+
+export type AuthFieldType = "text" | "email" | "tel" | "password" | "code" | "captcha" | "turnstile";
+
+export type AuthFieldAutoComplete =
+  | "username"
+  | "email"
+  | "tel"
+  | "current-password"
+  | "new-password"
+  | "one-time-code"
+  | "nickname"
+  | "off";
+
+export interface SourceAuthField {
+  /** 提交键名：1~40 位 ASCII，/^[a-zA-Z][a-zA-Z0-9_]*$/，表单内唯一，禁保留键。 */
+  name: string;
+  type: AuthFieldType;
+  label: string;
+  placeholder?: string;
+  hint?: string;
+  required?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  autoComplete?: AuthFieldAutoComplete;
+  /** 仅 type="password"：声明为同表单内另一 password 字段的确认框。 */
+  confirmOf?: string;
+  /** 仅 type="code"：必填，指向同表单内目标 text/email/tel 字段名。 */
+  targetField?: string;
+  /** 仅 type="code" | "captcha"：可选业务用途标识（1~32 位 [a-zA-Z0-9_-]）。 */
+  purpose?: string;
+  /** 仅 type="code"：发送按钮文案（最多 24 字符）。 */
+  sendLabel?: string;
+  /** 仅 type="code"：默认冷却秒数（10~600，默认 60）。 */
+  cooldownSecs?: number;
+  /** 仅 type="turnstile"（预留）：上游站点 Turnstile siteKey。 */
+  siteKey?: string;
+  /** 仅 type="turnstile"（预留）：可选 Turnstile action。 */
+  action?: string;
+}
+
+export interface SourceAuthFormConfig {
+  /** 是否启用该模式；仅 register 允许设为 false（login 不可关闭）。 */
+  enabled?: boolean;
+  /** 表单字段定义（启用时 1~12 项；省略时使用默认表单）。 */
+  fields?: SourceAuthField[];
+  submitLabel?: string;
+  notice?: string;
+}
+
+export interface SourceAccountFeatures {
+  /** 是否支持云端收藏同步与 collect 写接口；默认 true。 */
+  favorites?: boolean;
+  /** 是否支持云端观看历史读写删；默认 true。 */
+  history?: boolean;
+  /** 是否支持关注列表与关注作者；默认 true。 */
+  following?: boolean;
+  /** 是否支持「我的主页」（user / userStats / userVideos）；默认 true。 */
+  profile?: boolean;
+}
+
+export interface SourceAccountConfig {
+  login?: SourceAuthFormConfig;
+  register?: SourceAuthFormConfig;
+  features?: SourceAccountFeatures;
 }
 
 export interface SourceCapabilities {
@@ -71,6 +137,8 @@ export interface HostFetchRequest {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  /** 默认 "text"；设为 "base64" 时返回原始字节的标准 Base64（bodyBase64），text 置空。 */
+  responseType?: "text" | "base64";
 }
 
 export interface HostFetchResponse {
@@ -80,6 +148,8 @@ export interface HostFetchResponse {
   url: string;
   headers: Record<string, string>;
   text: string;
+  /** 仅当请求 responseType="base64" 时提供。 */
+  bodyBase64?: string;
 }
 
 export interface HostInfo {
@@ -326,6 +396,41 @@ export interface SourceAccountInteractions {
 export type SourceAccountUser = SourceUser & { interactions?: SourceAccountInteractions };
 export type SourceAccountSnapshot = SourceAccountUser | { user: SourceAccountUser; interactions?: SourceAccountInteractions };
 export type SourceLoginResult = SourceAccountSnapshot & { token: string };
+export interface SourceAuthSubmitInput {
+  username: string;
+  password: string;
+  fields?: Record<string, string>;
+  challenges?: Record<string, string>;
+  [fieldName: string]: unknown;
+}
+export interface SourceAuthRegisterInput extends SourceAuthSubmitInput {
+  email: string;
+}
+export interface SourceAuthSendCodeInput {
+  mode: "login" | "register";
+  field: string;
+  target: string;
+  purpose?: string;
+  fields: Record<string, string>;
+  challenges?: Record<string, string>;
+}
+export interface SourceAuthSendCodeResult {
+  ok?: boolean;
+  cooldownSecs?: number;
+  message?: string;
+}
+export interface SourceAuthCaptchaInput {
+  mode: "login" | "register";
+  field: string;
+  purpose?: string;
+}
+export interface SourceAuthCaptchaResult {
+  challengeId?: string;
+  /** 仅接受 data:image/(png|jpeg|jpg|webp|gif);base64,...（上限 256 KiB）。 */
+  image: string;
+  expiresInSecs?: number;
+}
+
 export interface SourceAccountHistory {
   id: SourceId;
   video_id: SourceId;
@@ -377,8 +482,10 @@ export interface SourcePlugin {
   userVideos?: SourceMethod<ById & SourcePageRequest, SourcePage<SourceVideoCard>>;
   following?: SourceMethod<SourcePageRequest, SourcePage<SourceVideoCard>>;
 
-  login?: SourceMethod<{ username: string; password: string }, SourceLoginResult>;
-  register?: SourceMethod<{ username: string; password: string; email: string }, SourceLoginResult>;
+  login?: SourceMethod<SourceAuthSubmitInput, SourceLoginResult>;
+  register?: SourceMethod<SourceAuthRegisterInput, SourceLoginResult>;
+  authSendCode?: SourceMethod<SourceAuthSendCodeInput, SourceAuthSendCodeResult>;
+  authCaptcha?: SourceMethod<SourceAuthCaptchaInput, SourceAuthCaptchaResult>;
   me?: SourceMethod<NoInput, SourceAccountSnapshot>;
   logout?: SourceMethod<NoInput, WriteResult>;
   accountHistory?: SourceMethod<SourcePageRequest, SourcePage<SourceAccountHistory>>;

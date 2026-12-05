@@ -477,6 +477,8 @@ pub fn run() {
             api::platform::set_text_interaction,
             api::account::api_login,
             api::account::api_register,
+            source::auth::api_auth_send_code,
+            source::auth::api_auth_captcha,
             api::account::api_logout,
             api::account::api_me,
             api::account::api_account_history,

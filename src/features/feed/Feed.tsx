@@ -562,7 +562,7 @@ export default function Feed({
       {...stageProps}>
       <div className="absolute inset-0" inert={controlsLocked}>
         {/* 氛围背景 */}
-        {active && !isDesktop && !ambientGlow && store.platform !== "android" && posterUrl && (
+        {active && !isDesktop && !ambientGlow && store.platform !== "android" && store.platform !== "harmony" && posterUrl && (
           <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
             <Image src={posterUrl} alt="" className="w-full h-full object-cover" />
           </div>

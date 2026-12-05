@@ -175,10 +175,42 @@ export const api = {
       pending_migration_identity?: { origin: string; user_id: number } | null;
     }>("app_boot"),
   securitySet: (strict: boolean) => call<boolean>("security_set", { strict }),
-  login: (username: string, password: string, reauth?: AccountIdentity & { credentialOrigin: string }) =>
-    call<AccountSnapshot>("api_login", { username, password, ...reauth }),
-  register: (username: string, password: string, email = "") =>
-    call<AccountSnapshot>("api_register", { username, password, email }),
+  login: (
+    username: string,
+    password: string,
+    reauth?: AccountIdentity & { credentialOrigin: string },
+    extra?: AuthSubmitExtra,
+  ) =>
+    call<AccountSnapshot>("api_login", {
+      username,
+      password,
+      ...reauth,
+      ...(extra?.fields ? { fields: extra.fields } : {}),
+      ...(extra?.challenges && Object.keys(extra.challenges).length ? { challenges: extra.challenges } : {}),
+    }),
+  register: (username: string, password: string, email = "", extra?: AuthSubmitExtra) =>
+    call<AccountSnapshot>("api_register", {
+      username,
+      password,
+      email,
+      ...(extra?.fields ? { fields: extra.fields } : {}),
+      ...(extra?.challenges && Object.keys(extra.challenges).length ? { challenges: extra.challenges } : {}),
+    }),
+  authSendCode: (input: AuthSendCodeInput) =>
+    call<AuthSendCodeResult>("api_auth_send_code", {
+      mode: input.mode,
+      field: input.field,
+      target: input.target,
+      ...(input.purpose ? { purpose: input.purpose } : {}),
+      ...(input.fields ? { fields: input.fields } : {}),
+      ...(input.challenges && Object.keys(input.challenges).length ? { challenges: input.challenges } : {}),
+    }),
+  authCaptcha: (input: AuthCaptchaInput) =>
+    call<AuthCaptchaResult>("api_auth_captcha", {
+      mode: input.mode,
+      field: input.field,
+      ...(input.purpose ? { purpose: input.purpose } : {}),
+    }),
   logout: (identity?: AccountIdentity) => call<{ ok: boolean }>("api_logout", identity ? { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin } : {}),
   me: (identity?: AccountIdentity) => call<AccountSnapshot>("api_me", identity ? { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin } : {}),
   accountHistory: (identity: AccountIdentity, page = 1, size = 50) => call<AccountHistoryPage>("api_account_history", { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin, page, size }),
@@ -570,6 +602,110 @@ export type SourceLinksConfig = {
   videoIdPathPattern?: string;
 };
 
+export type AuthFieldType = "text" | "email" | "tel" | "password" | "code" | "captcha" | "turnstile";
+
+export type SourceAuthField = {
+  name: string;
+  type: AuthFieldType;
+  label: string;
+  placeholder?: string;
+  hint?: string;
+  required?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  autoComplete?: string;
+  confirmOf?: string;
+  targetField?: string;
+  purpose?: string;
+  sendLabel?: string;
+  cooldownSecs?: number;
+  siteKey?: string;
+  action?: string;
+};
+
+export type SourceAuthFormConfig = {
+  enabled?: boolean;
+  fields?: SourceAuthField[];
+  submitLabel?: string;
+  notice?: string;
+};
+
+export type SourceAccountFeatures = {
+  favorites?: boolean;
+  history?: boolean;
+  following?: boolean;
+  profile?: boolean;
+};
+
+export type SourceAccountConfig = {
+  login?: SourceAuthFormConfig;
+  register?: SourceAuthFormConfig;
+  features?: SourceAccountFeatures;
+};
+
+export type ResolvedAccountFeatures = {
+  favorites: boolean;
+  history: boolean;
+  following: boolean;
+  profile: boolean;
+};
+
+export type AuthSubmitExtra = {
+  fields?: Record<string, string>;
+  challenges?: Record<string, string>;
+};
+
+export type AuthSendCodeInput = {
+  mode: "login" | "register";
+  field: string;
+  target: string;
+  purpose?: string;
+  fields?: Record<string, string>;
+  challenges?: Record<string, string>;
+};
+
+export type AuthSendCodeResult = {
+  ok: boolean;
+  cooldownSecs: number;
+  message?: string;
+};
+
+export type AuthCaptchaInput = {
+  mode: "login" | "register";
+  field: string;
+  purpose?: string;
+};
+
+export type AuthCaptchaResult = {
+  challengeId?: string;
+  image: string;
+  expiresInSecs?: number;
+};
+
+export const DEFAULT_ACCOUNT_FEATURES: ResolvedAccountFeatures = {
+  favorites: true,
+  history: true,
+  following: true,
+  profile: true,
+};
+
+export function resolveAccountFeatures(source: InstalledSourceSummary | null): ResolvedAccountFeatures {
+  const f = source?.account?.features;
+  if (!f) return DEFAULT_ACCOUNT_FEATURES;
+  return {
+    favorites: f.favorites !== false,
+    history: f.history !== false,
+    following: f.following !== false,
+    profile: f.profile !== false,
+  };
+}
+
+export function canSilentReloginForSource(source: InstalledSourceSummary | null): boolean {
+  const fields = source?.account?.login?.fields;
+  if (!fields || fields.length === 0) return true;
+  return !fields.some((f) => f.type === "code" || f.type === "captcha" || f.type === "turnstile");
+}
+
 export type SourceCapabilities = {
   home: boolean;
   search: boolean;
@@ -594,6 +730,7 @@ export type InstalledSourceSummary = {
   capabilities: SourceCapabilities;
   catalog?: SourceCatalogConfig;
   links?: SourceLinksConfig;
+  account?: SourceAccountConfig;
   updateUrls: string[];
   signature: { status: "trusted" | "self_signed" | "unsigned" | string; keyId: string; fingerprint: string };
   installedAt: number;

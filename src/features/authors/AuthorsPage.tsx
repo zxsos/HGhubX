@@ -21,7 +21,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const locale = useLocale();
   const { push } = useNavigationActions();
   const { follows, followSet } = useAccount();
-  const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
+  const { lineEpoch, activeSource, sourceStateStatus, capabilities, accountFeatures } = useSourceState();
   const { busyId, toggleFollow } = useAuthorFollow();
   const [authors, setAuthors] = useState<AuthorItem[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -37,6 +37,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
+  const canFollow = !capabilities.account || accountFeatures.following;
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
   useEffect(() => { setFilterQuery(""); setFollowEditing(false); setVisibleCount(AUTHORS_CHUNK_SIZE); }, [cacheKey]);
 
@@ -69,7 +70,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const followedIds = follows.slice(0, MAX_FOLLOWED_AUTHORS);
   const followedKey = followedIds.join(",");
   useEffect(() => {
-    if (!canAuthors || !supported) { setFollowedAuthors([]); return; }
+    if (!canAuthors || !canFollow || !supported) { setFollowedAuthors([]); return; }
     const ids = followedKey ? followedKey.split(",").map(Number) : [];
     if (!ids.length) { setFollowedAuthors([]); return; }
     let alive = true;
@@ -103,10 +104,10 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     push({ kind: "user", id: author.id, name: author.name });
   }, [push]);
   const renderAuthorChip = (author: AuthorItem, { showFollowers = true, highlight = true }: { showFollowers?: boolean; highlight?: boolean } = {}) => {
-    const followed = followSet.has(author.id);
-    if (!followEditing) {
-      return <AuthorChip key={author.id} author={author} followed={followed} showFollowers={showFollowers} highlight={highlight}
-        busy={busyId === author.id} locale={locale} onOpen={openAuthor} onToggleFollow={toggleFollow} />;
+    const followed = canFollow && followSet.has(author.id);
+    if (!followEditing || !canFollow) {
+      return <AuthorChip key={author.id} author={author} followed={followed} showFollowers={showFollowers} highlight={canFollow && highlight}
+        busy={busyId === author.id} locale={locale} onOpen={openAuthor} onToggleFollow={canFollow ? toggleFollow : undefined} />;
     }
     return (
       <Button key={author.id} type="button"
@@ -160,7 +161,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
         <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IUserF size={18} /></span>
         <div className="flex-1 min-w-0">
           <h1 className="text-[17px] font-bold text-on leading-tight">{tr("authors.authors")}</h1>
-          <div className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{!canAuthors || !supported ? tr("authors.currentSourceDoesNotSupportThe") : loading && !authors ? tr("common.loading") : tr("authors.authorsFollowed", total, follows.length)}</div>
+          <div className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{!canAuthors || !supported ? tr("authors.currentSourceDoesNotSupportThe") : loading && !authors ? tr("common.loading") : canFollow ? tr("authors.authorsFollowed", total, follows.length) : tr("account.creators", total)}</div>
         </div>
         {capabilities.search && (
           <Button aria-label={tr("common.search")} onClick={() => setSearching(true)} className="ios-nav-btn"><ISearch size={18} /></Button>
@@ -184,7 +185,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
           />
         </div>
       ) : null}
-      {canAuthors && supported && authors?.length && filterActive && followEditing ? (
+      {canAuthors && canFollow && supported && authors?.length && filterActive && followEditing ? (
         <div className="mb-3 flex items-center justify-between gap-2 px-1">
           <span className="text-[12.5px] font-semibold text-primary">{tr("authors.followedAuthors")}</span>
           <Button type="button" onClick={() => setFollowEditing(false)}
@@ -193,7 +194,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
           </Button>
         </div>
       ) : null}
-      {canAuthors && supported && authors?.length && !filterActive ? <Surface data-followed-board aria-label={tr("authors.followedAuthors")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
+      {canAuthors && canFollow && supported && authors?.length && !filterActive ? <Surface data-followed-board aria-label={tr("authors.followedAuthors")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
         <div className="flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("authors.followedAuthors")}</h2>
           <div className="flex items-center gap-2 shrink-0">

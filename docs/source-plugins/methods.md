@@ -128,8 +128,10 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 
 | 导出方法 | 输入 | 成功响应 |
 | --- | --- | --- |
-| `login` | `{ username, password }` | `{ token, user, interactions? }`；`user.id` 必须是正整数。 |
-| `register` | `{ username, password, email }` | 同 `login`，`email` 可能是空字符串。 |
+| `login` | `{ username, password, fields?, challenges?, ... }` | `{ token, user, interactions? }`；`user.id` 必须是正整数。未声明 `manifest.account` 时仅传 `{ username, password }`；声明自定义字段时同时平铺字段键、回填顶层 `username`/`password`（及存在 `email` 字段时的 `email`），并附 `fields` 与可选 `challenges`（单次载荷上限 4 KiB）。 |
+| `register` | `{ username, password, email, fields?, challenges?, ... }` | 同 `login`，`email` 可能是空字符串；自定义字段透传与回填约定同 `login`。 |
+| `authSendCode` | `{ mode, field, target, purpose?, fields, challenges? }` | 可选；发送邮箱或短信验证码时调用。前端与宿主均自动剔除密码字段；返回 `{ ok?, cooldownSecs?, message? }`，`cooldownSecs` 夹紧至 10～600 秒（缺省采用字段声明或 60 秒）；失败直接抛错。 |
+| `authCaptcha` | `{ mode, field, purpose? }` | 可选；拉取或刷新图形验证码时调用。返回 `{ challengeId?, image, expiresInSecs? }`，宿主严格校验 `image` 须为 `data:image/(png\|jpeg\|jpg\|webp\|gif);base64,...` 且不超过 256 KiB（拒绝 `svg+xml` 与外链），`challengeId` 不超过 256 字节且不含控制字符。 |
 | `logout` | `{}` | 宿主尝试调用后清理当前会话，不读取插件返回值。 |
 | `me` | `{}` | `{ user, interactions? }`；无须返回 token。 |
 | `accountHistory` | `{ page, size }` | `Page<HistoryItem>`，四个分页字段必须有效。行结构为 `{ id, video_id, target_type: "video", last_ep, updated_at }`；`id` 是历史记录行 ID，不是影片 ID。 |
@@ -146,6 +148,7 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 `interactions` 可包含 `favorite_video_ids`、`like_video_ids`、`follow_user_ids`、
 `like_video_episodes`、`favorite_post_ids`、`like_post_ids`。
 缺字段表示没有取得状态，不是已查到空数组；如果没有读到收藏，不要返回 `favorite_video_ids: []`。
+若上游账号体系不包含云端收藏、观看历史、关注或个人主页，可在 `manifest.account.features` 中将对应项（`favorites`/`history`/`following`/`profile`，均默认 `true`）显式设为 `false`：客户端会自动隐藏不支持的入口，并在关闭云端收藏／历史时仅保留本机账号记录而不误报缺少远端数据。
 互动是把状态设为 `on`，不是无条件翻转；失败抛错，避免客户端把失败当成状态已提交。
 
 ## 线路
@@ -163,7 +166,7 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 
 - [Feed、搜索和帖子委托](../../src-tauri/src/api/feed.rs) · [详情与播放委托](../../src-tauri/src/api/video.rs) ·
   [作者目录](../../src-tauri/src/authors.rs)。
-- [账号委托与归一化](../../src-tauri/src/api/account.rs) · [互动委托](../../src-tauri/src/api/interact.rs)。
+- [账号委托与归一化](../../src-tauri/src/api/account.rs) · [插件认证载荷与验证码校验](../../src-tauri/src/source/auth.rs) · [互动委托](../../src-tauri/src/api/interact.rs)。
 - [镜像发现](../../src-tauri/src/lines/mirror.rs) · [线路探测](../../src-tauri/src/lines/probe.rs)。
 - [脚本加载与执行](../../src-tauri/src/source/runtime.rs) · [能力声明校验](../../src-tauri/src/source/manifest.rs) ·
   [前端接口](../../src/shared/api/api.ts)。

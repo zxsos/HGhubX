@@ -530,7 +530,7 @@ const StackPage = memo(function StackPage(props: Parameters<typeof StackPageCont
 function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }: {
   page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; overlayOpen: boolean;
 }) {
-  const { capabilities } = useSourceState();
+  const { capabilities, accountFeatures } = useSourceState();
   const unsupported = <Empty icon={<IGrid size={26} />} title={tr("app.currentSourceDoesNotSupportThis")} action={tr("common.back")} onAction={onBack} />;
   if (page.kind === "feed") {
     return (
@@ -549,8 +549,8 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
   if (page.kind === "tags") return capabilities.catalog.tags ? <TagsPage onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "tag") return capabilities.catalog.tags ? <TagPage tag={page.tag} name={page.name} onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "authors") return capabilities.catalog.authors ? <AuthorsPage onBack={onBack} wide={wide} /> : unsupported;
-  if (page.kind === "following") return capabilities.account ? <FollowingPage onBack={onBack} wide={wide} /> : unsupported;
-  if (page.kind === "user") return capabilities.catalog.authors || capabilities.account ? <UserPage id={page.id} name={page.name} onBack={onBack} wide={wide} /> : unsupported;
+  if (page.kind === "following") return capabilities.account && accountFeatures.following ? <FollowingPage onBack={onBack} wide={wide} /> : unsupported;
+  if (page.kind === "user") return capabilities.catalog.authors || (capabilities.account && accountFeatures.profile) ? <UserPage id={page.id} name={page.name} onBack={onBack} wide={wide} /> : unsupported;
   return null;
 }
 
@@ -1036,7 +1036,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
             return (
               <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
                 className="absolute inset-0 bg-bg isolate"
-                enterClass={platform === "android" && p.kind === "feed" ? undefined : "a-page-in"}
+                enterClass={(platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in"}
                 style={{ zIndex: 30 + i }}
                 swipeBack={p.kind === "feed" ? undefined : { enabled: top && !overlayOpen && !fs, onBack: pop }}>
                 <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={stackInset} overlayOpen={overlayOpen} />

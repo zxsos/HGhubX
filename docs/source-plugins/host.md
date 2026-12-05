@@ -16,6 +16,7 @@
 | `manifest.capabilities` | 用布尔值声明支持的模块和播放格式（`playback.subtitles` 为保留字段，当前暂未启用）；声明与方法的关系见[方法参考](methods.md) |
 | `manifest.catalog` | 可选 `shortcuts`（最多 8 项）、`channels`（最多 24 项）；每项 `id`、`label` 非空且最多 64 字符、不含尖括号；`icon` 最多 24 字符；`sorts` 最多 16 项；频道可额外配置 `kind`、`preview` |
 | `manifest.links.videoIdPathPattern` | 可选；匹配当前源的 URL 路径，首个捕获组应是可用的数字影片 ID；字段最多 128 字节 |
+| `manifest.account` | 可选；声明登录／注册表单（`login`、`register`）与账号子能力（`features`）。`login.enabled` 不可为 `false`；`register.enabled: false` 可隐藏注册入口；启用且提供 `fields` 时为 1～12 项（类型支持 `text`/`email`/`tel`/`password`/`code`/`captcha`/`turnstile`，单表单最多 2 个 `code`、2 个 `captcha`、1 个 `turnstile`），`name` 须为 1～40 位 ASCII 标识符且禁保留键（`__proto__`/`prototype`/`constructor`/`fields`/`challenges`/`expectedUserId`/`expectedOrigin`/`credentialOrigin`），`code` 须声明指向 `text`/`email`/`tel` 的 `targetField`（`cooldownSecs` 限 10～600），`confirmOf` 仅可用于 `password` 且不可自引用／循环，UI 文案不含 `<`/`>` 与控制字符，`autoComplete` 须在白名单内；`features` 含 `favorites`/`history`/`following`/`profile`（默认全 `true`）；`turnstile` 当前为预留槽位 |
 | `manifest.media.imageDecrypt` | 仅在封面实际需要时使用；`algorithm: "aes-128-cbc"`；`key`、`iv` 为 16 字节 ASCII，或解码为 16 字节的 Base64／Base64URL |
 | `code` | 内联 JavaScript，非空，最多 256 KiB；JSON 输入和分享口令输入各最多 512 KiB |
 | `updateUrls` | 可选，成品顶层的 HTTPS 地址数组，最多 8 项；开发目录里写在 `manifest.json` 顶层，由打包工具移到包顶层 |
@@ -51,7 +52,7 @@ origin。重定向也必须经过宿主的地址与网络校验。登录凭据�
 | --- | --- |
 | `host.info` | 只读对象：`sourceId`、`name`、`version`、`baseUrl`、三类地址清单和 `limits`（`maxHtmlBytes` 与 `maxResponseBytes` 单位为字节，`timeoutMs` 为毫秒） |
 | `host.auth.token` | 当前调用受授权时的令牌，否则为 `null`；不要持久化，不要把它写入错误与返回数据 |
-| `host.fetch(req)` | 同步；`req: { url, method?, headers?, body?, timeoutMs? }`；支持 GET、POST、HEAD、PUT、DELETE，默认 GET（`body` 仅在 POST／PUT／DELETE 时发送）；返回 `{ ok, status, url, headers, text }`；非 2xx 要检查 `ok`，网络和策略错误会抛出异常 |
+| `host.fetch(req)` | 同步；`req: { url, method?, headers?, body?, timeoutMs?, responseType? }`；支持 GET、POST、HEAD、PUT、DELETE，默认 GET（`body` 仅在 POST／PUT／DELETE 时发送）；`responseType` 默认 `"text"`，设为 `"base64"` 时对原始响应字节做标准 Base64 编码写入 `bodyBase64` 并将 `text` 置空（同样受 2 MiB 与网络策略约束）；返回 `{ ok, status, url, headers, text, bodyBase64? }`；非 2xx 要检查 `ok`，网络和策略错误会抛出异常 |
 | `host.htmlQuery(html, selector)` | 同步；返回 `{ text, html, attrs }[]`；输入最多 2 MiB，CSS 选择器最多 256 字节，最多返回 200 项 |
 | `host.crypto` | 摘要、随机数（`len` 夹紧至 1～256 字节）、Base64、临时 ECDH（单次调用最多 16 个密钥，`ecdhP256Derive` 限 1～8 项 `infos` 且一次性消费 `handle`）、AES-GCM、HMAC；参数和返回见[类型声明](../../sdk/source-plugin/v1/index.d.ts) |
 | `host.storage.get(key)` | 返回字符串或 `null` |

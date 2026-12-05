@@ -2410,6 +2410,7 @@ mod tests {
                 media: None,
                 catalog: None,
                 links: None,
+                account: None,
             },
             code: format!("module.exports = {{ init() {{ return {{ ok: true }}; }} }}; {extra_js}"),
             update_urls: vec![],

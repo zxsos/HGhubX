@@ -41,10 +41,162 @@ function list(value, field, max) {
 
 function text(value, field, max, noHtml = false) {
   const normalized = trim(string(value, field));
-  if (!normalized || chars(normalized) > max || (noHtml && /[<>]/u.test(normalized))) {
-    fail(field, `不能为空，最多 ${max} 字符${noHtml ? "，且不能包含 HTML 标签" : ""}`);
+  if (!normalized || chars(normalized) > max || (noHtml && (/[<>]/u.test(normalized) || /\p{Cc}/u.test(normalized)))) {
+    fail(field, `不能为空，最多 ${max} 字符${noHtml ? "，且不能包含 HTML 标签或控制字符" : ""}`);
   }
   return normalized;
+}
+
+const RESERVED_AUTH_FIELD_NAMES = new Set([
+  "__proto__",
+  "prototype",
+  "constructor",
+  "fields",
+  "challenges",
+  "expectedUserId",
+  "expectedOrigin",
+  "credentialOrigin",
+]);
+const AUTH_FIELD_TYPES = new Set(["text", "email", "tel", "password", "code", "captcha", "turnstile"]);
+const ALLOWED_AUTO_COMPLETE = new Set([
+  "username",
+  "email",
+  "tel",
+  "current-password",
+  "new-password",
+  "one-time-code",
+  "nickname",
+  "off",
+]);
+
+function validateAuthForm(value, mode, allowDisable) {
+  const path = `manifest.account.${mode}`;
+  const form = object(value, path);
+  if (!absent(form.enabled) && !isBoolean(form.enabled)) fail(`${path}.enabled`, "必须是布尔值");
+  if (form.enabled === false && !allowDisable) fail(`${path}.enabled`, "不能设为 false");
+  if (!absent(form.submitLabel)) text(form.submitLabel, `${path}.submitLabel`, 32, true);
+  if (!absent(form.notice)) text(form.notice, `${path}.notice`, 200, true);
+  if (absent(form.fields)) return;
+  const entries = list(form.fields, `${path}.fields`, 12);
+  if (form.enabled !== false && entries.length === 0) fail(`${path}.fields`, "至少需要 1 个字段");
+
+  const seen = new Map();
+  let codeCount = 0;
+  let captchaCount = 0;
+  let turnstileCount = 0;
+
+  entries.forEach((entry, index) => {
+    const fp = `${path}.fields[${index}]`;
+    const f = object(entry, fp);
+    const name = string(f.name, `${fp}.name`);
+    if (name.length < 1 || name.length > 40 || !/^[a-zA-Z][a-zA-Z0-9_]*$/u.test(name) || RESERVED_AUTH_FIELD_NAMES.has(name)) {
+      fail(`${fp}.name`, "必须是 1 至 40 位 ASCII 字母开头的标识符且不可使用保留字段名");
+    }
+    const type = string(f.type, `${fp}.type`);
+    if (!AUTH_FIELD_TYPES.has(type)) fail(`${fp}.type`, "不支持的字段类型");
+    if (seen.has(name)) fail(`${fp}.name`, `存在重复字段名：${name}`);
+    seen.set(name, type);
+
+    text(f.label, `${fp}.label`, 40, true);
+    if (!absent(f.placeholder)) text(f.placeholder, `${fp}.placeholder`, 80, true);
+    if (!absent(f.hint)) text(f.hint, `${fp}.hint`, 120, true);
+    if (!absent(f.required) && !isBoolean(f.required)) fail(`${fp}.required`, "必须是布尔值");
+
+    if (type === "turnstile") {
+      turnstileCount += 1;
+      if (!absent(f.minLength) || !absent(f.maxLength) || !absent(f.autoComplete)) {
+        fail(fp, "turnstile 字段不支持 minLength/maxLength/autoComplete");
+      }
+    } else {
+      if (!absent(f.minLength) && (!Number.isInteger(f.minLength) || f.minLength < 0 || f.minLength > 256)) {
+        fail(`${fp}.minLength`, "必须是 0 至 256 之间的整数");
+      }
+      if (!absent(f.maxLength) && (!Number.isInteger(f.maxLength) || f.maxLength < 0 || f.maxLength > 256)) {
+        fail(`${fp}.maxLength`, "必须是 0 至 256 之间的整数");
+      }
+      if (!absent(f.minLength) && !absent(f.maxLength) && f.minLength > f.maxLength) {
+        fail(`${fp}.minLength`, "不能大于 maxLength");
+      }
+      if (!absent(f.autoComplete) && !ALLOWED_AUTO_COMPLETE.has(string(f.autoComplete, `${fp}.autoComplete`))) {
+        fail(`${fp}.autoComplete`, "不在允许白名单内");
+      }
+    }
+
+    if (type === "code") codeCount += 1;
+    if (type === "captcha") captchaCount += 1;
+
+    if (!absent(f.confirmOf) && type !== "password") fail(`${fp}.confirmOf`, "仅允许用于 password 字段");
+    if (!absent(f.targetField) && type !== "code") fail(`${fp}.targetField`, "仅允许用于 code 字段");
+    if (!absent(f.sendLabel) && type !== "code") fail(`${fp}.sendLabel`, "仅允许用于 code 字段");
+    if (!absent(f.cooldownSecs) && type !== "code") fail(`${fp}.cooldownSecs`, "仅允许用于 code 字段");
+    if (!absent(f.purpose) && type !== "code" && type !== "captcha") fail(`${fp}.purpose`, "仅允许用于 code 或 captcha 字段");
+    if ((!absent(f.siteKey) || !absent(f.action)) && type !== "turnstile") {
+      fail(fp, "siteKey/action 仅允许用于 turnstile 字段");
+    }
+
+    if (!absent(f.sendLabel)) text(f.sendLabel, `${fp}.sendLabel`, 24, true);
+    if (!absent(f.cooldownSecs) && (!Number.isInteger(f.cooldownSecs) || f.cooldownSecs < 10 || f.cooldownSecs > 600)) {
+      fail(`${fp}.cooldownSecs`, "必须是 10 至 600 之间的整数");
+    }
+    if (!absent(f.purpose)) {
+      const purpose = string(f.purpose, `${fp}.purpose`);
+      if (!/^[a-zA-Z0-9_-]{1,32}$/u.test(purpose)) fail(`${fp}.purpose`, "必须是 1 至 32 位 ASCII 字母/数字/下划线/横杠");
+    }
+    if (!absent(f.siteKey)) {
+      const siteKey = string(f.siteKey, `${fp}.siteKey`);
+      if (siteKey.length < 1 || siteKey.length > 128 || !/^[\x21-\x7e]+$/u.test(siteKey) || /[<>]/u.test(siteKey)) {
+        fail(`${fp}.siteKey`, "必须是 1 至 128 位可见 ASCII 字符");
+      }
+    }
+    if (!absent(f.action)) {
+      const action = string(f.action, `${fp}.action`);
+      if (!/^[a-zA-Z0-9_-]{1,64}$/u.test(action)) fail(`${fp}.action`, "必须是 1 至 64 位 ASCII 字母/数字/下划线/横杠");
+    }
+  });
+
+  if (codeCount > 2) fail(`${path}.fields`, "code 字段最多 2 个");
+  if (captchaCount > 2) fail(`${path}.fields`, "captcha 字段最多 2 个");
+  if (turnstileCount > 1) fail(`${path}.fields`, "turnstile 字段最多 1 个");
+
+  const confirmMap = new Map();
+  entries.forEach((f) => {
+    if (!absent(f.confirmOf)) confirmMap.set(f.name, f.confirmOf);
+  });
+
+  entries.forEach((f, index) => {
+    const fp = `${path}.fields[${index}]`;
+    if (f.type === "code") {
+      if (absent(f.targetField)) fail(`${fp}.targetField`, "为必填项");
+      const target = string(f.targetField, `${fp}.targetField`);
+      if (target === f.name) fail(`${fp}.targetField`, "不能指向自身");
+      const targetType = seen.get(target);
+      if (!["text", "email", "tel"].includes(targetType)) {
+        fail(`${fp}.targetField`, "必须指向同表单内的 text/email/tel 字段");
+      }
+    }
+    if (!absent(f.confirmOf)) {
+      const target = string(f.confirmOf, `${fp}.confirmOf`);
+      if (target === f.name) fail(`${fp}.confirmOf`, "不能指向自身");
+      if (seen.get(target) !== "password") fail(`${fp}.confirmOf`, "必须指向同表单内另一 password 字段");
+      let cur = target;
+      const visited = new Set([f.name]);
+      while (confirmMap.has(cur)) {
+        const next = confirmMap.get(cur);
+        if (visited.has(cur) || next === f.name) fail(`${fp}.confirmOf`, "存在循环引用");
+        visited.add(cur);
+        cur = next;
+      }
+    }
+  });
+}
+
+function validateAccountConfig(value) {
+  const account = object(value, "manifest.account");
+  if (!absent(account.login)) validateAuthForm(account.login, "login", false);
+  if (!absent(account.register)) validateAuthForm(account.register, "register", true);
+  if (!absent(account.features)) {
+    bools(account.features, "manifest.account.features", ["favorites", "history", "following", "profile"]);
+  }
 }
 
 function validVersion(value) {
@@ -234,6 +386,9 @@ export function validateSourcePackage(pkg) {
         fail("manifest.links.videoIdPathPattern", "不能为空或超过 128 字节");
       }
     }
+  }
+  if (!absent(manifest.account)) {
+    validateAccountConfig(manifest.account);
   }
   validateSourceSignatureShape(pkg);
 }
