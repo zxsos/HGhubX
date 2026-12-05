@@ -10,7 +10,15 @@ const SOURCE_KEY_PREFIX = "src:";
 // ordinary-edition migration/account behavior in the TV entry point.
 const GUEST_KEYS = ["hghubx_app_v1", "hghub_app_v1"];
 const ACCOUNT_KEY = "hghubx_accounts_v1";
-const listeners = new Set<() => void>();
+export type LibraryChangeReason = "progress" | "content" | "favorite" | "hydrate";
+export type LibraryChange =
+  | { kind: "reload" }
+  | { kind: "upsert"; sourceId: string | null; entry: TvLibraryEntry; reason: LibraryChangeReason };
+
+const listeners = new Set<(change: LibraryChange) => void>();
+const claimedSources = new Set<string>();
+const claimingSources = new Map<string, Promise<void>>();
+let dbEpoch = 0;
 let opening: Promise<IDBDatabase> | undefined;
 let activeSourceId: string | null = null;
 
@@ -36,49 +44,67 @@ function extractItemKey(rawKey: string, sourceId: string | null): string | null 
 }
 
 async function claimLegacyUnscopedRows(db: IDBDatabase, sourceId: string): Promise<void> {
-  const transaction = db.transaction(["library", "meta"], "readwrite");
-  const completed = done(transaction);
-  const meta = transaction.objectStore("meta");
-  const store = transaction.objectStore("library");
-  let failure: unknown;
-  const check = meta.get(LEGACY_SOURCE_CLAIM_KEY);
-  check.onsuccess = () => {
-    if (check.result?.claimed === true) return;
-    const allReq = store.getAll();
-    allReq.onsuccess = () => {
-      try {
-        const rows = (allReq.result as TvLibraryEntry[]) || [];
-        const byKey = new Map(rows.map(row => [row.key, row]));
-        for (const row of rows) {
-          if (row.key.startsWith(SOURCE_KEY_PREFIX)) continue;
-          const targetKey = storageKey(sourceId, row.key);
-          const existing = byKey.get(targetKey);
-          const progress = existing?.progress && (!row.progress || existing.progress.updatedAt >= row.progress.updatedAt)
-            ? existing.progress
-            : row.progress;
-          store.put({
-            key: targetKey,
-            content: existing?.content ?? row.content,
-            favorite: row.favorite || existing?.favorite === true,
-            ...(progress ? { progress: { ...progress, key: row.key } } : {}),
-          });
-          store.delete(row.key);
+  if (claimedSources.has(sourceId)) return;
+  const inflight = claimingSources.get(sourceId);
+  if (inflight) {
+    await inflight;
+    return;
+  }
+  const epoch = dbEpoch;
+  const task = (async () => {
+    const transaction = db.transaction(["library", "meta"], "readwrite");
+    const completed = done(transaction);
+    const meta = transaction.objectStore("meta");
+    const store = transaction.objectStore("library");
+    let failure: unknown;
+    const check = meta.get(LEGACY_SOURCE_CLAIM_KEY);
+    check.onsuccess = () => {
+      if (check.result?.claimed === true) return;
+      const allReq = store.getAll();
+      allReq.onsuccess = () => {
+        try {
+          const rows = (allReq.result as TvLibraryEntry[]) || [];
+          const byKey = new Map(rows.map(row => [row.key, row]));
+          for (const row of rows) {
+            if (row.key.startsWith(SOURCE_KEY_PREFIX)) continue;
+            const targetKey = storageKey(sourceId, row.key);
+            const existing = byKey.get(targetKey);
+            const progress = existing?.progress && (!row.progress || existing.progress.updatedAt >= row.progress.updatedAt)
+              ? existing.progress
+              : row.progress;
+            store.put({
+              key: targetKey,
+              content: existing?.content ?? row.content,
+              favorite: row.favorite || existing?.favorite === true,
+              ...(progress ? { progress: { ...progress, key: row.key } } : {}),
+            });
+            store.delete(row.key);
+          }
+          meta.put({ claimed: true, sourceId, claimedAt: Date.now() }, LEGACY_SOURCE_CLAIM_KEY);
+        } catch (error) {
+          failure = error;
+          transaction.abort();
         }
-        meta.put({ claimed: true, sourceId, claimedAt: Date.now() }, LEGACY_SOURCE_CLAIM_KEY);
-      } catch (error) {
-        failure = error;
-        transaction.abort();
-      }
+      };
     };
-  };
-  try { await completed; } catch (error) { throw failure ?? error; }
+    try { await completed; } catch (error) { throw failure ?? error; }
+    if (epoch === dbEpoch) claimedSources.add(sourceId);
+  })();
+  claimingSources.set(sourceId, task);
+  try {
+    await task;
+  } finally {
+    if (claimingSources.get(sourceId) === task) claimingSources.delete(sourceId);
+  }
 }
 
-export function subscribeLibrary(listener: () => void): () => void {
+export function subscribeLibrary(listener: (change: LibraryChange) => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
-function changed() { listeners.forEach(listener => listener()); }
+function changed(event: LibraryChange = { kind: "reload" }) {
+  listeners.forEach(listener => listener(event));
+}
 
 function database(): Promise<IDBDatabase> {
   if (!opening) {
@@ -93,7 +119,13 @@ function database(): Promise<IDBDatabase> {
       request.onblocked = () => reject(new Error(tr("tv.tvLibraryStorageIsLockedBy")));
       request.onsuccess = () => {
         const db = request.result;
-        db.onversionchange = () => { db.close(); opening = undefined; };
+        db.onversionchange = () => {
+          db.close();
+          opening = undefined;
+          dbEpoch++;
+          claimedSources.clear();
+          claimingSources.clear();
+        };
         resolve(db);
       };
     }).catch(error => { opening = undefined; throw error; });
@@ -201,6 +233,9 @@ export async function initializeLibrary(identity?: PendingMigrationIdentity | nu
     } catch (error) { failure = error; transaction.abort(); }
   };
   try { await completed; } catch (error) { throw failure ?? error; }
+  dbEpoch++;
+  claimedSources.clear();
+  claimingSources.clear();
   changed();
   // An interrupted acknowledgement retries this IPC, never the completed import.
   try {
@@ -235,7 +270,12 @@ export async function listLibrary(sourceIdOverride?: string | null): Promise<TvL
     .sort((a, b) => (b.progress?.updatedAt ?? 0) - (a.progress?.updatedAt ?? 0) || a.key.localeCompare(b.key));
 }
 
-async function update(content: TvContent, mutate: (current: TvLibraryEntry) => TvLibraryEntry, sourceIdOverride?: string | null): Promise<void> {
+async function update(
+  content: TvContent,
+  mutate: (current: TvLibraryEntry) => TvLibraryEntry,
+  reason: LibraryChangeReason,
+  sourceIdOverride?: string | null,
+): Promise<void> {
   const sid = resolveSourceId(sourceIdOverride);
   const clean = metadataOnly(content), itemKey = contentKey(clean), key = storageKey(sid, itemKey);
   const db = await database();
@@ -243,6 +283,7 @@ async function update(content: TvContent, mutate: (current: TvLibraryEntry) => T
   const transaction = db.transaction("library", "readwrite");
   const completed = done(transaction), store = transaction.objectStore("library");
   let failure: unknown;
+  let committed: TvLibraryEntry | undefined;
   const request = store.get(key);
   request.onsuccess = () => {
     try {
@@ -253,19 +294,27 @@ async function update(content: TvContent, mutate: (current: TvLibraryEntry) => T
         content: clean,
       };
       const next = mutate(current);
-      store.put({
+      const normalizedProgress = next.progress ? { ...next.progress, key: itemKey } : undefined;
+      committed = {
         ...next,
+        key: itemKey,
+        ...(normalizedProgress ? { progress: normalizedProgress } : {}),
+      };
+      store.put({
+        ...committed,
         key,
-        ...(next.progress ? { progress: { ...next.progress, key: itemKey } } : {}),
       });
     } catch (error) { failure = error; transaction.abort(); }
   };
   try { await completed; } catch (error) { throw failure ?? error; }
-  changed();
+  if (committed) changed({ kind: "upsert", sourceId: sid, entry: committed, reason });
 }
 
-export const saveContent = (content: TvContent): Promise<void> => update(content, current => ({ ...current,
-  ...(current.progress ? { progress: { ...current.progress, content: metadataOnly(content) } } : {}) }));
+export const saveContent = (content: TvContent): Promise<void> => update(
+  content,
+  current => ({ ...current, ...(current.progress ? { progress: { ...current.progress, content: metadataOnly(content) } } : {}) }),
+  "content",
+);
 
 /** Refresh only the metadata of a still-existing unresolved library record.
  * Read inside this transaction: a late response must not recreate cleared
@@ -279,19 +328,28 @@ export async function hydrateLibraryContent(content: TvContent, isCurrent: () =>
   if (!isCurrent() || activeSourceId !== sid) return false;
   const transaction = db.transaction("library", "readwrite"), completed = done(transaction);
   const store = transaction.objectStore("library"), request = store.get(key);
-  let saved = false;
+  let committed: TvLibraryEntry | undefined;
   request.onsuccess = () => {
     const existing = request.result as TvLibraryEntry | undefined;
     if (!isCurrent() || activeSourceId !== sid || !existing || (!existing.favorite && !existing.progress) || !needsLibraryMetadata(existing.content)) return;
-    store.put({ ...existing, key, content: clean,
-      ...(existing.progress ? { progress: { ...existing.progress, key: itemKey, content: clean } } : {}) });
-    saved = true;
+    const normalizedProgress = existing.progress ? { ...existing.progress, key: itemKey, content: clean } : undefined;
+    committed = {
+      ...existing,
+      key: itemKey,
+      content: clean,
+      ...(normalizedProgress ? { progress: normalizedProgress } : {}),
+    };
+    store.put({ ...committed, key });
   };
   await completed;
-  if (saved) changed();
-  return saved;
+  if (committed) changed({ kind: "upsert", sourceId: sid, entry: committed, reason: "hydrate" });
+  return Boolean(committed);
 }
-export const setFavorite = (content: TvContent, favorite: boolean): Promise<void> => update(content, current => ({ ...current, favorite }));
+export const setFavorite = (content: TvContent, favorite: boolean): Promise<void> => update(
+  content,
+  current => ({ ...current, favorite }),
+  "favorite",
+);
 
 export function saveProgress(content: TvContent, progress: TvProgress): Promise<void> {
   const key = contentKey(content);
@@ -299,7 +357,11 @@ export function saveProgress(content: TvContent, progress: TvProgress): Promise<
     || !Number.isFinite(progress.seconds) || progress.seconds < 0 || !Number.isFinite(progress.duration) || progress.duration < 0
     || !Number.isFinite(progress.updatedAt) || progress.updatedAt < 0) return Promise.reject(new Error(tr("tv.invalidPlaybackProgressEntry")));
   const clean: TvProgress = { key, content: metadataOnly(content), part: progress.part, seconds: progress.seconds, duration: progress.duration, updatedAt: progress.updatedAt };
-  return update(content, current => current.progress && current.progress.updatedAt > clean.updatedAt ? current : { ...current, progress: clean });
+  return update(
+    content,
+    current => current.progress && current.progress.updatedAt > clean.updatedAt ? current : { ...current, progress: clean },
+    "progress",
+  );
 }
 
 export async function clearHistory(sourceIdOverride?: string | null): Promise<void> {

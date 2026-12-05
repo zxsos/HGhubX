@@ -1,11 +1,59 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { fmtTime } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { tr, useLocale } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, needsLibraryMetadata, type TvContent, type TvProgress } from "./model";
 import { loadLibraryMetadata } from "./libraryMetadata";
-import { useTv } from "./TvProvider";
+import { useTvSource } from "./TvProvider";
 import { TvCoverImg } from "./ui";
+
+const foregroundListeners = new Set<() => void>();
+let foregroundBound = false;
+function onDocumentVisibilityChange() {
+  foregroundListeners.forEach((listener) => listener());
+}
+function subscribeForeground(listener: () => void): () => void {
+  foregroundListeners.add(listener);
+  if (!foregroundBound) {
+    foregroundBound = true;
+    document.addEventListener("visibilitychange", onDocumentVisibilityChange);
+  }
+  return () => {
+    foregroundListeners.delete(listener);
+    if (!foregroundListeners.size && foregroundBound) {
+      foregroundBound = false;
+      document.removeEventListener("visibilitychange", onDocumentVisibilityChange);
+    }
+  };
+}
+const getForegroundSnapshot = () => !document.hidden;
+function useDocumentForeground(): boolean {
+  return useSyncExternalStore(subscribeForeground, getForegroundSnapshot, getForegroundSnapshot);
+}
+
+let sharedLibraryObserver: IntersectionObserver | null = null;
+const libraryObserverCallbacks = new WeakMap<Element, (visible: boolean) => void>();
+function observeLibraryCard(element: Element, onChange: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver !== "function") {
+    onChange(true);
+    return () => {};
+  }
+  if (!sharedLibraryObserver) {
+    sharedLibraryObserver = new IntersectionObserver((entries) => {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const cb = libraryObserverCallbacks.get(entry.target);
+        if (cb) cb(entry.isIntersecting && entry.intersectionRatio > 0);
+      }
+    });
+  }
+  libraryObserverCallbacks.set(element, onChange);
+  sharedLibraryObserver.observe(element);
+  return () => {
+    libraryObserverCallbacks.delete(element);
+    sharedLibraryObserver?.unobserve(element);
+  };
+}
 
 function formatPartLabel(kind: TvContent["kind"], part: string) {
   if (kind === "post") {
@@ -33,13 +81,14 @@ export function formatLibraryProgress(content: TvContent, progress: TvProgress, 
   return base;
 }
 
-export function LibraryCard({
+export const LibraryCard = memo(function LibraryCard({
   content,
   onOpen,
   active,
   progress,
   resumeText,
   onFocusCard,
+  itemIndex,
 }: {
   content: TvContent;
   onOpen: (content: TvContent) => void;
@@ -47,10 +96,13 @@ export function LibraryCard({
   progress?: number;
   resumeText?: string;
   onFocusCard?: () => void;
+  itemIndex?: number;
 }) {
-  const { source, sourceKey, activeSource } = useTv(), preferences = useContentPreferences();
+  useLocale();
+  const { source, sourceKey, activeSource } = useTvSource(), preferences = useContentPreferences();
   const root = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false), [foreground, setForeground] = useState(!document.hidden);
+  const [visible, setVisible] = useState(false);
+  const foreground = useDocumentForeground();
   const [attempt, setAttempt] = useState(0), [failed, setFailed] = useState("");
   const missing = needsLibraryMetadata(content), key = contentKey(content);
   const request = `${key}:${sourceKey}:${preferences.revision}:${attempt}`;
@@ -62,17 +114,8 @@ export function LibraryCard({
   const latest = useRef({ request, eligible }); latest.current = { request, eligible };
   const error = failed === request;
   useEffect(() => {
-    const changed = () => setForeground(!document.hidden);
-    document.addEventListener("visibilitychange", changed);
-    return () => document.removeEventListener("visibilitychange", changed);
-  }, []);
-  useEffect(() => {
     if (!active || !missing || !root.current) { setVisible(false); return; }
-    if (typeof IntersectionObserver !== "function") { setVisible(true); return; }
-    const element = root.current;
-    const observer = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting && entry.intersectionRatio > 0)));
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeLibraryCard(root.current, setVisible);
   }, [active, missing]);
   useEffect(() => {
     if (!eligible || error) return;
@@ -95,6 +138,7 @@ export function LibraryCard({
           type="button"
           className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`}
           data-tv-focus={key}
+          data-tv-item-index={itemIndex}
           aria-label={error ? tr("tv.failedToLoadInfoConfirmTo") : tr("tv.loadingTitleInfo")}
           onFocus={onFocusCard}
           onClick={() => { if (error) setAttempt(value => value + 1); else onOpen(content); }}
@@ -116,6 +160,7 @@ export function LibraryCard({
           type="button"
           className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`}
           data-tv-focus={key}
+          data-tv-item-index={itemIndex}
           aria-label={blocked ? tr("tv.blockedContent") : content.title}
           onFocus={onFocusCard}
           onClick={() => onOpen(content)}
@@ -129,6 +174,7 @@ export function LibraryCard({
                 fallbacks={content.coverFallbacks}
                 loading="lazy"
                 adaptive={content.kind !== "post"}
+                active={active}
                 fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>}
               />
             )}
@@ -154,4 +200,4 @@ export function LibraryCard({
       )}
     </div>
   );
-}
+});

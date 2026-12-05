@@ -13,22 +13,44 @@ const writes = new Set<IDBTransaction>();
 const normalize = (text: string) => text.normalize("NFKC").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const normalizedTag = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
+function ensureStores(db: IDBDatabase) {
+  if (!db.objectStoreNames.contains("content")) {
+    const content = db.createObjectStore("content", { keyPath: ["source", "key"] });
+    content.createIndex("source", "source", { unique: false });
+  }
+  if (!db.objectStoreNames.contains("checkpoints")) {
+    db.createObjectStore("checkpoints", { keyPath: "source" });
+  }
+}
+
 function openDatabase() {
   if (!database) database = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("hghubx-tv-catalog-v1", 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      const content = db.createObjectStore("content", { keyPath: ["source", "key"] });
-      content.createIndex("source", "source", { unique: false });
-      db.createObjectStore("checkpoints", { keyPath: "source" });
+    let repaired = false;
+    const open = () => {
+      const request = indexedDB.open("hghubx-tv-catalog-v1", 1);
+      request.onupgradeneeded = () => { ensureStores(request.result); };
+      request.onsuccess = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains("content") || !db.objectStoreNames.contains("checkpoints")) {
+          db.close();
+          if (repaired) {
+            database = undefined;
+            reject(new Error(N_("tv.failedToOpenCatalogStorage")));
+            return;
+          }
+          repaired = true;
+          const del = indexedDB.deleteDatabase("hghubx-tv-catalog-v1");
+          del.onsuccess = () => open();
+          del.onerror = () => { database = undefined; reject(del.error || new Error(N_("tv.failedToOpenCatalogStorage"))); };
+          return;
+        }
+        db.onversionchange = () => { db.close(); database = undefined; };
+        resolve(db);
+      };
+      request.onerror = () => { database = undefined; reject(request.error || new Error(N_("tv.failedToOpenCatalogStorage"))); };
+      request.onblocked = () => { database = undefined; reject(new Error(N_("tv.catalogStorageIsUpgradingPleaseReopen"))); };
     };
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => { db.close(); database = undefined; };
-      resolve(db);
-    };
-    request.onerror = () => { database = undefined; reject(request.error || new Error(N_("tv.failedToOpenCatalogStorage"))); };
-    request.onblocked = () => { database = undefined; reject(new Error(N_("tv.catalogStorageIsUpgradingPleaseReopen"))); };
+    open();
   });
   return database;
 }
@@ -51,12 +73,19 @@ function indexed(source: string, value: TvContent): IndexedContent {
   return { source, key: `${content.kind}:${content.id}`, content,
     initials: normalize(pinyin(content.title, { pattern: "first", toneType: "none", type: "array", nonZh: "consecutive" }).join("")) };
 }
-function allowed(content: TvContent, preferences: SearchPreferences) {
+const EMPTY_BLOCKED_SET = new Set<string>();
+function allowed(content: TvContent, preferences: SearchPreferences, blockedSet: Set<string>) {
   if (preferences.paused) return true;
-  const tags = content.tags.map(normalizedTag).filter(Boolean);
-  if (!tags.length && preferences.hideUntagged) return false;
-  const blocked = new Set(preferences.blockedTags.map(normalizedTag));
-  return !tags.some(tag => blocked.has(tag));
+  const tags = content.tags;
+  if (!tags.length) return !preferences.hideUntagged;
+  let hasNonEmptyTag = false;
+  for (let i = 0; i < tags.length; i++) {
+    const tag = normalizedTag(tags[i]);
+    if (!tag) continue;
+    hasNonEmptyTag = true;
+    if (blockedSet.has(tag)) return false;
+  }
+  return hasNonEmptyTag || !preferences.hideUntagged;
 }
 async function handle(message: WorkerRequest): Promise<unknown> {
   if (message.type === "activate") {
@@ -94,6 +123,9 @@ async function handle(message: WorkerRequest): Promise<unknown> {
     return checkpoint || { count };
   }
   const query = normalize(message.query);
+  const blockedSet = message.preferences.paused || !message.preferences.blockedTags.length
+    ? EMPTY_BLOCKED_SET
+    : new Set(message.preferences.blockedTags.map(normalizedTag).filter(Boolean));
   const tx = db.transaction("content", "readonly");
   const cursor = tx.objectStore("content").index("source").openCursor(IDBKeyRange.only(message.source));
   const matches: { row: IndexedContent; rank: number }[] = [];
@@ -104,7 +136,7 @@ async function handle(message: WorkerRequest): Promise<unknown> {
       if (!next) { resolve(); return; }
       const row = next.value as IndexedContent;
       const position = row.initials.indexOf(query);
-      if (position >= 0 && allowed(row.content, message.preferences)) matches.push({ row, rank: row.initials === query ? 0 : position === 0 ? 1 : 2 });
+      if (position >= 0 && allowed(row.content, message.preferences, blockedSet)) matches.push({ row, rank: row.initials === query ? 0 : position === 0 ? 1 : 2 });
       next.continue();
     };
   });

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { tr, trDynamic } from "../shared/i18n";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { tr, trDynamic, useLocale } from "../shared/i18n";
 import { TvCoverImg } from "./ui";
 import { blockReason, useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { qualifyVisiblePosts } from "./postEligibility";
 import { queryCatalog, retryCatalog, startCatalog, useCatalogStatus } from "./search/catalog";
-import { useTv } from "./TvProvider";
+import { useTvSource } from "./TvProvider";
 import "./search/search.css";
 
 const KEYS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".split("");
@@ -18,10 +18,11 @@ function formatError(cause: unknown): string {
   return cleaned ? trDynamic(cleaned) : tr("common.failedToLoadPleaseRetry");
 }
 
-export default function SearchPage({ source, paused, allowVideos = true, allowPosts = true, onOpen }: {
+export default memo(function SearchPage({ source, paused, allowVideos = true, allowPosts = true, onOpen }: {
   source: string; paused: boolean; allowVideos?: boolean; allowPosts?: boolean; onOpen: (content: TvContent) => void;
 }) {
-  const { activeSource, sourceState } = useTv();
+  useLocale();
+  const { activeSource, sourceState } = useTvSource();
   const canSearch = sourceState === "unsupported" || Boolean(activeSource?.capabilities.search);
   const searchOnly = !allowVideos && !allowPosts && canSearch;
   const [query, setQuery] = useState("");
@@ -235,4 +236,4 @@ export default function SearchPage({ source, paused, allowVideos = true, allowPo
       </div>
     </section>
   );
-}
+});

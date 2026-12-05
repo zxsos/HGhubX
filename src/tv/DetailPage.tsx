@@ -4,7 +4,8 @@ import { tr, trDynamic } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
-import { useTv } from "./TvProvider";
+import { useTvDisplay } from "./display";
+import { useTvSource } from "./TvProvider";
 import { focusElement, useRemoteScope } from "./remote";
 import { TvCoverImg, TvModal } from "./ui";
 import { detailContent, failureMessage, postParts, videoParts, type TvPart } from "./player/content";
@@ -30,7 +31,8 @@ function cleanFailure(cause: unknown, fallback: string): string {
 }
 
 export default function DetailPage({ content, sourceKey, progress, favorite, onFavorite, onPlay, onBack, onMetadata }: Props) {
-  const { activeSource } = useTv();
+  const { activeSource } = useTvSource();
+  const display = useTvDisplay();
   const preferences = useContentPreferences();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState("");
@@ -109,19 +111,12 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
     };
     measure();
     const frame = window.requestAnimationFrame(measure);
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver === "function") {
-      observer = new ResizeObserver(measure);
-      observer.observe(el);
-    } else {
-      window.addEventListener("resize", measure);
-    }
+    window.addEventListener("resize", measure);
     return () => {
       window.cancelAnimationFrame(frame);
-      observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [item.description, displayed, blocked]);
+  }, [item.description, displayed, blocked, display.horizontal, display.top, display.bottom]);
 
   useEffect(() => { setMore(false); setSynopsis(false); setSelectedTags([]); setDemoNotice(""); }, [key, sourceKey, preferences.revision]);
   useRemoteScope({

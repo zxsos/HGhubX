@@ -1,22 +1,72 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { coverCandidates } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { tr, useLocale } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { cssBackgroundUrl, getCachedWideCover, recordCoverDimensions } from "../shared/ui/coverFit";
 import { contentKey, type TvContent } from "./model";
-import { focusElement, focusables, useRemoteScope } from "./remote";
+import { focusElement, focusables, registerModalElement, useRemoteScope } from "./remote";
+
+/** Propagated by TvApp around each kept-alive tab so offscreen/hidden tabs release decoded cover bitmaps. */
+export const TvTabActiveContext = createContext(true);
+
+const SUPPORTS_NATIVE_LAZY = typeof HTMLImageElement !== "undefined" && "loading" in HTMLImageElement.prototype;
+
+let sharedCoverObserver: IntersectionObserver | null = null;
+const coverObserverCallbacks = new WeakMap<Element, () => void>();
+
+function observeLazyCover(element: Element, onEnter: () => void): () => void {
+  if (typeof IntersectionObserver !== "function") {
+    onEnter();
+    return () => {};
+  }
+  if (!sharedCoverObserver) {
+    sharedCoverObserver = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (entry.isIntersecting || entry.intersectionRatio > 0) {
+            const cb = coverObserverCallbacks.get(entry.target);
+            if (cb) {
+              coverObserverCallbacks.delete(entry.target);
+              sharedCoverObserver?.unobserve(entry.target);
+              cb();
+            }
+          }
+        }
+      },
+      { rootMargin: "200px" },
+    );
+  }
+  coverObserverCallbacks.set(element, onEnter);
+  sharedCoverObserver.observe(element);
+  return () => {
+    coverObserverCallbacks.delete(element);
+    sharedCoverObserver?.unobserve(element);
+  };
+}
 
 function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
   urls: string[]; alt: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive: boolean;
 }) {
+  const needsManualLazy = loading === "lazy" && !SUPPORTS_NATIVE_LAZY && typeof IntersectionObserver === "function";
+  const [entered, setEntered] = useState(!needsManualLazy);
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState(false);
   const [loadedUrl, setLoadedUrl] = useState("");
   const [wideByUrl, setWideByUrl] = useState<Record<string, boolean>>({});
   const imgRef = useRef<HTMLImageElement>(null);
+  const placeholderRef = useRef<HTMLSpanElement>(null);
   const url = urls[index] ?? "";
   const loaded = Boolean(url) && loadedUrl === url;
   const isWide = adaptive && !failed && Boolean(url) && (wideByUrl[url] ?? getCachedWideCover(url) ?? false);
+
+  useEffect(() => {
+    if (entered || !needsManualLazy) return;
+    const node = placeholderRef.current;
+    if (!node) return;
+    return observeLazyCover(node, () => setEntered(true));
+  }, [entered, needsManualLazy]);
+
   const syncLoaded = (img: HTMLImageElement) => {
     if (!url) return;
     if (adaptive && img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -26,15 +76,16 @@ function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
     setLoadedUrl(url);
   };
   useEffect(() => {
-    if (!adaptive || !url || failed) return;
+    if (!entered || !adaptive || !url || failed) return;
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0) syncLoaded(img);
-  }, [url, adaptive, failed]);
+  }, [entered, url, adaptive, failed]);
   const handleError = () => {
     if (index < urls.length - 1) setIndex(index + 1);
     else setFailed(true);
   };
   if (!url || failed) return <>{fallback ?? null}</>;
+  if (!entered) return <span ref={placeholderRef} className="tv-cover-parked" aria-hidden="true" />;
   if (!adaptive) {
     return <img src={url} alt={alt} loading={loading} decoding="async" onError={handleError} />;
   }
@@ -59,21 +110,24 @@ function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
 }
 
 /** 渲染 TV 端封面，主地址加载失败时按顺序尝试源声明的备选封面。 */
-export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback, adaptive = false }: {
-  src: string; fallbacks?: readonly string[]; alt?: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive?: boolean;
+export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback, adaptive = false, active = true }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive?: boolean; active?: boolean;
 }) {
+  const tabActive = useContext(TvTabActiveContext);
+  if (!active || !tabActive) return <span className="tv-cover-parked" aria-hidden="true" />;
   const urls = coverCandidates(src, fallbacks);
   if (!urls.length) return <>{fallback ?? null}</>;
   return <TvCoverImageLoad key={urls.join("\n")} urls={urls} alt={alt} loading={loading} fallback={fallback} adaptive={adaptive} />;
 }
 
-export function TvCard({
+export const TvCard = memo(function TvCard({
   content,
   onOpen,
   placeholder = false,
   progress,
   resumeText,
   onFocusCard,
+  itemIndex,
 }: {
   content: TvContent;
   onOpen: (content: TvContent) => void;
@@ -81,7 +135,9 @@ export function TvCard({
   progress?: number;
   resumeText?: string;
   onFocusCard?: () => void;
+  itemIndex?: number;
 }) {
+  useLocale();
   const { blockReason } = useContentPreferences();
   const blocked = blockReason(content.tags);
   if (blocked && !placeholder) return null;
@@ -92,6 +148,7 @@ export function TvCard({
     <button
       className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`}
       data-tv-focus={contentKey(content)}
+      data-tv-item-index={itemIndex}
       onClick={() => onOpen(content)}
       onFocus={onFocusCard ? () => onFocusCard() : undefined}
       aria-label={blocked ? tr("tv.blockedContent") : content.title}
@@ -128,7 +185,7 @@ export function TvCard({
       {!blocked && resumeText && <span className="tv-card-resume">{resumeText}</span>}
     </button>
   );
-}
+});
 
 export function TvModal({
   id,
@@ -178,12 +235,14 @@ export function TvModal({
       child = parent;
     }
 
+    const unregisterModal = registerModalElement(root);
     const preferred = root.querySelector<HTMLElement>("[data-tv-initial], [aria-pressed='true'], [aria-checked='true'], [aria-current='true']")
       || focusables(root).find(el => !el.closest("header"))
       || focusables(root)[0];
     focusElement(preferred);
 
     return () => {
+      unregisterModal();
       for (let i = changed.length - 1; i >= 0; i--) {
         const [el, prevInertAttr, prevInertProp, prevAriaHidden] = changed[i];
         if ("inert" in el) (el as HTMLElement & { inert?: boolean }).inert = prevInertProp;
@@ -243,8 +302,10 @@ export function TvModal({
           <h2 id={`${id}-title`}>{title}</h2>
           {!hideClose && <button data-tv-focus={`${id}-close`} onClick={onClose}>{tr("common.close")}</button>}
         </header>
-        <div ref={bodyRef} className={overflowing ? "tv-modal-body is-overflowing" : "tv-modal-body"}>
-          {children}
+        <div className={overflowing ? "tv-modal-body-wrap is-overflowing" : "tv-modal-body-wrap"}>
+          <div ref={bodyRef} className={overflowing ? "tv-modal-body is-overflowing" : "tv-modal-body"}>
+            {children}
+          </div>
         </div>
         {footer && <div className="tv-modal-foot">{footer}</div>}
       </div>

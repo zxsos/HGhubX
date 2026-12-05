@@ -3,7 +3,7 @@ import { tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { Logo } from "../shared/ui/icons";
 import { disableTvPin, enableTvPin, unlockTvSession, useTvPin, verifyTvPin } from "./pinLock";
-import { focusElement, useRemoteScope, type RemoteKey } from "./remote";
+import { focusElement, registerModalElement, useRemoteScope, type RemoteKey } from "./remote";
 import { TvModal } from "./ui";
 
 const KEYPAD = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "delete"] as const;
@@ -281,6 +281,7 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
 
   useLayoutEffect(() => {
     if (!pin.locked) return undefined;
+    const unregisterModal = registerModalElement(rootRef.current);
     const focusInitial = () => {
       const initial = rootRef.current?.querySelector<HTMLElement>("[data-tv-initial]");
       if (initial && (!document.activeElement || !rootRef.current?.contains(document.activeElement))) {
@@ -289,7 +290,10 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
     };
     focusInitial();
     const frame = window.requestAnimationFrame(focusInitial);
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      unregisterModal();
+      window.cancelAnimationFrame(frame);
+    };
   }, [pin.locked]);
 
   if (!pin.locked) return <>{children}</>;

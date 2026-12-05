@@ -1,9 +1,12 @@
-import { useRef, useState } from "react";
-import { tr, trDynamic } from "../shared/i18n";
+import { memo, useMemo, useRef, useState } from "react";
+import { tr, trDynamic, useLocale } from "../shared/i18n";
 import type { TvContent } from "./model";
-import { useTv } from "./TvProvider";
+import { useTvActions, useTvLibrary, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
 import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
+import { useGridWindow } from "./useGridWindow";
+
+const LIBRARY_WINDOW_SIZE = 40;
 
 function formatError(cause: unknown, fallback: string): string {
   const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
@@ -11,7 +14,7 @@ function formatError(cause: unknown, fallback: string): string {
   return cleaned ? trDynamic(cleaned) : fallback;
 }
 
-export default function LibraryPage({
+export default memo(function LibraryPage({
   onOpen,
   onGoHome,
   active = true,
@@ -20,16 +23,30 @@ export default function LibraryPage({
   onGoHome?: () => void;
   active?: boolean;
 }) {
-  const { library, clearHistory, activeSource } = useTv();
+  useLocale();
+  const { activeSource, sourceKey } = useTvSource();
+  const { clearHistory } = useTvActions();
+  const library = useTvLibrary(active);
   const [tab, setTab] = useState("favorites");
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const clearBusyRef = useRef(false);
 
-  const items = library
-    .filter((item) => (tab === "favorites" ? item.favorite : !!item.progress))
-    .sort((a, b) => (b.progress?.updatedAt || 0) - (a.progress?.updatedAt || 0));
+  const items = useMemo(
+    () => library
+      .filter((item) => (tab === "favorites" ? item.favorite : !!item.progress))
+      .sort((a, b) => (b.progress?.updatedAt || 0) - (a.progress?.updatedAt || 0)),
+    [library, tab],
+  );
+  const { gridRef, start, end, gridStyle, onFocusCapture } = useGridWindow({
+    total: items.length,
+    columns: 5,
+    windowSize: LIBRARY_WINDOW_SIZE,
+    resetKey: `${sourceKey}:${tab}`,
+    active,
+  });
+  const windowedItems = items.length > LIBRARY_WINDOW_SIZE ? items.slice(start, end) : items;
 
   const canGoHome = !activeSource || activeSource.capabilities.home;
 
@@ -95,13 +112,21 @@ export default function LibraryPage({
         )}
       </div>
       {items.length > 0 && (
-        <div className="tv-grid" data-tv-region="library-grid" data-tv-columns="5">
-          {items.map((item) => (
+        <div
+          ref={gridRef}
+          className="tv-grid"
+          data-tv-region="library-grid"
+          data-tv-columns="5"
+          style={gridStyle}
+          onFocusCapture={onFocusCapture}
+        >
+          {windowedItems.map((item, offset) => (
             <LibraryCard
               key={item.key}
               content={item.content}
               onOpen={onOpen}
               active={active}
+              itemIndex={start + offset}
               progress={computeProgressRatio(item.progress)}
               resumeText={item.progress ? formatLibraryProgress(item.content, item.progress, tab === "favorites") : undefined}
             />
@@ -143,4 +168,4 @@ export default function LibraryPage({
       )}
     </>
   );
-}
+});

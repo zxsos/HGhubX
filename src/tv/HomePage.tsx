@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
-import { N_, tr, trDynamic, type MessageKey } from "../shared/i18n";
+import { N_, tr, trDynamic, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, needsLibraryMetadata, type TvContent } from "./model";
 import { rankCard, videoCard } from "./catalogCards";
 import { indexMetadata } from "./search/catalog";
-import { useTv } from "./TvProvider";
+import { useTvLibrary, useTvSource } from "./TvProvider";
 import { TvCard, TvCoverImg, TvStatus } from "./ui";
 import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
+
+const SPOTLIGHT_RAPID_WINDOW_MS = 120;
+const SPOTLIGHT_DEBOUNCE_MS = 100;
 
 type HomeRow = (
   | { kind: "history" | "builtin"; title: MessageKey }
@@ -22,8 +25,10 @@ function formatError(cause: unknown): string {
   return cleaned ? trDynamic(cleaned) : tr("common.failedToLoadPleaseRetry");
 }
 
-export default function HomePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
-  const { source, sourceKey, library, activeSource, sourceState, error: providerError } = useTv();
+export default memo(function HomePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
+  const locale = useLocale();
+  const { source, sourceKey, activeSource, sourceState, error: providerError } = useTvSource();
+  const library = useTvLibrary(active);
   const { blockReason, revision } = useContentPreferences();
   const [rows, setRows] = useState<HomeRow[]>([]);
   const [error, setError] = useState("");
@@ -31,6 +36,8 @@ export default function HomePage({ onOpen, active = true }: { onOpen: (content: 
   const [retry, setRetry] = useState(0);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const fulfilled = useRef("");
+  const spotlightTimerRef = useRef(0);
+  const lastSpotlightMoveRef = useRef(0);
   const canHome = !activeSource || activeSource.capabilities.home;
   const canRank = sourceState === "unsupported" || Boolean(activeSource?.capabilities.catalog.rankings);
   const videoChannels = activeSource?.capabilities.catalog.categories
@@ -149,17 +156,33 @@ export default function HomePage({ onOpen, active = true }: { onOpen: (content: 
       }
     }
     return { spotlightMap: map, defaultSpotlight: fallback };
-  }, [visibleRows, historyByKey, blockReason]);
+  }, [visibleRows, historyByKey, blockReason, locale]);
+
+  const spotlightMapRef = useRef(spotlightMap);
+  spotlightMapRef.current = spotlightMap;
+
+  useEffect(() => () => { window.clearTimeout(spotlightTimerRef.current); }, []);
 
   const spotlight = (focusedKey ? spotlightMap.get(focusedKey) : undefined) ?? defaultSpotlight;
 
-  const handleTrackFocus = (event: FocusEvent<HTMLDivElement>) => {
+  const handleTrackFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
     const card = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-tv-focus]");
     const key = card?.getAttribute("data-tv-focus");
-    if (key && spotlightMap.has(key)) {
+    if (!key || !spotlightMapRef.current.has(key)) return;
+    const now = performance.now();
+    const rapid = now - lastSpotlightMoveRef.current < SPOTLIGHT_RAPID_WINDOW_MS;
+    lastSpotlightMoveRef.current = now;
+    window.clearTimeout(spotlightTimerRef.current);
+    spotlightTimerRef.current = 0;
+    if (!rapid) {
       setFocusedKey(key);
+      return;
     }
-  };
+    spotlightTimerRef.current = window.setTimeout(() => {
+      spotlightTimerRef.current = 0;
+      setFocusedKey(key);
+    }, SPOTLIGHT_DEBOUNCE_MS);
+  }, []);
 
   return (
     <>
@@ -238,4 +261,4 @@ export default function HomePage({ onOpen, active = true }: { onOpen: (content: 
       ))}
     </>
   );
-}
+});

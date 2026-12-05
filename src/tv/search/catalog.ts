@@ -8,11 +8,16 @@ import type { CatalogCheckpoint, CatalogQuery, CatalogStatus, SearchPreferences,
 import CatalogWorker from "./index.worker?worker";
 
 const DAY = 24 * 60 * 60 * 1000;
+const METADATA_BUFFER_LIMIT = 200;
 export type CatalogChannelOptions = { videos?: boolean; posts?: boolean; search?: boolean };
 const statuses = new Map<string, CatalogStatus>();
 const originOptions = new Map<string, { videos: boolean; posts: boolean; search: boolean }>();
 const listeners = new Set<() => void>();
 const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+const bufferedMetadata = new Map<string, TvContent>();
+const channelRuntime = new Map<string, { seen: Set<number>; signatures: Set<string> }>();
+let bufferedSource = "";
+let pendingSyncRollback: (() => void) | null = null;
 let worker: Worker | undefined, requestId = 0, source = "", generation = 0;
 let paused = false, running = false, initialized = false, timer: ReturnType<typeof setTimeout> | undefined;
 let lastInteraction = Date.now();
@@ -66,6 +71,16 @@ function request<T>(command: WorkerCommand): Promise<T> {
   });
 }
 function activate(origin: string) {
+  if (pendingSyncRollback) {
+    const rollback = pendingSyncRollback;
+    pendingSyncRollback = null;
+    rollback();
+  }
+  if (origin !== bufferedSource) {
+    bufferedMetadata.clear();
+    bufferedSource = origin;
+  }
+  if (origin !== source) channelRuntime.clear();
   source = origin; generation++;
   if (worker) void request({ type: "activate", source, generation }).catch(() => {});
 }
@@ -78,10 +93,21 @@ function checkpoint(origin: string): CatalogCheckpoint {
 }
 function fresh(origin: string): CatalogCheckpoint {
   const opts = optionsFor(origin);
+  channelRuntime.delete(`${origin}:videos`);
+  channelRuntime.delete(`${origin}:posts`);
   const channels: CatalogCheckpoint["channels"] = [];
   if (opts.videos) channels.push({ key: "videos", kind: "video", nextPage: 1, pages: null, signatures: [], seenIds: [], complete: false });
   if (opts.posts) channels.push({ key: "posts", kind: "post", nextPage: 1, pages: null, signatures: [], seenIds: [], complete: false });
   return { source: origin, channels, count: snapshot(origin).count, complete: channels.length === 0, updatedAt: snapshot(origin).updatedAt, startedAt: Date.now(), error: "" };
+}
+function runtimeForChannel(origin: string, channel: CatalogCheckpoint["channels"][number]) {
+  const key = `${origin}:${channel.key}`;
+  let rt = channelRuntime.get(key);
+  if (!rt || rt.seen.size !== channel.seenIds.length || rt.signatures.size !== channel.signatures.length) {
+    rt = { seen: new Set(channel.seenIds), signatures: new Set(channel.signatures) };
+    channelRuntime.set(key, rt);
+  }
+  return rt;
 }
 function filterCheckpointChannels(origin: string, cp: CatalogCheckpoint): CatalogCheckpoint {
   const opts = optionsFor(origin);
@@ -115,23 +141,41 @@ export function setCatalogPaused(value: boolean) {
     if (!opts || opts.videos || opts.posts) schedule();
   }
 }
+async function flushBufferedMetadata(origin: string, token: number) {
+  if (bufferedSource !== origin || !bufferedMetadata.size) return;
+  const items = Array.from(bufferedMetadata.values());
+  bufferedMetadata.clear();
+  await request<Partial<CatalogCheckpoint>>({ type: "metadata", source: origin, generation: token, items });
+}
 async function loadStatus(origin: string, token: number) {
   try {
-    await request({ type: "activate", source: origin, generation: token });
-    const saved = await request<CatalogCheckpoint | undefined>({ type: "status", source: origin });
-    if (stale(token, origin)) return;
     const opts = optionsFor(origin);
     const searchOnly = !opts.videos && !opts.posts;
+    if (searchOnly) {
+      publish(origin, {
+        ...fresh(origin),
+        complete: true,
+        updatedAt: Date.now(),
+        initialized: true,
+        syncing: false,
+        paused,
+      });
+      return;
+    }
+    await request({ type: "activate", source: origin, generation: token });
+    await flushBufferedMetadata(origin, token);
+    const saved = await request<CatalogCheckpoint | undefined>({ type: "status", source: origin });
+    if (stale(token, origin)) return;
     const base = saved && saved.channels.length
       ? filterCheckpointChannels(origin, saved)
       : {
           ...fresh(origin),
           count: saved?.count ?? snapshot(origin).count,
-          complete: searchOnly,
-          updatedAt: searchOnly ? Date.now() : 0,
+          complete: false,
+          updatedAt: 0,
         };
     publish(origin, { ...base, initialized: true, syncing: false, paused });
-    if (!searchOnly) schedule();
+    schedule();
   } catch (error) {
     if (!stale(token, origin)) publish(origin, { initialized: true, syncing: false, error: message(error) });
   }
@@ -222,23 +266,56 @@ async function sync() {
     }
     const items = channel.kind === "video" ? (response.items as VideoCard[]).map(videoMetadata) : (response.items as Post[]).map(postMetadata);
     const signature = items.map(item => item.id).sort((a, b) => a - b).join(",");
-    const seen = new Set(channel.seenIds);
-    const newIds = items.filter(item => !seen.has(item.id)).map(item => item.id);
-    if (items.length && (channel.signatures.includes(signature) || !newIds.length)) throw new Error(N_("tv.sourceReturnedADuplicateCatalogPage"));
+    const rt = runtimeForChannel(origin, channel);
+    const newIds: number[] = [];
+    const pageSeen = new Set<number>();
+    for (let i = 0; i < items.length; i++) {
+      const id = items[i].id;
+      if (!rt.seen.has(id) && !pageSeen.has(id)) {
+        pageSeen.add(id);
+        newIds.push(id);
+      }
+    }
+    if (items.length && (rt.signatures.has(signature) || !newIds.length)) throw new Error(N_("tv.sourceReturnedADuplicateCatalogPage"));
     if (!items.length && page < paging.pages) throw new Error(N_("tv.emptyCatalogPageWithRemainingPages"));
     if (paging.pages < page && !(page === 1 && !items.length && paging.pages === 0)) throw new Error(N_("tv.catalogPaginationChangedSyncStopped"));
     const complete = page >= paging.pages;
+    const prevSeenLen = channel.seenIds.length;
+    const prevSigLen = channel.signatures.length;
+    channel.signatures.push(signature);
+    rt.signatures.add(signature);
+    for (let i = 0; i < newIds.length; i++) {
+      channel.seenIds.push(newIds[i]);
+      rt.seen.add(newIds[i]);
+    }
     next = {
       ...next,
       channels: next.channels.map((value, index) => index === channelIndex ? {
-        ...value, nextPage: page + 1, pages: paging.pages, signatures: [...value.signatures, signature],
-        seenIds: [...value.seenIds, ...newIds], complete,
+        ...value, nextPage: page + 1, pages: paging.pages, complete,
       } : value),
       error: "",
     };
     next.complete = next.channels.every(value => value.complete);
     if (next.complete) next.updatedAt = Date.now();
-    const saved = await request<CatalogCheckpoint>({ type: "save", source: origin, generation: token, checkpoint: next, items });
+    let rolledBack = false;
+    const rollback = () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      channel.seenIds.length = prevSeenLen;
+      channel.signatures.length = prevSigLen;
+      rt.signatures.delete(signature);
+      for (let i = 0; i < newIds.length; i++) rt.seen.delete(newIds[i]);
+    };
+    pendingSyncRollback = rollback;
+    let saved: CatalogCheckpoint;
+    try {
+      saved = await request<CatalogCheckpoint>({ type: "save", source: origin, generation: token, checkpoint: next, items });
+      if (pendingSyncRollback === rollback) pendingSyncRollback = null;
+    } catch (saveError) {
+      if (pendingSyncRollback === rollback) pendingSyncRollback = null;
+      rollback();
+      throw saveError;
+    }
     if (!stale(token, origin)) publish(origin, { ...saved, syncing: false });
   } catch (error) {
     if (!stale(token, origin)) {
@@ -267,9 +344,29 @@ export async function retryCatalog(origin: string, restart = false, opts?: Catal
     publish(origin, { ...saved, initialized: true, syncing: false }); schedule(0);
   } catch (error) { if (!stale(token, origin)) publish(origin, { error: message(error), syncing: false }); }
 }
-/** Browsing/details supplement metadata without starting directory downloads. */
+/** Browsing/details supplement metadata without starting directory downloads or spawning the worker early. */
 export async function indexMetadata(origin: string, items: TvContent[]) {
   if (!origin || !items.length || source !== origin) return;
+  const opts = optionsFor(origin);
+  if (!opts.videos && !opts.posts) return;
+  if (!worker && !initialized) {
+    if (bufferedSource !== origin) {
+      bufferedMetadata.clear();
+      bufferedSource = origin;
+    }
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const key = `${item.kind}:${item.id}`;
+      if (bufferedMetadata.has(key)) bufferedMetadata.delete(key);
+      bufferedMetadata.set(key, item);
+      while (bufferedMetadata.size > METADATA_BUFFER_LIMIT) {
+        const oldest = bufferedMetadata.keys().next().value;
+        if (oldest === undefined) break;
+        bufferedMetadata.delete(oldest);
+      }
+    }
+    return;
+  }
   const token = generation;
   try {
     if (!worker) await request({ type: "activate", source: origin, generation: token });

@@ -1,11 +1,20 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
 import { tr, trDynamic } from "../shared/i18n";
 import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine } from "../shared/network/autoLine";
-import { initializeLibrary, listLibrary, setFavorite, setLibrarySource, saveProgress, subscribeLibrary, clearHistory as clearLocalHistory } from "./library";
+import {
+  clearHistory as clearLocalHistory,
+  initializeLibrary,
+  listLibrary,
+  saveProgress,
+  setFavorite,
+  setLibrarySource,
+  subscribeLibrary,
+  type LibraryChange,
+} from "./library";
 import { contentKey, type TvContent, type TvLibraryEntry, type TvProgress } from "./model";
 import { failureMessage } from "./player/content";
 import { usePlaybackPreferences } from "./preferences";
@@ -15,33 +24,74 @@ import { applyTvSyncEnvelope } from "./tvSync";
 
 const TRANSIENT_ERROR_MS = 6000;
 const LINE_RETRY_DELAYS_MS = [800, 2000, 5000] as const;
+const PEER_SNAPSHOT_DEBOUNCE_MS = 250;
+const PEER_SNAPSHOT_THROTTLE_MS = 30_000;
 
 function formatTvError(err: unknown, fallback = tr("common.loadFailed")): string {
   const raw = failureMessage(err, fallback).replace(/^\s*Error:\s*/i, "").trim();
   return raw ? trDynamic(raw) : fallback;
 }
 
-type TvState = {
+function compareLibraryEntries(a: TvLibraryEntry, b: TvLibraryEntry): number {
+  return (b.progress?.updatedAt ?? 0) - (a.progress?.updatedAt ?? 0) || a.key.localeCompare(b.key);
+}
+
+function patchLibraryEntry(current: TvLibraryEntry[], entry: TvLibraryEntry): TvLibraryEntry[] {
+  const keep = entry.favorite || Boolean(entry.progress);
+  const index = current.findIndex((item) => item.key === entry.key);
+  if (!keep) {
+    if (index < 0) return current;
+    const next = current.slice();
+    next.splice(index, 1);
+    return next;
+  }
+  if (index === 0) {
+    const second = current[1];
+    if (!second || compareLibraryEntries(entry, second) <= 0) {
+      const next = current.slice();
+      next[0] = entry;
+      return next;
+    }
+  }
+  const next = index >= 0 ? current.slice() : [...current, entry];
+  if (index >= 0) next[index] = entry;
+  next.sort(compareLibraryEntries);
+  return next;
+}
+
+export type TvSourceState = {
   source: string;
   sourceKey: string;
   sourceState: SourceStateSnapshot | null | "unsupported";
   activeSource: InstalledSourceSummary | null;
-  refreshSourceState: () => void;
   strictSecurity: boolean;
-  setStrictSecurity: (strict: boolean) => Promise<boolean>;
-  library: TvLibraryEntry[];
   ready: boolean;
   error: string;
   syncNotice: string;
+};
+
+export type TvActionsState = {
+  refreshSourceState: () => void;
+  setStrictSecurity: (strict: boolean) => Promise<boolean>;
   retry: () => void;
   retryLineState: () => void;
   reload: () => Promise<void>;
   toggleFavorite: (content: TvContent) => Promise<void>;
-  progress: (value: TvProgress) => Promise<void>;
+  progress: (value: TvProgress, options?: { flushPeer?: boolean }) => Promise<void>;
+  flushPeerSnapshot: () => void;
   clearHistory: () => Promise<void>;
 };
 
-const Context = createContext<TvState | null>(null);
+type TvState = TvSourceState & TvActionsState & { library: TvLibraryEntry[] };
+
+type TvLibraryStore = {
+  getSnapshot: () => TvLibraryEntry[];
+  subscribe: (listener: () => void) => () => void;
+};
+
+const TvSourceContext = createContext<TvSourceState | null>(null);
+const TvActionsContext = createContext<TvActionsState | null>(null);
+const TvLibraryContext = createContext<TvLibraryStore | null>(null);
 
 export function TvProvider({ children }: { children: ReactNode }) {
   const [lineBase, setLineBase] = useState("");
@@ -50,7 +100,6 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const [sourceState, setSourceState] = useState<SourceStateSnapshot | null | "unsupported">(null);
   const [sourceStateSynced, setSourceStateSynced] = useState(false);
   const [strictSecurity, setStrictSecurityState] = useState(true);
-  const [library, setLibrary] = useState<TvLibraryEntry[]>([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [syncNotice, setSyncNotice] = useState("");
@@ -60,21 +109,47 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const playback = usePlaybackPreferences();
 
   const alive = useRef(false);
-  const libraryRef = useRef(library);
-  libraryRef.current = library;
+  const libraryRef = useRef<TvLibraryEntry[]>([]);
+  const libraryListenersRef = useRef(new Set<() => void>());
+  const libraryStore = useMemo<TvLibraryStore>(() => ({
+    getSnapshot: () => libraryRef.current,
+    subscribe: (listener) => {
+      libraryListenersRef.current.add(listener);
+      return () => { libraryListenersRef.current.delete(listener); };
+    },
+  }), []);
+  const commitLibrary = useCallback((next: TvLibraryEntry[]) => {
+    if (libraryRef.current === next) return;
+    libraryRef.current = next;
+    libraryListenersRef.current.forEach((listener) => listener());
+  }, []);
+
   const readyRef = useRef(ready);
   readyRef.current = ready;
+  const lineBaseRef = useRef(lineBase);
+  lineBaseRef.current = lineBase;
   const lineLoadedRef = useRef(lineLoaded);
   lineLoadedRef.current = lineLoaded;
+  const prefsRef = useRef(prefs.preferences);
+  prefsRef.current = prefs.preferences;
+  const playbackQualityRef = useRef(playback.quality);
+  playbackQualityRef.current = playback.quality;
+
   const sourceGeneration = useRef(0);
   const sourceStateGeneration = useRef(0);
   const reloadGeneration = useRef(0);
   const prevLibrarySourceRef = useRef<string | null | undefined>(undefined);
+  const currentLibrarySourceRef = useRef<string | null>(null);
   const pendingFavorites = useRef(new Set<string>());
   const lastSyncIdRef = useRef(0);
   const noticeTimerRef = useRef(0);
   const errorTimerRef = useRef(0);
   const lineRetryTimerRef = useRef(0);
+  const peerTimerRef = useRef(0);
+  const peerTimerModeRef = useRef<"none" | "throttled" | "immediate">("none");
+  const lastPeerSnapshotAtRef = useRef(0);
+  const peerDirtyRef = useRef(false);
+  const pendingImmediatePeerFlushCountRef = useRef(0);
 
   const clearError = useCallback(() => {
     window.clearTimeout(errorTimerRef.current);
@@ -102,6 +177,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(noticeTimerRef.current);
       window.clearTimeout(errorTimerRef.current);
       window.clearTimeout(lineRetryTimerRef.current);
+      window.clearTimeout(peerTimerRef.current);
     };
   }, []);
 
@@ -133,14 +209,82 @@ export function TvProvider({ children }: { children: ReactNode }) {
       : "";
   const sourceKey = effectiveSource ? `${effectiveSource}@${activeSource?.id ?? ""}@${epoch}` : "";
 
+  const pushPeerSnapshotNow = useCallback(() => {
+    window.clearTimeout(peerTimerRef.current);
+    peerTimerRef.current = 0;
+    peerTimerModeRef.current = "none";
+    if (!readyRef.current) return;
+    peerDirtyRef.current = false;
+    lastPeerSnapshotAtRef.current = Date.now();
+    const favs: number[] = [];
+    const postFavs: number[] = [];
+    const history: { id: number; ep: number; t: number; dur: number; at: number }[] = [];
+    for (const item of libraryRef.current) {
+      if (item.favorite) {
+        if (item.content.kind === "video") favs.push(item.content.id);
+        else postFavs.push(item.content.id);
+      }
+      if (item.progress && item.content.kind === "video") {
+        history.push({
+          id: item.content.id,
+          ep: Math.max(1, Number(item.progress.part) || 1),
+          t: item.progress.seconds,
+          dur: item.progress.duration,
+          at: item.progress.updatedAt,
+        });
+      }
+    }
+    const cp = prefsRef.current;
+    void api.tvPeerUpdateSnapshot({
+      favs,
+      postFavs,
+      history,
+      contentPreferences: {
+        blockedTags: cp.blockedTags,
+        pinnedTags: cp.pinnedTags,
+        paused: cp.paused,
+        hideUntagged: cp.hideUntagged,
+      },
+      preferHevc: playbackQualityRef.current === "hevc",
+      autoLine: autoLineEnabled(),
+      lineBase: lineBaseRef.current || null,
+    }).catch(() => {});
+  }, []);
+
+  const schedulePeerSnapshot = useCallback((throttled: boolean) => {
+    if (!readyRef.current) return;
+    peerDirtyRef.current = true;
+    if (!throttled) {
+      window.clearTimeout(peerTimerRef.current);
+      peerTimerModeRef.current = "immediate";
+      peerTimerRef.current = window.setTimeout(pushPeerSnapshotNow, PEER_SNAPSHOT_DEBOUNCE_MS);
+      return;
+    }
+    if (peerTimerModeRef.current === "immediate") return;
+    const elapsed = Date.now() - lastPeerSnapshotAtRef.current;
+    if (elapsed >= PEER_SNAPSHOT_THROTTLE_MS) {
+      window.clearTimeout(peerTimerRef.current);
+      peerTimerModeRef.current = "immediate";
+      peerTimerRef.current = window.setTimeout(pushPeerSnapshotNow, PEER_SNAPSHOT_DEBOUNCE_MS);
+      return;
+    }
+    if (peerTimerRef.current) return;
+    peerTimerModeRef.current = "throttled";
+    peerTimerRef.current = window.setTimeout(
+      pushPeerSnapshotNow,
+      Math.max(PEER_SNAPSHOT_DEBOUNCE_MS, PEER_SNAPSHOT_THROTTLE_MS - elapsed),
+    );
+  }, [pushPeerSnapshotNow]);
+
   const reload = useCallback(async () => {
     const generation = ++reloadGeneration.current;
     const items = await listLibrary();
     if (alive.current && generation === reloadGeneration.current) {
-      setLibrary(items);
+      commitLibrary(items);
+      schedulePeerSnapshot(false);
       if (readyRef.current) clearError();
     }
-  }, [clearError]);
+  }, [clearError, commitLibrary, schedulePeerSnapshot]);
 
   const loadLineState = useCallback((resetSource: boolean) => {
     window.clearTimeout(lineRetryTimerRef.current);
@@ -271,17 +415,18 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!ready || !sourceStateSynced) return;
-    const nextSourceId = activeSource?.id ?? null;
+    const nextSourceId = activeSource?.id?.trim() || null;
     const switched = prevLibrarySourceRef.current !== undefined && prevLibrarySourceRef.current !== nextSourceId;
     prevLibrarySourceRef.current = nextSourceId;
+    currentLibrarySourceRef.current = nextSourceId;
     setLibrarySource(nextSourceId);
-    if (switched) setLibrary([]);
+    if (switched) commitLibrary([]);
     void reload().catch((e) => {
       if (!alive.current) return;
-      if (switched) setLibrary([]);
+      if (switched) commitLibrary([]);
       reportError(e, false);
     });
-  }, [ready, sourceStateSynced, activeSource?.id, reload, reportError]);
+  }, [ready, sourceStateSynced, activeSource?.id, commitLibrary, reload, reportError]);
 
   useEffect(() => {
     if (ready && effectiveSource && (sourceState === "unsupported" || activeSource?.capabilities.lines)) {
@@ -289,9 +434,19 @@ export function TvProvider({ children }: { children: ReactNode }) {
     }
   }, [ready, effectiveSource, sourceState, activeSource?.capabilities.lines]);
 
-  useEffect(() => subscribeLibrary(() => {
+  useEffect(() => subscribeLibrary((change: LibraryChange) => {
+    if (change.kind === "upsert") {
+      if (change.sourceId !== currentLibrarySourceRef.current) return;
+      const next = patchLibraryEntry(libraryRef.current, change.entry);
+      if (next !== libraryRef.current) {
+        commitLibrary(next);
+        const throttled = change.reason === "progress" && pendingImmediatePeerFlushCountRef.current === 0;
+        schedulePeerSnapshot(throttled);
+      }
+      return;
+    }
     void reload().catch((e) => { if (alive.current) reportError(e, false); });
-  }), [reload, reportError]);
+  }), [commitLibrary, reload, reportError, schedulePeerSnapshot]);
 
   useEffect(() => {
     const changed = () => loadLineState(true);
@@ -360,42 +515,24 @@ export function TvProvider({ children }: { children: ReactNode }) {
   // Keep Rust's in-memory TV snapshot up to date so any paired phone can pull TV state anytime.
   useEffect(() => {
     if (!ready) return;
-    const timer = window.setTimeout(() => {
-      const favs: number[] = [];
-      const postFavs: number[] = [];
-      const history: { id: number; ep: number; t: number; dur: number; at: number }[] = [];
-      for (const item of library) {
-        if (item.favorite) {
-          if (item.content.kind === "video") favs.push(item.content.id);
-          else postFavs.push(item.content.id);
-        }
-        if (item.progress && item.content.kind === "video") {
-          history.push({
-            id: item.content.id,
-            ep: Math.max(1, Number(item.progress.part) || 1),
-            t: item.progress.seconds,
-            dur: item.progress.duration,
-            at: item.progress.updatedAt,
-          });
-        }
-      }
-      void api.tvPeerUpdateSnapshot({
-        favs,
-        postFavs,
-        history,
-        contentPreferences: {
-          blockedTags: prefs.preferences.blockedTags,
-          pinnedTags: prefs.preferences.pinnedTags,
-          paused: prefs.preferences.paused,
-          hideUntagged: prefs.preferences.hideUntagged,
-        },
-        preferHevc: playback.quality === "hevc",
-        autoLine: autoLineEnabled(),
-        lineBase: lineBase || null,
-      }).catch(() => {});
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [ready, library, lineBase, prefs.preferences, playback.quality]);
+    schedulePeerSnapshot(false);
+  }, [ready, lineBase, prefs.preferences, playback.quality, schedulePeerSnapshot]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const flushIfDirty = () => {
+      if (peerDirtyRef.current) pushPeerSnapshotNow();
+    };
+    const onVisibility = () => {
+      if (document.hidden) flushIfDirty();
+    };
+    window.addEventListener("pagehide", flushIfDirty);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushIfDirty);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [ready, pushPeerSnapshotNow]);
 
   // DetailPage and PlayerPage surface favorite/progress failures locally; avoid duplicating into global tv.error.
   const toggleFavorite = useCallback(async (content: TvContent) => {
@@ -405,15 +542,21 @@ export function TvProvider({ children }: { children: ReactNode }) {
     try {
       const entry = libraryRef.current.find((item) => item.key === key);
       await setFavorite(content, !entry?.favorite);
-      await reload();
     } finally {
       pendingFavorites.current.delete(key);
     }
-  }, [reload]);
-
-  const progress = useCallback(async (value: TvProgress) => {
-    await saveProgress(value.content, value);
   }, []);
+
+  const progress = useCallback(async (value: TvProgress, options?: { flushPeer?: boolean }) => {
+    const immediate = Boolean(options?.flushPeer);
+    if (immediate) pendingImmediatePeerFlushCountRef.current++;
+    try {
+      await saveProgress(value.content, value);
+    } finally {
+      if (immediate) pendingImmediatePeerFlushCountRef.current = Math.max(0, pendingImmediatePeerFlushCountRef.current - 1);
+    }
+    if (immediate) pushPeerSnapshotNow();
+  }, [pushPeerSnapshotNow]);
 
   const clearHistory = useCallback(async () => {
     await clearLocalHistory();
@@ -428,53 +571,111 @@ export function TvProvider({ children }: { children: ReactNode }) {
     setRetry((r) => r + 1);
   }, [retryLineState]);
 
-  const value = useMemo<TvState>(() => ({
+  const sourceValue = useMemo<TvSourceState>(() => ({
     source: effectiveSource,
     sourceKey,
     sourceState,
     activeSource,
-    refreshSourceState,
     strictSecurity,
-    setStrictSecurity,
-    library,
     ready,
     error,
     syncNotice,
-    retry,
-    retryLineState,
-    reload,
-    toggleFavorite,
-    progress,
-    clearHistory,
   }), [
     effectiveSource,
     sourceKey,
     sourceState,
     activeSource,
-    refreshSourceState,
     strictSecurity,
-    setStrictSecurity,
-    library,
     ready,
     error,
     syncNotice,
+  ]);
+
+  const actionsValue = useMemo<TvActionsState>(() => ({
+    refreshSourceState,
+    setStrictSecurity,
     retry,
     retryLineState,
     reload,
     toggleFavorite,
     progress,
+    flushPeerSnapshot: pushPeerSnapshotNow,
+    clearHistory,
+  }), [
+    refreshSourceState,
+    setStrictSecurity,
+    retry,
+    retryLineState,
+    reload,
+    toggleFavorite,
+    progress,
+    pushPeerSnapshotNow,
     clearHistory,
   ]);
 
   return (
-    <Context.Provider value={value}>
-      {children}
-    </Context.Provider>
+    <TvSourceContext.Provider value={sourceValue}>
+      <TvActionsContext.Provider value={actionsValue}>
+        <TvLibraryContext.Provider value={libraryStore}>
+          {children}
+        </TvLibraryContext.Provider>
+      </TvActionsContext.Provider>
+    </TvSourceContext.Provider>
   );
 }
 
-export function useTv() {
-  const value = useContext(Context);
+export function useTvSource(): TvSourceState {
+  const value = useContext(TvSourceContext);
   if (!value) throw new Error("TvProvider missing");
   return value;
+}
+
+export function useTvActions(): TvActionsState {
+  const value = useContext(TvActionsContext);
+  if (!value) throw new Error("TvProvider missing");
+  return value;
+}
+
+export function useTvLibrary(active = true): TvLibraryEntry[] {
+  const store = useContext(TvLibraryContext);
+  if (!store) throw new Error("TvProvider missing");
+  const frozenRef = useRef<TvLibraryEntry[] | null>(null);
+  const subscribe = useCallback((listener: () => void) => {
+    if (!active) return () => {};
+    return store.subscribe(listener);
+  }, [store, active]);
+  const getSnapshot = useCallback(() => {
+    if (active || frozenRef.current === null) {
+      frozenRef.current = store.getSnapshot();
+    }
+    return frozenRef.current;
+  }, [store, active]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useTvFavorite(key: string | null): boolean {
+  const store = useContext(TvLibraryContext);
+  if (!store) throw new Error("TvProvider missing");
+  const getSnapshot = useCallback(() => {
+    if (!key) return false;
+    return Boolean(store.getSnapshot().find((item) => item.key === key)?.favorite);
+  }, [store, key]);
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+export function useTvLibraryEntry(key: string | null): TvLibraryEntry | undefined {
+  const store = useContext(TvLibraryContext);
+  if (!store) throw new Error("TvProvider missing");
+  const getSnapshot = useCallback(() => {
+    if (!key) return undefined;
+    return store.getSnapshot().find((item) => item.key === key);
+  }, [store, key]);
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+export function useTv(): TvState {
+  const source = useTvSource();
+  const actions = useTvActions();
+  const library = useTvLibrary(true);
+  return useMemo(() => ({ ...source, ...actions, library }), [source, actions, library]);
 }

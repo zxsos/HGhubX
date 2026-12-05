@@ -238,16 +238,20 @@ if (!mediaQueryPrototype.addEventListener && mediaQueryPrototype.addListener) {
 }
 
 // Some vendor WebViews omit ResizeObserver despite reporting a recent Chrome
-// version. Only those engines use this bounded, visible-page size observer.
+// version. Only those engines use this resize-driven + low-frequency fallback observer.
 if (!window.ResizeObserver) {
+  const IDLE_POLL_MS = 1500;
+  const RESIZE_DEBOUNCE_MS = 60;
   class LegacyResizeObserver {
     private elements = new Map<Element, { width: number; height: number }>();
     private timer: ReturnType<typeof setTimeout> | undefined;
+    private listening = false;
     constructor(private callback: ResizeObserverCallback) {}
     observe(target: Element) {
       if (this.elements.has(target)) return;
       this.elements.set(target, { width: -1, height: -1 });
-      if (!this.timer) this.timer = setTimeout(this.measure, 0);
+      this.attachListeners();
+      this.schedule(0);
     }
     unobserve(target: Element) {
       this.elements.delete(target);
@@ -255,8 +259,35 @@ if (!window.ResizeObserver) {
     }
     disconnect() {
       clearTimeout(this.timer); this.timer = undefined;
+      this.detachListeners();
       this.elements.clear();
     }
+    private attachListeners() {
+      if (this.listening) return;
+      this.listening = true;
+      window.addEventListener("resize", this.onResize, { passive: true });
+      window.addEventListener("orientationchange", this.onResize, { passive: true });
+      document.addEventListener("visibilitychange", this.onVisibility);
+    }
+    private detachListeners() {
+      if (!this.listening) return;
+      this.listening = false;
+      window.removeEventListener("resize", this.onResize);
+      window.removeEventListener("orientationchange", this.onResize);
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
+    private schedule(delay: number) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(this.measure, delay);
+    }
+    private onResize = () => {
+      if (!this.elements.size) return;
+      this.schedule(RESIZE_DEBOUNCE_MS);
+    };
+    private onVisibility = () => {
+      if (!this.elements.size || document.visibilityState === "hidden") return;
+      this.schedule(RESIZE_DEBOUNCE_MS);
+    };
     private measure = () => {
       this.timer = undefined;
       if (!this.elements.size) return;
@@ -274,7 +305,7 @@ if (!window.ResizeObserver) {
           catch (error) { setTimeout(() => { throw error; }, 0); }
         }
       }
-      if (this.elements.size) this.timer = setTimeout(this.measure, 250);
+      if (this.elements.size) this.timer = setTimeout(this.measure, IDLE_POLL_MS);
     };
   }
   window.ResizeObserver = LegacyResizeObserver as unknown as typeof ResizeObserver;

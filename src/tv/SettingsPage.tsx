@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
@@ -51,7 +51,7 @@ import { focusElement } from "./remote";
 import SettingsSourcesPanel from "./SettingsSourcesPanel";
 import TvLanPushPanel from "./TvLanPushPanel";
 import { TvPinSettingsModal, type TvPinModalMode } from "./TvPinGate";
-import { useTv } from "./TvProvider";
+import { useTvActions, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
 import {
   cancelTvUpdateDownload,
@@ -176,17 +176,22 @@ function progressFillStyle(percent: number | null | undefined, fallbackPercent: 
   };
 }
 
-export default function SettingsPage({
+export default memo(function SettingsPage({
+  active = true,
   requestedGroup,
 }: {
+  active?: boolean;
   requestedGroup?: { group: string; seq: number } | null;
 } = {}) {
   const localeCatalog = useLocaleCatalog();
   const locale = localeCatalog.locale;
   const [localeBusy, setLocaleBusy] = useState(false);
 
-  const tv = useTv();
+  const tv = useTvSource();
+  const tvActions = useTvActions();
   const { activeSource, sourceState } = tv;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const allowLines = sourceState === "unsupported" || Boolean(activeSource?.capabilities.lines);
 
   const [group, setGroup] = useState<SettingsGroup>(
@@ -227,7 +232,7 @@ export default function SettingsPage({
   }, []);
 
   const isSettingsVisible = useCallback(
-    () => Boolean(rootRef.current && !rootRef.current.closest("[hidden]")),
+    () => Boolean(activeRef.current && rootRef.current && !rootRef.current.closest("[hidden]")),
     [],
   );
 
@@ -323,6 +328,7 @@ export default function SettingsPage({
   }, [allowLines]);
 
   useEffect(() => {
+    if (!active) return;
     setPendingUnpairPeer(null);
     setClearBlockedConfirm(false);
     if (group === "general") void refreshLocaleRegistry();
@@ -337,12 +343,16 @@ export default function SettingsPage({
     if (group === "sync") {
       refreshPeers();
       let unlisten: (() => void) | null = null;
+      let disposed = false;
       void listen("hg:tv-peers-changed", () => refreshPeers())
-        .then((fn) => { unlisten = fn; })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        })
         .catch(() => {});
-      return () => { unlisten?.(); };
+      return () => { disposed = true; unlisten?.(); };
     }
-  }, [group, allowLines, readMirrors, refreshCache, refreshPeers, refreshSources]);
+  }, [group, active, allowLines, readMirrors, refreshCache, refreshPeers, refreshSources]);
 
   const run = useCallback(
     async (action: () => Promise<unknown>, success = tr("common.saved")) => {
@@ -390,7 +400,7 @@ export default function SettingsPage({
   const toggleStrictSecurity = () => {
     const next = !strictSecurity;
     void run(async () => {
-      const confirmed = await tv.setStrictSecurity(next);
+      const confirmed = await tvActions.setStrictSecurity(next);
       showInfo(confirmed ? tr("settings.strictSecurityModeEnabled") : tr("settings.switchedToCompatibilityMode"));
     }, "");
   };
@@ -753,11 +763,13 @@ export default function SettingsPage({
 
           {group === "sync" && (
             <>
-              <TvLanPushPanel
-                compact
-                onImported={() => { refreshSources(); refreshPeers(); }}
-                onMessage={showInfo}
-              />
+              {active && (
+                <TvLanPushPanel
+                  compact
+                  onImported={() => { refreshSources(); refreshPeers(); }}
+                  onMessage={showInfo}
+                />
+              )}
               <h3>{tr("tv.pairedDevices")}</h3>
               {!peers.length ? (
                 <p>{tr("tv.afterPairingOnceYourPhoneCan")}</p>
@@ -1489,4 +1501,4 @@ export default function SettingsPage({
       )}
     </>
   );
-}
+});

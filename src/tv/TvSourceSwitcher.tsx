@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import { api, type SourceStateSnapshot } from "../shared/api/api";
 import { tr } from "../shared/i18n";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
-import { useTv } from "./TvProvider";
+import { useTvActions, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
 
 export default function TvSourceSwitcher({ onClose, onManage }: {
   onClose: () => void;
   onManage: () => void;
 }) {
-  const { sourceState, refreshSourceState } = useTv();
+  const { sourceState } = useTvSource();
+  const { refreshSourceState } = useTvActions();
   const initialState = sourceState && sourceState !== "unsupported" ? sourceState : null;
   const [state, setState] = useState<SourceStateSnapshot | null>(initialState);
   const [loading, setLoading] = useState(true);

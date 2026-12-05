@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
 import type { TagGroup, TopicCard } from "../shared/api/types";
-import { N_, tr, trDynamic, type MessageKey } from "../shared/i18n";
+import { N_, tr, trDynamic, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { type TvContent, contentKey } from "./model";
 import { videoCard, rankCard, postCard } from "./catalogCards";
 import { qualifyVisiblePosts } from "./postEligibility";
 import { indexMetadata } from "./search/catalog";
-import { useTv } from "./TvProvider";
+import { useTvSource } from "./TvProvider";
 import { TvCard, TvStatus } from "./ui";
 import { useRemoteScope } from "./remote";
+import { useGridWindow } from "./useGridWindow";
 
 const HOT_TAGS_GROUP = N_("discover.hotTags");
 const UNSUPPORTED_RE = /\bSRC_UNSUPPORTED\b|未实现|不支持|unimplemented|not implemented/i;
+const BROWSE_WINDOW_SIZE = 60;
 
 function formatError(cause: unknown): string {
   const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
@@ -29,8 +31,9 @@ type BrowseChannel = (
   sort?: string;
 };
 
-export default function BrowsePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
-  const { source, sourceKey, activeSource, sourceState } = useTv(), preferences = useContentPreferences();
+export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
+  useLocale();
+  const { source, sourceKey, activeSource, sourceState } = useTvSource(), preferences = useContentPreferences();
   const canSearch = sourceState === "unsupported" || Boolean(activeSource?.capabilities.search);
   const channels = useMemo<BrowseChannel[]>(() => {
     const permissive = sourceState === "unsupported";
@@ -87,6 +90,7 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
   const seenPages = useRef(new Map<number, string>()), candidates = useRef<TvContent[]>([]), nextPage = useRef(2);
 
   useEffect(() => {
+    pendingRevealEndRef.current = false;
     setItems([]); setTopics([]); setTags([]); setError(""); setDone(false); setRetryable(0);
     seenPages.current.clear(); candidates.current = []; nextPage.current = 2;
     setRequest({ route, page: 1, retry: 0 });
@@ -194,6 +198,12 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
           page++;
         }
         if (current()) {
+          if (request.page > 1 && added.length > 0 && pendingRevealEndRef.current) {
+            pendingRevealEndRef.current = false;
+            setRevealTick((t) => t + 1);
+          } else if (request.page > 1 && added.length === 0) {
+            pendingRevealEndRef.current = false;
+          }
           setItems((previous) => {
             const map = new Map((request.page === 1 ? [] : previous).map((item) => [contentKey(item), item]));
             for (const item of added) map.set(contentKey(item), item);
@@ -218,7 +228,10 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
           seenPages.current = pages; nextPage.current = page + 1; fulfilled.current = request;
         }
       } catch (e) {
-        if (current()) setError(formatError(e));
+        if (current()) {
+          pendingRevealEndRef.current = false;
+          setError(formatError(e));
+        }
       } finally {
         if (current()) setBusy(false);
       }
@@ -251,7 +264,10 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
           setRetryable(result.retryable);
         }
       } catch (e) {
-        if (current()) setError(formatError(e));
+        if (current()) {
+          pendingRevealEndRef.current = false;
+          setError(formatError(e));
+        }
       } finally {
         if (current()) setBusy(false);
       }
@@ -261,27 +277,53 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
   };
 
   const isPostChannel = activeChannel?.mode === "posts";
-  const visibleTagGroups = tags
-    .map((group) => ({ ...group, tags: group.tags.filter((tag) => !preferences.isTagBlocked(tag.name)) }))
-    .filter((group) => group.tags.length > 0);
-  const visibleItems = items.filter((c) => !preferences.blockReason(c.tags));
+  const gridColumns = isPostChannel ? 3 : 5;
+  const visibleTagGroups = useMemo(
+    () => tags
+      .map((group) => ({ ...group, tags: group.tags.filter((tag) => !preferences.isTagBlocked(tag.name)) }))
+      .filter((group) => group.tags.length > 0),
+    [tags, preferences],
+  );
+  const visibleItems = useMemo(
+    () => items.filter((c) => !preferences.blockReason(c.tags)),
+    [items, preferences],
+  );
+  const { gridRef, start, end, gridStyle, onFocusCapture, revealEnd } = useGridWindow({
+    total: visibleItems.length,
+    columns: gridColumns,
+    windowSize: BROWSE_WINDOW_SIZE,
+    resetKey: route,
+    active,
+  });
+  const revealEndRef = useRef(revealEnd);
+  revealEndRef.current = revealEnd;
+  const visibleLenRef = useRef(visibleItems.length);
+  visibleLenRef.current = visibleItems.length;
+  const pendingRevealEndRef = useRef(false);
+  const [revealTick, setRevealTick] = useState(0);
+  useEffect(() => {
+    if (revealTick > 0) revealEndRef.current(visibleLenRef.current);
+  }, [revealTick]);
+  const windowedItems = visibleItems.length > BROWSE_WINDOW_SIZE ? visibleItems.slice(start, end) : visibleItems;
 
   return (
     <>
       <header className="tv-page-heading">
         <h1>{tr("tv.browse")}</h1>
       </header>
-      <div className="tv-tabs-rail" data-tv-region="browse-channels">
-        {channels.map((c) => (
-          <button
-            key={c.id}
-            data-tv-focus={`channel-${c.id}`}
-            aria-pressed={channel === c.id}
-            onClick={() => { setChannel(c.id); setSelection(""); }}
-          >
-            {c.builtin ? tr(c.label) : c.label}
-          </button>
-        ))}
+      <div className="tv-tabs-rail-wrap">
+        <div className="tv-tabs-rail" data-tv-region="browse-channels">
+          {channels.map((c) => (
+            <button
+              key={c.id}
+              data-tv-focus={`channel-${c.id}`}
+              aria-pressed={channel === c.id}
+              onClick={() => { setChannel(c.id); setSelection(""); }}
+            >
+              {c.builtin ? tr(c.label) : c.label}
+            </button>
+          ))}
+        </div>
       </div>
       {selection && (
         <button data-tv-focus="browse-up" onClick={() => setSelection("")}>
@@ -318,12 +360,15 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
       ))}
       {visibleItems.length > 0 && (
         <div
+          ref={gridRef}
           className={`tv-grid ${isPostChannel ? "tv-grid-wide" : ""}`}
           data-tv-region="browse-grid"
-          data-tv-columns={isPostChannel ? 3 : 5}
+          data-tv-columns={gridColumns}
+          style={gridStyle}
+          onFocusCapture={onFocusCapture}
         >
-          {visibleItems.map((content) => (
-            <TvCard key={contentKey(content)} content={content} onOpen={onOpen} />
+          {windowedItems.map((content, offset) => (
+            <TvCard key={contentKey(content)} content={content} onOpen={onOpen} itemIndex={start + offset} />
           ))}
         </div>
       )}
@@ -338,7 +383,10 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
       {!busy && !done && !error && source && activeChannel && (
         <button
           data-tv-focus="browse-more"
-          onClick={() => setRequest((r) => ({ route, page: nextPage.current, retry: r.retry }))}
+          onClick={() => {
+            pendingRevealEndRef.current = true;
+            setRequest((r) => ({ route, page: nextPage.current, retry: r.retry }));
+          }}
         >
           {tr("feed.loadMore")}
         </button>
@@ -352,4 +400,4 @@ export default function BrowsePage({ onOpen, active = true }: { onOpen: (content
       )}
     </>
   );
-}
+});

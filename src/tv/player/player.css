@@ -260,7 +260,7 @@
   border-radius: 999px;
   transition: transform 140ms var(--tv-ease), background-color 140ms ease;
 }
-.tv-player-progress-track > span:not(.tv-player-progress-knob),
+.tv-player-progress-track > .tv-player-progress-fill,
 .tv-player-progress-fill {
   display: block;
   width: 100%;
@@ -270,8 +270,17 @@
   transform-origin: left center;
   transition: background-color 140ms ease;
 }
+.tv-player-progress-knob-track {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+}
 .tv-player-progress-knob {
   position: absolute;
+  left: 0;
   top: 50%;
   width: .84rem;
   height: .84rem;
@@ -303,7 +312,6 @@
 .tv-player-progress[data-seeking="true"] .tv-player-progress-knob {
   transform: translate(-50%, -50%) scaleX(1.08) scaleY(.75);
 }
-.tv-player-progress[data-seeking="true"] .tv-player-progress-track > span:not(.tv-player-progress-knob),
 .tv-player-progress[data-seeking="true"] .tv-player-progress-fill { background: #fff; }
 .tv-player-progress[data-seeking="true"] .tv-player-progress-time { color: #fff; font-weight: 700; }
 
