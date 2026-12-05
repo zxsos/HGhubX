@@ -178,6 +178,12 @@ if (existsSync(manifestPath)) {
       `    <uses-permission android:name="android.permission.VIBRATE" />\n    $1`,
     );
   }
+  if (!/android\.permission\.CHANGE_WIFI_MULTICAST_STATE/.test(updatedManifest)) {
+    updatedManifest = updatedManifest.replace(
+      /(<application\b)/,
+      `    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    $1`,
+    );
+  }
   if (standardAndroid) {
     const permission = matches(updatedManifest, /<uses-permission\b[^>]*\sandroid:name\s*=\s*["']android\.permission\.REQUEST_INSTALL_PACKAGES["'][^>]*>/g);
     if (permission.length > 1) fail(manifestPath, "重复声明 Android 更新安装权限");

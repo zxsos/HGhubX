@@ -45,7 +45,8 @@
       }
     ],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "infoPlist": "Info.macos.plist"
     }
   }
 }

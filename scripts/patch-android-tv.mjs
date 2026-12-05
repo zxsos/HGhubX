@@ -93,6 +93,7 @@ function setUpdateFileProvider(xml) {
 
 let manifest = readFileSync(manifestPath, "utf8");
 manifest = setPermission(manifest, "android.permission.REQUEST_INSTALL_PACKAGES");
+manifest = setPermission(manifest, "android.permission.CHANGE_WIFI_MULTICAST_STATE");
 manifest = setFeature(manifest, "android.software.leanback");
 manifest = setFeature(manifest, "android.hardware.touchscreen");
 const applications = matches(manifest, /<application\b[^>]*>/g);

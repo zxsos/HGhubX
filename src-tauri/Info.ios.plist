@@ -19,9 +19,9 @@
     </dict>
   </dict>
   <key>NSCameraUsageDescription</key>
-  <string>扫描电视端二维码以配置视频源并同步数据</string>
+  <string>扫描局域网设备二维码以连接并同步数据</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>发现并连接同一局域网内的电视端以推送视频源与同步数据</string>
+  <string>发现并连接同一局域网内的其他 HGhubX 设备，用于传输视频源、同步记录与跨设备接力</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
