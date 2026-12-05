@@ -202,17 +202,15 @@ export default function LanHandoffModal({
           </div>
         )}
 
-        <div className="lan-section-head">
-          <h3 className="lan-section-title">{tr("lan.handoffSelectDevice")}</h3>
-        </div>
+        <h3 className="lan-handoff-label">{tr("lan.handoffSelectDevice")}</h3>
 
         {loading && peers.length === 0 ? (
-          <div className="lan-empty-box">
+          <div className="lan-handoff-empty">
             <Loader label={tr("lan.handoffSelectDevice")} />
           </div>
         ) : peers.length === 0 ? (
-          <div className="lan-empty-box">
-            <div className="lan-empty-text">{tr("lan.handoffNoDevices")}</div>
+          <div className="lan-handoff-empty">
+            <span>{tr("lan.handoffNoDevices")}</span>
             <Button
               type="button"
               variant="primary"
@@ -223,30 +221,29 @@ export default function LanHandoffModal({
             </Button>
           </div>
         ) : (
-          <div className="lan-peer-list">
+          <div className="lan-handoff-list">
             {peers.map((peer) => {
               const key = peer.pairId || peer.deviceId || `${peer.ip}:${peer.port}`;
               const busyThis = sendingKey === peer.pairId;
               return (
-                <div key={key} className={`lan-peer-row${peer.online ? "" : " is-offline"}`}>
+                <div key={key} className="lan-list-row">
                   <button
                     type="button"
                     disabled={Boolean(sendingKey) || !payload}
                     onClick={() => void handleSend(peer)}
-                    className="lan-peer-main pressable"
+                    className="lan-list-main"
                   >
-                    <span className="lan-device-icon">
+                    <span className="lan-list-orb">
                       <LanDeviceKindIcon kind={peer.kind} size={18} />
                     </span>
-                    <span className="lan-peer-copy">
-                      <span className="lan-peer-title-row">
-                        <span className="lan-peer-name">{peer.name}</span>
-                        <span className="lan-badge">{deviceKindLabel(peer.kind)}</span>
-                        {peer.online && <span className="lan-badge is-online">{tr("lan.statusOnline")}</span>}
-                      </span>
-                      <span className="lan-peer-sub">
+                    <span className="lan-list-copy">
+                      <span className="lan-list-name">{peer.name}</span>
+                      <span className="lan-list-sub">
                         <span className={`lan-dot${peer.online ? " is-online" : ""}`} aria-hidden="true" />
-                        <span>{peer.ip}</span>
+                        {" "}
+                        {[deviceKindLabel(peer.kind), peer.online ? tr("lan.statusOnline") : "", peer.ip]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
                     </span>
                     {busyThis ? <Loader className="w-4 h-4" /> : <LanHandoffIcon size={17} className="text-mut shrink-0" />}
@@ -259,7 +256,7 @@ export default function LanHandoffModal({
               variant="secondary"
               disabled={Boolean(sendingKey)}
               onClick={openManageDevices}
-              className="lan-btn-compact w-full mt-1"
+              className="lan-btn-compact w-full mt-2"
             >
               {tr("lan.manageDevices")}
             </Button>
@@ -320,7 +317,7 @@ export function LanHandoffBanner({
     >
       <div className="lan-handoff-banner a-rise">
         <div className="lan-handoff-banner-head">
-          <span className="lan-device-icon is-active">
+          <span className="lan-list-orb">
             <LanHandoffIcon size={18} />
           </span>
           <div className="lan-handoff-banner-title">

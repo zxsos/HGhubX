@@ -14,8 +14,6 @@ import {
   exportSourceOrganizationMap,
 } from "../../shared/lan/merge";
 import type {
-  LanCatalogItem,
-  LanCatalogStatus,
   LanDeviceKind,
   LanDiscoveredPeer,
   LanSyncPayload,
@@ -27,12 +25,15 @@ import {
 } from "../../shared/model/contentPreferences";
 import { useHistory, useStore } from "../../shared/model/store";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-import { ICheck, IRefresh, IScan } from "../../shared/ui/icons";
-import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
+import { IRefresh } from "../../shared/ui/icons";
+import { Button, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import QrCode from "../../shared/ui/QrCode";
 import { ConfirmDialog, DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
-import { deviceKindLabel, LanDeviceKindIcon } from "./LanHandoffModal";
+import LanActionDock from "./lan/LanActionDock";
+import LanFallbackSheet from "./lan/LanFallbackSheet";
+import LanPeerMenu from "./lan/LanPeerMenu";
+import LanSpace from "./lan/LanSpace";
+import { deviceKindLabel } from "./LanHandoffModal";
 import SourceCheckbox from "./SourceCheckbox";
 import "../../styles/lan-interconnect.css";
 
@@ -126,27 +127,8 @@ export async function applyStandardLanSyncPayload(
     : tr("lan.syncComplete");
 }
 
-function formatLastSync(ts?: number | null): string {
-  if (!ts) return "";
-  const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  if (diff < 60) return tr("tv.justNow");
-  if (diff < 3600) return tr("tvSync.mAgo", Math.floor(diff / 60));
-  if (diff < 86400) return tr("tvSync.hAgo", Math.floor(diff / 3600));
-  return tr("tvSync.dAgo", Math.floor(diff / 86400));
-}
-
 function formatSasCode(raw: string): string {
   return raw.replace(/\s+/g, "").split("").join(" ");
-}
-
-function catalogStatusLabel(status: LanCatalogStatus): string {
-  switch (status) {
-    case "new": return tr("lan.statusNew");
-    case "upgrade": return tr("lan.statusUpgrade");
-    case "same": return tr("lan.statusSame");
-    case "older": return tr("lan.statusOlder");
-    case "conflict": return tr("lan.statusConflict");
-  }
 }
 
 export function LanInterconnectIcon({ size = 16, className = "" }: { size?: number; className?: string }) {
@@ -170,6 +152,9 @@ export function LanInterconnectIcon({ size = 16, className = "" }: { size?: numb
     </svg>
   );
 }
+
+/** Seconds without any nearby device before the network-isolation hint appears. */
+const DISCOVERY_HINT_DELAY_MS = 8000;
 
 export default function LanInterconnect({
   open = true,
@@ -204,37 +189,20 @@ export default function LanInterconnect({
   const history = useHistory(open);
   const { preferences: contentPrefs } = useContentPreferences();
 
-  const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
   const [rememberIncoming, setRememberIncoming] = useState(true);
   const [respondingIncoming, setRespondingIncoming] = useState(false);
-
-  const [actionTab, setActionTab] = useState<"sources" | "sync">("sources");
-  const [sourceDirection, setSourceDirection] = useState<"send" | "pull">("send");
-  const [selectedSendIds, setSelectedSendIds] = useState<string[]>([]);
-  const [selectedPullIds, setSelectedPullIds] = useState<string[]>([]);
-  const [overwriteConflicts, setOverwriteConflicts] = useState(false);
-
-  const [syncLibrary, setSyncLibrary] = useState(true);
-  const [syncContentPrefs, setSyncContentPrefs] = useState(true);
-  const [syncSourceOrg, setSyncSourceOrg] = useState(true);
-  const [syncPlaybackPrefs, setSyncPlaybackPrefs] = useState(false);
-
-  const [fallbackOpen, setFallbackOpen] = useState(!isMobile);
-  const [manualAddr, setManualAddr] = useState("");
-  const [manualCode, setManualCode] = useState("");
+  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const [legacyPinPeer, setLegacyPinPeer] = useState<LanDiscoveredPeer | null>(null);
   const [legacyPinCode, setLegacyPinCode] = useState("");
+  const [menuPeer, setMenuPeer] = useState<LanDiscoveredPeer | null>(null);
   const [unpairTarget, setUnpairTarget] = useState<{ pairId: string; name: string } | null>(null);
   const [unpairBusy, setUnpairBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [receivingNotice, setReceivingNotice] = useState("");
+  const [discoveryStale, setDiscoveryStale] = useState(false);
 
-  const imageInputRef = useRef<HTMLInputElement>(null);
   const consumedTargetRef = useRef<string | null>(null);
-  const seededSessionIdRef = useRef<string | null>(null);
 
   const installedIds = useMemo(
     () => (sourceState && sourceState !== "unsupported" ? sourceState.sources.map((s) => s.id) : undefined),
@@ -288,7 +256,6 @@ export default function LanInterconnect({
       mergePeerLibraries,
       setPreferHevc,
     });
-    setReceivingNotice(summary);
     toast(summary, "ok");
     return summary;
   }, [installedIds, activeSource?.id, accountScope, mergePeerLibraries, setPreferHevc, toast]);
@@ -298,9 +265,7 @@ export default function LanInterconnect({
     refreshSourceState();
     onSourcesChanged?.();
     if (ev && ev.importedCount > 0) {
-      const msg = tr("lan.sourcesImported", ev.importedCount);
-      setReceivingNotice(msg);
-      toast(msg, "ok");
+      toast(tr("lan.sourcesImported", ev.importedCount), "ok");
     }
   }, [onSourcesChanged, refreshSourceState, toast]);
 
@@ -364,56 +329,45 @@ export default function LanInterconnect({
     },
   });
 
-  // Reset UI states cleanly on close
+  const onlinePeers = useMemo(() => lan.peers.filter((p) => p.online), [lan.peers]);
+  const offlinePairedPeers = useMemo(() => lan.peers.filter((p) => !p.online && p.paired), [lan.peers]);
+  const activeSession = lan.activeSession;
+
+  const isConnected = useCallback((peer: LanDiscoveredPeer) => Boolean(
+    activeSession &&
+    ((peer.deviceId && activeSession.peer.deviceId === peer.deviceId) ||
+      (peer.pairId && activeSession.pairId === peer.pairId)),
+  ), [activeSession]);
+
+  // Reset transient UI when the page closes.
   useEffect(() => {
     if (open) return;
-    setEditingName(false);
     setLegacyPinPeer(null);
     setLegacyPinCode("");
+    setMenuPeer(null);
     setUnpairTarget(null);
+    setFallbackOpen(false);
     setCameraScanOpen(false);
-    setReceivingNotice("");
     consumedTargetRef.current = null;
-    seededSessionIdRef.current = null;
   }, [open]);
 
-  // Sync incoming remember checkbox with request default
   useEffect(() => {
     if (lan.incomingRequest) {
       setRememberIncoming(lan.incomingRequest.wantRemember ?? true);
     }
   }, [lan.incomingRequest]);
 
-  // Pre-select default sources whenever a new session catalog loads
+  // The isolation hint only appears after a quiet period with no device in sight.
+  const sessionReady = Boolean(lan.sessionInfo);
+  const nothingFound = onlinePeers.length === 0;
   useEffect(() => {
-    const sid = lan.activeSession?.sessionId ?? null;
-    if (!sid || !lan.catalog) {
-      if (!sid) seededSessionIdRef.current = null;
-      return;
-    }
-    if (seededSessionIdRef.current === sid) return;
-    seededSessionIdRef.current = sid;
+    setDiscoveryStale(false);
+    if (!open || !sessionReady || !nothingFound) return undefined;
+    const timer = window.setTimeout(() => setDiscoveryStale(true), DISCOVERY_HINT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, sessionReady, nothingFound]);
 
-    const activeLocal = lan.catalog.localSources.find((s) => s.active && !s.isDemo)
-      ?? lan.catalog.localSources.find((s) => s.active);
-    setSelectedSendIds(activeLocal ? [activeLocal.id] : []);
-
-    const autoPull = lan.catalog.peerSources
-      .filter((s) => s.statusWithPeer === "new" || s.statusWithPeer === "upgrade")
-      .map((s) => s.id);
-    setSelectedPullIds(autoPull);
-  }, [lan.activeSession?.sessionId, lan.catalog]);
-
-  // Keep selections pruned to available catalog entries
-  useEffect(() => {
-    if (!lan.catalog) return;
-    const localSet = new Set(lan.catalog.localSources.map((s) => s.id));
-    const peerSet = new Set(lan.catalog.peerSources.map((s) => s.id));
-    setSelectedSendIds((prev) => prev.filter((id) => localSet.has(id)));
-    setSelectedPullIds((prev) => prev.filter((id) => peerSet.has(id)));
-  }, [lan.catalog]);
-
-  // Auto-connect if launched with an initial QR / manual target
+  // Auto-connect if launched with an initial QR / manual target.
   useEffect(() => {
     if (!open || !initialTarget || !lan.sessionInfo) return;
     if (consumedTargetRef.current === initialTarget) return;
@@ -423,6 +377,11 @@ export default function LanInterconnect({
       else if (res.status === "timeout") toast(tr("lan.connectTimeout"), "info");
     }).catch(() => {});
   }, [open, initialTarget, lan.sessionInfo, lan.connectManualOrQr, toast]);
+
+  const reportConnect = (status: string) => {
+    if (status === "rejected") toast(tr("lan.connectRejected"), "info");
+    else if (status === "timeout") toast(tr("lan.connectTimeout"), "info");
+  };
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -434,15 +393,15 @@ export default function LanInterconnect({
     }
   };
 
-  const handleSaveName = async () => {
-    const trimmed = nameDraft.trim();
-    if (!trimmed || savingConfig) return;
+  const handleRename = async (name: string): Promise<boolean> => {
+    if (savingConfig) return false;
     setSavingConfig(true);
     try {
-      await lan.updateConfig({ deviceName: trimmed });
-      setEditingName(false);
+      await lan.updateConfig({ deviceName: name });
+      return true;
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err || tr("common.failed")), "info");
+      return false;
     } finally {
       setSavingConfig(false);
     }
@@ -463,9 +422,12 @@ export default function LanInterconnect({
     }
   };
 
-  const handlePeerClick = async (peer: LanDiscoveredPeer) => {
+  const handlePeerActivate = async (peer: LanDiscoveredPeer) => {
+    if (isConnected(peer)) {
+      setMenuPeer(peer);
+      return;
+    }
     if (lan.busy) return;
-    if (lan.activeSession?.peer.deviceId && lan.activeSession.peer.deviceId === peer.deviceId) return;
     if (peer.protocolVersion === 1 && !peer.paired) {
       setLegacyPinPeer(peer);
       setLegacyPinCode("");
@@ -476,8 +438,7 @@ export default function LanInterconnect({
         await lan.disconnect();
       }
       const res = await lan.connectPeer(peer);
-      if (res.status === "rejected") toast(tr("lan.connectRejected"), "info");
-      else if (res.status === "timeout") toast(tr("lan.connectTimeout"), "info");
+      reportConnect(res.status);
     } catch { /* error state handled by hook */ }
   };
 
@@ -502,22 +463,17 @@ export default function LanInterconnect({
     }
   };
 
-  const handleManualConnect = async () => {
-    const raw = manualAddr.trim();
-    if (!raw || lan.busy) return;
+  const handleManualConnect = async (address: string, code: string): Promise<boolean> => {
+    if (lan.busy) return false;
     try {
-      const res = await lan.connectManualOrQr(raw, {
-        code: manualCode.trim() || undefined,
-      });
+      const res = await lan.connectManualOrQr(address, { code: code || undefined });
+      reportConnect(res.status);
       if (res.status === "connected") {
-        setManualAddr("");
-        setManualCode("");
-      } else if (res.status === "rejected") {
-        toast(tr("lan.connectRejected"), "info");
-      } else if (res.status === "timeout") {
-        toast(tr("lan.connectTimeout"), "info");
+        setFallbackOpen(false);
+        return true;
       }
     } catch { /* error surfaced via lan.error */ }
+    return false;
   };
 
   const handleQrImagePick = async (file: File | undefined) => {
@@ -529,523 +485,31 @@ export default function LanInterconnect({
         return;
       }
       const res = await lan.connectManualOrQr(decoded);
-      if (res.status === "rejected") toast(tr("lan.connectRejected"), "info");
-      else if (res.status === "timeout") toast(tr("lan.connectTimeout"), "info");
+      reportConnect(res.status);
+      if (res.status === "connected") setFallbackOpen(false);
     } catch {
       toast(tr("tvSync.noQrCodeDetectedInImage"), "info");
-    } finally {
-      if (imageInputRef.current) imageInputRef.current.value = "";
     }
-  };
-
-  const handlePushSources = async () => {
-    if (!selectedSendIds.length || lan.busy) return;
-    try {
-      const report = await lan.pushSources(selectedSendIds, {
-        overwriteConflicts,
-        activateFirstIfNone: true,
-      });
-      if (report.imported.length > 0) {
-        toast(tr("lan.sourcesSent", report.imported.length), "ok");
-      } else if (report.failed.length > 0) {
-        toast(report.failed.map((f) => `${f.id}: ${f.error}`).join("；"), "info");
-      } else {
-        toast(tr("lan.syncComplete"), "info");
-      }
-    } catch { /* surfaced via lan.error */ }
-  };
-
-  const handlePullSources = async () => {
-    if (!selectedPullIds.length || lan.busy) return;
-    try {
-      const report = await lan.pullSources(selectedPullIds, { overwriteConflicts });
-      if (report.imported.length === 0 && report.failed.length > 0) {
-        toast(report.failed.map((f) => `${f.id}: ${f.error}`).join("；"), "info");
-      } else if (report.imported.length === 0) {
-        toast(tr("lan.syncComplete"), "info");
-      }
-    } catch { /* surfaced via lan.error */ }
-  };
-
-  const handleSyncData = async () => {
-    if (lan.busy) return;
-    const includeLibraries = !favoritesUnknown && syncLibrary;
-    const includeSourceOrg = lan.activeSession?.peer.edition === "standard" && syncSourceOrg;
-    if (!includeLibraries && !syncContentPrefs && !includeSourceOrg && !syncPlaybackPrefs) return;
-    try {
-      await lan.syncSelected({
-        libraries: includeLibraries,
-        contentPrefs: syncContentPrefs,
-        sourceOrg: includeSourceOrg,
-        playbackPrefs: syncPlaybackPrefs,
-      });
-    } catch { /* surfaced via lan.error */ }
   };
 
   const handleCopyAddress = async () => {
     if (!lan.sessionInfo?.ip || !lan.sessionInfo?.port) return;
-    const addr = `http://${lan.sessionInfo.ip}:${lan.sessionInfo.port}`;
     try {
-      await copyText(addr);
+      await copyText(`http://${lan.sessionInfo.ip}:${lan.sessionInfo.port}`);
       toast(tr("lan.addressCopied"), "ok");
     } catch {
       toast(tr("common.copyFailed"), "info");
     }
   };
 
-  const onlinePeers = useMemo(() => lan.peers.filter((p) => p.online), [lan.peers]);
-  const offlinePairedPeers = useMemo(() => lan.peers.filter((p) => !p.online && p.paired), [lan.peers]);
-
   const currentDeviceName = lan.config?.deviceName || lan.sessionInfo?.deviceName || defaultStandardDeviceName();
   const allowBackground = lan.config?.allowBackground ?? lan.sessionInfo?.allowBackground ?? false;
-  const localAddress = lan.sessionInfo?.ip && lan.sessionInfo?.port
-    ? `http://${lan.sessionInfo.ip}:${lan.sessionInfo.port}`
-    : "";
-
-  const currentSourceList: LanCatalogItem[] = useMemo(() => {
-    if (!lan.catalog) return [];
-    return sourceDirection === "send" ? lan.catalog.localSources : lan.catalog.peerSources;
-  }, [lan.catalog, sourceDirection]);
-
-  const currentSelectedIds = sourceDirection === "send" ? selectedSendIds : selectedPullIds;
-  const setCurrentSelectedIds = sourceDirection === "send" ? setSelectedSendIds : setSelectedPullIds;
-  const allCurrentSelected =
-    currentSourceList.length > 0 && currentSourceList.every((item) => currentSelectedIds.includes(item.id));
-
-  const toggleSourceId = (id: string) => {
-    setCurrentSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-  };
-
-  const toggleSelectAllSources = () => {
-    if (allCurrentSelected) {
-      setCurrentSelectedIds([]);
-    } else {
-      setCurrentSelectedIds(currentSourceList.map((item) => item.id));
-    }
-  };
-
-  const canRunSync =
-    (!favoritesUnknown && syncLibrary) ||
-    syncContentPrefs ||
-    (lan.activeSession?.peer.edition === "standard" && syncSourceOrg) ||
-    syncPlaybackPrefs;
-
-  const renderPeerRow = (peer: LanDiscoveredPeer) => {
-    const key = peer.deviceId || peer.pairId || `${peer.ip}:${peer.port}`;
-    const isConnected = Boolean(
-      lan.activeSession &&
-      ((peer.deviceId && lan.activeSession.peer.deviceId === peer.deviceId) ||
-        (peer.pairId && lan.activeSession.pairId === peer.pairId)),
-    );
-    const lastSyncText = peer.paired ? formatLastSync(peer.lastSyncedAt) : "";
-    return (
-      <div
-        key={key}
-        className={`lan-peer-row${isConnected ? " is-connected" : ""}${peer.online ? "" : " is-offline"}`}
-      >
-        <button
-          type="button"
-          disabled={!peer.online || lan.busy}
-          onClick={() => void handlePeerClick(peer)}
-          className="lan-peer-main pressable"
-        >
-          <span className={`lan-device-icon${isConnected ? " is-active" : ""}`}>
-            <LanDeviceKindIcon kind={peer.kind} size={18} />
-          </span>
-          <span className="lan-peer-copy">
-            <span className="lan-peer-title-row">
-              <span className="lan-peer-name">{peer.name}</span>
-              <span className="lan-badge">{deviceKindLabel(peer.kind)}</span>
-              {peer.protocolVersion === 1 && <span className="lan-badge is-legacy">{tr("lan.legacyTv")}</span>}
-              {isConnected ? (
-                <span className="lan-badge is-connected">{tr("lan.statusConnected")}</span>
-              ) : peer.paired ? (
-                <span className="lan-badge is-paired">{tr("lan.statusPaired")}</span>
-              ) : null}
-            </span>
-            <span className="lan-peer-sub">
-              <span className={`lan-dot${peer.online ? " is-online" : ""}`} aria-hidden="true" />
-              <span>{peer.ip}</span>
-              {lastSyncText && <span>· {lastSyncText}</span>}
-            </span>
-          </span>
-        </button>
-
-        <div className="lan-peer-actions">
-          {peer.online && !isConnected && (
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={lan.busy}
-              onClick={() => void handlePeerClick(peer)}
-              className="lan-btn-compact"
-            >
-              {tr("lan.connect")}
-            </Button>
-          )}
-          {peer.paired && peer.pairId && (
-            <Button
-              type="button"
-              disabled={lan.busy}
-              onClick={() => setUnpairTarget({ pairId: peer.pairId!, name: peer.name })}
-              className="lan-btn-danger-ghost"
-            >
-              {tr("lan.unpair")}
-            </Button>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const connectedActionCard = lan.activeSession ? (
-    <section className="lan-card" aria-label={tr("lan.connectedTo", lan.activeSession.peer.name)}>
-      <div className="lan-session-header">
-        <div className="lan-session-peer">
-          <span className="lan-device-icon is-active">
-            <LanDeviceKindIcon kind={lan.activeSession.peer.kind} size={18} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="lan-session-title">
-              {tr("lan.connectedTo", lan.activeSession.peer.name)}
-            </div>
-            <div className="lan-peer-sub">
-              <span className="lan-dot is-online" aria-hidden="true" />
-              <span>{deviceKindLabel(lan.activeSession.peer.kind)}</span>
-              <span>· {lan.activeSession.peer.ip}</span>
-            </div>
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={lan.busy}
-          onClick={() => void lan.disconnect()}
-          className="lan-btn-compact"
-        >
-          {tr("lan.disconnect")}
-        </Button>
-      </div>
-
-      <SegmentedControl
-        aria-label={tr("lan.title")}
-        activeIndex={actionTab === "sources" ? 0 : 1}
-      >
-        <Button
-          type="button"
-          aria-pressed={actionTab === "sources"}
-          onClick={() => setActionTab("sources")}
-        >
-          {tr("nav.sources")}
-        </Button>
-        <Button
-          type="button"
-          aria-pressed={actionTab === "sync"}
-          onClick={() => setActionTab("sync")}
-        >
-          {tr("lan.syncData")}
-        </Button>
-      </SegmentedControl>
-
-      {actionTab === "sources" ? (
-        <div className="flex flex-col gap-3">
-          <div className="lan-source-toolbar">
-            <SegmentedControl
-              className="flex-1 min-w-0"
-              aria-label={tr("nav.sources")}
-              activeIndex={sourceDirection === "send" ? 0 : 1}
-            >
-              <Button
-                type="button"
-                aria-pressed={sourceDirection === "send"}
-                onClick={() => setSourceDirection("send")}
-              >
-                {tr("lan.sendSources")}
-              </Button>
-              <Button
-                type="button"
-                aria-pressed={sourceDirection === "pull"}
-                onClick={() => setSourceDirection("pull")}
-              >
-                {tr("lan.pullSources")}
-              </Button>
-            </SegmentedControl>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={lan.busy}
-              onClick={() => void lan.loadCatalog()}
-              aria-label={tr("lan.refresh")}
-              className="ios-icon-button"
-            >
-              <IRefresh size={15} />
-            </Button>
-          </div>
-
-          {!lan.catalog ? (
-            <div className="lan-empty-box">
-              <Loader label={tr("lan.receiving")} />
-            </div>
-          ) : currentSourceList.length === 0 ? (
-            <div className="lan-empty-box">
-              <div className="lan-empty-text">{tr("lan.noSourcesAvailable")}</div>
-            </div>
-          ) : (
-            <>
-              <div className="lan-source-toolbar">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={lan.busy}
-                  onClick={toggleSelectAllSources}
-                  className="lan-btn-compact"
-                >
-                  {allCurrentSelected ? tr("lan.deselectAll") : tr("lan.selectAll")}
-                </Button>
-                <label className={`inline-flex items-center gap-2 text-[12.5px] text-mut cursor-pointer ${isMobile ? "min-h-11" : "min-h-[36px]"}`}>
-                  <SourceCheckbox
-                    checked={overwriteConflicts}
-                    disabled={lan.busy}
-                    onChange={(e) => setOverwriteConflicts(e.target.checked)}
-                  />
-                  <span>{tr("lan.overwriteConflicts")}</span>
-                </label>
-              </div>
-
-              <div className="lan-source-list">
-                {currentSourceList.map((item) => {
-                  const checked = currentSelectedIds.includes(item.id);
-                  return (
-                    <label key={item.id} className="lan-check-row">
-                      <SourceCheckbox
-                        checked={checked}
-                        disabled={lan.busy}
-                        onChange={() => toggleSourceId(item.id)}
-                      />
-                      <span className="lan-check-copy">
-                        <span className="lan-check-title">
-                          <span className="truncate">{item.name}</span>
-                          <span className="text-[11.5px] font-mono text-mut">v{item.version}</span>
-                        </span>
-                      </span>
-                      <span className={`lan-badge is-${item.statusWithPeer}`}>
-                        {catalogStatusLabel(item.statusWithPeer)}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <Button
-                type="button"
-                variant="primary"
-                disabled={lan.busy || currentSelectedIds.length === 0}
-                onClick={() => void (sourceDirection === "send" ? handlePushSources() : handlePullSources())}
-                className="lan-action-btn w-full"
-              >
-                {lan.busy && <Loader className="w-4 h-4" />}
-                <span>
-                  {sourceDirection === "send"
-                    ? tr("lan.sendSelectedSources", selectedSendIds.length)
-                    : tr("lan.pullSelectedSources", selectedPullIds.length)}
-                </span>
-              </Button>
-            </>
-          )}
-        </div>
-      ) : (
-        <div className="flex flex-col gap-2.5">
-          <div className={`lan-check-row${favoritesUnknown ? " is-disabled" : ""}`}>
-            <label className="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer">
-              <SourceCheckbox
-                checked={!favoritesUnknown && syncLibrary}
-                disabled={lan.busy || favoritesUnknown}
-                onChange={(e) => setSyncLibrary(e.target.checked)}
-              />
-              <span className="lan-check-copy">
-                <span className="lan-check-title">{tr("lan.syncLibrary")}</span>
-                {favoritesUnknown ? (
-                  <span className="lan-check-sub text-danger">{tr("lan.favoritesUnknownHint")}</span>
-                ) : user && syncLibrary ? (
-                  <span className="lan-check-sub">{tr("lan.loggedInAccountHint")}</span>
-                ) : null}
-              </span>
-            </label>
-            {favoritesUnknown && (
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={lan.busy}
-                onClick={() => void syncAccount().catch(() => {})}
-                className="lan-btn-compact shrink-0"
-              >
-                {tr("lan.refresh")}
-              </Button>
-            )}
-          </div>
-
-          <label className="lan-check-row">
-            <SourceCheckbox
-              checked={syncContentPrefs}
-              disabled={lan.busy}
-              onChange={(e) => setSyncContentPrefs(e.target.checked)}
-            />
-            <span className="lan-check-copy">
-              <span className="lan-check-title">{tr("lan.syncContentPrefs")}</span>
-            </span>
-          </label>
-
-          {lan.activeSession.peer.edition === "standard" && (
-            <label className="lan-check-row">
-              <SourceCheckbox
-                checked={syncSourceOrg}
-                disabled={lan.busy}
-                onChange={(e) => setSyncSourceOrg(e.target.checked)}
-              />
-              <span className="lan-check-copy">
-                <span className="lan-check-title">{tr("lan.syncSourceOrg")}</span>
-              </span>
-            </label>
-          )}
-
-          <label className="lan-check-row">
-            <SourceCheckbox
-              checked={syncPlaybackPrefs}
-              disabled={lan.busy}
-              onChange={(e) => setSyncPlaybackPrefs(e.target.checked)}
-            />
-            <span className="lan-check-copy">
-              <span className="lan-check-title">{tr("lan.syncPlaybackPrefs")}</span>
-            </span>
-          </label>
-
-          <Button
-            type="button"
-            variant="primary"
-            disabled={lan.busy || !canRunSync}
-            onClick={() => void handleSyncData()}
-            className="lan-action-btn w-full mt-1"
-          >
-            {lan.busy && <Loader className="w-4 h-4" />}
-            <span>{lan.busy ? tr("lan.syncing") : tr("lan.startSync")}</span>
-          </Button>
-        </div>
-      )}
-    </section>
-  ) : null;
-
-  const fallbackCard = (
-    <section className="lan-card" aria-label={tr("lan.qrAndManual")}>
-      <div className="lan-section-head">
-        <h3 className="lan-section-title">{tr("lan.qrAndManual")}</h3>
-      </div>
-
-      {lan.sessionInfo?.qrUrl && (
-        <div className="lan-qr-card">
-          <div className="lan-qr-pad">
-            <QrCode
-              value={lan.sessionInfo.qrUrl}
-              size={168}
-              quietZone={2}
-              ariaLabel={tr("lan.myQrCode")}
-            />
-          </div>
-          {lan.sessionInfo.pairCode && (
-            <div className="lan-pair-code-pill">
-              <span className="text-[12px] font-semibold text-mut">{tr("lan.pairCode")}</span>
-              <span className="lan-pair-code-digits">{formatSasCode(lan.sessionInfo.pairCode)}</span>
-            </div>
-          )}
-          {localAddress && (
-            <div className="lan-address-row">
-              <span className="lan-address-text select-text">{localAddress}</span>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => void handleCopyAddress()}
-                className="lan-btn-compact"
-              >
-                {tr("lan.copyAddress")}
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="lan-fallback-actions">
-        {isMobile && (
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={lan.busy}
-            onClick={() => setCameraScanOpen(true)}
-            className="lan-action-btn"
-          >
-            <IScan size={15} />
-            <span>{tr("lan.scanQr")}</span>
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={lan.busy}
-          onClick={() => imageInputRef.current?.click()}
-          className="lan-action-btn"
-        >
-          <IScan size={15} />
-          <span>{tr("lan.scanFromImage")}</span>
-        </Button>
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => void handleQrImagePick(e.target.files?.[0])}
-        />
-      </div>
-
-      <form
-        className="lan-manual-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void handleManualConnect();
-        }}
-      >
-        <div className="lan-section-title">{tr("lan.manualConnect")}</div>
-        <div className="lan-manual-inputs">
-          <Input
-            aria-label={tr("lan.manualConnect")}
-            placeholder={tr("lan.addressPlaceholder")}
-            value={manualAddr}
-            onChange={(e) => setManualAddr(e.target.value)}
-            className="lan-manual-addr"
-          />
-          <Input
-            aria-label={tr("lan.pairCode")}
-            placeholder={tr("lan.pairCodePlaceholder")}
-            inputMode="numeric"
-            maxLength={4}
-            value={manualCode}
-            onChange={(e) => setManualCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            className="lan-manual-code"
-          />
-        </div>
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={lan.busy || !manualAddr.trim()}
-          className="lan-action-btn w-full"
-        >
-          {lan.busy && <Loader className="w-4 h-4" />}
-          <span>{tr("lan.connect")}</span>
-        </Button>
-      </form>
-
-      <div className="text-[12px] text-mut leading-relaxed">{tr("lan.apIsolationHint")}</div>
-    </section>
-  );
+  const selfIp = lan.sessionInfo?.ip || "";
+  const selfStatus = selfIp ? `${tr("lan.statusOnline")} · ${selfIp}` : tr("lan.statusOnline");
+  const localNetworkError = lan.sessionInfo?.localNetworkError || "";
+  const visibleError = lan.error && lan.error !== localNetworkError ? lan.error : "";
+  const showIsolationHint = !localNetworkError && discoveryStale && nothingFound;
+  const menuConnected = menuPeer ? isConnected(menuPeer) : false;
 
   const mainBody = (
     <div className={`lan-root${embedded ? " is-embedded" : ""}`}>
@@ -1054,41 +518,24 @@ export default function LanInterconnect({
           title={tr("lan.title")}
           onClose={onClose}
           actions={
-            <div className="flex items-center gap-2">
-              {isMobile && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={lan.busy}
-                  onClick={() => setCameraScanOpen(true)}
-                  aria-label={tr("lan.scanQr")}
-                  className="ios-icon-button"
-                >
-                  <IScan size={16} />
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={refreshing || lan.busy}
-                onClick={() => void handleRefresh()}
-                aria-label={tr("lan.refresh")}
-                className="ios-icon-button"
-              >
-                <IRefresh size={16} />
-              </Button>
-            </div>
+            <Button
+              type="button"
+              disabled={refreshing || lan.busy}
+              onClick={() => void handleRefresh()}
+              aria-label={tr("lan.refresh")}
+              title={tr("lan.refresh")}
+              className="ios-icon-button"
+            >
+              <IRefresh size={16} />
+            </Button>
           }
         />
       )}
 
       <div className="lan-scroll-body">
-        {lan.sessionInfo?.localNetworkError && (
+        {localNetworkError && (
           <div role="alert" className="lan-banner is-warn">
-            <div className="flex flex-col gap-1 min-w-0">
-              <div className="font-semibold">{tr("lan.localNetworkRestricted")}</div>
-              <div className="text-[12px] text-mut">{tr("lan.apIsolationHint")}</div>
-            </div>
+            <span className="min-w-0">{tr("lan.localNetworkRestricted")}</span>
             <Button
               type="button"
               variant="secondary"
@@ -1100,190 +547,83 @@ export default function LanInterconnect({
           </div>
         )}
 
-        {lan.error && (
+        {showIsolationHint && (
+          <div role="status" className="lan-banner is-info">
+            <span className="min-w-0">{tr("lan.apIsolationHint")}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setFallbackOpen(true)}
+              className="lan-btn-compact shrink-0"
+            >
+              {tr("lan.qrAndManual")}
+            </Button>
+          </div>
+        )}
+
+        {visibleError && (
           <div role="alert" className="lan-banner is-error">
-            <span className="break-words">{lan.error}</span>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={lan.clearError}
-              className="lan-btn-compact shrink-0"
-            >
+            <span className="min-w-0 break-words">{visibleError}</span>
+            <Button type="button" variant="secondary" onClick={lan.clearError} className="lan-btn-compact shrink-0">
               {tr("common.close")}
             </Button>
           </div>
         )}
 
-        {(receivingNotice || lan.notice) && (
+        {lan.notice && (
           <div role="status" className="lan-banner is-ok">
-            <span className="inline-flex items-center gap-1.5">
-              <ICheck size={15} className="text-mint shrink-0" />
-              <span>{receivingNotice || lan.notice}</span>
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => { setReceivingNotice(""); lan.clearNotice(); }}
-              className="lan-btn-compact shrink-0"
-            >
+            <span className="min-w-0">{lan.notice}</span>
+            <Button type="button" variant="secondary" onClick={lan.clearNotice} className="lan-btn-compact shrink-0">
               {tr("common.close")}
             </Button>
           </div>
         )}
 
-        <div className="lan-grid">
-          <div className="lan-col">
-            {/* 1. Identity Bar & Background Toggle */}
-            <section className="lan-card" aria-label={tr("lan.thisDevice")}>
-              {editingName ? (
-                <form
-                  className="lan-name-edit-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSaveName();
-                  }}
-                >
-                  <Input
-                    aria-label={tr("lan.deviceName")}
-                    value={nameDraft}
-                    maxLength={32}
-                    onChange={(e) => setNameDraft(e.target.value)}
-                    autoFocus
-                  />
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={savingConfig || !nameDraft.trim()}
-                    className="lan-btn-compact"
-                  >
-                    {tr("lan.save")}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={savingConfig}
-                    onClick={() => setEditingName(false)}
-                    className="lan-btn-compact"
-                  >
-                    {tr("lan.cancel")}
-                  </Button>
-                </form>
-              ) : (
-                <div className="lan-identity-row">
-                  <span className="lan-device-icon is-active">
-                    <LanDeviceKindIcon kind={standardDeviceKind()} size={19} />
-                  </span>
-                  <div className="lan-identity-meta">
-                    <div className="lan-identity-name-row">
-                      <span className="lan-identity-name">{currentDeviceName}</span>
-                      <span className="lan-badge">{tr("lan.thisDevice")}</span>
-                      <span className="lan-badge">{deviceKindLabel(standardDeviceKind())}</span>
-                    </div>
-                    <div className="lan-identity-sub">
-                      <span
-                        className={`lan-dot${lan.sessionInfo?.ip ? " is-online" : ""}`}
-                        aria-hidden="true"
-                      />
-                      <span>{lan.sessionInfo?.ip || tr("lan.statusOnline")}</span>
-                    </div>
-                  </div>
-                  <div className="lan-identity-actions">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={savingConfig}
-                      onClick={() => {
-                        setNameDraft(currentDeviceName);
-                        setEditingName(true);
-                      }}
-                      className="lan-btn-compact"
-                    >
-                      {tr("lan.editName")}
-                    </Button>
-                    {embedded && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={refreshing || lan.busy}
-                        onClick={() => void handleRefresh()}
-                        aria-label={tr("lan.refresh")}
-                        className="lan-btn-compact"
-                      >
-                        <IRefresh size={14} />
-                        <span>{tr("lan.refresh")}</span>
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              )}
+        <div className={`lan-layout${activeSession ? " has-dock" : ""}`}>
+          <LanSpace
+            selfName={currentDeviceName}
+            selfKind={standardDeviceKind()}
+            selfStatus={selfStatus}
+            selfOnline={Boolean(selfIp)}
+            renameBusy={savingConfig}
+            onRename={handleRename}
+            onlinePeers={onlinePeers}
+            offlinePaired={offlinePairedPeers}
+            isConnected={isConnected}
+            busy={lan.busy}
+            onActivate={(peer) => void handlePeerActivate(peer)}
+            onMenu={setMenuPeer}
+            onFindDevice={() => setFallbackOpen(true)}
+            onRefresh={embedded ? () => void handleRefresh() : undefined}
+            refreshing={refreshing || lan.busy}
+            emptyHint={tr("lan.emptyHint")}
+          />
 
-              <div className="lan-bg-toggle-row">
-                <div className="lan-bg-toggle-copy">
-                  <div className="lan-bg-toggle-title">{tr("lan.backgroundSyncTitle")}</div>
-                  <div className="lan-bg-toggle-hint">{tr("lan.backgroundSyncHint")}</div>
-                </div>
-                <Toggle
-                  on={allowBackground}
-                  disabled={savingConfig}
-                  onChange={(on) => void handleToggleBackground(on)}
-                  label={tr("lan.backgroundSyncTitle")}
-                />
-              </div>
-            </section>
+          {activeSession && (
+            <LanActionDock
+              lan={lan}
+              peer={activeSession.peer}
+              loggedIn={Boolean(user)}
+              favoritesUnknown={favoritesUnknown}
+              onRefreshAccount={() => void syncAccount().catch(() => {})}
+              onMenu={() => setMenuPeer(activeSession.peer)}
+              toast={toast}
+            />
+          )}
+        </div>
 
-            {/* On mobile, surface the connected action panel right below identity when active */}
-            {isMobile && connectedActionCard}
-
-            {/* 2. Live Peer List */}
-            <section className="lan-card" aria-label={tr("lan.sectionNearby")}>
-              <div className="lan-section-head">
-                <h3 className="lan-section-title">{tr("lan.sectionNearby")}</h3>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setFallbackOpen((prev) => !prev)}
-                  className="lan-btn-compact"
-                >
-                  {tr("lan.cannotFindDevice")}
-                </Button>
-              </div>
-
-              {onlinePeers.length === 0 && offlinePairedPeers.length === 0 ? (
-                <div className="lan-empty-box">
-                  <div className="lan-empty-text">{tr("lan.emptyHint")}</div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => setFallbackOpen(true)}
-                    className="lan-btn-compact"
-                  >
-                    {tr("lan.qrAndManual")}
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  {onlinePeers.length > 0 ? (
-                    <div className="lan-peer-list">{onlinePeers.map(renderPeerRow)}</div>
-                  ) : (
-                    <div className="lan-empty-box">
-                      <div className="lan-empty-text">{tr("lan.emptyHint")}</div>
-                    </div>
-                  )}
-
-                  {offlinePairedPeers.length > 0 && (
-                    <div className="flex flex-col gap-2 pt-2 border-t border-[var(--ios-edge)]">
-                      <h3 className="lan-section-title">{tr("lan.sectionPairedOffline")}</h3>
-                      <div className="lan-peer-list">{offlinePairedPeers.map(renderPeerRow)}</div>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-          </div>
-
-          <div className="lan-col">
-            {!isMobile && connectedActionCard}
-            {(fallbackOpen || (!isMobile && !lan.activeSession)) && fallbackCard}
+        <div className="ios-setting-group lan-bg-group">
+          <div className="lan-bg-row">
+            <div className="lan-bg-copy">
+              <div className="lan-bg-title">{tr("lan.backgroundSyncTitle")}</div>
+              <div className="lan-bg-hint">{tr("lan.backgroundSyncHint")}</div>
+            </div>
+            <Toggle
+              on={allowBackground}
+              disabled={savingConfig}
+              onChange={(on) => void handleToggleBackground(on)}
+              label={tr("lan.backgroundSyncTitle")}
+            />
           </div>
         </div>
       </div>
@@ -1292,7 +632,33 @@ export default function LanInterconnect({
 
   const subOverlays = (
     <>
-      {/* Outgoing 4-digit SAS Modal */}
+      <LanFallbackSheet
+        open={open && fallbackOpen}
+        onClose={() => setFallbackOpen(false)}
+        sessionInfo={lan.sessionInfo}
+        busy={lan.busy}
+        onManualConnect={handleManualConnect}
+        onPickImage={handleQrImagePick}
+        onScanCamera={isMobile ? () => { setFallbackOpen(false); setCameraScanOpen(true); } : undefined}
+        onCopyAddress={() => void handleCopyAddress()}
+      />
+
+      <LanPeerMenu
+        peer={open ? menuPeer : null}
+        connected={menuConnected}
+        busy={lan.busy || unpairBusy}
+        onClose={() => setMenuPeer(null)}
+        onDisconnect={() => {
+          setMenuPeer(null);
+          void lan.disconnect();
+        }}
+        onUnpair={() => {
+          if (menuPeer?.pairId) setUnpairTarget({ pairId: menuPeer.pairId, name: menuPeer.name });
+          setMenuPeer(null);
+        }}
+      />
+
+      {/* Outgoing 4-digit SAS */}
       <Modal
         open={open && lan.outgoingSas !== null}
         onClose={() => void lan.cancelConnect()}
@@ -1312,11 +678,7 @@ export default function LanInterconnect({
               <div className="lan-sas-hint">{tr("lan.verifyCodeHint")}</div>
               <Loader label={tr("lan.waitingConfirmation")} />
               <div className="lan-sas-actions">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => void lan.cancelConnect()}
-                >
+                <Button type="button" variant="secondary" onClick={() => void lan.cancelConnect()}>
                   {tr("lan.cancel")}
                 </Button>
               </div>
@@ -1325,7 +687,7 @@ export default function LanInterconnect({
         )}
       </Modal>
 
-      {/* Incoming Pairing Request + 4-digit SAS Modal */}
+      {/* Incoming pairing request + 4-digit SAS */}
       <Modal
         open={open && lan.incomingRequest !== null}
         onClose={() => { if (!respondingIncoming) void handleRespondIncoming(false); }}
@@ -1343,7 +705,7 @@ export default function LanInterconnect({
             <div className="lan-sas-body">
               <div className="flex items-center justify-center gap-2">
                 <span className="lan-badge">{deviceKindLabel(lan.incomingRequest.fromKind)}</span>
-                <span className="text-[12.5px] text-mut font-mono">{lan.incomingRequest.ip}</span>
+                <span className="text-[12.5px] text-mut tabular-nums">{lan.incomingRequest.ip}</span>
               </div>
               <div className="lan-sas-label">{tr("lan.verifyCode")}</div>
               <div className="lan-sas-code">{formatSasCode(lan.incomingRequest.sas)}</div>
@@ -1379,7 +741,7 @@ export default function LanInterconnect({
         )}
       </Modal>
 
-      {/* Legacy v1 TV 4-digit PIN Modal */}
+      {/* Legacy v1 TV 4-digit PIN */}
       <Modal
         open={open && legacyPinPeer !== null}
         onClose={() => setLegacyPinPeer(null)}
@@ -1408,11 +770,7 @@ export default function LanInterconnect({
                 autoFocus
               />
               <div className="lan-sas-actions">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setLegacyPinPeer(null)}
-                >
+                <Button type="button" variant="secondary" onClick={() => setLegacyPinPeer(null)}>
                   {tr("lan.cancel")}
                 </Button>
                 <Button
@@ -1428,7 +786,6 @@ export default function LanInterconnect({
         )}
       </Modal>
 
-      {/* Unpair Confirmation Dialog */}
       <ConfirmDialog
         open={open && unpairTarget !== null}
         onClose={() => { if (!unpairBusy) setUnpairTarget(null); }}
@@ -1452,7 +809,6 @@ export default function LanInterconnect({
         }}
       />
 
-      {/* Mobile Camera QR Scanner delegation */}
       {open && isMobile && cameraScanOpen && (
         <Suspense fallback={null}>
           <TvQrSyncModal
@@ -1461,10 +817,7 @@ export default function LanInterconnect({
             onClose={() => setCameraScanOpen(false)}
             onLanTarget={(raw) => {
               setCameraScanOpen(false);
-              void lan.connectManualOrQr(raw).then((res) => {
-                if (res.status === "rejected") toast(tr("lan.connectRejected"), "info");
-                else if (res.status === "timeout") toast(tr("lan.connectTimeout"), "info");
-              }).catch(() => {});
+              void lan.connectManualOrQr(raw).then((res) => reportConnect(res.status)).catch(() => {});
             }}
             onSuccess={() => {
               notifyLanSourceChanged();

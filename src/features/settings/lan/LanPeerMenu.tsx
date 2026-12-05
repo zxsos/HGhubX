@@ -1,0 +1,57 @@
+import { isMobile } from "../../../shared/api/api";
+import { tr } from "../../../shared/i18n";
+import type { LanDiscoveredPeer } from "../../../shared/lan/types";
+import { Button } from "../../../shared/ui/ios/controls";
+import { DialogHeader, Modal, Sheet } from "../../../shared/ui/ui";
+import { deviceKindLabel, LanDeviceKindIcon } from "../LanHandoffModal";
+
+export type LanPeerMenuProps = {
+  peer: LanDiscoveredPeer | null;
+  connected: boolean;
+  busy: boolean;
+  onClose: () => void;
+  onDisconnect: () => void;
+  onUnpair: () => void;
+};
+
+/** Secondary actions for one device (long-press, right-click or the dock's ⋯): disconnect and unpair. */
+export default function LanPeerMenu({ peer, connected, busy, onClose, onDisconnect, onUnpair }: LanPeerMenuProps) {
+  const open = peer !== null;
+  const content = peer ? (
+    <div className="lan-peer-menu">
+      <DialogHeader
+        title={peer.name}
+        onClose={onClose}
+        leading={(
+          <span className="lan-list-orb" aria-hidden="true">
+            <LanDeviceKindIcon kind={peer.kind} size={18} />
+          </span>
+        )}
+      />
+      <div className="lan-peer-menu-body">
+        <p className="lan-peer-menu-meta">
+          {[
+            deviceKindLabel(peer.kind),
+            connected ? tr("lan.statusConnected") : peer.paired ? tr("lan.statusPaired") : tr("lan.statusUnpaired"),
+            peer.protocolVersion === 1 ? tr("lan.legacyTv") : "",
+          ].filter(Boolean).join(" · ")}
+        </p>
+        {connected && (
+          <Button type="button" variant="secondary" disabled={busy} onClick={onDisconnect} className="lan-action-btn w-full">
+            {tr("lan.disconnect")}
+          </Button>
+        )}
+        {peer.paired && peer.pairId && (
+          <Button type="button" disabled={busy} onClick={onUnpair} className="lan-btn-danger-ghost lan-action-btn w-full">
+            {tr("lan.unpair")}
+          </Button>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  if (isMobile) {
+    return <Sheet open={open} onClose={onClose} label={peer?.name || tr("lan.moreActions")}>{content}</Sheet>;
+  }
+  return <Modal open={open} onClose={onClose} label={peer?.name || tr("lan.moreActions")} width={360}>{content}</Modal>;
+}
