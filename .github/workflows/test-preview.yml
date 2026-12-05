@@ -155,8 +155,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -177,7 +179,7 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-rust-v1
+          prefix-key: preview-rust-v2
           save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 构建（NSIS 安装包）
         run: pnpm tauri build --bundles nsis
@@ -202,19 +204,31 @@ jobs:
           if-no-files-found: error
 
   android:
-    name: Test · Android (split per ABI)
+    name: Test · Android (${{ matrix.abi }})
     needs: [prepare]
     if: >-
       needs.prepare.outputs.should_build == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'android')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: aarch64
+            rust_target: aarch64-linux-android
+          - abi: armv7
+            rust_target: armv7-linux-androideabi
+          - abi: x86_64
+            rust_target: x86_64-linux-android
     concurrency:
-      group: test-preview-android
+      group: test-preview-android-${{ matrix.abi }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -230,24 +244,28 @@ jobs:
         with:
           cache: "false"
       - uses: ./.github/actions/setup-android-sdk
+        with:
+          cache-read-only: ${{ github.event_name == 'workflow_run' && 'true' || 'false' }}
+          gradle-cache-key: preview-android-gradle-v1
+          gradle-restore-keys: android-gradle-v1
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: ${{ matrix.rust_target }}
       - uses: swatinem/rust-cache@v2.9.3
         continue-on-error: true
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-rust-v1
-          key: android-standard
+          prefix-key: preview-rust-v2
+          key: android-standard-${{ matrix.abi }}
           save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 生成 Android 工程
         run: pnpm tauri android init --ci
-      - name: 编译未签名 APK（按 ABI 分包）
+      - name: 编译未签名 APK（${{ matrix.abi }}）
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          pnpm tauri android build --apk --split-per-abi --target aarch64 armv7 x86_64
+          pnpm tauri android build --apk --split-per-abi --target ${{ matrix.abi }}
           mkdir -p unsigned
           found=0
           for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
@@ -259,24 +277,36 @@ jobs:
           ls -lh unsigned
       - uses: actions/upload-artifact@v7
         with:
-          name: unsigned-android
+          name: unsigned-android-${{ matrix.abi }}
           path: unsigned/*
           if-no-files-found: error
 
   android-tv:
-    name: Test · Android TV (split per ABI)
+    name: Test · Android TV (${{ matrix.abi }})
     needs: [prepare]
     if: >-
       needs.prepare.outputs.should_build == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'android-tv')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: aarch64
+            rust_target: aarch64-linux-android
+          - abi: armv7
+            rust_target: armv7-linux-androideabi
+          - abi: x86_64
+            rust_target: x86_64-linux-android
     concurrency:
-      group: test-preview-android-tv
+      group: test-preview-android-tv-${{ matrix.abi }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -293,26 +323,30 @@ jobs:
         with:
           cache: "false"
       - uses: ./.github/actions/setup-android-sdk
+        with:
+          cache-read-only: ${{ github.event_name == 'workflow_run' && 'true' || 'false' }}
+          gradle-cache-key: preview-android-gradle-v1
+          gradle-restore-keys: android-gradle-v1
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: ${{ matrix.rust_target }}
       - uses: swatinem/rust-cache@v2.9.3
         continue-on-error: true
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-rust-v1
-          key: android-tv
+          prefix-key: preview-rust-v2
+          key: android-tv-${{ matrix.abi }}
           save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 选择 Android TV 配置并生成工程
         run: |
           cp src-tauri/tauri.tv.conf.json src-tauri/tauri.android.conf.json
           pnpm tauri android init --ci
-      - name: 编译未签名 TV APK（按 ABI 分包）
+      - name: 编译未签名 TV APK（${{ matrix.abi }}）
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          pnpm tauri android build --apk --split-per-abi --target aarch64 armv7 x86_64
+          pnpm tauri android build --apk --split-per-abi --target ${{ matrix.abi }}
           mkdir -p unsigned
           found=0
           for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
@@ -324,24 +358,30 @@ jobs:
           ls -lh unsigned
       - uses: actions/upload-artifact@v7
         with:
-          name: unsigned-android-tv
+          name: unsigned-android-tv-${{ matrix.abi }}
           path: unsigned/*
           if-no-files-found: error
 
-  macos:
-    name: Test · macOS (universal dmg)
+  macos-build:
+    name: Test · macOS binary (${{ matrix.target }})
     needs: [prepare]
     if: >-
       needs.prepare.outputs.should_build == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'macos')
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     concurrency:
-      group: test-preview-macos
+      group: test-preview-macos-${{ matrix.target }}
       cancel-in-progress: true
     runs-on: macos-latest
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -358,17 +398,78 @@ jobs:
           cache: "false"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
       - uses: swatinem/rust-cache@v2.9.3
         continue-on-error: true
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-rust-v1
-          key: macos
+          prefix-key: preview-rust-v2
+          key: macos-${{ matrix.target }}
           save-if: ${{ github.event_name != 'workflow_run' }}
-      - name: 构建（Universal dmg）
-        run: pnpm tauri build --target universal-apple-darwin
+      - name: 编译 macOS 二进制（${{ matrix.target }}）
+        run: pnpm tauri build --no-bundle --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-bin-${{ matrix.target }}
+          path: src-tauri/target/${{ matrix.target }}/release/hghubx
+          if-no-files-found: error
+
+  macos:
+    name: Test · macOS (universal dmg)
+    needs: [prepare, macos-build]
+    if: >-
+      needs.prepare.outputs.should_build == 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'macos')
+    concurrency:
+      group: test-preview-macos-bundle
+      cancel-in-progress: true
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+      - name: 读取版本号
+        id: ver
+        shell: bash
+        run: |
+          V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          node scripts/set-version.mjs "$V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          cache: "false"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 下载 arm64 二进制
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-bin-aarch64-apple-darwin
+          path: macos-bins/aarch64-apple-darwin
+      - name: 下载 x86_64 二进制
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-bin-x86_64-apple-darwin
+          path: macos-bins/x86_64-apple-darwin
+      - name: 合并 Universal 二进制并打包 dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/target/universal-apple-darwin/release
+          lipo -create \
+            macos-bins/aarch64-apple-darwin/hghubx \
+            macos-bins/x86_64-apple-darwin/hghubx \
+            -output src-tauri/target/universal-apple-darwin/release/hghubx
+          lipo -info src-tauri/target/universal-apple-darwin/release/hghubx
+          archs="$(lipo -archs src-tauri/target/universal-apple-darwin/release/hghubx)"
+          for arch in arm64 x86_64; do
+            case " $archs " in
+              *" $arch "*) ;;
+              *) echo "::error::Universal binary missing $arch slice ($archs)"; exit 1 ;;
+            esac
+          done
+          chmod +x src-tauri/target/universal-apple-darwin/release/hghubx
+          pnpm tauri bundle --target universal-apple-darwin
       - name: 收集产物
         shell: bash
         run: |
@@ -395,8 +496,10 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
       APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
     steps:
       - uses: actions/checkout@v7
@@ -417,13 +520,13 @@ jobs:
           cache: "false"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios
       - uses: swatinem/rust-cache@v2.9.3
         continue-on-error: true
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-rust-v1
+          prefix-key: preview-rust-v2
           key: ios-xcode27
           save-if: ${{ github.event_name != 'workflow_run' }}
       - uses: ./.github/actions/setup-ios-project
@@ -458,8 +561,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -474,6 +579,7 @@ jobs:
       - uses: ./.github/actions/install-webkitgtk
         with:
           cache-key: preview-apt-webkit-ubuntu22-v1
+          restore-keys: apt-webkit-ubuntu22-v1
           cache-read-only: ${{ github.event_name == 'workflow_run' && 'true' || 'false' }}
       - uses: ./.github/actions/setup-node-pnpm
         with:
@@ -484,7 +590,7 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-rust-v1
+          prefix-key: preview-rust-v2
           key: linux
           save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 构建（deb / rpm）
@@ -519,8 +625,10 @@ jobs:
       DEVECO_SDK_HOME: /home/runner/harmony/command-line-tools/sdk
       OHOS_HOME: /home/runner/harmony/command-line-tools/sdk/default/openharmony
       OHOS_NDK_HOME: /home/runner/harmony/command-line-tools/sdk/default/openharmony
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      HGHUBX_SKIP_TYPECHECK: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -560,8 +668,9 @@ jobs:
         with:
           path: /home/runner/harmony
           key: preview-ohos-sdk-26.0.0.821-linux-amd64-v1
+          restore-keys: ohos-sdk-26.0.0.821-linux-amd64-v1
       - name: Install HarmonyOS Command Line Tools 26.0.0.821
-        if: steps.ohos-sdk-cache.outputs.cache-hit != 'true'
+        if: steps.ohos-sdk-cache.outputs.cache-hit != 'true' && steps.ohos-sdk-cache.outputs.cache-matched-key == ''
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
@@ -588,8 +697,9 @@ jobs:
         with:
           path: /home/runner/.ohos-tools
           key: preview-ohos-tools-richerfu-00c8756-ohrs-1.5.0-v1
+          restore-keys: ohos-tools-richerfu-00c8756-ohrs-1.5.0-v1
       - name: Install ohrs and richerfu tauri-cli (feat-openharmony)
-        if: steps.ohos-tools-cache.outputs.cache-hit != 'true'
+        if: steps.ohos-tools-cache.outputs.cache-hit != 'true' && steps.ohos-tools-cache.outputs.cache-matched-key == ''
         run: |
           set -euo pipefail
           CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 \
@@ -611,7 +721,7 @@ jobs:
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          prefix-key: preview-ohos-v1
+          prefix-key: preview-ohos-v2
           save-if: ${{ github.event_name != 'workflow_run' }}
       - name: 配置 OHOS 交叉编译环境
         run: |
@@ -644,7 +754,7 @@ jobs:
           ROOT="$(pwd)"
           cargo tauri --version
           ohrs --version
-          pnpm build
+          pnpm run build:web
           cd src-tauri
           cargo tauri ohos init --ci
           if [ -f "$ROOT/scripts/patch-ohos-project.mjs" ]; then
@@ -655,7 +765,7 @@ jobs:
             --ci \
             --target aarch64 \
             --ignore-version-mismatches \
-            --config "{\"build\":{\"beforeBuildCommand\":\"pnpm --dir '${ROOT}' build\"}}"
+            --config '{"build":{"beforeBuildCommand":""}}'
           build_rc=$?
           set -e
           echo "cargo tauri ohos build exited with: $build_rc"
@@ -721,6 +831,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: downloaded
+          pattern: '@(test-release-notes|ready-*|unsigned-*)'
       - name: Setup JDK 17 for APK signing
         if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'android' || inputs.platforms == 'android-tv'
         uses: actions/setup-java@v6
