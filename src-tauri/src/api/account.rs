@@ -47,6 +47,8 @@ pub async fn api_login(
     expected_user_id: Option<i64>,
     expected_origin: Option<String>,
     credential_origin: Option<String>,
+    fields: crate::source::auth::AuthFieldMap,
+    challenges: crate::source::auth::AuthFieldMap,
 ) -> Result<Value, String> {
     crate::net::refresh_client();
     let (origin, revision) = match (expected_user_id, expected_origin.as_deref(), credential_origin.as_deref()) {
@@ -58,21 +60,12 @@ pub async fn api_login(
         }
         _ => return Err("自动重新登录缺少账号或线路信息".into()),
     };
-    let data = crate::source::invoke_active(
-        "login",
-        json!({ "username": username, "password": password }),
-        None,
-        Some(origin.clone()),
-    )
-    .await?;
+    let payload = crate::source::auth::build_active_auth_payload("login", &username, &password, None, fields, challenges)?;
+    let data = crate::source::invoke_active("login", payload, None, Some(origin.clone())).await?;
     if base() != origin {
         return Err("登录期间线路已变化，请重新登录".into());
     }
-    let token = data
-        .get("token")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "登录返回缺少 token".to_string())?
-        .to_string();
+    let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "登录返回缺少 token".to_string())?.to_string();
     let account = normalize_account(data, &origin)?;
     state.session.commit_login(revision, &origin, expected_user_id, token, account["user"].clone())?;
     Ok(account)
@@ -84,21 +77,14 @@ pub async fn api_register(
     username: String,
     password: String,
     email: String,
+    fields: crate::source::auth::AuthFieldMap,
+    challenges: crate::source::auth::AuthFieldMap,
 ) -> Result<Value, String> {
     let origin = base();
     let revision = state.session.revision();
-    let data = crate::source::invoke_active(
-        "register",
-        json!({ "username": username, "password": password, "email": email }),
-        None,
-        Some(origin.clone()),
-    )
-    .await?;
-    let token = data
-        .get("token")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "注册返回缺少 token".to_string())?
-        .to_string();
+    let payload = crate::source::auth::build_active_auth_payload("register", &username, &password, Some(&email), fields, challenges)?;
+    let data = crate::source::invoke_active("register", payload, None, Some(origin.clone())).await?;
+    let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "注册返回缺少 token".to_string())?.to_string();
     let account = normalize_account(data, &origin)?;
     let user = account["user"].clone();
     if base() != origin {

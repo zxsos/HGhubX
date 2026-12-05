@@ -1,5 +1,6 @@
 //! Sandboxed video-source plugin runtime, Ed25519 verification, share-code codec, and atomic store.
 
+pub(crate) mod auth;
 pub(crate) mod commands;
 pub(crate) mod file_import;
 pub(crate) mod lan_push;

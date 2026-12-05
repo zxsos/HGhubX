@@ -158,8 +158,69 @@ struct HostHttpResponse {
     url: String,
     headers: HashMap<String, String>,
     text: String,
+    body_base64: Option<String>,
 }
 
+fn parse_fetch_response_type(value: Option<&Value>) -> Result<bool, String> {
+    match value {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(s)) if s == "text" => Ok(false),
+        Some(Value::String(s)) if s == "base64" => Ok(true),
+        _ => Err("fetch responseType 仅支持 text 或 base64".into()),
+    }
+}
+
+async fn decode_host_http_response(
+    mut resp: reqwest::Response,
+    final_url: String,
+    max_response_bytes: usize,
+    as_base64: bool,
+) -> Result<HostHttpResponse, String> {
+    let status = resp.status().as_u16();
+    let mut resp_headers = HashMap::with_capacity(resp.headers().len());
+    for (k, v) in resp.headers() {
+        let name = k.as_str().to_ascii_lowercase();
+        if name == "set-cookie" {
+            continue;
+        }
+        if let Ok(val) = v.to_str() {
+            resp_headers.insert(name, val.to_string());
+        }
+    }
+
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(max_response_bytes))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| crate::net::err_text(&e))? {
+        if bytes.len() + chunk.len() > max_response_bytes {
+            return Err(format!("响应体超出上限（{} KB）", max_response_bytes / 1024));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    let (text, body_base64) = if as_base64 {
+        (String::new(), Some(B64_STD.encode(&bytes)))
+    } else {
+        let text = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        (text, None)
+    };
+    Ok(HostHttpResponse {
+        ok: (200..300).contains(&status),
+        status,
+        url: final_url,
+        headers: resp_headers,
+        text,
+        body_base64,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn host_http_request_raw(
     method: &str,
     raw_url: &str,
@@ -168,6 +229,7 @@ async fn host_http_request_raw(
     allowed_origins: Option<&[String]>,
     max_response_bytes: usize,
     timeout_secs: u64,
+    as_base64: bool,
 ) -> Result<HostHttpResponse, String> {
     let method_upper = method.trim().to_ascii_uppercase();
     if !matches!(method_upper.as_str(), "GET" | "POST" | "HEAD" | "PUT" | "DELETE") {
@@ -205,7 +267,7 @@ async fn host_http_request_raw(
         }
         let proxy_active = crate::net::proxy_active(&current);
         let use_public_dns = !proxy_active && crate::net::prefers_public_dns(&host);
-        let mut resp = match send_host_attempt(
+        let resp = match send_host_attempt(
             &method_upper,
             &current,
             headers,
@@ -285,40 +347,7 @@ async fn host_http_request_raw(
             continue;
         }
 
-        let mut resp_headers = HashMap::with_capacity(resp.headers().len());
-        for (k, v) in resp.headers() {
-            let name = k.as_str().to_ascii_lowercase();
-            if name == "set-cookie" {
-                continue;
-            }
-            if let Ok(val) = v.to_str() {
-                resp_headers.insert(name, val.to_string());
-            }
-        }
-
-        let initial_cap = resp
-            .content_length()
-            .and_then(|n| usize::try_from(n).ok())
-            .map(|n| n.min(max_response_bytes))
-            .unwrap_or(0);
-        let mut bytes = Vec::with_capacity(initial_cap);
-        while let Some(chunk) = resp.chunk().await.map_err(|e| crate::net::err_text(&e))? {
-            if bytes.len() + chunk.len() > max_response_bytes {
-                return Err(format!("响应体超出上限（{} KB）", max_response_bytes / 1024));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let text = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-        };
-        return Ok(HostHttpResponse {
-            ok: (200..300).contains(&status),
-            status,
-            url: current.into(),
-            headers: resp_headers,
-            text,
-        });
+        return decode_host_http_response(resp, current.into(), max_response_bytes, as_base64).await;
     }
     Err("重定向异常终止".into())
 }
@@ -341,6 +370,7 @@ pub(crate) async fn host_http_request(
         allowed_origins,
         max_response_bytes,
         timeout_secs,
+        false,
     )
     .await?;
     let mut resp_headers = serde_json::Map::with_capacity(resp.headers.len());
@@ -476,6 +506,10 @@ fn make_fetch_fn<'js>(
             let method = parsed.get("method").and_then(Value::as_str).unwrap_or("GET");
             let body = parsed.get("body").and_then(Value::as_str);
             let timeout_ms = parsed.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000);
+            let as_base64 = match parse_fetch_response_type(parsed.get("responseType")) {
+                Ok(flag) => flag,
+                Err(e) => return host_error_obj(&ctx, e),
+            };
             let mut headers = HashMap::new();
             if let Some(obj) = parsed.get("headers").and_then(Value::as_object) {
                 for (k, v) in obj {
@@ -493,6 +527,7 @@ fn make_fetch_fn<'js>(
                 Some(origins),
                 MAX_RESPONSE_BYTES,
                 (timeout_ms / 1000).max(2),
+                as_base64,
             );
             let result = fetch_handle.block_on(async {
                 if check_only {
@@ -517,6 +552,9 @@ fn make_fetch_fn<'js>(
                     }
                     obj.set("headers", hdrs)?;
                     obj.set("text", resp.text)?;
+                    if let Some(b64) = resp.body_base64 {
+                        obj.set("bodyBase64", b64)?;
+                    }
                     Ok(obj.into_value())
                 }
                 Err(e) => host_error_obj(&ctx, e),
@@ -1189,4 +1227,47 @@ async fn invoke_source_in_scope(
     })
     .await
     .map_err(|e| format!("视频源沙箱线程异常：{e}"))?
+}
+
+#[cfg(test)]
+mod fetch_base64_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn host_fetch_base64_encodes_raw_binary_bytes() {
+        let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe];
+        let server_bytes = png_bytes.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = sock.read(&mut req_buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                server_bytes.len()
+            );
+            sock.write_all(header.as_bytes()).await.unwrap();
+            sock.write_all(&server_bytes).await.unwrap();
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client.get(format!("http://{addr}/captcha.png")).send().await.unwrap();
+        let out = decode_host_http_response(resp, format!("http://{addr}/captcha.png"), MAX_RESPONSE_BYTES, true)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(out.ok);
+        assert_eq!(out.status, 200);
+        assert_eq!(out.text, "");
+        let b64 = out.body_base64.expect("base64 mode should populate body_base64");
+        assert_eq!(B64_STD.decode(b64.as_bytes()).unwrap(), png_bytes);
+        assert_eq!(parse_fetch_response_type(None).unwrap(), false);
+        assert_eq!(parse_fetch_response_type(Some(&json!("text"))).unwrap(), false);
+        assert_eq!(parse_fetch_response_type(Some(&json!("base64"))).unwrap(), true);
+        assert!(parse_fetch_response_type(Some(&json!("arraybuffer"))).is_err());
+    }
 }
