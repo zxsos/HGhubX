@@ -497,7 +497,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                 <div className="hg-upd-strip-title">{tr("已取消下载。")}</div>
               </div>
             </div>
-          ) : !info.asset && !desktopSupported ? (
+          ) : !info.asset && !desktopSupported && !desktopPending ? (
             <div className="hg-upd-strip">
               <span className="hg-upd-strip-icon" aria-hidden="true"><IInfo size={16} /></span>
               <div className="hg-upd-strip-copy">

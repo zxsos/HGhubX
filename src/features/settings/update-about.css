@@ -78,20 +78,15 @@ html.theme-light {
 .hg-upd-prompt {
   position: relative;
   border: 1px solid var(--ios-edge);
+  border-color: color-mix(in srgb, var(--p-primary) 28%, var(--ios-edge));
   border-radius: var(--r-md);
   box-shadow: var(--upd-shadow-card);
   overflow: hidden;
   color: var(--p-on);
 }
 
-.hg-upd-prompt::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3.5px;
-  background: var(--p-primary);
+html[data-desktop-fs="true"] .hg-upd-prompt {
+  display: none;
 }
 
 .hg-upd-prompt-desktop {
@@ -101,7 +96,7 @@ html.theme-light {
   z-index: 180;
   width: 340px;
   max-width: calc(100vw - 32px);
-  padding: 13px 14px 13px 16px;
+  padding: 13px 14px;
   background: var(--p-s2);
   animation: hg-upd-float-in .22s ease both;
 }
@@ -140,7 +135,7 @@ html[data-ios-duo-bar-edge="left"] .hg-upd-prompt-mobile-wrap {
   pointer-events: auto;
   width: 100%;
   max-width: 440px;
-  padding: 11px 12px 11px 14px;
+  padding: 11px 12px;
   background: var(--p-s1);
   animation: hg-upd-float-down .22s ease both;
 }

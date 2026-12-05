@@ -53,7 +53,7 @@
   background: var(--p-bg);
   color: var(--p-on);
   outline: none;
-  animation: hg-about-subpage-in .32s var(--motion-spring-soft, cubic-bezier(.22, 1.28, .36, 1)) both;
+  animation: hg-about-subpage-in .2s var(--motion-glide, cubic-bezier(.22, 1, .36, 1)) both;
 }
 
 .hg-about-subpage.plat-android {
