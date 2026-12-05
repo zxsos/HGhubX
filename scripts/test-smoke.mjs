@@ -42,7 +42,45 @@ const tests = [
 ];
 
 const failed = [];
-for (const [name, script] of tests) {
+const args = process.argv.slice(2).filter((arg) => arg !== "--");
+let shardSpec = null;
+let listOnly = false;
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === "--list") {
+    listOnly = true;
+  } else if (arg === "--shard") {
+    shardSpec = args[++i] ?? "";
+  } else if (arg.startsWith("--shard=")) {
+    shardSpec = arg.slice("--shard=".length);
+  } else {
+    console.error(`Unknown argument: ${arg}`);
+    console.error("Usage: node scripts/test-smoke.mjs [--shard <index>/<total>] [--list]");
+    process.exit(2);
+  }
+}
+
+let selected = tests;
+let shardLabel = "";
+if (shardSpec !== null) {
+  const match = /^(\d+)\/(\d+)$/.exec(shardSpec);
+  const index = match ? Number(match[1]) : 0;
+  const total = match ? Number(match[2]) : 0;
+  if (!match || total < 1 || index < 1 || index > total || total > tests.length) {
+    console.error(`Invalid --shard value "${shardSpec}". Expected <1..N>/<N> with 1 <= N <= ${tests.length}.`);
+    process.exit(2);
+  }
+  selected = tests.filter((_entry, idx) => idx % total === index - 1);
+  shardLabel = `[${index}/${total}]`;
+}
+
+if (listOnly) {
+  console.log(`smoke${shardLabel}: ${selected.length}/${tests.length} fixtures: ${selected.map(([name]) => name).join(", ")}`);
+  process.exit(0);
+}
+
+console.log(`smoke${shardLabel}: running ${selected.length} of ${tests.length} fixtures`);
+for (const [name, script] of selected) {
   console.log(`\n=== ${name} ===`);
   const result = spawnSync(process.execPath, [resolve(root, script)], {
     cwd: root,
@@ -54,18 +92,18 @@ for (const [name, script] of tests) {
   if (result.error) {
     console.error(`FAIL ${name}: ${result.error.message}`);
     failed.push(name);
-    break;
+    continue;
   }
   if (result.status !== 0) {
     console.error(`FAIL ${name}: exit ${result.status ?? "signal"}${result.signal ? ` (${result.signal})` : ""}`);
     failed.push(name);
-    break;
+    continue;
   }
   console.log(`PASS ${name}`);
 }
 
 if (failed.length) {
-  console.error(`\nsmoke: ${failed.length} of ${tests.length} failed (${failed.join(", ")})`);
+  console.error(`\nsmoke${shardLabel}: ${failed.length} of ${selected.length} failed (${failed.join(", ")})`);
   process.exit(1);
 }
-console.log(`\nsmoke: ${tests.length}/${tests.length} passed`);
+console.log(`\nsmoke${shardLabel}: ${selected.length}/${selected.length} passed`);
