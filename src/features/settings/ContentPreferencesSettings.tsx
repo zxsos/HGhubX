@@ -1,7 +1,8 @@
 import { useId, useState } from "react";
+import { isMobile } from "../../shared/api/api";
 import { MAX_BLOCKED_TAGS, MAX_TAG_LENGTH, normalizeTag, useContentPreferences } from "../../shared/model/contentPreferences";
 import { Button, Form, Input } from "../../shared/ui/ios/controls";
-import { Modal, Toggle } from "../../shared/ui/ui";
+import { ConfirmDialog, Toggle } from "../../shared/ui/ui";
 import { IClose, IFilter, ITag } from "../../shared/ui/icons";
 import "../../styles/content-preferences.css";
 import { tr } from "../../shared/i18n";
@@ -45,11 +46,11 @@ export default function ContentPreferencesSettings() {
     <div className="content-preferences-settings">
       <Form className="space-y-2" onSubmit={event => { event.preventDefault(); add(); }}>
         <label className="block text-[13px] font-semibold text-on" htmlFor={`${errorId}-add`}>{tr("content.addBlockedTag")}</label>
-        <div className="flex flex-wrap gap-2">
+        <div className={isMobile ? "flex flex-wrap gap-2" : "flex items-stretch gap-2"}>
           <Input id={`${errorId}-add`} aria-label={tr("content.addBlockedTag")} value={value} onChange={event => { setValue(event.target.value); setError(""); }}
             placeholder={tr("content.enterFullTagNameEG")} autoComplete="off" maxLength={MAX_TAG_LENGTH} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
-            className="flex-1 w-full min-w-[160px]" />
-          <Button type="submit" variant="primary" className="min-h-11 px-4 rounded-(--r-ctl)">{tr("common.blockedTags")}</Button>
+            className={isMobile ? "flex-1 w-full min-w-[160px]" : "flex-1 min-w-[160px] !min-h-[38px]"} />
+          <Button type="submit" variant="primary" className={isMobile ? "min-h-11 px-4 rounded-(--r-ctl)" : "min-h-[38px] px-5 shrink-0 rounded-(--r-ctl) text-[13.5px] font-semibold"}>{tr("common.add")}</Button>
         </div>
         {error && <p id={errorId} role="alert" className="text-[13px] text-danger break-words">{error}</p>}
       </Form>
@@ -57,7 +58,7 @@ export default function ContentPreferencesSettings() {
         <div className="content-preference-library-heading">
           <h3 className="text-[13px] font-semibold text-on">{tr("content.blockedTagWithValue", preferences.blockedTags.length)}</h3>
           {preferences.blockedTags.length > 0 && (
-            <Button className="min-h-11 px-3 text-danger" onClick={() => setClearConfirm(true)}>{tr("content.clearTags")}</Button>
+            <Button className={isMobile ? "min-h-11 px-3 text-danger" : "min-h-9 px-3 text-[13px] font-medium text-danger"} onClick={() => setClearConfirm(true)}>{tr("content.clearTags")}</Button>
           )}
         </div>
         {preferences.blockedTags.length >= 8 && (
@@ -71,7 +72,13 @@ export default function ContentPreferencesSettings() {
             </li>)}
           </ul>
         ) : (
-          <p className="text-[13px] text-mut">{preferences.blockedTags.length ? tr("content.noMatchingBlockedTags") : tr("content.noBlockedTagsYetYouCan")}</p>
+          <p className="text-[13px] text-mut">
+            {preferences.blockedTags.length
+              ? tr("content.noMatchingBlockedTags")
+              : isMobile
+                ? tr("content.noBlockedTagsYetYouCan")
+                : `${tr("settings.noBlockedTags")} · ${tr("content.desktopTagHint")}`}
+          </p>
         )}
       </div>
       {message && <p role="status" aria-live="polite" className="text-[13px] text-primary break-words">{message}</p>}
@@ -79,16 +86,20 @@ export default function ContentPreferencesSettings() {
         <p>{storageError}</p><Button className="mt-2 min-h-11 px-3 text-on" onClick={() => setPaused(preferences.paused)}>{tr("content.retrySave")}</Button>
       </div>}
       <p className="text-[12px] text-mut leading-relaxed">{tr("content.matchesFullTagsLocallyOnlyFavorites")}</p>
-      <Modal open={clearConfirm} onClose={() => setClearConfirm(false)} label={tr("content.clearBlockedTags")}>
-        <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tr("content.clearBlockedTags")}</h2>
-          <p className="content-preference-confirm-copy mt-3 text-[14px] text-mut">{tr("content.clearAllBlockedTags", preferences.blockedTags.length)}</p>
-          <div className="mt-4 flex gap-3">
-            <Button variant="secondary" className="flex-1 min-h-11" onClick={() => setClearConfirm(false)}>{tr("common.cancel")}</Button>
-            <Button variant="danger" className="flex-1 min-h-11" onClick={() => { clearBlockedTags(); setQuery(""); setMessage(tr("content.clearedAllBlockedTags")); setClearConfirm(false); }}>{tr("common.clearAll")}</Button>
-          </div>
-        </div>
-      </Modal>
+      <ConfirmDialog
+        open={clearConfirm}
+        onClose={() => setClearConfirm(false)}
+        title={tr("content.clearBlockedTags")}
+        body={tr("content.clearAllBlockedTags", preferences.blockedTags.length)}
+        confirmLabel={tr("common.clearAll")}
+        danger
+        onConfirm={() => {
+          clearBlockedTags();
+          setQuery("");
+          setMessage(tr("content.clearedAllBlockedTags"));
+          setClearConfirm(false);
+        }}
+      />
     </div>
   </>;
 }

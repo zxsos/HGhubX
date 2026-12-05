@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api, isMobile, type ProxyMode, type ProxyProbe, type ProxyState } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
-import { IChevR, IClose, IEye, IEyeOff, ILink } from "../../shared/ui/icons";
+import { IChevR, IEye, IEyeOff, ILink } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
-import { Modal, Sheet } from "../../shared/ui/ui";
+import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { tr, N_, type MessageKey } from "../../shared/i18n";
 
 const MODES: ProxyMode[] = ["system", "custom", "off"];
@@ -117,21 +117,23 @@ export function ProxySettingsOverlay({
 
   const disabled = !ready || loading || !!busy;
   const body = <div className="flex flex-col min-h-0" style={{ maxHeight: isMobile ? "74dvh" : "min(78dvh, 640px)" }}>
-    <div className="shrink-0 flex items-center gap-3 px-4 pt-3 pb-2">
-      <span className="ios-setting-icon" aria-hidden="true"><ILink size={16} /></span>
-      <h2 className="flex-1 text-[16px] font-bold text-on">{tr("network.proxyAccess")}</h2>
-      <Button aria-label={tr("network.closeProxySettings")} disabled={!!busy} onClick={close} className="ios-icon-button"><IClose size={18} /></Button>
-    </div>
-    <form className="scroll-y px-4 pb-5 space-y-4" onSubmit={(event) => { event.preventDefault(); void run("save"); }}>
+    <DialogHeader
+      leading={<span className="ios-setting-icon" aria-hidden="true"><ILink size={16} /></span>}
+      title={tr("network.proxyAccess")}
+      onClose={close}
+      closeLabel={tr("network.closeProxySettings")}
+      closeDisabled={!!busy}
+    />
+    <form className="scroll-y px-5 pt-4 pb-5 space-y-4" onSubmit={(event) => { event.preventDefault(); void run("save"); }}>
       <p className="text-[13px] text-mut leading-relaxed">{tr("network.appliesToHghubxOnlyTestConnectivity")}</p>
       {loadError && <div role="alert" className="text-[13px] text-danger">
         {loadError}
-        <Button onClick={() => { void read(); }} disabled={loading} className="min-h-12 px-3 ml-1 text-primary">{tr("network.reload")}</Button>
+        <Button onClick={() => { void read(); }} disabled={loading} className="min-h-10 px-3 ml-1 text-primary">{tr("network.reload")}</Button>
       </div>}
       {loading && <p role="status" className="text-[13px] text-mut">{tr("network.readingProxySettings")}</p>}
       <SegmentedControl aria-label={tr("network.proxyMode")} activeIndex={MODES.indexOf(mode)}>
         {MODES.map(value => <Button key={value} disabled={disabled} aria-pressed={mode === value}
-          className="min-h-12" onClick={() => { setMode(value); change(); }}>{tr(LABELS[value])}</Button>)}
+          className={isMobile ? "min-h-12" : ""} onClick={() => { setMode(value); change(); }}>{tr(LABELS[value])}</Button>)}
       </SegmentedControl>
       {mode === "custom" && <div>
         <label htmlFor="proxy-address" className="block text-[14px] text-on mb-2">{tr("network.proxyUrl")}</label>
@@ -139,14 +141,22 @@ export function ProxySettingsOverlay({
           <Input id="proxy-address" aria-label={tr("network.proxyUrl")} type={visible ? "text" : "password"} value={url}
             disabled={disabled} autoComplete="off" autoCapitalize="none" spellCheck={false}
             placeholder="http://127.0.0.1:7890" aria-invalid={!!error} aria-describedby={`proxy-address-hint${error ? " proxy-form-error" : ""}`}
-            className="w-full min-h-12 min-w-0 text-[14px]" style={{ paddingRight: 56 }}
+            className={`w-full min-w-0 text-[14px] ${isMobile ? "min-h-12" : ""}`} style={{ paddingRight: isMobile ? 56 : 42 }}
             onChange={event => { setUrl(event.target.value); change(); }} />
-          <Button className="ios-icon-button absolute right-1 top-1/2 -translate-y-1/2 text-mut"
+          <Button
+            type="button"
+            className={
+              isMobile
+                ? "ios-icon-button absolute right-1 top-1/2 -translate-y-1/2 text-mut"
+                : "absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-8 h-8 min-w-8 min-h-8 rounded-lg border-0 bg-transparent shadow-none text-mut hover:bg-[var(--p-hover)] hover:text-on"
+            }
             onClick={() => setVisible(value => !value)} aria-label={visible ? tr("network.hideUrl") : tr("network.showUrl")} aria-pressed={visible}>
-            {visible ? <IEyeOff size={20} /> : <IEye size={20} />}
+            {visible ? <IEyeOff size={isMobile ? 20 : 16} /> : <IEye size={isMobile ? 20 : 16} />}
           </Button>
         </div>
-        <p id="proxy-address-hint" className="mt-2 text-[12px] text-mut leading-relaxed">{tr("network.supportsHttpHttpsAndSocksOn")}</p>
+        <p id="proxy-address-hint" className="mt-2 text-[12px] text-mut leading-relaxed">
+          {isMobile ? tr("network.supportsHttpHttpsAndSocksOn") : tr("settings.proxyDesktopHint")}
+        </p>
       </div>}
       {mode !== "custom" && <p className="text-[13px] text-mut leading-relaxed">{mode === "system" ? tr("network.usesSystemProxyAndEnvironmentVariables") : tr("network.connectsDirectlyIgnoringSystemProxyAnd")}</p>}
       {error && <p id="proxy-form-error" role="alert" className="text-[13px] text-danger break-words">{error}</p>}
@@ -154,15 +164,15 @@ export function ProxySettingsOverlay({
         {busy === "test" ? tr("network.testingCurrentDraft") : probe ? probe.ok ? tr("network.availableMs", probe.ms) : tr("network.connectionFailed", probe.error || (probe.status ? `HTTP ${probe.status}` : tr("network.pleaseCheckTheAddressAndNetwork"))) : tr("network.testingOnlyProbesTheCurrentDraft")}
       </div>
       <div className="flex gap-3">
-        <Button variant="secondary" disabled={disabled} onClick={() => { void run("test"); }} className="min-h-12 flex-1 px-3">{busy === "test" ? tr("network.testing") : tr("network.testConnection")}</Button>
-        <Button variant="primary" type="submit" disabled={disabled} className="min-h-12 flex-1 px-3">{busy === "save" ? tr("common.saving") : tr("network.saveProxy")}</Button>
+        <Button variant="secondary" disabled={disabled} onClick={() => { void run("test"); }} className={`${isMobile ? "min-h-12" : "min-h-10"} flex-1 px-3`}>{busy === "test" ? tr("network.testing") : tr("network.testConnection")}</Button>
+        <Button variant="primary" type="submit" disabled={disabled} className={`${isMobile ? "min-h-12" : "min-h-10"} flex-1 px-3`}>{busy === "save" ? tr("common.saving") : tr("network.saveProxy")}</Button>
       </div>
     </form>
   </div>;
 
   return isMobile
-    ? <Sheet open={open} onClose={close} label={tr("network.proxyAccess")}>{body}</Sheet>
-    : <Modal open={open} onClose={close} label={tr("network.proxyAccess")} width={460}>{body}</Modal>;
+    ? <Sheet open={open} onClose={close} label={tr("network.proxyAccess")} dismissible={!busy}>{body}</Sheet>
+    : <Modal open={open} onClose={close} label={tr("network.proxyAccess")} width={480} dismissible={!busy}>{body}</Modal>;
 }
 
 /** Uses the same shared controls as the line picker and keeps proxy credentials out of summaries/logs. */

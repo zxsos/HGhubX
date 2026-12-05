@@ -7,11 +7,11 @@ import { copyText } from "../../shared/lib/clipboard";
 import { checkAppUpdate, openAppUpdateDialog, useAppUpdate } from "../../shared/model/appUpdater";
 import { useStore } from "../../shared/model/store";
 import { useEdgeSwipeBack } from "../../shared/ui/hooks/useEdgeSwipeBack";
-import { IBack, IChevR, IClose, IInfo, ILink, ILockF, IRefresh, ISendF, Logo } from "../../shared/ui/icons";
+import { IBack, IChevR, IInfo, ILink, ILockF, IRefresh, ISendF, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { useDialogFocusTrap } from "../../shared/ui/ios/dialogFocus";
 import { Loader } from "../../shared/ui/ios/effects";
-import { Modal } from "../../shared/ui/ui";
+import { DialogHeader, Modal } from "../../shared/ui/ui";
 import "./about-view.css";
 
 const REPO_URL = "https://github.com/zxsos/HGhubX";
@@ -50,6 +50,15 @@ function ExternalGlyph() {
       <path d="M14 5h5v5" />
       <path d="M10 14 19 5" />
       <path d="M19 14v4a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 18V7.5A1.5 1.5 0 0 1 6.5 6h4" />
+    </svg>
+  );
+}
+
+function KeyboardGlyph() {
+  return (
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+      <path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17.5 10h.01M8 14h8" />
     </svg>
   );
 }
@@ -219,6 +228,26 @@ export default function AboutView({
       </div>
 
       <div className="hg-about-meta-card">
+        {!isMobile && (
+          <Button
+            type="button"
+            className="hg-about-meta-row"
+            onClick={() => {
+              onClose();
+              window.dispatchEvent(new Event("hg:open-shortcuts"));
+            }}
+          >
+            <span className="hg-about-meta-left">
+              <span className="hg-about-meta-icon"><KeyboardGlyph /></span>
+              <span>{tr("common.keyboardShortcuts")}</span>
+            </span>
+            <span className="hg-about-meta-right">
+              <kbd className="px-1.5 py-0.5 rounded bg-s3 border border-[var(--ios-edge)] text-[11px] font-mono text-mut">?</kbd>
+              <IChevR size={14} className="text-dim" />
+            </span>
+          </Button>
+        )}
+
         <Button
           className="hg-about-meta-row"
           onClick={() => void openExternal(ISSUES_URL, tr("common.linkCopied"))}
@@ -311,12 +340,7 @@ export default function AboutView({
   return (
     <Modal label={tr("settings.aboutHghubx")} open={open} onClose={onClose} width={456}>
       <div className="hg-about-modal">
-        <div className="hg-about-modal-topbar">
-          <h2 className="hg-about-modal-title">{tr("settings.aboutHghubx")}</h2>
-          <Button className="ios-icon-button" aria-label={tr("common.close")} onClick={onClose}>
-            <IClose size={18} />
-          </Button>
-        </div>
+        <DialogHeader title={tr("settings.aboutHghubx")} onClose={onClose} />
         <div className="hg-about-modal-body scroll-y">
           {brandCardContent}
         </div>
