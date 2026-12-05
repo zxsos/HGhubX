@@ -331,7 +331,7 @@ export function FeedPlayerShellChrome({
               className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
               {paused ? <IPlayF size={18} /> : <IPauseF size={17} />}
             </Button>
-            {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && nextEpisode && !playbackDisabled && (
+            {landscapeStage && kind === "video" && capabilities.detail.episodes && episodes.length > 1 && nextEpisode && !playbackDisabled && (
               <Button onClick={() => {
                 pickEp(nextEpisode.ep_num);
                 toast(tr("第 {0}集{1}", nextEpisode.ep_num, ` / ${episodes.length}`), "info", "playback-hint");

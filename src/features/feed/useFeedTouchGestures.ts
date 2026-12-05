@@ -74,12 +74,12 @@ export function useFeedTouchGestures({
   const barScrub = useRef(false);
   const [barPct, setBarPct] = useState<number | null>(null);
   const gesture = useRef<{
-    pointerId: number; x: number; y: number; startY: number; t: number; timer: number | null;
+    pointerId: number; x: number; y: number; clientX: number; clientY: number; startY: number; t: number; timer: number | null;
     mode: "idle" | "hold" | "scrub" | "pan"; base: number; width: number; playing: boolean;
     revealOnly: boolean;
     zone: GestureZone; hold: SpeedHold | null; rect: HoldRect; rotation: HoldRotation;
   } | null>(null);
-  const lastTapRef = useRef<{ timer: number; clean: boolean; idle: boolean; x: number; y: number; zone: GestureZone } | null>(null);
+  const lastTapRef = useRef<{ timer: number; clean: boolean; idle: boolean; x: number; y: number; clientX: number; clientY: number; zone: GestureZone } | null>(null);
   const clearTap = () => {
     window.clearTimeout(lastTapRef.current?.timer);
     lastTapRef.current = null;
@@ -146,7 +146,9 @@ export function useFeedTouchGestures({
     }
     if (!pointersRef.current.has(e.pointerId) && pointersRef.current.size >= 2) return;
     const el = e.currentTarget;
-    const rect = el.getBoundingClientRect();
+    // Measure the stationary rotated stage root so CSS enter-landscape rotation
+    // animations on [data-playback-surface] do not skew tap zones or proximity.
+    const rect = (rotated ? el.closest<HTMLElement>(".player-root") : null)?.getBoundingClientRect() ?? el.getBoundingClientRect();
     const rotation: HoldRotation = rotated ? 90 : 0;
     const point = getHoldPoint(e.clientX, e.clientY, rect, rotation);
     pointersRef.current.set(e.pointerId, { x: point.x, y: point.y });
@@ -181,7 +183,7 @@ export function useFeedTouchGestures({
     const zone = getGestureZone(point.x, point.width);
     const pointerId = e.pointerId;
     const g = {
-      pointerId, x: point.x, y: point.y, startY: point.y, t: Date.now(), base: videoRef.current?.el()?.currentTime ?? playbackClock.getSnapshot(), width,
+      pointerId, x: point.x, y: point.y, clientX: e.clientX, clientY: e.clientY, startY: point.y, t: Date.now(), base: videoRef.current?.el()?.currentTime ?? playbackClock.getSnapshot(), width,
       mode: "idle" as const,
       zone, hold: null as SpeedHold | null, rect, rotation,
       playing: videoRef.current?.el()?.paused === false,
@@ -209,7 +211,8 @@ export function useFeedTouchGestures({
 
   const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const g = gesture.current;
-    const point = getHoldPoint(e.clientX, e.clientY, g?.rect ?? e.currentTarget.getBoundingClientRect(), g?.rotation ?? (rotated ? 90 : 0));
+    const fallbackRect = (rotated ? e.currentTarget.closest<HTMLElement>(".player-root") : null)?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect();
+    const point = getHoldPoint(e.clientX, e.clientY, g?.rect ?? fallbackRect, g?.rotation ?? (rotated ? 90 : 0));
     if (pointersRef.current.has(e.pointerId)) {
       arm();
       pointersRef.current.set(e.pointerId, { x: point.x, y: point.y });
@@ -344,7 +347,7 @@ export function useFeedTouchGestures({
     if (!cancelled && g.mode === "idle" && Date.now() - g.t < HOLD_DELAY_MS) {
       const first = lastTapRef.current;
       clearTap();
-      if (first && first.zone === g.zone && Math.hypot(first.x - g.x, first.y - g.y) <= 48) {
+      if (first && first.zone === g.zone && Math.hypot(first.clientX - g.clientX, first.clientY - g.clientY) <= 48) {
         setClean(first.clean);
         if (fs) setIdle(first.idle);
         arm();
@@ -352,7 +355,7 @@ export function useFeedTouchGestures({
         else jump(g.zone);
       } else {
         lastTapRef.current = {
-          clean, idle, x: g.x, y: g.y, zone: g.zone,
+          clean, idle, x: g.x, y: g.y, clientX: g.clientX, clientY: g.clientY, zone: g.zone,
           timer: window.setTimeout(() => { lastTapRef.current = null; }, DOUBLE_TAP_MS),
         };
         if (!g.revealOnly) {
@@ -389,7 +392,19 @@ export function useFeedTouchGestures({
     };
     // Cancel in-flight touches when their player or geometry becomes stale.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, controlsLocked, showHoldGuide, playKey, playUrl, rotated, fs, holdEnabled]);
+  }, [active, controlsLocked, showHoldGuide, playKey, playUrl, rotated, fs]);
+
+  useEffect(() => {
+    if (holdEnabled) return;
+    const g = gesture.current;
+    if (!g) return;
+    window.clearTimeout(g.timer ?? undefined);
+    g.timer = null;
+    if (g.mode === "hold") {
+      gesture.current = null;
+      if (g.hold) stopHold();
+    }
+  }, [holdEnabled]);
 
   useEffect(() => { setLocked(null); }, [playKey, active]);
 
