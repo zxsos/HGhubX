@@ -7,6 +7,7 @@ import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
+import LanInterconnect, { LanInterconnectIcon } from "./LanInterconnect";
 import ContentPreferencesSettings from "./ContentPreferencesSettings";
 import SettingsSection from "./SettingsSection";
 import SettingsDisclosure from "./SettingsDisclosure";
@@ -27,7 +28,7 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -35,7 +36,6 @@ import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./s
 const LinePicker = lazy(() => import("./LinePicker"));
 const ProxySettings = lazy(() => import("./ProxySettings"));
 const SourceManager = lazy(() => import("./SourceManager"));
-const TvQrSyncModal = lazy(() => import("./TvQrSyncModal"));
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 
@@ -134,11 +134,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [lineOpen, setLineOpen] = useState(false);
   const [lineVisited, setLineVisited] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
-  const [qrOpen, setQrOpen] = useState(false);
+  const [lanOpen, setLanOpen] = useState(false);
   const [sourcesGroupVisited, setSourcesGroupVisited] = useState(false);
   const [networkGroupVisited, setNetworkGroupVisited] = useState(false);
   const sourceMounted = useDelayedUnmount(sourceOpen);
-  const qrMounted = useDelayedUnmount(qrOpen);
   useEffect(() => {
     if (lineOpen) setLineVisited(true);
   }, [lineOpen]);
@@ -264,8 +263,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     }).catch(() => setSourceHint(""));
   };
   const refreshPeers = () => {
-    if (!isMobile) return;
-    void api.tvPeerList().then((list) => setPairedCount(list.length)).catch(() => {});
+    void api.lanListPeers().then((list) => setPairedCount(list.length)).catch(() => {
+      void api.tvPeerList().then((list) => setPairedCount(list.length)).catch(() => {});
+    });
   };
   const readCache = () =>
     api.cacheStats().then((s) => { if (s && typeof s.usedBytes === "number") setCacheInfo(s); }).catch(() => {});
@@ -314,10 +314,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("settings.favoritesWatchHistoryItems", favs.length, history.length);
-  const sourceSummary = [
-    sourceHint || tr("common.notSet"),
-    isMobile && pairedCount > 0 ? tr("settings.paired", pairedCount) : "",
-  ].filter(Boolean).join(" · ");
+  const sourceSummary = sourceHint || tr("common.notSet");
+  const lanSummary = pairedCount > 0 ? tr("settings.paired", pairedCount) : undefined;
   const networkSummary = [
     capabilities.lines && lineBase ? hostOf(lineBase) : "",
     strictSecurityReady && !strictSecurity ? tr("settings.compatibilityMode") : "",
@@ -344,6 +342,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         controls: controlsSummary,
         content: contentSummary,
         sources: sourceSummary,
+        lan: lanSummary,
         network: networkSummary,
         storage: dataSummary,
         diagnostics: diagSummary,
@@ -354,7 +353,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume,
-      generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
+      generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
   const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
@@ -375,6 +374,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     controls: <ISettings size={16} />,
     content: <IFilter size={16} />,
     sources: <ILayers size={16} />,
+    lan: <LanInterconnectIcon size={16} />,
     network: <ILink size={16} />,
     storage: <IBroom size={16} />,
     diagnostics: <IFileText size={16} />,
@@ -669,7 +669,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <SourceManager embedded open={sourcesVisible} onClose={readSource} />
               </Suspense>
             ) : null
-          ) : <>
+          ) : (
             <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -678,17 +678,25 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-            {isMobile && (
-              <Button onClick={() => setQrOpen(true)} className="ios-settings-row text-left pressable">
-                <span className="ios-setting-icon"><IScan size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.connectTv")}</div>
-                  {pairedCount > 0 && <div className="text-[12px] text-mut">{tr("settings.paired", pairedCount)}</div>}
-                </div>
-                <IChevR size={15} className="text-mut" />
-              </Button>
-            )}
-          </>)}
+          ))}
+
+          {section("lan", lanSummary, wideDesktop ? (
+            <LanInterconnect
+              embedded
+              open={isGroupVisible("lan")}
+              onClose={refreshPeers}
+              onSourcesChanged={() => { readSource(); refreshPeers(); }}
+            />
+          ) : (
+            <Button onClick={() => setLanOpen(true)} className="ios-settings-row text-left pressable">
+              <span className="ios-setting-icon"><LanInterconnectIcon size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("lan.title")}</div>
+                {pairedCount > 0 && <div className="text-[12px] text-mut">{tr("settings.paired", pairedCount)}</div>}
+              </div>
+              <IChevR size={15} className="text-mut" />
+            </Button>
+          ))}
 
           {section("network", networkSummary, <>
             {capabilities.lines && (
@@ -961,7 +969,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       <ScrollEdgeButtons
         target={scrollRef}
         inset="page"
-        active={!about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !qrOpen && diagReport === null}
+        active={!about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
       />
 
       {capabilities.lines && (lineVisited || lineOpen) && (
@@ -974,10 +982,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />
         </Suspense>
       )}
-      {isMobile && qrMounted && (
-        <Suspense fallback={null}>
-          <TvQrSyncModal open={qrOpen} initialView={pairedCount > 0 ? "hub" : "scan"} onClose={() => { setQrOpen(false); readSource(); refreshPeers(); }} onSuccess={() => { readSource(); refreshPeers(); }} />
-        </Suspense>
+      {!wideDesktop && lanOpen && (
+        <LanInterconnect
+          open={lanOpen}
+          onClose={() => { setLanOpen(false); readSource(); refreshPeers(); }}
+          onSourcesChanged={() => { readSource(); refreshPeers(); }}
+        />
       )}
 
       <Modal label={tr("common.termsOfUseAndDisclaimer")} open={agreementOpen} onClose={() => setAgreementOpen(false)} width={680}>

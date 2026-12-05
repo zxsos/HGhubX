@@ -1,12 +1,32 @@
 import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
 import { Button } from "../shared/ui/ios/controls";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useLoginModal, useNavigation, usePlaybackChrome, useSourceState, type Page, type Tab } from "../shared/model/store";
+import { useAccount, useLoginModal, useNavigation, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
 import { closeQuickOverlay, openSourceSwitcher as requestOpenSourceSwitcher, useQuickOverlay } from "../shared/model/quickOverlays";
 import { ActiveSourcePill } from "../shared/ui/ActiveSourcePill";
-import { isMobile, platform, selfTest } from "../shared/api/api";
+import { api, APP_VERSION, isMobile, platform, selfTest } from "../shared/api/api";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { exportSourceOrganizationMap } from "../shared/lan/merge";
+import {
+  LAN_EVENTS,
+  type LanHandoffEvent,
+  type LanSourcesReceivedEvent,
+  type LanSyncPayload,
+  type LanSyncReceivedEvent,
+} from "../shared/lan/types";
+import { useContentPreferences } from "../shared/model/contentPreferences";
+import { autoLineEnabled } from "../shared/network/autoLine";
+import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
+import LanInterconnect, {
+  applyStandardLanSyncPayload,
+  defaultStandardDeviceName,
+  isLanInterconnectForegroundActive,
+  notifyLanSourceChanged,
+  standardDeviceKind,
+} from "../features/settings/LanInterconnect";
+import { LanHandoffBanner } from "../features/settings/LanHandoffModal";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
@@ -1221,10 +1241,14 @@ function LoginModalHost() {
 /* ============ 入口 ============ */
 export default function App() {
   useLocale();
-  const { tab, setTab, stack, pop } = useNavigation();
+  const { tab, setTab, stack, push, pop } = useNavigation();
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
-  const { capabilities, sourceStateStatus, activeSource } = useSourceState();
+  const { capabilities, sourceState, sourceStateStatus, activeSource, refreshSourceState } = useSourceState();
+  const { accountScope, accountSync, favs, postFavs, mergePeerLibraries, exportSourceLibraries } = useAccount();
+  const { preferHevc, setPreferHevc } = usePreferences();
+  const toast = useToast();
+  const { preferences: contentPrefs } = useContentPreferences();
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const sourceSwitchAvailable = sourceStateStatus === "ready";
@@ -1236,6 +1260,14 @@ export default function App() {
   const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcutsVisited, setShortcutsVisited] = useState(false);
+  const [lanOpen, setLanOpen] = useState(false);
+  const [lanInitialTarget, setLanInitialTarget] = useState<string | null>(null);
+  const [lanBgEnabled, setLanBgEnabled] = useState<boolean>(() => readLanBgSync());
+  const [incomingHandoff, setIncomingHandoff] = useState<LanHandoffEvent | null>(null);
+  const [pendingHandoffNav, setPendingHandoffNav] = useState<LanHandoffEvent | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const lanBgStartedRef = useRef(false);
+  const lanBgNameRef = useRef<string | null>(null);
   const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
   const linePickerOpen = capabilities.lines && quickOverlay === "line";
   const proxySettingsOpen = quickOverlay === "proxy";
@@ -1243,7 +1275,7 @@ export default function App() {
     if (!sourceSwitchAvailable) return;
     requestOpenSourceSwitcher();
   }, [sourceSwitchAvailable]);
-  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen;
+  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen || lanOpen;
 
   useEffect(() => {
     if (sourceSwitcherOpen) setSourceSwitcherVisited(true);
@@ -1260,7 +1292,250 @@ export default function App() {
   useEffect(() => {
     if (quickOverlay !== null && sourceManagerOpen) setSourceManagerOpen(false);
     if (quickOverlay !== null && shortcutsOpen) setShortcutsOpen(false);
-  }, [quickOverlay, sourceManagerOpen, shortcutsOpen]);
+    if (quickOverlay !== null && lanOpen) { setLanOpen(false); setLanInitialTarget(null); }
+  }, [quickOverlay, sourceManagerOpen, shortcutsOpen, lanOpen]);
+
+  // Global LAN Interconnect background listener (opt-in, default OFF) + Play Handoff receiver
+  const lanCtxRef = useRef({
+    sourceState,
+    activeSource,
+    accountScope,
+    preferHevc,
+    contentPrefs,
+    mergePeerLibraries,
+    exportSourceLibraries,
+    setPreferHevc,
+    refreshSourceState,
+    toast,
+  });
+  lanCtxRef.current = {
+    sourceState,
+    activeSource,
+    accountScope,
+    preferHevc,
+    contentPrefs,
+    mergePeerLibraries,
+    exportSourceLibraries,
+    setPreferHevc,
+    refreshSourceState,
+    toast,
+  };
+
+  const pushGlobalLanSnapshot = useCallback(async () => {
+    const ctx = lanCtxRef.current;
+    let ids = ctx.sourceState && ctx.sourceState !== "unsupported"
+      ? ctx.sourceState.sources.map((s) => s.id)
+      : undefined;
+    try {
+      const st = await api.sourceState();
+      ids = st.sources.map((s) => s.id);
+    } catch { /* fallback to store */ }
+    let lineBySource: Record<string, string> | undefined;
+    if (ctx.activeSource?.id) {
+      try {
+        const line = await api.lineState();
+        if (line.base) lineBySource = { [ctx.activeSource.id]: line.base };
+      } catch { /* optional */ }
+    }
+    const payload: LanSyncPayload = {
+      libraries: ctx.exportSourceLibraries(ids),
+      contentPrefs: {
+        blockedTags: ctx.contentPrefs.blockedTags,
+        pinnedTags: ctx.contentPrefs.pinnedTags,
+      },
+      sourceOrg: exportSourceOrganizationMap(ids),
+      playbackPrefs: {
+        preferHevc: ctx.preferHevc,
+        autoLine: autoLineEnabled(),
+        ...(lineBySource ? { lineBySource } : {}),
+      },
+    };
+    await api.lanUpdateLocalSnapshot(payload).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.lanGetConfig().then((cfg) => {
+      if (!alive) return;
+      lanBgNameRef.current = cfg.deviceName || null;
+      writeLanBgSync(cfg.allowBackground);
+      setLanBgEnabled(cfg.allowBackground);
+    }).catch(() => {});
+
+    const onBgToggle = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ allowBackground?: boolean }>).detail;
+      if (typeof detail?.allowBackground === "boolean") {
+        writeLanBgSync(detail.allowBackground);
+        setLanBgEnabled(detail.allowBackground);
+      }
+    };
+    const onOpenLan = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ initialTarget?: string | null }>).detail;
+      closeQuickOverlay();
+      setSourceManagerOpen(false);
+      setShortcutsOpen(false);
+      setLanInitialTarget(detail?.initialTarget ?? null);
+      setLanOpen(true);
+    };
+    window.addEventListener("hg:lan-bg-config-changed", onBgToggle);
+    window.addEventListener("hg:open-lan-interconnect", onOpenLan);
+    return () => {
+      alive = false;
+      window.removeEventListener("hg:lan-bg-config-changed", onBgToggle);
+      window.removeEventListener("hg:open-lan-interconnect", onOpenLan);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (lanBgEnabled) {
+      lanBgStartedRef.current = true;
+      if (!isLanInterconnectForegroundActive()) {
+        void pushGlobalLanSnapshot();
+        void api.lanSessionStart({
+          deviceName: lanBgNameRef.current || defaultStandardDeviceName(),
+          deviceKind: standardDeviceKind(),
+          edition: "standard",
+          appVersion: APP_VERSION,
+          discoverable: false,
+          allowBackground: true,
+        }).catch(() => {});
+      }
+      return undefined;
+    }
+    if (lanBgStartedRef.current) {
+      lanBgStartedRef.current = false;
+      if (!isLanInterconnectForegroundActive()) {
+        void api.lanSessionStop({ keepBackground: false }).catch(() => {});
+      }
+    }
+    return undefined;
+  }, [lanBgEnabled, pushGlobalLanSnapshot]);
+
+  useEffect(() => () => {
+    if (lanBgStartedRef.current) {
+      lanBgStartedRef.current = false;
+      void api.lanSessionStop({ keepBackground: false }).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!lanBgEnabled) return undefined;
+    const timer = window.setTimeout(() => {
+      void pushGlobalLanSnapshot();
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    lanBgEnabled,
+    activeSource?.id,
+    favs.length,
+    postFavs.length,
+    accountSync.favoritesKnown,
+    preferHevc,
+    contentPrefs.blockedTags,
+    contentPrefs.pinnedTags,
+    pushGlobalLanSnapshot,
+  ]);
+
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (event) => {
+        if (disposed || event.payload === undefined) return;
+        handler(event.payload);
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      }).catch(() => {});
+    };
+
+    register<LanHandoffEvent>(LAN_EVENTS.handoff, (ev) => {
+      setIncomingHandoff(ev);
+    });
+
+    register<LanSourcesReceivedEvent>(LAN_EVENTS.sourcesReceived, (ev) => {
+      if (isLanInterconnectForegroundActive()) return;
+      const importedCount = Array.isArray(ev.imported) ? ev.imported.length : 0;
+      if (importedCount > 0) {
+        notifyLanSourceChanged();
+        lanCtxRef.current.refreshSourceState();
+        lanCtxRef.current.toast(tr("lan.sourcesImported", importedCount), "ok", "lan-sources");
+      }
+    });
+
+    register<LanSyncReceivedEvent>(LAN_EVENTS.syncReceived, (ev) => {
+      if (isLanInterconnectForegroundActive()) return;
+      const ctx = lanCtxRef.current;
+      const installedIds = ctx.sourceState && ctx.sourceState !== "unsupported"
+        ? ctx.sourceState.sources.map((s) => s.id)
+        : undefined;
+      void applyStandardLanSyncPayload(ev.payload, {
+        installedSourceIds: installedIds,
+        accountScope: ctx.accountScope,
+        mergePeerLibraries: ctx.mergePeerLibraries,
+        setPreferHevc: ctx.setPreferHevc,
+      }).then((summary) => {
+        if (!disposed && summary) ctx.toast(summary, "ok", "lan-sync");
+      }).catch(() => {});
+    });
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        try { unlisten(); } catch { /* ignore */ }
+      }
+    };
+  }, []);
+
+  const openHandoffPage = useCallback((ev: LanHandoffEvent) => {
+    if (ev.payload.kind === "post") {
+      push({ kind: "post", id: ev.payload.id });
+    } else {
+      push({
+        kind: "feed",
+        videoIds: [ev.payload.id],
+        index: 0,
+        title: ev.payload.title || tr("lan.handoffTitle"),
+        startEp: typeof ev.payload.ep === "number" && ev.payload.ep > 0 ? ev.payload.ep : undefined,
+        startTime: typeof ev.payload.positionSecs === "number" && ev.payload.positionSecs > 0
+          ? ev.payload.positionSecs
+          : undefined,
+      });
+    }
+  }, [push]);
+
+  useEffect(() => {
+    if (!pendingHandoffNav) return undefined;
+    if (activeSource?.id !== pendingHandoffNav.payload.sourceId) return undefined;
+    const ev = pendingHandoffNav;
+    // Defer one macrotask so AppProvider's activeSource change effect clears the old stack first.
+    const timer = window.setTimeout(() => {
+      openHandoffPage(ev);
+      setPendingHandoffNav(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingHandoffNav, activeSource?.id, openHandoffPage]);
+
+  const handlePlayHandoff = useCallback(async (ev: LanHandoffEvent) => {
+    if (handoffBusy) return;
+    setHandoffBusy(true);
+    try {
+      if (ev.payload.sourceId && ev.payload.sourceId !== activeSource?.id) {
+        setPendingHandoffNav(ev);
+        await api.sourceActivate(ev.payload.sourceId);
+        notifyLanSourceChanged();
+        refreshSourceState();
+      } else {
+        openHandoffPage(ev);
+      }
+      setIncomingHandoff(null);
+    } catch (err) {
+      setPendingHandoffNav(null);
+      toast(err instanceof Error ? err.message : String(err || tr("common.failed")), "info");
+    } finally {
+      setHandoffBusy(false);
+    }
+  }, [handoffBusy, activeSource?.id, refreshSourceState, openHandoffPage, toast]);
 
   useEffect(() => {
     if (!sourceSwitchAvailable) return;
@@ -1361,11 +1636,12 @@ export default function App() {
      层级：面板/弹层 → 全屏 → 登录框 → 页面栈 → 回首页 → 退出/退后台。
      不注册这个监听，Android 会直接 webView.goBack() 或退出，HarmonyOS 则被原生默认拦截吞掉。 */
   const hasBackConsumer = useHasBackConsumer();
-  const canConsumeBack = hasBackConsumer || rootOverlayOpen || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
+  const canConsumeBack = hasBackConsumer || rootOverlayOpen || Boolean(incomingHandoff) || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
   const backRef = useRef<() => void>(() => {});
   backRef.current = () => {
     if (runBack()) return;                                  // 最上层弹窗/播放器面板
-    if (rootOverlayOpen) { closeQuickOverlay(); setSourceManagerOpen(false); setShortcutsOpen(false); return; }
+    if (incomingHandoff && !handoffBusy) { setIncomingHandoff(null); return; }
+    if (rootOverlayOpen) { closeQuickOverlay(); setSourceManagerOpen(false); setShortcutsOpen(false); setLanOpen(false); setLanInitialTarget(null); return; }
     if (fs) { setFs(false); return; }                        // 沉浸全屏
     if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; }
     if (loginOpen) { setLoginOpen(false); return; }
@@ -1443,6 +1719,25 @@ export default function App() {
           />
         </Suspense>
       )}
+      {lanOpen && (
+        <LanInterconnect
+          open={lanOpen}
+          initialTarget={lanInitialTarget}
+          onClose={() => { setLanOpen(false); setLanInitialTarget(null); }}
+          onSourcesChanged={refreshSourceState}
+        />
+      )}
+      <LanHandoffBanner
+        handoff={incomingHandoff}
+        busy={handoffBusy}
+        onDismiss={() => setIncomingHandoff(null)}
+        onPlayNow={handlePlayHandoff}
+        onGoReceiveSource={() => {
+          setIncomingHandoff(null);
+          setLanInitialTarget(null);
+          setLanOpen(true);
+        }}
+      />
       <ToastHost bottomOffset={toastBottomOffset} />
     </>
   );

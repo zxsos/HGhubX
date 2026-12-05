@@ -8,6 +8,7 @@ export const SETTING_GROUP_TITLES = {
   controls: N_("settings.group.controls"),
   content: N_("settings.group.content"),
   sources: N_("nav.sources"),
+  lan: N_("lan.title"),
   network: N_("settings.group.network"),
   storage: N_("settings.group.storage"),
   diagnostics: N_("settings.group.diagnostics"),
@@ -23,6 +24,7 @@ export const SETTING_GROUPS: readonly SettingGroup[] = [
   "controls",
   "content",
   "sources",
+  "lan",
   "network",
   "storage",
   "diagnostics",
@@ -97,6 +99,17 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
     localized: [
       N_("nav.sources"),
     ],
+  },
+  lan: {
+    localized: [
+      N_("lan.title"),
+      N_("lan.sendSources"),
+      N_("lan.syncData"),
+      N_("lan.handoffTitle"),
+      N_("lan.qrAndManual"),
+      N_("settings.connectTv"),
+    ],
+    raw: ["TV", "QR", "LAN", "Wi-Fi", "手机同步", "连接 TV", "投屏", "接力"],
   },
   network: {
     localized: [
@@ -173,9 +186,6 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
     if (env.hasBalanceVolume) {
       parts.push(tr(N_("settings.balanceVolume")));
     }
-  }
-  if (group === "sources" && env.isMobile) {
-    parts.push(tr(N_("settings.connectTv")), "TV", "QR");
   }
   if (group === "network" && env.hasLines) {
     parts.push(tr(N_("settings.playbackLine")), tr(N_("settings.autoLineSelection")));

@@ -21,6 +21,7 @@ import {
   EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry, readSourceOrganization,
   SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization, type SourceOrganizationUpdate,
 } from "./sourceOrganization";
+import LanInterconnect from "./LanInterconnect";
 import { useSourceChecks } from "./useSourceChecks";
 import "./source-manager.css";
 
@@ -105,6 +106,8 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     const timer = window.setTimeout(() => setScanRendered(false), reduced ? 0 : 220);
     return () => window.clearTimeout(timer);
   }, [scanOpen, scanRendered]);
+  const [lanOpen, setLanOpen] = useState(false);
+  const [lanTarget, setLanTarget] = useState<string | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionPreview | null>(null);
   const [sourceQuery, setSourceQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -832,6 +835,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[13px] font-semibold text-on">{tr("common.importSource")}</span>
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                  <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => { setLanTarget(null); setLanOpen(true); }} className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}>{tr("lan.quickTransfer")}</Button>
                   {isMobile && <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => setScanOpen(true)} className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}><IScan size={14} /> {tr("source.scan")}</Button>}
                   <Button variant="secondary" onClick={pasteClipboard} className={SOURCE_ACTION}>{tr("source.paste")}</Button>
                   <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => fileRef.current?.click()} className={SOURCE_ACTION}>{tr("source.file")}</Button>
@@ -1221,11 +1225,21 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     />
   );
 
+  const lanDialog = lanOpen ? (
+    <LanInterconnect
+      open={lanOpen}
+      initialTarget={lanTarget}
+      onClose={() => { setLanOpen(false); setLanTarget(null); void load(); }}
+      onSourcesChanged={() => { void load(); }}
+    />
+  ) : null;
+
   if (embedded) {
     return (
       <>
         {body}
         {removeConfirmDialog}
+        {lanDialog}
       </>
     );
   }
@@ -1233,11 +1247,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
   return (
     <>
       {isMobile
-        ? <Sheet open={open && !scanOpen} onClose={closePanel} label={panelTitle} avoidNativeKeyboard>{body}</Sheet>
-        : <Modal open={open && !scanOpen} onClose={closePanel} label={panelTitle} width={720}>{body}</Modal>}
+        ? <Sheet open={open && !scanOpen && !lanOpen} onClose={closePanel} label={panelTitle} avoidNativeKeyboard>{body}</Sheet>
+        : <Modal open={open && !scanOpen && !lanOpen} onClose={closePanel} label={panelTitle} width={720}>{body}</Modal>}
       {isMobile && (
         <Sheet
-          open={open && !scanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
+          open={open && !scanOpen && !lanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
           onClose={() => closeMenu(true)}
           label={activeMenuSource ? `${activeMenuSource.name} · ${tr("source.moreActions")}` : tr("source.moreActions")}
         >
@@ -1267,9 +1281,21 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         </Sheet>
       )}
       {removeConfirmDialog}
+      {lanDialog}
       {isMobile && (scanOpen || scanRendered) && (
         <Suspense fallback={null}>
-          <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} onSuccess={() => { void load(); }} onSubscription={(p) => { setError(""); setSubscription(p); }} />
+          <TvQrSyncModal
+            open={scanOpen}
+            initialView="scan"
+            onClose={() => setScanOpen(false)}
+            onLanTarget={(raw) => {
+              setScanOpen(false);
+              setLanTarget(raw);
+              setLanOpen(true);
+            }}
+            onSuccess={() => { void load(); }}
+            onSubscription={(p) => { setError(""); setSubscription(p); }}
+          />
         </Suspense>
       )}
     </>

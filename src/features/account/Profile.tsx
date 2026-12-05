@@ -1877,7 +1877,15 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       </Modal>
       {isMobile && scanOpen && (
         <Suspense fallback={null}>
-          <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} />
+          <TvQrSyncModal
+            open={scanOpen}
+            initialView="scan"
+            onClose={() => setScanOpen(false)}
+            onLanTarget={(raw) => {
+              setScanOpen(false);
+              window.dispatchEvent(new CustomEvent("hg:open-lan-interconnect", { detail: { initialTarget: raw } }));
+            }}
+          />
         </Suspense>
       )}
     </div>

@@ -18,6 +18,7 @@ import "../../styles/video-details.css";
 import { tr } from "../../shared/i18n";
 import { hasPlaybackCapability } from "../../shared/lib/demoSource";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
+import { LanHandoffIcon } from "../settings/LanHandoffModal";
 
 function MobileTagHint() {
   const tagHint = useTagHint();
@@ -106,7 +107,7 @@ export default function FeedItemChrome({
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
   onBarDown, onBarMove, onBarUp, onRetryStream, topTools,
 }: Props) {
-  const { capabilities, hiddenPlaybackButtons, push } = useStore();
+  const { capabilities, hiddenPlaybackButtons, push, activeSource } = useStore();
   const isHidden = (button: PlaybackButton) => !isDesktop
     && !isPlaybackButtonAlwaysVisible(button)
     && hiddenPlaybackButtons.includes(button);
@@ -300,6 +301,18 @@ export default function FeedItemChrome({
             <div className="mt-2 flex flex-wrap gap-2">
               <Button aria-label={tr("feed.videoDetails")} data-tooltip={`${tr("feed.details")} D`} onClick={() => setPanel("detail")} className="desktop-detail-chip min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1">{tr("feed.detailsAndTags")}<IChevR size={13} />
               </Button>
+              {activeSource && (
+                <Button
+                  type="button"
+                  aria-label={tr("lan.handoffTitle")}
+                  data-tooltip={tr("lan.handoffTitle")}
+                  onClick={() => window.dispatchEvent(new Event("hg:feed-handoff"))}
+                  className="desktop-detail-chip min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1.5"
+                >
+                  <LanHandoffIcon size={14} />
+                  <span>{tr("lan.handoffTitle")}</span>
+                </Button>
+              )}
             </div>
           </div>
         </>

@@ -11,7 +11,7 @@ import {
   type TvSyncData,
 } from "../../shared/api/api";
 import { formatSourceImportError } from "../../shared/api/errorFormat";
-import { decodeQrFromFile, decodeQrFromVideo, hasNativeBarcodeDetector, parseTvLanTarget } from "../../shared/lib/qrDecode";
+import { decodeQrFromFile, decodeQrFromVideo, hasNativeBarcodeDetector, parseLanQrTarget, parseTvLanTarget } from "../../shared/lib/qrDecode";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { useContentPreferences, mergeContentPreferences } from "../../shared/model/contentPreferences";
 import { useAccount, useHistory, usePreferences, useToast } from "../../shared/model/store";
@@ -141,6 +141,7 @@ export default function TvQrSyncModal({
   onClose,
   onSuccess,
   onSubscription,
+  onLanTarget,
   initialView = "scan",
 }: {
   open: boolean;
@@ -148,6 +149,8 @@ export default function TvQrSyncModal({
   onSuccess?: () => void;
   /** 扫到订阅清单时交给调用方展示订阅选择器；未提供时提示到「视频源」导入。 */
   onSubscription?: (preview: SubscriptionPreview) => void;
+  /** 扫到局域网互联目标（v2 或兼容 v1）时转交统一「局域网互联」处理。 */
+  onLanTarget?: (raw: string) => void;
   initialView?: "scan" | "hub";
 }) {
   const { favs, postFavs, mergePeerLibrary } = useAccount();
@@ -338,6 +341,21 @@ export default function TvQrSyncModal({
     setStatus("syncing");
 
     try {
+      const lanTarget = parseLanQrTarget(raw);
+      if (lanTarget) {
+        if (onLanTarget) {
+          setStatus("idle");
+          onLanTarget(raw);
+          onClose();
+          return;
+        }
+        if (lanTarget.protocolVersion === 2) {
+          setStatus("idle");
+          window.dispatchEvent(new CustomEvent("hg:open-lan-interconnect", { detail: { initialTarget: raw } }));
+          onClose();
+          return;
+        }
+      }
       const target = parseTvLanTarget(raw);
       if (target) {
         const res = await api.tvPeerPairQr(
@@ -371,7 +389,7 @@ export default function TvQrSyncModal({
     } finally {
       busyRef.current = false;
     }
-  }, [stopCamera, buildSyncPayload, finishBidirectionalSync, toast, onSuccess, onSubscription, onClose]);
+  }, [stopCamera, buildSyncPayload, finishBidirectionalSync, toast, onSuccess, onSubscription, onLanTarget, onClose]);
 
   const syncWithPairedTv = useCallback(async (tv: MergedTvItem) => {
     if (!tv.pairId || busyRef.current) return;

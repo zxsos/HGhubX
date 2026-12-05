@@ -23,7 +23,10 @@ import {
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { hasPlaybackCapability } from "../../shared/lib/demoSource";
+import type { LanHandoffPayload } from "../../shared/lan/types";
+import { LanHandoffIcon } from "../settings/LanHandoffModal";
 
+const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 const VideoDetailsPanel = lazy(() => import("./VideoDetailsPanel"));
 const EpisodesPanel = lazy(() => import("./Panels").then(m => ({ default: m.EpisodesPanel })));
 const CommentsPanel = lazy(() => import("./Panels").then(m => ({ default: m.CommentsPanel })));
@@ -128,7 +131,31 @@ export function FeedPlayerShellChrome({
   pickEp, desktopNext, onNext, lockControls, landscapeVideo = false, enterFs, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast, topTools,
 }: Omit<Props, "clean">) {
-  const { capabilities, lineEpoch, platform, hiddenPlaybackButtons } = useStore();
+  const { capabilities, lineEpoch, platform, hiddenPlaybackButtons, activeSource } = useStore();
+  const [handoffPayload, setHandoffPayload] = useState<LanHandoffPayload | null>(null);
+  const openHandoff = useCallback(() => {
+    if (!activeSource?.id || curId <= 0) return;
+    const rawPos = playbackClock.getSnapshot();
+    const positionSecs = Number.isFinite(rawPos) && rawPos > 0 ? Math.floor(rawPos) : null;
+    setPanel(null);
+    setHandoffPayload({
+      sourceId: activeSource.id,
+      kind,
+      id: curId,
+      title: meta.title || null,
+      ep: kind === "video" ? curEp : null,
+      positionSecs,
+    });
+  }, [activeSource?.id, curId, curEp, kind, meta.title, playbackClock, setPanel]);
+  useEffect(() => {
+    if (!active) {
+      setHandoffPayload(null);
+      return undefined;
+    }
+    const onRequest = () => openHandoff();
+    window.addEventListener("hg:feed-handoff", onRequest);
+    return () => window.removeEventListener("hg:feed-handoff", onRequest);
+  }, [active, openHandoff]);
   const isHidden = (button: PlaybackButton) => !isDesktop
     && !isPlaybackButtonAlwaysVisible(button)
     && hiddenPlaybackButtons.includes(button);
@@ -504,36 +531,46 @@ export function FeedPlayerShellChrome({
           )}
 
           <Sheet open={active && panel === "more"} label={tr("feed.playbackSettings")} z={`playback-settings-overlay feed-panel-overlay${landscapeStage || duo.splitMode === "side-half" ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
-            <PlaybackSettingsPanel
-              rate={effRate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
-              preferHevc={preferHevc} onPreferHevc={setPreferHevc}
-              portraitFit={portraitFit} onPortraitFit={setPortraitFit}
-              showPortraitFit={!fs && !vpLandscape && !duoSeatedActive}
-              hasMedia={hasMedia}
-              playbackDisabled={playbackDisabled}
-              muted={muted} onToggleMuted={() => setMuted(value => !value)}
-              onLock={lockControls}
-              collected={collected} collectPending={collectPending} onFav={onFav}
-              liked={liked} likePending={likePending} onLike={onLike}
-              canComments={capabilities.detail.comments} onOpenComments={() => setPanel("comments")}
-              canSwipeEpisode={kind === "video" && capabilities.detail.episodes}
-              swipeEp={swipeEp}
-              onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"), "info", "playback-hint"); }}
-              canEpisodes={kind === "video" && capabilities.detail.episodes}
-              onOpenEpisodes={() => setPanel("episodes")}
-              canLines={capabilities.lines}
-              onOpenLines={() => { setPanel(null); openLinePicker(); }}
-              onReplay={() => {
-                videoRef.current?.seek(0, "mobile_replay");
-                playbackClock.publish(0);
-                videoRef.current?.play("mobile_replay");
-                setPanel(null);
-                toast(tr("feed.replayingFromStart"), "info", "playback-hint");
-              }}
-              fs={fs}
-              fullscreenHidden={!duoSeatedActive && isHidden("fullscreen")}
-              onToggleFullscreen={enterFs ? () => { setPanel(null); if (fs) exitFs(); else enterFs(landscapeVideo); } : undefined}
-              onClose={() => setPanel(null)} />
+            <div className="lan-handoff-sheet-wrap">
+              <PlaybackSettingsPanel
+                rate={effRate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
+                preferHevc={preferHevc} onPreferHevc={setPreferHevc}
+                portraitFit={portraitFit} onPortraitFit={setPortraitFit}
+                showPortraitFit={!fs && !vpLandscape && !duoSeatedActive}
+                hasMedia={hasMedia}
+                playbackDisabled={playbackDisabled}
+                muted={muted} onToggleMuted={() => setMuted(value => !value)}
+                onLock={lockControls}
+                collected={collected} collectPending={collectPending} onFav={onFav}
+                liked={liked} likePending={likePending} onLike={onLike}
+                canComments={capabilities.detail.comments} onOpenComments={() => setPanel("comments")}
+                canSwipeEpisode={kind === "video" && capabilities.detail.episodes}
+                swipeEp={swipeEp}
+                onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"), "info", "playback-hint"); }}
+                canEpisodes={kind === "video" && capabilities.detail.episodes}
+                onOpenEpisodes={() => setPanel("episodes")}
+                canLines={capabilities.lines}
+                onOpenLines={() => { setPanel(null); openLinePicker(); }}
+                onReplay={() => {
+                  videoRef.current?.seek(0, "mobile_replay");
+                  playbackClock.publish(0);
+                  videoRef.current?.play("mobile_replay");
+                  setPanel(null);
+                  toast(tr("feed.replayingFromStart"), "info", "playback-hint");
+                }}
+                fs={fs}
+                fullscreenHidden={!duoSeatedActive && isHidden("fullscreen")}
+                onToggleFullscreen={enterFs ? () => { setPanel(null); if (fs) exitFs(); else enterFs(landscapeVideo); } : undefined}
+                onClose={() => setPanel(null)} />
+              {activeSource?.id && curId > 0 && (
+                <div className="lan-handoff-sheet-footer">
+                  <Button type="button" variant="secondary" onClick={openHandoff} className="pressable">
+                    <LanHandoffIcon size={16} />
+                    <span>{tr("lan.handoffTitle")}</span>
+                  </Button>
+                </div>
+              )}
+            </div>
           </Sheet>
 
           {/* 评论：移动端底部弹层（横屏全屏切右侧抽屉） */}
@@ -593,6 +630,16 @@ export function FeedPlayerShellChrome({
             </div>
           </Sheet>
         </>
+      )}
+
+      {handoffPayload && (
+        <Suspense fallback={null}>
+          <LanHandoffModal
+            open={active && handoffPayload !== null}
+            onClose={() => setHandoffPayload(null)}
+            payload={handoffPayload}
+          />
+        </Suspense>
       )}
     </>
   );

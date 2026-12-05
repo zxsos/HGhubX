@@ -1,0 +1,812 @@
+/* Cross-platform LAN Interconnect (Mobile + Desktop) & Play Handoff.
+   Uses only semantic theme variables so dark and light modes stay consistent. */
+
+.lan-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--p-on);
+  container-type: inline-size;
+  container-name: lan-root;
+}
+
+.lan-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lan-root.is-embedded .lan-scroll-body {
+  overflow: visible;
+  padding: 16px 20px 20px;
+}
+
+.lan-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@container lan-root (min-width: 680px) {
+  .lan-grid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
+@supports not (container-type: inline-size) {
+  @media (min-width: 820px) {
+    .lan-grid {
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 16px;
+    }
+  }
+}
+
+.lan-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lan-card {
+  background: var(--p-s1);
+  border: 1px solid var(--ios-edge);
+  border-radius: var(--r-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lan-identity-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.lan-device-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-sm);
+  background: var(--p-s3);
+  color: var(--p-on);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.lan-device-icon.is-active {
+  background: var(--p-pc);
+  color: var(--p-on-pc);
+}
+
+.lan-identity-meta {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.lan-identity-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.lan-identity-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--p-on);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lan-identity-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--p-mut);
+  flex-wrap: wrap;
+}
+
+.lan-identity-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lan-name-edit-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.lan-name-edit-form .ios-input {
+  flex: 1 1 160px;
+  min-height: 40px;
+}
+
+.lan-bg-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ios-edge);
+}
+
+.lan-bg-toggle-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lan-bg-toggle-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--p-on);
+}
+
+.lan-bg-toggle-hint {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--p-mut);
+}
+
+.lan-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--p-dim);
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.lan-dot.is-online {
+  background: var(--p-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--p-success) 22%, transparent);
+}
+
+.lan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-ctl);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--p-s3);
+  color: var(--p-mut);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lan-badge.is-online,
+.lan-badge.is-new {
+  background: color-mix(in srgb, var(--p-success) 16%, var(--p-s3));
+  color: var(--p-success);
+}
+
+.lan-badge.is-paired,
+.lan-badge.is-upgrade {
+  background: color-mix(in srgb, var(--p-cyan) 16%, var(--p-s3));
+  color: var(--p-cyan);
+}
+
+.lan-badge.is-connected {
+  background: var(--p-primary);
+  color: var(--p-on-primary);
+}
+
+.lan-badge.is-conflict,
+.lan-badge.is-legacy {
+  background: color-mix(in srgb, var(--p-star) 18%, var(--p-s3));
+  color: var(--p-star);
+}
+
+.lan-badge.is-older,
+.lan-badge.is-same {
+  background: var(--p-s3);
+  color: var(--p-dim);
+}
+
+.lan-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lan-section-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--p-dim);
+  margin: 0;
+}
+
+.lan-peer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lan-peer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 56px;
+  border-radius: var(--r-sm);
+  background: var(--p-s2);
+  border: 1px solid transparent;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.lan-peer-row.is-connected {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 9%, var(--p-s2));
+}
+
+.lan-peer-row.is-offline {
+  opacity: 0.78;
+}
+
+.lan-peer-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  min-height: 44px;
+}
+
+.lan-peer-main:disabled {
+  cursor: default;
+}
+
+.lan-peer-main:focus-visible {
+  outline: 2px solid var(--p-primary);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+.lan-peer-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lan-peer-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.lan-peer-name {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--p-on);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.lan-peer-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--p-mut);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+
+.lan-peer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lan-btn-compact.ios-button {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  gap: 6px;
+}
+
+.lan-btn-danger-ghost.ios-button {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--p-danger);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--p-danger) 28%, transparent);
+}
+
+@media (pointer: coarse) {
+  .lan-btn-compact.ios-button,
+  .lan-btn-danger-ghost.ios-button,
+  .lan-action-btn.ios-button {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+}
+
+.lan-action-btn.ios-button {
+  min-height: 42px;
+  font-size: 13.5px;
+  font-weight: 650;
+  gap: 6px;
+}
+
+.lan-empty-box {
+  border-radius: var(--r-sm);
+  background: var(--p-s2);
+  padding: 20px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.lan-empty-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--p-mut);
+  max-width: 340px;
+}
+
+.lan-banner {
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lan-banner.is-error {
+  background: color-mix(in srgb, var(--p-danger) 14%, var(--p-s2));
+  border: 1px solid color-mix(in srgb, var(--p-danger) 36%, transparent);
+  color: var(--p-danger);
+}
+
+.lan-banner.is-info {
+  background: color-mix(in srgb, var(--p-cyan) 12%, var(--p-s2));
+  border: 1px solid color-mix(in srgb, var(--p-cyan) 30%, transparent);
+  color: var(--p-on);
+}
+
+.lan-banner.is-warn {
+  background: color-mix(in srgb, var(--p-star) 14%, var(--p-s2));
+  border: 1px solid color-mix(in srgb, var(--p-star) 35%, transparent);
+  color: var(--p-on);
+}
+
+.lan-banner.is-ok {
+  background: color-mix(in srgb, var(--p-success) 14%, var(--p-s2));
+  border: 1px solid color-mix(in srgb, var(--p-success) 32%, transparent);
+  color: var(--p-on);
+}
+
+/* Connected session panel */
+.lan-session-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ios-edge);
+}
+
+.lan-session-peer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.lan-session-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--p-on);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lan-source-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lan-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.lan-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 46px;
+  border-radius: var(--r-sm);
+  background: var(--p-s2);
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.lan-check-row:hover {
+  background: var(--p-s3);
+}
+
+.lan-check-row.is-disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.lan-check-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lan-check-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--p-on);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lan-check-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--p-mut);
+  line-height: 1.4;
+}
+
+/* SAS 4-digit confirmation modal */
+.lan-sas-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.lan-sas-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--p-mut);
+}
+
+.lan-sas-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 38px;
+  font-weight: 800;
+  letter-spacing: 0.28em;
+  padding: 14px 20px 14px 26px;
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+  border: 1px solid var(--ios-edge);
+  color: var(--p-on);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.lan-sas-hint {
+  font-size: 12.5px;
+  color: var(--p-mut);
+  line-height: 1.45;
+}
+
+.lan-sas-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 13.5px;
+  color: var(--p-on);
+  cursor: pointer;
+}
+
+.lan-sas-actions {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.lan-sas-actions > .ios-button {
+  flex: 1 1 0;
+  min-height: 44px;
+}
+
+/* Fallback QR + Manual panel */
+.lan-qr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-sm);
+  background: var(--p-s2);
+  text-align: center;
+}
+
+.lan-qr-pad {
+  background: #ffffff;
+  padding: 10px;
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lan-pair-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: var(--r-ctl);
+  background: var(--p-s1);
+  border: 1px solid var(--ios-edge);
+}
+
+.lan-pair-code-digits {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  color: var(--p-on);
+  font-variant-numeric: tabular-nums;
+}
+
+.lan-address-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.lan-address-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--p-mut);
+  word-break: break-all;
+}
+
+.lan-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lan-manual-inputs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lan-manual-addr {
+  flex: 2 1 180px;
+}
+
+.lan-manual-code {
+  flex: 1 1 96px;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  letter-spacing: 0.18em;
+}
+
+.lan-manual-code::placeholder {
+  letter-spacing: normal;
+  font-family: inherit;
+}
+
+.lan-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lan-fallback-actions > .ios-button {
+  flex: 1 1 140px;
+}
+
+/* Incoming Play Handoff Banner */
+.lan-handoff-banner-host {
+  position: fixed;
+  z-index: 285;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(var(--sat, 0px) + 12px);
+  width: min(440px, calc(100vw - 24px - var(--sal, 0px) - var(--sar, 0px)));
+  pointer-events: none;
+}
+
+.lan-handoff-banner-host.is-desktop {
+  top: 54px;
+}
+
+.lan-handoff-banner {
+  pointer-events: auto;
+  background: var(--p-s1);
+  border: 1px solid var(--ios-edge);
+  border-radius: var(--r-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--ios-shadow);
+}
+
+.lan-handoff-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lan-handoff-banner-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--p-on);
+}
+
+.lan-handoff-banner-meta {
+  font-size: 13px;
+  color: var(--p-mut);
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lan-handoff-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lan-handoff-banner-actions > .ios-button {
+  min-height: 40px;
+  flex: 1 1 120px;
+}
+
+@media (pointer: coarse) {
+  .lan-handoff-banner-actions > .ios-button {
+    min-height: 44px;
+  }
+}
+
+/* Mobile PlaybackSettingsPanel handoff footer */
+.lan-handoff-sheet-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  flex: 1 1 auto;
+}
+
+.lan-handoff-sheet-wrap > .playback-settings-sheet {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
+.lan-handoff-sheet-footer {
+  flex: 0 0 auto;
+  padding: 8px 16px max(14px, var(--native-sab, 0px), env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--ios-edge);
+  background: var(--p-s1);
+}
+
+.lan-handoff-sheet-footer > .ios-button {
+  width: 100%;
+  min-height: 44px;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+/* Handoff peer picker modal */
+.lan-handoff-picker {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(76dvh, 560px);
+}
+
+.lan-handoff-picker-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lan-handoff-preview {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--p-s2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lan-handoff-preview-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--p-on);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lan-handoff-preview-time {
+  font-size: 12px;
+  color: var(--p-mut);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}

@@ -15,6 +15,7 @@ import { buildDemoOfflinePackageJson } from "../../shared/lib/demoSource";
 
 const SubscriptionPicker = lazy(() => import("../../features/settings/SubscriptionPicker"));
 const TvQrSyncModal = lazy(() => import("../../features/settings/TvQrSyncModal"));
+const LanInterconnect = lazy(() => import("../../features/settings/LanInterconnect"));
 
 export default function SourceOnboarding({
   state,
@@ -32,6 +33,8 @@ export default function SourceOnboarding({
   const [error, setError] = useState("");
   const [errorNetwork, setErrorNetwork] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [lanOpen, setLanOpen] = useState(false);
+  const [lanTarget, setLanTarget] = useState<string | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionPreview | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -206,6 +209,13 @@ export default function SourceOnboarding({
             ) : (
               <>
                 <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    variant={isMobile ? "secondary" : undefined}
+                    onClick={() => { setLanTarget(null); setLanOpen(true); }}
+                    className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center gap-1.5 pressable" : "h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on inline-flex items-center gap-1.5 pressable"}
+                  >
+                    {tr("lan.quickReceive")}
+                  </Button>
                   {isMobile && <Button variant="secondary" onClick={() => setScanOpen(true)} className="min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center gap-1.5 pressable"><IScan size={14} /> {tr("source.scan")}</Button>}
                   <Button variant={isMobile ? "secondary" : undefined} onClick={pasteClipboard} className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium pressable" : "h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable"}>{tr("source.paste")}</Button>
                   <Button variant={isMobile ? "secondary" : undefined} disabled={busy} onClick={() => fileRef.current?.click()} className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium pressable" : "h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable"}>{tr("source.file")}</Button>
@@ -282,7 +292,28 @@ export default function SourceOnboarding({
       </div>
       {isMobile && scanOpen && (
         <Suspense fallback={null}>
-          <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} onSuccess={notify} onSubscription={(p) => { setError(""); setSubscription(p); }} />
+          <TvQrSyncModal
+            open={scanOpen}
+            initialView="scan"
+            onClose={() => setScanOpen(false)}
+            onLanTarget={(raw) => {
+              setScanOpen(false);
+              setLanTarget(raw);
+              setLanOpen(true);
+            }}
+            onSuccess={notify}
+            onSubscription={(p) => { setError(""); setSubscription(p); }}
+          />
+        </Suspense>
+      )}
+      {lanOpen && (
+        <Suspense fallback={null}>
+          <LanInterconnect
+            open={lanOpen}
+            initialTarget={lanTarget}
+            onClose={() => { setLanOpen(false); setLanTarget(null); }}
+            onSourcesChanged={notify}
+          />
         </Suspense>
       )}
     </div>

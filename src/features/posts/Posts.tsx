@@ -1,7 +1,7 @@
 import { MediaCard } from "../../shared/ui/cards";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api, cover, fmt, isMobile } from "../../shared/api/api";
 import type { Post, PostCategory } from "../../shared/api/types";
 import { ACTION_TOAST_SLOT, useStore } from "../../shared/model/store";
@@ -20,6 +20,9 @@ import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { CommentsPanel } from "../feed/Panels";
 import { formatPostTime, postCommentCount, postHot } from "./postData";
 import { tr } from "../../shared/i18n";
+import { LanHandoffIcon } from "../settings/LanHandoffModal";
+
+const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 
 /* ================= 帖子列表 ================= */
 function showPostCategory(category: PostCategory) {
@@ -183,8 +186,9 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const autoBackKey = useRef("");
   const [tagMenu, setTagMenu] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [loadedComments, setLoadedComments] = useState<{ id: number; total: number } | null>(null);
-  useEffect(() => { if (!active) { setTagMenu(false); setCommentsOpen(false); } }, [active]);
+  useEffect(() => { if (!active) { setTagMenu(false); setCommentsOpen(false); setHandoffOpen(false); } }, [active]);
   const currentPost = loadedId === id ? post : null;
   const blocked = filtering && currentPost ? blockReason(currentPost.tags) : null;
   const allowed = !filtering || (!!currentPost && !blocked);
@@ -199,7 +203,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     toast(tr("posts.contentMatchedABlockedTagReturned"), "info");
     onBack();
   }, [active, filtering, currentPost, blocked, id, onBack, toast]);
-  useEffect(() => { if (!allowed) { setTagMenu(false); setCommentsOpen(false); } }, [allowed]);
+  useEffect(() => { if (!allowed) { setTagMenu(false); setCommentsOpen(false); setHandoffOpen(false); } }, [allowed]);
   const [err, setErr] = useState<string | null>(null);
   const [play, setPlay] = useState(false);
   /* 帖子详情里的 video_url 为空时，视频地址由 playback 接口下发；
@@ -444,6 +448,16 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                         </Button>
                       );
                     })()}
+                    {activeSource && (
+                      <Button
+                        type="button"
+                        onClick={() => setHandoffOpen(true)}
+                        className="ios-filter-pill ios-post-action pressable"
+                      >
+                        <LanHandoffIcon size={15} />
+                        <span>{tr("lan.handoffTitle")}</span>
+                      </Button>
+                    )}
                   </>;
                 })()}
               </div>
@@ -509,6 +523,22 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
         </Sheet>
       )}
       <TagBlockMenu open={tagMenu && active} tags={currentPost?.tags || []} onClose={() => setTagMenu(false)} onSettings={() => push({ kind: "settings", section: "内容偏好" })} />
+      {handoffOpen && activeSource && currentPost && (
+        <Suspense fallback={null}>
+          <LanHandoffModal
+            open={handoffOpen && active}
+            onClose={() => setHandoffOpen(false)}
+            payload={{
+              sourceId: activeSource.id,
+              kind: "post",
+              id,
+              title: currentPost.title || null,
+              ep: null,
+              positionSecs: null,
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
