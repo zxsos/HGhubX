@@ -402,21 +402,34 @@ impl SourceStore {
     }
 
     pub fn catalog_records(&self) -> Vec<CatalogSourceRecord> {
-        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        let active_id = g.registry.active_source_id.as_deref();
-        let mut items: Vec<CatalogSourceRecord> = g
-            .registry
-            .records
-            .values()
-            .filter_map(|rec| {
-                let pkg = g.packages.get(&(rec.id.clone(), rec.version.clone()))?;
+        let entries: Vec<(String, String, String, bool)> = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            let active_id = g.registry.active_source_id.as_deref();
+            g.registry
+                .records
+                .values()
+                .map(|rec| {
+                    (
+                        rec.id.clone(),
+                        rec.name.clone(),
+                        rec.version.clone(),
+                        active_id == Some(rec.id.as_str()),
+                    )
+                })
+                .collect()
+        };
+        let mut items: Vec<CatalogSourceRecord> = entries
+            .into_iter()
+            .filter_map(|(id, name, version, active)| {
+                let pkg = self.load_or_get_package(&id, &version)?;
+                let is_demo = id == DEMO_OFFLINE_SOURCE_ID;
                 Some(CatalogSourceRecord {
-                    id: rec.id.clone(),
-                    name: rec.name.clone(),
-                    version: rec.version.clone(),
-                    code_sha256: code_sha256_hex(&pkg.code),
-                    active: active_id == Some(rec.id.as_str()),
-                    is_demo: rec.id == DEMO_OFFLINE_SOURCE_ID,
+                    id,
+                    name,
+                    version,
+                    code_sha256: pkg.code_sha256().to_string(),
+                    active,
+                    is_demo,
                 })
             })
             .collect();

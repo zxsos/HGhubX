@@ -640,7 +640,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
       try {
         await api.lanSessionStart({
-          deviceName: cfg?.deviceName || "HGhubX TV",
+          deviceName: null,
           deviceKind: "tv",
           edition: "tv",
           appVersion: APP_VERSION,

@@ -1276,19 +1276,6 @@ async fn handle_v2_encrypted_route(
             match parsed {
                 Ok(incoming) => {
                     let clean_incoming = sanitize_lan_sync_payload(incoming, &runtime.source_store);
-                    if runtime.apply_global_side_effects {
-                        if let Some(ref prefs) = clean_incoming.playback_prefs {
-                            if let Some(ref lines) = prefs.line_by_source {
-                                if let Some(active_id) = runtime.source_store.snapshot().active_source_id {
-                                    if let Some(url) = lines.get(&active_id) {
-                                        if crate::net::set_base(url).is_ok() {
-                                            crate::net::refresh_client();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                     let local_snap = runtime.local_sync_snapshot();
                     runtime.emit_json(
                         "hg:lan-sync-received",

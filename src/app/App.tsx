@@ -21,7 +21,6 @@ import { autoLineEnabled } from "../shared/network/autoLine";
 import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
 import LanInterconnect, {
   applyStandardLanSyncPayload,
-  defaultStandardDeviceName,
   isLanInterconnectForegroundActive,
   notifyLanSourceChanged,
   standardDeviceKind,
@@ -1267,7 +1266,6 @@ export default function App() {
   const [pendingHandoffNav, setPendingHandoffNav] = useState<LanHandoffEvent | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const lanBgStartedRef = useRef(false);
-  const lanBgNameRef = useRef<string | null>(null);
   const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
   const linePickerOpen = capabilities.lines && quickOverlay === "line";
   const proxySettingsOpen = quickOverlay === "proxy";
@@ -1357,7 +1355,6 @@ export default function App() {
     let alive = true;
     void api.lanGetConfig().then((cfg) => {
       if (!alive) return;
-      lanBgNameRef.current = cfg.deviceName || null;
       writeLanBgSync(cfg.allowBackground);
       setLanBgEnabled(cfg.allowBackground);
     }).catch(() => {});
@@ -1392,7 +1389,7 @@ export default function App() {
       if (!isLanInterconnectForegroundActive()) {
         void pushGlobalLanSnapshot();
         void api.lanSessionStart({
-          deviceName: lanBgNameRef.current || defaultStandardDeviceName(),
+          deviceName: null,
           deviceKind: standardDeviceKind(),
           edition: "standard",
           appVersion: APP_VERSION,
@@ -1471,6 +1468,7 @@ export default function App() {
         : undefined;
       void applyStandardLanSyncPayload(ev.payload, {
         installedSourceIds: installedIds,
+        activeSourceId: ctx.activeSource?.id ?? null,
         accountScope: ctx.accountScope,
         mergePeerLibraries: ctx.mergePeerLibraries,
         setPreferHevc: ctx.setPreferHevc,

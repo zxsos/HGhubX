@@ -713,6 +713,7 @@
     "lan.overwriteConflicts": "Overwrite conflicting sources",
     "lan.pairCode": "Code",
     "lan.pairCodePlaceholder": "4-digit code",
+    "lan.peerDisconnected": "Peer disconnected",
     "lan.pullSelectedSources": "Pull Selected ({0})",
     "lan.pullSources": "Pull Sources",
     "lan.qrAndManual": "QR & Manual Connect",

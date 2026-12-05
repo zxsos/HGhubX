@@ -1,6 +1,8 @@
 /* Cross-platform LAN Interconnect (Mobile + Desktop) & Play Handoff.
    Uses only semantic theme variables so dark and light modes stay consistent. */
 
+@layer theme, base, components, utilities;
+@layer components {
 .lan-root {
   display: flex;
   flex-direction: column;
@@ -809,4 +811,5 @@
   color: var(--p-mut);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
 }

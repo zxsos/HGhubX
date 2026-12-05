@@ -1056,8 +1056,17 @@ impl LanRuntime {
         };
         let clean_ver = clean_device_name(&app_version, env!("CARGO_PKG_VERSION"));
 
-        if device_name.as_deref().is_some_and(|s| !s.trim().is_empty()) || allow_background.is_some() {
-            let name_opt = device_name.filter(|s| !s.trim().is_empty());
+        // Do not overwrite persisted custom device_name with platform fallback defaults during session start;
+        // explicit user renames go through `lan_session_update_config`.
+        let name_opt = device_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                self.peer_store.device_name().is_some()
+                    || (s != &super::peer_store::default_platform_device_name("standard")
+                        && s != &super::peer_store::default_platform_device_name("tv"))
+            });
+        if name_opt.is_some() || allow_background.is_some() {
             let _ = self
                 .peer_store
                 .update_config(name_opt, allow_background, &clean_edition);
@@ -2066,20 +2075,6 @@ impl LanRuntime {
             post_encrypted_rpc(&session, "/v2/library/sync", &clean_out, 25).await?;
         let clean_remote = sanitize_lan_sync_payload(resp.remote_payload, &self.source_store);
 
-        if self.apply_global_side_effects {
-            if let Some(ref prefs) = clean_remote.playback_prefs {
-                if let Some(ref lines) = prefs.line_by_source {
-                    if let Some(active_id) = self.source_store.snapshot().active_source_id {
-                        if let Some(url) = lines.get(&active_id) {
-                            if crate::net::set_base(url).is_ok() {
-                                crate::net::refresh_client();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         if let Some(ref pid) = session.pair_id {
             let _ = self
                 .peer_store
@@ -2419,6 +2414,7 @@ mod tests {
             code: format!("module.exports = {{ init() {{ return {{ ok: true }}; }} }}; {extra_js}"),
             update_urls: vec![],
             signature: None,
+            code_sha256: Default::default(),
         }
     }
 

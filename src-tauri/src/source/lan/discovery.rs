@@ -488,39 +488,22 @@ pub(crate) async fn send_discovery_pulse(
             let _ = udp.send_to(DISCOVERY_V1_MAGIC, global_bcast).await;
         }
 
+        // Send per-NIC directed subnet broadcasts directly from the listening `udp` socket
+        // so the OS routes via each NIC's on-link subnet route (bypassing VPN default routes)
+        // while keeping `src_addr` bound to our listening port so replies are never dropped.
+        let mut sent_bcasts: HashSet<Ipv4Addr> = HashSet::new();
         for nic in &nics {
+            if !sent_bcasts.insert(nic.broadcast) {
+                continue;
+            }
             let dst = SocketAddr::from((nic.broadcast, DISCOVERY_UDP_PORT));
-            // Bind source IP so OS routes broadcast onto the physical LAN NIC instead of VPN TUN.
-            let per_nic_sent = match Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)) {
-                Ok(s) => {
-                    let _ = s.set_broadcast(true);
-                    let src = SocketAddr::from((nic.ip, 0));
-                    if s.bind(&src.into()).is_ok() && s.set_nonblocking(true).is_ok() {
-                        if let Ok(tokio_s) = TokioUdpSocket::from_std(StdUdpSocket::from(s)) {
-                            let r = tokio_s.send_to(v2_probe, dst).await;
-                            if include_v1_probe {
-                                let _ = tokio_s.send_to(DISCOVERY_V1_MAGIC, dst).await;
-                            }
-                            if let Err(e) = r {
-                                if local_net_err.is_none() {
-                                    local_net_err = classify_local_network_error(&e);
-                                }
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
+            if let Err(e) = udp.send_to(v2_probe, dst).await {
+                if local_net_err.is_none() {
+                    local_net_err = classify_local_network_error(&e);
                 }
-                Err(_) => false,
-            };
-            if !per_nic_sent {
-                let _ = udp.send_to(v2_probe, dst).await;
-                if include_v1_probe {
-                    let _ = udp.send_to(DISCOVERY_V1_MAGIC, dst).await;
-                }
+            }
+            if include_v1_probe {
+                let _ = udp.send_to(DISCOVERY_V1_MAGIC, dst).await;
             }
         }
     }

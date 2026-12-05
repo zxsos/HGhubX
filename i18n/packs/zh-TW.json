@@ -713,6 +713,7 @@
     "lan.overwriteConflicts": "覆蓋同名衝突來源",
     "lan.pairCode": "連線碼",
     "lan.pairCodePlaceholder": "4 位連線碼",
+    "lan.peerDisconnected": "對方已中斷連線",
     "lan.pullSelectedSources": "拉取已選（{0}）",
     "lan.pullSources": "拉取影片來源",
     "lan.qrAndManual": "掃碼與手動連線",

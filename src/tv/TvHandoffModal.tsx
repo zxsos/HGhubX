@@ -44,7 +44,7 @@ export default function TvHandoffModal({ payload, onClose, onSent }: TvHandoffMo
         api.lanDiscoverRefresh().catch((): LanDiscoveredPeer[] => []),
       ]);
       const merged = mergeAndSortLanPeers(discovered, paired).filter(
-        (p) => p.protocolVersion !== 1 && (p.online || p.paired),
+        (p) => p.paired && Boolean(p.pairId) && p.protocolVersion !== 1,
       );
       setPeers(merged);
     } catch (e) {
@@ -66,7 +66,7 @@ export default function TvHandoffModal({ payload, onClose, onSent }: TvHandoffMo
         .then((paired) => {
           if (disposed) return;
           const merged = mergeAndSortLanPeers(ev.payload, paired).filter(
-            (p) => p.protocolVersion !== 1 && (p.online || p.paired),
+            (p) => p.paired && Boolean(p.pairId) && p.protocolVersion !== 1,
           );
           setPeers(merged);
         });

@@ -6,6 +6,7 @@ import {
   type TvBidirectionalSyncResult,
   type TvSyncData,
 } from "../api/api";
+import { tr } from "../i18n";
 import { parseLanQrTarget } from "../lib/qrDecode";
 import { readLanBgSync, writeLanBgSync } from "../storage/storage";
 import {
@@ -343,12 +344,11 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
       if (!mountedRef.current || lifecycleGenRef.current !== gen) return;
       const allowBg = savedConfig ? savedConfig.allowBackground : readLanBgSync();
       if (savedConfig) {
-        setConfig(savedConfig);
         writeLanBgSync(savedConfig.allowBackground);
       }
 
       const info = await api.lanSessionStart({
-        deviceName: savedConfig?.deviceName || defaultDeviceName || null,
+        deviceName: null,
         deviceKind,
         edition,
         appVersion: APP_VERSION,
@@ -448,7 +448,11 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
       setActiveSession(null);
       setCatalog(null);
       setOutgoingSas(null);
-      if (ev.reason) setNotice(ev.reason);
+      if (ev.reason === "peer_closed") {
+        setNotice(tr("lan.peerDisconnected"));
+      } else {
+        setNotice("");
+      }
     });
 
     register<LanSourcesReceivedEvent>(LAN_EVENTS.sourcesReceived, (ev) => {

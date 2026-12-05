@@ -21,6 +21,7 @@ export const LAN_KEYS = {
   waitingConfirmation: N_("lan.waitingConfirmation"),
   receiving: N_("lan.receiving"),
   disconnect: N_("lan.disconnect"),
+  peerDisconnected: N_("lan.peerDisconnected"),
 
   // Device identity & settings
   deviceName: N_("lan.deviceName"),

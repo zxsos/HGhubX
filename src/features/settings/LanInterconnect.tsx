@@ -65,6 +65,7 @@ export function notifyLanSourceChanged(): void {
 
 export type StandardLanSyncContext = {
   installedSourceIds?: Iterable<string>;
+  activeSourceId?: string | null;
   accountScope: string;
   mergePeerLibraries: ReturnType<typeof useStore>["mergePeerLibraries"];
   setPreferHevc: (on: boolean) => void;
@@ -76,9 +77,13 @@ export async function applyStandardLanSyncPayload(
   ctx: StandardLanSyncContext,
 ): Promise<string> {
   let installedIds: string[] | undefined;
+  let activeSid: string | null = ctx.activeSourceId?.trim() || null;
   try {
     const state = await api.sourceState();
     installedIds = state.sources.map((s) => s.id);
+    if (state.activeSourceId?.trim()) {
+      activeSid = state.activeSourceId.trim();
+    }
   } catch {
     installedIds = ctx.installedSourceIds ? [...ctx.installedSourceIds] : undefined;
   }
@@ -98,11 +103,22 @@ export async function applyStandardLanSyncPayload(
     applyIncomingSourceOrganization(payload.sourceOrg, installedIds);
   }
   if (payload.playbackPrefs) {
-    if (typeof payload.playbackPrefs.preferHevc === "boolean") {
-      ctx.setPreferHevc(payload.playbackPrefs.preferHevc);
+    const pb = payload.playbackPrefs;
+    if (typeof pb.preferHevc === "boolean") {
+      ctx.setPreferHevc(pb.preferHevc);
     }
-    if (typeof payload.playbackPrefs.autoLine === "boolean") {
-      void setAutoLine(payload.playbackPrefs.autoLine).catch(() => {});
+    const activeLine = activeSid && pb.lineBySource ? pb.lineBySource[activeSid] : undefined;
+    let lineApplied = false;
+    if (typeof pb.autoLine === "boolean") {
+      await setAutoLine(pb.autoLine).catch(() => {});
+      if (!pb.autoLine && activeLine) {
+        await api.lineSet(activeLine).then(() => { lineApplied = true; }).catch(() => {});
+      }
+    } else if (activeLine && !autoLineEnabled()) {
+      await api.lineSet(activeLine).then(() => { lineApplied = true; }).catch(() => {});
+    }
+    if (lineApplied) {
+      window.dispatchEvent(new Event("hg:line-changed"));
     }
   }
   return pulled > 0
@@ -267,6 +283,7 @@ export default function LanInterconnect({
   const applyIncomingSync = useCallback(async (payload: LanSyncPayload) => {
     const summary = await applyStandardLanSyncPayload(payload, {
       installedSourceIds: installedIds,
+      activeSourceId: activeSource?.id ?? null,
       accountScope,
       mergePeerLibraries,
       setPreferHevc,
@@ -274,7 +291,7 @@ export default function LanInterconnect({
     setReceivingNotice(summary);
     toast(summary, "ok");
     return summary;
-  }, [installedIds, accountScope, mergePeerLibraries, setPreferHevc, toast]);
+  }, [installedIds, activeSource?.id, accountScope, mergePeerLibraries, setPreferHevc, toast]);
 
   const handleSourcesChanged = useCallback(async (ev?: { importedCount: number; fromName?: string }) => {
     notifyLanSourceChanged();
@@ -954,7 +971,6 @@ export default function LanInterconnect({
               </Button>
             </div>
           )}
-          <div className="text-[12px] text-mut leading-relaxed">{tr("lan.browserPushHint")}</div>
         </div>
       )}
 

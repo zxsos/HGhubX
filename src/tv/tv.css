@@ -2074,6 +2074,8 @@ html[data-legacy-flex-gap] .tv-lan-left > * + *,
 html[data-legacy-flex-gap] .tv-lan-right > * + * { margin-top: .65rem; }
 html[data-legacy-flex-gap] .tv-lan-identity > * + * { margin-top: .6rem; }
 html[data-legacy-flex-gap] .tv-lan-identity-info > * + * { margin-left: .65rem; }
+html[data-legacy-flex-gap] .tv-lan-identity-copy > * + *,
+html[data-legacy-flex-gap] .tv-lan-bg-copy > * + * { margin-top: .15rem; }
 html[data-legacy-flex-gap] .tv-lan-identity-name > * + * { margin-left: .45rem; }
 html[data-legacy-flex-gap] .tv-lan-identity-ip > * + * { margin-left: .42rem; }
 html[data-legacy-flex-gap] .tv-lan-identity-actions > * { margin-right: .55rem; margin-bottom: .35rem; }
@@ -2083,10 +2085,14 @@ html[data-legacy-flex-gap] .tv-lan-peer-list > * + *,
 html[data-legacy-flex-gap] .tv-lan-action-list > * + * { margin-top: .48rem; }
 html[data-legacy-flex-gap] .tv-lan-peer-btn > * + * { margin-left: .75rem; }
 html[data-legacy-flex-gap] .tv-lan-peer-main > * + * { margin-left: .65rem; }
+html[data-legacy-flex-gap] .tv-lan-peer-copy > * + * { margin-top: .12rem; }
+html[data-legacy-flex-gap] .tv-lan-pill > * + * { margin-left: .32rem; }
 html[data-legacy-flex-gap] .tv-lan-qr-card > * + * { margin-top: .6rem; }
 html[data-legacy-flex-gap] .tv-lan-code-row > * { margin-right: .5rem; margin-bottom: .2rem; }
 html[data-legacy-flex-gap] .tv-lan-sas-meta > * + * { margin-left: .55rem; }
 html[data-legacy-flex-gap] .tv-lan-sas-box > * + * { margin-top: .35rem; }
+html[data-legacy-flex-gap] .tv-lan-modal-stack > * + * { margin-top: .45rem; }
+html[data-legacy-flex-gap] .tv-lan-field-btn > * + * { margin-top: .18rem; }
 html[data-legacy-flex-gap] .tv-lan-modal-actions > *,
 html[data-legacy-flex-gap] .tv-lan-pull-top > * { margin-right: .55rem; margin-bottom: .35rem; }
 html[data-legacy-flex-gap] .tv-lan-pull-view > * + * { margin-top: .65rem; }
