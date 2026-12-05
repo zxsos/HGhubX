@@ -6,40 +6,63 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Each entry is [name, script, weightSec] (measured on ubuntu-24.04 CI) so
+// `--shard` balances shards greedily by runtime instead of uneven modulo splits.
 const tests = [
-  ["api-loading", "scripts/test-api-loading.mjs"],
-  ["channel-autoload-badges", "scripts/test-channel-autoload-badges.mjs"],
-  ["storage-migration", "scripts/test-storage-migration.mjs"],
-  ["line-selection", "scripts/test-line-selection.mjs"],
-  ["diagnostic-copy", "scripts/test-diagnostic-copy.mjs"],
-  ["ui-feedback", "scripts/test-ui-feedback.mjs"],
-  ["home-refresh-toast", "scripts/test-home-refresh-toast.mjs"],
-  ["profile-swipe", "scripts/test-profile-swipe.mjs"],
-  ["channel-swipe", "scripts/test-channel-swipe.mjs"],
-  ["posts-tabs", "scripts/test-posts-tabs.mjs"],
-  ["category-hitbox", "scripts/test-category-hitbox.mjs"],
-  ["haptic-tap", "scripts/test-haptic-tap.mjs"],
-  ["metric-sort", "scripts/test-metric-sort.mjs"],
-  ["home-controls", "tests/test-home-controls.mjs"],
-  ["playback-lock", "scripts/test-playback-lock.mjs"],
-  ["mobile-orientation", "scripts/test-mobile-orientation.mjs"],
-  ["duo-layout", "scripts/test-duo-layout.mjs"],
-  ["comments-autoload", "scripts/test-comments-autoload.mjs"],
-  ["rank-swipe", "scripts/test-rank-swipe.mjs"],
-  ["search-tab-swipe", "scripts/test-search-tab-swipe.mjs"],
-  ["search-nav-reset", "scripts/test-search-nav-reset.mjs"],
-  ["search-hot-tags", "scripts/test-search-hot-tags.mjs"],
-  ["search-authors", "scripts/test-search-authors.mjs"],
-  ["profile-nav-reset", "scripts/test-profile-nav-reset.mjs"],
-  ["account-sync", "scripts/test-account-sync-empty-state.mjs"],
-  ["favorite-status-counts", "scripts/test-favorite-status-counts.mjs"],
-  ["favorite-cache", "scripts/test-favorite-cache.mjs"],
-  ["picture-enhancement", "scripts/test-picture-enhancement.mjs"],
-  ["i18n", "scripts/test-i18n.mjs"],
-  ["cross-origin-redirect", "scripts/test-cross-origin-redirect.mjs"],
-  ["error-boundary", "scripts/test-error-boundary.mjs"],
-  ["ui-resilience", "scripts/test-ui-resilience.mjs"],
+  ["api-loading", "scripts/test-api-loading.mjs", 14],
+  ["channel-autoload-badges", "scripts/test-channel-autoload-badges.mjs", 18],
+  ["storage-migration", "scripts/test-storage-migration.mjs", 14],
+  ["line-selection", "scripts/test-line-selection.mjs", 13],
+  ["diagnostic-copy", "scripts/test-diagnostic-copy.mjs", 20],
+  ["ui-feedback", "scripts/test-ui-feedback.mjs", 23],
+  ["home-refresh-toast", "scripts/test-home-refresh-toast.mjs", 4],
+  ["profile-swipe", "scripts/test-profile-swipe.mjs", 6],
+  ["channel-swipe", "scripts/test-channel-swipe.mjs", 13],
+  ["posts-tabs", "scripts/test-posts-tabs.mjs", 6],
+  ["category-hitbox", "scripts/test-category-hitbox.mjs", 5],
+  ["haptic-tap", "scripts/test-haptic-tap.mjs", 6],
+  ["metric-sort", "scripts/test-metric-sort.mjs", 6],
+  ["home-controls", "tests/test-home-controls.mjs", 13],
+  ["playback-lock", "scripts/test-playback-lock.mjs", 33],
+  ["mobile-orientation", "scripts/test-mobile-orientation.mjs", 6],
+  ["duo-layout", "scripts/test-duo-layout.mjs", 12],
+  ["comments-autoload", "scripts/test-comments-autoload.mjs", 3],
+  ["rank-swipe", "scripts/test-rank-swipe.mjs", 5],
+  ["search-tab-swipe", "scripts/test-search-tab-swipe.mjs", 6],
+  ["search-nav-reset", "scripts/test-search-nav-reset.mjs", 5],
+  ["search-hot-tags", "scripts/test-search-hot-tags.mjs", 4],
+  ["search-authors", "scripts/test-search-authors.mjs", 16],
+  ["profile-nav-reset", "scripts/test-profile-nav-reset.mjs", 8],
+  ["account-sync", "scripts/test-account-sync-empty-state.mjs", 28],
+  ["favorite-status-counts", "scripts/test-favorite-status-counts.mjs", 5],
+  ["favorite-cache", "scripts/test-favorite-cache.mjs", 12],
+  ["picture-enhancement", "scripts/test-picture-enhancement.mjs", 8],
+  ["i18n", "scripts/test-i18n.mjs", 6],
+  ["cross-origin-redirect", "scripts/test-cross-origin-redirect.mjs", 5],
+  ["error-boundary", "scripts/test-error-boundary.mjs", 3],
+  ["ui-resilience", "scripts/test-ui-resilience.mjs", 5],
+  ["ios-native-media", "scripts/test-ios-native-media.mjs", 17],
+  ["inplace-search-back", "scripts/test-inplace-search-back.mjs", 9],
+  ["network-settings", "scripts/test-network-settings.mjs", 9],
 ];
+
+function selectShard(entries, shardIndex, shardTotal) {
+  const buckets = Array.from({ length: shardTotal }, () => ({ weight: 0, indices: [] }));
+  const order = entries
+    .map((entry, idx) => ({ idx, weight: entry[2] ?? 1 }))
+    .sort((a, b) => b.weight - a.weight || a.idx - b.idx);
+  for (const { idx, weight } of order) {
+    let target = buckets[0];
+    for (let i = 1; i < buckets.length; i += 1) {
+      if (buckets[i].weight < target.weight) target = buckets[i];
+    }
+    target.weight += weight;
+    target.indices.push(idx);
+  }
+  return buckets[shardIndex - 1].indices
+    .sort((a, b) => a - b)
+    .map((idx) => entries[idx]);
+}
 
 const failed = [];
 const args = process.argv.slice(2).filter((arg) => arg !== "--");
@@ -70,7 +93,7 @@ if (shardSpec !== null) {
     console.error(`Invalid --shard value "${shardSpec}". Expected <1..N>/<N> with 1 <= N <= ${tests.length}.`);
     process.exit(2);
   }
-  selected = tests.filter((_entry, idx) => idx % total === index - 1);
+  selected = selectShard(tests, index, total);
   shardLabel = `[${index}/${total}]`;
 }
 

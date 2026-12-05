@@ -165,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/3", "2/3", "3/3"]
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-pnpm
@@ -189,7 +189,7 @@ jobs:
       matrix: >-
         ${{
           (inputs.scenarios == '' || inputs.scenarios == 'all') &&
-          fromJSON('{"include":[{"shard":"core","scenarios":"seek,legacy,lifecycle,gesture,fullscreen-identity,proxy,portrait-fit,ambient,post-flicker"},{"shard":"extended","scenarios":"episode-toast,balance-volume,ios-native,recovery,review"}]}') ||
+          fromJSON('{"include":[{"shard":"core","scenarios":"seek,legacy,lifecycle,gesture,fullscreen-identity,portrait-fit,ambient"},{"shard":"extended","scenarios":"proxy,post-flicker,episode-toast,balance-volume,recovery"}]}') ||
           fromJSON(format('{{"include":[{{"shard":"custom","scenarios":{0}}}]}}', toJSON(inputs.scenarios)))
         }}
     steps:

@@ -84,13 +84,9 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
 4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
    - `frontend`：Node 22、pnpm 12、版本字段检查（同时校验标准版与 TV 版）、i18n 源键与官方包检查（`check-i18n.mjs`，官方包缺词仅作非阻断告警）、语言包静态安全与覆盖率检查（`check-i18n-packs.mjs --no-summary`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`，覆盖 `i18n/`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
    - `rust`：Linux 系统依赖、`cargo fmt -- --check -l`（普通日志提示模式，不发 PR `::warning::` 注解，避免在独立格式化与预算重算 PR 前误阻断历史紧凑排版文件）、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
-   - `smoke`：安装 Chromium，以 `matrix.shard`（`1/3`、`2/3`、`3/3`，`fail-fast: false`）并行轮转运行 `pnpm test:smoke --shard "${{ matrix.shard }}"`（覆盖 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等全部离线浏览器常驻回归；本地无参 `pnpm test:smoke` 仍运行全量）。
+   - `smoke`：安装 Chromium，以 `matrix.shard`（`1/4`、`2/4`、`3/4`、`4/4`，`fail-fast: false`）按耗时权重均衡并行运行 `pnpm test:smoke --shard "${{ matrix.shard }}"`（覆盖全部 35 项无需 FFmpeg 的离线浏览器常驻回归，包括迁自 `playback` 的 `test-ios-native-media.mjs`、`test-inplace-search-back.mjs`、`test-network-settings.mjs`，以及 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等；本地无参 `pnpm test:smoke` 仍运行全量）。
    - `playback`：优先使用运行器的 FFmpeg 和浏览器；需要安装 FFmpeg 时沿用维护者指定的清华源
-     `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`，失败不自动换源。单次工作流并行执行 `core` 与 `extended`
-     （覆盖 `seek,legacy,lifecycle,gesture,fullscreen-identity,proxy,portrait-fit,ambient,post-flicker,episode-toast,balance-volume,ios-native,recovery,review`）；
-     `review` 场景运行 `scripts/test-round-review.mjs`（搜索返回键与网络设置检查）；账号同步/批量取消收藏
-     回归 `scripts/test-account-sync-empty-state.mjs` 在 smoke 的 `account-sync` 套件中运行，不在 `review` 中重复执行。
-     手动 `mode=playback` 可只跑播放诊断或指定 `scenarios` 子集（如 `pnpm test:playback --scenarios review`）。
+     `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`，失败不自动换源。单次工作流并行执行 `core`（`seek,legacy,lifecycle,gesture,fullscreen-identity,portrait-fit,ambient`）与 `extended`（`proxy,post-flicker,episode-toast,balance-volume,recovery`），覆盖全部 12 项依赖 FFmpeg 的播放诊断场景；无需 FFmpeg 的 `ios-native` 与 `review`（搜索返回键与网络设置）已在 `smoke` 中并行覆盖，不在此重复执行（手动 `mode=playback` 或本地 `pnpm test:playback --scenarios ios-native,review` 仍保持可用）。
    - `audit`：仅在每周定时（`schedule`）或手动 `mode=audit` 运行，执行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`（缓存 `cargo-audit`），不阻塞日常 PR。
 5. 标准版 CD 打包与发布（`release.yml`，推送 `v*` tag 或手动触发）：在分支上手动运行且 `tag` 留空时，
    只构建所选范围（如 `platforms=ios` 仅验证未签名 ipa），不发布 GitHub Release。各平台构建 job 先跑
