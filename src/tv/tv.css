@@ -1361,8 +1361,8 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
 }
 .tv-lan-stage {
   position: relative;
-  height: 12.2rem;
-  flex-shrink: 0;
+  flex: 1 1 auto;
+  min-height: 12.2rem;
 }
 .tv-lan-orbits {
   position: absolute;
@@ -1722,6 +1722,8 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
   padding: .25rem .75rem;
   font-size: .74rem;
 }
+/* First-run page: keep the last card clear of the floating language bar */
+.tv-connect-hero.tv-lan-hero { padding-bottom: 3.8rem; }
 .tv-lan-bg-row {
   margin: 0;
   padding-top: .5rem;

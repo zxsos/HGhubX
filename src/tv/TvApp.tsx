@@ -309,7 +309,7 @@ export default function TvApp(){
       )}
       {needsSource&&tab!=="settings"?(
         <div className="tv-page-scroll tv-source-empty" data-tv-scroll-id="page-source-empty">
-          <div className="tv-connect-hero">
+          <div className="tv-connect-hero tv-lan-hero">
             <h1 className="tv-connect-hero-head">{tr("common.importSource")}</h1>
             {!current && <TvLanInterconnect compact onImported={refreshSourceState} />}
             <div className="tv-demo-entry">
