@@ -61,6 +61,9 @@ html.theme-light {
 html.theme-light ::selection { background:rgb(173 52 41 / .22); color:var(--p-on); }
 input,textarea,[contenteditable="true"] { caret-color:var(--p-accent); }
 a { text-underline-offset:3px; }
+/* Keep multi-:not() default radius in @layer base so legacy-css Chrome 66 selector-list
+   expansion never outranks @layer components or @layer utilities button overrides. */
+.ios-button:not([data-card],.ios-icon-button,.ios-switch,.ios-mobile-nav-item,.ios-overlay-backdrop,.win-caption-tool) { border-radius:var(--control-radius); }
 }
 
 @keyframes ios-dialog-in { from{opacity:0;transform:translateY(12px) scale(.98)} to{opacity:1;transform:none} }
@@ -79,8 +82,7 @@ a { text-underline-offset:3px; }
 @keyframes theme-wash { 0%{opacity:.18} 100%{opacity:0} }
 
 @layer components {
-.ios-button { min-height:36px; touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition:scale .24s var(--motion-glide),background-color .16s,color .16s,box-shadow .16s,opacity .16s; }
-.ios-button:not([data-card],.ios-icon-button,.ios-switch,.ios-mobile-nav-item,.ios-overlay-backdrop,.win-caption-tool) { border-radius:var(--control-radius); }
+.ios-button { min-height:36px; touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition:scale .24s var(--motion-glide),box-shadow .18s ease,background-color .16s ease,color .16s ease,border-color .16s ease,opacity .16s ease; }
 .ios-button svg { flex-shrink:0; }
 .ios-button:not([data-card]):active { opacity:.66; }
 .ios-button:disabled { opacity:.45; cursor:default; }
@@ -396,9 +398,6 @@ html:not([data-ios-duo-bar-edge]) .plat-ios .ios-tab-active .ios-page>.scroll-y 
 .ios-setting-group>div,.ios-setting-group>button { min-height:62px; }
 .ios-setting-group>:not(:last-child) { border-bottom:1px solid var(--ios-edge); }
 
-.ios-button:not([data-card],.ios-icon-button,.ios-switch,.ios-mobile-nav-item,.ios-overlay-backdrop,.win-caption-tool) {
-  transition:scale .24s var(--motion-glide),box-shadow .18s ease,background-color .16s ease,color .16s ease,border-color .16s ease,opacity .16s ease;
-}
 .ios-rank-number.is-top,.ios-rank-metric { color:var(--p-accent); }
 .ios-rank-meter span { background:var(--p-accent); }
 .ios-button:not(:disabled):not(.ios-overlay-backdrop):not(.ios-switch):active { scale:.965; opacity:1; }
@@ -492,7 +491,6 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
 
 @media (pointer:fine) {
   .ios-button,
-  .ios-button:not([data-card],.ios-icon-button,.ios-switch,.ios-mobile-nav-item,.ios-overlay-backdrop,.win-caption-tool),
   .pressable {
     transition:scale .16s var(--motion-glide),box-shadow .16s ease,background-color .16s ease,color .16s ease,border-color .16s ease,opacity .16s ease;
   }
@@ -821,9 +819,16 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
 .ios-settings-frame>.ios-settings-panel { min-height:0; padding:0; }
 .ios-settings-fields>div:not(.content-preferences-settings),.ios-settings-fields>button { min-height:66px; }
 .ios-settings-row { display:flex; align-items:center; gap:12px; width:100%; padding:14px 18px; }
+.ios-settings-row.ios-button,
+.ios-setting-group>button.ios-button { border-radius:0; }
+.ios-settings-row.ios-button:focus-visible,
+.ios-setting-group>button.ios-button:focus-visible { outline-offset:-4px; border-radius:0; }
+.ios-setting-group .ios-settings-row.ios-button:not(:disabled):active,
+.ios-setting-group>button.ios-button:not(:disabled):active { scale:1; background:var(--p-hover); }
 .ios-settings-fields>:not(:last-child) { border-bottom:1px solid var(--ios-edge); }
 .ios-settings-trigger.ios-button { display:flex; align-items:center; gap:12px; width:100%; min-block-size:62px; padding:12px 16px; text-align:left; color:var(--p-on); scroll-margin-block:12px; border-radius:0; }
 .ios-settings-trigger.ios-button:focus-visible { outline-offset:-4px; border-radius:var(--r-md); }
+.ios-settings-trigger.ios-button[aria-expanded=true]:focus-visible { border-radius:var(--r-md) var(--r-md) 0 0; }
 .ios-settings-section .ios-settings-trigger.ios-button:not(:disabled):active { scale:1; background:var(--p-hover); }
 .ios-settings-heading { display:flex; flex:1; min-width:0; flex-direction:column; gap:2px; }
 .ios-settings-title { font-size:15.5px; line-height:1.4; font-weight:700; overflow-wrap:break-word; }
