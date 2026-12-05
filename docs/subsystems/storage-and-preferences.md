@@ -15,9 +15,9 @@
 - 键与迁移：[`src/shared/storage/storage.ts`](../../src/shared/storage/storage.ts) 的 `STORAGE_KEYS`（`app`、`swipeEp`、
   `theme`、`autoLine`、`locale`、`haptic`、`homePages`、`tagsCache`、`sourceLibrary`、`sourceOrganization`、`sourceChecks`、`favoriteDetails`、`updateDismissed`）、`UPDATE_DISMISSED_KEY`、`readDismissedUpdateTag()`、`writeDismissedUpdateTag()` 与 `readStorage()`（内部私有 `LEGACY_KEYS`、`StorageKey`）；应用更新忽略态由 [`src/shared/model/appUpdater.ts`](../../src/shared/model/appUpdater.ts) 的 `appUpdateKey()`、`dismissAppUpdate()` 与 `useAppUpdatePromptVisible()` 消费并同步 `storage` 事件。
 - 界面多语言：[`src/shared/i18n/index.ts`](../../src/shared/i18n/index.ts) 的 `Locale`、`DEFAULT_LOCALE`（`zh-CN`）、
-  `LOCALE_OPTIONS`、`tr()`、`N_()`、`initLocale()`、`setLocale()`、`useLocale()`；按需加载词典
-  [`src/shared/i18n/locales/zh-TW.ts`](../../src/shared/i18n/locales/zh-TW.ts)、
-  [`src/shared/i18n/locales/en.ts`](../../src/shared/i18n/locales/en.ts)；词典与占位符校验
+  `tr()`、`N_()`、`initLocale()`、`setLocale()`、`useLocale()`、`useLocaleCatalog()`；官方可下载语言包
+  [`i18n/packs/zh-TW.json`](../../i18n/packs/zh-TW.json)、
+  [`i18n/packs/en.json`](../../i18n/packs/en.json)；词典与占位符校验
   [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs) 及浏览器切换/持久化回归
   [`scripts/test-i18n.mjs`](../../scripts/test-i18n.mjs)。
 - 内容偏好：[`src/shared/model/contentPreferences.ts`](../../src/shared/model/contentPreferences.ts) 的
