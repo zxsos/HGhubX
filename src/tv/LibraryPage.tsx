@@ -1,40 +1,58 @@
 import { useRef, useState } from "react";
-import { fmtTime } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { tr, trDynamic } from "../shared/i18n";
 import type { TvContent } from "./model";
 import { useTv } from "./TvProvider";
 import { TvModal } from "./ui";
-import { LibraryCard } from "./LibraryCard";
+import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
 
-function formatPartLabel(kind: TvContent["kind"], part: string) {
-  if (kind === "post") {
-    const idx = Number(part);
-    return Number.isInteger(idx) && idx >= 0 ? tr("tv.segment", idx + 1) : tr("tv.segment", part);
-  }
-  return tr("common.ep", part);
+function formatError(cause: unknown, fallback: string): string {
+  const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
+  const cleaned = raw.replace(/^Error:\s*/i, "").trim();
+  return cleaned ? trDynamic(cleaned) : fallback;
 }
 
-function formatLibraryProgress(content: TvContent, part: string, seconds: number, duration: number, showNewHint: boolean) {
-  const watchedEp = content.kind === "video" ? Number(part) || 0 : 0;
-  const finishedPart = duration > 0 && seconds >= Math.max(1, duration - 3);
-  const base = finishedPart && watchedEp > 0
-    ? tr("shared.finishedEp", watchedEp)
-    : `${formatPartLabel(content.kind, part)} · ${fmtTime(seconds)}`;
-  if (showNewHint && watchedEp > 0 && content.episodeCount && content.episodeCount > watchedEp && finishedPart) {
-    return tr("tv.new", base, content.episodeCount - watchedEp);
-  }
-  return base;
-}
-
-export default function LibraryPage({onOpen,active=true}:{onOpen:(content:TvContent)=>void;active?:boolean}) {
-  const {library,clearHistory}=useTv(),[tab,setTab]=useState("favorites"),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+export default function LibraryPage({
+  onOpen,
+  onGoHome,
+  active = true,
+}: {
+  onOpen: (content: TvContent) => void;
+  onGoHome?: () => void;
+  active?: boolean;
+}) {
+  const { library, clearHistory, activeSource } = useTv();
+  const [tab, setTab] = useState("favorites");
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const clearBusyRef = useRef(false);
-  const items=library.filter(item=>tab==="favorites"?item.favorite:!!item.progress).sort((a,b)=>(b.progress?.updatedAt||0)-(a.progress?.updatedAt||0));
+
+  const items = library
+    .filter((item) => (tab === "favorites" ? item.favorite : !!item.progress))
+    .sort((a, b) => (b.progress?.updatedAt || 0) - (a.progress?.updatedAt || 0));
+
+  const canGoHome = !activeSource || activeSource.capabilities.home;
+
+  const goHome = () => {
+    if (onGoHome) {
+      onGoHome();
+      return;
+    }
+    const homeBtn = document.querySelector<HTMLButtonElement>('[data-tv-focus="nav-home"]:not(:disabled)');
+    if (homeBtn) {
+      homeBtn.click();
+      return;
+    }
+    const fallbackNav = document.querySelector<HTMLButtonElement>('.tv-sidebar button[data-tv-focus]:not(:disabled)');
+    fallbackNav?.click();
+  };
+
   const closeConfirm = () => {
     if (clearBusyRef.current || busy) return;
     setError("");
     setConfirm(false);
   };
+
   const handleClearHistory = async () => {
     if (clearBusyRef.current) return;
     clearBusyRef.current = true;
@@ -45,16 +63,84 @@ export default function LibraryPage({onOpen,active=true}:{onOpen:(content:TvCont
       setError("");
       setConfirm(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatError(e, tr("account.failedToClearPleaseTryAgain")));
     } finally {
       clearBusyRef.current = false;
       setBusy(false);
     }
   };
-  return <><header className="tv-page-heading"><h1>{tr("tv.myLibrary")}</h1></header>
-    <div className="tv-tabs" data-tv-region="library-tabs"><button data-tv-focus="favorites" aria-pressed={tab==="favorites"} onClick={()=>setTab("favorites")}>{tr("tv.favorites2")}</button><button data-tv-focus="history" aria-pressed={tab==="history"} onClick={()=>setTab("history")}>{tr("tv.watchHistory")}</button>{tab==="history"&&items.length>0&&<button data-tv-focus="clear-history" onClick={()=>{setError("");setConfirm(true);}}>{tr("tv.clearHistory")}</button>}</div>
-    <div className="tv-grid" data-tv-region="library-grid" data-tv-columns="5">{items.map(item=><div key={item.key}><LibraryCard content={item.content} onOpen={onOpen} active={active}/>{item.progress&&<small>{formatLibraryProgress(item.content,item.progress.part,item.progress.seconds,item.progress.duration,tab==="favorites")}</small>}</div>)}</div>
-    {!items.length&&<p className="tv-status">{tab==="favorites"?tr("tv.noFavoritesForTheCurrentSource"):tr("tv.watchProgressForTheCurrentSource")}</p>}
-    {confirm&&<TvModal id="clear-history" title={tr("tv.clearWatchHistoryForCurrentSource")} onClose={closeConfirm}><p>{tr("tv.onlyWatchHistoryForTheCurrent")}</p>{error&&<p role="alert">{error}</p>}<div className="tv-options" data-tv-region="clear-history-actions"><button data-tv-initial="" data-tv-focus="cancel-clear-history" disabled={busy} onClick={closeConfirm}>{tr("common.cancel")}</button><button className="tv-danger-btn" data-tv-focus="confirm-clear-history" disabled={busy} onClick={()=>void handleClearHistory()}>{busy?tr("account.clearing"):tr("common.clearAll")}</button></div></TvModal>}
-  </>;
+
+  return (
+    <>
+      <header className="tv-page-heading">
+        <h1>{tr("tv.myLibrary")}</h1>
+      </header>
+      <div className="tv-library-head" data-tv-region="library-tabs">
+        <div className="tv-tabs">
+          <button data-tv-focus="favorites" aria-pressed={tab === "favorites"} onClick={() => setTab("favorites")}>
+            {tr("tv.favorites2")}
+          </button>
+          <button data-tv-focus="history" aria-pressed={tab === "history"} onClick={() => setTab("history")}>
+            {tr("tv.watchHistory")}
+          </button>
+        </div>
+        {tab === "history" && items.length > 0 && (
+          <button
+            className="tv-danger-btn"
+            data-tv-focus="clear-history"
+            onClick={() => { setError(""); setConfirm(true); }}
+          >
+            {tr("tv.clearHistory")}
+          </button>
+        )}
+      </div>
+      {items.length > 0 && (
+        <div className="tv-grid" data-tv-region="library-grid" data-tv-columns="5">
+          {items.map((item) => (
+            <LibraryCard
+              key={item.key}
+              content={item.content}
+              onOpen={onOpen}
+              active={active}
+              progress={computeProgressRatio(item.progress)}
+              resumeText={item.progress ? formatLibraryProgress(item.content, item.progress, tab === "favorites") : undefined}
+            />
+          ))}
+        </div>
+      )}
+      {!items.length && (
+        <div className="tv-empty-state" data-tv-region="library-empty">
+          <p className="tv-status">
+            {tab === "favorites"
+              ? tr("tv.noFavoritesForTheCurrentSource")
+              : tr("tv.watchProgressForTheCurrentSource")}
+          </p>
+          {canGoHome && (
+            <button className="tv-empty-cta" data-tv-focus="library-go-home" onClick={goHome}>
+              {tr("tv.goHomeBrowse")}
+            </button>
+          )}
+        </div>
+      )}
+      {confirm && (
+        <TvModal id="clear-history" title={tr("tv.clearWatchHistoryForCurrentSource")} onClose={closeConfirm}>
+          <p>{tr("tv.onlyWatchHistoryForTheCurrent")}</p>
+          {error && <p role="alert">{error}</p>}
+          <div className="tv-options" data-tv-region="clear-history-actions">
+            <button data-tv-initial="" data-tv-focus="cancel-clear-history" disabled={busy} onClick={closeConfirm}>
+              {tr("common.cancel")}
+            </button>
+            <button
+              className="tv-danger-btn"
+              data-tv-focus="confirm-clear-history"
+              disabled={busy}
+              onClick={() => void handleClearHistory()}
+            >
+              {busy ? tr("account.clearing") : tr("common.clearAll")}
+            </button>
+          </div>
+        </TvModal>
+      )}
+    </>
+  );
 }

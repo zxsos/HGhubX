@@ -1,9 +1,9 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
-import { Empty, Modal, Toggle } from "../../shared/ui/ui";
+import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import LinePicker from "./LinePicker";
@@ -30,7 +30,7 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -38,7 +38,7 @@ import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./s
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
-export default function Settings({ onBack, wide, initialSection }: { onBack: () => void; wide: boolean; initialSection?: "内容偏好" }) {
+export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "内容偏好" }) {
   const localeCatalog = useLocaleCatalog();
   const locale = localeCatalog.locale;
   const hapticLevel = useHapticLevel();
@@ -85,18 +85,82 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   const [activeGroup, setActiveGroup] = useState<SettingGroup>(initialGroup ?? "general");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<SettingGroup>());
+  const pageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const railJumpUntil = useRef(0);
+  const [containerWide, setContainerWide] = useState(
+    () => !isMobile && (typeof window === "undefined" || window.innerWidth >= 820),
+  );
   const normalizedSearch = searchQuery.trim();
   const searchActive = normalizedSearch.length > 0;
+  const wideDesktop = wide && !isMobile;
+  const masterDetail = wideDesktop && containerWide && !searchActive;
+  const masterDetailRef = useRef(masterDetail);
+  masterDetailRef.current = masterDetail;
+
+  useLayoutEffect(() => {
+    if (isMobile) return;
+    const el = pageRef.current;
+    if (!el) return;
+    const syncWidth = () => setContainerWide(el.clientWidth >= 820);
+    syncWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (isMobile) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const root = pageRef.current;
+      if (!root || root.closest("[inert]")) return;
+      if (document.querySelector(".ios-overlay.is-open")) return;
+      const target = event.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target && (
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable
+        ),
+      );
+      const isFind = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "f";
+      const isSlash = event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const input = searchInputRef.current;
+      if (!input) return;
+      if (inEditable) {
+        if (isFind && target === input) {
+          event.preventDefault();
+          event.stopPropagation();
+          input.select();
+        }
+        return;
+      }
+      if (!isFind && !isSlash) return;
+      event.preventDefault();
+      event.stopPropagation();
+      input.focus();
+      input.select();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
   useEffect(() => {
     setSearchCollapsed(new Set());
   }, [normalizedSearch]);
   useEffect(() => {
     if (!initialGroup) return;
     setActiveGroup(initialGroup);
+    setOpenGroups((previous) => (previous.has(initialGroup) ? previous : new Set(previous).add(initialGroup)));
+    if (masterDetailRef.current) {
+      scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
     railJumpUntil.current = Date.now() + 450;
     const frame = requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialGroup}`);
@@ -148,7 +212,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     };
   }, [capabilities.lines]);
 
-  const showBack = isMobile || stack.length > 1;
+  const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
   const generalSummary = [themeSummary, startupTabLabel].filter(Boolean).join(" · ");
@@ -219,8 +283,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     }
   }, [activeGroup, visibleGroups]);
 
-  const wideDesktop = wide && !isMobile;
-  const showRail = wideDesktop && !searchActive;
+  const showRail = masterDetail;
   const groupIcons: Record<SettingGroup, ReactNode> = {
     general: <ISpark size={16} />,
     language: <IGlobe size={16} />,
@@ -234,9 +297,22 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     about: <IInfo size={16} />,
   };
 
-  const jumpToGroup = (group: SettingGroup) => {
+  const isGroupVisible = (group: SettingGroup) => (
+    masterDetail
+      ? activeGroup === group
+      : searchActive
+        ? (visibleGroupSet.has(group) && !searchCollapsed.has(group))
+        : openGroups.has(group)
+  );
+
+  const selectGroup = (group: SettingGroup) => {
     setActiveGroup(group);
     if (group === "diagnostics") void refreshPlaybackLogStatus();
+    if (group === "storage") void readCache();
+    if (masterDetail) {
+      scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
     setOpenGroups((previous) => (previous.has(group) ? previous : new Set(previous).add(group)));
     railJumpUntil.current = Date.now() + 650;
     requestAnimationFrame(() => {
@@ -248,7 +324,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
   const handleScroll = (scroller: HTMLDivElement) => {
     setScrolled(scroller.scrollTop > 4);
-    if (!showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
+    if (masterDetail || !showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
     const scrollerTop = scroller.getBoundingClientRect().top;
     const viewportH = scroller.clientHeight;
     const maxScroll = Math.max(0, scroller.scrollHeight - viewportH);
@@ -289,37 +365,49 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
   const section = (group: SettingGroup, summary: string | undefined, children: ReactNode) => {
     if (searchActive && !visibleGroupSet.has(group)) return null;
-    const isOpen = searchActive ? !searchCollapsed.has(group) : openGroups.has(group);
-    return <SettingsSection
-      key={group} group={group} title={SETTING_GROUP_TITLES[group]} icon={groupIcons[group]} summary={summary}
-      open={isOpen} onToggle={() => {
-        const opening = !isOpen;
-        if (opening && group === "diagnostics") void refreshPlaybackLogStatus();
-        if (searchActive) {
-          setSearchCollapsed((previous) => {
-            const next = new Set(previous);
-            if (next.has(group)) next.delete(group); else next.add(group);
-            return next;
-          });
-        } else {
-          if (opening) setActiveGroup(group);
-          setOpenGroups((previous) => {
-            const next = new Set(previous);
-            if (next.has(group)) next.delete(group); else next.add(group);
-            return next;
-          });
-        }
-      }}>{children}</SettingsSection>;
+    const isOpen = isGroupVisible(group);
+    return (
+      <SettingsSection
+        key={group}
+        group={group}
+        title={SETTING_GROUP_TITLES[group]}
+        icon={groupIcons[group]}
+        summary={summary}
+        open={isOpen}
+        pane={masterDetail}
+        active={masterDetail ? activeGroup === group : isOpen}
+        onToggle={() => {
+          const opening = !isOpen;
+          if (opening && group === "diagnostics") void refreshPlaybackLogStatus();
+          if (searchActive) {
+            setSearchCollapsed((previous) => {
+              const next = new Set(previous);
+              if (next.has(group)) next.delete(group); else next.add(group);
+              return next;
+            });
+          } else {
+            if (opening) setActiveGroup(group);
+            setOpenGroups((previous) => {
+              const next = new Set(previous);
+              if (next.has(group)) next.delete(group); else next.add(group);
+              return next;
+            });
+          }
+        }}
+      >
+        {children}
+      </SettingsSection>
+    );
   };
 
   const columnClass = wideDesktop ? "ios-settings-column is-wide-rail" : "ios-settings-column";
 
   return (
-    <div className="ios-page ios-settings-page absolute inset-0 bg-bg flex flex-col">
+    <div ref={pageRef} className="ios-page ios-settings-page absolute inset-0 bg-bg flex flex-col">
       {showBack ? (
         <div data-settings-header className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
           <div className={`ios-subpage-bar ${columnClass}`}>
-            <Button onClick={onBack} aria-label={tr("common.back")} className="ios-nav-btn"><IBack size={20} /></Button>
+            <Button onClick={() => onBack?.()} aria-label={tr("common.back")} className="ios-nav-btn"><IBack size={20} /></Button>
             <h1 className="text-[17px] font-bold text-on">{tr("nav.settings")}</h1>
           </div>
         </div>
@@ -343,16 +431,18 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               data-settings-search=""
             />
           </div>
-          <div className={`ios-settings-layout ${showRail ? "has-rail" : ""}`}>
+          <div className={`ios-settings-layout ${masterDetail ? "is-master-detail" : ""}`}>
             {showRail && (
               <nav aria-label={tr("settings.settingsSections")} data-settings-rail="" className="ios-settings-rail">
                 {visibleGroups.map((group) => (
                   <Button
                     key={group}
+                    id={`settings-title-${group}`}
                     type="button"
                     data-settings-rail-item={group}
                     aria-current={activeGroup === group ? "location" : undefined}
-                    onClick={() => jumpToGroup(group)}
+                    aria-controls={`settings-panel-${group}`}
+                    onClick={() => selectGroup(group)}
                     className="ios-settings-rail-item"
                   >
                     <span className="shrink-0 flex items-center" aria-hidden="true">{groupIcons[group]}</span>
@@ -412,7 +502,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{tr("settings.startupPage")}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("settings.startupPage")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
+              <SegmentedControl className={wideDesktop ? "is-compact" : "w-full"} aria-label={tr("settings.startupPage")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
                 {startupTabs.map(([value, label]) => (
                   <Button key={value} type="button" aria-pressed={startupTab === value} onClick={() => setStartupTab(value)}>{label}</Button>
                 ))}
@@ -421,7 +511,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
           </>)}
 
           {section("language", languageSummary, (
-            <LanguageSettings open={searchActive ? (visibleGroupSet.has("language") && !searchCollapsed.has("language")) : openGroups.has("language")} />
+            <LanguageSettings open={isGroupVisible("language")} />
           ))}
 
           {section("playback", playbackSummary, <>
@@ -475,7 +565,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
           {section("content", contentSummary, <ContentPreferencesSettings />)}
 
-          {section("sources", sourceSummary, <>
+          {section("sources", sourceSummary, wideDesktop ? (
+            <SourceManager embedded open={isGroupVisible("sources")} onClose={readSource} />
+          ) : <>
             <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -546,11 +638,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
           </>)}
 
           {section("storage", dataSummary, <>
-            <div className="ios-settings-row">
-              <span className="ios-setting-icon"><IHeart size={16} /></span>
-              <div className="flex-1">
-                <div className="text-[14px] text-on">{tr("settings.localLibrary")}</div>
-                <div className="text-[12px] text-mut">{tr("settings.favoritesWatchHistoryItems", favs.length, history.length)}</div>
+            <div className="ios-settings-row bg-s2/60 cursor-default" data-readonly="true">
+              <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-(--r-sm) bg-s3 text-mut" aria-hidden="true">
+                <IHeart size={16} />
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[12.5px] font-medium text-mut">{tr("settings.localLibrary")}</div>
+                <div className="text-[14px] font-semibold text-on tabular-nums mt-0.5">{tr("settings.favoritesWatchHistoryItems", favs.length, history.length)}</div>
               </div>
             </div>
             <div className="ios-settings-row flex-wrap">
@@ -561,27 +655,29 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                   ? tr("settings.noCacheSizeLimitRecommendedWhen")
                   : tr("settings.evictsOldestCacheAbove", formatCacheLimitLabel(cacheLimitMb))}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("settings.cacheLimit")}
-                activeIndex={CACHE_LIMIT_TIERS.indexOf(cacheLimitMb as typeof CACHE_LIMIT_TIERS[number])}>
-                {CACHE_LIMIT_TIERS.map((mb) => (
-                  <Button key={mb} type="button" disabled={cacheSavingLimit} aria-pressed={cacheLimitMb === mb}
-                    onClick={() => {
-                      if (cacheSavingLimit || cacheLimitMb === mb) return;
-                      setCacheSavingLimit(true);
-                      void api.setCacheLimit(mb)
-                        .then((next) => {
-                          setCacheInfo(next);
-                          toast(mb === 0
-                            ? tr("settings.cacheLimitSetToUnlimited")
-                            : tr("settings.cacheLimitSetTo", formatCacheLimitLabel(mb)), "ok");
-                        })
-                        .catch((e) => toast(e instanceof Error ? e.message : tr("settings.failedToSavePleaseRetry"), "info"))
-                        .finally(() => setCacheSavingLimit(false));
-                    }}>
-                    {formatCacheLimitLabel(mb)}
-                  </Button>
-                ))}
-              </SegmentedControl>
+              <div className="basis-full pt-0.5">
+                <SegmentedControl className={wideDesktop ? "is-compact" : "w-full"} aria-label={tr("settings.cacheLimit")}
+                  activeIndex={CACHE_LIMIT_TIERS.indexOf(cacheLimitMb as typeof CACHE_LIMIT_TIERS[number])}>
+                  {CACHE_LIMIT_TIERS.map((mb) => (
+                    <Button key={mb} type="button" disabled={cacheSavingLimit} aria-pressed={cacheLimitMb === mb}
+                      onClick={() => {
+                        if (cacheSavingLimit || cacheLimitMb === mb) return;
+                        setCacheSavingLimit(true);
+                        void api.setCacheLimit(mb)
+                          .then((next) => {
+                            setCacheInfo(next);
+                            toast(mb === 0
+                              ? tr("settings.cacheLimitSetToUnlimited")
+                              : tr("settings.cacheLimitSetTo", formatCacheLimitLabel(mb)), "ok");
+                          })
+                          .catch((e) => toast(e instanceof Error ? e.message : tr("settings.failedToSavePleaseRetry"), "info"))
+                          .finally(() => setCacheSavingLimit(false));
+                      }}>
+                      {formatCacheLimitLabel(mb)}
+                    </Button>
+                  ))}
+                </SegmentedControl>
+              </div>
             </div>
             <Button onClick={() => { setClearError(""); void readCache(); setClearOpen(true); }} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IBroom size={16} /></span>
@@ -681,26 +777,28 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                   ? tr("settings.noLogSizeCapBestWhen")
                   : tr("settings.olderLogsRotateAutomaticallyPast", formatCacheLimitLabel(logLimitMb))}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("settings.logLimit")}
-                activeIndex={LOG_LIMIT_TIERS.indexOf(logLimitMb as typeof LOG_LIMIT_TIERS[number])}>
-                {LOG_LIMIT_TIERS.map((mb) => (
-                  <Button key={mb} type="button" disabled={!playbackLog.ready || playbackLog.pending || logSavingLimit} aria-pressed={logLimitMb === mb}
-                    onClick={() => {
-                      if (!playbackLog.ready || playbackLog.pending || logSavingLimit || logLimitMb === mb) return;
-                      setLogSavingLimit(true);
-                      void setPlaybackLogLimit(mb)
-                        .then(() => {
-                          toast(mb === 0
-                            ? tr("settings.logLimitSetToUnlimited")
-                            : tr("settings.logLimitSetTo", formatCacheLimitLabel(mb)), "ok");
-                        })
-                        .catch((e) => toast(e instanceof Error && e.message ? trDynamic(e.message) : tr("settings.failedToSavePleaseRetry"), "info"))
-                        .finally(() => setLogSavingLimit(false));
-                    }}>
-                    {formatCacheLimitLabel(mb)}
-                  </Button>
-                ))}
-              </SegmentedControl>
+              <div className="basis-full pt-0.5">
+                <SegmentedControl className={wideDesktop ? "is-compact" : "w-full"} aria-label={tr("settings.logLimit")}
+                  activeIndex={LOG_LIMIT_TIERS.indexOf(logLimitMb as typeof LOG_LIMIT_TIERS[number])}>
+                  {LOG_LIMIT_TIERS.map((mb) => (
+                    <Button key={mb} type="button" disabled={!playbackLog.ready || playbackLog.pending || logSavingLimit} aria-pressed={logLimitMb === mb}
+                      onClick={() => {
+                        if (!playbackLog.ready || playbackLog.pending || logSavingLimit || logLimitMb === mb) return;
+                        setLogSavingLimit(true);
+                        void setPlaybackLogLimit(mb)
+                          .then(() => {
+                            toast(mb === 0
+                              ? tr("settings.logLimitSetToUnlimited")
+                              : tr("settings.logLimitSetTo", formatCacheLimitLabel(mb)), "ok");
+                          })
+                          .catch((e) => toast(e instanceof Error && e.message ? trDynamic(e.message) : tr("settings.failedToSavePleaseRetry"), "info"))
+                          .finally(() => setLogSavingLimit(false));
+                      }}>
+                      {formatCacheLimitLabel(mb)}
+                    </Button>
+                  ))}
+                </SegmentedControl>
+              </div>
             </div>
             <Button disabled={!playbackLog.ready || playbackLog.pending || clearingLog}
               onClick={() => { setClearLogError(""); void refreshPlaybackLogStatus(); setClearLogOpen(true); }}
@@ -755,16 +853,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
       />
 
       {capabilities.lines && <LinePicker open={lineOpen} onClose={() => { setLineOpen(false); readLine(); }} />}
-      <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />
+      {!wideDesktop && <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />}
       {isMobile && <TvQrSyncModal open={qrOpen} initialView={pairedCount > 0 ? "hub" : "scan"} onClose={() => { setQrOpen(false); readSource(); refreshPeers(); }} onSuccess={() => { readSource(); refreshPeers(); }} />}
 
       <Modal label={tr("common.termsOfUseAndDisclaimer")} open={agreementOpen} onClose={() => setAgreementOpen(false)} width={680}>
         <div className="flex flex-col min-h-0 max-h-[78dvh]">
-          <div className="shrink-0 flex items-center justify-between gap-3 p-4 border-b border-s3">
-            <h2 className="text-[17px] font-bold text-on">{tr("common.termsOfUseAndDisclaimer")}</h2>
-            <Button className="ios-icon-button" aria-label={tr("common.close")} onClick={() => setAgreementOpen(false)}><IClose size={18} /></Button>
-          </div>
-          <div className="flex-1 min-h-0 scroll-y p-4 select-text" tabIndex={0} aria-label={tr("agreement.agreementText")}>
+          <DialogHeader title={tr("common.termsOfUseAndDisclaimer")} onClose={() => setAgreementOpen(false)} />
+          <div className="flex-1 min-h-0 scroll-y p-5 select-text" tabIndex={0} aria-label={tr("agreement.agreementText")}>
             <p className="text-[12px] text-mut mb-4">{tr("settings.agreementVViewingDoesNotAlter", USAGE_AGREEMENT_VERSION)}</p>
             <UsageAgreementText />
           </div>
@@ -772,20 +867,22 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
       </Modal>
 
       <Modal label={tr("settings.networkDiagnosticReport")} open={diagReport !== null} onClose={() => setDiagReport(null)} width={520}>
-        <div className="p-5">
-          <h2 className="text-[15px] font-bold text-on">{tr("settings.networkDiagnosticReport")}</h2>
-          <p className="text-[13px] text-mut mt-2">{tr("settings.diagnosticsCompleteButAutoCopyFailed")}</p>
-          <TextArea readOnly aria-label={tr("settings.networkDiagnosticReport")} value={diagReport ?? ""}
-            className="w-full h-64 mt-3 p-3 rounded-(--r-sm) bg-s3 text-[12px] text-on resize-none" />
-          <div className="flex gap-2 mt-4">
-            <Button variant="secondary" onClick={() => setDiagReport(null)} className="flex-1 min-h-11">{tr("common.close")}</Button>
-            <Button variant="primary" disabled={copyingReport} onClick={async () => {
-              if (diagReport === null) return;
-              setCopyingReport(true);
-              try { await copyText(diagReport); toast(tr("settings.networkDiagnosticReportCopied"), "ok"); setDiagReport(null); }
-              catch { toast(tr("settings.copyFailedPleaseSelectTheReport"), "info"); }
-              finally { setCopyingReport(false); }
-            }} className="flex-1 min-h-11">{copyingReport ? tr("settings.copying") : tr("settings.copyReport")}</Button>
+        <div className="flex flex-col min-h-0">
+          <DialogHeader title={tr("settings.networkDiagnosticReport")} onClose={() => setDiagReport(null)} />
+          <div className="p-5">
+            <p className="text-[13px] text-mut">{tr("settings.diagnosticsCompleteButAutoCopyFailed")}</p>
+            <TextArea readOnly aria-label={tr("settings.networkDiagnosticReport")} value={diagReport ?? ""}
+              className="w-full h-64 mt-3 p-3 rounded-(--r-sm) bg-s3 text-[12px] text-on resize-none" />
+            <div className="flex gap-2 mt-4">
+              <Button variant="secondary" onClick={() => setDiagReport(null)} className="flex-1 min-h-10">{tr("common.close")}</Button>
+              <Button variant="primary" disabled={copyingReport} onClick={async () => {
+                if (diagReport === null) return;
+                setCopyingReport(true);
+                try { await copyText(diagReport); toast(tr("settings.networkDiagnosticReportCopied"), "ok"); setDiagReport(null); }
+                catch { toast(tr("settings.copyFailedPleaseSelectTheReport"), "info"); }
+                finally { setCopyingReport(false); }
+              }} className="flex-1 min-h-10">{copyingReport ? tr("settings.copying") : tr("settings.copyReport")}</Button>
+            </div>
           </div>
         </div>
       </Modal>
@@ -797,75 +894,71 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
         wide={wide}
       />
 
-      <Modal label={tr("settings.clearCache")} open={clearOpen} onClose={() => { if (!clearBusy.current) setClearOpen(false); }} width={330}>
-        <div className="p-5">
-          <div className="text-[15px] font-bold text-on">{tr("settings.clearCache")}</div>
-          <p className="text-[13px] text-mut leading-relaxed mt-2">
-            {cacheUnlimited
-              ? tr("settings.thoroughlyClearsCachedImagesVideo")
-              : tr("settings.thoroughlyClearsCachedImagesVideoWithValue", formatCacheLimitLabel(cacheLimitMb))}
-          </p>
-          {clearError && <p role="alert" className="text-[13px] text-danger mt-3">{clearError}</p>}
-          <div className="flex gap-2 mt-5">
-            <Button variant="secondary" disabled={clearing} onClick={() => setClearOpen(false)} className="flex-1 min-h-11">{tr("common.cancel")}</Button>
-            <Button variant="primary" disabled={clearing} onClick={async () => {
-              if (clearBusy.current) return;
-              clearBusy.current = true;
-              setClearing(true); setClearError("");
-              try {
-                const res = await api.clearCache();
-                clearFavoriteSnapshots();
-                await readCache();
-                setClearOpen(false);
-                toast(
-                  res.freedBytes && res.freedBytes > 0
-                    ? tr("settings.cacheClearedFreed", formatCacheBytes(res.freedBytes))
-                    : tr("settings.cacheCleared"),
-                  "ok",
-                );
-              } catch (error) {
-                setClearError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
-              } finally { clearBusy.current = false; setClearing(false); }
-            }} className="flex-1 min-h-11 font-semibold">
-              {clearing ? tr("settings.clearing") : tr("settings.clearNow")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      <ConfirmDialog
+        open={clearOpen}
+        onClose={() => { if (!clearBusy.current) setClearOpen(false); }}
+        title={tr("settings.clearCache")}
+        body={
+          cacheUnlimited
+            ? tr("settings.thoroughlyClearsCachedImagesVideo")
+            : tr("settings.thoroughlyClearsCachedImagesVideoWithValue", formatCacheLimitLabel(cacheLimitMb))
+        }
+        confirmLabel={clearing ? tr("settings.clearing") : tr("settings.clearNow")}
+        danger
+        busy={clearing}
+        error={clearError || null}
+        onConfirm={async () => {
+          if (clearBusy.current) return;
+          clearBusy.current = true;
+          setClearing(true); setClearError("");
+          try {
+            const res = await api.clearCache();
+            clearFavoriteSnapshots();
+            await readCache();
+            setClearOpen(false);
+            toast(
+              res.freedBytes && res.freedBytes > 0
+                ? tr("settings.cacheClearedFreed", formatCacheBytes(res.freedBytes))
+                : tr("settings.cacheCleared"),
+              "ok",
+            );
+          } catch (error) {
+            setClearError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
+          } finally { clearBusy.current = false; setClearing(false); }
+        }}
+      />
 
-      <Modal label={tr("settings.clearLogs")} open={clearLogOpen} onClose={() => { if (!clearLogBusy.current) setClearLogOpen(false); }} width={330}>
-        <div className="p-5">
-          <div className="text-[15px] font-bold text-on">{tr("settings.clearLogs")}</div>
-          <p className="text-[13px] text-mut leading-relaxed mt-2">
-            {logUnlimited
-              ? tr("settings.removesLocallyStoredPlaybackDiagnostic")
-              : tr("settings.removesLocallyStoredPlaybackDiagnosticWithValue", formatCacheLimitLabel(logLimitMb))}
-          </p>
-          {clearLogError && <p role="alert" className="text-[13px] text-danger mt-3">{clearLogError}</p>}
-          <div className="flex gap-2 mt-5">
-            <Button variant="secondary" disabled={clearingLog} onClick={() => setClearLogOpen(false)} className="flex-1 min-h-11">{tr("common.cancel")}</Button>
-            <Button variant="primary" disabled={clearingLog} onClick={async () => {
-              if (clearLogBusy.current) return;
-              clearLogBusy.current = true;
-              setClearingLog(true); setClearLogError("");
-              try {
-                const res = await clearPlaybackLog();
-                setClearLogOpen(false);
-                toast(
-                  res.freedBytes > 0
-                    ? tr("settings.logsClearedFreed", formatLogSize(res.freedBytes))
-                    : tr("settings.logsCleared"),
-                  "ok",
-                );
-              } catch (error) {
-                setClearLogError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
-              } finally { clearLogBusy.current = false; setClearingLog(false); }
-            }} className="flex-1 min-h-11 font-semibold">
-              {clearingLog ? tr("settings.clearing") : tr("settings.clearNow")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      <ConfirmDialog
+        open={clearLogOpen}
+        onClose={() => { if (!clearLogBusy.current) setClearLogOpen(false); }}
+        title={tr("settings.clearLogs")}
+        body={
+          logUnlimited
+            ? tr("settings.removesLocallyStoredPlaybackDiagnostic")
+            : tr("settings.removesLocallyStoredPlaybackDiagnosticWithValue", formatCacheLimitLabel(logLimitMb))
+        }
+        confirmLabel={clearingLog ? tr("settings.clearing") : tr("settings.clearNow")}
+        danger
+        busy={clearingLog}
+        error={clearLogError || null}
+        onConfirm={async () => {
+          if (clearLogBusy.current) return;
+          clearLogBusy.current = true;
+          setClearingLog(true); setClearLogError("");
+          try {
+            const res = await clearPlaybackLog();
+            setClearLogOpen(false);
+            toast(
+              res.freedBytes > 0
+                ? tr("settings.logsClearedFreed", formatLogSize(res.freedBytes))
+                : tr("settings.logsCleared"),
+              "ok",
+            );
+          } catch (error) {
+            setClearLogError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
+          } finally { clearLogBusy.current = false; setClearingLog(false); }
+        }}
+      />
 
     </div>
   );

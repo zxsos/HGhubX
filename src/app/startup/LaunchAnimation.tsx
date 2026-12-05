@@ -19,7 +19,13 @@ function releaseLaunchSurface() {
   if (!root.hasAttribute("data-hg-launching")) return;
   root.removeAttribute("data-hg-launching");
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = root.classList.contains("theme-light") ? "#eeece7" : "#121212";
+  if (meta) {
+    meta.content = root.dataset.appEdition === "tv"
+      ? "#0b0d10"
+      : root.classList.contains("theme-light")
+        ? "#eeece7"
+        : "#121212";
+  }
 }
 
 /** Exact hghubx.svg geometry split into independent GPU-composited outer layers. */

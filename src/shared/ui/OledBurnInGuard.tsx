@@ -197,22 +197,26 @@ export default function OledBurnInGuard({
     if (!registerWakeInterceptor) {
       window.addEventListener("keydown", onWakeKey, true);
     }
-    const drift = window.setInterval(() => {
-      setHintIdx((prev) => (prev + 1) % HINT_POSITIONS.length);
-    }, HINT_DRIFT_MS);
+    const drift = prefersReducedMotion()
+      ? undefined
+      : window.setInterval(() => {
+          if (!prefersReducedMotion()) {
+            setHintIdx((prev) => (prev + 1) % HINT_POSITIONS.length);
+          }
+        }, HINT_DRIFT_MS);
     return () => {
       unregisterWake?.();
       if (!registerWakeInterceptor) {
         window.removeEventListener("keydown", onWakeKey, true);
       }
-      window.clearInterval(drift);
+      if (drift !== undefined) window.clearInterval(drift);
     };
   }, [dimmed, registerWakeInterceptor, wakeFromDim]);
 
   if (!active || !dimmed) return null;
   const [leftPct, topPct] = HINT_POSITIONS[hintIdx % HINT_POSITIONS.length];
-  const title = edition === "tv" ? "OLED 防烧屏保护中" : tr("shared.oledBurnInProtection");
-  const hint = edition === "tv" ? "按任意键唤醒" : tr("shared.tapOrPressAnyKeyTo");
+  const title = tr("shared.oledBurnInProtection");
+  const hint = edition === "tv" ? tr("tv.pressAnyKeyToWake") : tr("shared.tapOrPressAnyKeyTo");
 
   return (
     <div

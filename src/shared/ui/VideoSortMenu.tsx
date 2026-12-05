@@ -1,14 +1,26 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "./ios/controls";
 import { ICheck, IFilter, ISortAsc, ISortDesc } from "./icons";
 import { tr } from "../i18n";
 import { registerOverlayBack } from "../lib/back";
+import { getFullscreenElement } from "../lib/fullscreen";
 import { videoSortLabel, VIDEO_SORT_METRICS, type VideoSortDirection, type VideoSortMetric } from "../model/videoSort";
 
 const DEFAULT_SORT: VideoSortMetric = "default";
+const MENU_GAP = 8;
+const VIEWPORT_MARGIN = 12;
 
-/** Compact sort entry that expands from an icon into a labeled capsule. */
+type MenuPlacement = {
+  top: number;
+  left: number;
+  maxHeight: number;
+  side: "bottom" | "top";
+  ready: boolean;
+};
+
+/** Compact sort entry that expands from an icon into a labeled capsule with viewport-flip portal menu. */
 export function VideoSortMenu({ value, direction, onChange, className = "" }: {
   value: VideoSortMetric;
   direction: VideoSortDirection;
@@ -16,6 +28,7 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<MenuPlacement>({ top: 0, left: 0, maxHeight: 320, side: "bottom", ready: false });
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -43,10 +56,56 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
     close(true);
   };
 
+  const syncPosition = useCallback(() => {
+    const trigger = buttonRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (triggerRect.bottom < 0 || triggerRect.top > vh || triggerRect.right < 0 || triggerRect.left > vw) {
+      setOpen(false);
+      return;
+    }
+    const menuWidth = menu.offsetWidth || 168;
+    const menuHeight = menu.scrollHeight || 220;
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(triggerRect.right - menuWidth, vw - menuWidth - VIEWPORT_MARGIN));
+    const spaceBelow = vh - triggerRect.bottom - MENU_GAP - VIEWPORT_MARGIN;
+    const spaceAbove = triggerRect.top - MENU_GAP - VIEWPORT_MARGIN;
+    const openBelow = spaceBelow >= menuHeight || spaceBelow >= spaceAbove;
+    const side: "bottom" | "top" = openBelow ? "bottom" : "top";
+    const maxHeight = Math.max(120, Math.floor(openBelow ? spaceBelow : spaceAbove));
+    const actualHeight = Math.min(menuHeight, maxHeight);
+    const top = openBelow
+      ? Math.max(VIEWPORT_MARGIN, triggerRect.bottom + MENU_GAP)
+      : Math.max(VIEWPORT_MARGIN, triggerRect.top - MENU_GAP - actualHeight);
+    setPlacement((prev) =>
+      prev.ready && Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5 && prev.maxHeight === maxHeight && prev.side === side
+        ? prev
+        : { top, left, maxHeight, side, ready: true },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlacement((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    syncPosition();
+    const onScrollOrResize = () => syncPosition();
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, syncPosition]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
     const isCovered = () => !wrapRef.current || Boolean(wrapRef.current.closest("[inert]"));
     const onEscape = (event: KeyboardEvent) => {
@@ -74,7 +133,7 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
     const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]');
     if (!items?.length) return;
     const index = value === DEFAULT_SORT ? 0 : VIDEO_SORT_METRICS.findIndex(metric => metric === value) + 1;
-    items[Math.min(Math.max(index, 0), items.length - 1)]?.focus();
+    items[Math.min(Math.max(index, 0), items.length - 1)]?.focus({ preventScroll: true });
   }, [open, value]);
 
   const onTriggerClick = () => {
@@ -108,6 +167,16 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
     }
   };
 
+  const portalHost = open
+    ? (buttonRef.current?.closest<HTMLElement>(".ios-overlay") ?? getFullscreenElement() ?? document.body)
+    : null;
+  const menuStyle: CSSProperties = {
+    top: placement.top,
+    left: placement.left,
+    maxHeight: placement.maxHeight,
+    visibility: placement.ready ? "visible" : "hidden",
+  };
+
   return (
     <div ref={wrapRef} className={`ios-sort-control ${className}`.trim()}>
       <Button ref={buttonRef}
@@ -123,9 +192,17 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
           ? <DirectionIcon size={15} strokeWidth={1.9} />
           : <IFilter size={19} strokeWidth={1.8} />}
       </Button>
-      {open && (
-        <div ref={menuRef} id={menuId} role="menu" aria-label={tr("shared.sortBy")} className="ios-sort-menu"
-          onKeyDown={onMenuKeyDown}>
+      {open && portalHost && createPortal(
+        <div
+          ref={menuRef}
+          id={menuId}
+          role="menu"
+          aria-label={tr("shared.sortBy")}
+          data-placement={placement.side}
+          style={menuStyle}
+          className="ios-sort-menu is-portaled"
+          onKeyDown={onMenuKeyDown}
+        >
           <span className="ios-sort-menu-title">{tr("shared.sortBy")}</span>
           <button type="button" role="menuitemradio" aria-checked={value === DEFAULT_SORT}
             onClick={() => apply(DEFAULT_SORT)}>
@@ -145,7 +222,8 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
               </button>
             );
           })}
-        </div>
+        </div>,
+        portalHost,
       )}
     </div>
   );

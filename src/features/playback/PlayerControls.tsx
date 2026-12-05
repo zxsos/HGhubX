@@ -2,11 +2,22 @@ import { Button, Input } from "../../shared/ui/ios/controls";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
-import { ICheck, ICompress, IExpand, ILockF, INext, IPauseF, IPlayF, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import { ICheck, ICompress, IExpand, IGlobe, ILockF, INext, IPauseF, IPlayF, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
 import type { PlaybackClock } from "./playbackClock";
 import { PLAYBACK_RATES } from "./playbackRates";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
+
+function IHelpCircle({ size = 18, strokeWidth = 1.7 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9.6 9.5a2.6 2.6 0 0 1 5 .8c0 1.7-2.6 2.2-2.6 3.5" />
+      <circle cx="12" cy="16.8" r="0.85" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 
 type Props = {
   paused: boolean;
@@ -18,6 +29,7 @@ type Props = {
   volume: number;
   theater?: boolean;
   fullscreen?: boolean;
+  hasDock?: boolean;
   dockInset?: number;
   visible?: boolean;
   seekEnabled?: boolean;
@@ -25,9 +37,11 @@ type Props = {
   nextDisabled?: boolean;
   nextTitle?: string;
   swipeEp?: boolean;
+  preferHevc?: boolean;
   onToggle: () => void;
   onSeek: (t: number, source?: string) => void;
   onSeekInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
+  onScrubbingChange?: (scrubbing: boolean) => void;
   onRate: (r: number) => void;
   onMute: () => void;
   onVolume: (v: number) => void;
@@ -35,14 +49,20 @@ type Props = {
   onTheater?: () => void;
   onFullscreen: () => void;
   onNext?: () => void;
+  onReplay?: () => void;
   onToggleSwipe?: () => void;
+  onToggleQuality?: () => void;
+  onOpenLines?: () => void;
+  onOpenShortcuts?: () => void;
 };
 
 const formatClock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
 export default function PlayerControls({
-  paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false, dockInset = 0,
-  visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onLock, onTheater, onFullscreen, onNext, onToggleSwipe,
+  paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false, hasDock = false, dockInset = 0,
+  visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
+  onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onFullscreen,
+  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -50,6 +70,11 @@ export default function PlayerControls({
   const seek = useSeekInput({ time: clockTime, duration, enabled: seekEnabled, resetKey: seekKey, onInteraction: onSeekInteraction,
     onSeek: (target, input) => onSeek(target, `desktop_${input}`) });
   const pct = duration ? Math.min(100, (seek.time / duration) * 100) : 0;
+
+  useEffect(() => {
+    onScrubbingChange?.(seek.scrubbing);
+    return () => onScrubbingChange?.(false);
+  }, [seek.scrubbing, onScrubbingChange]);
 
   useEffect(() => {
     if (!speedOpen) return;
@@ -86,8 +111,8 @@ export default function PlayerControls({
   }, [visible]);
 
   return (
-    <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${visible ? "" : "is-hidden"}`}
-      style={{ right: dockInset }}
+    <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${hasDock ? "has-dock" : ""} ${visible ? "" : "is-hidden"}`}
+      style={hasDock ? undefined : dockInset ? { right: dockInset } : undefined}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={event => {
         // Native button activation must not also toggle Feed's playback shortcut.
@@ -111,6 +136,11 @@ export default function PlayerControls({
         <Button className="player-control primary-play" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} data-tooltip={paused ? tr("player.playSpace") : tr("player.pauseSpace")} onClick={onToggle}>
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
         </Button>
+        {onReplay && (
+          <Button className="player-control" aria-label={tr("player.replay")} data-tooltip={`${tr("player.replay")} R`} onClick={onReplay}>
+            <IRefresh size={17} strokeWidth={1.7} />
+          </Button>
+        )}
         {onNext && (
           <Button className="player-control" aria-label={nextTitle} data-tooltip={nextTitle} disabled={nextDisabled} onClick={onNext}>
             <INext size={18} strokeWidth={1.7} />
@@ -118,12 +148,28 @@ export default function PlayerControls({
         )}
         {onToggleSwipe && (
           <Button className={`player-control ${swipeEp ? "is-on" : ""}`} aria-label={tr("player.swipeForEpisodes")} aria-pressed={swipeEp}
-            data-tooltip={swipeEp ? tr("player.episodeSwipeOn") : tr("player.episodeSwipeOff")} onClick={onToggleSwipe}>
+            data-tooltip={`${tr("player.wheelOrKeyEpisodeSwitch")} · ${swipeEp ? tr("common.enabled") : tr("common.disabled")}`} onClick={onToggleSwipe}>
             <IVertSwap size={19} strokeWidth={1.7} />
           </Button>
         )}
         <span className="player-timecode"><span>{formatClock(seek.time)}</span><span className="player-time-separator">/</span>{formatClock(duration)}</span>
         <div className="player-control-spacer" />
+        {onToggleQuality && (
+          <Button
+            className={`player-control text-[12px] font-bold tracking-[0.02em] ${preferHevc ? "is-on" : ""}`}
+            aria-pressed={preferHevc}
+            aria-label={tr("feed.switchQualityCurrent", preferHevc ? tr("feed.hd") : tr("feed.sd"))}
+            data-tooltip={preferHevc ? tr("feed.hd") : tr("feed.sd")}
+            onClick={onToggleQuality}
+          >
+            {preferHevc ? tr("feed.hd") : tr("feed.sd")}
+          </Button>
+        )}
+        {onOpenLines && (
+          <Button className="player-control" aria-label={tr("common.switchLine")} data-tooltip={tr("common.switchLine")} onClick={onOpenLines}>
+            <IGlobe size={18} strokeWidth={1.7} />
+          </Button>
+        )}
         <div className="player-speed-slot">
           <Button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label={tr("common.speed")} aria-haspopup="menu" aria-expanded={speedOpen}
             data-tooltip={tr("player.playbackSpeed")} onClick={() => setSpeedOpen((v) => !v)}>
@@ -169,6 +215,11 @@ export default function PlayerControls({
           </div>
         </div>
         <Button className="player-control" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
+        {onOpenShortcuts && (
+          <Button className="player-control" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
+            <IHelpCircle size={18} strokeWidth={1.7} />
+          </Button>
+        )}
         {!fullscreen && onTheater && (
           <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("feed.theaterMode")} aria-pressed={theater}
             data-tooltip={tr("player.theaterModeT")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>

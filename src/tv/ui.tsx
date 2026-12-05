@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { coverCandidates } from "../shared/api/api";
 import { tr } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
@@ -13,7 +13,7 @@ function TvCoverImageLoad({ urls, alt, loading, fallback }: {
   const url = urls[index] ?? "";
   if (!url || failed) return <>{fallback ?? null}</>;
   return (
-    <img src={url} alt={alt} loading={loading} onError={() => {
+    <img src={url} alt={alt} loading={loading} decoding="async" onError={() => {
       if (index < urls.length - 1) setIndex(index + 1);
       else setFailed(true);
     }} />
@@ -29,26 +29,129 @@ export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback }: {
   return <TvCoverImageLoad key={urls.join("\n")} urls={urls} alt={alt} loading={loading} fallback={fallback} />;
 }
 
-export function TvCard({ content, onOpen, placeholder = false }: { content: TvContent; onOpen: (content: TvContent) => void; placeholder?: boolean }) {
+export function TvCard({
+  content,
+  onOpen,
+  placeholder = false,
+  progress,
+  resumeText,
+  onFocusCard,
+}: {
+  content: TvContent;
+  onOpen: (content: TvContent) => void;
+  placeholder?: boolean;
+  progress?: number;
+  resumeText?: string;
+  onFocusCard?: () => void;
+}) {
   const { blockReason } = useContentPreferences();
   const blocked = blockReason(content.tags);
   if (blocked && !placeholder) return null;
-  return <button className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`} data-tv-focus={contentKey(content)} onClick={() => onOpen(content)} aria-label={blocked ? tr("tv.blockedContent") : content.title}>
-    <div className="tv-card-art">{blocked ? <span className="tv-neutral">{tr("tv.blocked")}</span> : <TvCoverImg src={content.cover} fallbacks={content.coverFallbacks} loading="lazy" fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>} />}
-      {!blocked && !!content.score && <span className="tv-score">{content.score.toFixed(1)}</span>}</div>
-    <strong>{blocked ? tr("tv.blockedContent") : content.title}</strong><small>{blocked ? tr("tv.recordKept") : content.kind === "post" ? tr("common.posts") : content.episodeCount ? tr("tv.eps", content.episodeCount) : tr("tv.viewDetails")}</small>
-  </button>;
+  const clamped = !blocked && typeof progress === "number" && Number.isFinite(progress) && progress > 0
+    ? Math.max(0, Math.min(1, progress))
+    : 0;
+  return (
+    <button
+      className={`tv-card ${content.kind === "post" ? "tv-card-wide" : ""}`}
+      data-tv-focus={contentKey(content)}
+      onClick={() => onOpen(content)}
+      onFocus={onFocusCard ? () => onFocusCard() : undefined}
+      aria-label={blocked ? tr("tv.blockedContent") : content.title}
+    >
+      <div className="tv-card-art">
+        {blocked ? (
+          <span className="tv-neutral">{tr("tv.blocked")}</span>
+        ) : (
+          <TvCoverImg
+            src={content.cover}
+            fallbacks={content.coverFallbacks}
+            loading="lazy"
+            fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>}
+          />
+        )}
+        {!blocked && !!content.score && <span className="tv-score">{content.score.toFixed(1)}</span>}
+        {clamped > 0 && (
+          <span className="tv-card-progress" aria-hidden="true">
+            <span className="tv-card-progress-fill" style={{ transform: `scaleX(${clamped})` }} />
+          </span>
+        )}
+      </div>
+      <strong>{blocked ? tr("tv.blockedContent") : content.title}</strong>
+      <small>
+        {blocked
+          ? tr("tv.recordKept")
+          : content.kind === "post"
+            ? tr("common.posts")
+            : content.episodeCount
+              ? tr("tv.eps", content.episodeCount)
+              : tr("tv.viewDetails")}
+      </small>
+      {!blocked && resumeText && <span className="tv-card-resume">{resumeText}</span>}
+    </button>
+  );
 }
-export function TvModal({ id, title, onClose, hideClose = false, compact = false, children }: { id: string; title: string; onClose: () => void; hideClose?: boolean; compact?: boolean; children: ReactNode }) {
+
+export function TvModal({
+  id,
+  title,
+  onClose,
+  hideClose = false,
+  compact = false,
+  footer,
+  children,
+}: {
+  id: string;
+  title: string;
+  onClose: () => void;
+  hideClose?: boolean;
+  compact?: boolean;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const backdropRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+
   useLayoutEffect(() => {
-    const trigger = document.activeElement as HTMLElement;
-    const root = ref.current!;
-    const preferred = root.querySelector<HTMLElement>("[data-tv-initial], [aria-pressed='true'], [aria-current='true']")
+    const trigger = document.activeElement as HTMLElement | null;
+    const backdrop = backdropRef.current;
+    const root = ref.current;
+    if (!backdrop || !root) return;
+
+    const changed: [HTMLElement, boolean, boolean, string | null][] = [];
+    const changedSet = new Set<HTMLElement>();
+    let child: HTMLElement = backdrop;
+    while (child.parentElement) {
+      const parent = child.parentElement;
+      for (const sibling of parent.children) {
+        if (!(sibling instanceof HTMLElement) || sibling === child || changedSet.has(sibling)) continue;
+        changedSet.add(sibling);
+        const prevInertAttr = sibling.hasAttribute("inert");
+        const prevInertProp = "inert" in sibling ? Boolean((sibling as HTMLElement & { inert?: boolean }).inert) : prevInertAttr;
+        const prevAriaHidden = sibling.getAttribute("aria-hidden");
+        changed.push([sibling, prevInertAttr, prevInertProp, prevAriaHidden]);
+        if ("inert" in sibling) (sibling as HTMLElement & { inert?: boolean }).inert = true;
+        sibling.setAttribute("inert", "");
+        sibling.setAttribute("aria-hidden", "true");
+      }
+      if (parent === document.body) break;
+      child = parent;
+    }
+
+    const preferred = root.querySelector<HTMLElement>("[data-tv-initial], [aria-pressed='true'], [aria-checked='true'], [aria-current='true']")
       || focusables(root).find(el => !el.closest("header"))
       || focusables(root)[0];
     focusElement(preferred);
+
     return () => {
+      for (let i = changed.length - 1; i >= 0; i--) {
+        const [el, prevInertAttr, prevInertProp, prevAriaHidden] = changed[i];
+        if ("inert" in el) (el as HTMLElement & { inert?: boolean }).inert = prevInertProp;
+        if (!prevInertAttr) el.removeAttribute("inert");
+        if (prevAriaHidden === null) el.removeAttribute("aria-hidden");
+        else el.setAttribute("aria-hidden", prevAriaHidden);
+      }
       if (trigger?.isConnected) focusElement(trigger);
       if (document.activeElement !== trigger) {
         requestAnimationFrame(() => {
@@ -58,11 +161,58 @@ export function TvModal({ id, title, onClose, hideClose = false, compact = false
       }
     };
   }, []);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const measure = () => {
+      const hasOverflow = body.scrollHeight > body.clientHeight + 2
+        && body.scrollTop + body.clientHeight < body.scrollHeight - 2;
+      setOverflowing(hasOverflow);
+    };
+    measure();
+    const frame = window.requestAnimationFrame(measure);
+    body.addEventListener("scroll", measure, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(measure);
+      ro.observe(body);
+    }
+    const mo = new MutationObserver(measure);
+    mo.observe(body, { childList: true, subtree: true });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      body.removeEventListener("scroll", measure);
+      ro?.disconnect();
+      mo.disconnect();
+    };
+  }, []);
+
   useRemoteScope({ id, priority: 100, onKey: key => { if (key === "back") { onClose(); return true; } } });
-  return <div className="tv-modal-backdrop"><div ref={ref} data-tv-modal={id} className={compact ? "tv-modal tv-modal-compact" : "tv-modal"} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
-    <header data-tv-region={`${id}-header`}><h2 id={`${id}-title`}>{title}</h2>{!hideClose && <button data-tv-focus={`${id}-close`} onClick={onClose}>{tr("common.close")}</button>}</header>{children}
-  </div></div>;
+
+  return (
+    <div ref={backdropRef} className="tv-modal-backdrop">
+      <div
+        ref={ref}
+        data-tv-modal={id}
+        className={compact ? "tv-modal tv-modal-compact" : "tv-modal"}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-title`}
+      >
+        <header className="tv-modal-head" data-tv-region={`${id}-header`}>
+          <h2 id={`${id}-title`}>{title}</h2>
+          {!hideClose && <button data-tv-focus={`${id}-close`} onClick={onClose}>{tr("common.close")}</button>}
+        </header>
+        <div ref={bodyRef} className={overflowing ? "tv-modal-body is-overflowing" : "tv-modal-body"}>
+          {children}
+        </div>
+        {footer && <div className="tv-modal-foot">{footer}</div>}
+      </div>
+    </div>
+  );
 }
+
 export function TvStatus({ busy, error, onRetry, empty }: { busy?: boolean; error?: string; onRetry?: () => void; empty?: string }) {
   return <div className="tv-status" role="status">{busy ? tr("common.loadingPending") : error || empty}{!busy && error && onRetry && <button data-tv-focus="retry" onClick={onRetry}>{tr("common.retry")}</button>}</div>;
 }

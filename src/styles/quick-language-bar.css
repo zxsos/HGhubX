@@ -37,8 +37,8 @@ html.theme-light .qlb-root:not(.is-tv) {
   --qlb-bg: rgba(249, 248, 244, 0.96);
   --qlb-border: rgba(60, 56, 48, 0.17);
   --qlb-text: var(--p-on, #25241f);
-  --qlb-mut: var(--p-mut, #524f48);
-  --qlb-dim: var(--p-dim, #4d4a43);
+  --qlb-mut: var(--p-mut, #57544d);
+  --qlb-dim: var(--p-dim, #66635b);
   --qlb-accent: var(--p-accent, #ad3429);
   --qlb-hover: rgba(25, 25, 25, 0.06);
   --qlb-tint: rgba(200, 75, 57, 0.12);
@@ -118,7 +118,7 @@ html.theme-light .qlb-root:not(.is-tv) {
   color: inherit;
   font: inherit;
   font-size: 13.5px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
@@ -163,7 +163,7 @@ html.theme-light .qlb-root:not(.is-tv) {
 
 .qlb-native-tag {
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--qlb-dim);
   max-width: 96px;
   overflow: hidden;
@@ -376,7 +376,7 @@ html.theme-light .qlb-root:not(.is-tv) {
   color: var(--p-on-primary, #191919);
   font: inherit;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
@@ -466,7 +466,7 @@ html.theme-light .qlb-root:not(.is-tv) {
   flex-wrap: wrap;
   gap: 6px;
   font-size: 13.5px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.3;
 }
 
@@ -506,7 +506,7 @@ html.theme-light .qlb-root:not(.is-tv) {
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -543,7 +543,7 @@ html.theme-light .qlb-root:not(.is-tv) {
   background: var(--qlb-rec-bg);
   color: var(--qlb-rec-fg);
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -686,8 +686,8 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   --qlb-rec-bg: rgba(96, 205, 255, 0.18);
   --qlb-err-fg: #ff9b9b;
   --qlb-err-bg: rgba(248, 113, 113, 0.18);
-  --qlb-dock-shadow: 0 0.7rem 2rem rgba(0, 0, 0, 0.55);
-  --qlb-pop-shadow: 0 1.4rem 3.8rem rgba(0, 0, 0, 0.72);
+  --qlb-dock-shadow: 0 0.5rem 1.4rem rgba(0, 0, 0, 0.5);
+  --qlb-pop-shadow: 0 0.85rem 1.6rem rgba(0, 0, 0, 0.62);
 }
 
 .qlb-root.is-tv.is-agreement {
@@ -696,8 +696,9 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
 
 .qlb-root.is-tv.is-launch {
   position: fixed;
-  left: 5.4rem;
+  left: var(--tv-sidebar-w, 5.4rem);
   right: 0;
+  bottom: var(--tv-inset-bottom, 3vh);
   bottom: max(0.9rem, var(--tv-inset-bottom, 3vh));
   z-index: 60;
 }
@@ -723,6 +724,7 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   background: var(--tv-elevated, #1d2127);
   gap: 0.35rem;
   padding: 0.22rem;
+  transition: border-color 140ms ease;
 }
 
 .qlb-root.is-tv .qlb-pill-sep {
@@ -735,6 +737,15 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   font-size: 0.85rem;
   gap: 0.45rem;
   border-radius: 999px;
+}
+
+.qlb-root.is-tv .qlb-label {
+  max-width: none;
+}
+
+.qlb-root.is-tv .qlb-native-tag {
+  font-size: 0.78rem;
+  max-width: none;
 }
 
 .qlb-root.is-tv .qlb-trigger svg,
@@ -756,7 +767,7 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   width: 24rem;
   max-width: calc(100vw - 4rem);
   max-height: 68vh;
-  border-radius: 1rem;
+  border-radius: var(--tv-radius-lg, 1.1rem);
   z-index: 215;
 }
 
@@ -777,8 +788,26 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
 .qlb-root.is-tv .qlb-item {
   min-height: 2.55rem;
   padding: 0.45rem 0.7rem;
-  border-radius: 0.65rem;
+  border-radius: var(--tv-radius-sm, 0.55rem);
   gap: 0.6rem;
+}
+
+.qlb-root.is-tv .qlb-item.is-selected {
+  background: rgba(96, 205, 255, 0.16);
+  border-color: rgba(96, 205, 255, 0.52);
+}
+
+.qlb-root.is-tv .qlb-index {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.4rem;
+  font-size: 0.75rem;
+}
+
+.qlb-root.is-tv .qlb-item.is-selected .qlb-index {
+  border-color: rgba(96, 205, 255, 0.52);
+  background: rgba(96, 205, 255, 0.2);
+  color: var(--tv-accent-fg, #dff4ff);
 }
 
 .qlb-root.is-tv .qlb-item-name {
@@ -800,6 +829,10 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   min-height: 1.55rem;
   padding: 0.15rem 0.55rem;
   font-size: 0.72rem;
+}
+
+.qlb-root.is-tv .qlb-dl-fill {
+  transition: none;
 }
 
 .qlb-root.is-tv .qlb-action-btn {
@@ -845,20 +878,45 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
 
 .qlb-root.is-tv .qlb-trigger:focus .qlb-globe,
 .qlb-root.is-tv .qlb-trigger:focus .qlb-chevron,
+.qlb-root.is-tv .qlb-trigger:focus .qlb-native-tag,
 .qlb-root.is-tv .qlb-item:focus .qlb-item-sub,
 .qlb-root.is-tv .qlb-item:focus .qlb-dl-icon {
   color: #334155;
 }
 
+.qlb-root.is-tv .qlb-item:focus .qlb-index,
+.qlb-root.is-tv .qlb-item.is-selected:focus .qlb-index {
+  border-color: rgba(11, 13, 16, 0.28);
+  background: rgba(11, 13, 16, 0.12);
+  color: var(--tv-focus-fg, #0b0d10);
+}
+
 .qlb-root.is-tv .qlb-item:focus .qlb-badge {
-  background: rgba(15, 23, 42, 0.14);
+  background: rgba(11, 13, 16, 0.14);
   color: var(--tv-focus-fg, #0b0d10);
 }
 
 .qlb-root.is-tv .qlb-item:focus .qlb-dl-pill {
-  background: rgba(15, 23, 42, 0.14);
+  background: rgba(11, 13, 16, 0.14);
   color: var(--tv-focus-fg, #0b0d10);
 }
+
+/* Chrome 60-83 legacy flex-gap fallbacks for TV QuickLanguageBar */
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-pill-group > * + * { margin-left: 0.35rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-trigger > * + * { margin-left: 0.45rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-group-head > * + * { margin-left: 0.45rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-group-tools > * + * { margin-left: 0.35rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-restore-row > * + * { margin-left: 0.6rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-restore-copy > * + * { margin-top: 0.15rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-action-btn > * + * { margin-left: 0.3rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-item > * + * { margin-left: 0.6rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-item-left > * + * { margin-top: 0.15rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-item-name > * { margin-right: 0.4rem; margin-bottom: 0.15rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-item-right > * + * { margin-left: 0.35rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-badge > * + * { margin-left: 0.25rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-dl-pill > * + * { margin-left: 0.35rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-state-row > * + * { margin-left: 0.45rem; }
+html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-error-box > * + * { margin-left: 0.6rem; }
 
 @media (prefers-reduced-motion: reduce) {
   .qlb-pill-group,

@@ -162,7 +162,7 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
         ) : <>
           <div role="status" aria-live="polite" className="text-[12px] text-mut mb-2.5">
             {loading && <span className="block">{request?.page === 1 ? tr("search.searchingWithValue", submitted) : tr("search.loadingMore")}</span>}
-            {result && <>「{result.keyword}{tr("search.loaded")}{" "}<span className="text-primary font-bold">{count}{result.total !== null ? ` / ${result.total}` : ""}</span>{" "}{tr("search.items")}{label}</>}
+            {result && <span className="tabular-nums">{tr("search.resultsLoadedSummary", result.keyword, count, result.total ?? count)}</span>}
           </div>
           {error && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
             <span>「{submitted}」{request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed")}：{error}</span>

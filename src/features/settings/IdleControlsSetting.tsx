@@ -1,4 +1,5 @@
 import { useId, type CSSProperties } from "react";
+import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { useStore } from "../../shared/model/store";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
@@ -12,7 +13,7 @@ export default function IdleControlsSetting() {
   return <div className="ios-settings-row flex-wrap">
     <span className="ios-setting-icon" aria-hidden="true"><ICompress size={16} /></span>
     <div className="flex-1 text-[14px] text-on">{tr("settings.autoHideIdlePlaybackControls")}</div>
-    <SegmentedControl className="w-full" aria-label={tr("settings.autoHideIdlePlaybackControls")}
+    <SegmentedControl className={isMobile ? "w-full" : "is-compact"} aria-label={tr("settings.autoHideIdlePlaybackControls")}
       activeIndex={DELAYS.findIndex(secs => secs === fsIdleSecs)}>
       {DELAYS.map(secs => <Button key={secs} type="button" aria-pressed={fsIdleSecs === secs}
         onClick={() => setFsIdleSecs(secs)}>{secs === 0 ? tr("common.off") : tr("settings.s", secs)}</Button>)}

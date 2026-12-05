@@ -106,7 +106,7 @@ export default function TvLanPushPanel({
     <div className={`tv-connect-card${compact ? " is-compact" : ""}`}>
         {session?.url && (
           <div className="tv-connect-qr">
-            <QrCode value={session.url} size={240} quietZone={2} />
+            <QrCode value={session.url} size={240} quietZone={2} ariaLabel={tr("tv.qrCodeAriaLabel")} />
           </div>
         )}
 

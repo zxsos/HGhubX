@@ -10,12 +10,13 @@ import { installRemoteController, registerStartupBack } from "./remote";
 import { installTvDisplay } from "./display";
 import { TvProvider } from "./TvProvider";
 import TvPinGate from "./TvPinGate";
-import TvApp from "./TvApp";
 import "./tv.css";
+import TvApp from "./TvApp";
 installRemoteController();
 installTvDisplay();
 void initLocale();
 document.documentElement.classList.remove("theme-light");
+document.documentElement.style.colorScheme = "dark";
 installPlaybackPageEvents();
 installGlobalErrorListeners();
 function TvStartup(){

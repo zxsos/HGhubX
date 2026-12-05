@@ -1,10 +1,19 @@
-import { forwardRef, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  forwardRef, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  type CSSProperties, type KeyboardEvent, type MutableRefObject,
+} from "react";
+import { createPortal } from "react-dom";
 import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
+import { registerOverlayBack } from "../../shared/lib/back";
+import { getFullscreenElement } from "../../shared/lib/fullscreen";
 import { ICheck, IChevronDown, IClose } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
-import { Modal, Sheet } from "../../shared/ui/ios/overlays";
+import { Sheet } from "../../shared/ui/ios/overlays";
 import "../../styles/source-select.css";
+
+const MENU_GAP = 6;
+const VIEWPORT_MARGIN = 12;
 
 export type SourceChoice = { value: string; label: string; disabled?: boolean };
 type ChoiceGroup = { label?: string; options: readonly SourceChoice[] };
@@ -18,7 +27,16 @@ type SourceSelectProps = {
   className?: string;
 };
 
-function ChoiceList({ label, value, groups, onPick }: Pick<SourceSelectProps, "label" | "value" | "groups"> & {
+type MenuPlacement = {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+  side: "bottom" | "top";
+  ready: boolean;
+};
+
+function MobileChoiceList({ label, value, groups, onPick }: Pick<SourceSelectProps, "label" | "value" | "groups"> & {
   onPick: (value: string) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -69,43 +87,284 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
 }, ref) {
   const [picker, setPicker] = useState({ open: false, revision: 0 });
   const { open, revision } = picker;
+  const [placement, setPlacement] = useState<MenuPlacement>({ top: 0, left: 0, width: 220, maxHeight: 320, side: "bottom", ready: false });
+  const [focusedValue, setFocusedValue] = useState(value);
+  const [keyboardNav, setKeyboardNav] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const labelId = useId();
   const valueId = useId();
-  const current = groups.flatMap(group => group.options).find(option => option.value === value);
-  const openPicker = () => setPicker(previous => previous.open ? previous : { open: true, revision: previous.revision + 1 });
-  const close = () => setPicker(previous => previous.open ? { ...previous, open: false } : previous);
-  const body = <div className="source-select-panel">
-    <div className="source-select-header">
-      <h2>{label}</h2>
-      <Button type="button" className="ios-icon-button" onClick={close} aria-label={tr("common.close")}><IClose size={18} /></Button>
+  const listboxId = useId();
+
+  const setTriggerNode = useCallback((node: HTMLButtonElement | null) => {
+    triggerRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) (ref as MutableRefObject<HTMLButtonElement | null>).current = node;
+  }, [ref]);
+
+  const allOptions = useMemo(() => groups.flatMap(group => group.options), [groups]);
+  const enabledOptions = useMemo(() => allOptions.filter(option => !option.disabled), [allOptions]);
+  const current = allOptions.find(option => option.value === value);
+  const activeValue = enabledOptions.find(option => option.value === focusedValue)?.value ?? enabledOptions[0]?.value;
+  const optionIdMap = useMemo(() => {
+    const map = new Map<string, string>();
+    allOptions.forEach((option, index) => map.set(option.value, `${listboxId}-opt-${index}`));
+    return map;
+  }, [allOptions, listboxId]);
+  const activeOptionId = activeValue !== undefined ? optionIdMap.get(activeValue) : undefined;
+
+  const openPicker = useCallback((fromKeyboard = false) => {
+    setFocusedValue(value);
+    setKeyboardNav(fromKeyboard);
+    setPicker(previous => previous.open ? previous : { open: true, revision: previous.revision + 1 });
+  }, [value]);
+
+  const close = useCallback((focusTrigger = false) => {
+    setPicker(previous => previous.open ? { ...previous, open: false } : previous);
+    if (focusTrigger) triggerRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const pick = useCallback((next: string) => {
+    if (next !== value) onChange(next);
+    close(true);
+  }, [close, onChange, value]);
+
+  const syncPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (triggerRect.bottom < 0 || triggerRect.top > vh || triggerRect.right < 0 || triggerRect.left > vw) {
+      close(false);
+      return;
+    }
+    const width = Math.min(Math.max(Math.round(triggerRect.width), 200), Math.max(180, vw - VIEWPORT_MARGIN * 2));
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(triggerRect.left, vw - width - VIEWPORT_MARGIN));
+    const listHeight = (listRef.current?.scrollHeight ?? menu.scrollHeight) || 240;
+    const menuHeight = Math.min(listHeight + 2, 360);
+    const spaceBelow = vh - triggerRect.bottom - MENU_GAP - VIEWPORT_MARGIN;
+    const spaceAbove = triggerRect.top - MENU_GAP - VIEWPORT_MARGIN;
+    const openBelow = spaceBelow >= menuHeight || spaceBelow >= spaceAbove;
+    const side: "bottom" | "top" = openBelow ? "bottom" : "top";
+    const maxHeight = Math.max(120, Math.min(360, Math.floor(openBelow ? spaceBelow : spaceAbove)));
+    const actualHeight = Math.min(menuHeight, maxHeight);
+    const top = openBelow
+      ? Math.max(VIEWPORT_MARGIN, triggerRect.bottom + MENU_GAP)
+      : Math.max(VIEWPORT_MARGIN, triggerRect.top - MENU_GAP - actualHeight);
+    setPlacement(previous =>
+      previous.ready
+      && Math.abs(previous.top - top) < 0.5
+      && Math.abs(previous.left - left) < 0.5
+      && Math.abs(previous.width - width) < 0.5
+      && previous.maxHeight === maxHeight
+      && previous.side === side
+        ? previous
+        : { top, left, width, maxHeight, side, ready: true },
+    );
+  }, [close]);
+
+  useLayoutEffect(() => {
+    if (isMobile) return;
+    if (!open) {
+      setPlacement(previous => (previous.ready ? { ...previous, ready: false } : previous));
+      return;
+    }
+    syncPosition();
+    const onScrollOrResize = () => syncPosition();
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, revision, syncPosition]);
+
+  useLayoutEffect(() => {
+    if (isMobile || !open || !activeOptionId) return;
+    const optionEl = document.getElementById(activeOptionId);
+    optionEl?.scrollIntoView({ block: "nearest" });
+  }, [open, activeOptionId]);
+
+  useEffect(() => {
+    if (isMobile || !open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (wrapRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      close(false);
+    };
+    const isCovered = () => !wrapRef.current || Boolean(wrapRef.current.closest("[inert]"));
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || isCovered()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close(true);
+    };
+    const removeBack = registerOverlayBack(() => {
+      if (isCovered()) return false;
+      close(true);
+      return true;
+    });
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onEscape, true);
+    return () => {
+      removeBack();
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onEscape, true);
+    };
+  }, [open, close]);
+
+  const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    if (isMobile) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        openPicker(true);
+      }
+      return;
+    }
+    if (!open) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        openPicker(true);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      close(false);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (activeValue !== undefined) pick(activeValue);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || !enabledOptions.length) return;
+    event.preventDefault();
+    setKeyboardNav(true);
+    const currentIndex = enabledOptions.findIndex(option => option.value === activeValue);
+    const last = enabledOptions.length - 1;
+    const nextIndex = event.key === "Home" ? 0
+      : event.key === "End" ? last
+      : event.key === "ArrowDown" ? Math.min(last, currentIndex + 1)
+      : currentIndex < 0 ? last : Math.max(0, currentIndex - 1);
+    const nextOption = enabledOptions[nextIndex];
+    if (nextOption) setFocusedValue(nextOption.value);
+  };
+
+  const mobileBody = (
+    <div className="source-select-panel">
+      <div className="source-select-header">
+        <h2>{label}</h2>
+        <Button type="button" className="ios-icon-button" onClick={() => close()} aria-label={tr("common.close")}><IClose size={18} /></Button>
+      </div>
+      <MobileChoiceList key={revision} label={label} groups={groups} value={value} onPick={next => {
+        if (next !== value) onChange(next);
+        close();
+      }} />
     </div>
-    <ChoiceList key={revision} label={label} groups={groups} value={value} onPick={next => {
-      if (next !== value) onChange(next);
-      close();
-    }} />
-  </div>;
+  );
+
+  const portalHost = !isMobile && open
+    ? (triggerRef.current?.closest<HTMLElement>(".ios-overlay") ?? getFullscreenElement() ?? document.body)
+    : null;
+  const menuStyle: CSSProperties = {
+    top: placement.top,
+    left: placement.left,
+    width: placement.width,
+    visibility: placement.ready ? "visible" : "hidden",
+  };
 
   const ariaLabelledBy = [labelledBy, labelId, current ? valueId : null].filter(Boolean).join(" ");
 
-  return <div className={`min-w-0 ${className}`}>
-    <Button ref={ref} id={id} type="button" className="ios-input source-select-trigger"
-      aria-labelledby={ariaLabelledBy} aria-haspopup="dialog" aria-expanded={open}
-      onClick={event => {
-        event.currentTarget.focus({ preventScroll: true });
-        openPicker();
-      }} onKeyDown={event => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          openPicker();
-        }
-      }}
-    >
-      <span id={labelId} className="sr-only">{label}</span>
-      <span id={valueId} className="truncate">{current?.label ?? label}</span>
-      <IChevronDown size={16} aria-hidden="true" className="text-mut" />
-    </Button>
-    {isMobile ? <Sheet open={open} onClose={close} label={label} avoidNativeKeyboard>{body}</Sheet>
-      : <Modal open={open} onClose={close} label={label} width={360}>{body}</Modal>}
-  </div>;
+  return (
+    <div ref={wrapRef} className={`min-w-0 ${className}`}>
+      <Button
+        ref={setTriggerNode}
+        id={id}
+        type="button"
+        className="ios-input source-select-trigger"
+        aria-labelledby={ariaLabelledBy}
+        aria-haspopup={isMobile ? "dialog" : "listbox"}
+        aria-expanded={open}
+        aria-controls={!isMobile && open ? listboxId : undefined}
+        aria-activedescendant={!isMobile && open ? activeOptionId : undefined}
+        onClick={event => {
+          event.currentTarget.focus({ preventScroll: true });
+          if (!isMobile && open) close(false);
+          else openPicker(false);
+        }}
+        onKeyDown={onTriggerKeyDown}
+      >
+        <span id={labelId} className="sr-only">{label}</span>
+        <span id={valueId} className="truncate">{current?.label ?? label}</span>
+        <IChevronDown size={16} aria-hidden="true" className={`text-mut transition-transform duration-150 ${!isMobile && open ? "rotate-180" : ""}`} />
+      </Button>
+      {isMobile ? (
+        <Sheet open={open} onClose={() => close()} label={label} avoidNativeKeyboard>{mobileBody}</Sheet>
+      ) : (
+        open && portalHost && createPortal(
+          <div
+            ref={menuRef}
+            data-side={placement.side}
+            className="fixed z-[290] rounded-(--r-md) border border-[var(--ios-edge)] bg-s2 elev-3 overflow-hidden"
+            style={menuStyle}
+          >
+            <div
+              ref={listRef}
+              id={listboxId}
+              role="listbox"
+              aria-label={label}
+              className="source-select-list !p-1.5"
+              style={{ maxHeight: placement.maxHeight }}
+            >
+              {groups.map(group => (
+                <div key={group.label ?? ""} role={group.label ? "group" : "presentation"} aria-label={group.label}>
+                  {group.label && <div className="source-select-group" aria-hidden="true">{group.label}</div>}
+                  {group.options.map(option => {
+                    const isSelected = option.value === value;
+                    const isFocused = keyboardNav && option.value === activeValue;
+                    return (
+                      <Button
+                        key={option.value}
+                        id={optionIdMap.get(option.value)}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={option.disabled}
+                        tabIndex={-1}
+                        className={`source-select-option !min-h-[36px] !py-1.5 !px-2.5 !text-[13.5px] ${isFocused && !isSelected ? "bg-s3 ring-2 ring-inset ring-primary/60" : isFocused ? "ring-2 ring-inset ring-primary/60" : ""}`}
+                        onMouseDown={event => event.preventDefault()}
+                        onMouseEnter={() => {
+                          if (!option.disabled) {
+                            setFocusedValue(option.value);
+                            setKeyboardNav(false);
+                          }
+                        }}
+                        onClick={() => pick(option.value)}
+                      >
+                        <span>{option.label}</span>
+                        {isSelected && <ICheck size={16} aria-hidden="true" />}
+                      </Button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>,
+          portalHost,
+        )
+      )}
+    </div>
+  );
 });

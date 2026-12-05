@@ -8,7 +8,7 @@ import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { MediaCard, Masonry, RankRow } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
-import { Empty } from "../../shared/ui/ui";
+import { Empty, PosterGridSkeleton } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { useSearchResults } from "./useSearchResults";
@@ -220,31 +220,31 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
           <h1 className="ios-page-title">{tr("common.search")}</h1>
           {isMobile && <ActiveSourcePill />}
         </div>
-      </div>
-      {/* 搜索栏 */}
-      <div className="shrink-0 pb-3 flex items-center gap-2.5" >
-        <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"
-          onSubmit={(e) => { e.preventDefault(); submit(q); }}>
-          <ISearch size={17} className="text-mut shrink-0" />
-          <Input aria-label={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")} ref={inputRef} value={q}
-            onChange={(e) => {
-              const next = e.target.value;
-              setQ(next);
-              if (!next && submitted) { setSubmitted(""); results.clear(); }
-            }}
-            placeholder={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
-            className="flex-1 min-w-0 bg-transparent text-[14px] text-on placeholder-dim outline-none" />
-          {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
-        </Form>
-        {isMobile && capabilities.catalog.rankings && (
-          <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("app.rankings")}
-            className="ios-icon-button ios-search-shortcut">
-            <ITrophy size={19} />
-          </Button>
-        )}
+        {/* 搜索栏 */}
+        <div className="mt-3.5 flex items-center gap-2.5">
+          <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"
+            onSubmit={(e) => { e.preventDefault(); submit(q); }}>
+            <ISearch size={17} className="text-mut shrink-0" />
+            <Input aria-label={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")} ref={inputRef} value={q}
+              onChange={(e) => {
+                const next = e.target.value;
+                setQ(next);
+                if (!next && submitted) { setSubmitted(""); results.clear(); }
+              }}
+              placeholder={capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
+              className="flex-1 min-w-0 bg-transparent text-[14px] text-on placeholder-dim outline-none" />
+            {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
+          </Form>
+          {isMobile && capabilities.catalog.rankings && (
+            <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("app.rankings")}
+              className="ios-icon-button ios-search-shortcut">
+              <ITrophy size={19} />
+            </Button>
+          )}
+        </div>
       </div>
 
-      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className="flex-1 scroll-y pb-24">
+      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
         {!querying ? (
           <>
             {capabilities.catalog.rankings && (
@@ -300,7 +300,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         ) : (
           <>
             {capabilities.posts && (
-              <SegmentedControl className="mt-1 mb-3" aria-label={tr("search.searchResultType")} activeIndex={tab === "video" ? 0 : 1}>
+              <SegmentedControl className={`mt-1 mb-3 ${!isMobile ? "is-compact" : ""}`.trim()} aria-label={tr("search.searchResultType")} activeIndex={tab === "video" ? 0 : 1}>
                 {([["video", tr("common.video")], ["post", tr("common.posts")]] as const).map(([k, label]) => (
                   <Button aria-pressed={tab === k} key={k} onClick={() => changeTab(k)}>{label}</Button>
                 ))}
@@ -308,10 +308,10 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
             )}
             <div role="status" className="text-[12px] text-mut mb-2.5" aria-live="polite">
               {loading && <span className="block">{request?.page === 1 ? tr("search.searchingWithValue", submitted) : tr("search.loadingMore")}</span>}
-              {result && <>「{result.keyword}{tr("search.loaded")}{" "}<span className="text-primary font-bold">{count}{result.total !== null ? ` / ${result.total}` : ""}</span>{" "}{tr("search.items")}{result.kind === "post" ? tr("common.posts") : tr("common.video")}</>}
+              {result && <span className="tabular-nums">{tr("search.resultsLoadedSummary", result.keyword, count, result.total ?? count)}</span>}
             </div>
             {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-              <span>「{submitted}」{request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed")}：{err}</span>
+              <span>{tr("search.resultsLoadFailed", submitted, err)}</span>
               <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
             </div>}
             <section aria-label={tr("search.searchResults")} aria-busy={loading}>
@@ -327,13 +327,13 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 )}
                 <div ref={sentinelRef} className="h-6" aria-hidden="true" />
                 <div className="flex justify-center py-4">
-                  {loading ? <Loader label={tr("search.updatingSearchResults")} className="w-6 h-6 spinner" />
+                  {loading ? <Loader label={tr("search.updatingSearchResults")} className="w-6 h-6" />
                     : !err && result.keyword === submitted && (result.page < result.pages ? (
                       results.autoLoadPaused && <Button variant="secondary" onClick={() => results.loadMore(true)} className="text-[13px]">{tr("common.loadMore")}</Button>
                     ) : <span className="text-[12px] text-dim">{tr("category.youveReachedTheEnd")}</span>)}
                 </div>
               </> : loading ? (
-                <div className="flex justify-center py-12"><Loader label={tr("search.searching")} className="w-8 h-8 spinner" /></div>
+                <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
               ) : !err && (
                 <Empty icon={<ISearch size={26} />} title={tr("search.noMatchingContentFound")} sub={tr("search.tryAnotherKeyword")}
                   action={capabilities.catalog.rankings ? tr("search.viewRankings") : undefined}
@@ -431,7 +431,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
                 {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
               </Button>
             </div>
-            <SegmentedControl className="mb-3" aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
+            <SegmentedControl className={`mb-3 ${!isMobile ? "is-compact" : ""}`.trim()} aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
               {RANK_TABS.map((t) => (
                 <Button aria-pressed={tab === t.k} key={t.k} onClick={() => setTab(t.k)}>{tr(t.label)}</Button>
               ))}
@@ -446,7 +446,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
               {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
             </Button>
           </div>
-          <SegmentedControl className="mt-3.5" aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
+          <SegmentedControl className={`mt-3.5 ${!isMobile ? "is-compact" : ""}`.trim()} aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
             {RANK_TABS.map((t) => (
               <Button aria-pressed={tab === t.k} key={t.k} onClick={() => setTab(t.k)}>{tr(t.label)}</Button>
             ))}
@@ -462,12 +462,16 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         <section aria-label={tr(meta.label)} aria-busy={loading}>
           {items.length > 0 ? <>
             {loading && <p role="status" className="text-[12px] text-mut mb-2">{tr("search.refreshingShowingPreviousRankings")}</p>}
-            <FilteredContent items={items} scopeKey={tab}>{visible => visible.map((it, index) => (
-              <RankRow key={`${it.video_id}-${it.rank}`} item={it} metricMax={max} priority={index < 4}
-                onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.video_id), index: visible.findIndex((x) => x.video_id === it.video_id), title: tr(meta.label) })} />
-            ))}</FilteredContent>
+            <FilteredContent items={items} scopeKey={tab}>{visible => (
+              <div className="ios-rank-grid">
+                {visible.map((it, index) => (
+                  <RankRow key={`${it.video_id}-${it.rank}`} item={it} metricMax={max} priority={index < 4}
+                    onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.video_id), index: visible.findIndex((x) => x.video_id === it.video_id), title: tr(meta.label) })} />
+                ))}
+              </div>
+            )}</FilteredContent>
           </> : loading ? (
-            <div className="flex justify-center py-12"><Loader label={tr("search.loadingRankings")} className="w-8 h-8 spinner" /></div>
+            <div className="flex justify-center py-12"><Loader label={tr("search.loadingRankings")} className="w-8 h-8" /></div>
           ) : !err && (
             <Empty icon={<ITrophy size={26} />} title={tr("search.rankingsAreCurrentlyEmpty")} />
           )}
