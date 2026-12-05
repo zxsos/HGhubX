@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isMobile } from "../api/api";
 import { tr } from "../i18n";
 
 const DEFAULT_DIM_MS = 180_000;
@@ -49,6 +50,9 @@ export default function OledBurnInGuard({
   dimAfterMs = DEFAULT_DIM_MS,
   edition = "standard",
 }: Props) {
+  // Desktop standard builds never run OLED pixel-shift or idle dim curtain,
+  // even when a legacy localStorage preference still has oledGuard=true.
+  const active = enabled && (edition === "tv" || isMobile);
   const [dimmed, setDimmed] = useState(false);
   const [hintIdx, setHintIdx] = useState(0);
   const dimmedRef = useRef(false);
@@ -64,7 +68,7 @@ export default function OledBurnInGuard({
 
   const reschedule = useCallback(() => {
     clearTimers();
-    if (!enabled || document.hidden) return;
+    if (!active || document.hidden) return;
 
     if (hasActiveVideoPlayback()) {
       if (dimmedRef.current) setDimmed(false);
@@ -78,7 +82,7 @@ export default function OledBurnInGuard({
         }
       }, dimAfterMs);
     }
-  }, [clearTimers, dimAfterMs, enabled]);
+  }, [active, clearTimers, dimAfterMs]);
 
   const wakeFromDim = useCallback(() => {
     dimmedRef.current = false;
@@ -87,7 +91,7 @@ export default function OledBurnInGuard({
   }, [reschedule]);
 
   useEffect(() => {
-    if (!enabled) {
+    if (!active) {
       clearTimers();
       clearRootOledState();
       setDimmed(false);
@@ -162,7 +166,7 @@ export default function OledBurnInGuard({
       document.removeEventListener("visibilitychange", onVisibility);
       clearRootOledState();
     };
-  }, [clearTimers, enabled, reschedule]);
+  }, [active, clearTimers, reschedule]);
 
   // While dimmed, intercept the first key press (including TV remote / Escape) to wake cleanly.
   useEffect(() => {
@@ -182,7 +186,7 @@ export default function OledBurnInGuard({
     };
   }, [dimmed, wakeFromDim]);
 
-  if (!enabled || !dimmed) return null;
+  if (!active || !dimmed) return null;
   const [leftPct, topPct] = HINT_POSITIONS[hintIdx % HINT_POSITIONS.length];
   const title = edition === "tv" ? "OLED 防烧屏保护中" : tr("OLED 防烧屏保护中");
   const hint = edition === "tv" ? "按任意键唤醒" : tr("轻触或按任意键唤醒");

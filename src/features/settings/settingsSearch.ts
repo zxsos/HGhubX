@@ -3,10 +3,12 @@ import { PLAYBACK_BUTTONS } from "../../shared/model/playbackControls";
 
 export const SETTING_GROUP_TITLES = {
   general: N_("通用"),
+  language: N_("语言"),
   playback: N_("播放"),
   controls: N_("播放控件"),
   content: N_("内容偏好"),
-  sources: N_("视频源与连接"),
+  sources: N_("视频源"),
+  network: N_("网络与安全"),
   storage: N_("存储与缓存"),
   diagnostics: N_("诊断与日志"),
   about: N_("更新与关于"),
@@ -16,10 +18,12 @@ export type SettingGroup = keyof typeof SETTING_GROUP_TITLES;
 
 export const SETTING_GROUPS: readonly SettingGroup[] = [
   "general",
+  "language",
   "playback",
   "controls",
   "content",
   "sources",
+  "network",
   "storage",
   "diagnostics",
   "about",
@@ -47,10 +51,14 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("跟随"),
       N_("浅色"),
       N_("深色"),
+      N_("启动时打开的页面"),
+    ],
+  },
+  language: {
+    localized: [
       N_("语言"),
       N_("界面语言"),
       N_("语言包"),
-      N_("启动时打开的页面"),
     ],
   },
   playback: {
@@ -61,11 +69,10 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("优先高清"),
       N_("跳过片头"),
       N_("跳过片尾"),
-      N_("OLED 防烧屏"),
       N_("闲置时自动隐藏控件"),
       N_("淡化透明度"),
     ],
-    raw: ["HEVC", "OLED"],
+    raw: ["HEVC"],
   },
   controls: {
     localized: [
@@ -88,14 +95,20 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
   },
   sources: {
     localized: [
-      N_("视频源与连接"),
       N_("视频源"),
+    ],
+  },
+  network: {
+    localized: [
+      N_("网络与安全"),
+      N_("网络"),
       N_("代理访问"),
       N_("代理模式"),
       N_("代理地址"),
       N_("自定义代理"),
       N_("直连"),
       N_("严格安全模式"),
+      N_("兼容模式"),
     ],
     raw: ["HTTP", "HTTPS", "SOCKS"],
   },
@@ -141,11 +154,16 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
     ...spec.localized.map((key) => tr(key)),
     ...(spec.raw ?? []),
   ];
-  if (group === "general") {
+  if (group === "general" && env.isMobile) {
+    parts.push(tr(N_("按键震动反馈")));
+  }
+  if (group === "language") {
     parts.push(...getKnownLocaleLabels());
-    if (env.isMobile) parts.push(tr(N_("按键震动反馈")));
   }
   if (group === "playback") {
+    if (env.isMobile) {
+      parts.push(tr(N_("OLED 防烧屏")), "OLED");
+    }
     if (env.hasPictureEnhance) {
       parts.push(tr(N_("画面增强")), tr(N_("增强强度")));
     }
@@ -156,13 +174,11 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
       parts.push(tr(N_("平衡音量")));
     }
   }
-  if (group === "sources") {
-    if (env.isMobile) {
-      parts.push(tr(N_("连接 TV")), "TV", "QR");
-    }
-    if (env.hasLines) {
-      parts.push(tr(N_("播放线路")), tr(N_("自动选择线路")));
-    }
+  if (group === "sources" && env.isMobile) {
+    parts.push(tr(N_("连接 TV")), "TV", "QR");
+  }
+  if (group === "network" && env.hasLines) {
+    parts.push(tr(N_("播放线路")), tr(N_("自动选择线路")));
   }
   if (summary) parts.push(summary);
   return parts.join("\n").toLowerCase();

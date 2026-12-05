@@ -30,7 +30,7 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { tr, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -97,6 +97,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   useEffect(() => {
     if (!initialGroup) return;
     setActiveGroup(initialGroup);
+    railJumpUntil.current = Date.now() + 450;
     const frame = requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialGroup}`);
       target?.scrollIntoView({ block: "start", behavior: "instant" });
@@ -149,7 +150,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
   const showBack = isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("跟随") : theme === "dark" ? tr("深色") : tr("浅色");
-  const localeSummary = localeCatalog.activeMeta.label;
+  const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
+  const generalSummary = [themeSummary, startupTabLabel].filter(Boolean).join(" · ");
+  const languageSummary = localeCatalog.activeMeta.label;
   const playbackSummary = [
     preferHevc && tr("优先高清"),
     skipIntroSecs > 0 && tr("片头 {0}秒", skipIntroSecs),
@@ -163,14 +166,20 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("{0} 部收藏 · {1} 条观看记录", favs.length, history.length);
-  const sourceSummary = sourceHint || (lineBase ? hostOf(lineBase) : tr("未设置"));
+  const sourceSummary = [
+    sourceHint || tr("未设置"),
+    isMobile && pairedCount > 0 ? tr("已配对 {0} 台", pairedCount) : "",
+  ].filter(Boolean).join(" · ");
+  const networkSummary = [
+    capabilities.lines && lineBase ? hostOf(lineBase) : "",
+    strictSecurityReady && !strictSecurity ? tr("兼容模式") : "",
+  ].filter(Boolean).join(" · ") || (strictSecurityReady ? tr("严格安全模式") : undefined);
   const logLimitMb = playbackLog.unlimited || playbackLog.limitMb === 0 ? 0 : playbackLog.limitMb;
   const logUnlimited = logLimitMb === 0;
   const diagSummary = playbackLog.ready && playbackLog.usedBytes > 0
     ? `${playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志")} · ${formatLogSize(playbackLog.usedBytes)}`
     : (playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志"));
   const aboutSummary = appUpdate?.has_update ? tr("发现新版本 v{0}", appUpdate.latest) : `v${APP_VERSION}`;
-  const generalSummary = `${themeSummary} · ${localeSummary}`;
   const controlsSummary = hiddenPlaybackButtons.length > 0 ? tr("已隐藏 {0} 个", hiddenPlaybackButtons.length) : tr("全部显示");
 
   const hasPictureEnhance = isPictureEnhanceSupported();
@@ -182,10 +191,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
       { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume },
       {
         general: generalSummary,
+        language: languageSummary,
         playback: playbackSummary,
         controls: controlsSummary,
         content: contentSummary,
         sources: sourceSummary,
+        network: networkSummary,
         storage: dataSummary,
         diagnostics: diagSummary,
         about: aboutSummary,
@@ -195,22 +206,29 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume,
-      generalSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, dataSummary, diagSummary, aboutSummary,
+      generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
   const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
   useEffect(() => {
     if (searchActive && visibleGroupSet.has("diagnostics")) void refreshPlaybackLogStatus();
   }, [searchActive, visibleGroupSet]);
+  useEffect(() => {
+    if (visibleGroups.length && !visibleGroups.includes(activeGroup)) {
+      setActiveGroup(visibleGroups[0]);
+    }
+  }, [activeGroup, visibleGroups]);
 
   const wideDesktop = wide && !isMobile;
   const showRail = wideDesktop && !searchActive;
   const groupIcons: Record<SettingGroup, ReactNode> = {
     general: <ISpark size={16} />,
+    language: <IGlobe size={16} />,
     playback: <IFilm size={16} />,
     controls: <ISettings size={16} />,
     content: <IFilter size={16} />,
-    sources: <IGlobe size={16} />,
+    sources: <ILayers size={16} />,
+    network: <ILink size={16} />,
     storage: <IBroom size={16} />,
     diagnostics: <IFileText size={16} />,
     about: <IInfo size={16} />,
@@ -220,7 +238,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     setActiveGroup(group);
     if (group === "diagnostics") void refreshPlaybackLogStatus();
     setOpenGroups((previous) => (previous.has(group) ? previous : new Set(previous).add(group)));
-    railJumpUntil.current = Date.now() + 450;
+    railJumpUntil.current = Date.now() + 650;
     requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
       const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -230,14 +248,41 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
   const handleScroll = (scroller: HTMLDivElement) => {
     setScrolled(scroller.scrollTop > 4);
-    if (!showRail || Date.now() < railJumpUntil.current) return;
+    if (!showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
     const scrollerTop = scroller.getBoundingClientRect().top;
-    let current: SettingGroup = visibleGroups[0] ?? "general";
-    if (scroller.scrollTop > 4) {
-      for (const group of visibleGroups) {
-        const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
-        if (el && el.getBoundingClientRect().top - scrollerTop <= 64) current = group;
+    const viewportH = scroller.clientHeight;
+    const maxScroll = Math.max(0, scroller.scrollHeight - viewportH);
+    if (scroller.scrollTop <= 4) {
+      const first = visibleGroups[0];
+      setActiveGroup((previous) => (previous === first ? previous : first));
+      return;
+    }
+    const bandBottom = Math.min(440, Math.max(180, viewportH * 0.55));
+    const entries: { group: SettingGroup; top: number; bottom: number }[] = [];
+    for (const group of visibleGroups) {
+      const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      entries.push({ group, top: rect.top - scrollerTop, bottom: rect.bottom - scrollerTop });
+    }
+    if (!entries.length) return;
+    let current: SettingGroup = entries[0].group;
+    let bestOverlap = -1;
+    for (const entry of entries) {
+      const overlap = Math.max(0, Math.min(entry.bottom, bandBottom) - Math.max(entry.top, 0));
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        current = entry.group;
       }
+    }
+    if (bestOverlap <= 0) {
+      for (const entry of entries) {
+        if (entry.top <= bandBottom) current = entry.group;
+      }
+    }
+    if (maxScroll > 16 && scroller.scrollTop >= maxScroll - 6) {
+      const visibleOpen = entries.filter((entry) => openGroups.has(entry.group) && entry.bottom > 0 && entry.top < viewportH);
+      current = visibleOpen.length > 0 ? visibleOpen[visibleOpen.length - 1].group : entries[entries.length - 1].group;
     }
     setActiveGroup((previous) => (previous === current ? previous : current));
   };
@@ -344,7 +389,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 ))}
               </SegmentedControl>
             </div>
-            <LanguageSettings open={searchActive ? (visibleGroupSet.has("general") && !searchCollapsed.has("general")) : openGroups.has("general")} />
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -375,6 +419,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               </SegmentedControl>
             </div>
           </>)}
+
+          {section("language", languageSummary, (
+            <LanguageSettings open={searchActive ? (visibleGroupSet.has("language") && !searchCollapsed.has("language")) : openGroups.has("language")} />
+          ))}
 
           {section("playback", playbackSummary, <>
             <div className="ios-settings-row">
@@ -411,13 +459,15 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("平衡音量")} />
             </div>}
             <SkipIntroOutroSetting />
-            <div className="ios-settings-row">
-              <span className="ios-setting-icon"><IMoon size={16} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("OLED 防烧屏")}</div>
+            {isMobile && (
+              <div className="ios-settings-row">
+                <span className="ios-setting-icon"><IMoon size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("OLED 防烧屏")}</div>
+                </div>
+                <Toggle desktop on={oledGuard} onChange={setOledGuard} label={tr("OLED 防烧屏")} />
               </div>
-              <Toggle desktop on={oledGuard} onChange={setOledGuard} label={tr("OLED 防烧屏")} />
-            </div>
+            )}
             <IdleControlsSetting />
           </>)}
 
@@ -444,6 +494,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 <IChevR size={15} className="text-mut" />
               </Button>
             )}
+          </>)}
+
+          {section("network", networkSummary, <>
             {capabilities.lines && (
               <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
                 <span className="ios-setting-icon"><IBoltF size={16} /></span>
