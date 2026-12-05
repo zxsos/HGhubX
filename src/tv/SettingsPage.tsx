@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import {
   api,
   APP_VERSION,
@@ -7,7 +6,6 @@ import {
   type CacheStatsReport,
   type LineItem,
   type LineState,
-  type PairedPeerSummary,
   type ProxyState,
   type SourceStateSnapshot,
 } from "../shared/api/api";
@@ -49,7 +47,7 @@ import { failureMessage } from "./player/content";
 import { setPlaybackPreferences, TV_PLAYBACK_RATES, usePlaybackPreferences } from "./preferences";
 import { focusElement } from "./remote";
 import SettingsSourcesPanel from "./SettingsSourcesPanel";
-import TvLanPushPanel from "./TvLanPushPanel";
+import TvLanInterconnect from "./TvLanInterconnect";
 import { TvPinSettingsModal, type TvPinModalMode } from "./TvPinGate";
 import { useTvActions, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
@@ -77,7 +75,7 @@ type SettingsGroup = (typeof GROUPS)[number];
 const GROUP_LABELS: Record<SettingsGroup, MessageKey> = {
   playback: N_("tv.settingsGroup.playbackDisplay"),
   sources: N_("tv.settingsGroup.sourcesLines"),
-  sync: N_("tv.settings.group.phoneSync"),
+  sync: N_("lan.title"),
   general: N_("tv.settingsGroup.generalSecurity"),
   network: N_("tv.settingsGroup.networkStorage"),
   about: N_("tv.settings.group.about"),
@@ -93,7 +91,11 @@ const REQUESTED_GROUP_MAP: Record<string, SettingsGroup> = {
   "视频源": "sources",
   "线路": "sources",
   sync: "sync",
+  lan: "sync",
+  tv: "sync",
   "手机同步": "sync",
+  "局域网互联": "sync",
+  "连接 TV": "sync",
   general: "general",
   language: "general",
   pin: "general",
@@ -140,15 +142,6 @@ const formatCacheBytes = (bytes: number) =>
         : bytes > 0
           ? "< 1 KB"
           : "0 KB";
-
-function formatSyncTime(ts: number) {
-  if (!ts) return "";
-  const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  if (diff < 60) return tr("tv.justNow");
-  if (diff < 3600) return tr("tv.syncedMAgo", Math.floor(diff / 60));
-  if (diff < 86400) return tr("tv.syncedHAgo", Math.floor(diff / 3600));
-  return tr("tv.syncedDAgo", Math.floor(diff / 86400));
-}
 
 function isPackDownloading(task?: DownloadTaskState): boolean {
   return Boolean(task && task.phase !== "error" && task.phase !== "ready");
@@ -201,14 +194,12 @@ export default memo(function SettingsPage({
   const [busy, setBusy] = useState(false);
   const [agreement, setAgreement] = useState(false);
   const [pinModal, setPinModal] = useState<TvPinModalMode | null>(null);
-  const [pendingUnpairPeer, setPendingUnpairPeer] = useState<PairedPeerSummary | null>(null);
   const [clearBlockedConfirm, setClearBlockedConfirm] = useState(false);
 
   const [lines, setLines] = useState<LineState | null>(null);
   const [proxy, setProxy] = useState<ProxyState | null>(null);
   const [auto, setAuto] = useState(autoLineEnabled);
   const [sources, setSources] = useState<SourceStateSnapshot | null>(null);
-  const [peers, setPeers] = useState<PairedPeerSummary[]>([]);
   const [cacheInfo, setCacheInfo] = useState<CacheStatsReport | null>(null);
   const [mirrors, setMirrors] = useState<LineItem[]>([]);
   const [mirrorError, setMirrorError] = useState("");
@@ -306,10 +297,6 @@ export default memo(function SettingsPage({
     void api.sourceState().then(setSources).catch(() => {});
   }, []);
 
-  const refreshPeers = useCallback(() => {
-    void api.tvPeerList().then(setPeers).catch(() => {});
-  }, []);
-
   const refreshCache = useCallback(
     () =>
       api.cacheStats()
@@ -329,7 +316,6 @@ export default memo(function SettingsPage({
 
   useEffect(() => {
     if (!active) return;
-    setPendingUnpairPeer(null);
     setClearBlockedConfirm(false);
     if (group === "general") void refreshLocaleRegistry();
     if (group === "sources") {
@@ -340,19 +326,7 @@ export default memo(function SettingsPage({
       void refreshCache();
       void refreshPlaybackLogStatus();
     }
-    if (group === "sync") {
-      refreshPeers();
-      let unlisten: (() => void) | null = null;
-      let disposed = false;
-      void listen("hg:tv-peers-changed", () => refreshPeers())
-        .then((fn) => {
-          if (disposed) fn();
-          else unlisten = fn;
-        })
-        .catch(() => {});
-      return () => { disposed = true; unlisten?.(); };
-    }
-  }, [group, active, allowLines, readMirrors, refreshCache, refreshPeers, refreshSources]);
+  }, [group, active, allowLines, readMirrors, refreshCache, refreshSources]);
 
   const run = useCallback(
     async (action: () => Promise<unknown>, success = tr("common.saved")) => {
@@ -761,42 +735,12 @@ export default memo(function SettingsPage({
             formatError={formatSettingsError}
           />
 
-          {group === "sync" && (
-            <>
-              {active && (
-                <TvLanPushPanel
-                  compact
-                  onImported={() => { refreshSources(); refreshPeers(); }}
-                  onMessage={showInfo}
-                />
-              )}
-              <h3>{tr("tv.pairedDevices")}</h3>
-              {!peers.length ? (
-                <p>{tr("tv.afterPairingOnceYourPhoneCan")}</p>
-              ) : (
-                <div data-tv-region="peer-list" data-tv-columns="1">
-                  {peers.map((peer) => {
-                    const meta = [peer.lastIp, formatSyncTime(peer.lastSyncedAt)].filter(Boolean).join(" · ");
-                    return (
-                      <div key={peer.pairId} className="tv-setting-row">
-                        <span>
-                          {peer.name}
-                          {meta && <small>{" · "}{meta}</small>}
-                        </span>
-                        <button
-                          className="tv-danger-btn"
-                          data-tv-focus={`peer-rm-${peer.pairId}`}
-                          disabled={busy}
-                          onClick={() => setPendingUnpairPeer(peer)}
-                        >
-                          {tr("tv.unpair")}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
+          {group === "sync" && active && (
+            <TvLanInterconnect
+              onImported={refreshSources}
+              onMessage={showInfo}
+              onError={showError}
+            />
           )}
 
           {group === "general" && (() => {
@@ -1424,49 +1368,6 @@ export default memo(function SettingsPage({
           onClose={() => setPinModal(null)}
           onDone={(msg) => { setPinModal(null); showInfo(msg); }}
         />
-      )}
-
-      {pendingUnpairPeer && (
-        <TvModal
-          id="tv-unpair-peer-confirm"
-          title={tr("tv.confirmUnpairTitle", pendingUnpairPeer.name)}
-          hideClose
-          compact
-          onClose={() => { if (!busy) setPendingUnpairPeer(null); }}
-        >
-          <p>{tr("tv.confirmUnpairBody")}</p>
-          <div className="tv-options" data-tv-region="unpair-peer-confirm">
-            <button
-              data-tv-initial=""
-              data-tv-focus="unpair-cancel"
-              disabled={busy}
-              onClick={() => setPendingUnpairPeer(null)}
-            >
-              {tr("common.cancel")}
-            </button>
-            <button
-              className="tv-danger-btn"
-              data-tv-focus="unpair-ok"
-              disabled={busy}
-              onClick={() => {
-                const target = pendingUnpairPeer;
-                void run(async () => {
-                  let next: PairedPeerSummary[];
-                  try {
-                    next = await api.tvPeerRemove(target.pairId);
-                  } catch (e) {
-                    setPendingUnpairPeer(null);
-                    throw e;
-                  }
-                  setPeers(next);
-                  setPendingUnpairPeer(null);
-                }, tr("tv.unpaired"));
-              }}
-            >
-              {tr("tv.unpair")}
-            </button>
-          </div>
-        </TvModal>
       )}
 
       {clearBlockedConfirm && (

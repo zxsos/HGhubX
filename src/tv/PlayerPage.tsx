@@ -11,7 +11,10 @@ import { focusElement, registerModalElement, useRemoteScope } from "./remote";
 import { TvModal } from "./ui";
 import { usePlaybackPreferences } from "./preferences";
 import { detailContent, failureMessage, playStreams, postParts, videoParts, type TvPart, type TvStreams } from "./player/content";
+import { isDemoOfflineSource } from "../shared/lib/demoSource";
 import TvErrorBoundary from "./TvErrorBoundary";
+import TvHandoffModal from "./TvHandoffModal";
+import { useTvActions, useTvSource } from "./TvProvider";
 import "./player/player.css";
 
 type Quality = "main" | "hevc";
@@ -124,6 +127,8 @@ export default function PlayerPage({
   onPartChange,
   onPreferencesChange,
 }: Props) {
+  const { activeSource } = useTvSource();
+  const { notifySyncNotice } = useTvActions();
   const preferences = useContentPreferences();
   const { pictureEnhancement } = usePlaybackPreferences();
   const key = `${content.kind}:${content.id}`;
@@ -145,7 +150,7 @@ export default function PlayerPage({
   const [seek, setSeek] = useState<number | null>(null);
   const [progressFocused, setProgressFocused] = useState(false);
   const [seekHintDismissed, setSeekHintDismissed] = useState(false);
-  const [modal, setModal] = useState<"parts" | "options" | "ended" | null>(null);
+  const [modal, setModal] = useState<"parts" | "options" | "ended" | "handoff" | null>(null);
   const [rate, setRate] = useState(initialRate);
   const [quality, setQuality] = useState<Quality>(initialQuality);
   const [foreground, setForeground] = useState(!document.hidden);
@@ -797,6 +802,11 @@ export default function PlayerPage({
             <button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>
               {favorite ? tr("account.unfavorite") : tr("tv.addFavorite")}
             </button>
+            {activeSource && !isDemoOfflineSource(activeSource) && (
+              <button data-tv-focus="player:handoff" disabled={!loaded} onClick={() => { setModal("handoff"); interact(); }}>
+                {tr("lan.handoffTitle")}
+              </button>
+            )}
             <button data-tv-focus="player:detail" onClick={exit}>
               {tr("tv.backToDetails")}
             </button>
@@ -816,6 +826,25 @@ export default function PlayerPage({
             <button data-tv-focus="player:ended-back" onClick={exit}>{tr("tv.backToDetails")}</button>
           </div>
         </TvModal>
+      )}
+      {modal === "handoff" && !blocked && activeSource && !isDemoOfflineSource(activeSource) && (
+        <TvHandoffModal
+          payload={{
+            sourceId: activeSource.id,
+            kind: content.kind,
+            id: content.id,
+            title: item.title,
+            ep: content.kind === "video" ? Math.max(1, Number(part) || 1) : null,
+            positionSecs: Math.floor(clock.current.seconds),
+          }}
+          onClose={() => setModal(null)}
+          onSent={(peerName, sourceInstalled) => {
+            const msg = sourceInstalled
+              ? tr("lan.handoffSent", peerName)
+              : `${tr("lan.handoffSent", peerName)} · ${tr("lan.handoffSourceMissing")}`;
+            notifySyncNotice(msg);
+          }}
+        />
       )}
     </section>
   );

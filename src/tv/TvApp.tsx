@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../shared/api/api";
+import { api, fmtTime } from "../shared/api/api";
 import { formatSourceImportError } from "../shared/api/errorFormat";
 import { N_, tr, useLocale } from "../shared/i18n";
+import type { LanHandoffPayload } from "../shared/lan/types";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack } from "../shared/lib/back";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
@@ -22,7 +23,7 @@ import LibraryPage from "./LibraryPage";
 import SettingsPage from "./SettingsPage";
 import DetailPage from "./DetailPage";
 import PlayerPage from "./PlayerPage";
-import TvLanPushPanel from "./TvLanPushPanel";
+import TvLanInterconnect from "./TvLanInterconnect";
 import TvSourceSwitcher from "./TvSourceSwitcher";
 import { TvModal, TvStatus, TvTabActiveContext } from "./ui";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
@@ -142,13 +143,34 @@ export default function TvApp(){
   const [demoErr,setDemoErr]=useState("");
   const [sourceSwitcherOpen,setSourceSwitcherOpen]=useState(false);
   const [settingsGroupRequest,setSettingsGroupRequest]=useState<{group:string;seq:number}|null>(null);
+  const [handoffBusy,setHandoffBusy]=useState(false);
+  const [handoffErr,setHandoffErr]=useState("");
+  const pendingHandoffRef=useRef<LanHandoffPayload|null>(null);
   const navHomeRef=useRef<HTMLButtonElement|null>(null);
-  const { sourceState, activeSource } = tv;
-  const { refreshSourceState } = actions;
+  const { sourceState, activeSource, incomingHandoff } = tv;
+  const { refreshSourceState, clearIncomingHandoff } = actions;
   const sourceSwitchAvailable=sourceState!==null&&sourceState!=="unsupported";
   const needsSource=sourceState!==null&&sourceState!=="unsupported"&&!activeSource;
   const demoActive=!needsSource&&isDemoOfflineSource(activeSource);
   const allowPlayback=!activeSource||hasPlaybackCapability(activeSource.capabilities);
+  const openHandoffRoute=(payload:LanHandoffPayload,canPlay:boolean)=>{
+    const content:TvContent={
+      id:payload.id,
+      kind:payload.kind,
+      title:payload.title?.trim()||`${payload.id}`,
+      cover:"",
+      tags:[],
+      hot:0,
+      metadataState:"missing",
+    };
+    const ep=payload.kind==="video"&&payload.ep&&payload.ep>0?String(Math.floor(payload.ep)):null;
+    const secs=payload.positionSecs&&payload.positionSecs>0?Math.floor(payload.positionSecs):0;
+    if(canPlay&&ep){
+      setStack([{kind:"detail",content},{kind:"player",content,part:ep,seconds:secs}]);
+    }else{
+      setStack([{kind:"detail",content}]);
+    }
+  };
   const enabledNav=useMemo(()=>nav.filter(({id})=>{
     if(!activeSource)return true;
     const c=activeSource.capabilities;
@@ -161,7 +183,12 @@ export default function TvApp(){
   const prevSourceId=useRef<string|null>(null);
   useEffect(()=>{
     const nextId=activeSource?.id??null;
-    if((prevSourceId.current!==null&&prevSourceId.current!==nextId)||needsSource){
+    if(pendingHandoffRef.current&&nextId&&pendingHandoffRef.current.sourceId===nextId){
+      const queued=pendingHandoffRef.current;
+      pendingHandoffRef.current=null;
+      const canPlay=!activeSource||hasPlaybackCapability(activeSource.capabilities);
+      openHandoffRoute(queued,canPlay);
+    }else if((prevSourceId.current!==null&&prevSourceId.current!==nextId)||needsSource){
       setStack([]);
     }
     if(prevSourceId.current!==nextId){
@@ -284,7 +311,7 @@ export default function TvApp(){
         <div className="tv-page-scroll tv-source-empty" data-tv-scroll-id="page-source-empty">
           <div className="tv-connect-hero">
             <h1 className="tv-connect-hero-head">{tr("common.importSource")}</h1>
-            {!current && <TvLanPushPanel onImported={refreshSourceState} />}
+            {!current && <TvLanInterconnect compact onImported={refreshSourceState} />}
             <div className="tv-demo-entry">
               <div className="tv-demo-entry-body">
                 <p>{tr("tv.demoSourceDesc")}</p>
@@ -339,7 +366,94 @@ export default function TvApp(){
         <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceImport(deepLink,true).then(()=>{window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
       </div>
     </TvModal>}
-    <TvLaunchLanguageBar suppressed={!needsSource || Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink)} />
+    {incomingHandoff&&(()=>{
+      const payload=incomingHandoff.payload;
+      const installedMatch=sourceState&&sourceState!=="unsupported"
+        ? sourceState.sources.find(s=>s.id===payload.sourceId)??null
+        : null;
+      const isSourceInstalled=incomingHandoff.sourceInstalled||Boolean(installedMatch);
+      const titleText=payload.title?.trim()||`${payload.kind==="post"?tr("common.posts"):tr("tv.details")} #${payload.id}`;
+      const metaParts:string[]=[];
+      if(payload.kind==="video"&&payload.ep&&payload.ep>0)metaParts.push(`E${Math.floor(payload.ep)}`);
+      if(payload.positionSecs&&payload.positionSecs>0)metaParts.push(fmtTime(payload.positionSecs));
+      const acceptHandoff=async()=>{
+        if(handoffBusy)return;
+        setHandoffErr("");
+        if(activeSource?.id===payload.sourceId){
+          clearIncomingHandoff();
+          openHandoffRoute(payload,allowPlayback);
+          return;
+        }
+        setHandoffBusy(true);
+        pendingHandoffRef.current=payload;
+        try{
+          await api.sourceActivate(payload.sourceId);
+          window.dispatchEvent(new Event("hg:line-changed"));
+          window.dispatchEvent(new Event("hg:source-changed"));
+          refreshSourceState();
+          clearIncomingHandoff();
+        }catch(e){
+          pendingHandoffRef.current=null;
+          setHandoffErr(e instanceof Error?e.message:String(e));
+        }finally{
+          setHandoffBusy(false);
+        }
+      };
+      return <TvModal
+        id="tv-lan-handoff-incoming"
+        title={tr("lan.handoffReceived",incomingHandoff.fromName)}
+        compact
+        onClose={()=>{if(!handoffBusy){setHandoffErr("");clearIncomingHandoff();}}}
+      >
+        <p className="tv-lan-handoff-target">{titleText}</p>
+        {metaParts.length>0&&<p className="tv-lan-muted">{metaParts.join(" · ")}</p>}
+        {!isSourceInstalled&&<p role="status" className="tv-lan-alert">{tr("lan.handoffSourceMissing")}</p>}
+        {handoffErr&&<p role="alert" className="tv-lan-alert">{handoffErr}</p>}
+        {isSourceInstalled?(
+          <div className="tv-options tv-lan-modal-actions" data-tv-region="handoff-incoming-actions">
+            <button
+              className="tv-primary"
+              data-tv-initial=""
+              data-tv-focus="handoff-play-now"
+              disabled={handoffBusy}
+              onClick={()=>void acceptHandoff()}
+            >
+              {handoffBusy?tr("common.loadingPending"):tr("lan.handoffPlayNow")}
+            </button>
+            <button
+              data-tv-focus="handoff-dismiss"
+              disabled={handoffBusy}
+              onClick={()=>{setHandoffErr("");clearIncomingHandoff();}}
+            >
+              {tr("lan.cancel")}
+            </button>
+          </div>
+        ):(
+          <div className="tv-options tv-lan-modal-actions" data-tv-region="handoff-missing-actions">
+            <button
+              className="tv-primary"
+              data-tv-initial=""
+              data-tv-focus="handoff-go-lan"
+              onClick={()=>{
+                setHandoffErr("");
+                clearIncomingHandoff();
+                setSettingsGroupRequest(prev=>({group:"sync",seq:(prev?.seq??0)+1}));
+                navigate("settings");
+              }}
+            >
+              {tr("lan.handoffGoReceiveSource")}
+            </button>
+            <button
+              data-tv-focus="handoff-dismiss"
+              onClick={()=>{setHandoffErr("");clearIncomingHandoff();}}
+            >
+              {tr("lan.cancel")}
+            </button>
+          </div>
+        )}
+      </TvModal>;
+    })()}
+    <TvLaunchLanguageBar suppressed={!needsSource || Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink) || Boolean(incomingHandoff)} />
     <OledBurnInGuard
       enabled={playback.oledGuard}
       edition="tv"

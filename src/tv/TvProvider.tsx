@@ -1,12 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { api, APP_VERSION, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
 import { tr, trDynamic } from "../shared/i18n";
+import {
+  LAN_EVENTS,
+  type LanHandoffEvent,
+  type LanSourcesReceivedEvent,
+  type LanSyncPayload,
+  type LanSyncReceivedEvent,
+} from "../shared/lan/types";
 import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine } from "../shared/network/autoLine";
+import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
 import {
   clearHistory as clearLocalHistory,
+  exportAllSourceSnapshots,
   initializeLibrary,
   listLibrary,
   saveProgress,
@@ -20,7 +29,7 @@ import { failureMessage } from "./player/content";
 import { usePlaybackPreferences } from "./preferences";
 import { runSilentSourceUpdate } from "../shared/model/sourceAutoUpdate";
 import { setCatalogSource } from "./search/catalog";
-import { applyTvSyncEnvelope } from "./tvSync";
+import { applyTvLanSyncPayload, applyTvSyncEnvelope } from "./tvSync";
 
 const TRANSIENT_ERROR_MS = 6000;
 const LINE_RETRY_DELAYS_MS = [800, 2000, 5000] as const;
@@ -68,11 +77,22 @@ export type TvSourceState = {
   ready: boolean;
   error: string;
   syncNotice: string;
+  incomingHandoff: LanHandoffEvent | null;
+  lanBackgroundEnabled: boolean;
 };
 
 export type TvActionsState = {
   refreshSourceState: () => void;
   setStrictSecurity: (strict: boolean) => Promise<boolean>;
+  clearIncomingHandoff: () => void;
+  setLanBackgroundEnabled: (enabled: boolean) => void;
+  setLanUiActive: (active: boolean) => void;
+  buildLanSyncSnapshot: () => Promise<LanSyncPayload>;
+  applyIncomingLanSync: (
+    payload: LanSyncPayload,
+    meta?: { fromDeviceId?: string; fromName?: string },
+  ) => Promise<string>;
+  notifySyncNotice: (msg: string) => void;
   retry: () => void;
   retryLineState: () => void;
   reload: () => Promise<void>;
@@ -103,6 +123,9 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [syncNotice, setSyncNotice] = useState("");
+  const [incomingHandoff, setIncomingHandoff] = useState<LanHandoffEvent | null>(null);
+  const [lanBackgroundEnabled, setLanBackgroundEnabled] = useState<boolean>(readLanBgSync);
+  const [lanUiActive, setLanUiActiveState] = useState(false);
   const [retryId, setRetry] = useState(0);
 
   const prefs = useContentPreferences();
@@ -132,9 +155,14 @@ export function TvProvider({ children }: { children: ReactNode }) {
   lineLoadedRef.current = lineLoaded;
   const prefsRef = useRef(prefs.preferences);
   prefsRef.current = prefs.preferences;
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
   const playbackQualityRef = useRef(playback.quality);
   playbackQualityRef.current = playback.quality;
-
+  const lanBackgroundEnabledRef = useRef(lanBackgroundEnabled);
+  lanBackgroundEnabledRef.current = lanBackgroundEnabled;
+  const lanUiActiveRef = useRef(false);
+  const buildLanSyncSnapshotRef = useRef<(() => Promise<LanSyncPayload>) | null>(null);
   const sourceGeneration = useRef(0);
   const sourceStateGeneration = useRef(0);
   const reloadGeneration = useRef(0);
@@ -213,9 +241,17 @@ export function TvProvider({ children }: { children: ReactNode }) {
     window.clearTimeout(peerTimerRef.current);
     peerTimerRef.current = 0;
     peerTimerModeRef.current = "none";
-    if (!readyRef.current) return;
+    if (!readyRef.current || (!lanBackgroundEnabledRef.current && !lanUiActiveRef.current)) return;
     peerDirtyRef.current = false;
     lastPeerSnapshotAtRef.current = Date.now();
+    const buildSnap = buildLanSyncSnapshotRef.current;
+    if (buildSnap) {
+      void buildSnap()
+        .then((snap) => {
+          if (alive.current) void api.lanUpdateLocalSnapshot(snap).catch(() => {});
+        })
+        .catch(() => {});
+    }
     const favs: number[] = [];
     const postFavs: number[] = [];
     const history: { id: number; ep: number; t: number; dur: number; at: number }[] = [];
@@ -380,7 +416,73 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
   const sourceStateRef = useRef(sourceState);
   sourceStateRef.current = sourceState;
+  const activeSourceRef = useRef(activeSource);
+  activeSourceRef.current = activeSource;
   const tvSourceReady = ready && sourceState !== null && sourceState !== "unsupported";
+
+  const setLanUiActive = useCallback((active: boolean) => {
+    lanUiActiveRef.current = active;
+    setLanUiActiveState(active);
+  }, []);
+
+  const clearIncomingHandoff = useCallback(() => {
+    setIncomingHandoff(null);
+  }, []);
+
+  const notifySyncNotice = useCallback((msg: string) => {
+    if (!alive.current || !msg) return;
+    setSyncNotice(msg);
+    window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      if (alive.current) setSyncNotice("");
+    }, 4200);
+  }, []);
+
+  const buildLanSyncSnapshot = useCallback(async (): Promise<LanSyncPayload> => {
+    const snap = sourceStateRef.current;
+    const installedIds =
+      snap && snap !== "unsupported" ? snap.sources.map((s) => s.id) : undefined;
+    const libraries = await exportAllSourceSnapshots(installedIds);
+    const activeSid = activeSourceRef.current?.id?.trim();
+    const currentLine = lineBaseRef.current;
+    const lineBySource = activeSid && currentLine ? { [activeSid]: currentLine } : undefined;
+    return {
+      libraries,
+      contentPrefs: {
+        blockedTags: prefsRef.current.blockedTags,
+        pinnedTags: prefsRef.current.pinnedTags,
+      },
+      playbackPrefs: {
+        preferHevc: playbackRef.current.quality === "hevc",
+        autoLine: autoLineEnabled(),
+        ...(lineBySource ? { lineBySource } : {}),
+      },
+    };
+  }, []);
+  buildLanSyncSnapshotRef.current = buildLanSyncSnapshot;
+
+  const applyIncomingLanSync = useCallback(async (
+    payload: LanSyncPayload,
+    meta?: { fromDeviceId?: string; fromName?: string },
+  ): Promise<string> => {
+    const snap = sourceStateRef.current;
+    const installedSourceIds =
+      snap && snap !== "unsupported" ? snap.sources.map((s) => s.id) : undefined;
+    const result = await applyTvLanSyncPayload(payload, {
+      installedSourceIds,
+      activeSourceId: activeSourceRef.current?.id ?? null,
+    });
+    if (!alive.current) return result.summary;
+    await reload();
+    if (!alive.current) return result.summary;
+    clearError();
+    if (payload.playbackPrefs) {
+      window.dispatchEvent(new Event("hg:line-changed"));
+    }
+    const msg = meta?.fromName ? `${meta.fromName} · ${result.summary}` : result.summary;
+    notifySyncNotice(msg);
+    return result.summary;
+  }, [reload, clearError, notifySyncNotice]);
 
   useEffect(() => {
     if (!tvSourceReady) return;
@@ -463,13 +565,24 @@ export function TvProvider({ children }: { children: ReactNode }) {
     };
   }, [loadLineState]);
 
-  // Global always-on TV peer daemon + incoming bidirectional sync listener
+  // Opt-in paired-only background LAN listener (default OFF) + global sync/handoff listeners
   useEffect(() => {
     if (!ready) return;
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    const unlisteners: UnlistenFn[] = [];
 
-    const handleSync = async (env: TvSyncEnvelope) => {
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (e) => {
+        if (!disposed && e.payload !== undefined) handler(e.payload);
+      })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    const handleLegacySync = async (env: TvSyncEnvelope) => {
       if (disposed || !env || env.syncId <= lastSyncIdRef.current) return;
       lastSyncIdRef.current = env.syncId;
       try {
@@ -482,41 +595,84 @@ export function TvProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event("hg:source-changed"));
         window.dispatchEvent(new CustomEvent("hg:tv-sync-applied", { detail: { env, summary } }));
         const msg = env.peerName ? `${env.peerName} · ${summary}` : summary;
-        setSyncNotice(msg);
-        window.clearTimeout(noticeTimerRef.current);
-        noticeTimerRef.current = window.setTimeout(() => {
-          if (!disposed) setSyncNotice("");
-        }, 4200);
+        notifySyncNotice(msg);
       } catch (e) {
         if (!disposed) reportError(e, false);
       }
     };
 
-    void api.tvPeerStart("HGhubX TV").catch(() => {});
-    void api.sourceLanPushStatus().then((st) => {
-      if (!disposed && st.lastSync && st.lastSync.syncId > lastSyncIdRef.current) {
-        void handleSync(st.lastSync);
-      }
-    }).catch(() => {});
+    register<TvSyncEnvelope>("hg:tv-sync-pushed", (env) => {
+      void handleLegacySync(env);
+    });
 
-    void listen<TvSyncEnvelope>("hg:tv-sync-pushed", (e) => {
-      if (e.payload) void handleSync(e.payload);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    }).catch(() => {});
+    register<LanSyncReceivedEvent>(LAN_EVENTS.syncReceived, (ev) => {
+      if (lanUiActiveRef.current) return;
+      void applyIncomingLanSync(ev.payload, {
+        fromDeviceId: ev.fromDeviceId,
+        fromName: ev.fromName,
+      }).catch((e) => {
+        if (!disposed) reportError(e, false);
+      });
+    });
+
+    register<LanSourcesReceivedEvent>(LAN_EVENTS.sourcesReceived, (ev) => {
+      if (lanUiActiveRef.current) return;
+      const importedCount = Array.isArray(ev.imported) ? ev.imported.length : 0;
+      if (importedCount <= 0) return;
+      window.dispatchEvent(new Event("hg:line-changed"));
+      window.dispatchEvent(new Event("hg:source-changed"));
+      refreshSourceState();
+      const summary = tr("lan.sourcesImported", importedCount);
+      notifySyncNotice(ev.fromName ? `${ev.fromName} · ${summary}` : summary);
+    });
+
+    register<LanHandoffEvent>(LAN_EVENTS.handoff, (ev) => {
+      setIncomingHandoff(ev);
+    });
+
+    void (async () => {
+      const cfg = await api.lanGetConfig().catch(() => null);
+      if (disposed) return;
+      const allowBg = cfg ? Boolean(cfg.allowBackground) : readLanBgSync();
+      writeLanBgSync(allowBg);
+      setLanBackgroundEnabled(allowBg);
+      if (!allowBg) return;
+
+      try {
+        await api.lanSessionStart({
+          deviceName: cfg?.deviceName || "HGhubX TV",
+          deviceKind: "tv",
+          edition: "tv",
+          appVersion: APP_VERSION,
+          discoverable: false,
+          allowBackground: true,
+        });
+        if (disposed) return;
+        const snap = await buildLanSyncSnapshot();
+        if (disposed) return;
+        await api.lanUpdateLocalSnapshot(snap).catch(() => {});
+        const st = await api.sourceLanPushStatus().catch(() => null);
+        if (!disposed && st?.lastSync && st.lastSync.syncId > lastSyncIdRef.current) {
+          void handleLegacySync(st.lastSync);
+        }
+      } catch {
+        // Keep TV playback functional if local network is unavailable on boot.
+      }
+    })();
 
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const fn of unlisteners) {
+        try { fn(); } catch { /* ignore */ }
+      }
     };
-  }, [ready, reload, clearError, reportError]);
+  }, [ready, reload, clearError, reportError, refreshSourceState, notifySyncNotice, buildLanSyncSnapshot, applyIncomingLanSync]);
 
-  // Keep Rust's in-memory TV snapshot up to date so any paired phone can pull TV state anytime.
+  // Keep Rust's in-memory LAN snapshot up to date ONLY when background sync or LAN UI is active.
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || (!lanBackgroundEnabled && !lanUiActive)) return;
     schedulePeerSnapshot(false);
-  }, [ready, lineBase, prefs.preferences, playback.quality, schedulePeerSnapshot]);
+  }, [ready, lanBackgroundEnabled, lanUiActive, lineBase, prefs.preferences, playback.quality, sourceState, schedulePeerSnapshot]);
 
   useEffect(() => {
     if (!ready) return;
@@ -580,6 +736,8 @@ export function TvProvider({ children }: { children: ReactNode }) {
     ready,
     error,
     syncNotice,
+    incomingHandoff,
+    lanBackgroundEnabled,
   }), [
     effectiveSource,
     sourceKey,
@@ -589,11 +747,19 @@ export function TvProvider({ children }: { children: ReactNode }) {
     ready,
     error,
     syncNotice,
+    incomingHandoff,
+    lanBackgroundEnabled,
   ]);
 
   const actionsValue = useMemo<TvActionsState>(() => ({
     refreshSourceState,
     setStrictSecurity,
+    clearIncomingHandoff,
+    setLanBackgroundEnabled,
+    setLanUiActive,
+    buildLanSyncSnapshot,
+    applyIncomingLanSync,
+    notifySyncNotice,
     retry,
     retryLineState,
     reload,
@@ -604,6 +770,11 @@ export function TvProvider({ children }: { children: ReactNode }) {
   }), [
     refreshSourceState,
     setStrictSecurity,
+    clearIncomingHandoff,
+    setLanUiActive,
+    buildLanSyncSnapshot,
+    applyIncomingLanSync,
+    notifySyncNotice,
     retry,
     retryLineState,
     reload,

@@ -198,7 +198,7 @@ export default function SettingsSourcesPanel({
         ) : (
           <>
             <button key="go-sync" data-tv-focus="src-go-sync" onClick={onGoSync}>
-              {tr("tv.scanQrToImport")}
+              {tr("lan.quickTransfer")}
             </button>
             {!installedSources.some((s) => isDemoOfflineSource(s)) && (
               <button

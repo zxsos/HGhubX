@@ -5,11 +5,12 @@ import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
 import { useTvDisplay } from "./display";
-import { useTvSource } from "./TvProvider";
+import { useTvActions, useTvSource } from "./TvProvider";
 import { focusElement, useRemoteScope } from "./remote";
 import { TvCoverImg, TvModal } from "./ui";
 import { detailContent, failureMessage, postParts, videoParts, type TvPart } from "./player/content";
-import { hasPlaybackCapability } from "../shared/lib/demoSource";
+import { hasPlaybackCapability, isDemoOfflineSource } from "../shared/lib/demoSource";
+import TvHandoffModal from "./TvHandoffModal";
 import "./player/player.css";
 
 type Props = {
@@ -32,6 +33,7 @@ function cleanFailure(cause: unknown, fallback: string): string {
 
 export default function DetailPage({ content, sourceKey, progress, favorite, onFavorite, onPlay, onBack, onMetadata }: Props) {
   const { activeSource } = useTvSource();
+  const { notifySyncNotice } = useTvActions();
   const display = useTvDisplay();
   const preferences = useContentPreferences();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -42,6 +44,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const [retry, setRetry] = useState(0);
   const [more, setMore] = useState(false);
   const [synopsis, setSynopsis] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [descOverflows, setDescOverflows] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [favoritePending, setFavoritePending] = useState(false);
@@ -118,7 +121,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
     };
   }, [item.description, displayed, blocked, display.horizontal, display.top, display.bottom]);
 
-  useEffect(() => { setMore(false); setSynopsis(false); setSelectedTags([]); setDemoNotice(""); }, [key, sourceKey, preferences.revision]);
+  useEffect(() => { setMore(false); setSynopsis(false); setHandoffOpen(false); setSelectedTags([]); setDemoNotice(""); }, [key, sourceKey, preferences.revision]);
   useRemoteScope({
     id: `detail:${key}`,
     priority: 20,
@@ -262,6 +265,15 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                 >
                   {tr("common.blockedTags")}
                 </button>
+                {activeSource && !isDemoOfflineSource(activeSource) && (
+                  <button
+                    data-tv-focus={`detail:${key}:handoff`}
+                    disabled={!displayed}
+                    onClick={() => setHandoffOpen(true)}
+                  >
+                    {tr("lan.handoffTitle")}
+                  </button>
+                )}
               </div>
               {!allowPlayback && displayed && demoNotice && (
                 <p className="tv-detail-demo-note" role="status">{demoNotice}</p>
@@ -346,6 +358,25 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
             </button>
           </div>
         </TvModal>
+      )}
+      {handoffOpen && !blocked && activeSource && !isDemoOfflineSource(activeSource) && (
+        <TvHandoffModal
+          payload={{
+            sourceId: activeSource.id,
+            kind: content.kind,
+            id: content.id,
+            title: item.title,
+            ep: content.kind === "video" ? Math.max(1, Number(firstPart) || 1) : null,
+            positionSecs: resumeSeconds > 0 ? Math.floor(resumeSeconds) : null,
+          }}
+          onClose={() => setHandoffOpen(false)}
+          onSent={(peerName, sourceInstalled) => {
+            const msg = sourceInstalled
+              ? tr("lan.handoffSent", peerName)
+              : `${tr("lan.handoffSent", peerName)} · ${tr("lan.handoffSourceMissing")}`;
+            notifySyncNotice(msg);
+          }}
+        />
       )}
     </section>
   );

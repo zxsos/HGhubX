@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type InstalledSourceSummary, type LanPushSession, type TvSyncEnvelope } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { N_, tr } from "../shared/i18n";
 import QrCode from "../shared/ui/QrCode";
+
+/** Legacy v1 TV phone-sync i18n keys retained until deprecated pack entries are pruned. */
+export const LEGACY_TV_SYNC_I18N_KEYS = [
+  N_("tv.settings.group.phoneSync"),
+  N_("tv.pairedDevices"),
+  N_("tv.afterPairingOnceYourPhoneCan"),
+  N_("tv.unpair"),
+  N_("tv.confirmUnpairTitle"),
+  N_("tv.confirmUnpairBody"),
+  N_("tv.scanQrToImport"),
+] as const;
 
 type SyncDoneInfo = {
   peer?: string;
