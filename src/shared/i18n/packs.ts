@@ -146,14 +146,69 @@ type BuiltinPackJsonModule = {
   default?: { messages?: Record<string, string> };
 };
 
+declare const __HGHUBX_TV_I18N_SCRIPTS__: Readonly<Partial<Record<BuiltinLocale, string>>> | null | undefined;
+
+type TvI18nGlobal = typeof globalThis & {
+  __HGHUBX_I18N_PACKS__?: Partial<Record<BuiltinLocale, Record<string, string>>>;
+};
+
+/**
+ * TV production builds emit pruned `zh-TW` / `en` packs as classic `<script>` assets
+ * (`script-src 'self'`, Chrome 60 native, CSP-safe without `fetch()`) so the cold-start
+ * IIFE only carries `zh-CN`.
+ */
+function loadTvClassicI18nPack(locale: BuiltinLocale): Promise<BuiltinPackJsonModule> {
+  const store = (globalThis as TvI18nGlobal).__HGHUBX_I18N_PACKS__;
+  const existing = store?.[locale];
+  if (existing && typeof existing === "object") {
+    return Promise.resolve({ messages: existing });
+  }
+  const relPath =
+    typeof __HGHUBX_TV_I18N_SCRIPTS__ === "object" && __HGHUBX_TV_I18N_SCRIPTS__
+      ? __HGHUBX_TV_I18N_SCRIPTS__[locale]
+      : undefined;
+  if (!relPath || typeof document === "undefined") {
+    return Promise.reject(new Error("语言包加载失败"));
+  }
+  const base = import.meta.env.BASE_URL || "/";
+  const src = `${base.endsWith("/") ? base : `${base}/`}${relPath.replace(/^\/+/, "")}`;
+  return new Promise<BuiltinPackJsonModule>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.async = true;
+    script.src = src;
+    script.onload = () => {
+      const loaded = (globalThis as TvI18nGlobal).__HGHUBX_I18N_PACKS__?.[locale];
+      if (loaded && typeof loaded === "object") {
+        resolve({ messages: loaded });
+      } else {
+        script.remove();
+        reject(new Error("语言包加载失败"));
+      }
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("语言包加载失败"));
+    };
+    document.head.appendChild(script);
+  });
+}
+
 /**
  * Lazy code-split dynamic JSON imports referencing `i18n/packs/{zh-TW,en}.json` directly
  * as the single source of truth (zero file duplication, minimal cold-start bundle).
+ * In TV production builds (`format: "iife"`, `inlineDynamicImports: true`), load via classic
+ * `<script>` tags so unused locales stay outside the synchronous boot bundle.
  */
-const BUILTIN_PACK_LOADERS: Partial<Record<BuiltinLocale, () => Promise<BuiltinPackJsonModule>>> = {
-  "zh-TW": () => import("../../../i18n/packs/zh-TW.json") as Promise<BuiltinPackJsonModule>,
-  en: () => import("../../../i18n/packs/en.json") as Promise<BuiltinPackJsonModule>,
-};
+const BUILTIN_PACK_LOADERS: Partial<Record<BuiltinLocale, () => Promise<BuiltinPackJsonModule>>> =
+  !import.meta.env.DEV && import.meta.env.VITE_APP_EDITION === "tv"
+    ? {
+        "zh-TW": () => loadTvClassicI18nPack("zh-TW"),
+        en: () => loadTvClassicI18nPack("en"),
+      }
+    : {
+        "zh-TW": () => import("../../../i18n/packs/zh-TW.json") as Promise<BuiltinPackJsonModule>,
+        en: () => import("../../../i18n/packs/en.json") as Promise<BuiltinPackJsonModule>,
+      };
 
 const builtinDictCache = new Map<BuiltinLocale, Dictionary>();
 const builtinDictPending = new Map<BuiltinLocale, Promise<Dictionary>>();

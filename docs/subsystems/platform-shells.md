@@ -49,8 +49,8 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   `isLinux`、`platform`、`LOCAL`；本地媒体地址判定（避免把代理地址再包一层）由
   [`src/features/playback/mediaTransport.ts`](../../src/features/playback/mediaTransport.ts) 的
   `playbackSource()` 承担：按 `${LOCAL}/` 前缀与 `/hls`、`/seg` 路径识别已包装地址；桌面壳：
-  [`src/app/shell/DesktopChrome.tsx`](../../src/app/shell/DesktopChrome.tsx) 的
-  `DesktopWindowBar`/`DesktopTitleBar`/`win-titlebar`、`DesktopRail`，以及 [`src/app/shell/ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx)（`DesktopWindowBar` 与 `ResizeHandles` 同时挂载于桌面端启动协议页与无源引导页）；移动壳见
+  [`src/app/shell/DesktopWindowBar.tsx`](../../src/app/shell/DesktopWindowBar.tsx)（独立无状态的 `DesktopWindowBar` 与 `ResizeHandles`，不引入 `store.tsx`/`ui.tsx`/`icons.tsx`，并由 [`src/app/shell/DesktopChrome.tsx`](../../src/app/shell/DesktopChrome.tsx) 重新导出以保持调用方兼容）、[`DesktopChrome.tsx`](../../src/app/shell/DesktopChrome.tsx) 的
+  `DesktopTitleBar`/`win-titlebar`、`DesktopRail`，以及 [`src/app/shell/ResizeHandles.tsx`](../../src/app/shell/ResizeHandles.tsx)（`DesktopWindowBar` 与 `ResizeHandles` 同时挂载于桌面端启动协议页与无源引导页）；移动壳见
   [`src/app/App.tsx`](../../src/app/App.tsx) 的 `TabBar`/`MobileShell` 和
   [`src/shared/ui/ios/`](../../src/shared/ui/ios/)。
 - 运行期错误边界、全局诊断与壳级交互守卫：[`src/shared/ui/ErrorBoundary.tsx`](../../src/shared/ui/ErrorBoundary.tsx)、
@@ -126,6 +126,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `http://127.0.0.1:17650`，与前端 `LOCAL` 必须同步修改。
 4. Linux bundling 发布 deb 与 rpm，依赖 GStreamer base/good/bad/ugly/libav/vaapi 和
    `intel-media-va-driver`；[`tauri.linux.conf.json`](../../src-tauri/tauri.linux.conf.json) 声明 `.json`／`.hgsrc` 的 `application/json` 关联（仅在桌面「打开方式」中注册，不覆盖用户默认编辑器），冷启动扫描 `args_os`，热启动由 `single_instance` 结合 `cwd` 解析相对路径并入队。`isPictureEnhanceSupported()` 与 `isAmbientGlowSupported()` 在 `isLinuxWebKit` 上均返回 `false`，设置页隐藏对应开关且 `<video>` 不加 `crossOrigin`（保留已保存偏好不删除）。
+5. **合成器 `backdrop-filter` 材质降级（不变量 14 底层限制说明）**：Linux WebKitGTK（Cairo／GL 合成路径）与 Android／HarmonyOS WebView（Skia／ArkWeb 帧缓冲回读）对半透明 `backdrop-filter: blur(...)` 存在显著回读与掉帧开销，因此仅在材质层将其退回实体 `--ios-glass-solid`／不透明底色（不删减任何控件或交互功能）：`.win-search-launch` 位于不透明 `.win-sidebar` 之上，全桌面端统一移除冗余 `backdrop-filter`；`.ios-dialog`、`.ios-filter-menu`、`.ios-sort-menu`、`.qlb-pill-group`／`.qlb-popover`、`.scroll-edge-btn` 与 `.ios-toast-host` 在 `.plat-android`/`.plat-harmony`/`.plat-linux` 上停用模糊回读，`.plat-linux` 另对播放器浮层控件（`.desktop-context-header > button`、`.player-speed-menu`、`.desktop-seek-preview`、`.post-player-seek-pill`）、`.desktop-dock` 与 `.ios-shelf-arrow` 关闭 `backdrop-filter`。同时 [`src/styles/ios-duo.css`](../../src/styles/ios-duo.css) 与 [`src/shared/diagnostics/layoutDiagnostics.ts`](../../src/shared/diagnostics/layoutDiagnostics.ts) 仅在 `platform === "ios"` 时由 [`runtimeDiagnostics.ts`](../../src/shared/diagnostics/runtimeDiagnostics.ts) 按需加载，避免其他平台解析 iOS 专属样式与布局探针，且 `layoutDiagnostics` 延后至 `LaunchAnimation` 释放 `data-hg-launching` 后空闲采样并以单次三探针批量读取消除交错回流。
 
 ### Windows
 

@@ -1,23 +1,20 @@
 import { Button } from "../../shared/ui/ios/controls";
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useStore, type Platform, type Tab } from "../../shared/model/store";
-import { APP_VERSION, platform as envPlatform } from "../../shared/api/api";
+import { useId } from "react";
+import { useStore, type Tab } from "../../shared/model/store";
+import { APP_VERSION } from "../../shared/api/api";
 import { Avatar } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import {
-  IClose, IGrid, IGridF, IHome, IHomeF, IMinus, IMoon, IRestore, ISearch, ISettings, ISidebar,
-  ISquare, ISun, ITrophy, IUser, IUserF, Logo,
+  IGrid, IGridF, IHome, IHomeF, IMoon, ISearch, ISettings, ISidebar,
+  ISun, ITrophy, IUser, IUserF,
 } from "../../shared/ui/icons";
-import { tr, useLocale } from "../../shared/i18n";
+import { tr } from "../../shared/i18n";
 import { useLongPress } from "../../shared/ui/hooks/useLongPress";
-import ResizeHandles from "./ResizeHandles";
+import { DesktopWindowBar, ResizeHandles } from "./DesktopWindowBar";
 import "./desktop-chrome.css";
 
-export { ResizeHandles };
-
-const appWindow = () => getCurrentWindow();
+export { DesktopWindowBar, ResizeHandles };
 
 function IHelpCircle({ size = 17, strokeWidth = 1.7 }: { size?: number; strokeWidth?: number }) {
   return (
@@ -27,69 +24,6 @@ function IHelpCircle({ size = 17, strokeWidth = 1.7 }: { size?: number; strokeWi
       <path d="M9.6 9.5a2.6 2.6 0 0 1 5 .8c0 1.7-2.6 2.2-2.6 3.5" />
       <circle cx="12" cy="16.8" r="0.85" fill="currentColor" stroke="none" />
     </svg>
-  );
-}
-
-/** Store-independent desktop window bar (drag region + native caption buttons). */
-export function DesktopWindowBar({
-  platform = envPlatform,
-  leftTools,
-  rightTools,
-  className = "",
-}: {
-  platform?: Platform;
-  leftTools?: ReactNode;
-  rightTools?: ReactNode;
-  className?: string;
-}) {
-  useLocale();
-  const [maxed, setMaxed] = useState(false);
-  /* macOS 原生全屏：红绿灯被系统隐藏，标题栏左侧 84px 让位要收回（见 index.css） */
-  const [nativeFs, setNativeFs] = useState(false);
-
-  useEffect(() => {
-    let disposed = false;
-    let un: (() => void) | undefined;
-    const sync = () => {
-      if (disposed) return;
-      appWindow().isMaximized().then((v) => { if (!disposed) setMaxed(v); }).catch(() => {});
-      appWindow().isFullscreen().then((v) => { if (!disposed) setNativeFs(v); }).catch(() => {});
-    };
-    sync();
-    appWindow().onResized(sync)
-      .then((f: () => void) => { if (disposed) { try { f(); } catch { /* ignore */ } } else un = f; }).catch(() => {});
-    return () => { disposed = true; try { un?.(); } catch { /* ignore */ } };
-  }, []);
-
-  const maxLabel = maxed ? tr("app.restore") : tr("app.maximize");
-  return (
-    <header
-      className={`win-titlebar shrink-0 w-full ${nativeFs ? "is-native-fs" : ""} ${className}`.trim()}
-      data-tauri-drag-region
-      onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button")) appWindow().toggleMaximize().catch(() => {}); }}
-    >
-      <div className="win-wordmark" data-tauri-drag-region>
-        <Logo size={24} />
-        <span>HG<span className="win-wordmark-light">hub</span>X</span>
-      </div>
-      {leftTools}
-      <div className="win-drag-region" data-tauri-drag-region />
-      {rightTools}
-      {/* macOS 用系统自带的红绿灯（titleBarStyle: Overlay），不画自绘按钮 */}
-      {platform !== "macos" && (
-        <div className="win-caption-buttons">
-          <Button aria-label={tr("app.minimize")} title={tr("app.minimize")} onClick={() => appWindow().minimize().catch(() => {})}>
-            <IMinus size={15} strokeWidth={1.5} />
-          </Button>
-          <Button aria-label={maxLabel} title={maxLabel} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
-            {maxed ? <IRestore size={14} strokeWidth={1.5} /> : <ISquare size={14} strokeWidth={1.5} />}
-          </Button>
-          <Button className="win-close" aria-label={tr("common.closeWindow")} title={tr("common.closeWindow")} onClick={() => appWindow().close().catch(() => {})}>
-            <IClose size={16} strokeWidth={1.5} />
-          </Button>
-        </div>
-      )}
-    </header>
   );
 }
 

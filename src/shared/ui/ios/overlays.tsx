@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { platform } from "../../api/api";
 import { Button } from "./controls";
 import { registerOverlayBack } from "../../lib/back";
 import { getFullscreenElement } from "../../lib/fullscreen";
@@ -25,6 +26,7 @@ const LayerContext = createContext<symbol[]>([]);
 const layers: Layer[] = [];
 const previousInert = new Map<HTMLElement, boolean>();
 let backgroundObserver: MutationObserver | null = null;
+const observedBackgroundParents = new Set<HTMLElement>();
 const topLayer = () => layers[layers.length - 1];
 const available = (element: HTMLElement) => element.isConnected && !!element.getClientRects().length
   && !["hidden", "collapse"].includes(getComputedStyle(element).visibility)
@@ -64,14 +66,30 @@ function syncBackground() {
     element.inert = true;
   }
   layers.forEach((layer, index) => layer.element.style.setProperty("--ios-overlay-order", String(index)));
-  if (!top) { backgroundObserver?.disconnect(); backgroundObserver = null; return; }
-  if (!backgroundObserver) {
-    backgroundObserver = new MutationObserver(records => {
-      const parents = new Set<Node>();
-      for (let element = topLayer()?.element.parentElement; element; element = element.parentElement) parents.add(element);
-      if (records.some(record => parents.has(record.target))) syncBackground();
-    });
-    backgroundObserver.observe(document.body, { childList: true, subtree: true });
+  if (!top) {
+    backgroundObserver?.disconnect();
+    backgroundObserver = null;
+    observedBackgroundParents.clear();
+    return;
+  }
+  const nextParents = new Set<HTMLElement>();
+  for (let el = top.element.parentElement; el; el = el.parentElement) {
+    nextParents.add(el);
+    if (el === document.body) break;
+  }
+  const sameParents =
+    backgroundObserver !== null &&
+    observedBackgroundParents.size === nextParents.size &&
+    Array.from(nextParents).every((el) => observedBackgroundParents.has(el));
+  if (!sameParents) {
+    backgroundObserver?.disconnect();
+    observedBackgroundParents.clear();
+    // Observe direct children along the portal ancestor chain only (no subtree:true wakeups from inside the open dialog).
+    backgroundObserver = new MutationObserver(() => syncBackground());
+    for (const parent of nextParents) {
+      backgroundObserver.observe(parent, { childList: true });
+      observedBackgroundParents.add(parent);
+    }
   }
 }
 
@@ -89,8 +107,8 @@ function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, 
   open: boolean; onClose: () => void; children: ReactNode;
   kind: "modal" | "sheet" | "guide"; width?: number; label: string; labelledBy?: string; describedBy?: string; z?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
 }) {
-  const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const [mounted, setMounted] = useState(open);
+  const active = open || mounted;
   const defaultTitleId = useId();
   const [registeredTitleId, setRegisteredTitleId] = useState<string | null>(null);
   const registerTitle = useCallback((id: string) => {
@@ -108,12 +126,16 @@ function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, 
   close.current = onClose;
   const canDismiss = useRef(dismissible);
   canDismiss.current = dismissible;
-  const host = getFullscreenElement() ?? activeLandscapeHost() ?? document.getElementById("root") ?? document.body;
+  const host = active
+    ? (getFullscreenElement() ?? activeLandscapeHost() ?? document.getElementById("root") ?? document.body)
+    : null;
   useEffect(() => {
     if (open) { setMounted(true); return; }
+    if (!mounted) return;
+    const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
     const timeout = setTimeout(() => setMounted(false), motion ? 180 : 0);
     return () => clearTimeout(timeout);
-  }, [open, motion]);
+  }, [open, mounted]);
   useLayoutEffect(() => {
     if (!mounted) return;
     const panel = ref.current?.querySelector<HTMLElement>("[role=dialog]");
@@ -221,11 +243,11 @@ function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, 
       } else if (next) focusLayer(next);
     };
   }, [open, mounted, host, token, ancestors]);
-  if (!mounted) return null;
+  if (!mounted || !host) return null;
   return createPortal(
     <LayerContext.Provider value={descendants}>
       <DialogTitleContext.Provider value={titleContext}>
-        <div ref={ref} className={`ios-overlay ios-overlay-${kind} ${open ? "is-open" : "is-closing"} ${z ?? ""}`}
+        <div ref={ref} className={`ios-overlay ios-overlay-${kind} plat-${platform} ${open ? "is-open" : "is-closing"} ${z ?? ""}`}
           onFocusCapture={event => {
             // React autoFocus can run before this frame's layout effect.
             if (!layers.some(layer => layer.token === token) && event.relatedTarget instanceof HTMLElement

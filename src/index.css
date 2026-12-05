@@ -1,12 +1,10 @@
-@layer theme, base, components, legacy, utilities;
+@layer theme, base, components, utilities;
 @import "tailwindcss" source(none);
 /* Only shipping UI contributes utilities, not tests, reports or old artifacts. */
 @source "./";
 @source not "./tv";
 @source "../index.html";
 @import "./styles/ios.css";
-@import "./styles/ios-duo.css";
-@import "./styles/quick-language-bar.css";
 
 /* ===================================================================
    应用语义色映射：颜色与控件样式由 ios.css 统一维护
@@ -48,29 +46,29 @@
       --desktop-dock-w: clamp(360px, 24vw, 480px);
     }
   }
+  html, body, [id="root"] { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+  body {
+    margin: 0;
+    background: var(--p-canvas);
+    color: var(--p-on);
+    font-family: var(--font-sans);
+    text-underline-offset: 3px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  input, textarea, [contenteditable="true"], .select-text, .article-body {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+  img, video { -webkit-user-drag: none; }
+  button { cursor: pointer; font-family: inherit; }
 }
 
-@layer legacy {
-html, body, [id="root"] { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
-body {
-  margin: 0;
-  background: var(--p-canvas);
-  color: var(--p-on);
-  font-family: var(--font-sans);
-  text-underline-offset: 3px;
-  -webkit-font-smoothing: antialiased;
-  -webkit-tap-highlight-color: transparent;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-}
-input, textarea, [contenteditable="true"], .select-text, .article-body {
-  user-select: text;
-  -webkit-user-select: text;
-  -webkit-touch-callout: default;
-}
-img, video { -webkit-user-drag: none; }
-button { cursor: pointer; font-family: inherit; }
+@layer components {
 
 /* ——— 原生质感滚动条 ——— */
 .scroll-y { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--p-s4) transparent; }
@@ -131,8 +129,18 @@ html.theme-light .post-player input[type="range"].hg-range::-webkit-slider-thumb
 .a-page-in { animation: kf-page-in .18s cubic-bezier(.22,1,.36,1) both; }
 @keyframes kf-page-out { from{transform:translateX(0)} to{transform:translateX(100%)} }
 .a-page-out { animation: kf-page-out .2s cubic-bezier(.3,0,.8,.15) both; }
-@keyframes kf-shimmer { from{background-position:200% 0} to{background-position:-200% 0} }
-.shimmer { background: linear-gradient(110deg, var(--p-s1) 25%, var(--p-s3) 50%, var(--p-s1) 75%); background-size: 200% 100%; animation: kf-shimmer 1.6s ease-in-out infinite; }
+@keyframes kf-shimmer { from{transform:translate3d(-100%,0,0)} to{transform:translate3d(100%,0,0)} }
+.shimmer { position: relative; overflow: hidden; contain: paint; background: var(--p-s1); }
+.shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 20%, var(--p-s3) 50%, transparent 80%);
+  transform: translate3d(-100%, 0, 0);
+  animation: kf-shimmer 1.6s ease-in-out infinite;
+  will-change: transform;
+}
 @keyframes kf-spin { to{transform:rotate(360deg)} }
 @keyframes kf-toast { from{opacity:0;transform:translate3d(0,10px,0) scale(.97)} to{opacity:1;transform:none} }
 .a-toast { animation: kf-toast .18s cubic-bezier(.22,1,.36,1) both; }
@@ -184,10 +192,12 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .win-search-launch {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 12px;
-  border: 1px solid var(--glass-edge); background: var(--glass-bg); color: var(--p-mut);
+  border: 1px solid var(--ios-edge); background: var(--p-s1); color: var(--p-mut);
   border-radius: 999px; font-size: 14px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / .03);
   transition: background-color .15s ease, color .15s ease, border-color .15s ease;
 }
+html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .win-search-launch:hover { background: var(--p-s2); color: var(--p-on); border-color: var(--ios-edge); }
 .win-search-launch.is-ancestor { background: color-mix(in srgb, var(--p-s1) 66%, transparent); color: var(--p-on); border-color: var(--ios-edge); }
 .win-search-launch.is-selected { background: var(--p-s1); color: var(--p-primary); border-color: var(--p-accent); box-shadow: 0 2px 8px rgb(0 0 0 / .08); }
@@ -775,10 +785,35 @@ html[data-oled-guard="on"] .win-sidebar {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+/* Linux WebKitGTK (Cairo/GL): disable translucent backdrop readbacks on floating player chrome and dock. */
+.plat-linux .desktop-context-header > button {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgb(32 34 40 / .9);
+}
+.plat-linux .player-speed-menu {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgb(34 36 42 / .98);
+}
+.plat-linux .desktop-seek-preview {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgba(14, 18, 25, .96);
+}
+.plat-linux .desktop-dock,
+.plat-linux .desktop-dock-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--p-s1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .oled-dim-curtain,
   .oled-dim-hint,
-  .shimmer { animation: none; transition: none; }
+  .shimmer,
+  .shimmer::after { animation: none; transition: none; }
+  .shimmer::after { display: none; }
 }
 
 }

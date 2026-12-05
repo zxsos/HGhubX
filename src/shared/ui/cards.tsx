@@ -1,11 +1,11 @@
-import { useEffect, useRef, type ButtonHTMLAttributes } from "react";
+import { memo, useEffect, useRef, type ButtonHTMLAttributes } from "react";
 import { fmt } from "../api/api";
 import type { VideoCard } from "../api/types";
 import { ICheck, IHeartF, IPlayF, IStarF } from "./icons";
 import { Img } from "./ui";
 import { Button } from "./ios/controls";
 import { FilteredContent } from "./FilteredContent";
-import { tr } from "../i18n";
+import { tr, useLocale } from "../i18n";
 
 const NEW_BADGE_WINDOW_SECONDS = 72 * 3600;
 const NEW_BADGE_CLOCK_SKEW_SECONDS = 600;
@@ -33,10 +33,11 @@ function ScoreBadge({ score }: { score: number }) {
   </span> : null;
 }
 
-export function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, onOpen, blockedReason, onLongPress, selectionMode = false, selected = false }: {
+export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, onOpen, blockedReason, onLongPress, selectionMode = false, selected = false }: {
   title: string; cover: string; coverFallbacks?: readonly string[]; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; onOpen: () => void; blockedReason?: string | null;
   onLongPress?: () => void; selectionMode?: boolean; selected?: boolean;
 }) {
+  useLocale();
   const pressTimer = useRef<number | undefined>(undefined);
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const suppressClick = useRef(false);
@@ -122,21 +123,22 @@ export function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badge
     <span className="ios-poster-title">{title}</span>
     {subtitle && <span className="ios-poster-subtitle">{subtitle}</span>}
   </Button>;
-}
+});
 
 function completedEpisodeLabel(v: VideoCard): string {
   const total = Number(v.total_episodes) > 0 ? Number(v.total_episodes) : Number(v.episode_count);
   return total > 0 ? tr("account.allEps", total) : tr("account.completed");
 }
 
-export function WaterfallCard({ v, onOpen, priority = false }: { v: VideoCard; onOpen: () => void; priority?: boolean }) {
+export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, priority = false }: { v: VideoCard; onOpen: () => void; priority?: boolean }) {
+  useLocale();
   return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={onOpen} priority={priority} score={v.score}
     cornerBadges={videoCornerBadges(v)}
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""}
     progress={fmt(v.hot)}
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
-}
+});
 
 export function Masonry({ videos, onOpen, wide = false, scopeKey }: {
   videos: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide?: boolean; gap?: string; scopeKey?: string | number;
@@ -146,9 +148,10 @@ export function Masonry({ videos, onOpen, wide = false, scopeKey }: {
   </div>}</FilteredContent>;
 }
 
-export function RowCard({ v, onOpen, priority = false, fetchPriority }: {
+export const RowCard = memo(function RowCard({ v, onOpen, priority = false, fetchPriority }: {
   v: VideoCard; onOpen: () => void; priority?: boolean; fetchPriority?: "high" | "low" | "auto";
 }) {
+  useLocale();
   const views = fmt(v.hot);
   return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={onOpen}
     cornerBadges={videoCornerBadges(v)}
@@ -157,12 +160,13 @@ export function RowCard({ v, onOpen, priority = false, fetchPriority }: {
     progressLabel={tr("shared.plays", views)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""} />
   </div>;
-}
+});
 
-export function RankRow({ item, onOpen, metricMax, priority = false }: {
+export const RankRow = memo(function RankRow({ item, onOpen, metricMax, priority = false }: {
   item: { rank: number; video_id: number; title: string; cover: string; cover_fallbacks?: readonly string[]; tags: string[]; score: number; metric_value: number; metric_label: string };
   onOpen: () => void; metricMax: number; priority?: boolean;
 }) {
+  useLocale();
   return <Button className="ios-rank-row" onClick={onOpen}>
     <span className={`ios-rank-number ${item.rank < 4 ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
     <span className="ios-rank-cover"><Img src={item.cover} fallbacks={item.cover_fallbacks} eager={priority} adaptive />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
@@ -171,4 +175,4 @@ export function RankRow({ item, onOpen, metricMax, priority = false }: {
     </span>
     <span className="ios-rank-metric"><IHeartF size={13} />{fmt(item.metric_value)}</span>
   </Button>;
-}
+});

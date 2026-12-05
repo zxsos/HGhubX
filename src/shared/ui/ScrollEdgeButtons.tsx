@@ -17,6 +17,7 @@ const MIN_OVERFLOW_PX = 320;
 const MIN_OVERFLOW_RATIO = 0.55;
 const EDGE_THRESHOLD_PX = 160;
 const IDLE_HIDE_MS = 2500;
+const HIDE_REARM_THROTTLE_MS = 250;
 
 type EdgeMetrics = {
   scrollable: boolean;
@@ -71,23 +72,37 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
 
   const containerRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
+  const lastArmAtRef = useRef(0);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
   const engagedRef = useRef(false);
   const lastScrollTopRef = useRef(0);
 
   const clearHideTimer = useCallback(() => {
+    lastArmAtRef.current = 0;
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
   }, []);
 
-  const armHideTimer = useCallback(() => {
-    clearHideTimer();
-    if (engagedRef.current) return;
+  const armHideTimer = useCallback((throttle = false) => {
+    if (engagedRef.current) {
+      clearHideTimer();
+      return;
+    }
+    const now = Date.now();
+    if (throttle && timerRef.current !== null && now - lastArmAtRef.current < HIDE_REARM_THROTTLE_MS) {
+      return;
+    }
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    lastArmAtRef.current = now;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      lastArmAtRef.current = 0;
       if (!engagedRef.current) {
         setRevealed(false);
       }
@@ -116,7 +131,8 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     if (!el) return;
 
     lastScrollTopRef.current = el.scrollTop;
-    let rafId: number | null = null;
+    let measureRafId: number | null = null;
+    let scrollRafId: number | null = null;
 
     const updateMetrics = () => {
       const next = measureEdges(el);
@@ -125,9 +141,9 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     };
 
     const scheduleMeasure = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
+      if (measureRafId !== null) return;
+      measureRafId = window.requestAnimationFrame(() => {
+        measureRafId = null;
         updateMetrics();
       });
     };
@@ -135,53 +151,66 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     updateMetrics();
 
     const onScroll = () => {
-      const top = el.scrollTop;
-      const moved = Math.abs(top - lastScrollTopRef.current) >= 1;
-      lastScrollTopRef.current = top;
-      const next = updateMetrics();
-      if (!moved) return;
-      if (next.scrollable && (next.canTop || next.canBottom)) {
-        setRevealed(true);
-        armHideTimer();
-      } else {
-        clearHideTimer();
-        setRevealed(false);
-      }
+      if (scrollRafId !== null) return;
+      scrollRafId = window.requestAnimationFrame(() => {
+        scrollRafId = null;
+        const top = el.scrollTop;
+        const moved = Math.abs(top - lastScrollTopRef.current) >= 1;
+        lastScrollTopRef.current = top;
+        const next = updateMetrics();
+        if (!moved) return;
+        if (next.scrollable && (next.canTop || next.canBottom)) {
+          setRevealed(true);
+          armHideTimer(true);
+        } else {
+          clearHideTimer();
+          setRevealed(false);
+        }
+      });
     };
 
     el.addEventListener("scroll", onScroll, { passive: true });
 
     let resizeObserver: ResizeObserver | null = null;
-    let observedChild: Element | null = null;
+    const observedChildren = new Set<Element>();
+    const syncObservedChildren = () => {
+      if (!resizeObserver) return;
+      const current = new Set<Element>(Array.from(el.children));
+      for (const child of observedChildren) {
+        if (!current.has(child)) {
+          resizeObserver.unobserve(child);
+          observedChildren.delete(child);
+        }
+      }
+      for (const child of current) {
+        if (!observedChildren.has(child)) {
+          resizeObserver.observe(child);
+          observedChildren.add(child);
+        }
+      }
+    };
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(scheduleMeasure);
       resizeObserver.observe(el);
-      if (el.children.length === 1 && el.firstElementChild) {
-        observedChild = el.firstElementChild;
-        resizeObserver.observe(observedChild);
-      }
+      syncObservedChildren();
     }
 
+    // Track direct scroll children only (no subtree:true wakeups from card shimmers or image decodes).
     let mutationObserver: MutationObserver | null = null;
     if (typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver(() => {
-        if (resizeObserver) {
-          const single = el.children.length === 1 ? el.firstElementChild : null;
-          if (single !== observedChild) {
-            if (observedChild) resizeObserver.unobserve(observedChild);
-            observedChild = single;
-            if (observedChild) resizeObserver.observe(observedChild);
-          }
-        }
+        syncObservedChildren();
         scheduleMeasure();
       });
-      mutationObserver.observe(el, { childList: true, subtree: true });
+      mutationObserver.observe(el, { childList: true });
     }
 
     return () => {
       el.removeEventListener("scroll", onScroll);
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (measureRafId !== null) window.cancelAnimationFrame(measureRafId);
+      if (scrollRafId !== null) window.cancelAnimationFrame(scrollRafId);
       resizeObserver?.disconnect();
+      observedChildren.clear();
       mutationObserver?.disconnect();
       clearHideTimer();
     };

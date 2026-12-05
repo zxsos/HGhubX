@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+@layer components {
 .source-select-trigger.ios-input {
   display:flex;
   align-items:center;
@@ -50,3 +52,4 @@
   font-weight:650;
 }
 .source-select-option.ios-button:focus-visible { outline-offset:-2px; }
+}

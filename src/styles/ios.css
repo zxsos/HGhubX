@@ -184,6 +184,7 @@ html.theme-light .ios-switch[data-state=on] .ios-switch-thumb { background:#fff;
 .ios-poster-subtitle { color:var(--p-mut); display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:1.5; margin-top:4px; }
 .ios-row-card { flex:none; width:150px; width:clamp(136px,35vw,168px); scroll-snap-align:start; min-width:0; }
 .ios-rank-grid { display:flex; flex-direction:column; gap:12px; }
+.ios-rank-grid > :nth-child(n+11) { content-visibility:auto; contain-intrinsic-size:auto 108px; }
 .ios-rank-row { display:flex; align-items:center; gap:14px; text-align:left; padding:16px; width:100%; border-radius:var(--r-md); background:var(--p-s1); margin-bottom:12px; }
 .ios-rank-grid .ios-rank-row { margin-bottom:0; }
 @container (min-width:960px) {
@@ -521,8 +522,7 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
 /* Glass depth pass: translucent floating chrome; solid content cards. */
 .ios-mobile-nav .hg-glass,
 .ios-dialog,
-.ios-toast-host>div,
-.win-search-launch {
+.ios-toast-host>div {
   position:relative;
   overflow:hidden;
   background:var(--glass-bg);
@@ -535,17 +535,10 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
   background:var(--glass-bg-strong);
   border-color:var(--ios-edge);
 }
-html.theme-light .win-search-launch {
-  box-shadow:var(--control-shadow);
-}
-.win-search-launch:hover { background:var(--p-s2); color:var(--p-on); border-color:var(--ios-edge); }
-.win-search-launch.is-ancestor { background:color-mix(in srgb,var(--p-s1) 66%,transparent); color:var(--p-on); border-color:var(--ios-edge); }
-.win-search-launch.is-selected { background:var(--p-s1); color:var(--p-primary); border-color:var(--p-accent); box-shadow:0 2px 8px rgb(0 0 0 / .08); }
 .ios-mobile-nav .hg-glass[data-dragging=true] {
   --glass-blur:10px;
 }
-.ios-toast-host>div::before,
-.win-search-launch::before {
+.ios-toast-host>div::before {
   content:"";
   position:absolute;
   inset:0;
@@ -556,8 +549,7 @@ html.theme-light .win-search-launch {
 }
 .ios-mobile-nav .hg-glass>.ios-mobile-nav-items,
 .ios-dialog>* ,
-.ios-toast-host>div>* ,
-.win-search-launch>* { position:relative; z-index:1; }
+.ios-toast-host>div>* { position:relative; z-index:1; }
 
 .ios-setting-group,.ios-account-card,.ios-rank-row,.ios-surface,.ios-collection-link {
   background:var(--p-s1);
@@ -868,6 +860,7 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
   .ios-collection-links { gap:12px; }
 }
 .ios-topic-card.ios-button { display:flex; flex-direction:column; align-items:stretch; border-radius:18px; border:1px solid var(--ios-edge); background:var(--p-s1); box-shadow:var(--surface-shadow); overflow:hidden; }
+.grid > .ios-topic-card:nth-child(n+9) { content-visibility:auto; contain-intrinsic-size:auto 190px; }
 .ios-poster-badge { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 @media(hover:hover) and (pointer:fine) {
   .ios-button-primary:not(:disabled):hover { background-color:#e4e0d8; }
@@ -1008,13 +1001,30 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 :is(.plat-android,.plat-harmony) .ios-mobile-nav[data-over-video=true] .hg-glass {
   background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
 }
-:is(.plat-android,.plat-harmony) .ios-toast-host>div,
+:is(.plat-android,.plat-harmony,.plat-linux) .ios-toast-host>div,
 .ios-toast-host.plat-android>div,
-.ios-toast-host.plat-harmony>div {
+.ios-toast-host.plat-harmony>div,
+.ios-toast-host.plat-linux>div {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--ios-glass-solid);
   border-color:var(--ios-edge);
+}
+/* Android/HarmonyOS WebView and Linux WebKitGTK: drop costly overlay backdrop readbacks in favor of solid elevated surfaces. */
+:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
+.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
+:is(.plat-android,.plat-harmony,.plat-linux) .ios-filter-menu,
+:is(.plat-android,.plat-harmony,.plat-linux) .ios-sort-menu,
+.ios-sort-menu:is(.plat-android,.plat-harmony,.plat-linux) {
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  background:var(--ios-glass-solid);
+  border-color:var(--ios-edge);
+}
+.plat-linux .ios-shelf-arrow.ios-icon-button {
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  background:var(--ios-glass-solid);
 }
 
 /* Compact mobile chrome on short landscape screens so switching tabs in landscape never crushes content or clips controls. */
@@ -1045,7 +1055,7 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 /* Keep accessibility fallbacks last so the glass layer cannot override them.
    Nav rules use !important: the liquid-glass theme/over-video/platform selectors are more specific. */
 @media(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
-  .ios-dialog,.ios-toast-host>div,.win-search-launch,
+  .ios-dialog,.ios-toast-host>div,
   .ios-setting-group,.ios-account-card,.ios-rank-row,.ios-surface {
     background:var(--ios-glass-solid); -webkit-backdrop-filter:none; backdrop-filter:none;
   }
@@ -1053,14 +1063,14 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   .ios-poster-badge.is-update { background:#0369a1; }
   .ios-mobile-nav .hg-glass { background:var(--ios-glass-solid)!important; -webkit-backdrop-filter:none!important; backdrop-filter:none!important; }
   .ios-mobile-nav[data-over-video=true] { --motion-ink:#f4f1eb; --motion-on-ink:#191919; --p-mut:#c2bdb5; }
-  .ios-mobile-nav .ios-nav-glow,.ios-toast-host>div::before,.win-search-launch::before { display:none; }
+  .ios-mobile-nav .ios-nav-glow,.ios-toast-host>div::before { display:none; }
   .ios-mobile-nav .hg-drop>.ios-liquid-fill { background:var(--motion-ink)!important; border-color:transparent!important; box-shadow:none!important; }
   .ios-mobile-nav .ios-mobile-nav-item { color:var(--p-mut)!important; text-shadow:none; }
   .ios-mobile-nav .ios-mobile-nav-item[aria-current=page],
   .ios-mobile-nav .ios-mobile-nav-item[data-preview=true] { color:var(--motion-on-ink)!important; text-shadow:none; }
 }
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-  .ios-mobile-nav .hg-glass,.ios-dialog,.ios-toast-host>div,.win-search-launch,
+  .ios-mobile-nav .hg-glass,.ios-dialog,.ios-toast-host>div,
   .ios-setting-group,.ios-account-card,.ios-rank-row,.ios-surface { background:var(--ios-glass-solid); }
 }
 @media(prefers-reduced-motion:reduce) {

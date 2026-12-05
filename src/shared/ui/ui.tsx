@@ -6,6 +6,9 @@ import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
 import { Modal, useDialogTitle } from "./ios/overlays";
 export { Sheet, Modal } from "./ios/overlays";
 import { useToasts } from "../model/store";
+import { ensureIosDuoStyles } from "../diagnostics/runtimeDiagnostics";
+
+ensureIosDuoStyles();
 import { Loader } from "./ios/effects";
 import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
@@ -97,7 +100,7 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
      in landscape (#181). */
   const rotatedHost = fsHost ? null : (registeredRotatedHost ?? document.querySelector(".player-root.fs-landscape"));
   const host = fsHost || rotatedHost;
-  const disableBlur = platform === "android" || platform === "harmony";
+  const disableBlur = platform === "android" || platform === "harmony" || platform === "linux";
   const resolvedBottomOffset = bottomOffset ?? (isMobile ? 96 : 24);
   const content = (
     <div role="status" aria-live="polite" aria-atomic="true"

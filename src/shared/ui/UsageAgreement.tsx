@@ -8,7 +8,7 @@ import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer
 import { tr, useLocale } from "../i18n";
 import { ICheck } from "./icons";
 import QuickLanguageBar from "./QuickLanguageBar";
-import { DesktopWindowBar, ResizeHandles } from "../../app/shell/DesktopChrome";
+import { DesktopWindowBar, ResizeHandles } from "../../app/shell/DesktopWindowBar";
 
 /** Shared verbatim text for first-run signing and read-only review in Settings. */
 export function UsageAgreementText() {
@@ -175,7 +175,7 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     );
   }
 
-  return <div ref={panelRef} className="hg-agreement" data-qlb-open={langOpen || undefined} inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
+  return <div ref={panelRef} className={isTv ? "hg-agreement" : `hg-agreement plat-${platform}`} data-qlb-open={langOpen || undefined} inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
     {!isTv && <QuickLanguageBar surface="agreement" suppressed={!active} />}
     {card}
     {isTv && <QuickLanguageBar surface="tv-agreement" tv suppressed={!active} />}

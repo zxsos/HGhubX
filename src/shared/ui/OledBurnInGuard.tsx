@@ -124,7 +124,7 @@ export default function OledBurnInGuard({
       if (dimmedRef.current) return;
       reschedule();
     };
-    const onPointerMove = () => {
+    const onThrottledActivity = () => {
       if (dimmedRef.current) return;
       const now = Date.now();
       if (now - lastMoveRef.current < POINTER_MOVE_THROTTLE_MS) return;
@@ -148,9 +148,9 @@ export default function OledBurnInGuard({
     if (!subscribeActivity) {
       window.addEventListener("keydown", onActivity, { passive: true, capture: true });
     }
-    window.addEventListener("wheel", onActivity, { passive: true, capture: true });
-    window.addEventListener("scroll", onActivity, { passive: true, capture: true });
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("wheel", onThrottledActivity, { passive: true, capture: true });
+    window.addEventListener("scroll", onThrottledActivity, { passive: true, capture: true });
+    window.addEventListener("pointermove", onThrottledActivity, { passive: true });
     document.addEventListener("play", onMediaChange, true);
     document.addEventListener("playing", onMediaChange, true);
     document.addEventListener("pause", onMediaChange, true);
@@ -168,9 +168,9 @@ export default function OledBurnInGuard({
       if (!subscribeActivity) {
         window.removeEventListener("keydown", onActivity, true);
       }
-      window.removeEventListener("wheel", onActivity, true);
-      window.removeEventListener("scroll", onActivity, true);
-      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("wheel", onThrottledActivity, true);
+      window.removeEventListener("scroll", onThrottledActivity, true);
+      window.removeEventListener("pointermove", onThrottledActivity);
       document.removeEventListener("play", onMediaChange, true);
       document.removeEventListener("playing", onMediaChange, true);
       document.removeEventListener("pause", onMediaChange, true);

@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+@layer components {
 .playback-control-settings { display:grid; gap:0; }
 .playback-control-settings .playback-control-setting { min-height:62px; }
 .playback-control-heading { padding:12px 18px 4px; }
@@ -18,4 +20,5 @@
 .playback-control-actions>.ios-button { min-width:0; padding:10px 12px; font-size:13px; }
 @media (max-width:479px) {
   .playback-control-heading { padding-inline:14px; }
+}
 }

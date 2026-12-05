@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+@layer components {
 .scroll-edge-controls {
   position: absolute;
   right: calc(var(--sar, 0px) + 16px);
@@ -99,8 +101,8 @@ html.theme-light .scroll-edge-btn.ios-button {
   }
 }
 
-/* Android / HarmonyOS WebView: disable backdrop blur to avoid GPU readback stalls (#240) */
-:is(.plat-android, .plat-harmony) .scroll-edge-btn.ios-button {
+/* Android / HarmonyOS WebView and Linux WebKitGTK: disable backdrop blur to avoid GPU readback stalls (#240) */
+:is(.plat-android, .plat-harmony, .plat-linux) .scroll-edge-btn.ios-button {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--ios-glass-solid, var(--p-s2));
@@ -123,4 +125,5 @@ html.theme-light .scroll-edge-btn.ios-button {
     transition-duration: 120ms !important;
     transform: none !important;
   }
+}
 }

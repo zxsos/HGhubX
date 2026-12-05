@@ -3,6 +3,72 @@ import { Button } from "./ios/controls";
 import { IBack, IChevR } from "./icons";
 import { tr } from "../i18n";
 
+/* Track mounted shelves so a single non-passive wheel listener is bound ONLY while Shift is held,
+   leaving the browser compositor's passive wheel fast-path untouched during normal scrolling. */
+const mountedShelves = new Set<HTMLElement>();
+let shiftListenersBound = false;
+let shiftWheelActive = false;
+
+function handleShiftWheel(event: WheelEvent) {
+  if (!event.shiftKey) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const rail = target?.closest<HTMLElement>(".ios-shelf-rail");
+  if (!rail || !mountedShelves.has(rail)) return;
+  if (rail.scrollWidth <= rail.clientWidth + 1) return;
+  const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+  if (!delta) return;
+  event.preventDefault();
+  rail.scrollLeft += delta;
+}
+
+function setShiftWheelActive(active: boolean) {
+  if (shiftWheelActive === active || typeof window === "undefined") return;
+  shiftWheelActive = active;
+  if (active) {
+    window.addEventListener("wheel", handleShiftWheel, { passive: false });
+  } else {
+    window.removeEventListener("wheel", handleShiftWheel);
+  }
+}
+
+function onShiftKeyDown(event: KeyboardEvent) {
+  if (event.key === "Shift") setShiftWheelActive(true);
+}
+
+function onShiftKeyUp(event: KeyboardEvent) {
+  if (event.key === "Shift" && !event.shiftKey) setShiftWheelActive(false);
+}
+
+function onShiftBlur() {
+  setShiftWheelActive(false);
+}
+
+function onShiftVisibilityChange() {
+  if (typeof document !== "undefined" && document.hidden) setShiftWheelActive(false);
+}
+
+function registerShiftShelf(el: HTMLElement): () => void {
+  mountedShelves.add(el);
+  if (!shiftListenersBound && typeof window !== "undefined") {
+    shiftListenersBound = true;
+    window.addEventListener("keydown", onShiftKeyDown, { passive: true });
+    window.addEventListener("keyup", onShiftKeyUp, { passive: true });
+    window.addEventListener("blur", onShiftBlur, { passive: true });
+    document.addEventListener("visibilitychange", onShiftVisibilityChange);
+  }
+  return () => {
+    mountedShelves.delete(el);
+    if (mountedShelves.size === 0 && shiftListenersBound && typeof window !== "undefined") {
+      shiftListenersBound = false;
+      setShiftWheelActive(false);
+      window.removeEventListener("keydown", onShiftKeyDown);
+      window.removeEventListener("keyup", onShiftKeyUp);
+      window.removeEventListener("blur", onShiftBlur);
+      document.removeEventListener("visibilitychange", onShiftVisibilityChange);
+    }
+  };
+}
+
 export type HorizontalShelfProps = {
   /** Accessible group label for the horizontal scrolling shelf. */
   label: string;
@@ -21,7 +87,7 @@ export type HorizontalShelfProps = {
 
 /**
  * Shared horizontal scroll shelf with desktop hover/focus prev/next arrows,
- * dynamic edge fade masks, and non-passive Shift+Wheel horizontal scrolling.
+ * dynamic edge fade masks, and Shift+Wheel horizontal scrolling without permanent non-passive listeners.
  */
 export function HorizontalShelf({
   label,
@@ -33,6 +99,7 @@ export function HorizontalShelf({
   children,
 }: HorizontalShelfProps) {
   const railRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const [fade, setFade] = useState({ left: false, right: false });
 
   const sync = useCallback(() => {
@@ -43,20 +110,35 @@ export function HorizontalShelf({
     setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
+  const scheduleSync = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      sync();
+    });
+  }, [sync]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!active) return;
     sync();
     const el = railRef.current;
     if (!el) return;
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
     ro?.observe(el);
-    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(sync) : null;
+    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(scheduleSync) : null;
     mo?.observe(el, { childList: true });
     return () => {
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [sync, active]);
+  }, [sync, scheduleSync, active]);
 
   useEffect(() => {
     if (active) sync();
@@ -65,16 +147,7 @@ export function HorizontalShelf({
   useEffect(() => {
     const el = railRef.current;
     if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.shiftKey) return;
-      if (el.scrollWidth <= el.clientWidth + 1) return;
-      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-      if (!delta) return;
-      event.preventDefault();
-      el.scrollLeft += delta;
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    return registerShiftShelf(el);
   }, []);
 
   const step = (dir: -1 | 1) => {
@@ -96,7 +169,7 @@ export function HorizontalShelf({
         aria-label={label}
         data-fade-left={fade.left ? "true" : undefined}
         data-fade-right={fade.right ? "true" : undefined}
-        onScroll={sync}
+        onScroll={scheduleSync}
       >
         {children}
       </div>

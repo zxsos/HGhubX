@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+@layer components {
 .ios-overlay.ios-overlay-guide { padding:0; align-items:stretch; overflow:hidden; touch-action:none; }
 .ios-overlay.ios-overlay-guide .ios-dialog {
   position:absolute; inset:0; width:100%; max-width:none; height:100%; max-height:none; margin:0; border:0;
@@ -50,4 +52,5 @@
 .fs-landscape .mobile-hold-guide h2 { font-size:18px; margin-bottom:6px; }
 @media(prefers-reduced-motion:reduce) {
   .ios-overlay.ios-overlay-guide,.mobile-hold-guide .ios-button { animation:none!important; transition:none!important; }
+}
 }

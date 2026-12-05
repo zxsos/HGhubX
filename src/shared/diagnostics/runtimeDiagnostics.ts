@@ -1,7 +1,29 @@
 import { APP_VERSION, LOCAL, logLine, platform, webviewVersion } from "../api/api";
-import { installLayoutDiagnostics } from "./layoutDiagnostics";
 import { initPlaybackLog, tracePlayback } from "./playbackDiagnostics";
 import { isTv } from "../../edition";
+
+declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
+
+let iosDuoStylesLoaded = false;
+
+export function ensureIosDuoStyles(): void {
+  if (isTv || platform !== "ios" || iosDuoStylesLoaded || typeof document === "undefined") return;
+  iosDuoStylesLoaded = true;
+  if (import.meta.env.DEV) {
+    void import("../../styles/ios-duo.css");
+    return;
+  }
+  const asset = typeof __HGHUBX_IOS_DUO_CSS__ === "string" ? __HGHUBX_IOS_DUO_CSS__ : "";
+  if (!asset || document.head.querySelector('link[data-hg-ios-duo="1"]')) return;
+  const base = import.meta.env.BASE_URL || "/";
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `${base.endsWith("/") ? base : `${base}/`}${asset.replace(/^\/+/, "")}`;
+  link.dataset.hgIosDuo = "1";
+  document.head.appendChild(link);
+}
+
+ensureIosDuoStyles();
 
 const STACK_LOC_RE = /(?:at\s+(?:[^\s(]+\s+\()?|\@)([^\s()]+?):(\d+):(\d+)\)?/;
 
@@ -121,6 +143,7 @@ export function reportRuntimeError(kind: string, detail: unknown, extra?: Record
 
 /** Install idempotent global window error and unhandledrejection listeners with redaction. */
 export function installGlobalErrorListeners(): () => void {
+  ensureIosDuoStyles();
   if (listenersCleanup) return listenersCleanup;
   const onError = (e: ErrorEvent) => {
     let filename: string | undefined;
@@ -203,8 +226,10 @@ export function scheduleBootDiagnostics(options?: { layout?: boolean }): () => v
         lang: navigator.language,
       });
     });
-    if (options?.layout !== false) {
-      installLayoutDiagnostics();
+    if (options?.layout !== false && !isTv && platform === "ios") {
+      void import("./layoutDiagnostics")
+        .then((mod) => mod.installLayoutDiagnostics())
+        .catch(() => {});
     }
   });
   return () => {

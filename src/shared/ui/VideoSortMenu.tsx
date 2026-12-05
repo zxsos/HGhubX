@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { platform } from "../api/api";
 import { Button } from "./ios/controls";
 import { ICheck, IFilter, ISortAsc, ISortDesc } from "./icons";
 import { tr } from "../i18n";
@@ -209,7 +210,7 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
           aria-label={tr("shared.sortBy")}
           data-placement={placement.side}
           style={menuStyle}
-          className="ios-sort-menu is-portaled"
+          className={`ios-sort-menu is-portaled plat-${platform}`}
           onKeyDown={onMenuKeyDown}
         >
           <span className="ios-sort-menu-title">{tr("shared.sortBy")}</span>

@@ -1,10 +1,12 @@
-import { startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { platform } from "../../shared/api/api";
 import "../../styles/launch.css";
-import UsageAgreement from "../../shared/ui/UsageAgreement";
 import { hasAcceptedAgreement } from "../../shared/storage/usageAgreement";
 import { holdBackForStartup, subscribeNativeBack, type RegisterStartupBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
+
+const loadUsageAgreement = () => import("../../shared/ui/UsageAgreement");
+const UsageAgreement = lazy(loadUsageAgreement);
 
 // One reveal per WebView lifetime, including StrictMode and subsequent App remounts.
 let launchCompleted = false;
@@ -183,6 +185,10 @@ export default function StartupGate({
     return () => window.cancelAnimationFrame(frame);
   }, [agreed, finished, mountChildren]);
 
+  useEffect(() => {
+    if (!agreed) void loadUsageAgreement();
+  }, [agreed]);
+
   // Overlay branch only: while the reveal covers the already-mounted App, back
   // belongs to the animation (skip it); runBack() must not navigate beneath it.
   // Released on overlay unmount; StrictMode-safe via the idempotent release.
@@ -192,7 +198,9 @@ export default function StartupGate({
     return (
       <>
         {(finished || showAgreement) && (
-          <UsageAgreement active={finished} onAccept={() => { setMountChildren(true); setAgreed(true); }} registerBack={registerBack} />
+          <Suspense fallback={null}>
+            <UsageAgreement active={finished} onAccept={() => { setMountChildren(true); setAgreed(true); }} registerBack={registerBack} />
+          </Suspense>
         )}
         {!finished && (
           <LaunchAnimation
