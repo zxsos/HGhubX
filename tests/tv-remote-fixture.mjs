@@ -220,6 +220,45 @@ export function installTvFixture({ accepted = false, legacy, contentPreferences,
       if (command === "source_check_update") return { updated: false, fromVersion: "1.0.0", toVersion: "1.0.0", summary: null };
       if (command === "tv_peer_start") return { url: "", ip: "127.0.0.1", port: 0, token: "" };
       if (command === "source_lan_push_status") return { active: false, pairing: false, url: null, code: null, lastImported: null, lastSync: null };
+      if (command === "source_lan_push_start") return { url: "http://192.168.1.50:17656/?t=fixture", ip: "192.168.1.50", port: 17656, code: "1234", token: "fixture" };
+      if (command === "source_lan_push_stop") return null;
+      if (command === "lan_get_config") {
+        fixture.lanConfig ||= { deviceId: "tv-fixture-device", deviceName: "Fixture TV", allowBackground: false };
+        return { ...fixture.lanConfig };
+      }
+      if (command === "lan_session_update_config") {
+        fixture.lanConfig ||= { deviceId: "tv-fixture-device", deviceName: "Fixture TV", allowBackground: false };
+        if (typeof args.deviceName === "string" && args.deviceName.trim()) fixture.lanConfig.deviceName = args.deviceName.trim();
+        if (typeof args.allowBackground === "boolean") fixture.lanConfig.allowBackground = args.allowBackground;
+        return { ...fixture.lanConfig };
+      }
+      if (command === "lan_session_start") {
+        fixture.lanConfig ||= { deviceId: "tv-fixture-device", deviceName: "Fixture TV", allowBackground: false };
+        if (typeof args.deviceName === "string" && args.deviceName.trim()) fixture.lanConfig.deviceName = args.deviceName.trim();
+        if (typeof args.allowBackground === "boolean") fixture.lanConfig.allowBackground = args.allowBackground;
+        return {
+          deviceId: fixture.lanConfig.deviceId,
+          deviceName: fixture.lanConfig.deviceName,
+          deviceKind: args.deviceKind || "tv",
+          edition: args.edition || "tv",
+          discoverable: Boolean(args.discoverable),
+          allowBackground: Boolean(fixture.lanConfig.allowBackground),
+          ip: "192.168.1.50",
+          ips: ["192.168.1.50"],
+          port: 17656,
+          qrUrl: "http://192.168.1.50:17656/?t=fixture-token&v=2",
+          pairCode: "1234",
+          expiresInSec: 600,
+          localNetworkError: null,
+        };
+      }
+      if (command === "lan_session_stop" || command === "lan_update_local_snapshot" || command === "lan_connect_cancel" || command === "lan_respond_request" || command === "lan_disconnect") return null;
+      if (command === "lan_discover_refresh" || command === "lan_list_peers" || command === "lan_unpair_peer") return [];
+      if (command === "lan_connect") return { status: "rejected", sessionId: null, peer: null, pairId: null, sas: null };
+      if (command === "lan_fetch_peer_catalog") return { peerDeviceId: "", peerName: "", peerKind: "phone", peerEdition: "standard", localSources: [], peerSources: [] };
+      if (command === "lan_push_sources" || command === "lan_pull_sources") return { ok: true, imported: [], skipped: [], failed: [] };
+      if (command === "lan_sync_state") return { ok: true, remotePayload: null };
+      if (command === "lan_send_handoff") return { ok: true, sourceInstalled: true };
       if (command === "plugin:event|listen") {
         const id = ++nextEventId;
         eventListeners.set(id, { event: args.event, handlerId: args.handler });

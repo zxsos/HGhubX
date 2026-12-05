@@ -62,7 +62,7 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
   `redact`、`edge`（重试/媒体字节下载，无站点 API 信封）；共享 statics 和测试在 `mod.rs`/`tests.rs`；网络诊断与草稿代理探测位于顶层 `src-tauri/src/net_diag.rs`。
 - `src-tauri/src/media/`：图片、HLS、分片、Range、响应整形和本地媒体协议入口；配套 DNS、预取与统计位于顶层 `media_dns.rs`、`media_prefetch.rs`、`media_stats.rs`。
 - `src-tauri/src/lines/`：`mirror`、`probe` 负责源声明固定线路/镜像发现委托/自定义线路、探测与自动选线；由源插件 `discoverMirrors` 提供镜像，Rust 不内置发布页解析。
-- `src-tauri/src/source/`：QuickJS 视频源插件沙箱、manifest/capabilities、Ed25519 验签、存储、MacCMS/TVBox 站点订阅解析（`subscription.rs`）、局域网推源与 TV 双向同步（`lan_push.rs`、`peer_store.rs`）；顶层 `src-tauri/src/authors.rs` 承载作者目录命令。
+- `src-tauri/src/source/`：QuickJS 视频源插件沙箱、manifest/capabilities、Ed25519 验签、存储、MacCMS/TVBox 站点订阅解析（`subscription.rs`）、跨平台局域网互联与旧版 TV 双向同步（`lan/`、`peer_store.rs`）；顶层 `src-tauri/src/authors.rs` 承载作者目录命令。
 - `src-tauri/src/ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`apple_proxy.rs`、`linux_http.rs`、`linux_webview.rs`、
   `macos_titlebar.rs`：按 `cfg` 编译的平台壳；Windows/Android/HarmonyOS（`target_env = "ohos"`）的壳逻辑部分在 `lib.rs` 与前端。
 - `src-tauri/src/session.rs`、`cache.rs`、`env.rs`、`proxy.rs`、`logging.rs`、`playback_log.rs`、`network_policy.rs`：

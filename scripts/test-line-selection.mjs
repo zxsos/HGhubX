@@ -54,7 +54,9 @@ try {
         __TAURI_INTERNALS__: { async invoke(command, args = {}) {
           fixture.calls.push({ command, args });
           if (command === "app_boot") return { strict_security: true, base: fixture.base, user: fixture.loggedIn ? { id: 17, username: "fixture-user" } : null };
-          if (command === "debug_log" || command === "playback_log_write") return;
+          if (command === "debug_log" || command === "playback_log_write" || command === "lan_session_stop" || command === "lan_update_local_snapshot") return;
+          if (command === "lan_list_peers" || command === "tv_peer_list" || command === "lan_discover_refresh") return [];
+          if (command === "lan_get_config") return { deviceId: "line-fixture", deviceName: "Fixture Device", allowBackground: false };
           if (command === "playback_log_status") return { enabled: false, path: "fixture.log", error: null };
           if (command === "proxy_state") return { mode: "system", url: "", effective: null, system_proxy: false, env_proxy: false };
           if (command === "line_state") return { base: fixture.base, default: MAIN, fixed: [

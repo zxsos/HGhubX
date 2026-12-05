@@ -70,7 +70,9 @@ try {
           fixture.logUsedBytes = 0;
           return { freedBytes, remainingBytes: 0, status: logStatus() };
         }
-        if (command === "playback_log_write" || command === "debug_log") return;
+        if (command === "playback_log_write" || command === "debug_log" || command === "lan_session_stop" || command === "lan_update_local_snapshot") return;
+        if (command === "lan_list_peers" || command === "tv_peer_list" || command === "lan_discover_refresh") return [];
+        if (command === "lan_get_config") return { deviceId: "diag-fixture", deviceName: "Fixture Device", allowBackground: false };
         if (command === "net_diag") {
           fixture.diagCalls++;
           await new Promise(done => setTimeout(done, fixture.delay));

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 播放 | [playback.md](playback.md) | Feed/详情播放器、HLS 恢复、seek、进度、iOS 原生媒体、Linux GStreamer |
 | Feed 与详情 | [feed-and-detail.md](feed-and-detail.md) | 请求/缓存键、标签门、详情/评论/选集、预取、动作作用域 |
-| 视频源插件 | [source-plugins.md](source-plugins.md) | 导入、运行时、包更新、订阅导入、TV 局域网推源与双向同步、插件 ABI |
+| 视频源插件 | [source-plugins.md](source-plugins.md) | 导入、运行时、包更新、订阅导入、跨平台局域网互联与旧版 TV 双向同步、插件 ABI |
 | 上游线路 | [upstream-lines.md](upstream-lines.md) | 源插件线路清单、镜像发现委托、自定义线路、探测与持久化 |
 | 网络、代理与媒体 | [network-proxy-media.md](network-proxy-media.md) | 客户端缓存、系统代理、DNS、重定向、媒体解密与代理 |
 | 平台壳 | [platform-shells.md](platform-shells.md) | iOS、macOS、Linux、Windows、Android、Android TV、HarmonyOS 的 `cfg` 与本地传输 |

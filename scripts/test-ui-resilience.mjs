@@ -101,7 +101,7 @@ try {
           ],
         };
       }
-      if (command === "tv_peer_list" || command === "tv_peer_discover") return [];
+      if (command === "tv_peer_list" || command === "tv_peer_discover" || command === "lan_list_peers" || command === "lan_discover_refresh") return [];
       if (command === "line_state") return { base: "https://fixture.invalid", candidates: [] };
       return originalInvoke(command, args);
     };

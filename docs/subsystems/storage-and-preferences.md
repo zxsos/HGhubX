@@ -13,7 +13,8 @@
 ## 事实来源
 
 - 键与迁移：[`src/shared/storage/storage.ts`](../../src/shared/storage/storage.ts) 的 `STORAGE_KEYS`（`app`、`swipeEp`、
-  `theme`、`autoLine`、`locale`、`localeBarDismissed`、`haptic`、`homePages`、`tagsCache`、`sourceLibrary`、`sourceOrganization`、`sourceChecks`、`favoriteDetails`、`updateDismissed`）、`UPDATE_DISMISSED_KEY`、`readDismissedUpdateTag()`、`writeDismissedUpdateTag()`、`readLocaleBarDismissed()`、`writeLocaleBarDismissed()` 与 `readStorage()`（内部私有 `LEGACY_KEYS`、`StorageKey`）；应用更新忽略态由 [`src/shared/model/appUpdater.ts`](../../src/shared/model/appUpdater.ts) 的 `appUpdateKey()`、`dismissAppUpdate()` 与 `useAppUpdatePromptVisible()` 消费并同步 `storage` 事件。
+  `theme`、`autoLine`、`locale`、`localeBarDismissed`、`haptic`、`homePages`、`tagsCache`、`sourceLibrary`、`sourceOrganization`、`sourceChecks`、`favoriteDetails`、`updateDismissed`、`lanBgSync`）、`UPDATE_DISMISSED_KEY`、`readDismissedUpdateTag()`、`writeDismissedUpdateTag()`、`readLocaleBarDismissed()`、`writeLocaleBarDismissed()`、`readLanBgSync()`、`writeLanBgSync()` 与 `readStorage()`（内部私有 `LEGACY_KEYS`、`StorageKey`）；应用更新忽略态由 [`src/shared/model/appUpdater.ts`](../../src/shared/model/appUpdater.ts) 的 `appUpdateKey()`、`dismissAppUpdate()` 与 `useAppUpdatePromptVisible()` 消费并同步 `storage` 事件。
+- 跨端局域网同步合并：[`src/shared/lan/merge.ts`](../../src/shared/lan/merge.ts)（`mergeSourceLibraryBucket`、`mergeSourceLibraryBucketsMap`、`mergeHistoryEntry`、`mergeContentTagLists`、`mergeSourceOrganization`、`exportSourceOrganizationMap`、`applyIncomingSourceOrganization`）、[`src/shared/model/store.tsx`](../../src/shared/model/store.tsx)（`exportSourceLibraries`、`mergePeerLibrary`、`mergePeerLibraries`）、[`src/tv/library.ts`](../../src/tv/library.ts)（`exportAllSourceSnapshots`、`mergeSourceLibraryBuckets`）与 [`src/tv/tvSync.ts`](../../src/tv/tvSync.ts)（`applyTvLanSyncPayload`）；回归脚本见 [`scripts/test-lan-sync-merge.mjs`](../../scripts/test-lan-sync-merge.mjs) 与 [`tests/lan-sync-merge.ts`](../../tests/lan-sync-merge.ts)。
 - 界面多语言与官方可下载语言包：前端采用**纯语义键引用 + 统一基准模板**（`hghubx-i18n-pack/v2`）：所有界面文案统一通过点分语义键（`MessageKey = keyof typeof zhCNPack.messages`）引用 [`i18n/packs/zh-CN.json`](../../i18n/packs/zh-CN.json) 基准模板，实现编译期 TypeScript 校验；主程序内置 `zh-CN`、`zh-TW` 与 `en`（`BUILTIN_LOCALES`；其中 `zh-CN.json` 作为基准词典静态导入，`zh-TW.json` 与 `en.json` 通过 Vite 按需动态导入，保持单一事实来源、零下载离线秒切且不可卸载）；其余经仓库 PR 审查合入的社区语言包同样位于 [`i18n/packs/`](../../i18n/packs/)，经 `zxsos/HGhubX` 官方 Release `i18n-packs`（`registry.v2.json`）按需下载并校验，**不提供任何第三方本地文件或外部 URL 语言包导入**。前端运行时见 [`src/shared/i18n/index.ts`](../../src/shared/i18n/index.ts) 与 [`src/shared/i18n/packs.ts`](../../src/shared/i18n/packs.ts)（`Locale`、`MessageKey`、`BASE_MESSAGES`、`DEFAULT_LOCALE`／`BUILTIN_LOCALE`、`BUILTIN_LOCALES`、`LocaleMeta`、`DownloadTaskState`、`LocaleCatalogState`、`isLocale()`、`isBuiltinLocale()`、`isMessageKey()`、`readStoredLocale()`、`tr()`、`t()`、`trDynamic()`、`N_()`、`getLocale()`、`getLocaleMeta()`、`useLocale()`、`useLocaleCatalog()`、`initLocale()`、`setLocale()`、`refreshLocaleRegistry()`、`downloadAndApplyLocale()`、`removeLocalePack()`、`getKnownLocaleLabels()`），标准版独立「语言」设置分组见 [`src/features/settings/LanguageSettings.tsx`](../../src/features/settings/LanguageSettings.tsx)（挂载于 [`Settings.tsx`](../../src/features/settings/Settings.tsx) `#settings-language`），TV 设置页见 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx)，方案 A 底部浮岛快捷切换器见 [`src/shared/ui/QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx)；Rust 持久化、校验与下载见 [`src-tauri/src/i18n_packs/mod.rs`](../../src-tauri/src/i18n_packs/mod.rs)、[`commands.rs`](../../src-tauri/src/i18n_packs/commands.rs)、[`store.rs`](../../src-tauri/src/i18n_packs/store.rs)、[`net.rs`](../../src-tauri/src/i18n_packs/net.rs)、[`schema.rs`](../../src-tauri/src/i18n_packs/schema.rs) 与 [`verify.rs`](../../src-tauri/src/i18n_packs/verify.rs)，暴露 5 个 Tauri IPC 命令（`i18n_fetch_registry`、`i18n_download_pack`、`i18n_list_installed`、`i18n_read_pack`、`i18n_remove_pack`）与下载进度事件 `i18n:download-progress`（前端封装见 [`src/shared/api/api.ts`](../../src/shared/api/api.ts)）；源键与语言包静态门禁见 [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs) 与 [`scripts/check-i18n-packs.mjs`](../../scripts/check-i18n-packs.mjs)，浏览器内置切换与社区包下载／持久化回归见 [`scripts/test-i18n.mjs`](../../scripts/test-i18n.mjs)。
 - 内容偏好：[`src/shared/model/contentPreferences.ts`](../../src/shared/model/contentPreferences.ts) 的
   `CONTENT_PREFERENCES_KEY`、`MAX_BLOCKED_TAGS`、`MAX_TAG_LENGTH`、`normalizeTag()`、
@@ -81,6 +82,7 @@
 | `hghubx_hot_tags_cache_v1` | — | 搜索页热门标签本地缓存（`SearchTags.tsx`） |
 | `hghubx_tag_hint_dismissed_v1` | — | Feed 标签引导提示条已关闭标记（`useTagHint.ts`） |
 | `hghubx_update_dismissed_v1` | — | 应用更新浮窗「此版忽略」／「忽略」记录的版本标识（`tag` 或 `latest`，经 `readDismissedUpdateTag()`／`writeDismissedUpdateTag()` 读写；仅抑制同版本浮窗，不隐藏红点与设置页更新入口；清缓存保留不删） |
+| `hghubx_lan_bg_sync_v1` | — | 局域网互联「允许已配对设备随时连接」后台监听开关本地偏好（经 `readLanBgSync()`／`writeLanBgSync()` 读写，默认关闭，与 Rust `lan_peers.json` 的 `allow_background` 保持同步；清缓存保留不删） |
 | `CONTENT_PREFERENCES_KEY` | — | 屏蔽标签、暂停过滤、隐藏无标签内容 |
 | `ACCOUNT_KEY` | — | 按 `[origin, user.id]` 分桶的账号本地副本 |
 | `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | 登录/注册成功时保存的 `{username, password, userId, origin}`，仅用于同账号 401 后的静默重登；无归属的旧值不用于重登 |
@@ -90,7 +92,7 @@
 或控件自己通过手势触发的反馈不会重复叠加，避免列表上下滑、底栏轻触和长按作者时误震。
 
 应用数据目录还保存 `session.json`（会话）、`line.json`（v2 线路）、`proxy.json`（代理）、
-`security.json`（严格模式）、`cache.json`（缓存上限档位，默认 `128` MB，`0` 表示无上限）、可选的 `playback-diagnostics.json`（诊断开关与总日志上限 `limitMb`，可选 `4 MB`/`8 MB`/`16 MB`/`32 MB`/`无上限`，默认 `4` MB，`0` 表示无上限）、官方可下载语言包目录 `i18n/v2/`（含 `packs/<locale>.json`、`installed.json` 与 `registry-cache.json`，与旧版 v1 磁盘存储完全隔离，由 `i18n_packs::bind()` 绑定，写入统一经同目录 `.tmp.<seq>` → `sync_all()` → `rename` 原子落盘，读取必须经 `installed.json` 的 `fileSha256` 及 v2 语义键 Schema 复核并免疫 `cache_clear`），以及视频源与 TV 同步数据 `sources/`、`lan_peers.json`（详见 [source-plugins.md](source-plugins.md)）；它们由 Rust
+`security.json`（严格模式）、`cache.json`（缓存上限档位，默认 `128` MB，`0` 表示无上限）、可选的 `playback-diagnostics.json`（诊断开关与总日志上限 `limitMb`，可选 `4 MB`/`8 MB`/`16 MB`/`32 MB`/`无上限`，默认 `4` MB，`0` 表示无上限）、官方可下载语言包目录 `i18n/v2/`（含 `packs/<locale>.json`、`installed.json` 与 `registry-cache.json`，与旧版 v1 磁盘存储完全隔离，由 `i18n_packs::bind()` 绑定，写入统一经同目录 `.tmp.<seq>` → `sync_all()` → `rename` 原子落盘，读取必须经 `installed.json` 的 `fileSha256` 及 v2 语义键 Schema 复核并免疫 `cache_clear`），以及视频源与局域网互联持久化数据 `sources/`、`lan_peers.json`（v2 以向后兼容的 `#[serde(default)]` 追加本机 `device_name`/`allow_background` 及对端 `protocol_version`/`peer_kind`/`peer_edition` 字段，`pair_key` 在 `Debug` 中脱敏且校验使用 `ring::constant_time`，Unix 平台以 `0600` 权限原子落盘，详见 [source-plugins.md](source-plugins.md)）；它们由 Rust
 对应的 `bind()`/`set()` 管理，不经过 `localStorage`。
 
 1. `readStorage(key)` 先读新键。新键存在时尝试删除对应旧键；删除失败只留到下次启动重试，不影响
@@ -138,7 +140,7 @@
   手机从底部 `Sheet` 展开，桌面使用锚定视口的 Portal 浮层列表（支持键盘 `aria-activedescendant` 导航）。选项标记当前值，返回或取消不会改值。筛选即时生效，编辑分组只更新草稿，
   点「保存」才写入。宽屏桌面设置页在「视频源」面板内直接内嵌 `SourceManager`，单条源移除前弹出 `ConfirmDialog` 二次确认（移除当前正在使用的源时明确警示），移动端卡片 `···` 操作菜单改由嵌套底部操作 `Sheet` 承载（`>=44px` 行高）。每个源最多属于一个组，
   删除分组只解除归属，不删除源、置顶或备注。置顶、备注和分组在同一源更新、回滚或移除后重新导入时保留，
-  不上传账号，不随视频源推送到 TV。更新读取当前值并在写入成功后更新界面；读写失败保留原数据并提示。
+  不上传账号，仅在标准版之间经局域网互联显式勾选「视频源分组与备注」时按源合并同步（不同步到 TV）。更新读取当前值并在写入成功后更新界面；读写失败保留原数据并提示。
 - 视频源检测：[`useSourceChecks.ts`](../../src/features/settings/useSourceChecks.ts) 在标准版面板打开后读取最近结果，
   单次或批次结束时保存完成项。源的版本或安装时间改变后不展示旧结果。只保存结果、计数与归一化失败原因/`reasonCode`（兼容仅有 `reason` 的旧快照），不保存检测地址、
   上游原始错误或样本标题，不同步到其他设备；读写失败时保留本次内存结果并提示。
@@ -166,7 +168,12 @@
 - 选择性删除历史：`removeHistory(ids)` 取消定时上传并等待当前同步/上传结束 → 读取远端历史，把选中
   `video_id` 映射为删除接口所需的行 `id` 并分批删除 → 过滤本地选中记录及其 dirty/local 标记；
   未选中的 dirty history 恢复定时上传，失败保留本地快照，账号切换丢弃旧结果。
-- 清缓存：媒体内存缓存 → `clearFavoriteSnapshots()` 清空收藏详情快照 → 平台缓存报告；不改账号、收藏列表、历史、会话、线路、代理、主题、`hghubx_locale`、`hghubx_locale_bar_dismissed_v1`、`hghubx_update_dismissed_v1` 或 `<app_data_dir>/i18n/v2/` 已安装语言包与目录缓存。
+- 清缓存：媒体内存缓存 → `clearFavoriteSnapshots()` 清空收藏详情快照 → 平台缓存报告；不改账号、收藏列表、历史、会话、线路、代理、主题、`hghubx_locale`、`hghubx_locale_bar_dismissed_v1`、`hghubx_update_dismissed_v1`、`hghubx_lan_bg_sync_v1`、`lan_peers.json` 或 `<app_data_dir>/i18n/v2/` 已安装语言包与目录缓存。
+- 跨端局域网分源合并（[`src/shared/lan/merge.ts`](../../src/shared/lan/merge.ts)）：
+  - **按 `sourceId` 严格隔离**：导出与合并均以 `libraries: Record<sourceId, LanSourceLibraryBucket>` 分桶进行，非当前激活源直接写回各自隔离的游客桶，不跨源串写数字 ID；当前激活源处于已登录态时强制核验 `accountScope` 与 `generation`，并将新增收藏／历史写入对应账号桶。
+  - **`favoritesKnown` 守卫（不变量 1）**：已登录且 `!accountSync.favoritesKnown` 时，导出只发 `{ favoritesKnown: false, favs: [], postFavs: [] }`（仅同步观看历史）；合并端收到 `favoritesKnown: false` 的对端分桶时，绝不改动本地收藏或覆盖已知态。
+  - **观看历史 `t = 0` 续播保护**：`mergeHistoryEntry` 在两条同视频记录时间差 `<= 5 分钟` 且一方已播至正秒数、另一方 `t === 0` 时保留非零续播进度；其余情况按时间戳 `at`（再按 `ep`/`t`/`dur` 决胜）合并，单源上限 5000 条。
+  - **标签只合并、不覆盖布尔开关**：`mergeContentTagLists` 与 `mergeContentPreferences` 默认只对 `blockedTags`（上限 200）与 `pinnedTags`（上限 24）做归一化去重并集，不覆盖本机的 `paused` 与 `hideUntagged` 开关。
 - 官方可下载语言包：首启／协议页零网络请求，默认内置 `zh-CN`、`zh-TW` 与 `en` 离线秒切（仅当 `hghubx_locale` 存有缺失的非内置社区语言且已同意协议时，先无阻塞渲染 `zh-CN` 并静默尝试单次后台下载恢复，失败保留 `missingSavedLocale` 供方案 A 胶囊一键补全）；仅在打开方案 A 底部胶囊或展开设置页独立「语言」分组时懒加载 `i18n_fetch_registry`（300 秒本地缓存、自动过滤内置语言；无缓存失败置 `registryStatus="error"`，有缓存失败返回 `stale: true`）；下载经 `i18n_download_pack`（派发 `i18n:download-progress`：`connecting → downloading → verifying → saving → ready/error`，遇 404 自动强刷一次目录重试）校验 `fileSha256` 与 `hghubx-i18n-pack/v2` Schema 并原子写入 `<app_data_dir>/i18n/v2/packs/<locale>.json` 及 `installed.json`，随后按单调 `switchGeneration` 校验通过才调用 `i18n_read_pack` 生效并持久化 `hghubx_locale`；前端与 `removeLocalePack` 拒绝卸载 `zh-CN`/`zh-TW`/`en` 内置语言，移除已下载社区语言包前先经 `ConfirmDialog` 二次确认，卸载当前已下载社区语言时自动切回 `zh-CN`。
 - TV 启动 PIN：设置模态按 `verify → enter → confirm` 推进（`setup` 直接从 `enter` 开始）；
   凑满 4 位时 `appendDigit` 同步清空输入缓冲并回调 `onComplete`，confirm 与 draft 不一致时清
@@ -204,6 +211,7 @@
 
 ```sh
 node scripts/test-storage-migration.mjs
+node scripts/test-lan-sync-merge.mjs
 node scripts/check-i18n.mjs
 node scripts/check-i18n-packs.mjs --no-summary
 node scripts/test-i18n.mjs
