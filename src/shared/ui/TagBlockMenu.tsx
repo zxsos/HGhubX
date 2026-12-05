@@ -1,9 +1,9 @@
 import { useEffect, useId, useState } from "react";
 import { isMobile } from "../api/api";
 import { MAX_BLOCKED_TAGS, MAX_TAG_LENGTH, normalizeTag, useContentPreferences } from "../model/contentPreferences";
-import { ICheck, IClose } from "./icons";
+import { ICheck } from "./icons";
 import { Button } from "./ios/controls";
-import { Modal, Sheet } from "./ui";
+import { DialogHeader, Modal, Sheet } from "./ui";
 import "../../styles/content-preferences.css";
 import { tr } from "../i18n";
 
@@ -36,12 +36,12 @@ export function TagBlockMenu({ open, tags, initialSelected, onClose, onSettings 
   const validSelected = selected.filter(tag => !isTagBlocked(tag) && tag.trim().length <= MAX_TAG_LENGTH).slice(0, capacity);
   const visibleOptions = expanded ? options : options.slice(0, 4);
   const content = <div className="content-tag-menu" data-expanded={expanded}>
-    <header className="content-tag-menu-header">
-      <div className="min-w-0">
-        <h2 className="text-[18px] font-bold text-on">{tr("posts.notInterested")}</h2>
-      </div>
-      <Button aria-label={tr("shared.closeNotInterested")} className="ios-icon-button" onClick={onClose}><IClose size={18} /></Button>
-    </header>
+    <DialogHeader
+      title={tr("posts.notInterested")}
+      onClose={onClose}
+      closeLabel={tr("shared.closeNotInterested")}
+      className={isMobile ? "content-tag-menu-header" : undefined}
+    />
     <div className="content-tag-menu-body" data-tag-menu-scroll>
       {preferences.paused && <p role="status" className="content-preference-note mb-2">{tr("shared.blockingIsPausedChangesAreSaved")}</p>}
       {options.length ? <div id={optionsId} className="content-tag-options" role="group" aria-label={tr("shared.selectTagsToBlock2")}>

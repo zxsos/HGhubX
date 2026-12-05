@@ -7,7 +7,7 @@ import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, formatAssetSize, us
 import { useStore } from "../../shared/model/store";
 import { ICheck, IInfo, ILink, ILockF, IRefresh, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
-import { Modal } from "../../shared/ui/ui";
+import { DialogHeader, Modal } from "../../shared/ui/ui";
 import ReleaseNotes from "./ReleaseNotes";
 import "./update-about.css";
 
@@ -341,9 +341,23 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
     : androidSupported ? (cached ? tr("tv.installDownloadedUpdate") : tr("update.downloadAndInstall"))
     : tr("update.download2");
 
+  const busy = Boolean(action || checking);
+
   return (
-    <Modal label={tr("update.newVersionAvailable")} open onClose={() => { if (!action && !checking) onClose(); }} width={440}>
+    <Modal
+      label={tr("update.newVersionAvailable")}
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      width={520}
+      dismissible={!busy}
+    >
       <div className="hg-upd-dialog">
+        <DialogHeader
+          title={tr("update.newVersionAvailable")}
+          onClose={() => { if (!busy) onClose(); }}
+          closeDisabled={busy}
+          closeTitle={busy ? tr("update.downloadingCloseDisabled") : undefined}
+        />
         <header className="hg-upd-hero">
           <div className="hg-upd-hero-left">
             <div className="hg-upd-hero-logo">
@@ -354,7 +368,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                 <span className="hg-upd-ver-badge hg-upd-tnum">v{info.latest}</span>
                 <span className="hg-upd-ver-current hg-upd-tnum">{tr("update.currentV", info.current)}</span>
               </div>
-              <h2 className="hg-upd-hero-title">{tr("update.newVersionAvailable")}</h2>
+              <div className="hg-upd-hero-title">HGhubX</div>
             </div>
           </div>
           {(publishedDate || sizeLabel) && (
@@ -407,6 +421,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
                   : <div className="hg-upd-track-fill is-active" style={{ width: `${determinatePct ?? 0}%` }} />}
               </div>
               <StepRail step1={activeSteps[0]} step2={activeSteps[1]} step3={activeSteps[2]} />
+              <p className="hg-upd-lock-note">{tr("update.downloadingCloseDisabled")}</p>
             </section>
           ) : isSuccessResult ? (
             <section className="hg-upd-dash is-done" role="status" aria-live="polite">

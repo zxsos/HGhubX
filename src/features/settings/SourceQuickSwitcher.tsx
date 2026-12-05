@@ -3,7 +3,7 @@ import { api, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Input, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { Modal, Sheet } from "../../shared/ui/ui";
+import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, IClose, ILink, IPin, ISearch } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
@@ -167,13 +167,13 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   };
 
   const content = (
-    <div className="p-4 space-y-3" data-source-quick-switcher>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[16px] font-bold text-on">{tr("common.switchSource")}</h2>
-        <Button className="ios-icon-button" aria-label={tr("common.close")} disabled={!!busyId} onClick={handleClose}>
-          <IClose size={16} />
-        </Button>
-      </div>
+    <div className="flex flex-col min-h-0" data-source-quick-switcher>
+      <DialogHeader
+        title={tr("common.switchSource")}
+        onClose={handleClose}
+        closeDisabled={!!busyId}
+      />
+      <div className="p-4 space-y-3">
 
       {loading && !state ? (
         <div className="flex justify-center py-6"><Loader /></div>
@@ -220,7 +220,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                 <div
                   role="group"
                   aria-label={tr("settings.filterByGroup")}
-                  className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                  className={isMobile ? "flex items-center gap-1.5 overflow-x-auto pb-0.5" : "flex flex-wrap items-center gap-1.5"}
                 >
                   <Button
                     type="button"
@@ -236,7 +236,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                       type="button"
                       aria-pressed={activeGroupFilter === group.id}
                       onClick={() => setGroupFilter(group.id)}
-                      className="ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap max-w-[160px] truncate"
+                      className="ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap max-w-[180px] truncate"
                     >
                       {group.name}
                     </Button>
@@ -349,12 +349,13 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
           <span>{tr("common.manageSources")}</span>
         </Button>
       </div>
+      </div>
     </div>
   );
 
   return isMobile ? (
-    <Sheet open={open} onClose={handleClose} label={tr("common.switchSource")}>{content}</Sheet>
+    <Sheet open={open} onClose={handleClose} label={tr("common.switchSource")} dismissible={!busyId}>{content}</Sheet>
   ) : (
-    <Modal open={open} onClose={handleClose} label={tr("common.switchSource")} width={460}>{content}</Modal>
+    <Modal open={open} onClose={handleClose} label={tr("common.switchSource")} width={520} dismissible={!busyId}>{content}</Modal>
   );
 }
