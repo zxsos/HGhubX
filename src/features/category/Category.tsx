@@ -215,7 +215,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 onClick={() => push({ kind: "topics" })} />
             )}
             {capabilities.catalog.tags && capabilities.catalog.authors ? (
-              <div className="ios-compact-collection-group grid min-w-0 h-full grid-cols-2 gap-2">
+              <div className="ios-compact-collection-group min-w-0 h-full">
                 <CompactCollectionLink icon={<ITag size={15} />} title={tr("common.tags")}
                   onClick={() => push({ kind: "tags" })} />
                 <CompactCollectionLink icon={<IUser size={15} />} title={tr("authors.authors")}

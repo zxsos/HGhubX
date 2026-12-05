@@ -147,6 +147,11 @@
   color: var(--p-on-pc);
 }
 
+html.theme-light .hg-lang-item.is-active .hg-lang-index {
+  background: color-mix(in srgb, var(--p-accent) 12%, transparent);
+  color: #6b211b;
+}
+
 .hg-lang-info {
   flex: 1;
   min-width: 0;

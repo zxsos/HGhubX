@@ -21,5 +21,5 @@ export function CollectionLink({ icon, title, className, ...props }: CollectionL
 }
 
 export function CollectionLinks({ children, className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div {...props} className={cn("ios-collection-links grid grid-cols-2 gap-2.5 min-w-0", className)}>{children}</div>;
+  return <div {...props} className={cn("ios-collection-links min-w-0", className)}>{children}</div>;
 }

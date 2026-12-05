@@ -735,7 +735,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                 className="w-full h-20 p-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono resize-none"
               />
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-              <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className={`w-full ${isMobile ? "min-h-11" : "min-h-10"} px-5 text-[13px] font-semibold`}>
+              <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className={`${embedded ? "w-auto min-w-[148px] min-h-9" : `w-full ${isMobile ? "min-h-11" : "min-h-10"}`} px-5 text-[13px] font-semibold`}>
                 {busy ? tr("common.importing") : tr("common.import")}
               </Button>
             </>
