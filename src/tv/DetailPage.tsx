@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { tr, trDynamic } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
@@ -24,6 +24,11 @@ type Props = {
 
 type Loaded = { request: string; content: TvContent; parts: TvPart[] };
 
+function cleanFailure(cause: unknown, fallback: string): string {
+  const raw = failureMessage(cause, fallback).replace(/^Error:\s*/i, "").trim();
+  return raw ? trDynamic(raw) : fallback;
+}
+
 export default function DetailPage({ content, sourceKey, progress, favorite, onFavorite, onPlay, onBack, onMetadata }: Props) {
   const { activeSource } = useTv();
   const preferences = useContentPreferences();
@@ -35,11 +40,13 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const [retry, setRetry] = useState(0);
   const [more, setMore] = useState(false);
   const [synopsis, setSynopsis] = useState(false);
+  const [descOverflows, setDescOverflows] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [favoritePending, setFavoritePending] = useState(false);
   const [demoNotice, setDemoNotice] = useState("");
   const transportEpoch = useRef(0);
   const playBtnRef = useRef<HTMLButtonElement>(null);
+  const descRef = useRef<HTMLParagraphElement>(null);
   const autoFocusedRef = useRef("");
   const key = `${content.kind}:${content.id}`;
   const sourceReady = !!sourceKey.split("@")[0];
@@ -53,7 +60,12 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
     const changed = () => { transportEpoch.current++; setLoaded(null); setMore(false); setSynopsis(false); };
     window.addEventListener("hg:line-changed", changed);
     window.addEventListener("hg:proxy-changed", changed);
-    return () => { window.removeEventListener("hg:line-changed", changed); window.removeEventListener("hg:proxy-changed", changed); };
+    window.addEventListener("hg:source-changed", changed);
+    return () => {
+      window.removeEventListener("hg:line-changed", changed);
+      window.removeEventListener("hg:proxy-changed", changed);
+      window.removeEventListener("hg:source-changed", changed);
+    };
   }, []);
 
   useEffect(() => {
@@ -85,15 +97,41 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
         if (!parts.length) throw new Error(tr("tv.noPlayableVideoSegmentsConfirmedPlease"));
         setLoaded({ request, content: resolved, parts });
       }
-    })().catch(cause => { if (current()) setError(failureMessage(cause, tr("tv.failedToLoadDetailsPleaseRetry"))); });
+    })().catch(cause => { if (current()) setError(cleanFailure(cause, tr("tv.failedToLoadDetailsPleaseRetry"))); });
     return () => { alive = false; };
   }, [request, allowPosts]);
 
+  useLayoutEffect(() => {
+    const el = descRef.current;
+    if (!el || !item.description || blocked) { setDescOverflows(false); return; }
+    const measure = () => {
+      setDescOverflows(el.scrollHeight > el.clientHeight + 2);
+    };
+    measure();
+    const frame = window.requestAnimationFrame(measure);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    } else {
+      window.addEventListener("resize", measure);
+    }
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [item.description, displayed, blocked]);
+
   useEffect(() => { setMore(false); setSynopsis(false); setSelectedTags([]); setDemoNotice(""); }, [key, sourceKey, preferences.revision]);
-  useRemoteScope({ id: `detail:${key}`, priority: 20, onKey: remote => {
-    if (remote === "back") { onBack(); return true; }
-    return false;
-  } });
+  useRemoteScope({
+    id: `detail:${key}`,
+    priority: 20,
+    onKey: remote => {
+      if (remote === "back") { onBack(); return true; }
+      return false;
+    },
+  });
 
   const parts = displayed?.parts ?? [];
   const matchedIndex = progress?.key === key ? parts.findIndex(part => part.id === progress.part) : -1;
@@ -104,6 +142,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const nextPart = finishedCurrent ? parts[matchedIndex + 1] : undefined;
   const resumeSeconds = resumable && !finishedCurrent && progress!.seconds > 0 ? progress!.seconds : 0;
   const firstPart = nextPart ? nextPart.id : resumable ? progress!.part : parts[0]?.id;
+
   useEffect(() => {
     if (!displayed || !firstPart || !allowPlayback || blocked) return;
     if (autoFocusedRef.current === request) return;
@@ -114,58 +153,204 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
       focusElement(playBtnRef.current);
     }
   }, [displayed, firstPart, allowPlayback, blocked, request, key]);
+
   const toggleFavorite = async () => {
-    if (!displayed || favoritePending) return;
+    if ((!displayed && !(blocked && favorite)) || favoritePending) return;
     setFavoritePending(true);
-    try { await onFavorite(item); }
-    catch (cause) { setError(failureMessage(cause, tr("tv.failedToSaveFavoritePleaseRetry"))); }
+    try { await onFavorite(displayed?.content ?? content); }
+    catch (cause) { setError(cleanFailure(cause, tr("tv.failedToSaveFavoritePleaseRetry"))); }
     finally { setFavoritePending(false); }
   };
+
   const partsSummary = parts.length
     ? (content.kind === "post" ? tr("tv.segments", parts.length) : tr("tv.eps", parts.length))
     : displayed ? tr("tv.noPlayableEpisodes") : tr("tv.loadingDetails2");
 
-  return <section className="tv-detail" aria-label={tr("tv.details")}>
-    <div data-tv-region="detail-back"><button data-tv-focus={`detail:${key}:back`} onClick={onBack}>{tr("tv.backToList")}</button></div>
-    {blocked ? <div className="tv-detail-message" role="status"><h1>{tr("account.contentBlocked")}</h1><p>{blocked}</p><p>{tr("tv.youCanAdjustTagPreferencesIn")}</p></div> : <>
-      <div className="tv-detail-hero">
-        <div className={`tv-detail-cover ${content.kind === "post" ? "tv-detail-cover-wide" : ""}`}>
-          {displayed && item.cover ? <TvCoverImg src={item.cover} fallbacks={item.coverFallbacks} alt={tr("tv.cover", item.title)} fallback={<span>{tr("tv.noCover")}</span>} /> : <span>{tr("tv.noCover")}</span>}
-        </div>
-        <div className="tv-detail-copy">
-          <h1>{item.title}</h1>
-          <p className="tv-detail-meta">{item.score ? tr("tv.pts", item.score.toFixed(1), partsSummary) : partsSummary}</p>
-          {item.description && <p className="tv-detail-description">{item.description}</p>}
-          <div className="tv-detail-tags" aria-label={tr("common.tags")}>{displayed?.content.tags.map(tag => <span key={tag}>{tag}</span>)}</div>
-          <div className="tv-detail-actions" data-tv-region="detail-actions">
-            <button ref={playBtnRef} data-tv-initial="" data-tv-focus={`detail:${key}:play`} className="tv-primary" disabled={!firstPart || !allowPlayback} onClick={() => firstPart && allowPlayback && onPlay(item, firstPart, resumeSeconds)}>{!allowPlayback ? tr("feed.playbackUnavailable2") : resumeSeconds > 0 || nextPart ? tr("feed.continueWatching") : resumable && progress!.seconds > 0 ? tr("tv.playAgain") : tr("settings.group.playback")}</button>
-            <button data-tv-focus={`detail:${key}:favorite`} aria-pressed={favorite} disabled={!displayed || favoritePending} onClick={() => void toggleFavorite()}>{favorite ? tr("account.unfavorite") : tr("common.favorites")}</button>
-            {(content.kind === "post" || allowEpisodes) && <button data-tv-focus={`detail:${key}:episodes`} disabled={!parts.length} onClick={() => focusElement(document.querySelector<HTMLButtonElement>(".tv-detail-episodes [data-tv-focus]"))}>{content.kind === "post" ? tr("tv.segments3") : tr("common.episodes")}</button>}
-            {item.description && <button data-tv-focus={`detail:${key}:synopsis`} disabled={!displayed} onClick={() => setSynopsis(true)}>{tr("feed.overview")}</button>}
-            <button data-tv-focus={`detail:${key}:more`} disabled={!displayed || !item.tags.length} onClick={() => { setSelectedTags([]); setMore(true); }}>{tr("common.more")}</button>
-          </div>
-          {!allowPlayback && displayed && demoNotice && (
-            <p className="tv-detail-demo-note" role="status">{demoNotice}</p>
-          )}
-        </div>
+  return (
+    <section className="tv-detail" aria-label={tr("tv.details")}>
+      <div data-tv-region="detail-back">
+        <button className="tv-detail-back" data-tv-focus={`detail:${key}:back`} onClick={onBack}>
+          <svg
+            className="tv-detail-back-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+          <span>{tr("tv.backToList")}</span>
+        </button>
       </div>
-      {error ? <div className="tv-detail-message" role="alert"><p>{error}</p><div data-tv-region="detail-retry"><button data-tv-focus={`detail:${key}:retry`} onClick={() => setRetry(value => value + 1)}>{tr("common.retry")}</button></div></div> : !displayed ? <p role="status">{tr("tv.loadingDetails")}</p> : null}
-      {!!parts.length && (content.kind === "post" || allowEpisodes) && <div className="tv-detail-episodes"><h2>{content.kind === "post" ? tr("posts.videoParts") : tr("tv.episodes")}</h2><div className="tv-detail-episode-grid" data-tv-region="detail-episodes" data-tv-columns="5">
-        {parts.map(part => {
-          const partResume = progress?.key === key && progress.part === part.id
-            && !(part.duration && part.duration > 0 && progress.seconds >= Math.max(1, part.duration - 3))
-            ? progress.seconds : 0;
-          return <button key={part.id} data-tv-focus={`detail:${key}:part:${part.id}`} title={part.label} aria-disabled={!allowPlayback || undefined} className={!allowPlayback ? "tv-episode-disabled" : undefined} onClick={() => { if (!allowPlayback) { setDemoNotice(tr("feed.playbackUnavailable2")); return; } onPlay(item, part.id, partResume); }}><span>{part.label}</span>{resumable && progress!.part === part.id ? <small>{tr("tv.lastWatched")}</small> : null}</button>;
-        })}
-      </div></div>}
-    </>}
-    {synopsis && !blocked && item.description && <TvModal id={`detail-synopsis:${key}`} title={tr("feed.overview")} onClose={() => setSynopsis(false)}>
-      <div data-tv-focus="detail-synopsis-text" data-tv-scroll tabIndex={0} className="tv-agreement-review tv-detail-synopsis">{item.description}</div>
-    </TvModal>}
-    {more && !blocked && <TvModal id={`detail-tags:${key}`} title={tr("common.blockedTags")} onClose={() => setMore(false)}>
-      <p>{tr("tv.selectTagsFromThisTitleTo")}</p>
-      <div data-tv-region="detail-tag-options" data-tv-columns="3" className="tv-detail-tag-grid">{item.tags.map(tag => <button key={tag} data-tv-focus={`block:${tag}`} aria-pressed={selectedTags.includes(tag)} onClick={() => setSelectedTags(previous => previous.includes(tag) ? previous.filter(value => value !== tag) : [...previous, tag])}>{selectedTags.includes(tag) ? tr("tv.selected", tag) : tag}</button>)}</div>
-      <div data-tv-region="detail-tag-confirm"><button data-tv-focus="block-confirm" disabled={!selectedTags.length} onClick={() => { preferences.blockTags(selectedTags); setMore(false); }}>{tr("shared.blockSelectedTags")}</button><button data-tv-focus="block-cancel" onClick={() => setMore(false)}>{tr("common.cancel")}</button></div>
-    </TvModal>}
-  </section>;
+      {blocked ? (
+        <div className="tv-detail-message">
+          <h1>{tr("account.contentBlocked")}</h1>
+          <p role="status">{blocked}</p>
+          <p>{tr("tv.youCanAdjustTagPreferencesIn")}</p>
+          {favorite && (
+            <div className="tv-detail-actions" data-tv-region="detail-blocked-actions">
+              <button
+                data-tv-focus={`detail:${key}:blocked-unfavorite`}
+                disabled={favoritePending}
+                onClick={() => void toggleFavorite()}
+              >
+                {tr("account.unfavorite")}
+              </button>
+            </div>
+          )}
+          {error && <p role="alert">{error}</p>}
+        </div>
+      ) : (
+        <>
+          <div className="tv-detail-hero">
+            <div className={`tv-detail-cover ${content.kind === "post" ? "tv-detail-cover-wide" : ""}`}>
+              {displayed && item.cover ? (
+                <TvCoverImg
+                  src={item.cover}
+                  fallbacks={item.coverFallbacks}
+                  alt={tr("tv.cover", item.title)}
+                  fallback={<span>{tr("tv.noCover")}</span>}
+                />
+              ) : (
+                <span>{tr("tv.noCover")}</span>
+              )}
+            </div>
+            <div className="tv-detail-copy">
+              <h1>{item.title}</h1>
+              <p className="tv-detail-meta">
+                {item.score ? tr("tv.pts", item.score.toFixed(1), partsSummary) : partsSummary}
+              </p>
+              {item.description && (
+                <p ref={descRef} className="tv-detail-description">{item.description}</p>
+              )}
+              <div className="tv-detail-tags" aria-label={tr("common.tags")}>
+                {displayed?.content.tags.map(tag => <span key={tag}>{tag}</span>)}
+              </div>
+              <div className="tv-detail-actions" data-tv-region="detail-actions">
+                <button
+                  ref={playBtnRef}
+                  data-tv-initial=""
+                  data-tv-focus={`detail:${key}:play`}
+                  className="tv-primary"
+                  disabled={!firstPart || !allowPlayback}
+                  onClick={() => firstPart && allowPlayback && onPlay(item, firstPart, resumeSeconds)}
+                >
+                  {!allowPlayback
+                    ? tr("feed.playbackUnavailable2")
+                    : resumeSeconds > 0 || nextPart
+                      ? tr("feed.continueWatching")
+                      : resumable && progress!.seconds > 0
+                        ? tr("tv.playAgain")
+                        : tr("common.play")}
+                </button>
+                <button
+                  data-tv-focus={`detail:${key}:favorite`}
+                  aria-pressed={favorite}
+                  disabled={!displayed || favoritePending}
+                  onClick={() => void toggleFavorite()}
+                >
+                  {favorite ? tr("account.unfavorite") : tr("common.favorite")}
+                </button>
+                {displayed && item.description && descOverflows && (
+                  <button data-tv-focus={`detail:${key}:synopsis`} onClick={() => setSynopsis(true)}>
+                    {tr("tv.fullIntro")}
+                  </button>
+                )}
+                <button
+                  data-tv-focus={`detail:${key}:more`}
+                  disabled={!displayed || !item.tags.length}
+                  onClick={() => { setSelectedTags([]); setMore(true); }}
+                >
+                  {tr("common.blockedTags")}
+                </button>
+              </div>
+              {!allowPlayback && displayed && demoNotice && (
+                <p className="tv-detail-demo-note" role="status">{demoNotice}</p>
+              )}
+            </div>
+          </div>
+          {error ? (
+            <div className="tv-detail-message" role="alert">
+              <p>{error}</p>
+              <div data-tv-region="detail-retry">
+                <button data-tv-focus={`detail:${key}:retry`} onClick={() => setRetry(value => value + 1)}>
+                  {tr("common.retry")}
+                </button>
+              </div>
+            </div>
+          ) : !displayed ? (
+            <p role="status">{tr("tv.loadingDetails")}</p>
+          ) : null}
+          {!!parts.length && (content.kind === "post" || allowEpisodes) && (
+            <div className="tv-detail-episodes">
+              <h2>{content.kind === "post" ? tr("posts.videoParts") : tr("tv.episodes")}</h2>
+              <div className="tv-detail-episode-grid" data-tv-region="detail-episodes" data-tv-columns="5">
+                {parts.map(part => {
+                  const partResume = progress?.key === key && progress.part === part.id
+                    && !(part.duration && part.duration > 0 && progress.seconds >= Math.max(1, part.duration - 3))
+                    ? progress.seconds
+                    : 0;
+                  return (
+                    <button
+                      key={part.id}
+                      data-tv-focus={`detail:${key}:part:${part.id}`}
+                      title={part.label}
+                      aria-disabled={!allowPlayback || undefined}
+                      className={!allowPlayback ? "tv-episode-disabled" : undefined}
+                      onClick={() => {
+                        if (!allowPlayback) { setDemoNotice(tr("feed.playbackUnavailable2")); return; }
+                        onPlay(item, part.id, partResume);
+                      }}
+                    >
+                      <span>{part.label}</span>
+                      {resumable && progress!.part === part.id ? <small>{tr("tv.lastWatched")}</small> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {synopsis && !blocked && item.description && (
+        <TvModal id={`detail-synopsis:${key}`} title={tr("tv.fullIntro")} onClose={() => setSynopsis(false)}>
+          <div data-tv-focus="detail-synopsis-text" data-tv-scroll tabIndex={0} className="tv-agreement-review tv-detail-synopsis">
+            {item.description}
+          </div>
+        </TvModal>
+      )}
+      {more && !blocked && (
+        <TvModal id={`detail-tags:${key}`} title={tr("common.blockedTags")} onClose={() => setMore(false)}>
+          <p>{tr("tv.selectTagsFromThisTitleTo")}</p>
+          <div data-tv-region="detail-tag-options" data-tv-columns="3" className="tv-detail-tag-grid">
+            {item.tags.map(tag => (
+              <button
+                key={tag}
+                data-tv-focus={`block:${tag}`}
+                aria-pressed={selectedTags.includes(tag)}
+                onClick={() => setSelectedTags(previous => previous.includes(tag) ? previous.filter(value => value !== tag) : [...previous, tag])}
+              >
+                {selectedTags.includes(tag) ? tr("tv.selected", tag) : tag}
+              </button>
+            ))}
+          </div>
+          <div data-tv-region="detail-tag-confirm">
+            <button
+              data-tv-focus="block-confirm"
+              disabled={!selectedTags.length}
+              onClick={() => { preferences.blockTags(selectedTags); setMore(false); }}
+            >
+              {tr("shared.blockSelectedTags")}
+            </button>
+            <button data-tv-focus="block-cancel" onClick={() => setMore(false)}>
+              {tr("common.cancel")}
+            </button>
+          </div>
+        </TvModal>
+      )}
+    </section>
+  );
 }

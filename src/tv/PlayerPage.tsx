@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, fmtTime } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { tr, trDynamic } from "../shared/i18n";
 import VideoSurface, { type VideoHandle } from "../features/playback/VideoSurface";
 import { formatNetSpeed, useMediaSpeed } from "../features/playback/BufferingIndicator";
 import { preheatHlsStart, rememberAttemptedKey, shouldPreheatNext } from "../features/playback/nextEpisodePreheat";
@@ -37,9 +37,92 @@ type Props = {
 
 type Prepared = { request: string; content: TvContent; parts: TvPart[]; streams: TvStreams; serial: number; transportEpoch: number };
 type Clock = { key: string; content: TvContent; part: string; seconds: number; duration: number; ready: boolean };
+
+const PLAYER_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
 const finiteSeconds = (value: number | undefined) => Number.isFinite(value) ? Math.max(0, value || 0) : 0;
 
-export default function PlayerPage({ content, sourceKey, preferDirect = false, part: initialPart, resumeSeconds = 0, favorite, rate: initialRate = 1, quality: initialQuality = "main", autoNext = true, skipIntroSecs = 0, skipOutroSecs = 0, onFavorite, onProgress, onBack, onMetadata, onPartChange, onPreferencesChange }: Props) {
+function cleanFailure(cause: unknown, fallback: string): string {
+  const raw = failureMessage(cause, fallback).replace(/^Error:\s*/i, "").trim();
+  return raw ? trDynamic(raw) : fallback;
+}
+
+function IconPlay() {
+  return (
+    <svg className="tv-player-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polygon points="7 5 19 12 7 19 7 5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function IconPause() {
+  return (
+    <svg className="tv-player-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="8" y1="5" x2="8" y2="19" />
+      <line x1="16" y1="5" x2="16" y2="19" />
+    </svg>
+  );
+}
+
+function IconNext() {
+  return (
+    <svg className="tv-player-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polygon points="5 5 15 12 5 19 5 5" fill="currentColor" stroke="none" />
+      <line x1="19" y1="5" x2="19" y2="19" strokeWidth="2.2" />
+    </svg>
+  );
+}
+
+function IconEpisodes() {
+  return (
+    <svg className="tv-player-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="8" y1="6" x2="20" y2="6" />
+      <line x1="8" y1="12" x2="20" y2="12" />
+      <line x1="8" y1="18" x2="20" y2="18" />
+      <circle cx="4" cy="6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function IconOptions() {
+  return (
+    <svg className="tv-player-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <circle cx="9" cy="7" r="2" fill="currentColor" />
+      <line x1="4" y1="17" x2="20" y2="17" />
+      <circle cx="15" cy="17" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function IconBack() {
+  return (
+    <svg className="tv-player-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15 18l-6-6 6-6" />
+    </svg>
+  );
+}
+
+export default function PlayerPage({
+  content,
+  sourceKey,
+  preferDirect = false,
+  part: initialPart,
+  resumeSeconds = 0,
+  favorite,
+  rate: initialRate = 1,
+  quality: initialQuality = "main",
+  autoNext = true,
+  skipIntroSecs = 0,
+  skipOutroSecs = 0,
+  onFavorite,
+  onProgress,
+  onBack,
+  onMetadata,
+  onPartChange,
+  onPreferencesChange,
+}: Props) {
   const preferences = useContentPreferences();
   const { pictureEnhancement } = usePlaybackPreferences();
   const key = `${content.kind}:${content.id}`;
@@ -59,6 +142,8 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
   const [controls, setControls] = useState(true);
   const [activity, setActivity] = useState(0);
   const [seek, setSeek] = useState<number | null>(null);
+  const [progressFocused, setProgressFocused] = useState(false);
+  const [seekHintDismissed, setSeekHintDismissed] = useState(false);
   const [modal, setModal] = useState<"parts" | "options" | "ended" | null>(null);
   const [rate, setRate] = useState(initialRate);
   const [quality, setQuality] = useState<Quality>(initialQuality);
@@ -75,6 +160,8 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
   const pendingNotice = useRef("");
   const pendingRestore = useRef(finiteSeconds(resumeSeconds));
   const clock = useRef<Clock>({ key, content, part: initialPart, seconds: finiteSeconds(resumeSeconds), duration: 0, ready: false });
+  const controlsRef = useRef(controls); controlsRef.current = controls;
+  const outroCountdownRef = useRef(outroCountdown); outroCountdownRef.current = outroCountdown;
   const lastSaved = useRef(0);
   const prefetched = useRef(new Map<string, { streams: TvStreams; at: number }>());
   const preheated = useRef(new Set<string>());
@@ -98,17 +185,25 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     lastSaved.current = Date.now();
     try {
       Promise.resolve(latest.current.onProgress(progress)).then(() => { if (mounted.current) setSaveError(""); }).catch(cause => {
-        if (mounted.current) setSaveError(failureMessage(cause, tr("tv.failedToSaveWatchProgressPlease")));
+        if (mounted.current) setSaveError(cleanFailure(cause, tr("tv.failedToSaveWatchProgressPlease")));
       });
-    } catch (cause) { if (mounted.current) setSaveError(failureMessage(cause, tr("tv.failedToSaveWatchProgressPlease"))); }
+    } catch (cause) { if (mounted.current) setSaveError(cleanFailure(cause, tr("tv.failedToSaveWatchProgressPlease"))); }
   };
   const persistRef = useRef(persist); persistRef.current = persist;
   const currentSession = (token: string) => mounted.current && !!token && token === latest.current.session && !!loaded && loaded.transportEpoch === transportEpoch.current && !latest.current.blocked && !preferences.blockReason(loaded.content.tags);
-  const interact = () => { setControls(true); setActivity(value => value + 1); };
+  const interact = () => {
+    setTime(clock.current.seconds);
+    setControls(true);
+    setActivity(value => value + 1);
+  };
   const showControls = () => {
     interact();
     window.requestAnimationFrame(() => focusElement(document.querySelector<HTMLButtonElement>('[data-tv-focus="player:play"]')));
   };
+
+  useEffect(() => {
+    if (controls) setTime(clock.current.seconds);
+  }, [controls]);
 
   useEffect(() => {
     mounted.current = true;
@@ -125,6 +220,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     window.addEventListener("pagehide", pagehide);
     window.addEventListener("hg:line-changed", sourceChanged);
     window.addEventListener("hg:proxy-changed", sourceChanged);
+    window.addEventListener("hg:source-changed", sourceChanged);
     const timer = window.setInterval(() => { if (!document.hidden) persistRef.current(); }, 5000);
     return () => {
       cancelPreheat(); persistRef.current(); mounted.current = false;
@@ -132,6 +228,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
       window.removeEventListener("pagehide", pagehide);
       window.removeEventListener("hg:line-changed", sourceChanged);
       window.removeEventListener("hg:proxy-changed", sourceChanged);
+      window.removeEventListener("hg:source-changed", sourceChanged);
       window.clearInterval(timer);
     };
   }, []);
@@ -180,7 +277,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
       clock.current.content = resolved;
       setPrepared({ request, content: resolved, parts, streams, serial: ++serial.current, transportEpoch: transport });
     })().catch(cause => {
-      if (current()) { setError(failureMessage(cause, tr("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); }
+      if (current()) { setError(cleanFailure(cause, tr("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); }
     });
     return () => { alive = false; };
   }, [request]);
@@ -221,6 +318,25 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     return () => window.clearTimeout(timer);
   }, [fallbackNotice]);
 
+  useEffect(() => {
+    if (!error || blocked) return;
+    const frame = window.requestAnimationFrame(() => {
+      focusElement(document.querySelector<HTMLButtonElement>('[data-tv-focus="player:retry"]'));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [error, blocked]);
+
+  const outroActive = outroCountdown !== null && outroCountdown > 0 && !error;
+  useEffect(() => {
+    if (!outroActive || controls || modal || blocked) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.closest('[data-tv-region="player-outro-skip"]')) return;
+    const frame = window.requestAnimationFrame(() => {
+      focusElement(document.querySelector<HTMLButtonElement>('[data-tv-focus="player:outro-cancel"]'));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [outroActive, controls, modal, blocked]);
+
   const changePart = (next: string) => {
     if (!loaded?.parts.some(candidate => candidate.id === next) || next === part) return;
     persist(); wanted.current = true; setPart(next); setModal(null); setSeek(null); interact();
@@ -242,7 +358,8 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
   const previewSeek = (delta: number) => {
     interact();
     if (!duration || !loaded || blocked) return;
-    setSeek(previous => Math.max(0, Math.min(Math.max(0, duration - .15), (previous ?? time) + delta)));
+    setSeekHintDismissed(false);
+    setSeek(previous => Math.max(0, Math.min(Math.max(0, duration - .15), (previous ?? clock.current.seconds) + delta)));
   };
   const commitSeek = () => {
     if (seek === null) return;
@@ -299,9 +416,9 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     setPreferenceError("");
     try {
       Promise.resolve(latest.current.onPreferencesChange?.(next)).catch(cause => {
-        if (mounted.current) setPreferenceError(tr("tv.appliedForNowButFailedTo", failureMessage(cause, tr("tv.pleaseRetry"))));
+        if (mounted.current) setPreferenceError(tr("tv.appliedForNowButFailedTo", cleanFailure(cause, tr("tv.pleaseRetry"))));
       });
-    } catch (cause) { setPreferenceError(tr("tv.appliedForNowButFailedTo", failureMessage(cause, tr("tv.pleaseRetry")))); }
+    } catch (cause) { setPreferenceError(tr("tv.appliedForNowButFailedTo", cleanFailure(cause, tr("tv.pleaseRetry")))); }
   };
   const changeQuality = (next: Quality) => {
     if (next === quality || next === "hevc" && !loaded?.streams.hevc) return;
@@ -316,7 +433,7 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     if (favoritePending) return;
     setFavoritePending(true);
     try { await onFavorite(item); }
-    catch (cause) { setSaveError(failureMessage(cause, tr("tv.failedToSaveFavoritePleaseRetry"))); }
+    catch (cause) { setSaveError(cleanFailure(cause, tr("tv.failedToSaveFavoritePleaseRetry"))); }
     finally { if (mounted.current) setFavoritePending(false); }
   };
 
@@ -332,150 +449,317 @@ export default function PlayerPage({ content, sourceKey, preferDirect = false, p
     return () => window.clearTimeout(timer);
   }, [outroCountdown, playing, waiting, error, blocked, foreground, modal, session]);
 
-  useRemoteScope({ id: `player:${key}`, priority: 60, onKey: remote => {
-    if (remote === "back") {
-      if (outroCountdown !== null && !modal) { setOutroCountdown(null); interact(); }
-      else if (seek !== null) { setSeek(null); interact(); }
-      else if (modal) setModal(null);
-      else if (controls && !blocked && !error) setControls(false);
-      else exit();
-      return true;
-    }
-    if (modal) return false;
-    if (remote === "playPause") { toggle(); return true; }
-    if (remote === "play") { play(); return true; }
-    if (remote === "pause") { pause(); return true; }
-    if (remote === "next" || remote === "previous") { stepPart(remote === "next" ? 1 : -1); return true; }
-    if (seek !== null) {
-      if (remote === "left" || remote === "right") previewSeek(remote === "left" ? -10 : 10);
-      else if (remote === "confirm") commitSeek();
-      return true;
-    }
-    if (!controls) {
-      if (remote === "left" || remote === "right") { previewSeek(remote === "left" ? -10 : 10); return true; }
-      if (remote === "confirm" || remote === "up" || remote === "down") { showControls(); return true; }
-    }
-    if ((remote === "left" || remote === "right") && document.activeElement?.getAttribute("data-tv-focus") === "player:progress") {
-      previewSeek(remote === "left" ? -10 : 10); return true;
-    }
-    interact();
-    return false;
-  } });
+  useRemoteScope({
+    id: `player:${key}`,
+    priority: 60,
+    onKey: remote => {
+      if (remote === "back") {
+        if (outroCountdown !== null && !modal) { setOutroCountdown(null); interact(); }
+        else if (seek !== null) { setSeek(null); setSeekHintDismissed(true); interact(); }
+        else if (modal) setModal(null);
+        else if (controls && loaded && !blocked && !error) setControls(false);
+        else exit();
+        return true;
+      }
+      if (modal) return false;
+      if (remote === "playPause") { toggle(); return true; }
+      if (remote === "play") { play(); return true; }
+      if (remote === "pause") { pause(); return true; }
+      if (remote === "next" || remote === "previous") { stepPart(remote === "next" ? 1 : -1); return true; }
+      if (seek !== null) {
+        if (remote === "left" || remote === "right") previewSeek(remote === "left" ? -10 : 10);
+        else if (remote === "confirm") commitSeek();
+        return true;
+      }
+      if (!controls && !outroActive) {
+        if (remote === "left" || remote === "right") { previewSeek(remote === "left" ? -10 : 10); return true; }
+        if (remote === "confirm" || remote === "up" || remote === "down") { showControls(); return true; }
+      }
+      if ((remote === "left" || remote === "right") && document.activeElement?.getAttribute("data-tv-focus") === "player:progress") {
+        previewSeek(remote === "left" ? -10 : 10); return true;
+      }
+      if (!outroActive || controls) interact();
+      return false;
+    },
+  });
 
   const partLabel = loaded?.parts.find(candidate => candidate.id === part)?.label || (content.kind === "post" ? tr("posts.videoParts") : tr("common.ep", part));
   const displayTime = seek ?? time;
   const percent = duration > 0 ? Math.max(0, Math.min(100, displayTime / duration * 100)) : 0;
   const nextExists = loaded ? loaded.parts.findIndex(candidate => candidate.id === part) < loaded.parts.length - 1 : false;
+  const hevcActive = Boolean(loaded?.streams.hevc && quality === "hevc");
+  const hasSkipBadge = content.kind === "video" && (skipIntroSecs > 0 || (autoNext && nextExists && skipOutroSecs > 0));
 
-  return <section className="tv-player" data-tv-modal={`player:${key}`} aria-label={tr("tv.player", item.title)}>
-    {!blocked && loaded && mediaSrc && <TvErrorBoundary name="tv-video-surface" inline resetKeys={[session]} onBack={exit}><VideoSurface key={session} ref={video} src={mediaSrc} preferDirect={preferDirect} active={foreground} autoPlay={wanted.current} rate={rate} measurementKey={session}
-      pictureEnhancement={{ enabled: pictureEnhancement, strength: "standard" }}
-      diagnosticContext={{ view: "tv_player", content_kind: content.kind, content_id: content.id, part, playback_session: loaded.serial }} className="tv-player-surface"
-      onDuration={value => restore(session, value)}
-      onTime={value => {
-        if (!currentSession(session)) return;
-        if (restoredSession.current !== session) { restore(session, video.current?.el()?.duration || 0); return; }
-        clock.current.seconds = finiteSeconds(value); clock.current.ready = true; setTime(value);
-        if (Date.now() - lastSaved.current >= 5000) persist();
-        if (
-          playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded
-          && autoNext && nextExists && skipOutroSecs > 0
-          && clock.current.duration > skipIntroSecs + skipOutroSecs + 15
-          && value >= clock.current.duration - skipOutroSecs
-          && outroSkippedSession.current !== session && endedSession.current !== session
-        ) {
-          outroSkippedSession.current = session;
-          setOutroCountdown(5);
-          return;
-        }
-        if (playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded && shouldPreheatNext(value, clock.current.duration)) {
-          const nextPart = loaded.parts[loaded.parts.findIndex(candidate => candidate.id === part) + 1];
-          const cached = nextPart ? prefetched.current.get(`${sourceKey}:${key}:${preferences.revision}:${nextPart.id}`) : undefined;
-          const nextUrl = cached ? (quality === "hevc" ? cached.streams.hevc || cached.streams.main : cached.streams.main) : "";
-          const preheatKey = nextPart && nextUrl ? `${session}:${nextPart.id}:${nextUrl}` : "";
-          if (preheatKey && !preheated.current.has(preheatKey) && preheatFlight.current?.key !== preheatKey) {
-            cancelPreheat();
-            const controller = new AbortController();
-            preheatFlight.current = { key: preheatKey, controller };
-            void preheatHlsStart(nextUrl, controller.signal, preferDirect).finally(() => {
-              if (preheatFlight.current?.controller === controller) preheatFlight.current = null;
-              if (!controller.signal.aborted) rememberAttemptedKey(preheated.current, preheatKey);
-            });
-          }
-        }
-      }}
-      onPlaying={() => { if (currentSession(session)) { setPlaying(true); setWaiting(false); setError(""); } }}
-      onPause={() => { if (currentSession(session)) { setOutroCountdown(null); setPlaying(false); setControls(true); persist(); } }}
-      onWaiting={() => { if (currentSession(session)) { setWaiting(true); setControls(true); } }}
-      onEnded={() => onEnded(session)}
-      onError={message => {
-        if (!currentSession(session)) return;
-        if (quality === "hevc" && loaded?.streams.hevc && loaded.streams.main && loaded.streams.hevc !== loaded.streams.main) {
-          persist(); pendingRestore.current = clock.current.seconds; restoredSession.current = "";
-          setError(""); setPlaying(false); setWaiting(true); setQuality("main");
-          setFallbackNotice(tr("tv.hevcHdUnavailableSwitchedBackTo"));
-          persistPreferences({ rate, quality: "main" });
-          return;
-        }
-        setFallbackNotice(""); setError(message); setWaiting(false); setPlaying(false); setControls(true);
-      }}
-      onClick={showControls} /></TvErrorBoundary>}
-    {blocked ? <div className="tv-player-message" role="status"><h1>{tr("account.contentBlocked")}</h1><p>{blocked}</p><div data-tv-region="player-blocked"><button data-tv-focus="player:blocked-back" onClick={exit}>{tr("tv.backToDetails")}</button></div></div> : <>
-      {fallbackNotice && !error && outroCountdown === null && <div className="tv-player-notice" role="status">{fallbackNotice}</div>}
-      {outroCountdown !== null && outroCountdown > 0 && !error && (
-        <div className="tv-player-outro-bar" role="status" data-tv-region="player-outro-skip">
-          <span>{tr("tv.skippingOutroInSPressBack", outroCountdown)}</span>
-          <button data-tv-focus="player:outro-cancel" onClick={() => { setOutroCountdown(null); interact(); }}>{tr("common.cancel")}</button>
-          <button data-tv-focus="player:outro-next" onClick={() => { setOutroCountdown(null); onEnded(session, tr("player.skippedOutroPlayingNextEpisode")); }}>{tr("player.nextNow")}</button>
-        </div>
+  return (
+    <section className="tv-player" data-tv-modal={`player:${key}`} aria-label={tr("tv.player", item.title)}>
+      {!blocked && loaded && mediaSrc && (
+        <TvErrorBoundary name="tv-video-surface" inline resetKeys={[session]} onBack={exit}>
+          <VideoSurface
+            key={session}
+            ref={video}
+            src={mediaSrc}
+            preferDirect={preferDirect}
+            active={foreground}
+            autoPlay={wanted.current}
+            rate={rate}
+            measurementKey={session}
+            pictureEnhancement={{ enabled: pictureEnhancement, strength: "standard" }}
+            diagnosticContext={{ view: "tv_player", content_kind: content.kind, content_id: content.id, part, playback_session: loaded.serial }}
+            className="tv-player-surface"
+            onDuration={value => restore(session, value)}
+            onTime={value => {
+              if (!currentSession(session)) return;
+              if (restoredSession.current !== session) { restore(session, video.current?.el()?.duration || 0); return; }
+              clock.current.seconds = finiteSeconds(value);
+              clock.current.ready = true;
+              if (controlsRef.current || outroCountdownRef.current !== null) setTime(value);
+              if (Date.now() - lastSaved.current >= 5000) persist();
+              if (
+                playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded
+                && autoNext && nextExists && skipOutroSecs > 0
+                && clock.current.duration > skipIntroSecs + skipOutroSecs + 15
+                && value >= clock.current.duration - skipOutroSecs
+                && outroSkippedSession.current !== session && endedSession.current !== session
+              ) {
+                outroSkippedSession.current = session;
+                setOutroCountdown(5);
+                return;
+              }
+              if (playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded && shouldPreheatNext(value, clock.current.duration)) {
+                const nextPart = loaded.parts[loaded.parts.findIndex(candidate => candidate.id === part) + 1];
+                const cached = nextPart ? prefetched.current.get(`${sourceKey}:${key}:${preferences.revision}:${nextPart.id}`) : undefined;
+                const nextUrl = cached ? (quality === "hevc" ? cached.streams.hevc || cached.streams.main : cached.streams.main) : "";
+                const preheatKey = nextPart && nextUrl ? `${session}:${nextPart.id}:${nextUrl}` : "";
+                if (typeof AbortController === "function" && preheatKey && !preheated.current.has(preheatKey) && preheatFlight.current?.key !== preheatKey) {
+                  cancelPreheat();
+                  const controller = new AbortController();
+                  preheatFlight.current = { key: preheatKey, controller };
+                  void preheatHlsStart(nextUrl, controller.signal, preferDirect).finally(() => {
+                    if (preheatFlight.current?.controller === controller) preheatFlight.current = null;
+                    if (!controller.signal.aborted) rememberAttemptedKey(preheated.current, preheatKey);
+                  });
+                }
+              }
+            }}
+            onPlaying={() => { if (currentSession(session)) { setPlaying(true); setWaiting(false); setError(""); } }}
+            onPause={() => { if (currentSession(session)) { setOutroCountdown(null); setPlaying(false); setTime(clock.current.seconds); setControls(true); persist(); } }}
+            onWaiting={() => { if (currentSession(session)) { setWaiting(true); setTime(clock.current.seconds); setControls(true); } }}
+            onEnded={() => onEnded(session)}
+            onError={message => {
+              if (!currentSession(session)) return;
+              if (quality === "hevc" && loaded?.streams.hevc && loaded.streams.main && loaded.streams.hevc !== loaded.streams.main) {
+                persist(); pendingRestore.current = clock.current.seconds; restoredSession.current = "";
+                setError(""); setPlaying(false); setWaiting(true); setQuality("main");
+                setFallbackNotice(tr("tv.hevcHdUnavailableSwitchedBackTo"));
+                persistPreferences({ rate, quality: "main" });
+                return;
+              }
+              setFallbackNotice(""); setError(trDynamic(message)); setWaiting(false); setPlaying(false); setControls(false);
+            }}
+            onClick={showControls}
+          />
+        </TvErrorBoundary>
       )}
-      {waiting && !error && (
-        <div className="tv-player-loading" role="status">
-          {tvSpeedBps !== null ? tr("tv.loading", formatNetSpeed(tvSpeedBps)) : tr("common.loadingPending")}
+      {blocked ? (
+        <div className="tv-player-message">
+          <h1>{tr("account.contentBlocked")}</h1>
+          <p role="status">{blocked}</p>
+          <div data-tv-region="player-blocked">
+            <button data-tv-focus="player:blocked-back" onClick={exit}>{tr("tv.backToDetails")}</button>
+          </div>
         </div>
-      )}
-      {error && <div className="tv-player-message" role="alert"><h2>{tr("tv.playbackInterrupted")}</h2><p>{error}</p><div data-tv-region="player-error"><button data-tv-focus="player:retry" onClick={retryPlayback}>{content.kind === "post" ? tr("tv.retrySegment") : tr("tv.retryEpisode")}</button><button data-tv-focus="player:error-back" onClick={exit}>{tr("tv.backToDetails")}</button></div></div>}
-      <div className="tv-player-controls" hidden={!controls}>
-        <div className="tv-player-heading">
-          <h1>{item.title}</h1>
-          <span>{partLabel}</span>
-          {content.kind === "video" && (skipIntroSecs > 0 || (autoNext && nextExists && skipOutroSecs > 0)) && (
-            <span className="tv-player-skip-pill">
-              {skipIntroSecs > 0 && autoNext && nextExists && skipOutroSecs > 0
-                ? tr("tv.skipSS", skipIntroSecs, skipOutroSecs)
-                : skipIntroSecs > 0
-                  ? tr("tv.skipIntroS", skipIntroSecs)
-                  : tr("tv.skipOutroS", skipOutroSecs)}
-            </span>
+      ) : (
+        <>
+          {fallbackNotice && !error && outroCountdown === null && (
+            <div className="tv-player-notice" role="status">{fallbackNotice}</div>
           )}
-        </div>
-        {seek !== null && <p className="tv-player-seek-hint" role="status">{tr("tv.seekPreviewOkToJumpBack", fmtTime(seek))}</p>}
-        {saveError && <p role="alert">{saveError}</p>}
-        {preferenceError && <p role="alert">{preferenceError}</p>}
-        <div data-tv-region="player-progress" className="tv-player-progress-row">
-          <button data-tv-focus="player:progress" data-seeking={seek !== null || undefined} className="tv-player-progress" disabled={!duration} aria-label={tr("tv.positionOfLeftRightToPreview", fmtTime(displayTime), fmtTime(duration))} onClick={() => { if (seek !== null) commitSeek(); else { setSeek(time); interact(); } }}>
-            <span className="tv-player-progress-track"><span style={{ width: `${percent}%` }} /></span><span className="tv-player-progress-time">{fmtTime(displayTime)} / {fmtTime(duration)}</span>
-          </button>
-        </div>
-        <div data-tv-region="player-controls" className="tv-player-control-row">
-          <button data-tv-focus="player:play" data-tv-initial disabled={!loaded || !!error} onClick={toggle}>{playing ? tr("common.pause") : tr("settings.group.playback")}</button>
-          <button data-tv-focus="player:parts" disabled={!loaded?.parts.length} onClick={() => { setModal("parts"); interact(); }}>{content.kind === "post" ? tr("tv.segments2") : tr("common.episodes")}</button>
-          <button data-tv-focus="player:options" onClick={() => { setModal("options"); interact(); }}>{tr("tv.options")}</button>
-        </div>
-      </div>
-    </>}
-    {modal === "parts" && !blocked && loaded && <TvModal id="player-parts" title={content.kind === "post" ? tr("posts.videoParts") : tr("tv.selectEpisode")} onClose={() => setModal(null)}>
-      <div data-tv-region="player-parts" data-tv-columns="4" className="tv-player-parts">{loaded.parts.map(candidate => <button key={candidate.id} data-tv-focus={`player:part:${candidate.id}`} aria-pressed={part === candidate.id} onClick={() => { if (part === candidate.id) setModal(null); else changePart(candidate.id); }}>{part === candidate.id ? tr("tv.current", candidate.label) : candidate.label}</button>)}</div>
-    </TvModal>}
-    {modal === "options" && !blocked && <TvModal id="player-options" title={tr("tv.playbackOptions")} onClose={() => setModal(null)}>
-      {preferenceError && <div role="alert"><p>{preferenceError}</p><div data-tv-region="player-preference-retry"><button data-tv-focus="player:preference-retry" onClick={() => persistPreferences({ rate, quality })}>{tr("tv.retrySavingSettings")}</button></div></div>}
-      <h3>{tr("common.speed")}</h3><div data-tv-region="player-rates" className="tv-player-options-row">{[.75, 1, 1.25, 1.5, 2].map(value => <button key={value} data-tv-focus={`player:rate:${value}`} aria-pressed={rate === value} onClick={() => changeRate(value)}>{value}×</button>)}</div>
-      <h3>{tr("tv.quality")}</h3><div data-tv-region="player-quality" className="tv-player-options-row"><button data-tv-focus="player:quality:main" aria-pressed={quality === "main"} onClick={() => changeQuality("main")}>{tr("tv.defaultStream")}</button><button data-tv-focus="player:quality:hevc" disabled={!loaded?.streams.hevc} aria-pressed={quality === "hevc"} onClick={() => changeQuality("hevc")}>{tr("tv.hevcHd")}</button></div>
-      <div data-tv-region="player-options-actions" className="tv-player-options-row"><button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>{favorite ? tr("account.unfavorite") : tr("tv.addFavorite")}</button><button data-tv-focus="player:detail" onClick={exit}>{tr("tv.backToDetails")}</button></div>
-      <p>{tr("tv.volumeIsControlledByYourTv")}</p>
-    </TvModal>}
-    {modal === "ended" && !blocked && <TvModal id="player-ended" title={nextExists ? tr("tv.episodeEnded") : tr("tv.playbackFinished")} onClose={() => setModal(null)}>
-      <p>{nextExists ? tr("tv.continueToTheNextEpisodeOr") : tr("tv.youHaveReachedTheEndOf")}</p><div data-tv-region="player-ended" className="tv-player-options-row">{nextExists && <button data-tv-focus="player:ended-next" onClick={() => stepPart(1)}>{content.kind === "post" ? tr("tv.nextSegment") : tr("feed.nextEpisode")}</button>}<button data-tv-focus="player:replay" onClick={replay}>{tr("tv.replay")}</button><button data-tv-focus="player:ended-back" onClick={exit}>{tr("tv.backToDetails")}</button></div>
-    </TvModal>}
-  </section>;
+          {outroActive && (
+            <div className="tv-player-outro-bar" role="status" data-tv-region="player-outro-skip">
+              <span>{tr("tv.skippingOutroInSPressBack", outroCountdown)}</span>
+              <button data-tv-focus="player:outro-cancel" onClick={() => { setOutroCountdown(null); interact(); }}>
+                {tr("common.cancel")}
+              </button>
+              <button
+                data-tv-focus="player:outro-next"
+                onClick={() => { setOutroCountdown(null); onEnded(session, tr("player.skippedOutroPlayingNextEpisode")); }}
+              >
+                {tr("player.nextNow")}
+              </button>
+            </div>
+          )}
+          {waiting && !error && (
+            <div className="tv-player-loading" role="status">
+              {tvSpeedBps !== null ? tr("tv.loading", formatNetSpeed(tvSpeedBps)) : tr("common.loadingPending")}
+            </div>
+          )}
+          {error && (
+            <div className="tv-player-message" role="alert">
+              <h2>{tr("tv.playbackInterrupted")}</h2>
+              <p>{error}</p>
+              <div data-tv-region="player-error">
+                <button data-tv-focus="player:retry" onClick={retryPlayback}>
+                  {content.kind === "post" ? tr("tv.retrySegment") : tr("tv.retryEpisode")}
+                </button>
+                <button data-tv-focus="player:error-back" onClick={exit}>
+                  {tr("tv.backToDetails")}
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="tv-player-controls" hidden={!controls || !!error}>
+            <div className="tv-player-heading">
+              <h1>{item.title}</h1>
+              <span>{partLabel}</span>
+              {(rate !== 1 || hevcActive || hasSkipBadge) && (
+                <div className="tv-player-status-badges">
+                  {rate !== 1 && <span className="tv-player-badge">{rate}×</span>}
+                  {hevcActive && <span className="tv-player-badge">HEVC</span>}
+                  {hasSkipBadge && (
+                    <span className="tv-player-skip-pill">
+                      {skipIntroSecs > 0 && autoNext && nextExists && skipOutroSecs > 0
+                        ? tr("tv.skipSS", skipIntroSecs, skipOutroSecs)
+                        : skipIntroSecs > 0
+                          ? tr("tv.skipIntroS", skipIntroSecs)
+                          : tr("tv.skipOutroS", skipOutroSecs)}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            {saveError && <p role="alert">{saveError}</p>}
+            {preferenceError && <p role="alert">{preferenceError}</p>}
+            <div data-tv-region="player-progress" className="tv-player-progress-row">
+              <button
+                data-tv-focus="player:progress"
+                data-seeking={seek !== null || undefined}
+                className="tv-player-progress"
+                role="slider"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(duration || 0)}
+                aria-valuenow={Math.round(displayTime)}
+                aria-valuetext={`${fmtTime(displayTime)} / ${fmtTime(duration)}`}
+                disabled={!duration}
+                aria-label={tr("tv.positionOfLeftRightToPreview", fmtTime(displayTime), fmtTime(duration))}
+                onFocus={() => { setProgressFocused(true); setSeekHintDismissed(false); }}
+                onBlur={() => { setProgressFocused(false); setSeekHintDismissed(false); }}
+                onClick={() => { if (seek !== null) commitSeek(); else { setSeekHintDismissed(false); setSeek(clock.current.seconds); interact(); } }}
+              >
+                <span className="tv-player-progress-track">
+                  <span className="tv-player-progress-fill" style={{ width: `${percent}%` }} />
+                  <span className="tv-player-progress-knob" style={{ left: `${percent}%` }} aria-hidden="true" />
+                </span>
+                <span className="tv-player-progress-meta">
+                  {seek !== null ? (
+                    <span className="tv-player-seek-hint" role="status">
+                      {tr("tv.seekPreviewOkToJumpBack", fmtTime(seek))}
+                    </span>
+                  ) : progressFocused && !seekHintDismissed ? (
+                    <span className="tv-player-seek-hint">{tr("tv.seekHint")}</span>
+                  ) : null}
+                  <span className="tv-player-progress-time">
+                    {fmtTime(displayTime)} / {fmtTime(duration)}
+                  </span>
+                </span>
+              </button>
+            </div>
+            <div data-tv-region="player-controls" className="tv-player-control-row">
+              <button data-tv-focus="player:play" data-tv-initial disabled={!loaded || !!error} onClick={toggle}>
+                {playing ? <IconPause /> : <IconPlay />}
+                <span>{playing ? tr("common.pause") : tr("common.play")}</span>
+              </button>
+              {nextExists && (
+                <button data-tv-focus="player:next" disabled={!loaded || !!error} onClick={() => stepPart(1)}>
+                  <IconNext />
+                  <span>{content.kind === "post" ? tr("tv.nextSegment") : tr("feed.nextEpisode")}</span>
+                </button>
+              )}
+              <button data-tv-focus="player:parts" disabled={!loaded?.parts.length} onClick={() => { setModal("parts"); interact(); }}>
+                <IconEpisodes />
+                <span>{content.kind === "post" ? tr("tv.segments2") : tr("common.episodes")}</span>
+              </button>
+              <button data-tv-focus="player:options" onClick={() => { setModal("options"); interact(); }}>
+                <IconOptions />
+                <span>{tr("tv.options")}</span>
+              </button>
+              <button data-tv-focus="player:back" onClick={exit}>
+                <IconBack />
+                <span>{tr("common.back")}</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+      {modal === "parts" && !blocked && loaded && (
+        <TvModal id="player-parts" title={content.kind === "post" ? tr("posts.videoParts") : tr("tv.selectEpisode")} onClose={() => setModal(null)}>
+          <div data-tv-region="player-parts" data-tv-columns="4" className="tv-player-parts">
+            {loaded.parts.map(candidate => (
+              <button
+                key={candidate.id}
+                data-tv-focus={`player:part:${candidate.id}`}
+                title={candidate.label}
+                aria-pressed={part === candidate.id}
+                onClick={() => { if (part === candidate.id) setModal(null); else changePart(candidate.id); }}
+              >
+                <span className="tv-part-title">{candidate.label}</span>
+                {part === candidate.id && <small className="tv-part-current">{tr("tv.currentPlaying")}</small>}
+              </button>
+            ))}
+          </div>
+        </TvModal>
+      )}
+      {modal === "options" && !blocked && (
+        <TvModal id="player-options" title={tr("tv.playbackOptions")} onClose={() => setModal(null)}>
+          {preferenceError && (
+            <div role="alert">
+              <p>{preferenceError}</p>
+              <div data-tv-region="player-preference-retry">
+                <button data-tv-focus="player:preference-retry" onClick={() => persistPreferences({ rate, quality })}>
+                  {tr("tv.retrySavingSettings")}
+                </button>
+              </div>
+            </div>
+          )}
+          <h3 id="player-rate-heading">{tr("common.speed")}</h3>
+          <div data-tv-region="player-rates" role="group" aria-labelledby="player-rate-heading" className="tv-player-options-row">
+            {PLAYER_RATES.map(value => (
+              <button key={value} data-tv-focus={`player:rate:${value}`} aria-pressed={rate === value} onClick={() => changeRate(value)}>
+                {value}×
+              </button>
+            ))}
+          </div>
+          <h3 id="player-quality-heading">{tr("tv.quality")}</h3>
+          <div data-tv-region="player-quality" role="group" aria-labelledby="player-quality-heading" className="tv-player-options-row">
+            <button data-tv-focus="player:quality:main" aria-pressed={quality === "main"} onClick={() => changeQuality("main")}>
+              {tr("tv.qualityStandard")}
+            </button>
+            <button data-tv-focus="player:quality:hevc" disabled={!loaded?.streams.hevc} aria-pressed={quality === "hevc"} onClick={() => changeQuality("hevc")}>
+              {tr("tv.qualityHevc")}
+            </button>
+          </div>
+          <div data-tv-region="player-options-actions" className="tv-player-options-row">
+            <button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>
+              {favorite ? tr("account.unfavorite") : tr("tv.addFavorite")}
+            </button>
+            <button data-tv-focus="player:detail" onClick={exit}>
+              {tr("tv.backToDetails")}
+            </button>
+          </div>
+          <p>{tr("tv.volumeIsControlledByYourTv")}</p>
+        </TvModal>
+      )}
+      {modal === "ended" && !blocked && (
+        <TvModal id="player-ended" title={nextExists ? tr("tv.episodeEnded") : tr("tv.playbackFinished")} onClose={() => setModal(null)}>
+          <div data-tv-region="player-ended" className="tv-player-options-row">
+            {nextExists && (
+              <button data-tv-focus="player:ended-next" onClick={() => stepPart(1)}>
+                {content.kind === "post" ? tr("tv.nextSegment") : tr("feed.nextEpisode")}
+              </button>
+            )}
+            <button data-tv-focus="player:replay" onClick={replay}>{tr("tv.replay")}</button>
+            <button data-tv-focus="player:ended-back" onClick={exit}>{tr("tv.backToDetails")}</button>
+          </div>
+        </TvModal>
+      )}
+    </section>
+  );
 }
