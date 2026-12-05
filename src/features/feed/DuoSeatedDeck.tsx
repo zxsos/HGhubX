@@ -3,6 +3,7 @@ import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { fmtTime } from "../../shared/api/api";
 import { PlaybackProgress, PlaybackTime, type PlaybackClock, type VideoHandle } from "../playback";
+import { nextQuickRate } from "../playback/playbackRates";
 import { IBoltF, IMore, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { DuoSeatedDeckContext } from "./fsIdle";
@@ -134,8 +135,7 @@ export function DuoSeatedDeck({
                 <Button type="button" aria-label={tr("切换倍速，当前 {0} 倍", effRate)}
                   onClick={() => {
                     onUnlockSpeed();
-                    const seq = [1, 1.25, 1.5, 2];
-                    const next = seq[(seq.indexOf(effRate) + 1) % seq.length];
+                    const next = nextQuickRate(effRate);
                     setRate(next);
                     videoRef.current?.rate(next);
                   }}

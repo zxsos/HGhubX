@@ -13,23 +13,74 @@ import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IClose, IComment, IHeart, ISendF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 
+const EPISODE_CHUNK_SIZE = 50;
+
 /* ================= 选集 ================= */
-export function EpisodesPanel({ episodes, current, onPick, onClose, bare = false }: {
+export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bare = false }: {
   videoId: number; episodes: Episode[]; current: number; onPick: (ep: number) => void; onClose: () => void;
   /** 嵌在双栏抽屉里时，隐藏自带的标题栏 */
   bare?: boolean;
 }) {
   const [asc, setAsc] = useState(true);
   const gridRef = useRef<HTMLDivElement>(null);
-  const list = asc ? episodes : [...episodes].reverse();
+  const chunkBarRef = useRef<HTMLDivElement>(null);
+
+  const chunks = useMemo(() => {
+    if (episodes.length <= EPISODE_CHUNK_SIZE) return null;
+    const groups: { id: number; label: string; items: Episode[] }[] = [];
+    for (let start = 0; start < episodes.length; start += EPISODE_CHUNK_SIZE) {
+      const slice = episodes.slice(start, start + EPISODE_CHUNK_SIZE);
+      const first = slice[0]?.ep_num ?? start + 1;
+      const last = slice[slice.length - 1]?.ep_num ?? start + slice.length;
+      groups.push({
+        id: groups.length,
+        label: first === last ? String(first) : `${first}-${last}`,
+        items: slice,
+      });
+    }
+    return groups;
+  }, [episodes]);
+
+  const currentChunkId = useMemo(() => {
+    if (!chunks) return 0;
+    const idx = episodes.findIndex((e) => e.ep_num === current);
+    return idx >= 0 ? Math.floor(idx / EPISODE_CHUNK_SIZE) : 0;
+  }, [chunks, episodes, current]);
+
+  const [selectedChunkId, setSelectedChunkId] = useState(currentChunkId);
+  useEffect(() => {
+    setSelectedChunkId(currentChunkId);
+  }, [videoId, currentChunkId]);
+
+  const activeChunkId = chunks && selectedChunkId >= 0 && selectedChunkId < chunks.length
+    ? selectedChunkId
+    : currentChunkId;
+
+  const displayChunks = useMemo(
+    () => (chunks ? (asc ? chunks : [...chunks].reverse()) : null),
+    [chunks, asc],
+  );
+
+  const list = useMemo(() => {
+    const source = chunks ? (chunks[activeChunkId]?.items ?? episodes) : episodes;
+    return asc ? source : [...source].reverse();
+  }, [chunks, activeChunkId, episodes, asc]);
+
   useLayoutEffect(() => {
     const activeEl = gridRef.current?.querySelector<HTMLElement>('[aria-current="true"]');
-    activeEl?.scrollIntoView({ block: "nearest" });
-  }, [current, asc, episodes.length]);
+    if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+    else if (gridRef.current) gridRef.current.scrollTop = 0;
+  }, [current, asc, activeChunkId, episodes.length]);
+
+  useLayoutEffect(() => {
+    const pill = chunkBarRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    pill?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeChunkId, asc, chunks?.length]);
+
   return (
     <div className="flex flex-col h-full min-h-0">
       {bare ? (
-        <div className="shrink-0 flex items-center gap-2 px-4 pb-2">
+        <div className="shrink-0 flex items-center gap-2 px-4 pt-2.5 pb-2">
           <span className="text-[12px] text-mut">{tr("共 {0} 集", episodes.length)}</span>
           <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill !min-h-8 px-3 text-[12px] text-on/90 pressable">{asc ? tr("倒序") : tr("正序")}</Button>
         </div>
@@ -41,6 +92,18 @@ export function EpisodesPanel({ episodes, current, onPick, onClose, bare = false
           <Button onClick={onClose} aria-label={tr("关闭")} className="ios-icon-button">
             <IClose size={15} />
           </Button>
+        </div>
+      )}
+      {displayChunks && (
+        <div ref={chunkBarRef} role="group" aria-label={tr("选集区间")}
+          className="episode-chunk-bar shrink-0 scroll-x flex items-center gap-1.5 px-4 pb-2.5">
+          {displayChunks.map((chunk) => (
+            <Button key={chunk.id} type="button" aria-pressed={chunk.id === activeChunkId}
+              onClick={() => setSelectedChunkId(chunk.id)}
+              className="episode-chunk-pill ios-filter-pill shrink-0 tabular-nums pressable">
+              {chunk.label}
+            </Button>
+          ))}
         </div>
       )}
       <div ref={gridRef} className="flex-1 min-h-0 scroll-y px-4 pb-4">

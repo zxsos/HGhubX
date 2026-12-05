@@ -1,6 +1,6 @@
 import { Button, Form, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { fmt } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
@@ -15,6 +15,51 @@ import { useDialogFocusTrap } from "../../shared/ui/ios/dialogFocus";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
+
+function isEditableNode(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return true;
+  return Boolean(el.closest('[contenteditable=""], [contenteditable="true"]'));
+}
+
+function hasActiveOverlay(exceptRoot?: HTMLElement | null): boolean {
+  for (const el of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')) {
+    if (exceptRoot && (el === exceptRoot || exceptRoot.contains(el))) continue;
+    if (el.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+    if (el.getAttribute("aria-hidden") === "true") continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Intercept `/` in capture phase on stack pages so pressing `/` opens in-place
+ * search instead of bubbling to App.tsx and resetting the navigation stack.
+ */
+export function useInplaceSearchShortcut(
+  enabled: boolean,
+  onOpen: () => void,
+  scopeRef: RefObject<HTMLElement | null>,
+) {
+  const openRef = useRef(onOpen);
+  openRef.current = onOpen;
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing || e.repeat) return;
+      const scope = scopeRef.current;
+      if (!scope || scope.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (isEditableNode(target) || target?.closest?.('[role="dialog"], [role="menu"]') || hasActiveOverlay()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      openRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [enabled, scopeRef]);
+}
 
 /** 栏目内搜索保持自身范围；与全局搜索共用请求、缓存和失败恢复逻辑。 */
 export function InplaceSearch({ kind, postLabel = tr("帖子"), onOpenVideo, onOpenPost, onClose, wide }: {
@@ -68,6 +113,21 @@ export function InplaceSearch({ kind, postLabel = tr("帖子"), onOpenVideo, onO
     const root = rootRef.current;
     return !!root && !root.closest("[inert]");
   }), []);
+
+  useEffect(() => {
+    const onSlash = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
+      const root = rootRef.current;
+      if (!root || root.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (isEditableNode(target) || hasActiveOverlay(root)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      inputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onSlash, true);
+    return () => window.removeEventListener("keydown", onSlash, true);
+  }, []);
 
   return (
     <div ref={rootRef} role="dialog" aria-modal="true" aria-label={tr("{0}搜索", label)} tabIndex={-1}

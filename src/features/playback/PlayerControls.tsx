@@ -4,6 +4,7 @@ import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
 import { ICheck, ICompress, IExpand, ILockF, INext, IPauseF, IPlayF, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
 import type { PlaybackClock } from "./playbackClock";
+import { PLAYBACK_RATES } from "./playbackRates";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
 
@@ -146,7 +147,7 @@ export default function PlayerControls({
               }
             }}>
               <span className="player-menu-title">{tr("播放速度")}</span>
-              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => (
+              {PLAYBACK_RATES.map((v) => (
                 <Button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => {
                   onRate(v); setSpeedOpen(false);
                   boxRef.current?.querySelector<HTMLButtonElement>('.player-speed')?.focus();

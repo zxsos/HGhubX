@@ -1,6 +1,6 @@
 import { Button, Image } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { api, cover, isMobile, logLine } from "../../shared/api/api";
 import type { Detail, Episode, PlayInfo, Post, VideoCard } from "../../shared/api/types";
@@ -12,8 +12,6 @@ import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
 import { useNextEpisodeUrlPrefetch } from "./useNextEpisodePrefetch";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { TagBlockMenu } from "../../shared/ui/TagBlockMenu";
-import { InplaceSearch } from "../search/InplaceSearch";
 import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
 import MobileHoldGuide from "./MobileHoldGuide";
 import { useFsIdle, useHomeNavIdle } from "./fsIdle";
@@ -23,9 +21,14 @@ import { useFeedEpisodeState, useFeedResume, useFeedResumeToast } from "./useFee
 import { useFeedViewport, type FeedPanel, type PinchState } from "./useFeedViewport";
 import { useFeedTouchGestures } from "./useFeedTouchGestures";
 import { useFeedActions, type FeedMeta } from "./useFeedActions";
+import { useFeedKeyboard } from "./useFeedKeyboard";
 import FeedItemChrome from "./FeedItemChrome";
 import { FeedMobileTopTools, FeedPlayerShellChrome } from "./FeedPlayerShellChrome";
 import { tr } from "../../shared/i18n";
+
+const InplaceSearch = lazy(() => import("../search/InplaceSearch").then((m) => ({ default: m.InplaceSearch })));
+const TagBlockMenu = lazy(() => import("../../shared/ui/TagBlockMenu").then((m) => ({ default: m.TagBlockMenu })));
+const KeyboardShortcutsModal = lazy(() => import("./KeyboardShortcutsModal"));
 
 type Props = {
   videoIds: number[];
@@ -60,6 +63,11 @@ export default function Feed({
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [tagMenu, setTagMenu] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const tagMenuMounted = useRef(false);
+  const shortcutsMounted = useRef(false);
+  if (tagMenu) tagMenuMounted.current = true;
+  if (shortcutsOpen) shortcutsMounted.current = true;
   const [tagSelection, setTagSelection] = useState<string[]>([]);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [tagErrors, setTagErrors] = useState<Record<string, string>>({});
@@ -115,7 +123,7 @@ export default function Feed({
 
   const [barScrubbing, setBarScrubbing] = useState(false);
   const { idle, setIdle, wake, arm, phase, fadeOpacity, stageProps } = useFsIdle(isDesktop, fs, store.fsIdleSecs, store.idleControlsTransparency,
-    playerRootRef, !active || paused || waiting || !duration || !!err || controlsLocked || barScrubbing || !!panel || tagMenu || searching);
+    playerRootRef, !active || paused || waiting || !duration || !!err || controlsLocked || barScrubbing || !!panel || tagMenu || searching || shortcutsOpen);
   useHomeNavIdle(!isDesktop && mode === "home" && active && effectiveVideoIds.length > 0, phase, fadeOpacity, arm);
   const chromeIdle = idle || phase === "hidden" || controlsLocked;
 
@@ -147,7 +155,7 @@ export default function Feed({
   const tagsReady = !!checked[tagKey];
   const blocked = filtering && tagsReady ? blockReason(currentTags) : null;
   const allowed = !filtering || (tagsReady && !blocked);
-  const closePanels = () => { setPanel(null); setTagMenu(false); };
+  const closePanels = useCallback(() => { setPanel(null); setTagMenu(false); setShortcutsOpen(false); }, [setPanel]);
   const openPreferences = () => { closePanels(); store.push({ kind: "settings", section: "内容偏好" }); };
   const openTagMenu = (selected: string[] = []) => { setTagSelection(selected); setPanel(null); setTagMenu(true); };
   const openTag = (tag: string) => { closePanels(); store.push({ kind: "tag", tag, name: tag }); };
@@ -163,7 +171,7 @@ export default function Feed({
   };
 
   useEffect(() => { setTagMenu(false); setTagSelection([]); }, [curId, store.lineEpoch, accountScope]);
-  useEffect(() => { if (!active) setSearching(false); }, [active]);
+  useEffect(() => { if (!active) { setSearching(false); setShortcutsOpen(false); } }, [active]);
   useEffect(() => {
     store.setLocked(active && controlsLocked);
     return () => { if (active) store.setLocked(false); };
@@ -216,7 +224,7 @@ export default function Feed({
   useFeedResumeToast(episodeState, { active, allowed, kind, curId, curEp, accountScope, playUrl, err, showEpisodeToast });
   // 等播放画面就绪再提示，启动动画/协议、加载失败和其他面板不叠加教程。
   const showHoldGuide = !isDesktop && !holdGuide.seen && active && allowed
-    && !!playUrl && duration > 0 && !err && !panel && !tagMenu && !controlsLocked;
+    && !!playUrl && duration > 0 && !err && !panel && !tagMenu && !controlsLocked && !shortcutsOpen;
 
   useEffect(() => {
     const onProxyChanged = () => {
@@ -471,43 +479,16 @@ export default function Feed({
   /* 倍速同步（长按 2x / 锁定 2x / 基准倍速） */
   useEffect(() => { videoRef.current?.rate(effRate); }, [effRate, playKey]);
 
-  /* 键盘 */
-  useEffect(() => {
-    if (!active || !allowed || controlsLocked || showHoldGuide || tagMenu || searching) return;
-    const seekRelative = (delta: number) => {
-      const current = videoRef.current?.el()?.currentTime ?? 0;
-      videoRef.current?.seek(Math.max(0, current + delta), "keyboard_shortcut");
-    };
-    const fn = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (panel) { if (e.key === "Escape" && !e.repeat) setPanel(null); return; }
-      if (e.key === "ArrowLeft") { e.preventDefault(); seekRelative(-5); return; }
-      if (e.key === "ArrowRight") { e.preventDefault(); seekRelative(5); return; }
-      if (e.repeat) return;
-      switch (e.key) {
-        case "ArrowDown": e.preventDefault(); stepDir(1); break;
-        case "ArrowUp": e.preventDefault(); stepDir(-1); break;
-        case " ":
-          if (t?.closest?.('button, summary, [role="button"], a[href], select')) return;
-          e.preventDefault();
-          videoRef.current?.toggle();
-          break;
-        case "f": case "F": toggleFull(); break;
-        case "t": case "T": setTheater((v) => !v); break;
-        case "m": case "M": setMuted((v) => !v); break;
-        case "l": case "L": void onLike(); break;
-        case "s": case "S": void onFav(); break;
-        case "c": case "C": if (capabilities.detail.comments) setPanel("comments"); break;
-        case "e": case "E": if (kind === "video" && capabilities.detail.episodes) setPanel("episodes"); break;
-        default: break;
-      }
-    };
-    window.addEventListener("keydown", fn);
-    return () => window.removeEventListener("keydown", fn);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, allowed, controlsLocked, showHoldGuide, tagMenu, searching, panel, index, stepDir, accountScope, curEp, kind, liked, collected, likePending, collectPending]);
+  /* 键盘（面板打开时仍保留播控与面板切换快捷键） */
+  const canPlayMedia = capabilities.playback.hls || capabilities.playback.mp4;
+  useFeedKeyboard({
+    active, allowed, controlsLocked, showHoldGuide, tagMenu, searching, shortcutsOpen, setShortcutsOpen,
+    isDesktop, mode, kind, hasVideoUrl: Boolean(post?.video_url), canPlay: canPlayMedia,
+    canSearch: capabilities.search, canComments: capabilities.detail.comments, canEpisodes: capabilities.detail.episodes,
+    panel, setPanel, closePanels, setSearching, videoRef, playbackClock, duration, effRate, setRate, onUnlockSpeed: unlockSpeed,
+    muted, setMuted, volume, setVolume, fs, landscapeVideo, toggleFull, enterFs, exitFs, setTheater,
+    togglePlayback, stepDir, onLike, onFav, toast,
+  });
 
   /* 安卓返回键：面板打开时先关面板（按活跃实例栈式注册，不覆盖其他页面拦截器） */
   useEffect(() => {
@@ -589,8 +570,8 @@ export default function Feed({
                     {playUrl ? (
                       /* 老 WebView 不认识 inset 简写；四边写法保证缩放舞台铺满（#138）。 */
                       <div style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (zoom.s === 1 && zoom.x === 0 && zoom.y === 0) ? undefined : `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.s})`, transformOrigin: "center center", transition: isDesktop || zoom.g ? "none" : "transform .18s ease-out" }}>
-                        <VideoSurface ref={videoRef} src={playUrl} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching} muted={muted} balanceVolume={store.balanceVolume} skipTiming={kind === "video" ? (episodes.some((e) => e.ep_num === curEp + 1) ? "both" : "intro") : undefined}
-                          diagnosticContext={{ active: active && !tagMenu && !showHoldGuide && !searching, view: mode, kind, video_id: curId, episode: curEp }}
+                        <VideoSurface ref={videoRef} src={playUrl} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen} muted={muted} balanceVolume={store.balanceVolume} skipTiming={kind === "video" ? (episodes.some((e) => e.ep_num === curEp + 1) ? "both" : "intro") : undefined}
+                          diagnosticContext={{ active: active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen, view: mode, kind, video_id: curId, episode: curEp }}
                           volume={effectiveVolume} rate={effRate}
                           ambientGlow={ambientGlow}
                           measurementKey={measurementKey}
@@ -644,6 +625,7 @@ export default function Feed({
                   paused={paused} onTogglePlay={togglePlayback} waiting={waiting} err={err} scrub={scrub} barRef={barRef} barPct={barPct}
                   playbackClock={playbackClock} onBack={onBack} enterFs={enterFs} stepDir={stepDir} canStep={canStep}
                   onLike={onLike} onFav={onFav} setPanel={setPanel} openTag={openTag} openTagMenu={openTagMenu}
+                  onOpenAuthor={() => { if (capabilities.catalog.authors && meta.authorId > 0) { closePanels(); store.push({ kind: "user", id: meta.authorId, name: meta.author }); } }}
                   muted={muted} onToggleMuted={() => setMuted(value => !value)}
                   swipeEnabled={kind === "video"} swipeEp={swipeEp} onToggleSwipe={toggleSwipeEp}
                   onLock={lockControls}
@@ -689,11 +671,25 @@ export default function Feed({
         onSearch={mode === "context" && capabilities.search ? () => { closePanels(); setSearching(true); } : undefined}
       />
       {searching && mode === "context" && active && capabilities.search && (
-        <InplaceSearch kind={kind} wide={isDesktop} onClose={() => setSearching(false)}
-          onOpenVideo={(v, list, kw) => store.push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })}
-          onOpenPost={(p) => store.push({ kind: "post", id: p.id })} />
+        <Suspense fallback={null}>
+          <InplaceSearch kind={kind} wide={isDesktop} onClose={() => setSearching(false)}
+            onOpenVideo={(v, list, kw) => store.push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("搜索 · {0}", kw) : tr("搜索") })}
+            onOpenPost={(p) => store.push({ kind: "post", id: p.id })} />
+        </Suspense>
       )}
-      <TagBlockMenu open={active && tagMenu} tags={meta.tags} initialSelected={tagSelection} onClose={() => setTagMenu(false)} onSettings={openPreferences} />
+      {tagMenuMounted.current && (
+        <Suspense fallback={null}>
+          <TagBlockMenu open={active && tagMenu} tags={meta.tags} initialSelected={tagSelection} onClose={() => setTagMenu(false)} onSettings={openPreferences} />
+        </Suspense>
+      )}
+      {shortcutsMounted.current && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal open={active && shortcutsOpen} onClose={() => setShortcutsOpen(false)}
+            isDesktop={isDesktop} mode={mode} kind={kind} hasVideoUrl={Boolean(post?.video_url)}
+            canPlay={canPlayMedia} canSearch={capabilities.search}
+            canComments={capabilities.detail.comments} canEpisodes={capabilities.detail.episodes} />
+        </Suspense>
+      )}
       {!isDesktop && <MobileHoldGuide open={showHoldGuide} onClose={holdGuide.dismiss} bottomInset={bottomInset} />}
       {controlsLocked && <PlaybackLock active={active} rotated={rotated} immersive={!isDesktop && fs && !rotated} hideUnlockUntilTapped={!isDesktop} onBlocked={notifyLocked}
         onUnlock={() => {

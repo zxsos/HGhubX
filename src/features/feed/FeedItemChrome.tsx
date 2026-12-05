@@ -77,6 +77,7 @@ type Props = {
   setPanel: Dispatch<SetStateAction<FeedPanel>>;
   openTag: (tag: string) => void;
   openTagMenu: (selected?: string[]) => void;
+  onOpenAuthor?: () => void;
   muted: boolean;
   onToggleMuted: () => void;
   swipeEnabled: boolean;
@@ -96,16 +97,26 @@ export default function FeedItemChrome({
   landscapeVideo, capsuleOn, zoom, setZoom,
   liked, collected, likePending, collectPending, heartBurst, likeCount, collectCount,
   paused, onTogglePlay, waiting, err, scrub, barRef, barPct, playbackClock,
-  onBack, enterFs, stepDir, canStep, onLike, onFav, setPanel, openTag, openTagMenu,
+  onBack, enterFs, stepDir, canStep, onLike, onFav, setPanel, openTag, openTagMenu, onOpenAuthor,
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
   onBarDown, onBarMove, onBarUp, onRetryStream, toast,
 }: Props) {
-  const { capabilities, hiddenPlaybackButtons } = useStore();
+  const { capabilities, hiddenPlaybackButtons, push } = useStore();
   const isHidden = (button: PlaybackButton) => !isDesktop
     && !isPlaybackButtonAlwaysVisible(button)
     && hiddenPlaybackButtons.includes(button);
   const playbackDisabled = kind === "video" && !hasPlaybackCapability(capabilities);
   const episodes = meta.episodes;
+  const canOpenAuthor = capabilities.catalog.authors && meta.authorId > 0 && Boolean(meta.author);
+  const handleOpenAuthor = () => {
+    if (!canOpenAuthor) return;
+    if (onOpenAuthor) {
+      onOpenAuthor();
+      return;
+    }
+    setPanel(null);
+    push({ kind: "user", id: meta.authorId, name: meta.author });
+  };
   const showEpisodeControl = kind !== "video" || !capabilities.detail.episodes || !isHidden("episodePicker");
   const showPlaybackDock = showEpisodeControl || !isHidden("mute") ||
     (swipeEnabled && capabilities.detail.episodes && !isHidden("swipeEpisode")) || !isHidden("fullscreen");
@@ -243,11 +254,24 @@ export default function FeedItemChrome({
           <div className="desktop-feed-bottom-scrim" aria-hidden="true" />
           <div className="desktop-video-meta">
             <div className="flex items-center gap-2 min-w-0">
-              {!!meta.author && <span className="min-w-0 text-[16px] font-bold text-white tsh truncate">@{meta.author}</span>}
-              {episodes.length > 0 && (
+              {!!meta.author && (canOpenAuthor ? (
+                <Button type="button" onClick={handleOpenAuthor} aria-label={tr("进入 {0} 主页", meta.author)}
+                  className="desktop-video-author-btn min-w-0 text-[16px] font-bold text-white tsh truncate pressable">
+                  @{meta.author}
+                </Button>
+              ) : (
+                <span className="min-w-0 text-[16px] font-bold text-white tsh truncate">@{meta.author}</span>
+              ))}
+              {episodes.length > 0 && (kind === "video" && capabilities.detail.episodes ? (
+                <Button type="button" onClick={() => setPanel("episodes")}
+                  aria-label={tr("选集，当前第 {0}/{1} 集", curEp, episodes.length)}
+                  className="desktop-video-ep-btn shrink-0 px-1.5 py-px rounded-md text-[12px] font-bold text-white pressable">
+                  {tr("第 {0}/{1} 集", curEp, episodes.length)}
+                </Button>
+              ) : (
                 <span className="shrink-0 px-1.5 py-px rounded-md text-[12px] font-bold text-white"
                   style={{ background: "rgba(255,255,255,.16)" }}>{tr("第 {0}/{1} 集", curEp, episodes.length)}</span>
-              )}
+              ))}
               {hevcUrl && (
                 <Button type="button" aria-pressed={preferHevc}
                   onClick={() => { setPreferHevc(!preferHevc); toast(preferHevc ? tr("已切回标准画质") : tr("已切换高清 HEVC"), "ok"); }}
@@ -278,9 +302,28 @@ export default function FeedItemChrome({
           {!clean && (
             <div className={`mobile-video-meta-copy relative pb-1 flex items-center gap-2 transition-opacity duration-150 ${scrubbing ? "opacity-35" : ""}`}>
               <div className="flex-1 min-w-0">
-                {!!meta.author && <div className="mobile-video-author truncate">@{meta.author}</div>}
+                {!!meta.author && (canOpenAuthor ? (
+                  <div className="min-w-0">
+                    <Button type="button" onClick={handleOpenAuthor} aria-label={tr("进入 {0} 主页", meta.author)}
+                      className="mobile-video-author mobile-video-author-btn truncate pressable">
+                      @{meta.author}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="mobile-video-author truncate">@{meta.author}</div>
+                ))}
                 <p className="text-[15px] font-semibold leading-snug hg-ink-2 hg-ov-shadow-strong clamp-2">{meta.title}</p>
-                {kind === "video" && <div className="mobile-video-episode">{tr("第{0}集", curEp)}</div>}
+                {kind === "video" && (capabilities.detail.episodes ? (
+                  <div className="min-w-0">
+                    <Button type="button" onClick={() => setPanel("episodes")}
+                      aria-label={episodes.length > 0 ? tr("选集，当前第 {0}/{1} 集", curEp, episodes.length) : tr("选集")}
+                      className="mobile-video-episode mobile-video-episode-btn pressable">
+                      {tr("第{0}集", curEp)}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="mobile-video-episode">{tr("第{0}集", curEp)}</div>
+                ))}
                 <CurrentVideoTags tags={meta.tags} onOpen={openTag} onBlock={tag => openTagMenu([tag])} />
                 {meta.tags.length > 0 && <MobileTagHint />}
               </div>

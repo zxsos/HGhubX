@@ -9,7 +9,7 @@ import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
-import { InplaceSearch } from "../search/InplaceSearch";
+import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Empty } from "../../shared/ui/ui";
 import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -580,6 +580,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     rootMargin: "300px",
   });
 
+  useInplaceSearchShortcut(capabilities.search && (hasServerSorts || isFeedChannel) && !searching, () => setSearching(true), scrollContainer);
   const ChannelGlyph = CHANNELS.find(c => c.cate === cate)?.Icon ?? IFilm;
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">

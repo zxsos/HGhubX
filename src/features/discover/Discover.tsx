@@ -8,7 +8,7 @@ import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_TAG_LENGTH, useContentPreference
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Masonry, MediaCard } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
-import { InplaceSearch } from "../search/InplaceSearch";
+import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Empty, Img } from "../../shared/ui/ui";
 import { IBack, IFireF, ILayers, IPin, IPinF, IRefresh, ISearch, ITag } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -122,6 +122,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
   const scrollRef = useRef<HTMLDivElement>(null);
   const { data, loading, err, load } = useDiscoveryData("topics", api.topics);
   const items = data?.items ?? [];
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -276,6 +277,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     onLoadMore: loadMore,
     rootMargin: "260px",
   });
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -501,6 +503,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
     togglePinnedTag(name);
     toast(currentlyPinned ? tr("已取消置顶：{0}", name) : tr("已置顶标签：{0}", name), currentlyPinned ? "info" : "ok", ACTION_TOAST_SLOT);
   }, [isTagPinned, pinnedTags.length, toast, togglePinnedTag]);
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">

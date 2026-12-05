@@ -15,6 +15,8 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   [`useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts)、
   [`useFeedTouchGestures.ts`](../../src/features/feed/useFeedTouchGestures.ts)、
   [`useFeedActions.ts`](../../src/features/feed/useFeedActions.ts)、
+  [`useFeedKeyboard.ts`](../../src/features/feed/useFeedKeyboard.ts)、
+  [`KeyboardShortcutsModal.tsx`](../../src/features/feed/KeyboardShortcutsModal.tsx)、
   [`FeedItemChrome.tsx`](../../src/features/feed/FeedItemChrome.tsx)、
   [`FeedPlayerShellChrome.tsx`](../../src/features/feed/FeedPlayerShellChrome.tsx)。
 - [`src/features/feed/useFeedDetails.ts`](../../src/features/feed/useFeedDetails.ts)：
@@ -70,9 +72,10 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
    `` `${accountScope}:${lineEpoch}:${id}:${episode}` ``，最多缓存 12 个 Promise。
    当前集开始播放后，才预取下一集的地址；下一部视频还要先通过详情/标签检查。
 8. 评论面板使用 `api.comments` 或 `api.postComments`（仅视频开放评论发送，帖子评论只读，
-   不向视频评论接口串写），选集使用当前 `detail.episodes`，
-   详情面板显示作者/标签/相关推荐。桌面端停靠 `desktop-dock-panel`，移动端使用
-   `Sheet`；面板本身不在 Feed 之外维护第二套详情缓存。
+   不向视频评论接口串写），选集使用当前 `detail.episodes`（超过 50 集时在 `EpisodesPanel` 顶部按 50 集一段渲染区间胶囊并自动定位当前在播集所在段，倒序切换同步翻转段序与段内顺序），
+   详情面板显示作者/标签/相关推荐。桌面端停靠 `desktop-dock-panel`（顶部按能力提供 `详情`／`选集`／`评论` 分段栏一键切换），移动端使用
+   `Sheet`；`FeedItemChrome` 的 `@author`（支持作者主页时）与集数标签在桌面与移动端均可直接点击跳转作者主页或打开选集面板；面板本身不在 Feed 之外维护第二套详情缓存。
+   Feed 键盘快捷键（[`useFeedKeyboard.ts`](../../src/features/feed/useFeedKeyboard.ts)）在打开非输入面板且焦点不在输入控件内时仍保持播控（`Space`/`K`、`←`/`→`、`[`/`]`、`Shift+↑`/`↓`、`M`、`F`、`R`）与面板开关（`C`/`E`/`D`/`Esc`）可用，按 `?` 打开按当前能力裁剪的快捷键清单弹窗（[`KeyboardShortcutsModal.tsx`](../../src/features/feed/KeyboardShortcutsModal.tsx)），在上下文页与栈页（[`InplaceSearch.tsx`](../../src/features/search/InplaceSearch.tsx)）捕获 `/` 就地打开页内搜索而不销毁页面栈。
 9. 相关推荐只在 `panel === "detail"` 或 Duo 坐姿半折台切至「详情」tab（`seatedDetail`）时调用 `api.related`，缓存键是
    `` `${lineEpoch}:${curId}` ``。它不是首播前的预取，避免和视频地址争网络。
    在 [`FeedItemChrome`](../../src/features/feed/FeedItemChrome.tsx) 中，非视频图文帖底部「图文详情」路由至 `"article"`（有视频时走 `"detail"`）；在 `inner-seated` 下 [`DuoSeatedDeck`](../../src/features/feed/DuoSeatedDeck.tsx) 承接 `"article"` tab 并同步消费 `requestedTab`（无视频时隐藏播控与进度条），其中的 `EpisodesPanel`、`CommentsPanel` 与 `ArticlePanel` 统一启用 `bare` 模式隐藏无效关闭钮（停靠侧栏与底部 `Sheet` 保留 `×`）；侧栏停靠时左侧舞台 `.feed-left-stage` 置 `--feed-sar: 0px` 避免舞台控件重复扣除 `--sar`。

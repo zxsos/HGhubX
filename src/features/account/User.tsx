@@ -10,7 +10,7 @@ import { Masonry } from "../../shared/ui/cards";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 import { WorkStatusMenu, type WorkStatus } from "./WorkStatusMenu";
-import { InplaceSearch } from "../search/InplaceSearch";
+import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Avatar, Empty } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
@@ -82,6 +82,8 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, followKey]);
+
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), state.scroller);
 
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
     <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
@@ -285,6 +287,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     }
   };
   const stat = (value: number | undefined) => value === undefined ? "—" : fmt(value);
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), state.scroller);
 
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
     <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>

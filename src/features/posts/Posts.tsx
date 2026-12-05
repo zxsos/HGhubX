@@ -11,7 +11,7 @@ import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { Player } from "../playback";
 import { IBack, IComment, IFireF, IFlame, IHeart, IHeartF, IPlayF, ISearch, IStar, IStarF } from "../../shared/ui/icons";
 import { handleArticleClick, parseInternalVideoId, sanitizeHtml } from "../../shared/lib/html";
-import { InplaceSearch } from "../search/InplaceSearch";
+import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { TagBlockMenu } from "../../shared/ui/TagBlockMenu";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -85,6 +85,8 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
       if (target) setSelectedRoute(target.route);
     },
   });
+
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">

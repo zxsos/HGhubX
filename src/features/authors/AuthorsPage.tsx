@@ -7,7 +7,7 @@ import { Empty } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IHeart, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
-import { InplaceSearch } from "../search/InplaceSearch";
+import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { AuthorChip } from "./AuthorChip";
 import { useAuthorFollow } from "./useAuthorFollow";
 import { asAuthor, loadAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
@@ -86,6 +86,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
 
   const openAuthor = (author: AuthorItem) => push({ kind: "user", id: author.id, name: author.name });
   const isFollowing = (id: number) => follows.includes(id);
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
     <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>

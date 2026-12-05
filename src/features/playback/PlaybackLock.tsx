@@ -120,8 +120,8 @@ export default function PlaybackLock({
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if ([
         " ", "Enter", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
-        "Home", "End", "PageUp", "PageDown", "/", "1", "2", "3", "4",
-        "f", "t", "m", "l", "s", "c", "e",
+        "Home", "End", "PageUp", "PageDown", "/", "?", "1", "2", "3", "4",
+        "f", "t", "m", "l", "s", "c", "e", "d", "k", "r", "[", "]",
       ].includes(key)) {
         e.preventDefault();
         e.stopImmediatePropagation();

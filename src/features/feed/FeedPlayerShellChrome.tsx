@@ -10,6 +10,7 @@ import { Sheet } from "../../shared/ui/ui";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { useIosDuoLayout } from "../../shared/lib/iosDuo";
 import { PlaybackProgress, PlaybackTime, PlayerControls, type PlaybackClock, type VideoHandle } from "../playback";
+import { nextQuickRate } from "../playback/playbackRates";
 import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
 import { PlaybackSettingsPanel } from "./PlaybackSettingsPanel";
@@ -18,7 +19,7 @@ import { DuoSeatedDeck, type SeatedTab } from "./DuoSeatedDeck";
 import type { MobileGestureCue } from "./mobileHold";
 import MobileGestureFeedback from "./MobileGestureFeedback";
 import {
-  IBack, IBoltF, IClose, ICompress, IList, ILockF, IMore, IPauseF, IPlayF, ISearch, IVol, IVolMute,
+  IBack, IBoltF, IClose, ICompress, IList, ILockF, IMore, INext, IPauseF, IPlayF, ISearch, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { hasPlaybackCapability } from "../../shared/lib/demoSource";
@@ -165,6 +166,16 @@ export function FeedPlayerShellChrome({
     });
   }, [duoDockedPanelOpen, setPanel]);
   const playbackDisabled = kind === "video" && !hasPlaybackCapability(capabilities);
+  // Resolve the next episode strictly by the source's episode array order (#361), never ep + 1 arithmetic.
+  const curEpIndex = episodes.findIndex((ep) => ep.ep_num === curEp);
+  const nextEpisode = curEpIndex >= 0 ? episodes[curEpIndex + 1] : undefined;
+  const desktopTabs: readonly (readonly [DuoDockPanel, string])[] = [
+    ...(canArticle ? ([["article", tr("图文详情")]] as const) : []),
+    ["detail", tr("详情")],
+    ...(kind === "video" && capabilities.detail.episodes ? ([["episodes", tr("选集")]] as const) : []),
+    ...(capabilities.detail.comments ? ([["comments", tr("评论")]] as const) : []),
+  ];
+  const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
   const edgePad = landscapeStage ? 24 : 16;
@@ -320,6 +331,15 @@ export function FeedPlayerShellChrome({
               className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
               {paused ? <IPlayF size={18} /> : <IPauseF size={17} />}
             </Button>
+            {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && nextEpisode && !playbackDisabled && (
+              <Button onClick={() => {
+                pickEp(nextEpisode.ep_num);
+                toast(tr("第 {0}集{1}", nextEpisode.ep_num, ` / ${episodes.length}`), "info", "playback-hint");
+              }} aria-label={tr("下一集")} title={tr("下一集")}
+                className="mobile-fs-btn mobile-fs-next hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
+                <INext size={16} />
+              </Button>
+            )}
             <PlaybackTime clock={playbackClock} duration={duration} padMinutes className="mobile-fs-time shrink-0 text-[12px] font-semibold hg-ink-2 tabular-nums" />
             <div className="ml-auto flex items-center gap-2 shrink-0">
               {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && !isHidden("episodePicker") && (
@@ -332,8 +352,7 @@ export function FeedPlayerShellChrome({
                 aria-label={tr("切换倍速，当前 {0} 倍", effRate)}
                 onClick={() => {
                   onUnlockSpeed();
-                  const seq = [1, 1.25, 1.5, 2];
-                  const next = seq[(seq.indexOf(effRate) + 1) % seq.length];
+                  const next = nextQuickRate(effRate);
                   setRate(next);
                   videoRef.current?.rate(next);
                 }}
@@ -351,15 +370,38 @@ export function FeedPlayerShellChrome({
 
       {/* 选集 / 评论：桌面停靠在右侧（画面让位），iPhone Duo 展开停靠右侧或半折下方，普通移动端底部弹层 */}
       {isDesktop ? (
-        <div className={`desktop-dock-panel ${panel ? "is-open" : ""}`}>
+        <div className={`desktop-dock-panel ${desktopPanelOpen ? "is-open" : ""}`} aria-hidden={!desktopPanelOpen || undefined} inert={!desktopPanelOpen || undefined}>
           <div className="desktop-dock-inner">
-            <Suspense fallback={<PanelFallback />}>
-              {panel === "detail" ? detailBody(() => setPanel(null)) : panel === "episodes" && capabilities.detail.episodes ? (
-                <EpisodesPanel videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
-              ) : panel === "comments" && capabilities.detail.comments ? (
-                <CommentsPanel videoId={curId} ep={curEp} total={meta.comment} kind={kind} onClose={() => setPanel(null)} />
-              ) : null}
-            </Suspense>
+            {desktopPanelOpen && (
+              <>
+                <div className="shrink-0 flex items-center gap-2 px-4 pt-3 pb-2.5 border-b border-[var(--ios-edge)]">
+                  {desktopTabs.length > 1 ? (
+                    <SegmentedControl className="flex-1 min-w-0" aria-label={tr("剧集面板")}
+                      activeIndex={Math.max(0, desktopTabs.findIndex(([k]) => k === panel))}>
+                      {desktopTabs.map(([k, l]) => (
+                        <Button key={k} type="button" aria-pressed={panel === k} onClick={() => setPanel(k)}>{l}</Button>
+                      ))}
+                    </SegmentedControl>
+                  ) : (
+                    <span className="flex-1 text-[15px] font-bold text-on">{tr("视频详情")}</span>
+                  )}
+                  <Button type="button" onClick={() => setPanel(null)} aria-label={tr("关闭")} className="ios-icon-button">
+                    <IClose size={15} />
+                  </Button>
+                </div>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <Suspense fallback={<PanelFallback />}>
+                    {panel === "detail" ? detailBody() : panel === "episodes" && kind === "video" && capabilities.detail.episodes ? (
+                      <EpisodesPanel bare videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
+                    ) : panel === "comments" && capabilities.detail.comments ? (
+                      <CommentsPanel bare videoId={curId} ep={curEp} total={meta.comment} kind={kind} onClose={() => setPanel(null)} />
+                    ) : panel === "article" && canArticle ? (
+                      <ArticlePanel bare title={meta.title} html={articleHtml} cover={meta.cover} hot={post?.hot} onClose={() => setPanel(null)} />
+                    ) : null}
+                  </Suspense>
+                </div>
+              </>
+            )}
           </div>
         </div>
       ) : (
