@@ -1,4 +1,4 @@
-export function installFixture({ theme, titles, metrics = [], metricPages = 1, metricPageSize = 2, tagGroups = null, follows = [], finished = [] }) {
+export function installFixture({ theme, titles, metrics = [], metricPages = 1, metricPageSize = 2, tagGroups = null, follows = [], finished = [], i18nRegistryError = null, i18nExtraPacks = [] }) {
   const cards = titles.map((title, i) => ({
     id: i + 1, title, cover: `https://fixture.invalid/poster/${i}`, tags: ["都市", "剧情"], score: metrics[i]?.score ?? (i % 2 === 0 ? 8.5 : 0),
     episode_count: 24, total_episodes: 24,
@@ -21,6 +21,84 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
   localStorage.setItem("hghubx_swipe_ep_v2", "1");
   const callbacks = new Map();
   let nextCallback = 0;
+  const eventListeners = new Map();
+  let nextEventId = 0;
+  const emitEvent = (event, payload) => {
+    for (const [id, entry] of [...eventListeners.entries()]) {
+      if (entry.event !== event) continue;
+      const cb = callbacks.get(entry.handlerId);
+      if (typeof cb === "function") cb({ event, id, payload });
+    }
+  };
+  const I18N_INSTALLED_KEY = "__fixture_i18n_installed_v1";
+  const I18N_OFFICIAL_PACKS = [
+    {
+      locale: "zh-TW",
+      name: "Traditional Chinese",
+      nativeName: "繁體中文",
+      htmlLang: "zh-Hant",
+      dir: "ltr",
+      tier: "official",
+      packVersion: "1.0.0",
+      author: "@zxsos",
+      translatedKeys: 1500,
+      totalKeys: 1500,
+      coverage: 100,
+      sizeBytes: 68000,
+      fileSha256: "a".repeat(64),
+      asset: "zh-TW.aaaaaaaa.json",
+    },
+    {
+      locale: "en",
+      name: "English",
+      nativeName: "English",
+      htmlLang: "en",
+      dir: "ltr",
+      tier: "official",
+      packVersion: "1.0.0",
+      author: "@zxsos",
+      translatedKeys: 1500,
+      totalKeys: 1500,
+      coverage: 100,
+      sizeBytes: 68000,
+      fileSha256: "b".repeat(64),
+      asset: "en.bbbbbbbb.json",
+    },
+  ];
+  const readI18nInstalled = () => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(I18N_INSTALLED_KEY) || "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+  const writeI18nInstalled = (list) => {
+    const sorted = [...list].sort((a, b) => String(a.locale).localeCompare(String(b.locale)));
+    localStorage.setItem(I18N_INSTALLED_KEY, JSON.stringify(sorted));
+    return sorted;
+  };
+  const getI18nConfig = () => window.__I18N_FIXTURE__ || {};
+  const getI18nRegistryPacks = () => {
+    const cfg = getI18nConfig();
+    const extras = [...(Array.isArray(i18nExtraPacks) ? i18nExtraPacks : []), ...(Array.isArray(cfg.extraPacks) ? cfg.extraPacks : [])];
+    const merged = new Map(I18N_OFFICIAL_PACKS.map((p) => [p.locale, { ...p }]));
+    for (const p of extras) {
+      if (p && p.locale) merged.set(p.locale, { ...p });
+    }
+    return [...merged.values()];
+  };
+  const loadI18nPackPayload = async (locale) => {
+    const cfg = getI18nConfig();
+    if (cfg.packPayloads && cfg.packPayloads[locale]) {
+      const payload = cfg.packPayloads[locale];
+      return { pack: payload, sizeBytes: JSON.stringify(payload).length };
+    }
+    const resp = await fetch(`/i18n/packs/${encodeURIComponent(locale)}.json`);
+    if (!resp.ok) throw `语言包加载失败（HTTP ${resp.status}）`;
+    const rawText = await resp.text();
+    return { pack: JSON.parse(rawText), sizeBytes: new TextEncoder().encode(rawText).length };
+  };
   let authorDirectoryCalls = 0;
   // Real Tauri keeps every registered listener: the app shell and the launch
   // overlay can both listen for back-button, and unregister removes exactly one.
@@ -33,7 +111,9 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
     hasHardwareBack() { return backChannels.size > 0; },
   };
   window.__AUTHOR_DIRECTORY_CALLS__ = () => authorDirectoryCalls;
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= { unregisterListener() {} };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(_event, eventId) { eventListeners.delete(eventId); },
+  };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     transformCallback(callback) { const id = ++nextCallback; callbacks.set(id, callback); return id; },
@@ -144,6 +224,93 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
       if (command === "api_play") throw "UI fixture has no media";
       if (command === "plugin:app|register_listener" && args.event === "back-button") { backChannels.set(args.handler.id, args.handler); return null; }
       if (command === "plugin:app|remove_listener" && args.event === "back-button") { backChannels.delete(args.channelId); return null; }
+      if (command === "plugin:event|listen") {
+        const id = ++nextEventId;
+        eventListeners.set(id, { event: args.event, handlerId: args.handler });
+        return id;
+      }
+      if (command === "plugin:event|unlisten") {
+        eventListeners.delete(args.eventId);
+        return null;
+      }
+      if (command === "i18n_fetch_registry") {
+        const cfg = getI18nConfig();
+        const err = cfg.registryError ?? i18nRegistryError;
+        if (err) throw typeof err === "string" ? err : "获取语言目录失败（fixture offline）";
+        const packs = getI18nRegistryPacks();
+        return {
+          revision: Number(cfg.revision) || 1,
+          generatedAt: "2026-12-05T00:00:00.000Z",
+          sourceKeyCount: 1500,
+          packs,
+          stale: Boolean(cfg.stale),
+          verifiedSignature: Boolean(cfg.verifiedSignature),
+          fetchedAt: Math.floor(Date.now() / 1000),
+        };
+      }
+      if (command === "i18n_list_installed") return readI18nInstalled();
+      if (command === "i18n_download_pack") {
+        const locale = String(args.locale || "");
+        if (!locale || locale.toLowerCase() === "zh-cn") throw "简体中文为内置基准语言，无需下载或移除";
+        const cfg = getI18nConfig();
+        emitEvent("i18n:download-progress", { locale, phase: "connecting", downloaded: 0, total: null, percent: 0 });
+        try {
+          const dlErr = typeof cfg.downloadError === "string" ? cfg.downloadError : cfg.downloadError?.[locale];
+          if (dlErr) throw dlErr;
+          const entry = getI18nRegistryPacks().find((p) => p.locale === locale);
+          if (!entry) throw "官方语言目录中未找到该语言包";
+          if (cfg.downloadDelayMs > 0) await new Promise((r) => setTimeout(r, cfg.downloadDelayMs));
+          const { pack, sizeBytes } = await loadI18nPackPayload(locale);
+          emitEvent("i18n:download-progress", { locale, phase: "downloading", downloaded: Math.floor(sizeBytes / 2), total: sizeBytes, percent: 50 });
+          emitEvent("i18n:download-progress", { locale, phase: "verifying", downloaded: sizeBytes, total: sizeBytes, percent: 99 });
+          emitEvent("i18n:download-progress", { locale, phase: "saving", downloaded: sizeBytes, total: sizeBytes, percent: 99 });
+          const summary = {
+            locale: pack.locale || entry.locale,
+            name: pack.name || entry.name,
+            nativeName: pack.nativeName || entry.nativeName,
+            htmlLang: pack.htmlLang || entry.htmlLang,
+            dir: pack.dir || entry.dir || "ltr",
+            packVersion: pack.packVersion || entry.packVersion,
+            author: pack.author || entry.author,
+            fileSha256: entry.fileSha256,
+            sizeBytes,
+            installedAt: Math.floor(Date.now() / 1000),
+            coverage: entry.coverage,
+            tier: entry.tier,
+          };
+          const list = readI18nInstalled().filter((item) => item.locale !== summary.locale);
+          list.push(summary);
+          writeI18nInstalled(list);
+          emitEvent("i18n:download-progress", { locale, phase: "ready", downloaded: sizeBytes, total: sizeBytes, percent: 100 });
+          return summary;
+        } catch (err) {
+          emitEvent("i18n:download-progress", { locale, phase: "error", downloaded: 0, total: null, percent: null });
+          throw err;
+        }
+      }
+      if (command === "i18n_read_pack") {
+        const locale = String(args.locale || "");
+        if (!locale || locale.toLowerCase() === "zh-cn") throw "简体中文为内置基准语言，无需下载或移除";
+        const installed = readI18nInstalled().find((item) => item.locale === locale);
+        if (!installed) throw "未安装该语言包";
+        const { pack } = await loadI18nPackPayload(locale);
+        return {
+          locale: pack.locale || installed.locale,
+          name: pack.name || installed.name,
+          nativeName: pack.nativeName || installed.nativeName,
+          htmlLang: pack.htmlLang || installed.htmlLang,
+          dir: pack.dir || installed.dir || "ltr",
+          packVersion: pack.packVersion || installed.packVersion,
+          author: pack.author || installed.author,
+          fileSha256: installed.fileSha256,
+          messages: pack.messages || {},
+        };
+      }
+      if (command === "i18n_remove_pack") {
+        const locale = String(args.locale || "");
+        if (!locale || locale.toLowerCase() === "zh-cn") throw "简体中文为内置基准语言，无需下载或移除";
+        return writeI18nInstalled(readI18nInstalled().filter((item) => item.locale !== locale));
+      }
       if (command === "plugin:window|is_maximized" || command === "plugin:window|is_fullscreen") return false;
       return null;
     },

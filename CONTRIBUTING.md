@@ -45,13 +45,22 @@ make check
 常用单项校验脚本：
 
 - `node scripts/check-version-sync.mjs`：标准版与 TV 版版本号及 Android `versionCode` 同步校验；
-- `node scripts/check-i18n.mjs`：界面多语言字典键一致性校验；
+- `node scripts/check-i18n.mjs`：界面多语言源键提取与官方包占位符校验（官方包缺词仅作非阻断告警）；
+- `node scripts/check-i18n-packs.mjs --no-summary`：`i18n/packs/*.json` 语言包 Schema、安全与覆盖率门禁校验；
 - `node scripts/check-doc-links.mjs`：仓库文档相对链接有效性校验；
 - `node scripts/check-shell-purity.mjs`：纯壳边界守卫（禁止具体站点域名／密钥／抓取规则进入客户端）；
 - `node scripts/check-size-budgets.mjs`：热点文件与模块尺寸预算校验；
 - `node scripts/check-apple-workflows.mjs`：macOS／iOS 工作流与 Xcode 选择器校验。
 
 GitHub Actions 是合并门禁与正式验证记录；日常贡献无需在本地重复执行所有重型回归，提交 PR 后以 Actions 结果为准，并在 PR 描述中如实列出实际运行过的命令与输出。
+
+## 参与界面翻译（语言包贡献）
+
+HGhubX 主程序仅内置简体中文（`zh-CN`），其余界面语言均作为独立纯 JSON 语言包存放于 `i18n/packs/<locale>.json`，经维护者审阅合并 PR 后由官方工作流自动发布，客户端**不提供第三方本地文件或外链导入**。完整步骤请查阅 [`i18n/README.md`](i18n/README.md)（简体中文）或 [`i18n/README.en.md`](i18n/README.en.md)（English）：
+
+- **零 Rust 环境要求**：本地仅需 Node.js 22 与 `pnpm`，即可使用 `pnpm i18n:init`／`sync`／`apply`／`format`／`check`／`preview` 生成工作表、静态校验并在浏览器实时预览排版；也支持直接在 GitHub 网页编辑提交。
+- **严格路径隔离**：翻译 PR 仅允许新增或修改 `i18n/packs/<locale>.json`（一语言一文件，禁止提交 `zh-CN.json` 或顺带触碰代码、工作流与文档），否则 `i18n Packs Check` 会在路径门禁阶段立即阻断。
+- **覆盖率与安全护栏**：新语言包须达到至少 `30%` 覆盖率，未翻译词条直接省略即可（运行期自动回退简体中文）；CI 会自动校验 9 字段 Schema（`hghubx-i18n-pack/v1`）、无重复键、占位符一致、无新增 URL／注入／BiDi 字符、品牌与许可条款完整及纯壳黑名单。
 
 ## 提交与 Pull Request 流程
 

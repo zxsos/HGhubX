@@ -3,6 +3,7 @@ mod apple_proxy;
 mod authors;
 mod cache;
 mod env;
+mod i18n_packs;
 #[cfg(target_os = "ios")]
 mod ios_layout;
 #[cfg(any(target_os = "ios", test))]
@@ -306,6 +307,7 @@ pub fn run() {
                 cache::bind(&dir);
                 playback_log::bind(&dir);
                 source::bind(&dir);
+                i18n_packs::bind(&dir);
                 let state: tauri::State<Api> = app.state();
                 state.session.bind(dir);
             }
@@ -541,6 +543,11 @@ pub fn run() {
             source::lan_push::tv_peer_pair_qr,
             source::lan_push::tv_peer_pair_code,
             source::lan_push::tv_peer_sync,
+            i18n_packs::commands::i18n_fetch_registry,
+            i18n_packs::commands::i18n_download_pack,
+            i18n_packs::commands::i18n_list_installed,
+            i18n_packs::commands::i18n_read_pack,
+            i18n_packs::commands::i18n_remove_pack,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

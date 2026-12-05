@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Real Settings + App i18n regression in Chromium (mocked Tauri IPC, no upstream network):
-//   1. Default locale is zh-CN (ignores navigator.language).
-//   2. Switching to 繁體中文 / English in Settings updates UI immediately, updates <html lang>,
-//      persists hghubx_locale in localStorage, and survives reload.
-//   3. Switching back to 简体中文 restores Simplified Chinese cleanly.
+// Real Settings + App downloadable i18n pack regression in Chromium (mocked Tauri IPC, no upstream network):
+//   1. Default locale is zh-CN (ignores navigator.language); fresh install starts with built-in zh-CN only.
+//   2. Expanding General Settings lazily fetches official packs; downloading 繁體中文 / English updates UI
+//      immediately, updates <html lang>, persists hghubx_locale & installed packs, and survives reload.
+//   3. Removing an active pack switches cleanly back to built-in 简体中文; switching installed packs works offline.
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -57,13 +57,17 @@ try {
   const generalBtn = page.locator("#settings-title-general");
   if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
 
-  // 2. Switch to 繁體中文
-  await page.getByRole("button", { name: "繁體中文", exact: true }).click();
+  // 2. Download & switch to 繁體中文 (starts as downloadable, becomes installed + active)
+  const zhTwBtn = page.locator('[data-locale="zh-TW"]');
+  await zhTwBtn.waitFor();
+  assert.equal(await zhTwBtn.getAttribute("data-locale-state"), "downloadable");
+  await zhTwBtn.click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
   await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-TW");
+  await page.locator('[data-locale="zh-TW"][data-locale-state="installed"]').waitFor();
 
-  // Reload and verify 繁體中文 persists
+  // Reload and verify 繁體中文 persists from installed pack
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".hg-launch").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
   await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
@@ -71,8 +75,11 @@ try {
   await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
   if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
 
-  // 3. Switch to English
-  await page.getByRole("button", { name: "English", exact: true }).click();
+  // 3. Download & switch to English
+  const enBtn = page.locator('[data-locale="en"]');
+  await enBtn.waitFor();
+  assert.equal(await enBtn.getAttribute("data-locale-state"), "downloadable");
+  await enBtn.click();
   await page.waitForFunction(() => document.documentElement.lang === "en");
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "en");
@@ -85,14 +92,23 @@ try {
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
 
-  // 4. Switch back to 简体中文
-  await page.getByRole("button", { name: "简体中文", exact: true }).click();
+  // 4. Built-in zh-CN cannot be removed; removing active English pack switches back to zh-CN
+  assert.equal(await page.locator('[data-locale-remove="zh-CN"]').count(), 0);
+  await page.locator('[data-locale-remove="en"]').click();
+  await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
+  await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-CN");
+
+  // 5. Already-installed zh-TW switches directly and back to zh-CN
+  await page.locator('[data-locale="zh-TW"][data-locale-state="installed"]').click();
+  await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
+  await page.locator('[data-locale="zh-CN"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-CN");
   assert.equal(external.length, 0, `Unexpected external requests: ${external.join(", ")}`);
 
-  console.log("PASS: i18n defaults to zh-CN, switches zh-TW/en/zh-CN in Settings, and persists across reload");
+  console.log("PASS: i18n defaults to zh-CN, downloads/switches/removes official packs in Settings, and persists across reload");
   await context.close();
 } finally {
   if (browser) await browser.close();

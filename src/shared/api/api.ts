@@ -321,6 +321,15 @@ export const api = {
     invoke<{ ok: boolean; restartRequired: boolean }>("install_desktop_update", { expectedTag, attemptId, onProgress }),
   cancelDesktopUpdate: (attemptId: number) => invoke<boolean>("cancel_desktop_update", { attemptId }),
   openUrl: (url: string) => call<void>("open_url", { url }),
+
+  /* 官方语言包：仅拉取官方 Release 目录与下载校验，不开放任意第三方 URL / 文件导入 */
+  i18nFetchRegistry: (forceRefresh = false) =>
+    call<I18nRegistrySnapshot>("i18n_fetch_registry", { forceRefresh }),
+  i18nDownloadPack: (locale: string) =>
+    call<I18nInstalledPack>("i18n_download_pack", { locale }),
+  i18nListInstalled: () => call<I18nInstalledPack[]>("i18n_list_installed"),
+  i18nReadPack: (locale: string) => call<I18nLoadedPack>("i18n_read_pack", { locale }),
+  i18nRemovePack: (locale: string) => call<I18nInstalledPack[]>("i18n_remove_pack", { locale }),
 };
 
 /* ── 更新检查 ───────────────────────────────────────────── */
@@ -645,6 +654,70 @@ export type LanPushStatus = {
   code?: string | null;
   lastImported?: InstalledSourceSummary | null;
   lastSync?: TvSyncEnvelope | null;
+};
+
+/* ── 官方语言包 ─────────────────────────────────────────── */
+
+export type I18nRegistryPack = {
+  locale: string;
+  name: string;
+  nativeName: string;
+  htmlLang: string;
+  dir: string;
+  tier: "official" | "community" | string;
+  packVersion: string;
+  author: string;
+  translatedKeys: number;
+  totalKeys: number;
+  coverage: number;
+  sizeBytes: number;
+  fileSha256: string;
+  asset: string;
+};
+
+export type I18nRegistrySnapshot = {
+  revision: number;
+  generatedAt: string;
+  sourceKeyCount: number;
+  packs: I18nRegistryPack[];
+  stale: boolean;
+  verifiedSignature: boolean;
+  fetchedAt: number;
+};
+
+export type I18nInstalledPack = {
+  locale: string;
+  name: string;
+  nativeName: string;
+  htmlLang: string;
+  dir: string;
+  packVersion: string;
+  author: string;
+  fileSha256: string;
+  sizeBytes: number;
+  installedAt: number;
+  coverage?: number;
+  tier?: string;
+};
+
+export type I18nLoadedPack = {
+  locale: string;
+  name: string;
+  nativeName: string;
+  htmlLang: string;
+  dir: string;
+  packVersion: string;
+  author: string;
+  fileSha256: string;
+  messages: Record<string, string>;
+};
+
+export type I18nDownloadProgress = {
+  locale: string;
+  phase: "connecting" | "downloading" | "verifying" | "saving" | "ready" | "error";
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
 };
 
 /** `https://a.b/c` → `a.b`（线路展示用） */

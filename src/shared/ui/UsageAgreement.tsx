@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { isTv } from "../../edition";
 import { platform } from "../api/api";
 import { exitApp } from "../lib/appLifecycle";
 import { acceptUsageAgreement, USAGE_AGREEMENT_VERSION } from "../storage/usageAgreement";
 import "../../styles/usage-agreement.css";
-import { subscribeNativeBack, syncOhosBackIntercept, type RegisterStartupBack } from "../lib/back";
-import { tr } from "../i18n";
+import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer, type RegisterStartupBack } from "../lib/back";
+import { tr, useLocale } from "../i18n";
+import QuickLanguageBar from "./QuickLanguageBar";
 
 /** Shared verbatim text for first-run signing and read-only review in Settings. */
 export function UsageAgreementText() {
@@ -19,18 +21,24 @@ export function UsageAgreementText() {
 }
 
 export default function UsageAgreement({ onAccept, registerBack, active = true }: { onAccept: () => void; registerBack?: RegisterStartupBack; active?: boolean }) {
+  useLocale();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [declined, setDeclined] = useState(false);
   const [error, setError] = useState("");
   const [exiting, setExiting] = useState(false);
+  const hasBackConsumer = useHasBackConsumer();
 
   useEffect(() => { if (active) titleRef.current?.focus({ preventScroll: true }); }, [active, declined]);
   useEffect(() => {
     if (!active || registerBack) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); setDeclined(true); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!runBack()) setDeclined(true);
+      }
       if (event.key !== "Tab") return;
       const controls = [...(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? [])];
       const first = controls[0], last = controls[controls.length - 1];
@@ -46,15 +54,18 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
   }, [active, registerBack]);
   useEffect(() => {
     if (!active) return;
-    if (registerBack) return registerBack(() => setDeclined(true));
+    const onBack = () => {
+      if (!runBack()) setDeclined(true);
+    };
+    if (registerBack) return registerBack(onBack);
     // Android `app:back-button` 与 HarmonyOS `hg:ohos-back` 统一订阅；协议未接受前 App 尚未挂载，无人处理返回。
-    return subscribeNativeBack(platform, () => setDeclined(true));
+    return subscribeNativeBack(platform, onBack);
   }, [active, registerBack]);
   useEffect(() => {
     if (!active || registerBack) return;
-    // 鸿蒙无退出按钮：在「不同意」页再按返回交还系统（退到后台），协议页内则拦截以进入「不同意」页。
-    syncOhosBackIntercept(platform, !declined);
-  }, [active, registerBack, declined]);
+    // 鸿蒙无退出按钮：在「不同意」页再按返回交还系统（退到后台），协议页内或存在语言弹层时拦截。
+    syncOhosBackIntercept(platform, !declined || hasBackConsumer);
+  }, [active, registerBack, declined, hasBackConsumer]);
 
   const accept = () => {
     if (!confirmed) return;
@@ -72,8 +83,8 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     void exitApp().catch(() => setError(tr("应用尚未进入主界面，你可以直接关闭窗口。"))).finally(() => setExiting(false));
   };
 
-  return <div className="hg-agreement" inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
-    <div ref={panelRef} className="hg-agreement-card">
+  return <div ref={panelRef} className="hg-agreement" inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
+    <div className="hg-agreement-card">
       <header className="hg-agreement-header">
         <h1 ref={titleRef} tabIndex={-1} id="hg-agreement-title">{declined ? tr("应用尚未启动") : tr("使用条款与免责声明")}</h1>
         <p id="hg-agreement-summary" className="hg-agreement-summary">{declined ? tr("你尚未同意协议，主界面与内容不会加载。你可以关闭应用，或返回重新阅读。") : tr("请阅读以下条款，特别是地区限制。同意记录仅保存在本设备，条款更新后需重新确认。")}</p>
@@ -98,5 +109,6 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         <p className="hg-agreement-footnote">{tr("协议版本 {0}", USAGE_AGREEMENT_VERSION)}</p>
       </footer>
     </div>
+    <QuickLanguageBar surface={isTv ? "tv-agreement" : "agreement"} tv={isTv} suppressed={!active} />
   </div>;
 }
