@@ -3,6 +3,8 @@ import { api } from "../shared/api/api";
 import { formatSourceImportError } from "../shared/api/errorFormat";
 import { N_, tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
+import { runBack } from "../shared/lib/back";
+import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { IHome, IGrid, ISearch, IStar, ISettings, Logo } from "../shared/ui/icons";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
@@ -36,6 +38,14 @@ import {
 type Tab = "home"|"browse"|"search"|"library"|"settings";
 type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string;seconds:number};
 const nav = [{id:"home",label:N_("首页"),Icon:IHome},{id:"browse",label:N_("浏览"),Icon:IGrid},{id:"search",label:N_("搜索"),Icon:ISearch},{id:"library",label:N_("片库"),Icon:IStar},{id:"settings",label:N_("设置"),Icon:ISettings}] as const;
+function TvLaunchLanguageBar({ suppressed }: { suppressed: boolean }) {
+  useRemoteScope({
+    id: "locale-picker",
+    priority: 100,
+    onKey: (key) => (key === "back" ? runBack() : false),
+  });
+  return <QuickLanguageBar surface="tv-launch" tv suppressed={suppressed} />;
+}
 export default function TvApp(){
   useLocale();
   const tv=useTv(),prefs=useContentPreferences(),playback=usePlaybackPreferences(),hasUpdate=useTvHasUpdate();
@@ -197,6 +207,7 @@ export default function TvApp(){
         <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceImport(deepLink,true).then(()=>{window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("导入中…"):tr("导入")}</button>
       </div>
     </TvModal>}
+    <TvLaunchLanguageBar suppressed={Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink)} />
     <OledBurnInGuard enabled={playback.oledGuard} edition="tv" dimAfterMs={120_000} />
   </div>;
 }
