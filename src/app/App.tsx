@@ -1,6 +1,6 @@
 import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
 import { Button } from "../shared/ui/ios/controls";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useStore, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
 import { isMobile, selfTest } from "../shared/api/api";
@@ -20,6 +20,8 @@ import { DesktopRail, DesktopTitleBar } from "./shell/DesktopChrome";
 import ResizeHandles from "./shell/ResizeHandles";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
 import { IGrid, IGridF, IHome, IHomeF, ISearch, IUser, IUserF } from "../shared/ui/icons";
+import AppUpdateDot from "../shared/ui/AppUpdateDot";
+import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
 import { tr, useLocale } from "../shared/i18n";
 import DemoSourceBanner from "./DemoSourceBanner";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
@@ -129,6 +131,7 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
   duoEdge?: DuoBarEdge;
   onOpenSourceSwitcher?: () => void;
 }) {
+  const updateDescription = useId();
   const { tab, setTab } = useStore();
   const availableTabs = useAvailableTabs();
   const allItems = [
@@ -390,6 +393,7 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
           const isHome = key === "home";
           return <Button key={key} className="ios-mobile-nav-item"
             data-preview={dragState.active && isHighlighted ? "true" : undefined}
+            aria-describedby={key === "profile" ? updateDescription : undefined}
             {...(isHome ? homeLongPress.bind : {})}
             onClick={(event) => {
               if (isHome && homeLongPress.consumeSuppressedClick(event)) return;
@@ -412,7 +416,15 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
               setTab(key);
             }}
             aria-current={tab === key ? "page" : undefined}>
-            <Glyph size={22} /><span>{label}</span>
+            {key === "profile" ? (
+              <i className="relative inline-flex not-italic">
+                <Glyph size={22} />
+                <AppUpdateDot descriptionId={updateDescription} />
+              </i>
+            ) : (
+              <Glyph size={22} />
+            )}
+            <span>{label}</span>
           </Button>;
         })}
       </div>
@@ -880,8 +892,9 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
 }
 
 /* ============ 桌面窗口壳（Windows / macOS / Linux）============ */
-function DesktopShell({ sourceOverlayOpen, onOpenSourceSwitcher }: {
+function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
+  updatePromptSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 1100);
@@ -898,6 +911,7 @@ function DesktopShell({ sourceOverlayOpen, onOpenSourceSwitcher }: {
       <div className="relative flex-1 min-h-0">
         <ShellInner collapsed={collapsed || theater} theater={theater} sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
+      <AppUpdatePrompt suppressed={updatePromptSuppressed} />
       {/* 边缘缩放热区只对无边框窗口（Windows / Linux）有效，macOS 走原生窗口边框 */}
       {(platform === "windows" || platform === "linux") && <ResizeHandles />}
     </div>
@@ -981,8 +995,9 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, onOpenSourceSwitche
 const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("top", "max(1px, 2px)");
 
 /* ============ 移动端（无壳） ============ */
-function MobileShell({ sourceOverlayOpen, onOpenSourceSwitcher }: {
+function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
+  updatePromptSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const { platform } = useStore();
@@ -1009,6 +1024,7 @@ function MobileShell({ sourceOverlayOpen, onOpenSourceSwitcher }: {
       <div className="relative flex-1 min-h-0">
         <AppBody sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
+      <AppUpdatePrompt suppressed={updatePromptSuppressed} />
     </div>
   );
 }
@@ -1016,7 +1032,7 @@ function MobileShell({ sourceOverlayOpen, onOpenSourceSwitcher }: {
 /* ============ 入口 ============ */
 export default function App() {
   useLocale();
-  const { platform, loginOpen, setLoginOpen, tab, setTab, stack, pop, fs, setFs, capabilities, sourceStateStatus, activeSource } = useStore();
+  const { platform, loginOpen, setLoginOpen, tab, setTab, stack, pop, fs, setFs, clean, locked, capabilities, sourceStateStatus, activeSource } = useStore();
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const sourceSwitchAvailable = sourceStateStatus === "ready";
@@ -1030,6 +1046,9 @@ export default function App() {
     setSourceSwitcherOpen(true);
   }, [sourceSwitchAvailable]);
   const sourceOverlayOpen = sourceSwitcherOpen || sourceManagerOpen;
+  const topStackKind = stack[stack.length - 1]?.kind;
+  const updatePromptSuppressed =
+    fs || clean || locked || loginOpen || sourceOverlayOpen || topStackKind === "settings";
   useEffect(() => {
     if (!availableTabs.includes(tab)) setTab(defaultTab);
   }, [availableTabs, tab, defaultTab, setTab]);
@@ -1103,8 +1122,8 @@ export default function App() {
   return (
     <>
       {isMobile
-        ? <MobileShell sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
-        : <DesktopShell sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
+        ? <MobileShell sourceOverlayOpen={sourceOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
+        : <DesktopShell sourceOverlayOpen={sourceOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
       {capabilities.account && <LoginModal />}
       {sourceSwitchAvailable && sourceSwitcherVisited && (
         <Suspense fallback={sourceSwitcherOpen ? <OverlayLoading label={tr("切换视频源")} /> : null}>

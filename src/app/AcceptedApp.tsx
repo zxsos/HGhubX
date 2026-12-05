@@ -4,6 +4,7 @@ import SourceOnboarding from "./startup/SourceOnboarding";
 import { api, isMobile, platform, type SubscriptionPreview, type SubscriptionSiteInput } from "../shared/api/api";
 import { formatSourceImportError } from "../shared/api/errorFormat";
 import SubscriptionPicker from "../features/settings/SubscriptionPicker";
+import UpdateDialogHost from "../features/settings/UpdateDialog";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
@@ -293,6 +294,7 @@ function SourceGate() {
           <App />
         </ErrorBoundary>
       )}
+      <UpdateDialogHost />
       <DeepLinkImportPrompt onImported={refreshSourceState} />
       <OledBurnInGuard enabled={oledGuard} />
     </>

@@ -13,7 +13,7 @@
 ## 事实来源
 
 - 键与迁移：[`src/shared/storage/storage.ts`](../../src/shared/storage/storage.ts) 的 `STORAGE_KEYS`（`app`、`swipeEp`、
-  `theme`、`autoLine`、`locale`、`haptic`、`homePages`、`tagsCache`、`sourceLibrary`、`sourceOrganization`、`sourceChecks`、`favoriteDetails`）与 `readStorage()`（内部私有 `LEGACY_KEYS`、`StorageKey`）。
+  `theme`、`autoLine`、`locale`、`haptic`、`homePages`、`tagsCache`、`sourceLibrary`、`sourceOrganization`、`sourceChecks`、`favoriteDetails`、`updateDismissed`）、`UPDATE_DISMISSED_KEY`、`readDismissedUpdateTag()`、`writeDismissedUpdateTag()` 与 `readStorage()`（内部私有 `LEGACY_KEYS`、`StorageKey`）；应用更新忽略态由 [`src/shared/model/appUpdater.ts`](../../src/shared/model/appUpdater.ts) 的 `appUpdateKey()`、`dismissAppUpdate()` 与 `useAppUpdatePromptVisible()` 消费并同步 `storage` 事件。
 - 界面多语言：[`src/shared/i18n/index.ts`](../../src/shared/i18n/index.ts) 的 `Locale`、`DEFAULT_LOCALE`（`zh-CN`）、
   `LOCALE_OPTIONS`、`tr()`、`N_()`、`initLocale()`、`setLocale()`、`useLocale()`；按需加载词典
   [`src/shared/i18n/locales/zh-TW.ts`](../../src/shared/i18n/locales/zh-TW.ts)、
@@ -84,6 +84,7 @@
 | `hghubx_discovery_cache_v1:`（前缀） | — | 发现／专题页按源与范围缓存的本地数据（`Discover.tsx`） |
 | `hghubx_hot_tags_cache_v1` | — | 搜索页热门标签本地缓存（`SearchTags.tsx`） |
 | `hghubx_tag_hint_dismissed_v1` | — | Feed 标签引导提示条已关闭标记（`useTagHint.ts`） |
+| `hghubx_update_dismissed_v1` | — | 应用更新浮窗「此版忽略」／「忽略」记录的版本标识（`tag` 或 `latest`，经 `readDismissedUpdateTag()`／`writeDismissedUpdateTag()` 读写；仅抑制同版本浮窗，不隐藏红点与设置页更新入口；清缓存保留不删） |
 | `CONTENT_PREFERENCES_KEY` | — | 屏蔽标签、暂停过滤、隐藏无标签内容 |
 | `ACCOUNT_KEY` | — | 按 `[origin, user.id]` 分桶的账号本地副本 |
 | `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | 登录/注册成功时保存的 `{username, password, userId, origin}`，仅用于同账号 401 后的静默重登；无归属的旧值不用于重登 |
@@ -171,7 +172,7 @@
 - 选择性删除历史：`removeHistory(ids)` 取消定时上传并等待当前同步/上传结束 → 读取远端历史，把选中
   `video_id` 映射为删除接口所需的行 `id` 并分批删除 → 过滤本地选中记录及其 dirty/local 标记；
   未选中的 dirty history 恢复定时上传，失败保留本地快照，账号切换丢弃旧结果。
-- 清缓存：媒体内存缓存 → `clearFavoriteSnapshots()` 清空收藏详情快照 → 平台缓存报告；不改账号、收藏列表、历史、会话、线路、代理或主题。
+- 清缓存：媒体内存缓存 → `clearFavoriteSnapshots()` 清空收藏详情快照 → 平台缓存报告；不改账号、收藏列表、历史、会话、线路、代理、主题或 `hghubx_update_dismissed_v1`。
 - TV 启动 PIN：设置模态按 `verify → enter → confirm` 推进（`setup` 直接从 `enter` 开始）；
   凑满 4 位时 `appendDigit` 同步清空输入缓冲并回调 `onComplete`，confirm 与 draft 不一致时清
   draft 回 `enter`；`verify` 连续失败 5 次进入 15 秒冷却。成功后写盐值 SHA-256 摘要到

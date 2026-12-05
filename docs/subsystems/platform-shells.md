@@ -59,6 +59,13 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   [`src-tauri/src/logging.rs`](../../src-tauri/src/logging.rs)（`install_panic_hook`、`bind`）、
   [`src/shared/ui/ScrollEdgeButtons.tsx`](../../src/shared/ui/ScrollEdgeButtons.tsx) 与
   [`src/features/settings/TvQrSyncModal.tsx`](../../src/features/settings/TvQrSyncModal.tsx)。
+- 标准版应用更新提醒、更新弹窗与关于页：[`src/shared/model/appUpdater.ts`](../../src/shared/model/appUpdater.ts)
+  （`appUpdateKey`、`dismissAppUpdate`、`useAppUpdatePromptVisible`、`openAppUpdateDialog`、`closeAppUpdateDialog`、`useAppUpdateDialog`）、
+  [`src/shared/ui/AppUpdateDot.tsx`](../../src/shared/ui/AppUpdateDot.tsx)、
+  [`src/features/settings/AppUpdatePrompt.tsx`](../../src/features/settings/AppUpdatePrompt.tsx)、
+  [`src/features/settings/UpdateDialog.tsx`](../../src/features/settings/UpdateDialog.tsx)（`UpdateDialog`、`UpdateDialogHost`）、
+  [`src/features/settings/AppUpdateSettings.tsx`](../../src/features/settings/AppUpdateSettings.tsx) 与
+  [`src/features/settings/AboutView.tsx`](../../src/features/settings/AboutView.tsx)。
 
 ## 主运行时路径
 
@@ -149,6 +156,12 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    macOS 复核磁盘上的应用版本，DEB／RPM 不允许覆盖更高版本。普通手动安装保持原有策略。
    Windows 由安装器接管退出和重启；macOS 和 Linux 安装成功后提示用户重启。
    自动检查不会关闭窗口或打断播放。
+
+### 标准版应用更新提醒、更新弹窗与关于页
+
+1. **浮窗更新提醒与红点同步**：[`AppUpdatePrompt`](../../src/features/settings/AppUpdatePrompt.tsx) 在 [`App.tsx`](../../src/app/App.tsx) 的 `DesktopShell`（右下角浮卡）与 `MobileShell`（顶部安全区内避让 `--sat`/`--sal`/`--sar` 及 iPhone Duo 侧边竖栏）统一挂载，当全屏、清屏、锁屏、登录弹窗、视频源弹窗或栈顶为「设置」页时由 `suppressed` 抑制显示，且 `UpdateDialogHost` 打开期间自动隐藏。用户点击桌面「此版忽略」／`×` 或移动端「忽略」后，经 `dismissAppUpdate()` 将当前版本标识（`tag` 或 `latest`）写入 `hghubx_update_dismissed_v1` 并弹出 `toast` 提示「本版本不再显示更新提醒，可在设置中随时更新」；浮窗关闭后，桌面侧栏设置图标与移动端底栏 `TabBar`（及 iPhone Duo 竖栏）「我的」页签上的 [`AppUpdateDot`](../../src/shared/ui/AppUpdateDot.tsx) 仍保持显示直至更新或无新版本。
+2. **全局更新弹窗与仪表盘进度面板**：[`UpdateDialogHost`](../../src/features/settings/UpdateDialog.tsx) 在 [`AcceptedApp.tsx`](../../src/app/AcceptedApp.tsx) 的 `SourceGate` 中单点挂载，供浮窗「立即查看」／「查看」、设置页高亮卡片「去更新」与关于页更新条经 `openAppUpdateDialog()` 统一打开；下载／校验／安装期间以自定义 `role="progressbar"` 进度条（8px 轨道、确定态百分比与按 `asset.size` 估算的已下载／总字节读数、不定态扫光动画）配合三节点步骤轨（`1. 下载安装包 → 2. 校验完整性 → 3. 启动安装`）呈现全流程，不使用原生 `<progress>`，并分别提供完成卡片、失败恢复操作卡片及 iOS／HarmonyOS 自签提示。设置页 [`AppUpdateSettings`](../../src/features/settings/AppUpdateSettings.tsx) 在存在可用更新时切换为带发布日期／安装包体积与「去更新」按钮的高亮横幅卡片，无更新时保持常规「检查更新」行。
+3. **品牌卡关于页（桌面弹窗 / 移动全屏子页）**：[`AboutView`](../../src/features/settings/AboutView.tsx) 在桌面端及宽屏以 456px `Modal` 打开，在窄屏移动端（`isMobile && !wide`）以全屏 Portal 子页呈现（带 `.ios-subpage-header` 返回栏、`registerOverlayBack`、`useEdgeSwipeBack` 与 `useDialogFocusTrap`，硬件返回键、Escape 与左缘右滑先关闭关于页再回到设置页）。内容采用品牌头卡（Logo、点击复制 `HGhubX v{APP_VERSION} ({platform})` 的版本胶囊与内嵌更新状态／检查条）、双列「项目仓库」／「TG 反馈群」快捷瓷贴、≥44px 的「问题反馈」／「开源许可」／「使用条款与免责声明」列表行与可折叠的「非商业使用与地区说明」，点击「使用条款与免责声明」可在其上叠层打开协议弹窗。
 
 ### Android
 

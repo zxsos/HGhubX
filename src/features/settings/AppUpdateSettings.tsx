@@ -1,22 +1,18 @@
-import { Channel } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
-import { api, APP_VERSION, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
+import { useRef, useState } from "react";
+import { APP_VERSION, type UpdateInfo } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
-import { copyText } from "../../shared/lib/clipboard";
-import { checkAppUpdate } from "../../shared/model/appUpdater";
+import { checkAppUpdate, openAppUpdateDialog } from "../../shared/model/appUpdater";
 import { useStore } from "../../shared/model/store";
-import { IChevR, ILink, IRefresh } from "../../shared/ui/icons";
+import { IChevR, IRefresh } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { Modal } from "../../shared/ui/ui";
-import ReleaseNotes from "./ReleaseNotes";
-import SettingsDisclosure from "./SettingsDisclosure";
+import { formatAssetSize, UpdateDownloadIcon } from "./UpdateDialog";
+import "./update-about.css";
 
 export default function AppUpdateSettings({ available }: { available: UpdateInfo | null }) {
   const { toast } = useStore();
   const checking = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<UpdateInfo | null>(null);
 
   async function check() {
     if (checking.current) return;
@@ -24,11 +20,8 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
     setBusy(true);
     try {
       const info = await checkAppUpdate();
-      if (info.has_update) setSelected(info);
-      else {
-        setSelected(null);
-        toast(tr("已是最新版本 v{0}", info.current), "ok");
-      }
+      if (info.has_update) openAppUpdateDialog(info);
+      else toast(tr("已是最新版本 v{0}", info.current), "ok");
     } catch {
       toast(tr("检查更新失败"), "info");
     } finally {
@@ -37,246 +30,45 @@ export default function AppUpdateSettings({ available }: { available: UpdateInfo
     }
   }
 
-  return <>
-    <Button onClick={() => available?.has_update ? setSelected(available) : void check()} disabled={busy} className="ios-settings-row text-left pressable disabled:opacity-60">
-      <span className="ios-setting-icon">{busy ? <Loader label={tr("正在检查更新")} className="size-4" /> : <IRefresh size={16} />}</span>
-      <div className="flex-1">
-        <div className="text-[14px] text-on">{available?.has_update ? tr("发现新版本") : tr("检查更新")}</div>
-        <div className="text-[12px] text-mut">{busy ? tr("检查中…") : available?.has_update ? `v${available.latest}` : tr("当前版本 v{0}", APP_VERSION)}</div>
+  if (available?.has_update) {
+    const publishedDate = available.published_at ? available.published_at.slice(0, 10) : "";
+    const sizeLabel = formatAssetSize(available.asset?.size);
+    const meta = [publishedDate, sizeLabel].filter(Boolean).join(" · ") || tr("当前版本 v{0}", APP_VERSION);
+    return (
+      <div className="hg-upd-settings-slot">
+        <Button
+          onClick={() => openAppUpdateDialog(available)}
+          className="hg-upd-settings-banner pressable"
+        >
+          <span className="hg-upd-banner-icon" aria-hidden="true">
+            <UpdateDownloadIcon size={18} />
+          </span>
+          <span className="hg-upd-banner-copy">
+            <span className="hg-upd-banner-title hg-upd-tnum">{tr("发现新版本 v{0}", available.latest)}</span>
+            <span className="hg-upd-banner-sub hg-upd-tnum">{meta}</span>
+          </span>
+          <span className="hg-upd-banner-cta">{tr("去更新")}</span>
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <Button
+      onClick={() => void check()}
+      disabled={busy}
+      className="ios-settings-row text-left pressable disabled:opacity-60"
+    >
+      <span className="ios-setting-icon">
+        {busy ? <Loader label={tr("正在检查更新")} className="size-4" /> : <IRefresh size={16} />}
+      </span>
+      <div className="flex-1 min-w-0">
+        <div className="text-[14px] text-on">{tr("检查更新")}</div>
+        <div className="text-[12px] text-mut hg-upd-tnum">
+          {busy ? tr("检查中…") : tr("当前版本 v{0}", APP_VERSION)}
+        </div>
       </div>
       <IChevR size={15} className="text-mut" />
     </Button>
-    {selected && <UpdateDialog key={selected.tag ?? selected.latest} info={selected} checking={busy}
-      onRecheck={() => void check()} onClose={() => setSelected(null)} />}
-  </>;
-}
-
-function updateErrorCode(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function releaseChanged(code: string): boolean {
-  return code === "desktop_update_stale_release" || code === "最新版本已变化，请重新检查更新";
-}
-
-function UpdateDialog({ info, checking, onRecheck, onClose }: {
-  info: UpdateInfo; checking: boolean; onRecheck: () => void; onClose: () => void;
-}) {
-  const { toast } = useStore();
-  const [action, setAction] = useState<"android" | "desktop" | "browser" | null>(null);
-  const [progress, setProgress] = useState<{ phase: string; percent: number | null } | null>(null);
-  const [canceling, setCanceling] = useState(false);
-  const [cached, setCached] = useState(false);
-  const [desktop, setDesktop] = useState<DesktopUpdateCapability | null | undefined>();
-  const [result, setResult] = useState("");
-  const active = useRef(false);
-  const canceled = useRef(false);
-  const downloading = useRef<"android" | "desktop" | null>(null);
-  const desktopAttempt = useRef<number | null>(null);
-  const tag = info.tag;
-  const androidSupported = platform === "android" && typeof window.__HG_ANDROID__?.installCachedUpdate === "function"
-    && Boolean(tag && !tag.includes("+") && info.asset?.size && info.asset.sha256);
-
-  const desktopEligible = Boolean(info.desktop_update && tag && !tag.includes("+")) &&
-    (platform === "windows" || platform === "macos" || platform === "linux");
-  const desktopPending = desktopEligible && desktop === undefined;
-  const desktopSupported = desktopEligible && !!desktop && "kind" in desktop;
-
-  useEffect(() => {
-    if (!desktopEligible) return;
-    let active = true;
-    void api.desktopUpdateCapability().then(
-      capability => {
-        if (!active) return;
-        setDesktop(capability);
-        if (capability && "pendingRestart" in capability) setResult("restart_required");
-      },
-      () => { if (active) setDesktop(null); },
-    );
-    return () => { active = false; };
-  }, [desktopEligible]);
-
-  useEffect(() => () => {
-    const kind = downloading.current;
-    if (!kind) return;
-    canceled.current = true;
-    if (kind === "android") {
-      void api.cancelAndroidUpdate().catch(() => {});
-    } else if (desktopAttempt.current !== null) {
-      void api.cancelDesktopUpdate(desktopAttempt.current).catch(() => {});
-    }
-  }, []);
-
-  function install() {
-    let outcome = "failed";
-    try { outcome = window.__HG_ANDROID__?.installCachedUpdate?.() ?? "failed"; } catch { /* show fallback */ }
-    setResult(outcome);
-    if (outcome === "missing" || outcome === "invalid_package") setCached(false);
-  }
-
-  async function startDownload() {
-    if (active.current || !tag) return;
-    if (cached) {
-      install();
-      return;
-    }
-    active.current = true;
-    canceled.current = false;
-    downloading.current = "android";
-    setResult("");
-    setProgress(null);
-    setAction("android");
-    const onProgress = new Channel<{ phase: string; percent: number | null }>(setProgress);
-    try {
-      const downloaded = await api.downloadAndroidUpdate(tag, onProgress);
-      if (!downloaded.ok) throw new Error("update not ready");
-      if (!canceled.current) {
-        setCached(true);
-        install();
-      }
-    } catch (error) {
-      if (!canceled.current) setResult(releaseChanged(updateErrorCode(error)) ? "release_changed" : "download_failed");
-    } finally {
-      if (canceled.current) setResult("canceled");
-      active.current = false;
-      downloading.current = null;
-      setCanceling(false);
-      setAction(null);
-    }
-  }
-
-  async function startDesktopUpdate() {
-    if (active.current || !desktopSupported || !tag) return;
-    active.current = true;
-    canceled.current = false;
-    downloading.current = "desktop";
-    setAction("desktop");
-    setProgress(null);
-    setResult("");
-    try {
-      const { attemptId } = await api.reserveDesktopUpdate();
-      desktopAttempt.current = attemptId;
-      if (canceled.current) {
-        // Cancel clicked (or the dialog closed) before the reservation arrived.
-        // The install command must never be dispatched for this attempt.
-        await api.cancelDesktopUpdate(attemptId).catch(() => {});
-        setResult("canceled");
-        return;
-      }
-      const onProgress = new Channel<DesktopUpdateProgress>(event => {
-        if (desktopAttempt.current === attemptId) setProgress(event);
-      });
-      const outcome = await api.installDesktopUpdate(tag, attemptId, onProgress);
-      setResult(outcome.ok ? (outcome.restartRequired ? "restart_required" : "installer_opened") : "desktop_failed");
-    } catch (error) {
-      const code = updateErrorCode(error);
-      setResult(code === "desktop_update_pending_restart" ? "restart_required"
-        : code === "desktop_update_canceled" || (desktopAttempt.current === null && canceled.current) ? "canceled"
-        : releaseChanged(code) ? "release_changed" : "desktop_failed");
-    } finally {
-      desktopAttempt.current = null;
-      downloading.current = null;
-      active.current = false;
-      setCanceling(false);
-      setAction(null);
-    }
-  }
-
-  function cancelDownload() {
-    if (canceled.current) return;
-    canceled.current = true;
-    setCanceling(true);
-    if (downloading.current === "desktop") {
-      const attemptId = desktopAttempt.current;
-      if (attemptId === null) return; // startDesktopUpdate handles early cancellation.
-      const resetCancel = () => {
-        if (desktopAttempt.current !== attemptId) return;
-        canceled.current = false;
-        setCanceling(false);
-      };
-      void api.cancelDesktopUpdate(attemptId).then(accepted => { if (!accepted) resetCancel(); }, resetCancel);
-    } else {
-      void api.cancelAndroidUpdate().catch(() => {});
-    }
-  }
-
-  async function openRelease() {
-    if (active.current) return;
-    active.current = true;
-    setAction("browser");
-    try {
-      await api.openUrl(info.url);
-    } catch {
-      await copyText(info.url)
-        .then(() => toast(tr("下载地址已复制，可在浏览器粘贴打开"), "ok"))
-        .catch(() => toast(tr("打开失败"), "info"));
-    } finally {
-      active.current = false;
-      setAction(null);
-    }
-  }
-
-  const desktopDone = result === "restart_required" || result === "installer_opened";
-  const fetching = action === "android" || action === "desktop";
-  const installing = action === "desktop" && (progress?.phase === "installing" || progress?.phase === "ready");
-  const message =
-    result === "restart_required" ? tr("更新已安装，重启应用后生效。")
-    : result === "installer_opened" ? tr("已打开更新安装程序。")
-    : result === "desktop_failed" ? tr("更新未安装，请重试或前往下载。")
-    : result === "release_changed" ? tr("最新版本已变化，请重新检查更新")
-    : result === "launched" ? tr("请在系统安装界面确认更新。")
-    : result === "permission_requested" ? tr("请允许安装未知应用，返回后将打开系统安装界面。")
-    : result === "canceled" ? tr("已取消下载。")
-    : result === "download_failed" ? tr("更新包下载或校验失败，请重试。")
-    : result ? tr("未能打开系统安装界面，请重试或前往下载。") : "";
-  const progressLabel = installing ? tr("正在安装更新…")
-    : canceling ? tr("正在取消…")
-    : progress?.phase === "verifying" || progress?.phase === "ready" ? tr("正在校验更新包…")
-    : tr("正在下载更新包…");
-
-  return <Modal label={tr("发现新版本")} open onClose={() => { if (!action && !checking) onClose(); }} width={392}>
-    <div className="p-5">
-      <h2 className="text-[16px] font-bold text-on">{tr("发现新版本")}</h2>
-      <p className="text-[12px] text-mut mt-1.5">
-        v{info.current} → <b className="text-on">v{info.latest}</b>
-        {info.published_at ? ` · ${info.published_at.slice(0, 10)}` : ""}
-      </p>
-      {!!info.notes && <ReleaseNotes notes={info.notes} />}
-      {!info.asset && <p className="text-[13px] text-mut mt-3">{tr("此版本暂未提供适用于本机的安装包。")}</p>}
-      {!!info.asset && (platform === "ios" || platform === "harmony") &&
-        <p className="text-[13px] text-mut mt-3">{tr("安装包需自行签名后安装。")}</p>}
-      {message && <p role="status" className="text-[13px] text-on mt-3">{message}</p>}
-      {fetching && <div className="mt-3 text-[13px] text-on">
-        <p role="status">{progressLabel}</p>
-        <progress className="w-full mt-1" aria-label={tr("更新下载进度")} max={100} value={progress?.percent ?? undefined} />
-      </div>}
-      <div className="flex gap-2 mt-4">
-        <Button variant={desktopDone ? "primary" : "secondary"} onClick={fetching ? cancelDownload : onClose}
-          disabled={action === "browser" || installing || canceling || checking} className="flex-1 min-h-11">
-          {fetching ? tr("取消下载") : desktopDone ? tr("完成") : tr("稍后")}
-        </Button>
-        {!desktopDone && <Button variant="primary" onClick={() => void (desktopSupported ? startDesktopUpdate() : androidSupported ? startDownload() : openRelease())}
-          disabled={!!action || checking || desktopPending} className="flex-1 min-h-11 font-semibold">
-          {action === "browser" ? tr("打开中…")
-            : desktopPending ? tr("检查中…")
-            : desktopSupported ? tr("下载并安装")
-            : androidSupported ? (cached ? tr("安装已下载更新") : tr("下载并安装"))
-            : tr("前往下载")}
-        </Button>}
-      </div>
-      <div className="mt-2.5">
-        <div className="flex flex-wrap gap-2 mb-2">
-          <Button variant="secondary" className="min-h-11 px-3" aria-busy={checking}
-            disabled={!!action || checking || desktopDone}
-            onClick={() => { setResult(""); onRecheck(); }}>
-            {checking ? tr("检查中…") : tr("重新检查")}
-          </Button>
-          {["download_failed", "desktop_failed", "failed", "missing", "invalid_package"].includes(result) &&
-            <Button variant="secondary" className="min-h-11 px-3" disabled={!!action || checking}
-              onClick={() => void openRelease()}>{tr("前往下载")}</Button>}
-        </div>
-        <SettingsDisclosure title={tr("下载地址")} icon={<ILink size={16} />}>{info.url}</SettingsDisclosure>
-      </div>
-    </div>
-  </Modal>;
+  );
 }

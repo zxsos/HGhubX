@@ -1,0 +1,667 @@
+import { Channel } from "@tauri-apps/api/core";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { api, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
+import { tr, useLocale } from "../../shared/i18n";
+import { copyText } from "../../shared/lib/clipboard";
+import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, useAppUpdateDialog } from "../../shared/model/appUpdater";
+import { useStore } from "../../shared/model/store";
+import { ICheck, IInfo, ILink, ILockF, IRefresh, Logo } from "../../shared/ui/icons";
+import { Button } from "../../shared/ui/ios/controls";
+import { Modal } from "../../shared/ui/ui";
+import ReleaseNotes from "./ReleaseNotes";
+import "./update-about.css";
+
+export function formatAssetSize(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2).replace(/\.0+$/, "")} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function formatProgressBytes(downloadedBytes: number, totalBytes: number): string {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return "";
+  const clamped = Math.max(0, Math.min(totalBytes, downloadedBytes));
+  if (totalBytes >= 1024 * 1024 * 1024) {
+    const unit = 1024 * 1024 * 1024;
+    return `${(clamped / unit).toFixed(2)} / ${(totalBytes / unit).toFixed(2)} GB`;
+  }
+  if (totalBytes >= 1024 * 1024) {
+    const unit = 1024 * 1024;
+    return `${(clamped / unit).toFixed(1)} / ${(totalBytes / unit).toFixed(1)} MB`;
+  }
+  return `${Math.round(clamped / 1024)} / ${Math.max(1, Math.round(totalBytes / 1024))} KB`;
+}
+
+export function UpdateDownloadIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14" />
+    </svg>
+  );
+}
+
+function UpdateAlertIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v4.5" />
+      <circle cx="12" cy="16" r=".9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+type StepStatus = "pending" | "active" | "done";
+
+function StepRail({ step1, step2, step3 }: { step1: StepStatus; step2: StepStatus; step3: StepStatus }) {
+  const steps: { num: number; label: string; status: StepStatus }[] = [
+    { num: 1, label: tr("下载安装包"), status: step1 },
+    { num: 2, label: tr("校验完整性"), status: step2 },
+    { num: 3, label: tr("启动安装"), status: step3 },
+  ];
+  return (
+    <div className="hg-upd-step-rail" aria-label={tr("更新阶段")}>
+      {steps.map((step, idx) => (
+        <Fragment key={step.num}>
+          <div className={`hg-upd-step-node is-${step.status}`}>
+            <span className="hg-upd-step-dot" aria-hidden="true">
+              {step.status === "done" ? <ICheck size={12} strokeWidth={2.6} /> : <span className="hg-upd-tnum">{step.num}</span>}
+            </span>
+            <span className="hg-upd-step-text">{`${step.num}. ${step.label}`}</span>
+          </div>
+          {idx < steps.length - 1 && (
+            <div className={`hg-upd-step-line ${step.status === "done" ? "is-done" : ""}`} aria-hidden="true" />
+          )}
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+function updateErrorCode(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function releaseChanged(code: string): boolean {
+  return code === "desktop_update_stale_release" || code === "最新版本已变化，请重新检查更新";
+}
+
+const SUCCESS_RESULTS = new Set(["restart_required", "installer_opened", "launched", "permission_requested"]);
+const ERROR_RESULTS = new Set(["download_failed", "desktop_failed", "release_changed", "failed", "missing", "invalid_package"]);
+
+export function UpdateDialog({ info, checking, onRecheck, onClose }: {
+  info: UpdateInfo; checking: boolean; onRecheck: () => void; onClose: () => void;
+}) {
+  const { toast } = useStore();
+  const [action, setAction] = useState<"android" | "desktop" | "browser" | null>(null);
+  const [progress, setProgress] = useState<{ phase: string; percent: number | null } | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  const [cached, setCached] = useState(false);
+  const [desktop, setDesktop] = useState<DesktopUpdateCapability | null | undefined>();
+  const [result, setResult] = useState("");
+  const active = useRef(false);
+  const canceled = useRef(false);
+  const downloading = useRef<"android" | "desktop" | null>(null);
+  const desktopAttempt = useRef<number | null>(null);
+  const tag = info.tag;
+  const androidSupported = platform === "android" && typeof window.__HG_ANDROID__?.installCachedUpdate === "function"
+    && Boolean(tag && !tag.includes("+") && info.asset?.size && info.asset.sha256);
+
+  const desktopEligible = Boolean(info.desktop_update && tag && !tag.includes("+")) &&
+    (platform === "windows" || platform === "macos" || platform === "linux");
+  const desktopPending = desktopEligible && desktop === undefined;
+  const desktopSupported = desktopEligible && !!desktop && "kind" in desktop;
+
+  useEffect(() => {
+    if (!desktopEligible) return;
+    let mounted = true;
+    void api.desktopUpdateCapability().then(
+      capability => {
+        if (!mounted) return;
+        setDesktop(capability);
+        if (capability && "pendingRestart" in capability) setResult("restart_required");
+      },
+      () => { if (mounted) setDesktop(null); },
+    );
+    return () => { mounted = false; };
+  }, [desktopEligible]);
+
+  useEffect(() => () => {
+    const kind = downloading.current;
+    if (!kind) return;
+    canceled.current = true;
+    if (kind === "android") {
+      void api.cancelAndroidUpdate().catch(() => {});
+    } else if (desktopAttempt.current !== null) {
+      void api.cancelDesktopUpdate(desktopAttempt.current).catch(() => {});
+    }
+  }, []);
+
+  function install() {
+    let outcome = "failed";
+    try { outcome = window.__HG_ANDROID__?.installCachedUpdate?.() ?? "failed"; } catch { /* show fallback */ }
+    setResult(outcome);
+    if (outcome === "missing" || outcome === "invalid_package") setCached(false);
+  }
+
+  async function startDownload() {
+    if (active.current || !tag) return;
+    if (cached) {
+      install();
+      return;
+    }
+    active.current = true;
+    canceled.current = false;
+    downloading.current = "android";
+    setResult("");
+    setProgress(null);
+    setAction("android");
+    const onProgress = new Channel<{ phase: string; percent: number | null }>(setProgress);
+    try {
+      const downloaded = await api.downloadAndroidUpdate(tag, onProgress);
+      if (!downloaded.ok) throw new Error("update not ready");
+      if (!canceled.current) {
+        setCached(true);
+        install();
+      }
+    } catch (error) {
+      if (!canceled.current) setResult(releaseChanged(updateErrorCode(error)) ? "release_changed" : "download_failed");
+    } finally {
+      if (canceled.current) setResult("canceled");
+      active.current = false;
+      downloading.current = null;
+      setCanceling(false);
+      setAction(null);
+    }
+  }
+
+  async function startDesktopUpdate() {
+    if (active.current || !desktopSupported || !tag) return;
+    active.current = true;
+    canceled.current = false;
+    downloading.current = "desktop";
+    setAction("desktop");
+    setProgress(null);
+    setResult("");
+    try {
+      const { attemptId } = await api.reserveDesktopUpdate();
+      desktopAttempt.current = attemptId;
+      if (canceled.current) {
+        // Cancel clicked (or the dialog closed) before the reservation arrived.
+        // The install command must never be dispatched for this attempt.
+        await api.cancelDesktopUpdate(attemptId).catch(() => {});
+        setResult("canceled");
+        return;
+      }
+      const onProgress = new Channel<DesktopUpdateProgress>(event => {
+        if (desktopAttempt.current === attemptId) setProgress(event);
+      });
+      const outcome = await api.installDesktopUpdate(tag, attemptId, onProgress);
+      setResult(outcome.ok ? (outcome.restartRequired ? "restart_required" : "installer_opened") : "desktop_failed");
+    } catch (error) {
+      const code = updateErrorCode(error);
+      setResult(code === "desktop_update_pending_restart" ? "restart_required"
+        : code === "desktop_update_canceled" || (desktopAttempt.current === null && canceled.current) ? "canceled"
+        : releaseChanged(code) ? "release_changed" : "desktop_failed");
+    } finally {
+      desktopAttempt.current = null;
+      downloading.current = null;
+      active.current = false;
+      setCanceling(false);
+      setAction(null);
+    }
+  }
+
+  function cancelDownload() {
+    if (canceled.current) return;
+    canceled.current = true;
+    setCanceling(true);
+    if (downloading.current === "desktop") {
+      const attemptId = desktopAttempt.current;
+      if (attemptId === null) return; // startDesktopUpdate handles early cancellation.
+      const resetCancel = () => {
+        if (desktopAttempt.current !== attemptId) return;
+        canceled.current = false;
+        setCanceling(false);
+      };
+      void api.cancelDesktopUpdate(attemptId).then(accepted => { if (!accepted) resetCancel(); }, resetCancel);
+    } else {
+      void api.cancelAndroidUpdate().catch(() => {});
+    }
+  }
+
+  async function openRelease() {
+    if (active.current) return;
+    active.current = true;
+    setAction("browser");
+    try {
+      await api.openUrl(info.url);
+    } catch {
+      await copyText(info.url)
+        .then(() => toast(tr("下载地址已复制，可在浏览器粘贴打开"), "ok"))
+        .catch(() => toast(tr("打开失败"), "info"));
+    } finally {
+      active.current = false;
+      setAction(null);
+    }
+  }
+
+  async function copyReleaseUrl() {
+    if (!info.url) return;
+    await copyText(info.url)
+      .then(() => toast(tr("下载地址已复制，可在浏览器粘贴打开"), "ok"))
+      .catch(() => toast(tr("复制失败"), "info"));
+  }
+
+  function startPrimaryAction() {
+    void (desktopSupported ? startDesktopUpdate() : androidSupported ? startDownload() : openRelease());
+  }
+
+  const publishedDate = info.published_at ? info.published_at.slice(0, 10) : "";
+  const totalBytes = info.asset?.size && Number.isFinite(info.asset.size) && info.asset.size > 0 ? info.asset.size : null;
+  const sizeLabel = formatAssetSize(totalBytes);
+  const selfSignPlatform = Boolean(info.asset) && (platform === "ios" || platform === "harmony");
+
+  const desktopDone = result === "restart_required" || result === "installer_opened";
+  const isSuccessResult = SUCCESS_RESULTS.has(result);
+  const isErrorResult = Boolean(result) && result !== "canceled" && !isSuccessResult && (ERROR_RESULTS.has(result) || result.length > 0);
+  const fetching = action === "android" || action === "desktop";
+
+  const rawPhase = progress?.phase ?? "connecting";
+  const installing = action === "desktop" && (rawPhase === "installing" || rawPhase === "ready");
+  const verifying = fetching && !installing && (rawPhase === "verifying" || (action === "android" && rawPhase === "ready"));
+  const downloadingPhase = fetching && !installing && !verifying && rawPhase === "downloading";
+  const connectingPhase = fetching && !installing && !verifying && !downloadingPhase;
+
+  const determinatePct = downloadingPhase && progress?.percent != null && Number.isFinite(progress.percent)
+    ? Math.max(0, Math.min(100, Math.round(progress.percent)))
+    : null;
+  const indeterminate = fetching && (canceling || connectingPhase || verifying || installing || determinatePct === null);
+
+  const dashLabel = canceling ? tr("正在取消…")
+    : installing ? tr("正在安装更新…")
+    : verifying ? tr("正在校验更新包…")
+    : downloadingPhase ? tr("正在下载更新包…")
+    : tr("正在连接更新源…");
+
+  const dashSub = canceling ? tr("正在停止当前下载任务")
+    : installing ? tr("请按系统提示完成更新")
+    : verifying ? tr("核对安装包完整性与签名")
+    : downloadingPhase ? (info.asset?.name || tr("下载完成后将自动校验"))
+    : (info.asset?.name || tr("正在获取安装包信息"));
+
+  const dashBytes = canceling ? ""
+    : installing ? tr("校验已通过")
+    : verifying ? (totalBytes ? formatProgressBytes(totalBytes, totalBytes) : "")
+    : downloadingPhase
+      ? (totalBytes && determinatePct !== null ? formatProgressBytes((totalBytes * determinatePct) / 100, totalBytes) : sizeLabel)
+      : (totalBytes ? formatProgressBytes(0, totalBytes) : "");
+
+  const indetBadge = canceling ? tr("正在取消…")
+    : installing ? tr("安装中")
+    : verifying ? tr("校验中")
+    : downloadingPhase ? tr("下载中")
+    : tr("连接中");
+
+  const activeSteps: [StepStatus, StepStatus, StepStatus] = installing
+    ? ["done", "done", "active"]
+    : verifying
+      ? ["done", "active", "pending"]
+      : ["active", "pending", "pending"];
+
+  const doneTitle = result === "restart_required" ? tr("更新已安装，重启应用后生效。")
+    : result === "installer_opened" ? tr("已打开更新安装程序。")
+    : result === "launched" ? tr("请在系统安装界面确认更新。")
+    : tr("请允许安装未知应用，返回后将打开系统安装界面。");
+
+  const doneSub = result === "restart_required" ? tr("关闭并重新打开 HGhubX 即可使用新版本")
+    : result === "installer_opened" ? tr("请按安装向导完成更新")
+    : result === "launched" ? tr("安装包已通过完整性校验")
+    : tr("授权完成后可点击下方按钮继续安装");
+
+  const doneSteps: [StepStatus, StepStatus, StepStatus] = result === "permission_requested"
+    ? ["done", "done", "active"]
+    : ["done", "done", "done"];
+
+  const errorTitle = result === "release_changed" ? tr("最新版本已变化")
+    : result === "desktop_failed" ? tr("更新未安装")
+    : result === "download_failed" ? tr("更新包下载或校验失败")
+    : tr("未能打开系统安装界面");
+
+  const errorReason = result === "release_changed" ? tr("最新版本已变化，请重新检查更新")
+    : result === "desktop_failed" ? tr("更新未安装，请重试或前往下载。")
+    : result === "download_failed" ? tr("更新包下载或校验失败，请重试。")
+    : tr("未能打开系统安装界面，请重试或前往下载。");
+
+  const busyButtonText = canceling ? tr("正在取消…")
+    : installing ? tr("正在安装…")
+    : verifying ? tr("正在校验…")
+    : determinatePct !== null ? tr("下载中 {0}%", determinatePct)
+    : tr("正在连接…");
+
+  const primaryButtonText = action === "browser" ? tr("打开中…")
+    : desktopPending ? tr("检查中…")
+    : desktopSupported ? tr("下载并安装")
+    : androidSupported ? (cached ? tr("安装已下载更新") : tr("下载并安装"))
+    : tr("前往下载");
+
+  return (
+    <Modal label={tr("发现新版本")} open onClose={() => { if (!action && !checking) onClose(); }} width={440}>
+      <div className="hg-upd-dialog">
+        <header className="hg-upd-hero">
+          <div className="hg-upd-hero-left">
+            <div className="hg-upd-hero-logo">
+              <Logo size={40} />
+            </div>
+            <div className="hg-upd-hero-ver-block">
+              <div className="hg-upd-hero-ver-line">
+                <span className="hg-upd-ver-badge hg-upd-tnum">v{info.latest}</span>
+                <span className="hg-upd-ver-current hg-upd-tnum">{tr("当前 v{0}", info.current)}</span>
+              </div>
+              <h2 className="hg-upd-hero-title">{tr("发现新版本")}</h2>
+            </div>
+          </div>
+          {(publishedDate || sizeLabel) && (
+            <div className="hg-upd-hero-right hg-upd-tnum">
+              {publishedDate && <span className="hg-upd-hero-date">{publishedDate}</span>}
+              {sizeLabel && <span className="hg-upd-hero-pkg">{sizeLabel}</span>}
+            </div>
+          )}
+        </header>
+
+        <div className="hg-upd-body">
+          {!!info.notes && (
+            <div className="hg-upd-notes-section">
+              <div className="hg-upd-eyebrow">{tr("更新内容")}</div>
+              <div className="hg-upd-notes-wrap">
+                <ReleaseNotes notes={info.notes} />
+              </div>
+            </div>
+          )}
+
+          {fetching ? (
+            <section className="hg-upd-dash" role="status" aria-live="polite">
+              <div className="hg-upd-dash-head">
+                <div className="hg-upd-dash-status">
+                  <span className="hg-upd-dash-icon" aria-hidden="true">
+                    {indeterminate ? <span className="hg-upd-spinner" /> : <UpdateDownloadIcon size={17} />}
+                  </span>
+                  <div className="hg-upd-dash-titles">
+                    <div className="hg-upd-dash-label">{dashLabel}</div>
+                    {dashSub && <div className="hg-upd-dash-sub hg-upd-tnum">{dashSub}</div>}
+                  </div>
+                </div>
+                <div className="hg-upd-dash-readout">
+                  {indeterminate
+                    ? <span className="hg-upd-dash-pct is-indet">{indetBadge}</span>
+                    : <span className="hg-upd-dash-pct hg-upd-tnum">{determinatePct}%</span>}
+                  {dashBytes && <span className="hg-upd-dash-bytes hg-upd-tnum">{dashBytes}</span>}
+                </div>
+              </div>
+              <div
+                className="hg-upd-track"
+                role="progressbar"
+                aria-label={tr("更新下载进度")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={indeterminate ? undefined : (determinatePct ?? undefined)}
+              >
+                {indeterminate
+                  ? <div className="hg-upd-track-indet" />
+                  : <div className="hg-upd-track-fill is-active" style={{ width: `${determinatePct ?? 0}%` }} />}
+              </div>
+              <StepRail step1={activeSteps[0]} step2={activeSteps[1]} step3={activeSteps[2]} />
+            </section>
+          ) : isSuccessResult ? (
+            <section className="hg-upd-dash is-done" role="status" aria-live="polite">
+              <div className="hg-upd-dash-head">
+                <div className="hg-upd-dash-status">
+                  <span className="hg-upd-dash-icon" aria-hidden="true">
+                    <ICheck size={17} strokeWidth={2.5} />
+                  </span>
+                  <div className="hg-upd-dash-titles">
+                    <div className="hg-upd-dash-label">{doneTitle}</div>
+                    <div className="hg-upd-dash-sub">{doneSub}</div>
+                  </div>
+                </div>
+                <div className="hg-upd-dash-readout">
+                  <span className="hg-upd-dash-pct hg-upd-tnum">100%</span>
+                  <span className="hg-upd-dash-bytes hg-upd-tnum">
+                    {sizeLabel ? `${sizeLabel} · ${tr("已校验")}` : tr("已校验")}
+                  </span>
+                </div>
+              </div>
+              <div
+                className="hg-upd-track"
+                role="progressbar"
+                aria-label={tr("更新下载进度")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={100}
+              >
+                <div className="hg-upd-track-fill is-done" style={{ width: "100%" }} />
+              </div>
+              <StepRail step1={doneSteps[0]} step2={doneSteps[1]} step3={doneSteps[2]} />
+            </section>
+          ) : isErrorResult ? (
+            <div className="hg-upd-error-card" role="alert">
+              <div className="hg-upd-error-top">
+                <span className="hg-upd-error-icon" aria-hidden="true">
+                  <UpdateAlertIcon size={16} />
+                </span>
+                <div className="hg-upd-error-copy">
+                  <div className="hg-upd-error-title">{errorTitle}</div>
+                  <p className="hg-upd-error-reason">{errorReason}</p>
+                </div>
+              </div>
+              <div className="hg-upd-error-actions">
+                {result === "release_changed" ? (
+                  <Button
+                    variant="primary"
+                    className="hg-upd-error-btn"
+                    aria-busy={checking}
+                    disabled={!!action || checking}
+                    onClick={() => { setResult(""); onRecheck(); }}
+                  >
+                    {checking ? tr("检查中…") : tr("重新检查")}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    className="hg-upd-error-btn"
+                    disabled={!!action || checking || desktopPending}
+                    onClick={startPrimaryAction}
+                  >
+                    {androidSupported && cached ? tr("安装已下载更新") : tr("重试下载")}
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  className="hg-upd-error-btn"
+                  disabled={!!action || checking}
+                  onClick={() => void openRelease()}
+                >
+                  {action === "browser" ? tr("打开中…") : tr("浏览器前往下载")}
+                </Button>
+              </div>
+            </div>
+          ) : result === "canceled" ? (
+            <div className="hg-upd-strip" role="status">
+              <span className="hg-upd-strip-icon" aria-hidden="true"><IInfo size={16} /></span>
+              <div className="hg-upd-strip-copy">
+                <div className="hg-upd-strip-title">{tr("已取消下载。")}</div>
+              </div>
+            </div>
+          ) : !info.asset && !desktopSupported ? (
+            <div className="hg-upd-strip">
+              <span className="hg-upd-strip-icon" aria-hidden="true"><IInfo size={16} /></span>
+              <div className="hg-upd-strip-copy">
+                <div className="hg-upd-strip-title">{tr("此版本暂未提供适用于本机的安装包。")}</div>
+              </div>
+            </div>
+          ) : selfSignPlatform ? (
+            <div className="hg-upd-strip">
+              <span className="hg-upd-strip-icon" aria-hidden="true"><ILockF size={16} /></span>
+              <div className="hg-upd-strip-copy">
+                <div className="hg-upd-strip-title">{tr("安装包需自行签名后安装。")}</div>
+                <div className="hg-upd-strip-sub">{tr("请前往发布页获取安装包并自行签名")}</div>
+              </div>
+            </div>
+          ) : (desktopSupported || androidSupported) ? (
+            <div className="hg-upd-strip">
+              <span className="hg-upd-strip-icon" aria-hidden="true"><UpdateDownloadIcon size={16} /></span>
+              <div className="hg-upd-strip-copy">
+                <div className="hg-upd-strip-title">{cached ? tr("安装包已下载就绪") : tr("支持应用内直接下载并安装")}</div>
+                <div className="hg-upd-strip-sub hg-upd-tnum">
+                  {info.asset?.name ? `${info.asset.name} · ${tr("下载后自动校验完整性")}` : tr("下载后自动校验完整性")}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="hg-upd-strip">
+              <span className="hg-upd-strip-icon" aria-hidden="true"><UpdateDownloadIcon size={16} /></span>
+              <div className="hg-upd-strip-copy">
+                <div className="hg-upd-strip-title">{tr("可前往发布页下载更新")}</div>
+                {info.asset?.name && <div className="hg-upd-strip-sub hg-upd-tnum">{info.asset.name}</div>}
+              </div>
+            </div>
+          )}
+
+          <footer className="hg-upd-footer">
+            <div className="hg-upd-actions">
+              {desktopDone ? (
+                <Button variant="primary" onClick={onClose} disabled={checking} className="hg-upd-action-btn">
+                  {tr("完成")}
+                </Button>
+              ) : fetching ? (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={cancelDownload}
+                    disabled={installing || canceling}
+                    className="hg-upd-action-btn"
+                  >
+                    {canceling ? tr("正在取消…") : tr("取消下载")}
+                  </Button>
+                  <Button variant="primary" disabled className="hg-upd-action-btn hg-upd-tnum">
+                    {busyButtonText}
+                  </Button>
+                </>
+              ) : isErrorResult ? (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={onClose}
+                    disabled={action === "browser" || checking}
+                    className="hg-upd-action-btn"
+                  >
+                    {tr("稍后")}
+                  </Button>
+                  {result !== "release_changed" && (
+                    <Button
+                      variant="secondary"
+                      aria-busy={checking}
+                      disabled={!!action || checking}
+                      onClick={() => { setResult(""); onRecheck(); }}
+                      className="hg-upd-action-btn"
+                    >
+                      {checking ? tr("检查中…") : tr("重新检查")}
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={onClose}
+                    disabled={action === "browser" || checking}
+                    className="hg-upd-action-btn"
+                  >
+                    {result === "launched" ? tr("完成") : tr("稍后")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={startPrimaryAction}
+                    disabled={!!action || checking || desktopPending}
+                    className="hg-upd-action-btn"
+                  >
+                    {primaryButtonText}
+                  </Button>
+                </>
+              )}
+            </div>
+
+            <div className="hg-upd-utility-row">
+              {!isErrorResult && (
+                <>
+                  <button
+                    type="button"
+                    className="hg-upd-utility-btn"
+                    aria-busy={checking}
+                    disabled={!!action || checking || desktopDone}
+                    onClick={() => { setResult(""); onRecheck(); }}
+                  >
+                    <IRefresh size={13} />
+                    <span>{checking ? tr("检查中…") : tr("重新检查")}</span>
+                  </button>
+                  <span className="hg-upd-utility-sep" aria-hidden="true">·</span>
+                </>
+              )}
+              <button
+                type="button"
+                className="hg-upd-utility-btn"
+                disabled={!info.url}
+                onClick={() => void copyReleaseUrl()}
+              >
+                <ILink size={13} />
+                <span>{tr("复制发布页地址")}</span>
+              </button>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export default function UpdateDialogHost() {
+  useLocale();
+  const dialogInfo = useAppUpdateDialog();
+  const { toast } = useStore();
+  const checkingRef = useRef(false);
+  const [checking, setChecking] = useState(false);
+
+  async function recheck() {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
+    setChecking(true);
+    try {
+      const next = await checkAppUpdate();
+      if (!next.has_update) {
+        closeAppUpdateDialog();
+        toast(tr("已是最新版本 v{0}", next.current), "ok");
+      }
+    } catch {
+      toast(tr("检查更新失败"), "info");
+    } finally {
+      checkingRef.current = false;
+      setChecking(false);
+    }
+  }
+
+  if (!dialogInfo) return null;
+  return (
+    <UpdateDialog
+      key={appUpdateKey(dialogInfo) || dialogInfo.latest}
+      info={dialogInfo}
+      checking={checking}
+      onRecheck={() => void recheck()}
+      onClose={closeAppUpdateDialog}
+    />
+  );
+}
