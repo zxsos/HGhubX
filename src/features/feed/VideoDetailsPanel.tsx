@@ -1,8 +1,9 @@
-import { fmt } from "../../shared/api/api";
+import { fmt, isMobile } from "../../shared/api/api";
 import type { VideoCard } from "../../shared/api/types";
 import { IClose } from "../../shared/ui/icons";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Avatar, Img } from "../../shared/ui/ui";
+import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ContentTags } from "../../shared/ui/ContentTags";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { RowCard } from "../../shared/ui/cards";
@@ -33,7 +34,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
       <div className="video-details-overview">
         <Surface className="video-details-cover"><Img src={meta.cover} fallbacks={meta.cover_fallbacks} eager loadingIndicator alt={meta.title} /></Surface>
         <div className="video-details-copy">
-          <h3>{meta.title}</h3>
+          <h3 className="select-text">{meta.title}</h3>
           <div className="video-details-stats">
             {!!meta.score && <span className="text-amber font-bold">{tr("feed.pts", meta.score.toFixed(1))}</span>}
             {episodeCount > 0 && <span>{tr("feed.epsTotalWithValue", episodeCount)}</span>}
@@ -45,7 +46,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
       <section className="video-details-section" aria-label={tr("feed.tagNavigation")}>
         <div className="video-details-section-heading">
           <h3>{tr("common.tags")}</h3>
-          {meta.tags.length > 0 && <span>{onBlockTag ? tr("feed.tapToBrowseHoldToBlock") : tr("feed.tapToBrowseSimilarTitles")}</span>}
+          {meta.tags.length > 0 && <span>{onBlockTag ? (isMobile ? tr("feed.tapToBrowseHoldToBlock") : tr("content.desktopTagHint")) : tr("feed.tapToBrowseSimilarTitles")}</span>}
         </div>
         <ContentTags tags={meta.tags} onOpen={onTag} onBlock={onBlockTag} />
       </section>
@@ -72,14 +73,16 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
 
       <section className="video-details-section">
         <h3 className="video-details-section-heading">{tr("feed.overview")}</h3>
-        <p className="video-details-description">{meta.desc || tr("feed.noDescription")}</p>
+        <p className="video-details-description select-text">{meta.desc || tr("feed.noDescription")}</p>
       </section>
 
       {capabilities.detail.related && related.length > 0 && <section className="video-details-section">
         <h3 className="video-details-section-heading">{tr("feed.relatedVideos")}</h3>
-        <FilteredContent items={related.slice(0, 12)} scopeKey={videoId}>{visible => <div className="scroll-x flex gap-2.5 snap-x">
-          {visible.map(video => <RowCard key={video.id} v={video} onOpen={() => onRelated(video, visible)} />)}
-        </div>}</FilteredContent>
+        <FilteredContent items={related.slice(0, 12)} scopeKey={videoId}>{visible => (
+          <HorizontalShelf label={tr("feed.relatedVideos")} bleed={false} itemCount={visible.length}>
+            {visible.map(video => <RowCard key={video.id} v={video} onOpen={() => onRelated(video, visible)} />)}
+          </HorizontalShelf>
+        )}</FilteredContent>
       </section>}
     </div>
   </div>;

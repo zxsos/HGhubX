@@ -1,7 +1,7 @@
 import { Button, Form, Image, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, fmt, cover as imageCover } from "../../shared/api/api";
+import { api, fmt, cover as imageCover, isMobile } from "../../shared/api/api";
 import { handleArticleClick, parseInternalVideoId, sanitizeHtml } from "../../shared/lib/html";
 import { formatTimestamp } from "../../shared/lib/time";
 import { commentText } from "./commentText";
@@ -96,7 +96,7 @@ export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bar
       )}
       {displayChunks && (
         <div ref={chunkBarRef} role="group" aria-label={tr("feed.episodeRanges")}
-          className="episode-chunk-bar shrink-0 scroll-x flex items-center gap-1.5 px-4 pb-2.5">
+          className={`episode-chunk-bar shrink-0 flex items-center gap-1.5 px-4 pb-2.5 ${isMobile ? "scroll-x" : "flex-wrap max-h-24 overflow-y-auto"}`}>
           {displayChunks.map((chunk) => (
             <Button key={chunk.id} type="button" aria-pressed={chunk.id === activeChunkId}
               onClick={() => setSelectedChunkId(chunk.id)}
@@ -107,7 +107,7 @@ export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bar
         </div>
       )}
       <div ref={gridRef} className="flex-1 min-h-0 scroll-y px-4 pb-4">
-        <div className="grid grid-cols-4 gap-2">
+        <div className={isMobile ? "grid grid-cols-4 gap-2" : "desktop-episode-grid"}>
           {list.map((e) => (
             <Button key={e.ep_num} aria-current={e.ep_num === current ? "true" : undefined} onClick={() => onPick(e.ep_num)}
               className={`inline-flex items-center justify-center h-10 rounded-(--r-sm) text-[13px] font-semibold tabular-nums pressable ${e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80"}`}>
@@ -258,7 +258,7 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
                 <span className="min-w-0 text-[12px] font-semibold text-on/90 [overflow-wrap:anywhere]">{c.nickname}</span>
                 <span className="shrink-0 text-[12px] text-mut">{formatTimestamp(c.time) || formatTimestamp(c.created_at)}</span>
               </div>
-              <p className="text-[14px] text-on/85 mt-1 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{c.text || tr("feed.commentContainsUnsupportedContent")}</p>
+              <p className="select-text text-[14px] text-on/85 mt-1 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{c.text || tr("feed.commentContainsUnsupportedContent")}</p>
               <div className="flex items-center gap-3 mt-1.5 text-[12px] text-mut tabular-nums">
                 <span className="inline-flex items-center gap-1"><IHeart size={12} aria-hidden="true" />{c.like_count || 0}</span>
                 {c.reply_count > 0 && <span>{tr("feed.replies", c.reply_count)}</span>}
@@ -340,7 +340,7 @@ export function ArticlePanel({ title, html, cover, hot, onClose, bare = false }:
       <div className="relative flex-1 min-h-0 flex flex-col">
         <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4 pb-6">
           {cover && <Image src={imageCover(cover)} alt="" className="w-full rounded-(--r-md) mb-3 object-cover" />}
-          <h2 className="text-[16px] font-bold text-on leading-snug">{title}</h2>
+          <h2 className="select-text text-[16px] font-bold text-on leading-snug">{title}</h2>
           <div className="article-body mt-3" onClick={(e) => handleArticleClick(e, openSafeLink)} dangerouslySetInnerHTML={articleHtml} />
           {!safeHtml && <p className="text-[13px] text-dim mt-4">{tr("feed.thisPostHasNoTextBody")}</p>}
         </div>

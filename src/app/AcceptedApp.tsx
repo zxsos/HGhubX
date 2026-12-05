@@ -12,10 +12,11 @@ import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
 import { tr, useLocale } from "../shared/i18n";
 import { Button } from "../shared/ui/ios/controls";
-import { Modal, ToastHost } from "../shared/ui/ui";
+import { DialogHeader, Modal, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { initAutoLine } from "../shared/network/autoLine";
+import { DesktopWindowBar, ResizeHandles } from "./shell/DesktopChrome";
 
 const Settings = lazy(() => import("../features/settings/Settings"));
 const SourceOnboarding = lazy(() => import("./startup/SourceOnboarding"));
@@ -154,35 +155,35 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
   if (autoFile && !subscription && !error) return null;
 
   return (
-    <Modal open onClose={() => { if (!busy) close(); }} label={tr("common.importSource")} width={subscription ? 480 : 420}>
-      <div className="p-4 space-y-3">
-        {subscription ? (
-          <>
-            {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-            <Suspense fallback={null}>
-              <SubscriptionPicker
-                preview={subscription}
-                busy={busy}
-                onCancel={() => {
-                  if (file) close();
-                  else {
-                    setSubscription(null);
-                    setError("");
-                  }
-                }}
-                onConfirm={confirmSubscription}
-              />
-            </Suspense>
-          </>
-        ) : (
-          <>
-            <div className="text-[15px] font-bold text-on">{tr("common.importSource")}</div>
-            <div className="p-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono break-all max-h-28 overflow-y-auto">
+    <Modal open onClose={() => { if (!busy) close(); }} label={tr("common.importSource")} width={subscription ? 480 : 420} dismissible={!busy}>
+      {subscription ? (
+        <div className="p-4 space-y-3">
+          {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+          <Suspense fallback={null}>
+            <SubscriptionPicker
+              preview={subscription}
+              busy={busy}
+              onCancel={() => {
+                if (file) close();
+                else {
+                  setSubscription(null);
+                  setError("");
+                }
+              }}
+              onConfirm={confirmSubscription}
+            />
+          </Suspense>
+        </div>
+      ) : (
+        <>
+          <DialogHeader title={tr("common.importSource")} onClose={close} closeDisabled={busy} />
+          <div className="p-5 pt-4 space-y-3">
+            <div className="select-text p-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono break-all max-h-28 overflow-y-auto">
               {file ? file.name : input}
             </div>
             {readError && <p role="alert" className="text-[12px] text-danger break-words">{readError}</p>}
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-            <div className="flex gap-2">
+            <div className="flex gap-2 pt-1">
               <Button disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on pressable">{file ? tr("common.close") : tr("common.cancel")}</Button>
               {(!file || (!readError && !!input)) && (
                 <Button disabled={busy || !!readError || !input} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
@@ -190,9 +191,9 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
                 </Button>
               )}
             </div>
-          </>
-        )}
-      </div>
+          </div>
+        </>
+      )}
     </Modal>
   );
 }
@@ -282,34 +283,38 @@ function SourceGate() {
   return (
     <>
       {showPreSource ? (
-        <div className={`fixed inset-0 bg-bg plat-${platform}`} style={preSourceShellStyle()}>
-          {!readyForApp && (
-            <div
-              className={`absolute inset-0 ${settingsOpen ? "ios-layer-hidden" : ""}`}
-              aria-hidden={settingsOpen || undefined}
-              inert={settingsOpen || undefined}
-            >
-              <Suspense fallback={null}>
-                <SourceOnboarding
-                  state={sourceState}
-                  onChanged={refreshSourceState}
-                  onOpenSettings={() => setSettingsOpen(true)}
-                />
-              </Suspense>
-            </div>
-          )}
-          {settingsOpen && (
-            <div ref={settingsLayerRef} className="absolute inset-0 bg-bg z-10">
-              <Suspense fallback={null}>
-                <Settings wide={wide} onBack={closePreSourceSettings} />
-              </Suspense>
-            </div>
-          )}
-          <QuickLanguageBar
-            surface="launch"
-            suppressed={settingsOpen || updateDialogOpen || Boolean(pendingDeepLink || pendingSourceFile)}
-          />
-          <ToastHost />
+        <div className={`fixed inset-0 ${isMobile ? "bg-bg" : "flex flex-col bg-canvas win-root"} plat-${platform}`} style={preSourceShellStyle()}>
+          {!isMobile && <DesktopWindowBar />}
+          <div className={isMobile ? "absolute inset-0" : "relative flex-1 min-h-0 overflow-hidden bg-bg"}>
+            {!readyForApp && (
+              <div
+                className={`absolute inset-0 ${settingsOpen ? "ios-layer-hidden" : ""}`}
+                aria-hidden={settingsOpen || undefined}
+                inert={settingsOpen || undefined}
+              >
+                <Suspense fallback={null}>
+                  <SourceOnboarding
+                    state={sourceState}
+                    onChanged={refreshSourceState}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                  />
+                </Suspense>
+              </div>
+            )}
+            {settingsOpen && (
+              <div ref={settingsLayerRef} className="absolute inset-0 bg-bg z-10">
+                <Suspense fallback={null}>
+                  <Settings wide={wide} onBack={closePreSourceSettings} />
+                </Suspense>
+              </div>
+            )}
+            <QuickLanguageBar
+              surface="launch"
+              suppressed={settingsOpen || updateDialogOpen || Boolean(pendingDeepLink || pendingSourceFile)}
+            />
+            <ToastHost />
+          </div>
+          {!isMobile && (platform === "windows" || platform === "linux") && <ResizeHandles />}
         </div>
       ) : (
         <ErrorBoundary name="app-shell" edition="standard">
