@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   api, isMobile,
   type InstalledSourceSummary, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
@@ -7,7 +7,7 @@ import { formatApiErrorReason, formatSourceImportError } from "../../shared/api/
 import { useStore } from "../../shared/model/store";
 import { Button, Input, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Modal, Sheet } from "../../shared/ui/ui";
-import { IBack, ICheck, IClose, ILink, IPin, IRefresh, IScan } from "../../shared/ui/icons";
+import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
 import { tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
@@ -22,6 +22,52 @@ import {
 import SubscriptionPicker from "./SubscriptionPicker";
 import TvQrSyncModal from "./TvQrSyncModal";
 import { useSourceChecks } from "./useSourceChecks";
+import "./source-manager.css";
+
+function IEdit({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+function ICopy({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="9" y="9" width="11" height="11" rx="2.2" />
+      <path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" />
+    </svg>
+  );
+}
+
+function ITrash({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M4 7h16" />
+      <path d="M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7" />
+      <path d="M6.5 7 7.4 19a1.8 1.8 0 0 0 1.8 1.6h5.6a1.8 1.8 0 0 0 1.8-1.6L17.5 7" />
+      <path d="M10 11.5v5M14 11.5v5" />
+    </svg>
+  );
+}
+
+type OpenSourceMenu = {
+  id: string;
+  trigger: HTMLButtonElement;
+  focusEdge: "first" | "last";
+};
+
+type MenuPosition = {
+  top: number;
+  right: number;
+  maxHeight: number;
+  above: boolean;
+};
 
 function notifySourceChanged() {
   window.dispatchEvent(new CustomEvent("hg:line-changed"));
@@ -55,12 +101,31 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
   const [managing, setManaging] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
+  const [openMenu, setOpenMenu] = useState<OpenSourceMenu | null>(null);
+  const [menuPos, setMenuPos] = useState<MenuPosition | null>(null);
+  const panelRootRef = useRef<HTMLDivElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const openMenuRef = useRef<OpenSourceMenu | null>(null);
+  openMenuRef.current = openMenu;
+  const menuId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const openRef = useRef(open);
   openRef.current = open;
   const checks = useSourceChecks(open);
   const sourceActionsBusy = !!actionId || busy || checks.busy;
   const installed = state?.sources ?? [];
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    const current = openMenuRef.current;
+    if (!current) return;
+    openMenuRef.current = null;
+    if (restoreFocus && current.trigger.isConnected) {
+      current.trigger.focus({ preventScroll: true });
+    }
+    setOpenMenu(null);
+    setMenuPos(null);
+  }, []);
 
   const load = async (showError = true) => {
     try {
@@ -83,6 +148,8 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
       setManaging(false);
       setSelectedIds(new Set());
       setConfirmBatch(false);
+      setOpenMenu(null);
+      setMenuPos(null);
     }
   }, [open]);
 
@@ -411,16 +478,131 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
     }
   };
 
+  const activeMenuSource = openMenu && !managing && !organizationView
+    ? visibleSources.find((src) => src.id === openMenu.id) ?? null
+    : null;
+  const activeMenuEntry = activeMenuSource ? organizationEntry(organization, activeMenuSource.id) : null;
+
+  useEffect(() => {
+    if (openMenu && !activeMenuSource) {
+      setOpenMenu(null);
+      setMenuPos(null);
+    }
+  }, [openMenu, activeMenuSource]);
+
+  useLayoutEffect(() => {
+    if (!openMenu || !activeMenuSource) {
+      setMenuPos(null);
+      return;
+    }
+    const panel = panelRootRef.current;
+    const menu = menuRef.current;
+    const trigger = openMenu.trigger;
+    if (!panel || !menu || !trigger.isConnected) return;
+
+    const place = () => {
+      const panelRect = panel.getBoundingClientRect();
+      const triggerRect = trigger.getBoundingClientRect();
+      const scroller = scrollBodyRef.current;
+      if (scroller) {
+        const scrollerRect = scroller.getBoundingClientRect();
+        if (triggerRect.bottom < scrollerRect.top || triggerRect.top > scrollerRect.bottom) {
+          closeMenu(false);
+          return;
+        }
+      }
+      const margin = 10;
+      const gap = 6;
+      const menuHeight = Math.min(menu.scrollHeight || 220, Math.max(140, panelRect.height - margin * 2));
+      const spaceBelow = panelRect.bottom - triggerRect.bottom - margin - gap;
+      const spaceAbove = triggerRect.top - panelRect.top - margin - gap;
+      const placeAbove = spaceBelow < menuHeight && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(120, Math.floor(placeAbove ? spaceAbove : spaceBelow));
+      const effectiveHeight = Math.min(menuHeight, maxHeight);
+      const rawTop = placeAbove
+        ? triggerRect.top - panelRect.top - effectiveHeight - gap
+        : triggerRect.bottom - panelRect.top + gap;
+      const maxTop = Math.max(margin, panelRect.height - effectiveHeight - margin);
+      const top = Math.max(margin, Math.min(rawTop, maxTop));
+      const rawRight = panelRect.right - triggerRect.right;
+      const maxRight = Math.max(margin, panelRect.width - menu.offsetWidth - margin);
+      const right = Math.max(margin, Math.min(rawRight, maxRight));
+      setMenuPos({ top: Math.round(top), right: Math.round(right), maxHeight, above: placeAbove });
+    };
+
+    place();
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+    const target = openMenu.focusEdge === "last" ? items[items.length - 1] : items[0];
+    (target ?? menu).focus({ preventScroll: true });
+
+    const scroller = scrollBodyRef.current;
+    window.addEventListener("resize", place);
+    scroller?.addEventListener("scroll", place, { passive: true });
+    return () => {
+      window.removeEventListener("resize", place);
+      scroller?.removeEventListener("scroll", place);
+    };
+  }, [openMenu, activeMenuSource, closeMenu]);
+
+  useEffect(() => {
+    if (!openMenu || !activeMenuSource) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (menuRef.current?.contains(target) || openMenu.trigger.contains(target)) return;
+      closeMenu(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [openMenu, activeMenuSource, closeMenu]);
+
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      closeMenu(false);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const last = items.length - 1;
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? last
+      : event.key === "ArrowDown" ? (current < 0 || current >= last ? 0 : current + 1)
+      : (current <= 0 ? last : current - 1);
+    items[next]?.focus();
+  };
+
+  const toggleSourceMenu = (id: string, trigger: HTMLButtonElement, focusEdge: "first" | "last" = "first") => {
+    if (openMenu?.id === id) {
+      closeMenu(false);
+      return;
+    }
+    setMenuPos(null);
+    setOpenMenu({ id, trigger, focusEdge });
+  };
+
   const panelTitle = organizationView?.kind === "groups" ? tr("管理分组") : organizationView?.name ?? tr("视频源");
-  const closePanel = organizationView ? leaveOrganization : onClose;
+  const closeHeaderPanel = organizationView ? leaveOrganization : onClose;
+  const closePanel = openMenu && activeMenuSource ? () => closeMenu(true) : closeHeaderPanel;
   const body = (
-    <div className="flex flex-col min-h-0 max-h-[82dvh]">
+    <div ref={panelRootRef} className="src-panel-root flex flex-col min-h-0 max-h-[82dvh]">
       <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3.5 border-b border-s3">
         <div className="flex items-center gap-2 min-w-0">
           <span className="ios-setting-icon" aria-hidden="true"><ILink size={16} /></span>
           <h2 ref={organizationTitle} tabIndex={-1} className="text-[16px] font-bold text-on truncate">{panelTitle}</h2>
         </div>
-        <Button onClick={closePanel} aria-label={organizationView ? tr("返回") : tr("关闭")} className="ios-icon-button">
+        <Button onClick={closeHeaderPanel} aria-label={organizationView ? tr("返回") : tr("关闭")} className="ios-icon-button">
           {organizationView ? <IBack size={18} /> : <IClose size={18} />}
         </Button>
       </div>
@@ -454,7 +636,7 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
                 organization={organization} commit={commitOrganization} onDone={leaveOrganization} />}
         </div>
       )}
-      <div hidden={!!organizationView} className="flex-1 min-h-0 scroll-y p-4 space-y-4">
+      <div ref={scrollBodyRef} hidden={!!organizationView} className="flex-1 min-h-0 scroll-y p-4 space-y-4">
         <Surface className="rounded-(--r-md) bg-s2 p-3.5 space-y-2.5">
           {subscription ? (
             <>
@@ -651,13 +833,13 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
             const checked = selectedIds.has(src.id);
             const entry = organizationEntry(organization, src.id);
             const groupName = organization.groups.find(group => group.id === entry.groupId)?.name;
+            const menuOpen = activeMenuSource?.id === src.id;
+            const cardBusy = actionId === `upd:${src.id}` || actionId === `rb:${src.id}` || actionId === `copy:${src.id}` || actionId === `rm:${src.id}`;
             if (managing) {
               return (
                 <label
                   key={src.id}
-                  className={`flex min-h-11 items-center gap-2.5 rounded-(--r-md) p-3 cursor-pointer select-none transition-colors ${
-                    checked ? "bg-danger/10 ring-1 ring-danger/40" : src.active ? "bg-s3/80 ring-1 ring-primary/40" : "bg-s2"
-                  }`}
+                  className={`src-card-batch ${checked ? "is-checked" : src.active ? "is-active" : ""}`}
                 >
                   <SourceCheckbox
                     checked={checked}
@@ -666,16 +848,21 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
                     tone="danger"
                   />
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[13.5px] font-semibold text-on truncate">{src.name}</span>
-                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-s4 text-mut font-mono">v{src.version}</span>
+                    <div className="src-card-title-row">
+                      <span className="src-card-name">{src.name}</span>
+                      <span className="src-badge src-badge-ver">v{src.version}</span>
                       {src.active && (
-                        <span className="inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded bg-primary/20 text-primary font-medium">
-                          <ICheck size={11} /> {tr("使用中")}
+                        <span className="src-badge src-badge-active">
+                          <ICheck size={11} strokeWidth={2.4} /> {tr("使用中")}
+                        </span>
+                      )}
+                      {entry.pinned && (
+                        <span className="src-badge src-badge-pin">
+                          <IPinF size={10} /> {tr("已置顶")}
                         </span>
                       )}
                       {result && (
-                        <span className={`text-[11px] px-1.5 py-0.5 rounded font-medium ${
+                        <span className={`src-badge ${
                           result.result === "passed" ? "bg-mint/15 text-mint" : "bg-danger/15 text-danger"
                         }`}>
                           {result.result === "passed" ? tr("检测通过")
@@ -688,35 +875,99 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
               );
             }
             return (
-              <Surface key={src.id} className={`rounded-(--r-md) p-3.5 space-y-2 ${src.active ? "bg-s3/80 ring-1 ring-primary/50" : "bg-s2"}`}>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[14px] font-semibold text-on truncate">{src.name}</span>
-                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-s4 text-mut font-mono">v{src.version}</span>
-                  {isDemoOfflineSource(src) && (
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 font-medium">
-                      {tr("示例")}
-                    </span>
-                  )}
-                  {src.active && (
-                    <span className="inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded bg-primary/20 text-primary font-medium">
-                      <ICheck size={11} /> {tr("使用中")}
-                    </span>
-                  )}
-                  {groupName && <span className="max-w-full break-words text-[11px] px-1.5 py-0.5 rounded bg-s4 text-mut">{groupName}</span>}
+              <Surface
+                key={src.id}
+                className={`src-card ${src.active ? "is-active" : ""} ${menuOpen ? "is-menu-open" : ""}`}
+              >
+                <div className="src-card-head">
+                  <div className="src-card-id">
+                    <div className="src-card-title-row">
+                      <span className="src-card-name">{src.name}</span>
+                      <span className="src-badge src-badge-ver">v{src.version}</span>
+                      {src.active && (
+                        <span className="src-badge src-badge-active">
+                          <ICheck size={11} strokeWidth={2.4} /> {tr("使用中")}
+                        </span>
+                      )}
+                      {entry.pinned && (
+                        <span className="src-badge src-badge-pin">
+                          <IPinF size={10} /> {tr("已置顶")}
+                        </span>
+                      )}
+                      {isDemoOfflineSource(src) && (
+                        <span className="src-badge src-badge-demo">{tr("示例")}</span>
+                      )}
+                      {groupName && <span className="src-badge src-badge-group">{groupName}</span>}
+                    </div>
+                  </div>
+
+                  <div className="src-card-actions">
+                    {src.active ? (
+                      <Button
+                        variant="secondary"
+                        disabled={sourceActionsBusy}
+                        onClick={() => void activate(null)}
+                        className="src-card-btn is-deactivate"
+                      >
+                        {tr("停用")}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        disabled={sourceActionsBusy}
+                        onClick={() => void activate(src.id, src.name)}
+                        className="src-card-btn"
+                      >
+                        {tr("启用")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      disabled={sourceActionsBusy || !!subscription}
+                      onClick={() => void checks.start([src], installed, false)}
+                      className="src-card-btn"
+                    >
+                      {tr("测试")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      aria-label={tr("更多操作")}
+                      title={tr("更多操作")}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      aria-controls={menuOpen ? menuId : undefined}
+                      aria-busy={cardBusy || undefined}
+                      data-source-menu-trigger={src.id}
+                      onClick={(event) => toggleSourceMenu(src.id, event.currentTarget, "first")}
+                      onKeyDown={(event) => {
+                        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+                        if (event.key === "ArrowDown") {
+                          event.preventDefault();
+                          if (!menuOpen) toggleSourceMenu(src.id, event.currentTarget, "first");
+                        } else if (event.key === "ArrowUp") {
+                          event.preventDefault();
+                          if (!menuOpen) toggleSourceMenu(src.id, event.currentTarget, "last");
+                        }
+                      }}
+                      className="src-card-more"
+                    >
+                      <IMore size={16} />
+                    </Button>
+                  </div>
                 </div>
 
-                {entry.note && <p className="whitespace-pre-wrap break-words text-[13px] text-mut">{entry.note}</p>}
+                {entry.note && <p className="src-card-note">{entry.note}</p>}
 
                 {checks.checkingIds.has(src.id) ? (
-                  <div className="text-[13px] text-mut" role="status">{tr("检测中…")}</div>
+                  <div className="src-card-checking" role="status">{tr("检测中…")}</div>
                 ) : result && (
-                  <div className="space-y-0.5 text-[13px] px-2 py-1 rounded bg-s3" role="status">
-                    <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-                      <span className={result.result === "passed" ? "text-mint" : "text-danger"}>
+                  <div className="src-card-result" role="status">
+                    <div className="src-card-result-row">
+                      <span className={result.result === "passed" ? "text-mint font-medium" : "text-danger font-medium"}>
                         {result.result === "passed" ? tr("测试通过 · {0}ms · {1} 条", result.ms, result.itemCount)
                           : result.result === "unreachable" ? tr("本次未连通") : tr("本次检测未通过")}
                       </span>
-                      <time className="text-mut" dateTime={new Date(result.checkedAt).toISOString()}>
+                      <time className="src-card-result-time" dateTime={new Date(result.checkedAt).toISOString()}>
                         {new Date(result.checkedAt).toLocaleString(locale)}
                       </time>
                     </div>
@@ -724,56 +975,121 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
                       const reasonText = result.result !== "passed"
                         ? ((result.reasonCode ? formatApiErrorReason(result.reasonCode) : null) ?? result.reason)
                         : undefined;
-                      return reasonText ? <div className="text-[12px] text-mut break-words">{reasonText}</div> : null;
+                      return reasonText ? <div className="src-card-result-reason">{reasonText}</div> : null;
                     })()}
                   </div>
                 )}
-
-                <div className="flex flex-wrap gap-2 pt-0.5">
-                  {src.active ? (
-                    <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => void activate(null)} className={SOURCE_ACTION}>{tr("停用")}</Button>
-                  ) : (
-                    <Button variant="primary" disabled={sourceActionsBusy} onClick={() => void activate(src.id, src.name)} className={`${SOURCE_ACTION} px-5`}>{tr("启用")}</Button>
-                  )}
-                  <Button variant="secondary" disabled={sourceActionsBusy || !!subscription} onClick={() => void checks.start([src], installed, false)} className={SOURCE_ACTION}>{tr("测试")}</Button>
-                  {src.updateUrls.length > 0 && (
-                    <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => void checkUpdate(src.id)} className={`${SOURCE_ACTION} inline-flex items-center gap-1`}>
-                      <IRefresh size={11} /> {tr("更新")}
-                    </Button>
-                  )}
-                  {src.previousVersion && (
-                    <Button variant="secondary" disabled={sourceActionsBusy} onClick={() => void rollback(src.id)} className={SOURCE_ACTION}>
-                      {tr("回滚")}
-                    </Button>
-                  )}
-                  <Button disabled={sourceActionsBusy} onClick={() => void remove(src.id)} className={`${SOURCE_ACTION} ml-auto px-3 bg-danger/15 text-danger`}>{tr("移除")}</Button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button variant="secondary" className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}
-                    onClick={() => {
-                      const error = commitOrganization(state => updateOrganizationEntry(state, src.id, { pinned: !entry.pinned }));
-                      if (error) toast(error, "info");
-                      else if (entry.pinned && activeFilter === "pinned") sourceFilterRef.current?.focus();
-                    }}>
-                    <IPin size={14} /> {entry.pinned ? tr("取消置顶") : tr("置顶")}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    disabled={sourceActionsBusy}
-                    onClick={(event) => void copyShareCode(src, event.currentTarget)}
-                    className={SOURCE_ACTION}
-                  >
-                    {actionId === `copy:${src.id}` ? tr("正在复制…") : tr("复制口令")}
-                  </Button>
-                  <Button variant="secondary" className={SOURCE_ACTION} onClick={event => showOrganizationView({ kind: "source", id: src.id, name: src.name }, event.currentTarget)}>
-                    {tr("编辑备注和分组")}
-                  </Button>
-                </div>
               </Surface>
             );
           })}
         </div>
       </div>
+      {openMenu && activeMenuSource && activeMenuEntry && (
+        <div
+          ref={menuRef}
+          id={menuId}
+          role="menu"
+          tabIndex={-1}
+          aria-label={tr("更多操作")}
+          className={`src-menu ${menuPos?.above ? "is-above" : ""}`}
+          style={menuPos
+            ? { top: menuPos.top, right: menuPos.right, maxHeight: menuPos.maxHeight }
+            : { top: 0, right: 10, opacity: 0 }}
+          onKeyDown={onMenuKeyDown}
+        >
+          <Button
+            role="menuitem"
+            className="src-menu-item"
+            onClick={() => {
+              const wasPinned = activeMenuEntry.pinned;
+              const id = activeMenuSource.id;
+              const err = commitOrganization(prev => updateOrganizationEntry(prev, id, { pinned: !wasPinned }));
+              closeMenu(!(wasPinned && activeFilter === "pinned"));
+              if (err) toast(err, "info");
+              else if (wasPinned && activeFilter === "pinned") sourceFilterRef.current?.focus();
+            }}
+          >
+            <span className="src-menu-icon" aria-hidden="true">
+              <IPin size={15} strokeWidth={1.85} />
+            </span>
+            <span className="src-menu-label">{activeMenuEntry.pinned ? tr("取消置顶") : tr("置顶")}</span>
+          </Button>
+          <Button
+            role="menuitem"
+            className="src-menu-item"
+            onClick={() => {
+              const trigger = openMenu.trigger;
+              const { id, name } = activeMenuSource;
+              closeMenu(false);
+              showOrganizationView({ kind: "source", id, name }, trigger);
+            }}
+          >
+            <span className="src-menu-icon" aria-hidden="true"><IEdit size={15} /></span>
+            <span className="src-menu-label">{tr("编辑备注和分组")}</span>
+          </Button>
+          <Button
+            role="menuitem"
+            disabled={sourceActionsBusy}
+            className="src-menu-item"
+            onClick={() => {
+              const trigger = openMenu.trigger;
+              const src = activeMenuSource;
+              closeMenu(true);
+              void copyShareCode(src, trigger);
+            }}
+          >
+            <span className="src-menu-icon" aria-hidden="true"><ICopy size={15} /></span>
+            <span className="src-menu-label">
+              {actionId === `copy:${activeMenuSource.id}` ? tr("正在复制…") : tr("复制口令")}
+            </span>
+          </Button>
+          {activeMenuSource.updateUrls.length > 0 && (
+            <Button
+              role="menuitem"
+              disabled={sourceActionsBusy}
+              className="src-menu-item"
+              onClick={() => {
+                const id = activeMenuSource.id;
+                closeMenu(true);
+                void checkUpdate(id);
+              }}
+            >
+              <span className="src-menu-icon" aria-hidden="true"><IRefresh size={15} /></span>
+              <span className="src-menu-label">{tr("检查更新")}</span>
+            </Button>
+          )}
+          {activeMenuSource.previousVersion && (
+            <Button
+              role="menuitem"
+              disabled={sourceActionsBusy}
+              className="src-menu-item"
+              onClick={() => {
+                const id = activeMenuSource.id;
+                closeMenu(true);
+                void rollback(id);
+              }}
+            >
+              <span className="src-menu-icon" aria-hidden="true"><IHistory size={15} /></span>
+              <span className="src-menu-label">{tr("回滚")}</span>
+              <span className="src-menu-hint">v{activeMenuSource.previousVersion}</span>
+            </Button>
+          )}
+          <div role="separator" className="src-menu-sep" />
+          <Button
+            role="menuitem"
+            disabled={sourceActionsBusy}
+            className="src-menu-item is-danger"
+            onClick={() => {
+              const id = activeMenuSource.id;
+              closeMenu(false);
+              void remove(id);
+            }}
+          >
+            <span className="src-menu-icon" aria-hidden="true"><ITrash size={15} /></span>
+            <span className="src-menu-label">{tr("移除")}</span>
+          </Button>
+        </div>
+      )}
     </div>
   );
 

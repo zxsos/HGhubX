@@ -12,6 +12,7 @@ import {
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { useLongPress } from "../../shared/ui/hooks/useLongPress";
+import "./desktop-chrome.css";
 
 const appWindow = () => getCurrentWindow();
 
@@ -75,7 +76,7 @@ export function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: bo
   const homeLongPress = useLongPress({
     enabled: Boolean(onOpenSourceSwitcher),
     onLongPress: () => onOpenSourceSwitcher?.(),
-    allowContextMenu: true,
+    allowContextMenu: false,
     allowKeyboardMenu: true,
   });
   /* 从侧栏进入的栈页（排行榜 / 设置）接管高亮，否则「我的」会一直亮着，看起来不像独立页面 */
@@ -109,7 +110,6 @@ export function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: bo
             const isHome = key === "home";
             return (
               <Button key={key} aria-label={label} aria-current={selected ? "page" : undefined}
-                title={isHome && onOpenSourceSwitcher ? tr("首页（长按或右键切换视频源）") : undefined}
                 aria-keyshortcuts={isHome && onOpenSourceSwitcher ? "Shift+F10" : undefined}
                 className={`win-nav-item ${selected ? "is-selected" : ancestor ? "is-ancestor" : ""}`}
                 {...(isHome ? homeLongPress.bind : {})}
