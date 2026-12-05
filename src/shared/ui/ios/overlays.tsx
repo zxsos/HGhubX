@@ -1,9 +1,24 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./controls";
 import { registerOverlayBack } from "../../lib/back";
 import { getFullscreenElement } from "../../lib/fullscreen";
 import { tr } from "../../i18n";
+
+type DialogTitleContextValue = {
+  titleId: string;
+  registerTitle: (id: string) => () => void;
+};
+const DialogTitleContext = createContext<DialogTitleContextValue | null>(null);
+
+/** Bind a semantic dialog heading (e.g. DialogHeader <h2>) to its enclosing Modal/Sheet aria-labelledby. */
+export function useDialogTitle(explicitId?: string): string {
+  const ctx = useContext(DialogTitleContext);
+  const fallbackId = useId();
+  const resolvedId = explicitId ?? ctx?.titleId ?? fallbackId;
+  useEffect(() => ctx?.registerTitle(resolvedId), [ctx, resolvedId]);
+  return resolvedId;
+}
 
 type Layer = { token: symbol; ancestors: symbol[]; element: HTMLElement; panel: HTMLElement; previous: HTMLElement | null; lastFocus: HTMLElement | null };
 const LayerContext = createContext<symbol[]>([]);
@@ -70,12 +85,20 @@ function activeLandscapeHost(): HTMLElement | null {
   return null;
 }
 
-function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNativeKeyboard }: {
+function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, describedBy, z, className, avoidNativeKeyboard, dismissible = true }: {
   open: boolean; onClose: () => void; children: ReactNode;
-  kind: "modal" | "sheet" | "guide"; width?: number; label: string; z?: string; avoidNativeKeyboard?: boolean;
+  kind: "modal" | "sheet" | "guide"; width?: number; label: string; labelledBy?: string; describedBy?: string; z?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
 }) {
   const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const [mounted, setMounted] = useState(open);
+  const defaultTitleId = useId();
+  const [registeredTitleId, setRegisteredTitleId] = useState<string | null>(null);
+  const registerTitle = useCallback((id: string) => {
+    setRegisteredTitleId(id);
+    return () => setRegisteredTitleId(current => (current === id ? null : current));
+  }, []);
+  const titleContext = useMemo(() => ({ titleId: defaultTitleId, registerTitle }), [defaultTitleId, registerTitle]);
+  const activeLabelledBy = labelledBy ?? registeredTitleId ?? undefined;
   const ref = useRef<HTMLDivElement>(null);
   const autoFocusPrevious = useRef<HTMLElement | null>(null);
   const token = useRef(Symbol()).current;
@@ -83,6 +106,8 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
   const descendants = useMemo(() => [...ancestors, token], [ancestors, token]);
   const close = useRef(onClose);
   close.current = onClose;
+  const canDismiss = useRef(dismissible);
+  canDismiss.current = dismissible;
   const host = getFullscreenElement() ?? activeLandscapeHost() ?? document.getElementById("root") ?? document.body;
   useEffect(() => {
     if (open) { setMounted(true); return; }
@@ -148,7 +173,8 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
     if (firstChild === -1) layers.push(layer); else layers.splice(firstChild, 0, layer);
     const removeBack = registerOverlayBack(() => {
       if (topLayer() !== layer) return false;
-      close.current(); return true;
+      if (canDismiss.current) close.current();
+      return true;
     });
     syncBackground();
     if (topLayer() === layer) focusLayer(layer, true);
@@ -161,7 +187,7 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
       if (topLayer() !== layer || event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault(); event.stopImmediatePropagation();
-        if (!event.repeat) close.current();
+        if (!event.repeat && canDismiss.current) close.current();
       } else if (event.key === "Tab") {
         const items = focusable(panel);
         const first = items[0], last = items[items.length - 1];
@@ -198,29 +224,36 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
   if (!mounted) return null;
   return createPortal(
     <LayerContext.Provider value={descendants}>
-      <div ref={ref} className={`ios-overlay ios-overlay-${kind} ${open ? "is-open" : "is-closing"} ${z ?? ""}`}
-        onFocusCapture={event => {
-          // React autoFocus can run before this frame's layout effect.
-          if (!layers.some(layer => layer.token === token) && event.relatedTarget instanceof HTMLElement
-            && !event.currentTarget.contains(event.relatedTarget)) autoFocusPrevious.current = event.relatedTarget;
-        }}
-        data-avoid-native-keyboard={avoidNativeKeyboard || undefined}
-        aria-hidden={!open || undefined} inert={!open ? true : undefined}>
-        {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("shared.closeDialog")} onClick={onClose} tabIndex={-1} />}
-        <div role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} className="ios-dialog" onKeyDown={event => event.stopPropagation()}
-          style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>
-          {kind === "sheet" && <div className="ios-sheet-grip" aria-hidden="true" />}
-          {children}
+      <DialogTitleContext.Provider value={titleContext}>
+        <div ref={ref} className={`ios-overlay ios-overlay-${kind} ${open ? "is-open" : "is-closing"} ${z ?? ""}`}
+          onFocusCapture={event => {
+            // React autoFocus can run before this frame's layout effect.
+            if (!layers.some(layer => layer.token === token) && event.relatedTarget instanceof HTMLElement
+              && !event.currentTarget.contains(event.relatedTarget)) autoFocusPrevious.current = event.relatedTarget;
+          }}
+          data-avoid-native-keyboard={avoidNativeKeyboard || undefined}
+          aria-hidden={!open || undefined} inert={!open ? true : undefined}>
+          {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("shared.closeDialog")} onClick={() => { if (dismissible) onClose(); }} tabIndex={-1} />}
+          <div role="dialog" aria-modal="true" aria-label={activeLabelledBy ? undefined : label} aria-labelledby={activeLabelledBy} aria-describedby={describedBy}
+            tabIndex={-1} className={`ios-dialog ${className ?? ""}`.trim()} onKeyDown={event => event.stopPropagation()}
+            style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>
+            {kind === "sheet" && <div className="ios-sheet-grip" aria-hidden="true" />}
+            {children}
+          </div>
         </div>
-      </div>
+      </DialogTitleContext.Provider>
     </LayerContext.Provider>, host,
   );
 }
 
-export function Modal(props: { open: boolean; onClose: () => void; children: ReactNode; width?: number; label?: string }) {
+export function Modal(props: {
+  open: boolean; onClose: () => void; children: ReactNode; width?: number; label?: string; labelledBy?: string; describedBy?: string; className?: string; dismissible?: boolean;
+}) {
   return <DialogFrame {...props} kind="modal" label={props.label ?? tr("shared.dialog")} />;
 }
-export function Sheet(props: { open: boolean; onClose: () => void; children: ReactNode; z?: string; label?: string; avoidNativeKeyboard?: boolean }) {
+export function Sheet(props: {
+  open: boolean; onClose: () => void; children: ReactNode; z?: string; label?: string; labelledBy?: string; describedBy?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
+}) {
   return <DialogFrame {...props} kind="sheet" label={props.label ?? tr("feed.detailsPanel")} />;
 }
 

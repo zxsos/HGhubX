@@ -66,7 +66,9 @@ type Props = {
   setSwipeEp: (v: boolean) => void;
   preferHevc: boolean;
   setPreferHevc: (v: boolean) => void;
+  hasHevc?: boolean;
   hasQuality?: boolean;
+  onScrubbingChange?: (scrubbing: boolean) => void;
   portraitFit: "contain" | "cover";
   setPortraitFit: Dispatch<SetStateAction<"contain" | "cover">>;
   playKey: string;
@@ -117,7 +119,7 @@ export function FeedPlayerShellChrome({
   videoRef, barRef, playbackClock,
   isDesktop, active, fs, idle, rotated, vpLandscape, theater, setTheater, fullscreen, controlsLocked,
   paused, duration, rate, setRate, effRate, gestureCue, lockedRate, onUnlockSpeed,
-  muted, setMuted, volume, setVolume, swipeEp, setSwipeEp, preferHevc, setPreferHevc, hasQuality = true, portraitFit, setPortraitFit,
+  muted, setMuted, volume, setVolume, swipeEp, setSwipeEp, preferHevc, setPreferHevc, hasHevc = false, hasQuality = true, onScrubbingChange, portraitFit, setPortraitFit,
   playKey, curId, curEp, kind, meta, liked = false, collected = false, likePending = false, collectPending = false, onLike, onFav, likeCount, collectCount, episodes, related,
   follows, followPending, post, articleHtml, panel, setPanel, onSeatedDetailChange,
   scrub, barPct, onBarDown, onBarMove, onBarUp,
@@ -222,11 +224,26 @@ export function FeedPlayerShellChrome({
           visible={active && !idle}
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
-          dockInset={panel ? 372 : 0}
+          hasDock={desktopPanelOpen}
           nextDisabled={desktopNext.disabled}
           nextTitle={desktopNext.title}
           swipeEp={swipeEp}
+          preferHevc={preferHevc}
           onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("feed.verticalSwipeForEpisodesOn") : tr("feed.verticalSwipeForEpisodesOff"), "info", "playback-hint"); }}
+          onToggleQuality={hasHevc ? () => {
+            const next = !preferHevc;
+            setPreferHevc(next);
+            toast(next ? tr("feed.switchedToHdHevc") : tr("feed.switchedBackToStandardQuality"), "ok", "playback-hint");
+          } : undefined}
+          onReplay={() => {
+            videoRef.current?.seek(0, "desktop_replay");
+            playbackClock.publish(0);
+            videoRef.current?.play("desktop_replay");
+            toast(tr("feed.replayingFromStart"), "info", "playback-hint");
+          }}
+          onOpenLines={capabilities.lines ? openLinePicker : undefined}
+          onOpenShortcuts={() => window.dispatchEvent(new Event("hg:open-shortcuts"))}
+          onScrubbingChange={onScrubbingChange}
           onToggle={() => videoRef.current?.toggle()}
           onSeek={(t, source) => { videoRef.current?.seek(t, source); playbackClock.publish(t); }}
           onSeekInteraction={(phase, input, target, pointerTarget) => videoRef.current?.trace(`seek.input.${phase}`, { input, target, pointer_target: pointerTarget })}

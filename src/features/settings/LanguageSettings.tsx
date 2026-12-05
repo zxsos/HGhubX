@@ -19,6 +19,7 @@ import { useStore } from "../../shared/model/store";
 import { ICheck, IRefresh } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
+import { ConfirmDialog } from "../../shared/ui/ui";
 import "./language-settings.css";
 
 function isDownloadingTask(task?: DownloadTaskState): boolean {
@@ -37,6 +38,8 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
   const catalog = useLocaleCatalog();
   const { toast } = useStore();
   const [busyLocale, setBusyLocale] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<{ code: string; summary: string } | null>(null);
+  const [removeError, setRemoveError] = useState("");
 
   // Lazy-fetch official community language pack catalog only when the Language section expands.
   useEffect(() => {
@@ -76,14 +79,19 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
     }
   };
 
-  const handleRemove = async (code: string) => {
-    if (busyLocale !== null) return;
+  const handleRemove = async (code: string): Promise<boolean> => {
+    if (busyLocale !== null) return false;
     setBusyLocale(code);
+    setRemoveError("");
     try {
       await removeLocalePack(code);
       toast(tr("common.removed"), "ok");
+      return true;
     } catch (err) {
-      toast(err instanceof Error && err.message ? err.message : tr("i18n.failedToRemove"), "info");
+      const message = err instanceof Error && err.message ? err.message : tr("i18n.failedToRemove");
+      setRemoveError(message);
+      toast(message, "info");
+      return false;
     } finally {
       setBusyLocale(null);
     }
@@ -233,7 +241,10 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                         data-locale-remove={item.code}
                         aria-label={tr("i18n.remove", formatLocaleOptionSummary(item))}
                         disabled={busyLocale !== null || downloading}
-                        onClick={() => void handleRemove(item.code)}
+                        onClick={() => {
+                          setRemoveError("");
+                          setConfirmRemove({ code: item.code, summary: formatLocaleOptionSummary(item) });
+                        }}
                       >
                         {tr("common.remove")}
                       </Button>
@@ -379,6 +390,22 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmRemove !== null}
+        onClose={() => { if (busyLocale === null) { setConfirmRemove(null); setRemoveError(""); } }}
+        title={tr("i18n.confirmRemoveTitle")}
+        body={confirmRemove ? tr("i18n.confirmRemoveBody", confirmRemove.summary) : ""}
+        confirmLabel={tr("common.remove")}
+        danger
+        busy={Boolean(confirmRemove && busyLocale === confirmRemove.code)}
+        error={removeError || null}
+        onConfirm={async () => {
+          if (!confirmRemove) return;
+          const ok = await handleRemove(confirmRemove.code);
+          if (ok) setConfirmRemove(null);
+        }}
+      />
     </div>
   );
 }

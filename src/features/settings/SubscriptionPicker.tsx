@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   hostOf,
+  isMobile,
   type SubscriptionPreview,
   type SubscriptionProbeResult,
   type SubscriptionSiteInput,
@@ -9,6 +10,7 @@ import {
 import { BASE_MESSAGES, N_, tr, trDynamic, type MessageKey } from "../../shared/i18n";
 import { Button } from "../../shared/ui/ios/controls";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
+import { DialogHeader } from "../../shared/ui/ui";
 import SourceCheckbox from "./SourceCheckbox";
 
 const PROBE_BATCH_SIZE = 6;
@@ -216,20 +218,23 @@ export default function SubscriptionPicker({
 
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-on">{tr("source.subscriptionList")}</div>
-          <div className="text-[11px] text-mut">
-            {tr("source.availableSourcesFound", preview.items.length)}
-            {skipNotes.length > 0 ? ` · ${skipNotes.join(" · ")}` : ""}
-          </div>
-          {testedCount > 0 && (
-            <div className="text-[11px] text-mint tabular-nums mt-0.5">
-              {tr("source.testedPlayable", testedCount, preview.items.length, availableCount)}
-            </div>
-          )}
-        </div>
-      </div>
+      <DialogHeader
+        title={tr("source.subscriptionList")}
+        subtitle={
+          <>
+            <span>
+              {tr("source.availableSourcesFound", preview.items.length)}
+              {skipNotes.length > 0 ? ` · ${skipNotes.join(" · ")}` : ""}
+            </span>
+            {testedCount > 0 && (
+              <span className="block text-mint tabular-nums mt-0.5">
+                {tr("source.testedPlayable", testedCount, preview.items.length, availableCount)}
+              </span>
+            )}
+          </>
+        }
+        className="!px-0 !pt-0 !pb-2.5"
+      />
 
       {preview.items.length > 6 && (
         <LocalSearchInput
@@ -330,7 +335,14 @@ export default function SubscriptionPicker({
                 ) : (() => {
                   const label = probeReasonLabel(probe.reason);
                   return (
-                    <span title={label} className="shrink-0 max-w-[110px] truncate text-[10.5px] px-1.5 py-0.5 rounded bg-danger/15 text-danger">
+                    <span
+                      title={label}
+                      className={
+                        isMobile
+                          ? "shrink-0 max-w-[110px] truncate text-[10.5px] px-1.5 py-0.5 rounded bg-danger/15 text-danger"
+                          : "shrink-0 max-w-[260px] whitespace-normal break-words text-right leading-snug text-[11px] px-2 py-0.5 rounded bg-danger/15 text-danger"
+                      }
+                    >
                       {label}
                     </span>
                   );

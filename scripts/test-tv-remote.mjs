@@ -105,6 +105,22 @@ const catalogStatus = page => page.evaluate(async () => {
   const read = db.transaction("checkpoints", "readonly").objectStore("checkpoints").get(window.__tvFixture.base);
   const value = await new Promise((resolve, reject) => { read.onsuccess = () => resolve(read.result); read.onerror = () => reject(read.error); }); db.close(); return value;
 });
+const waitForCatalogComplete = async page => {
+  await page.waitForFunction(async () => {
+    try {
+      const request = indexedDB.open("hghubx-tv-catalog-v1", 1);
+      const db = await new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      if (!db.objectStoreNames.contains("checkpoints")) { db.close(); return false; }
+      const read = db.transaction("checkpoints", "readonly").objectStore("checkpoints").get(window.__tvFixture.base);
+      const value = await new Promise((resolve, reject) => { read.onsuccess = () => resolve(read.result); read.onerror = () => reject(read.error); });
+      db.close();
+      return Boolean(value?.complete);
+    } catch {
+      return false;
+    }
+  });
+  await page.locator(".tv-search-sync-badge").waitFor({ state: "detached" });
+};
 try {
   process.env.VITE_APP_EDITION = "tv";
   mediaDirectory = await mkdtemp(join(tmpdir(), "hghubx-tv-media-"));
@@ -246,7 +262,7 @@ try {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const cells = await measure();
       assert.equal(cells.length, 2, "Both episodes must render");
-      const expected = parseFloat(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)) * 4.6667;
+      const expected = parseFloat(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)) * 5;
       for (const [index, cell] of cells.entries()) {
         assert(Math.abs(cell.height - expected) <= 1, `${width}px: episode ${index + 1} height ${cell.height} must equal ${expected}`);
         assert(cell.scrollHeight <= cell.clientHeight + 1, `${width}px: episode ${index + 1} content must fit its fixed cell`);
@@ -262,7 +278,7 @@ try {
   await scenario("actual-worker-initials-resume-errors", async () => {
     const { page } = await open();
     await activate(page, "nav-search");
-    await page.getByText(/目录同步完成/).waitFor();
+    await waitForCatalogComplete(page);
     const status = await catalogStatus(page); assert.equal(status.count, 12); assert.equal(status.complete, true);
     const matches = await page.evaluate(async () => {
       const { queryCatalog } = await import("/src/tv/search/catalog.ts");
@@ -283,7 +299,7 @@ try {
     const failed = await catalogStatus(page); assert.equal(failed.complete, false); assert.equal(failed.channels[0].nextPage, 2);
     assert.equal(await page.locator('[data-tv-focus="search:video:1"]').count(), 1, "Sync errors retain old matches");
     await page.evaluate(async () => { window.__tvFixture.catalogMode = "normal"; await (await import("/src/tv/search/catalog.ts")).retryCatalog(window.__tvFixture.base, true); });
-    await page.getByText(/目录同步完成/).waitFor();
+    await waitForCatalogComplete(page);
     return { matches, checkpoint: status, repeatedPageStopped: true, maxPostConcurrency: await page.evaluate(() => window.__tvFixture.postMax) };
   });
   await scenario("post-qualification-retry-source-discard", async () => {
@@ -529,7 +545,7 @@ try {
     await page.locator('[data-tv-region="home-推荐"] .tv-card').first().waitFor();
     assert.equal(await page.locator('[data-tv-modal="tv-pin-gate"]').count(), 0);
     await activate(page, "nav-settings");
-    await activate(page, "settings-启动密码");
+    await activate(page, "settings-general");
     const toggle = page.locator('[data-tv-focus="pin-toggle"]');
     await toggle.waitFor();
     assert.equal(await toggle.getAttribute("aria-checked"), "false");
@@ -580,13 +596,13 @@ try {
     assert.equal(await gate.count(), 0);
 
     await activate(page, "nav-settings");
-    await activate(page, "settings-启动密码");
+    await activate(page, "settings-general");
     await activate(page, "pin-lock-now");
     await gate.waitFor({ state: "visible" });
     for (const d of ["2", "5", "8", "0"]) await page.keyboard.press(d);
     await page.locator('[data-tv-region="home-推荐"] .tv-card').first().waitFor();
     await activate(page, "nav-settings");
-    await activate(page, "settings-启动密码");
+    await activate(page, "settings-general");
     await activate(page, "pin-change");
     const pinModal = page.locator('[data-tv-modal="settings-pin"]');
     await pinModal.getByText("请输入当前 4 位 PIN 码", { exact: true }).waitFor();

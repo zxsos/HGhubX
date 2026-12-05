@@ -72,7 +72,18 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
   };
 
   return (
-    <TvModal id="tv-source-switcher" title={tr("common.switchSource")} onClose={handleClose}>
+    <TvModal
+      id="tv-source-switcher"
+      title={tr("common.switchSource")}
+      onClose={handleClose}
+      footer={
+        <div className="tv-options tv-source-switch-footer" data-tv-region="tv-source-switcher-actions">
+          <button data-tv-focus="switch-src-manage" disabled={!!busyId} onClick={() => { onClose(); onManage(); }}>
+            {tr("common.manageSources")}
+          </button>
+        </div>
+      }
+    >
       {loading && sources.length === 0 ? (
         <p className="tv-source-switch-empty" role="status">{tr("common.loadingPending")}</p>
       ) : error && sources.length === 0 ? (
@@ -98,7 +109,6 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
                   className={`tv-source-switch-item${src.active ? " is-active" : ""}`}
                   role="radio"
                   aria-checked={src.active}
-                  aria-current={src.active ? "true" : undefined}
                   data-tv-focus={`switch-src-${src.id}`}
                   data-tv-initial={src.active ? "" : undefined}
                   disabled={!!busyId}
@@ -118,11 +128,6 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
           </div>
         </>
       )}
-      <div className="tv-options tv-source-switch-footer" data-tv-region="tv-source-switcher-actions">
-        <button data-tv-focus="switch-src-manage" disabled={!!busyId} onClick={() => { onClose(); onManage(); }}>
-          {tr("common.manageSources")}
-        </button>
-      </div>
     </TvModal>
   );
 }

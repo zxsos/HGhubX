@@ -1,6 +1,7 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
 import {
@@ -14,7 +15,7 @@ import {
   type FavoriteSnapshotScope,
 } from "../../shared/model/favoriteDetailCache";
 import { useHistory, useStore, type WatchProgress } from "../../shared/model/store";
-import { Avatar, Empty, Img, Modal, Sheet } from "../../shared/ui/ui";
+import { Avatar, Empty, Img, Modal, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
@@ -25,12 +26,23 @@ import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink"
 import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
+import { getFullscreenElement } from "../../shared/lib/fullscreen";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { registerOverlayBack } from "../../shared/lib/back";
 
 const TvQrSyncModal = lazy(() => import("../settings/TvQrSyncModal"));
 
 const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
+const FILTER_MENU_GAP = 8;
+const FILTER_MENU_MARGIN = 12;
+
+type FilterMenuPlacement = {
+  top: number;
+  left: number;
+  maxHeight: number;
+  side: "bottom" | "top";
+  ready: boolean;
+};
 
 /* 切换源、账号或线路时同步重挂载 ProfileContent，重置局部状态与批量动作修订（不变量 #2）。 */
 export default function Profile({ wide, active = true }: { wide: boolean; active?: boolean }) {
@@ -58,9 +70,18 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const [favFilter, setFavFilter] = useState<FavoriteWatchFilter>("all");
   const [favSeriesFilter, setFavSeriesFilter] = useState<FavoriteSeriesFilter>("all");
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [filterMenuPlacement, setFilterMenuPlacement] = useState<FilterMenuPlacement>({
+    top: 0,
+    left: 0,
+    maxHeight: 360,
+    side: "bottom",
+    ready: false,
+  });
   const [scrolled, setScrolled] = useState(false);
+  const filterWrapRef = useRef<HTMLDivElement>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
   const filterButtonRef = useRef<HTMLButtonElement>(null);
+  const filterMenuId = useId();
   /* 冷启动先用上次落盘的详情快照渲染，后台重验逐批覆盖（#386）。 */
   const [videoCache, setVideoCache] = useState<Record<number, Detail>>({});
   const videoCacheRef = useRef(videoCache);
@@ -109,7 +130,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     videoIds: [...favsRef.current, ...historyRef.current.map(row => row.id)],
     postIds: postFavsRef.current,
   });
-  const [limits, setLimits] = useState({ favVideo: 12, favPost: 12, history: 12 });
+  const initialBatch = isMobile ? 12 : 24;
+  const [limits, setLimits] = useState({ favVideo: initialBatch, favPost: initialBatch, history: initialBatch });
   const scrollRef = useRef<HTMLDivElement>(null);
   const favRefreshRegionRef = useRef<HTMLDivElement>(null);
   const pullIndicatorRef = useRef<HTMLDivElement>(null);
@@ -262,12 +284,57 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const refreshFavoritesRef = useRef(refreshFavoritesForUpdates);
   refreshFavoritesRef.current = refreshFavoritesForUpdates;
 
+  const syncFilterMenuPosition = useCallback(() => {
+    const trigger = filterButtonRef.current;
+    const menu = filterMenuRef.current;
+    if (!trigger || !menu) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (triggerRect.bottom < 0 || triggerRect.top > vh || triggerRect.right < 0 || triggerRect.left > vw) {
+      setFilterMenuOpen(false);
+      return;
+    }
+    const menuWidth = menu.offsetWidth || 196;
+    const menuHeight = menu.scrollHeight || 280;
+    const left = Math.max(FILTER_MENU_MARGIN, Math.min(triggerRect.right - menuWidth, vw - menuWidth - FILTER_MENU_MARGIN));
+    const spaceBelow = vh - triggerRect.bottom - FILTER_MENU_GAP - FILTER_MENU_MARGIN;
+    const spaceAbove = triggerRect.top - FILTER_MENU_GAP - FILTER_MENU_MARGIN;
+    const openBelow = spaceBelow >= menuHeight || spaceBelow >= spaceAbove;
+    const side: "bottom" | "top" = openBelow ? "bottom" : "top";
+    const maxHeight = Math.max(120, Math.floor(openBelow ? spaceBelow : spaceAbove));
+    const actualHeight = Math.min(menuHeight, maxHeight);
+    const top = openBelow
+      ? Math.max(FILTER_MENU_MARGIN, triggerRect.bottom + FILTER_MENU_GAP)
+      : Math.max(FILTER_MENU_MARGIN, triggerRect.top - FILTER_MENU_GAP - actualHeight);
+    setFilterMenuPlacement((prev) =>
+      prev.ready && Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5 && prev.maxHeight === maxHeight && prev.side === side
+        ? prev
+        : { top, left, maxHeight, side, ready: true },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!filterMenuOpen || isMobile) {
+      setFilterMenuPlacement((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    syncFilterMenuPosition();
+    const onScrollOrResize = () => syncFilterMenuPosition();
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [filterMenuOpen, syncFilterMenuPosition]);
+
   useEffect(() => {
     if (!filterMenuOpen || isMobile) return;
     const frame = requestAnimationFrame(() => {
       const menu = filterMenuRef.current;
       (menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')
-        ?? menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"]'))?.focus();
+        ?? menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"]'))?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [filterMenuOpen]);
@@ -275,9 +342,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   useEffect(() => {
     if (!filterMenuOpen || isMobile) return;
     const closeOnOutsidePress = (event: PointerEvent) => {
-      if (!filterMenuRef.current?.contains(event.target as Node)) setFilterMenuOpen(false);
+      const target = event.target as Node;
+      if (!filterWrapRef.current?.contains(target) && !filterMenuRef.current?.contains(target)) setFilterMenuOpen(false);
     };
-    const isCovered = () => !filterMenuRef.current || Boolean(filterMenuRef.current.closest("[inert]"));
+    const isCovered = () => !filterWrapRef.current || Boolean(filterWrapRef.current.closest("[inert]"));
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || isCovered()) return;
       event.preventDefault();
@@ -315,7 +383,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   useEffect(() => {
     const scroller = scrollRef.current;
     const region = favRefreshRegionRef.current;
-    if (!scroller || !region || !active || tab !== "fav" || selectionMode) {
+    if (!isMobile || !scroller || !region || !active || tab !== "fav" || selectionMode) {
       pullDistanceRef.current = 0;
       setPullStage("idle");
       return;
@@ -734,11 +802,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const observer = new IntersectionObserver(entries => {
       if (!entries[0]?.isIntersecting) return;
       observer.disconnect();
-      setLimits(previous => ({ ...previous, [limitKey]: previous[limitKey] + 12 }));
+      setLimits(previous => ({ ...previous, [limitKey]: previous[limitKey] + initialBatch }));
     }, { root: scroller, rootMargin: "300px 0px" });
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [active, cardsCount, hasMore, limitKey, loading, visibleIds.length]);
+  }, [active, cardsCount, hasMore, initialBatch, limitKey, loading, visibleIds.length]);
 
   const confirmLogout = async () => {
     if (logoutPending.current) return;
@@ -868,12 +936,182 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     }
   };
 
+  const compactDesktop = wide && !isMobile;
+  const showFavKindBar = favs.length > 0 || (capabilities.posts && (postFavs.length > 0 || favKind === "post"));
+  const filterPortalHost = !isMobile && filterMenuOpen
+    ? (filterButtonRef.current?.closest<HTMLElement>(".ios-overlay") ?? getFullscreenElement() ?? document.body)
+    : null;
+  const filterMenuStyle: CSSProperties = {
+    position: "fixed",
+    zIndex: 280,
+    right: "auto",
+    top: filterMenuPlacement.top,
+    left: filterMenuPlacement.left,
+    maxHeight: filterMenuPlacement.maxHeight,
+    overflowY: "auto",
+    overscrollBehavior: "contain",
+    visibility: filterMenuPlacement.ready ? "visible" : "hidden",
+  };
+
+  const segmentedTabs = (
+    <SegmentedControl
+      className={`${compactDesktop ? "" : "mt-4"} ${!isMobile ? "is-compact" : ""} shrink-0`.trim()}
+      aria-label={tr("account.myLibrary")}
+      activeIndex={tabIndex}
+    >
+      {([["fav", tr("account.favorites")], ["history", tr("account.watchHistory")]] as const).map(([k, l]) => (
+        <Button aria-pressed={tab === k} key={k} onClick={() => { setTab(k); setManaging(false); setSelectedIds([]); setLocalQuery(""); }}>{l}</Button>
+      ))}
+    </SegmentedControl>
+  );
+
+  const favKindPills = (
+    <div className={`flex ${compactDesktop ? "items-center shrink-0" : "flex-wrap items-center min-w-0"} gap-2`} role="group" aria-label={tr("account.favoriteContentType")}>
+      <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
+        <span>{tr("common.video")}</span>
+        <span data-favorite-short-total className="text-[12px] opacity-80 tabular-nums">{favoriteFilterData.seriesCounts.all}</span>
+      </Button>
+      {capabilities.posts && (
+        <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setFavFilter("all"); setFavSeriesFilter("all"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
+          <span>{tr("common.posts")}</span>
+          {postFavs.length > 0 && <span className="text-[12px] opacity-80 tabular-nums">{postFavs.length}</span>}
+        </Button>
+      )}
+    </div>
+  );
+
+  const filterControl = favKind === "video" && favs.length > 0 ? (
+    <div ref={filterWrapRef} className="relative" role="group" aria-label={tr("account.favoriteFilters")}>
+      <Button ref={filterButtonRef} data-favorite-filter-trigger
+        aria-label={activeFilterCount ? `${tr("account.favoriteFilters")}: ${activeFilterSummary}` : tr("account.favoriteFilters")}
+        aria-haspopup="menu" aria-expanded={filterMenuOpen} aria-controls={!isMobile && filterMenuOpen ? filterMenuId : undefined}
+        aria-pressed={activeFilterCount > 0}
+        className={`ios-filter-pill ${activeFilterCount === 0 ? "is-icon" : "is-labeled"}`}
+        onClick={() => setFilterMenuOpen(current => !current)}>
+        {activeFilterCount > 0 && (
+          <span data-favorite-filter-summary className="ios-filter-active-label">{tr("account.filter")} {activeFilterCount}</span>
+        )}
+        <IFilter size={19} strokeWidth={1.8} />
+      </Button>
+      {!isMobile && filterMenuOpen && filterPortalHost && createPortal(
+        <div
+          ref={filterMenuRef}
+          id={filterMenuId}
+          data-side={filterMenuPlacement.side}
+          style={filterMenuStyle}
+          className="ios-filter-menu"
+          role="menu"
+          aria-label={tr("account.favoriteFilters")}
+          onKeyDownCapture={event => {
+            const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+            const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "Escape") {
+              event.preventDefault(); event.stopPropagation(); setFilterMenuOpen(false);
+              filterButtonRef.current?.focus();
+            } else if (event.key === "Tab") {
+              setFilterMenuOpen(false);
+            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+              event.preventDefault(); event.stopPropagation();
+              const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+              entries[next]?.focus();
+            }
+          }}
+        >
+          <div className="ios-filter-menu-section">
+            <span className="ios-filter-menu-title">{tr("account.watchStatus")}</span>
+            <button type="button" data-favorite-watch-filter-option="all" role="menuitemradio" aria-checked={favFilter === "all"}
+              className="ios-filter-menu-any"
+              onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
+              {tr("account.any")} {favoriteFilterData.watchCounts.all}
+            </button>
+          </div>
+          {([
+            ["watching", tr("account.unwatched"), favoriteFilterData.watchCounts.watching],
+            ["watched", tr("account.caughtUp"), favoriteFilterData.watchCounts.watched],
+          ] as const).map(([key, label, count]) => (
+            <Button key={`watch-${key}`} data-favorite-watch-filter-option={key} role="menuitemradio" aria-checked={favFilter === key}
+              onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedIds([]); }}>
+              <span>{label}</span>
+              <span className="ios-filter-menu-side">
+                {favFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
+                <span className="ios-filter-menu-count">{count}</span>
+              </span>
+            </Button>
+          ))}
+          <div className="ios-filter-menu-section" style={{ borderTop: "1px solid var(--ios-edge)", marginTop: 4, paddingTop: 9 }}>
+            <span className="ios-filter-menu-title">{tr("account.releaseStatus")}</span>
+            <button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
+              className="ios-filter-menu-any"
+              onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
+              {tr("account.any")} {favoriteFilterData.seriesCounts.all}
+            </button>
+          </div>
+          {([
+            ["ongoing", tr("account.ongoing"), favoriteFilterData.seriesCounts.ongoing],
+            ["finished", tr("account.completed"), favoriteFilterData.seriesCounts.finished],
+          ] as const).map(([key, label, count]) => (
+            <Button key={`series-${key}`} data-favorite-series-filter-option={key} role="menuitemradio" aria-checked={favSeriesFilter === key}
+              onClick={() => { setFavSeriesFilter(key); setSelectedIds([]); }}>
+              <span>{label}</span>
+              <span className="ios-filter-menu-side">
+                {favSeriesFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
+                <span className="ios-filter-menu-count">{count}</span>
+              </span>
+            </Button>
+          ))}
+          <Button onClick={() => { setFilterMenuOpen(false); filterButtonRef.current?.focus(); }}
+            className="ios-filter-menu-done">
+            {tr("common.done")}
+          </Button>
+        </div>,
+        filterPortalHost,
+      )}
+    </div>
+  ) : null;
+
+  const desktopRefreshButton = !isMobile && tab === "fav" && !favoriteStateUnknown ? (
+    <Button
+      data-favorite-refresh-button=""
+      disabled={pullRefreshing}
+      aria-busy={pullRefreshing}
+      aria-label={tr("common.refresh")}
+      title={tr("common.refresh")}
+      onClick={() => void refreshFavoritesForUpdates()}
+      className="ios-filter-pill is-toolbar-action gap-1.5 shrink-0"
+    >
+      {pullRefreshing ? <Loader className="w-3.5 h-3.5" /> : <IRefresh size={14} />}
+      <span>{pullRefreshing ? tr("search.refreshing") : tr("common.refresh")}</span>
+    </Button>
+  ) : null;
+
+  const manageButton = (
+    <Button
+      data-library-manage=""
+      aria-pressed={selectionMode}
+      onClick={toggleManaging}
+      className="ios-filter-pill is-toolbar-action shrink-0"
+    >
+      {selectionMode ? tr("common.done") : tr("account.manage")}
+    </Button>
+  );
+
+  const clearHistoryButton = (
+    <Button
+      data-history-clear=""
+      onClick={() => { setClearHistoryError(""); setClearHistoryOpen(true); }}
+      className="ios-filter-pill is-toolbar-action shrink-0"
+    >
+      {tr("common.clear")}
+    </Button>
+  );
+
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
-      <div className={`ios-page-heading ios-profile-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
-        <h1 className="ios-page-title text-on shrink-0">{tr("nav.profile")}</h1>
-        {isMobile && (
+      <div className={`ios-page-heading ${isMobile ? "ios-profile-heading" : "flex items-center gap-3"} shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
+        {isMobile ? (
           <>
+            <h1 className="ios-page-title text-on shrink-0">{tr("nav.profile")}</h1>
             <ActiveSourcePill className="ios-profile-source-pill" />
             <div className="ios-profile-heading-actions">
               <Button onClick={() => setScanOpen(true)} aria-label={tr("account.scanQr")}
@@ -886,66 +1124,121 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               </Button>
             </div>
           </>
+        ) : (
+          <>
+            <div className="flex items-baseline gap-2.5 min-w-0">
+              <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
+              {compactDesktop && !user && (
+                <span className="text-[13px] font-medium text-mut tabular-nums truncate">
+                  {tr("common.favorites")} {favs.length + postFavs.length} · {tr("account.watched")} {history.length}
+                </span>
+              )}
+            </div>
+            {compactDesktop && !user && capabilities.account && (
+              <Button onClick={() => setLoginOpen(true)}
+                className="ml-auto inline-flex items-center gap-0.5 h-9 pl-3.5 pr-2.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0 pressable">
+                {tr("account.signIn2")}<IChevR size={14} />
+              </Button>
+            )}
+          </>
         )}
       </div>
 
       <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
-        className="ios-page-body flex-1 scroll-y pt-2 pb-24">
+        className={`ios-page-body flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
         <div className="min-h-full flex flex-col">
-        {/* 资料卡：已登录 / 未登录（点开登录抽屉） */}
+        {/* 资料卡：已登录 / 未登录（桌面宽屏未登录不重复侧边栏大卡，改由页头紧凑展示） */}
         {user ? (
-          <Surface className="ios-account-card shrink-0 flex flex-col gap-3 a-rise">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <Avatar size={56} name={user.nickname} hue={280} ring />
-              <div className="flex-1 min-w-0">
-                <div className="text-[16px] font-bold text-on truncate">{user.nickname}</div>
-                <div className="text-[12px] text-mut mt-0.5 flex flex-wrap items-center gap-x-1.5">
-                  <span className="truncate max-w-full">@{user.username}</span>
-                  <span className="whitespace-nowrap">· ID {user.id}</span>
+          compactDesktop ? (
+            <Surface className="ios-account-card shrink-0 flex flex-wrap items-center gap-x-4 gap-y-2.5 !py-3 !px-4 a-rise">
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar size={44} name={user.nickname} hue={280} ring />
+                <div className="min-w-0">
+                  <div className="text-[15.5px] font-bold text-on truncate">{user.nickname}</div>
+                  <div className="text-[12px] text-mut mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                    <span className="truncate max-w-full">@{user.username}</span>
+                    <span className="whitespace-nowrap">· ID {user.id}</span>
+                  </div>
                 </div>
               </div>
-              <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
-                className="ios-icon-button" aria-label={tr("account.signOut2")}>
-                <ILogout size={17} />
-              </Button>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-mut tabular-nums">
-              <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
-              <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
-              <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
-            </div>
-          </Surface>
-        ) : capabilities.account ? (
-          <Button onClick={() => setLoginOpen(true)}
-            className="ios-account-card shrink-0 w-full text-left flex max-[420px]:flex-col max-[420px]:items-stretch items-center gap-3.5 pressable a-rise">
-            <div className="flex items-center gap-3.5 min-w-0 flex-1">
-              <Avatar size={56} icon={<IUser size={26} />} hue={220} ring />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-mut tabular-nums">
+                <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
+                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
+                <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+              </div>
+              <div className="ml-auto flex items-center gap-2 shrink-0">
+                {capabilities.account && (
+                  <>
+                    <Button onClick={() => push({ kind: "following" })} className="ios-filter-pill gap-1.5">
+                      <IHeart size={14} /><span>{tr("account.following3")}</span>
+                    </Button>
+                    <Button onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} className="ios-filter-pill gap-1.5">
+                      <IUser size={14} /><span>{tr("account.myProfile")}</span>
+                    </Button>
+                  </>
+                )}
+                <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
+                  className="ios-icon-button" aria-label={tr("account.signOut2")}>
+                  <ILogout size={17} />
+                </Button>
+              </div>
+            </Surface>
+          ) : (
+            <Surface className="ios-account-card shrink-0 flex flex-col gap-3 a-rise">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <Avatar size={56} name={user.nickname} hue={280} ring />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[16px] font-bold text-on truncate">{user.nickname}</div>
+                  <div className="text-[12px] text-mut mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                    <span className="truncate max-w-full">@{user.username}</span>
+                    <span className="whitespace-nowrap">· ID {user.id}</span>
+                  </div>
+                </div>
+                <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
+                  className="ios-icon-button" aria-label={tr("account.signOut2")}>
+                  <ILogout size={17} />
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-mut tabular-nums">
+                <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
+                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
+                <span className="whitespace-nowrap">{tr("account.following")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+              </div>
+            </Surface>
+          )
+        ) : !compactDesktop ? (
+          capabilities.account ? (
+            <Button onClick={() => setLoginOpen(true)}
+              className={`ios-account-card shrink-0 w-full text-left flex ${isMobile ? "max-[420px]:flex-col max-[420px]:items-stretch" : "!py-3 !px-4"} items-center gap-3.5 pressable a-rise`}>
+              <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                <Avatar size={isMobile ? 56 : 42} icon={<IUser size={isMobile ? 26 : 20} />} hue={220} ring />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[16px] font-bold text-on">{tr("account.notSignedIn")}</div>
+                  <div className="text-[12px] text-mut mt-0.5 leading-relaxed">{tr("account.signInToViewAccountFavorites")}</div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[12px] text-mut tabular-nums">
+                    <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
+                    <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
+                  </div>
+                </div>
+              </div>
+              <span className={`inline-flex items-center justify-center gap-0.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0 ${isMobile ? "min-h-10 h-10 pl-4 pr-3 max-[420px]:w-full" : "h-9 pl-3.5 pr-2.5"}`}>{tr("account.signIn2")}<IChevR size={14} />
+              </span>
+            </Button>
+          ) : (
+            <Surface className={`ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 a-rise ${!isMobile ? "!py-3 !px-4" : ""}`}>
+              <Avatar size={isMobile ? 56 : 42} icon={<IUser size={isMobile ? 26 : 20} />} hue={220} ring />
               <div className="flex-1 min-w-0">
-                <div className="text-[16px] font-bold text-on">{tr("account.notSignedIn")}</div>
-                <div className="text-[12px] text-mut mt-0.5 leading-relaxed">{tr("account.signInToViewAccountFavorites")}</div>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px] text-mut tabular-nums">
+                <div className="text-[16px] font-bold text-on">{tr("account.localLibrary")}</div>
+                <div className="text-[12px] text-mut mt-0.5">{tr("account.currentSourceSupportsLocalFavoritesAnd")}</div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[12px] text-mut">
                   <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
                   <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
                 </div>
               </div>
-            </div>
-            <span className="inline-flex items-center justify-center gap-0.5 min-h-10 h-10 pl-4 pr-3 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0 max-[420px]:w-full">{tr("account.signIn2")}<IChevR size={14} />
-            </span>
-          </Button>
-        ) : (
-          <Surface className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 a-rise">
-            <Avatar size={56} icon={<IUser size={26} />} hue={220} ring />
-            <div className="flex-1 min-w-0">
-              <div className="text-[16px] font-bold text-on">{tr("account.localLibrary")}</div>
-              <div className="text-[12px] text-mut mt-0.5">{tr("account.currentSourceSupportsLocalFavoritesAnd")}</div>
-              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px] text-mut">
-                <span className="whitespace-nowrap">{tr("common.favorites")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
-                <span className="whitespace-nowrap">{tr("account.watched")}{" "}<b className="text-on">{history.length}</b></span>
-              </div>
-            </div>
-          </Surface>
-        )}
+            </Surface>
+          )
+        ) : null}
 
         {user && capabilities.account && accountSync.error && <div role="alert" className="mt-3 shrink-0 rounded-(--r-sm) bg-s3 px-3.5 py-3 text-[13px] flex flex-wrap items-center justify-between gap-2">
           <p className={`${accountSync.authError ? "text-on" : "text-danger"} break-words flex-1 min-w-[200px]`}>{accountSync.error}</p>
@@ -959,8 +1252,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         </div>}
 
-        {/* 关注 / 我的主页 */}
-        {user && capabilities.account && (
+        {/* 关注 / 我的主页（宽屏桌面已收进资料卡同排） */}
+        {user && capabilities.account && !compactDesktop && (
           <CollectionLinks className="ios-profile-links mt-4 shrink-0">
             <CollectionLink icon={<IHeart size={18} />} title={tr("account.following3")}
               onClick={() => push({ kind: "following" })} />
@@ -995,7 +1288,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             aria-label={continueWatching.detail?.title
               ? `${tr("feed.continueWatching")} ${continueWatching.detail.title} ${continueWatching.progressText}`
               : `${tr("feed.continueWatching")} ${continueWatching.progressText}`}
-            className="mt-4 shrink-0 w-full min-h-11 rounded-(--r-md) bg-s1 border border-[var(--ios-edge)] px-3 py-2.5 flex items-center gap-3 text-left pressable a-rise"
+            className={`${compactDesktop ? "mt-2.5" : "mt-4"} shrink-0 w-full min-h-11 rounded-(--r-md) bg-s1 border border-[var(--ios-edge)] px-3 py-2.5 flex items-center gap-3 text-left pressable a-rise`}
           >
             <span className="relative w-11 h-14 rounded-(--r-xs) overflow-hidden bg-s3 shrink-0 flex items-center justify-center">
               {continueWatching.detail?.cover ? (
@@ -1038,161 +1331,84 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         )}
 
         {/* 我的内容 */}
-        <SegmentedControl className="mt-4 shrink-0" aria-label={tr("account.myLibrary")} activeIndex={tabIndex}>
-          {([["fav", tr("account.favorites")], ["history", tr("account.watchHistory")]] as const).map(([k, l]) => (
-            <Button aria-pressed={tab === k} key={k} onClick={() => { setTab(k); setManaging(false); setSelectedIds([]); setLocalQuery(""); }}>{l}</Button>
-          ))}
-        </SegmentedControl>
+        {compactDesktop ? (
+          <div className={`${user || continueWatching ? "mt-3" : "mt-1"} shrink-0 flex flex-wrap items-center gap-2.5`}>
+            {segmentedTabs}
+            {tab === "fav" && !favoriteStateUnknown && showFavKindBar && favKindPills}
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {((tab === "fav" && !favoriteStateUnknown && hasActiveFavItems) || (tab === "history" && history.length > 0)) && (
+                <LocalSearchInput
+                  ref={localSearchRef}
+                  value={localQuery}
+                  onChange={setLocalQuery}
+                  placeholder={tr("account.filterLoadedItemsPending")}
+                  ariaLabel={tr("account.filterLoadedItems")}
+                  clearLabel={tr("common.clearFilter")}
+                  className="w-[220px] xl:w-[260px]"
+                  data-library-search=""
+                />
+              )}
+              {tab === "fav" && !favoriteStateUnknown && (
+                <>
+                  {showFavKindBar && filterControl}
+                  {desktopRefreshButton}
+                  {showFavKindBar && hasActiveFavItems && manageButton}
+                </>
+              )}
+              {tab === "history" && history.length > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0" role="toolbar" aria-label={tr("account.watchHistoryActions")}>
+                  {manageButton}
+                  {clearHistoryButton}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {segmentedTabs}
 
-        {tab === "fav" && !favoriteStateUnknown && (favs.length > 0 || (capabilities.posts && (postFavs.length > 0 || favKind === "post"))) && (
-          <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-x-2 gap-y-2" role="group" aria-label={tr("account.favoriteContentType")}>
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
-                <span>{tr("common.video")}</span>
-                <span data-favorite-short-total className="text-[12px] opacity-80 tabular-nums">{favoriteFilterData.seriesCounts.all}</span>
-              </Button>
-              {capabilities.posts && (
-                <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setFavFilter("all"); setFavSeriesFilter("all"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
-                  <span>{tr("common.posts")}</span>
-                  {postFavs.length > 0 && <span className="text-[12px] opacity-80 tabular-nums">{postFavs.length}</span>}
-                </Button>
-              )}
-            </div>
-            <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-              {favKind === "video" && favs.length > 0 && (
-                <div ref={filterMenuRef} className="relative" role="group" aria-label={tr("account.favoriteFilters")}>
-                <Button ref={filterButtonRef} data-favorite-filter-trigger
-                  aria-label={activeFilterCount ? `${tr("account.favoriteFilters")}: ${activeFilterSummary}` : tr("account.favoriteFilters")}
-                  aria-haspopup="menu" aria-expanded={filterMenuOpen} aria-pressed={activeFilterCount > 0}
-                  className={`ios-filter-pill ${activeFilterCount === 0 ? "is-icon" : "is-labeled"}`}
-                  onClick={() => setFilterMenuOpen(current => !current)}>
-                  {activeFilterCount > 0 && (
-                    <span data-favorite-filter-summary className="ios-filter-active-label">{tr("account.filter")} {activeFilterCount}</span>
-                  )}
-                  <IFilter size={19} strokeWidth={1.8} />
-                </Button>
-                {!isMobile && filterMenuOpen && (
-                  <div className="ios-filter-menu" role="menu" aria-label={tr("account.favoriteFilters")} onKeyDownCapture={event => {
-                    const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-                    const index = entries.indexOf(document.activeElement as HTMLButtonElement);
-                    if (event.key === "Escape") {
-                      event.preventDefault(); event.stopPropagation(); setFilterMenuOpen(false);
-                      filterButtonRef.current?.focus();
-                    } else if (event.key === "Tab") {
-                      setFilterMenuOpen(false);
-                    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-                      event.preventDefault(); event.stopPropagation();
-                      const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
-                        : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
-                      entries[next]?.focus();
-                    }
-                  }}>
-                    <div className="ios-filter-menu-section">
-                      <span className="ios-filter-menu-title">{tr("account.watchStatus")}</span>
-                      <button type="button" data-favorite-watch-filter-option="all" role="menuitemradio" aria-checked={favFilter === "all"}
-                        className="ios-filter-menu-any"
-                        onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
-                        {tr("account.any")} {favoriteFilterData.watchCounts.all}
-                      </button>
-                    </div>
-                    {([
-                      ["watching", tr("account.unwatched"), favoriteFilterData.watchCounts.watching],
-                      ["watched", tr("account.caughtUp"), favoriteFilterData.watchCounts.watched],
-                    ] as const).map(([key, label, count]) => (
-                      <Button key={`watch-${key}`} data-favorite-watch-filter-option={key} role="menuitemradio" aria-checked={favFilter === key}
-                        onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedIds([]); }}>
-                        <span>{label}</span>
-                        <span className="ios-filter-menu-side">
-                          {favFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
-                          <span className="ios-filter-menu-count">{count}</span>
-                        </span>
-                      </Button>
-                    ))}
-                    <div className="ios-filter-menu-section" style={{ borderTop: "1px solid var(--ios-edge)", marginTop: 4, paddingTop: 9 }}>
-                      <span className="ios-filter-menu-title">{tr("account.releaseStatus")}</span>
-                      <button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
-                        className="ios-filter-menu-any"
-                        onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
-                        {tr("account.any")} {favoriteFilterData.seriesCounts.all}
-                      </button>
-                    </div>
-                    {([
-                      ["ongoing", tr("account.ongoing"), favoriteFilterData.seriesCounts.ongoing],
-                      ["finished", tr("account.completed"), favoriteFilterData.seriesCounts.finished],
-                    ] as const).map(([key, label, count]) => (
-                      <Button key={`series-${key}`} data-favorite-series-filter-option={key} role="menuitemradio" aria-checked={favSeriesFilter === key}
-                        onClick={() => { setFavSeriesFilter(key); setSelectedIds([]); }}>
-                        <span>{label}</span>
-                        <span className="ios-filter-menu-side">
-                          {favSeriesFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
-                          <span className="ios-filter-menu-count">{count}</span>
-                        </span>
-                      </Button>
-                    ))}
-                    <Button onClick={() => { setFilterMenuOpen(false); filterButtonRef.current?.focus(); }}
-                      className="ios-filter-menu-done">
-                      {tr("common.done")}
-                    </Button>
-                  </div>
-                )}
+            {tab === "fav" && !favoriteStateUnknown && (showFavKindBar || !isMobile) && (
+              <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-x-2 gap-y-2">
+                {showFavKindBar && favKindPills}
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+                  {showFavKindBar && filterControl}
+                  {desktopRefreshButton}
+                  {showFavKindBar && hasActiveFavItems && manageButton}
+                </div>
               </div>
-              )}
-              {hasActiveFavItems && (
-                <Button
-                  data-library-manage=""
-                  aria-pressed={selectionMode}
-                  onClick={toggleManaging}
-                  className="ios-filter-pill is-toolbar-action shrink-0"
-                >
-                  {selectionMode ? tr("common.done") : tr("account.manage")}
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-        {tab === "fav" && !favoriteStateUnknown && hasActiveFavItems && (
-          <div className="mt-2.5 shrink-0">
-            <LocalSearchInput
-              ref={localSearchRef}
-              value={localQuery}
-              onChange={setLocalQuery}
-              placeholder={tr("account.filterLoadedItemsPending")}
-              ariaLabel={tr("account.filterLoadedItems")}
-              clearLabel={tr("common.clearFilter")}
-              data-library-search=""
-            />
-          </div>
-        )}
-        {tab === "history" && history.length > 0 && (
-          <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("account.watchHistoryActions")}>
-            <LocalSearchInput
-              ref={localSearchRef}
-              value={localQuery}
-              onChange={setLocalQuery}
-              placeholder={tr("account.filterLoadedItemsPending")}
-              ariaLabel={tr("account.filterLoadedItems")}
-              clearLabel={tr("common.clearFilter")}
-              className="flex-1 min-w-[180px]"
-              data-library-search=""
-            />
-            <div className="flex items-center gap-1.5 shrink-0">
-              <Button
-                data-library-manage=""
-                aria-pressed={selectionMode}
-                onClick={toggleManaging}
-                className="ios-filter-pill is-toolbar-action shrink-0"
-              >
-                {selectionMode ? tr("common.done") : tr("account.manage")}
-              </Button>
-              <Button
-                data-history-clear=""
-                onClick={() => { setClearHistoryError(""); setClearHistoryOpen(true); }}
-                className="ios-filter-pill is-toolbar-action shrink-0"
-              >
-                {tr("common.clear")}
-              </Button>
-            </div>
-          </div>
+            )}
+            {tab === "fav" && !favoriteStateUnknown && hasActiveFavItems && (
+              <div className="mt-2.5 shrink-0">
+                <LocalSearchInput
+                  ref={localSearchRef}
+                  value={localQuery}
+                  onChange={setLocalQuery}
+                  placeholder={tr("account.filterLoadedItemsPending")}
+                  ariaLabel={tr("account.filterLoadedItems")}
+                  clearLabel={tr("common.clearFilter")}
+                  data-library-search=""
+                />
+              </div>
+            )}
+            {tab === "history" && history.length > 0 && (
+              <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("account.watchHistoryActions")}>
+                <LocalSearchInput
+                  ref={localSearchRef}
+                  value={localQuery}
+                  onChange={setLocalQuery}
+                  placeholder={tr("account.filterLoadedItemsPending")}
+                  ariaLabel={tr("account.filterLoadedItems")}
+                  clearLabel={tr("common.clearFilter")}
+                  className="flex-1 min-w-[180px]"
+                  data-library-search=""
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {manageButton}
+                  {clearHistoryButton}
+                </div>
+              </div>
+            )}
+          </>
         )}
         {hasLocalQuery && (favoritesStillUnknown || unhydratedCount > 0) && (
           <span role="status" data-library-filter-note="" className="mt-1.5 shrink-0 block text-[12px] text-mut">
@@ -1205,7 +1421,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           <span role="status" className="mt-1 shrink-0 block text-[12px] text-mut">{tr("account.loadingFavorites")}</span>
         )}
 
-        {selectionMode && <div role="region" aria-label={tr("common.batchManage")} className="sticky top-0 z-20 -mx-1 mt-2 shrink-0 flex flex-wrap items-center gap-x-2 gap-y-2 bg-bg/95 px-1 py-2 text-[13px] backdrop-blur">
+        {selectionMode && <div role="region" aria-label={tr("common.batchManage")} className="sticky top-0 z-20 -mx-[var(--ios-page-inset)] mt-2 shrink-0 flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-[var(--ios-edge)] bg-bg/95 px-[var(--ios-page-inset)] py-2 text-[13px] backdrop-blur">
           <span className="font-semibold text-on tabular-nums min-w-0">{tr("account.selected", selectedIds.length)}</span>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 min-w-0">
             <Button disabled={allSelected || !ids.length} className="min-h-11 px-2 text-primary disabled:opacity-40" onClick={selectAll}>{tr("common.selectAll")}</Button>
@@ -1219,7 +1435,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             <div ref={pullIndicatorRef} role="status" data-favorite-pull-indicator className="mb-2 flex items-center justify-center gap-2 text-[12px] text-mut overflow-hidden"
               style={{ height: pullRefreshing ? 38 : Math.round(pullDistanceRef.current) }}>
               {pullRefreshing
-                ? <Loader className="w-4 h-4 spinner" />
+                ? <Loader className="w-4 h-4" />
                 : <IRefresh size={14} className={pullStage === "ready" ? "text-primary rotate-180 transition-transform" : "transition-transform"} />}
               <span>{pullRefreshing ? tr("account.checkingFavoritesForUpdates") : pullStage === "ready" ? tr("account.releaseToCheckUpdates") : tr("account.pullDownToCheckUpdates")}</span>
             </div>
@@ -1232,7 +1448,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           ) : syncingFavorites ? (
             <FavoriteSyncState wide={wide} />
           ) : loading && !cardsCount && !localFilterEmpty ? (
-            <div className="flex justify-center py-8"><Loader className="w-7 h-7 spinner" /></div>
+            <PosterGridSkeleton count={isMobile ? 6 : 10} wide={wide} />
           ) : showingPosts && postCards.length ? (
             <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
               {postCards.map((p) => {
@@ -1346,7 +1562,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && !filterMenuOpen && !removeOpen && !clearHistoryOpen && !logoutOpen && !scanOpen && !blockedPrompt} />
       {isMobile && (
-        <Sheet open={filterMenuOpen} onClose={() => setFilterMenuOpen(false)} label={tr("account.favoriteFilters")}>
+        <Sheet open={filterMenuOpen && tab === "fav" && !favoriteStateUnknown && favKind === "video" && favs.length > 0} onClose={() => setFilterMenuOpen(false)} label={tr("account.favoriteFilters")}>
           <div className="px-4 pt-2 pb-5" role="menu" aria-label={tr("account.favoriteFilters")} onKeyDownCapture={event => {
             const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
             const index = entries.indexOf(document.activeElement as HTMLButtonElement);
@@ -1507,17 +1723,9 @@ function FavoriteSyncState({ wide }: { wide: boolean }) {
   return <>
     <div role="status" aria-live="polite" aria-label={tr("account.syncingFavorites")}
       className="mb-4 flex items-center justify-center gap-2.5 text-[13px] text-mut">
-      <span aria-hidden="true" className="ios-loader spinner w-5 h-5" />
+      <span aria-hidden="true" className="ios-loader w-5 h-5" />
       <span>{tr("account.syncingFavoritesPending")}</span>
     </div>
-    <div aria-hidden="true" className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-      {[0, 1, 2, 3].map(index => (
-        <div key={index} className="min-w-0">
-          <div className="aspect-[3/4] w-full rounded-[22px] bg-s3 animate-pulse" />
-          <div className="mt-2.5 h-3.5 w-4/5 rounded-full bg-s3 animate-pulse" />
-          <div className="mt-2 h-3 w-1/2 rounded-full bg-s2 animate-pulse" />
-        </div>
-      ))}
-    </div>
+    <PosterGridSkeleton count={isMobile ? 4 : 10} wide={wide} />
   </>;
 }

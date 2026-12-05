@@ -323,6 +323,7 @@ export default function QuickLanguageBar({
   const missingBusy = Boolean(catalog.autoRecovering || isDownloadActive(missingTask));
   const missingLabel = missingCode ? formatLocaleOptionSummary(getLocaleMeta(missingCode)) : "";
   const activeEnglish = catalog.activeMeta.englishName || catalog.activeMeta.label;
+  const activeNative = catalog.activeMeta.label || activeEnglish;
   const activeNativeDistinct =
     catalog.activeMeta.label &&
     catalog.activeMeta.label.toLowerCase() !== activeEnglish.toLowerCase()
@@ -370,8 +371,8 @@ export default function QuickLanguageBar({
           }}
         >
           <IGlobe size={16} className="qlb-globe" />
-          <span className="qlb-label">{activeEnglish}</span>
-          {activeNativeDistinct && <span className="qlb-native-tag">{activeNativeDistinct}</span>}
+          <span className="qlb-label">{isTvSurface ? activeNative : activeEnglish}</span>
+          {!isTvSurface && activeNativeDistinct && <span className="qlb-native-tag">{activeNativeDistinct}</span>}
           {showPillCoverage && <span className="qlb-badge qlb-badge-cov">{activeCoverage}%</span>}
           {showRestoreCue && <span className="qlb-restore-dot" aria-hidden="true" />}
           <IChevronUp size={15} className={open ? "qlb-chevron is-open" : "qlb-chevron"} />
@@ -404,6 +405,7 @@ export default function QuickLanguageBar({
           id={popoverId}
           className="qlb-popover"
           role="dialog"
+          aria-modal={isTvSurface || undefined}
           aria-label="Language / 界面语言"
           data-lang-popover=""
           data-tv-modal={isTvSurface ? "locale-picker" : undefined}

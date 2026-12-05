@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isTv } from "../../edition";
-import { platform } from "../api/api";
+import { isMobile, platform } from "../api/api";
 import { exitApp } from "../lib/appLifecycle";
 import { acceptUsageAgreement, USAGE_AGREEMENT_VERSION } from "../storage/usageAgreement";
 import "../../styles/usage-agreement.css";
@@ -8,6 +8,7 @@ import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer
 import { tr, useLocale } from "../i18n";
 import { ICheck } from "./icons";
 import QuickLanguageBar from "./QuickLanguageBar";
+import { DesktopWindowBar, ResizeHandles } from "../../app/shell/DesktopChrome";
 
 /** Shared verbatim text for first-run signing and read-only review in Settings. */
 export function UsageAgreementText() {
@@ -45,7 +46,21 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     return () => mo.disconnect();
   }, [active]);
 
-  useEffect(() => { if (active) titleRef.current?.focus({ preventScroll: true }); }, [active, declined]);
+  useEffect(() => {
+    if (!active) return;
+    if (document.documentElement.dataset.appEdition === "tv") {
+      if (declined) {
+        panelRef.current?.querySelector<HTMLElement>('[data-tv-focus="agreement-read"]')?.focus({ preventScroll: true });
+      } else {
+        const initial = panelRef.current?.querySelector<HTMLElement>("[data-tv-initial]");
+        if (initial && (!document.activeElement || !panelRef.current?.contains(document.activeElement))) {
+          initial.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+    titleRef.current?.focus({ preventScroll: true });
+  }, [active, declined]);
   useEffect(() => {
     if (!active || registerBack) return;
     const onKey = (event: KeyboardEvent) => {
@@ -99,8 +114,7 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
     void exitApp().catch(() => setError(tr("agreement.theMainWindowHasNotLoaded"))).finally(() => setExiting(false));
   };
 
-  return <div ref={panelRef} className="hg-agreement" data-qlb-open={langOpen || undefined} inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
-    {!isTv && <QuickLanguageBar surface="agreement" suppressed={!active} />}
+  const card = (
     <div className="hg-agreement-card" inert={!active || langOpen || undefined}>
       <header className="hg-agreement-header">
         <h1 ref={titleRef} tabIndex={-1} id="hg-agreement-title">{declined ? tr("agreement.appHasNotFinishedStarting") : tr("common.termsOfUseAndDisclaimer")}</h1>
@@ -125,7 +139,7 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         <div className="hg-agreement-actions">
           {declined ? <>
             {platform !== "ios" && platform !== "harmony" && <button data-tv-focus="agreement-exit" type="button" className="hg-agreement-exit" onClick={exit} disabled={exiting}>{tr("agreement.quitApp")}</button>}
-            <button data-tv-focus="agreement-read" type="button" className="hg-agreement-accept" onClick={() => { setDeclined(false); setConfirmed(false); setError(""); }}>{tr("agreement.backToAgreement")}</button>
+            <button data-tv-focus="agreement-read" data-tv-initial={isTv ? "" : undefined} type="button" className="hg-agreement-accept" onClick={() => { setDeclined(false); setConfirmed(false); setError(""); }}>{tr("agreement.backToAgreement")}</button>
           </> : <>
             <button data-tv-focus="agreement-decline" type="button" className="hg-agreement-exit" onClick={() => { setDeclined(true); setConfirmed(false); }}>{tr("agreement.disagree")}</button>
             <button data-tv-focus="agreement-accept" type="button" className="hg-agreement-accept" disabled={!confirmed} onClick={accept}>{tr("agreement.agreeAndContinue")}</button>
@@ -134,6 +148,36 @@ export default function UsageAgreement({ onAccept, registerBack, active = true }
         <p className="hg-agreement-footnote">{tr("agreement.agreementVersion", USAGE_AGREEMENT_VERSION)}</p>
       </footer>
     </div>
+  );
+
+  if (!isMobile && !isTv) {
+    return (
+      <div
+        ref={panelRef}
+        className={`fixed inset-0 z-[10000] flex flex-col bg-canvas win-root plat-${platform}`}
+        inert={!active}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hg-agreement-title"
+        aria-describedby="hg-agreement-summary"
+      >
+        <DesktopWindowBar />
+        <div
+          className="hg-agreement flex-1 min-h-0"
+          data-qlb-open={langOpen || undefined}
+          style={{ position: "relative", top: "auto", right: "auto", bottom: "auto", left: "auto", height: "auto", zIndex: "auto" }}
+        >
+          <QuickLanguageBar surface="agreement" tv={false} suppressed={!active} />
+          {card}
+        </div>
+        {(platform === "windows" || platform === "linux") && <ResizeHandles />}
+      </div>
+    );
+  }
+
+  return <div ref={panelRef} className="hg-agreement" data-qlb-open={langOpen || undefined} inert={!active} data-tv-modal={active ? "agreement" : undefined} role="dialog" aria-modal="true" aria-labelledby="hg-agreement-title" aria-describedby="hg-agreement-summary">
+    {!isTv && <QuickLanguageBar surface="agreement" suppressed={!active} />}
+    {card}
     {isTv && <QuickLanguageBar surface="tv-agreement" tv suppressed={!active} />}
   </div>;
 }

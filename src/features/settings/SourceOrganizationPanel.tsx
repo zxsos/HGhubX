@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { Button, Input, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { SourceSelect, type SourceChoice } from "./SourceSelect";
@@ -8,8 +9,10 @@ import {
 } from "./sourceOrganization";
 
 type Commit = (update: SourceOrganizationUpdate) => string;
-const FIELD = "w-full min-h-11 min-w-0 rounded-(--r-sm) bg-s3 px-3 text-[14px] text-on";
-const BUTTON = "min-h-11 text-[13px] font-medium";
+const FIELD = isMobile
+  ? "w-full min-h-11 min-w-0 rounded-(--r-sm) bg-s3 px-3 text-[14px] text-on"
+  : "w-full min-w-0 rounded-(--r-sm) bg-s3 px-3 text-[14px] text-on";
+const BUTTON = isMobile ? "min-h-11 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium";
 
 export function SourceOrganizationFields({ sourceId, organization, commit, onDone }: {
   sourceId: string; organization: SourceOrganization; commit: Commit; onDone: () => void;

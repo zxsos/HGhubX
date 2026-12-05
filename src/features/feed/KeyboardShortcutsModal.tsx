@@ -1,7 +1,5 @@
 import { useEffect } from "react";
-import { Button } from "../../shared/ui/ios/controls";
-import { Modal } from "../../shared/ui/ui";
-import { IClose } from "../../shared/ui/icons";
+import { DialogHeader, Modal } from "../../shared/ui/ui";
 import { tr } from "../../shared/i18n";
 
 type ShortcutRow = {
@@ -18,7 +16,7 @@ type Props = {
   open: boolean;
   onClose: () => void;
   isDesktop: boolean;
-  mode: "home" | "context";
+  mode: "home" | "context" | "global";
   kind: "video" | "post";
   hasVideoUrl: boolean;
   canPlay: boolean;
@@ -42,6 +40,13 @@ export default function KeyboardShortcutsModal({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open, onClose]);
+
+  const globalRows: ShortcutRow[] = [
+    { keys: ["1–4"], label: tr("shortcuts.switchTabs") },
+    ...(canSearch ? [{ keys: ["/"], label: tr("shortcuts.focusSearch") }] : []),
+    { keys: ["Ctrl/⌘+Shift+S"], label: tr("shortcuts.quickSwitchSource") },
+    { keys: ["?"], label: tr("shortcuts.showHelp") },
+  ];
 
   const playbackRows: ShortcutRow[] = [];
   if (canPlay) {
@@ -75,28 +80,36 @@ export default function KeyboardShortcutsModal({
     { keys: ["L"], label: tr("common.likes") },
     { keys: ["S"], label: tr("common.favorites") },
   );
-  if (canSearch) {
+  if (canSearch && (mode === "context" || !isDesktop)) {
     browseRows.push({ keys: ["/"], label: mode === "context" ? tr("feed.searchInPage") : tr("common.search") });
   }
-  browseRows.push(
-    { keys: ["Esc"], label: tr("feed.closePanelBack") },
-    { keys: ["?"], label: tr("feed.keyboardShortcuts") },
-  );
+  browseRows.push({ keys: ["Esc"], label: tr("feed.closePanelBack") });
+  if (!isDesktop) {
+    browseRows.push({ keys: ["?"], label: tr("feed.keyboardShortcuts") });
+  }
 
-  const groups: ShortcutGroup[] = [
-    { title: tr("feed.playbackControls"), rows: playbackRows },
-    { title: tr("feed.browseAndPanels"), rows: browseRows },
-  ];
+  const globalGroup: ShortcutGroup = { title: tr("shortcuts.globalNavigation"), rows: globalRows };
+  const groups: ShortcutGroup[] = isDesktop
+    ? mode === "global"
+      ? [
+          globalGroup,
+          { title: tr("feed.playbackControls"), rows: playbackRows },
+          { title: tr("feed.browseAndPanels"), rows: browseRows },
+        ]
+      : [
+          { title: tr("feed.playbackControls"), rows: playbackRows },
+          { title: tr("feed.browseAndPanels"), rows: browseRows },
+          globalGroup,
+        ]
+    : [
+        { title: tr("feed.playbackControls"), rows: playbackRows },
+        { title: tr("feed.browseAndPanels"), rows: browseRows },
+      ];
 
   return (
     <Modal open={open} onClose={onClose} width={460} label={tr("feed.keyboardShortcuts")}>
       <div className="shortcuts-modal">
-        <header className="shortcuts-modal-header">
-          <h2>{tr("feed.keyboardShortcuts")}</h2>
-          <Button type="button" onClick={onClose} aria-label={tr("common.close")} className="ios-icon-button">
-            <IClose size={16} />
-          </Button>
-        </header>
+        <DialogHeader title={tr("feed.keyboardShortcuts")} onClose={onClose} />
         <div className="shortcuts-modal-body scroll-y">
           {groups.map((group) => (
             <section key={group.title} className="shortcuts-group">

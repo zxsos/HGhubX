@@ -47,7 +47,12 @@ export default function AppUpdatePrompt({ suppressed = false }: { suppressed?: b
 
   const currentInfo = info;
   const onSubpage = stack.length > 0;
-  const summary = extractUpdateSummary(currentInfo.notes) || tr("update.newVersionAvailableTapToView");
+  const fallbackSummary = isMobile
+    ? tr("update.newVersionAvailableTapToView")
+    : currentInfo.desktop_update
+      ? tr("update.inAppDownloadAndInstallSupported")
+      : tr("update.downloadTheUpdateFromTheRelease");
+  const summary = extractUpdateSummary(currentInfo.notes) || fallbackSummary;
   const sizeLabel = formatAssetSize(currentInfo.asset?.size);
 
   function handleDismiss() {

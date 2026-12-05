@@ -32,7 +32,20 @@ const fallbacks: PostcssPlugin = {
   },
 };
 
-export function legacyCss(): Plugin {
+export type LegacyCssOptions = {
+  chrome?: number;
+  safari?: number;
+};
+
+export function legacyCss(options: LegacyCssOptions = {}): Plugin {
+  const chrome = options.chrome ?? 66;
+  const safari = options.safari;
+  const browsers = safari !== undefined
+    ? [`Chrome >= ${chrome}`, `Safari >= ${safari}`]
+    : [`Chrome >= ${chrome}`];
+  const targets = safari !== undefined
+    ? { chrome: chrome << 16, safari: safari << 16 }
+    : { chrome: chrome << 16 };
   return {
     name: "hghubx-legacy-css",
     apply: "build",
@@ -45,7 +58,7 @@ export function legacyCss(): Plugin {
         const result = await postcss([
           fallbacks,
           presetEnv({
-            browsers: ["Chrome >= 66", "Safari >= 13"],
+            browsers,
             stage: 2,
             features: {
               "cascade-layers": true,
@@ -61,7 +74,7 @@ export function legacyCss(): Plugin {
         asset.source = transform({
           filename: asset.fileName,
           code: Buffer.from(result.css),
-          targets: { chrome: 66 << 16, safari: 13 << 16 },
+          targets,
           minify: true,
         }).code;
       }

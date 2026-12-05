@@ -59,11 +59,10 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
 1. 安装依赖用 `pnpm install --frozen-lockfile`（CI 全部如此）。`pnpm build` 通过 `node scripts/typecheck.mjs` 并行执行
    `tsconfig.json`（`--noEmit`）、`tsconfig.node.json`、`tsconfig.tests.json` 三次 TypeScript 检查（任一失败时汇总完整诊断并以非零状态退出），再执行 `vite build`；`package.json` 另提供 `build:web`（仅运行 `vite build`），供前置已校验类型的 CI／Tauri 构建复用。`vite.config.ts` 标准版从
    `package.json`、TV 版（`VITE_APP_EDITION=tv`）从 `src-tauri/tauri.tv.conf.json` 注入 `__APP_VERSION__`，避免界面版本写死；Rust 诊断日志（`playback_log.rs`、`net_diag.rs`）支持在 TV 编译期通过 `HGHUBX_APP_VERSION` 覆盖 `CARGO_PKG_VERSION`，避免前后端日志版本分裂。
-   Vite 构建目标是 `["chrome66","safari14.1"]`（CSS 目标 `chrome66/safari13`，Worker 格式
-   `iife` 以兼容无 module worker 的 Chromium 66–79），`cssCodeSplit:false`、`cssMinify:false`、
+   标准版 Vite 构建目标是 `["chrome66","safari14.1"]`（CSS 目标 `chrome66/safari13`），保留 ESM 分包与 `hls` 独立块；TV 版（`VITE_APP_EDITION=tv`）下探至 Tauri 2 IPC 协议下限 `chrome60`（CSS 目标 `chrome60`，`rollupOptions.output` 采用 `format: "iife"` + `inlineDynamicImports: true`，并由 `tvClassicScriptPlugin` 在构建后将入口 `<script type="module">` 改写为经典 `<script defer>`、移除 `modulepreload`，消除 Chromium 61 才引入的 `<script type="module">` 与 Chromium 63 才引入的动态 `import()`）；两端 Worker 统一使用 `format: "iife"`（兼容无 module worker 的 Chromium 60–79），保持 `cssCodeSplit:false`、`cssMinify:false`、
    `sourcemap:false`（`frontendDist: "../dist"` 会将构建目录全量打包进各平台安装包且不剥离 `.map` 文件，保持 `sourcemap: false` 以避免源码映射泄露与体积膨胀）；
    并通过别名将 `hls.js` 映射到轻量构建 `hls.js/dist/hls.light.mjs`，配合 `balanceVolume.ts` 去静态导入以延迟加载播放块。
-   `scripts/legacy-css.ts`（enforce:post）在 generateBundle 阶段对汇总后的 CSS 做旧引擎回退
+   `scripts/legacy-css.ts`（enforce:post）在 generateBundle 阶段按目标版本（标准版 `Chrome >= 66 / Safari >= 13`，TV 版 `Chrome >= 60`，避免在 Chromium 60–61 下输出 `#rrggbbaa`/`#rgba` 并自动补齐 `grid-gap` 回退）对汇总后的 CSS 做旧引擎回退
    （dvh、color-mix、cascade layers）、追加 `src/styles/legacy-webview.css` 并用 lightningcss
    压缩。Tailwind 插件以 `optimize:false` 运行，避免其内置优化先吃掉需要降级的语法。TV 构建脚本
    `build-android-tv.mjs` 默认复用 `pnpm build`，设置 `HGHUBX_SKIP_TYPECHECK=1` 时自动切用 `pnpm run build:web`（仍注入 `VITE_APP_EDITION=tv` 与 `HGHUBX_APP_VERSION`），自动获得同一条兼容链，且本地 `pnpm android:tv:init` /

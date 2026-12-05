@@ -1,12 +1,13 @@
 import { Button, Image, Surface } from "./ios/controls";
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { coverCandidates, platform } from "../api/api";
+import { coverCandidates, isMobile, platform } from "../api/api";
 import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
+import { Modal, useDialogTitle } from "./ios/overlays";
 export { Sheet, Modal } from "./ios/overlays";
 import { useToasts } from "../model/store";
 import { Loader } from "./ios/effects";
-import { IBoltF, ICheck, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
+import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
 
 /* ——— 头像 ——— */
@@ -85,7 +86,7 @@ export function registerRotatedToastHost(el: Element | null) {
   };
 }
 
-export function ToastHost({ bottomOffset = 96 }: { bottomOffset?: number } = {}) {
+export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
   const toasts = useToasts();
   const [fsHost, setFsHost] = useState<Element | null>(() => getFullscreenElement());
   const registeredRotatedHost = useSyncExternalStore(subscribeRotatedHost, getRotatedToastHost);
@@ -96,12 +97,13 @@ export function ToastHost({ bottomOffset = 96 }: { bottomOffset?: number } = {})
   const rotatedHost = fsHost ? null : (registeredRotatedHost ?? document.querySelector(".player-root.fs-landscape"));
   const host = fsHost || rotatedHost;
   const disableBlur = platform === "android" || platform === "harmony";
+  const resolvedBottomOffset = bottomOffset ?? (isMobile ? 96 : 24);
   const content = (
     <div role="status" aria-live="polite" aria-atomic="true"
       className={`ios-toast-host plat-${platform} absolute inset-x-0 z-[300] flex flex-col items-center gap-2 pointer-events-none px-6`}
       data-rotated={rotatedHost ? "true" : undefined}
       style={{
-        bottom: rotatedHost ? "96px" : `calc(var(--sab, 0px) + ${bottomOffset}px)`,
+        bottom: rotatedHost ? "96px" : isMobile ? `calc(var(--sab, 0px) + ${resolvedBottomOffset}px)` : `${resolvedBottomOffset}px`,
         paddingLeft: rotatedHost ? undefined : "calc(24px + var(--sal, 0px))",
         paddingRight: rotatedHost ? undefined : "calc(24px + var(--sar, 0px))",
       }}>
@@ -194,6 +196,142 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
         onLoad={() => { setOk(true); setErr(false); }}
         onError={handleError}
         className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${ok ? "opacity-100" : "opacity-0"}`} draggable={false} />}
+    </div>
+  );
+}
+
+/* ——— 统一对话框页头（18px 语义 h2 + 关闭按钮，自动绑定 aria-labelledby） ——— */
+export type DialogHeaderProps = {
+  title: React.ReactNode;
+  onClose?: () => void;
+  closeLabel?: string;
+  closeDisabled?: boolean;
+  closeTitle?: string;
+  subtitle?: React.ReactNode;
+  id?: string;
+  leading?: React.ReactNode;
+  actions?: React.ReactNode;
+  className?: string;
+};
+
+export function DialogHeader({
+  title, onClose, closeLabel, closeDisabled = false, closeTitle, subtitle, id, leading, actions, className = "",
+}: DialogHeaderProps) {
+  const headingId = useDialogTitle(id);
+  const resolvedCloseLabel = closeLabel ?? tr("common.close");
+  return (
+    <div className={`ios-dialog-header ${className}`.trim()}>
+      {leading}
+      <div className="ios-dialog-header-copy">
+        <h2 id={headingId} className="ios-dialog-header-title">{title}</h2>
+        {subtitle && <p className="ios-dialog-header-subtitle">{subtitle}</p>}
+      </div>
+      {actions}
+      {onClose && (
+        <Button
+          type="button"
+          onClick={onClose}
+          disabled={closeDisabled}
+          aria-label={resolvedCloseLabel}
+          title={closeTitle ?? (closeDisabled ? resolvedCloseLabel : undefined)}
+          className="ios-icon-button ios-dialog-header-close"
+        >
+          <IClose size={17} />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/* ——— 统一确认弹窗（420px，默认危险操作 variant="danger"） ——— */
+export type ConfirmDialogProps = {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  body: React.ReactNode;
+  confirmLabel: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  error?: string | null;
+  onConfirm: () => void | Promise<void>;
+  width?: number;
+};
+
+export function ConfirmDialog({
+  open, onClose, title, body, confirmLabel, cancelLabel, danger = true, busy = false, error, onConfirm, width = 420,
+}: ConfirmDialogProps) {
+  const titleId = useId();
+  const bodyId = useId();
+  return (
+    <Modal open={open} onClose={onClose} width={width} label={title} labelledBy={titleId} describedBy={bodyId} dismissible={!busy}>
+      <DialogHeader id={titleId} title={title} onClose={onClose} closeDisabled={busy} />
+      <div id={bodyId} className="ios-confirm-body">
+        {body}
+        {error && <p role="alert" className="mt-2.5 text-[13px] text-danger">{error}</p>}
+      </div>
+      <div className="ios-confirm-actions">
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+          {cancelLabel ?? tr("common.cancel")}
+        </Button>
+        <Button type="button" variant={danger ? "danger" : "primary"} disabled={busy} aria-busy={busy || undefined} onClick={() => void onConfirm()}>
+          {busy && <Loader className="w-4 h-4 mr-1.5" />}
+          {confirmLabel}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ——— 3:4 海报网格与横排骨架屏（匹配 MediaCard 尺寸，避免 CLS） ——— */
+function PosterCardSkeleton() {
+  return (
+    <div className="ios-poster-skeleton" aria-hidden="true">
+      <div className="ios-poster-skeleton-art shimmer" />
+      <div className="ios-poster-skeleton-line shimmer" />
+      <div className="ios-poster-skeleton-line is-sub shimmer" />
+    </div>
+  );
+}
+
+export function PosterGridSkeleton({ count = 10, wide = true, className = "" }: {
+  count?: number;
+  wide?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label={tr("shared.loading")}
+      className={`ios-media-grid ${wide ? "is-wide" : ""} ${className}`.trim()}
+    >
+      {Array.from({ length: count }, (_, index) => (
+        <PosterCardSkeleton key={index} />
+      ))}
+    </div>
+  );
+}
+
+export function ShelfSkeleton({ count = 7, contained = false, className = "" }: {
+  count?: number;
+  contained?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label={tr("shared.loading")}
+      className={`ios-shelf-wrap ${contained ? "is-contained" : ""} ${className}`.trim()}
+    >
+      <div className="ios-shelf-rail overflow-hidden">
+        {Array.from({ length: count }, (_, index) => (
+          <div key={index} className="ios-row-card">
+            <PosterCardSkeleton />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

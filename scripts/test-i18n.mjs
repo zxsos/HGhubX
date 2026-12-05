@@ -103,8 +103,13 @@ try {
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
   const langBtn = page.locator("#settings-title-language");
-  await langBtn.waitFor();
-  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
+  const ensureLangOpen = async () => {
+    await langBtn.waitFor();
+    const expanded = await langBtn.getAttribute("aria-expanded");
+    const current = await langBtn.getAttribute("aria-current");
+    if (expanded !== "true" && current !== "location") await langBtn.click();
+  };
+  await ensureLangOpen();
 
   // 2. All 3 built-ins (zh-CN, zh-TW, en) appear immediately with zero Remove buttons and are excluded from Downloadable
   for (const code of ["zh-CN", "zh-TW", "en"]) {
@@ -132,7 +137,7 @@ try {
   await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
   await page.getByRole("button", { name: "設定", exact: true }).click();
   await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
-  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
+  await ensureLangOpen();
 
   // 4. Instant offline switch to English
   await page.locator('[data-locale="en"][data-locale-state="builtin"]').click();
@@ -152,7 +157,7 @@ try {
   await page.waitForFunction(() => document.documentElement.lang === "en");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
+  await ensureLangOpen();
 
   // 5. Community pack (ja) still downloads, applies, and removes cleanly back to zh-CN
   const jaBtn = page.locator('[data-locale="ja"][data-locale-state="downloadable"]');
@@ -164,6 +169,9 @@ try {
   await page.locator('[data-locale="ja"][data-locale-state="installed"]').waitFor();
 
   await page.locator('[data-locale-remove="ja"]').click();
+  const removeDialog = page.getByRole("dialog", { name: "移除语言包" });
+  await removeDialog.waitFor();
+  await removeDialog.getByRole("button", { name: "移除", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-CN");

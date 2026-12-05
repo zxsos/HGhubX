@@ -1,22 +1,35 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
-import { N_, tr, type MessageKey } from "../shared/i18n";
+import { N_, tr, trDynamic, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
-import { contentKey, type TvContent } from "./model";
+import { contentKey, needsLibraryMetadata, type TvContent } from "./model";
 import { rankCard, videoCard } from "./catalogCards";
 import { indexMetadata } from "./search/catalog";
 import { useTv } from "./TvProvider";
-import { TvCard, TvStatus } from "./ui";
-import { LibraryCard } from "./LibraryCard";
+import { TvCard, TvCoverImg, TvStatus } from "./ui";
+import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
 
 type HomeRow = (
   | { kind: "history" | "builtin"; title: MessageKey }
   | { kind?: undefined; title: string }
 ) & { id: string; items: TvContent[] };
 
+type SpotlightItem = { content: TvContent; resumeText?: string };
+
+function formatError(cause: unknown): string {
+  const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
+  const cleaned = raw.replace(/^Error:\s*/i, "").trim();
+  return cleaned ? trDynamic(cleaned) : tr("common.failedToLoadPleaseRetry");
+}
+
 export default function HomePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
-  const { source, sourceKey, library, activeSource, sourceState } = useTv(), { blockReason, revision } = useContentPreferences();
-  const [rows, setRows] = useState<HomeRow[]>([]), [error,setError] = useState(""), [busy,setBusy] = useState(true), [retry,setRetry] = useState(0);
+  const { source, sourceKey, library, activeSource, sourceState, error: providerError } = useTv();
+  const { blockReason, revision } = useContentPreferences();
+  const [rows, setRows] = useState<HomeRow[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const fulfilled = useRef("");
   const canHome = !activeSource || activeSource.capabilities.home;
   const canRank = sourceState === "unsupported" || Boolean(activeSource?.capabilities.catalog.rankings);
@@ -26,42 +39,203 @@ export default function HomePage({ onOpen, active = true }: { onOpen: (content: 
   const shelfChannels = videoChannels.slice(0, canRank ? 1 : 3);
   const shelfChannelKey = shelfChannels.map((c) => c.id).join(",");
   const identity = `${sourceKey}:${activeSource?.id ?? ""}:${shelfChannelKey}:${retry}:${revision}`;
+
   useEffect(() => {
-    if (!active || !source) return;
+    if (!source) {
+      if (providerError) setBusy(false);
+      return;
+    }
+    if (!active) return;
     if (!canHome) { setRows([]); setBusy(false); setError(""); return; }
     if (fulfilled.current === identity) return;
-    let current = true; setBusy(true); setError(""); setRows([]);
+    let current = true;
+    setBusy(true);
+    setError("");
+    setRows([]);
     void (async () => {
       try {
         const next: HomeRow[] = [];
-        const recommendation = await api.feed(1, 15); if (!current) return;
-        next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recommendation.items.map(videoCard) });
-        if (canRank) {
-          const popular = await api.rank("hot"); if (!current) return;
-          next.push({ id: "热门", title: N_("common.popular"), kind: "builtin", items: popular.items.slice(0, 15).map(rankCard) });
+        const recommendation = await api.feed(1, 15);
+        if (!current) return;
+        const recItems = recommendation.items.map(videoCard);
+        if (recItems.length > 0) {
+          next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recItems });
         }
-        if (shelfChannels.length) {
-          const settled = await Promise.allSettled(
-            shelfChannels.map((ch, idx) => api.category(ch.id, 1, 15, catalogSortDefaultKey(ch.sorts) || undefined).then((res) => ({ id: `ch-${idx}-${ch.id}`, title: ch.label, items: res.items.map(videoCard) }))),
+
+        const extraTasks: Promise<HomeRow | null>[] = [];
+        if (canRank) {
+          extraTasks.push(
+            api.rank("hot").then((popular) => {
+              const items = popular.items.slice(0, 15).map(rankCard);
+              return items.length > 0
+                ? { id: "热门", title: N_("common.popular"), kind: "builtin" as const, items }
+                : null;
+            }),
           );
+        }
+        for (let idx = 0; idx < shelfChannels.length; idx++) {
+          const ch = shelfChannels[idx];
+          extraTasks.push(
+            api.category(ch.id, 1, 15, catalogSortDefaultKey(ch.sorts) || undefined).then((res) => {
+              const items = res.items.map(videoCard);
+              return items.length > 0
+                ? { id: `ch-${idx}-${ch.id}`, title: ch.label, items }
+                : null;
+            }),
+          );
+        }
+        if (extraTasks.length) {
+          const settled = await Promise.allSettled(extraTasks);
           if (!current) return;
-          for (const item of settled) {
-            if (item.status === "fulfilled" && item.value.items.length > 0) {
-              next.push(item.value);
+          for (const result of settled) {
+            if (result.status === "fulfilled" && result.value) {
+              next.push(result.value);
             }
           }
         }
-        fulfilled.current = identity; setRows(next); void indexMetadata(source, next.flatMap(row => row.items)).catch(() => {});
-      } catch(e) { if(current) setError(String(e)); } finally { if(current) setBusy(false); }
-    })(); return () => { current = false; };
-  }, [sourceKey, source, retry, revision, active, identity, canHome, canRank, shelfChannelKey]);
-  const history = library.filter(entry => entry.progress).sort((a,b) => b.progress!.updatedAt - a.progress!.updatedAt).slice(0,15).map(entry => entry.content);
-  const allRows: HomeRow[] = [...(history.length ? [{ id: "继续观看", title: N_("feed.continueWatching"), kind: "history" as const, items: history }] : []), ...rows];
-  return <><header className="tv-page-heading"><h1>{tr("nav.home")}</h1></header>
-    {canHome && <TvStatus busy={busy} error={error} onRetry={() => setRetry(r=>r+1)} />}
-    {!canHome && !history.length && <p className="tv-status">{tr("tv.homeRecommendationsAreDisabledForThe")}</p>}
-    {allRows.map(row => <section className="tv-shelf" key={row.id}><h2>{row.kind ? tr(row.title) : row.title}</h2><div className="tv-shelf-track" data-tv-region={`home-${row.id}`} data-tv-scroll-id={`home-${row.id}`}>
-      {row.items.filter(content=>row.kind === "history" || !blockReason(content.tags)).map(content=>row.kind === "history" ? <LibraryCard key={contentKey(content)} content={content} onOpen={onOpen} active={active}/> : <TvCard key={contentKey(content)} content={content} onOpen={onOpen}/>)}
-    </div></section>)}
-  </>;
+        fulfilled.current = identity;
+        setRows(next);
+        void indexMetadata(source, next.flatMap((row) => row.items)).catch(() => {});
+      } catch (e) {
+        if (current) setError(formatError(e));
+      } finally {
+        if (current) setBusy(false);
+      }
+    })();
+    return () => { current = false; };
+  }, [sourceKey, source, providerError, retry, revision, active, identity, canHome, canRank, shelfChannelKey]);
+
+  const historyEntries = useMemo(
+    () => library.filter((entry) => entry.progress).sort((a, b) => b.progress!.updatedAt - a.progress!.updatedAt).slice(0, 15),
+    [library],
+  );
+  const historyByKey = useMemo(
+    () => new Map(historyEntries.map((entry) => [contentKey(entry.content), entry])),
+    [historyEntries],
+  );
+
+  const visibleRows = useMemo<HomeRow[]>(() => {
+    const out: HomeRow[] = [];
+    if (historyEntries.length > 0) {
+      out.push({
+        id: "继续观看",
+        title: N_("feed.continueWatching"),
+        kind: "history",
+        items: historyEntries.map((entry) => entry.content),
+      });
+    }
+    for (const row of rows) {
+      const items = row.items.filter((content) => !blockReason(content.tags));
+      if (items.length > 0) out.push({ ...row, items });
+    }
+    return out;
+  }, [historyEntries, rows, blockReason]);
+
+  const { spotlightMap, defaultSpotlight } = useMemo(() => {
+    const map = new Map<string, SpotlightItem>();
+    let fallback: SpotlightItem | null = null;
+    for (const row of visibleRows) {
+      for (const content of row.items) {
+        if (needsLibraryMetadata(content) || blockReason(content.tags)) continue;
+        const key = contentKey(content);
+        if (map.has(key)) continue;
+        const hist = historyByKey.get(key);
+        const entry: SpotlightItem = {
+          content,
+          resumeText: hist?.progress ? formatLibraryProgress(content, hist.progress, false) : undefined,
+        };
+        map.set(key, entry);
+        if (!fallback) fallback = entry;
+      }
+    }
+    return { spotlightMap: map, defaultSpotlight: fallback };
+  }, [visibleRows, historyByKey, blockReason]);
+
+  const spotlight = (focusedKey ? spotlightMap.get(focusedKey) : undefined) ?? defaultSpotlight;
+
+  const handleTrackFocus = (event: FocusEvent<HTMLDivElement>) => {
+    const card = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-tv-focus]");
+    const key = card?.getAttribute("data-tv-focus");
+    if (key && spotlightMap.has(key)) {
+      setFocusedKey(key);
+    }
+  };
+
+  return (
+    <>
+      <header className="tv-page-heading">
+        <h1>{tr("nav.home")}</h1>
+      </header>
+      {spotlight && (
+        <div className="tv-spotlight" aria-hidden="true">
+          {spotlight.content.cover && (
+            <div className="tv-spotlight-backdrop">
+              <TvCoverImg src={spotlight.content.cover} fallbacks={spotlight.content.coverFallbacks} loading="eager" />
+            </div>
+          )}
+          <div className="tv-spotlight-copy">
+            <div className="tv-spotlight-title">{spotlight.content.title}</div>
+            <div className="tv-spotlight-meta">
+              {!!spotlight.content.score && (
+                <span className="tv-spotlight-score">{spotlight.content.score.toFixed(1)}</span>
+              )}
+              <span className="tv-spotlight-eps">
+                {spotlight.content.kind === "post"
+                  ? tr("common.posts")
+                  : spotlight.content.episodeCount
+                    ? tr("tv.eps", spotlight.content.episodeCount)
+                    : tr("tv.viewDetails")}
+              </span>
+              {spotlight.resumeText && (
+                <span className="tv-spotlight-resume">{spotlight.resumeText}</span>
+              )}
+            </div>
+            {spotlight.content.description && (
+              <p className="tv-spotlight-desc">{spotlight.content.description}</p>
+            )}
+          </div>
+        </div>
+      )}
+      {canHome && (busy || error || visibleRows.length === 0) && (
+        <TvStatus
+          busy={busy}
+          error={error}
+          empty={!busy && !error && visibleRows.length === 0 ? tr("tv.noContentToDisplayOnThis") : undefined}
+          onRetry={() => setRetry((r) => r + 1)}
+        />
+      )}
+      {!canHome && !historyEntries.length && (
+        <TvStatus empty={tr("tv.homeRecommendationsAreDisabledForThe")} />
+      )}
+      {visibleRows.map((row) => (
+        <section className="tv-shelf" key={row.id}>
+          <h2>{row.kind ? tr(row.title) : row.title}</h2>
+          <div
+            className="tv-shelf-track"
+            data-tv-region={`home-${row.id}`}
+            data-tv-scroll-id={`home-${row.id}`}
+            onFocusCapture={handleTrackFocus}
+          >
+            {row.items.map((content) => {
+              const key = contentKey(content);
+              if (row.kind === "history") {
+                const hist = historyByKey.get(key);
+                return (
+                  <LibraryCard
+                    key={key}
+                    content={content}
+                    onOpen={onOpen}
+                    active={active}
+                    progress={computeProgressRatio(hist?.progress)}
+                    resumeText={hist?.progress ? formatLibraryProgress(content, hist.progress, false) : undefined}
+                  />
+                );
+              }
+              return <TvCard key={key} content={content} onOpen={onOpen} />;
+            })}
+          </div>
+        </section>
+      ))}
+    </>
+  );
 }

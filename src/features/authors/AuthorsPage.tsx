@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, fmt } from "../../shared/api/api";
+import { api, fmt, isMobile } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -179,7 +179,11 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
             </Button>
           </div>
         </div>
-        <p className="mt-1 text-[12px] leading-relaxed text-mut">{follows.length ? tr("authors.longPressAnAuthorToFollow") : tr("authors.longPressAnAuthorBelowTo")}</p>
+        <p className="mt-1 text-[12px] leading-relaxed text-mut">
+          {!isMobile
+            ? tr("authors.desktopFollowHint")
+            : follows.length ? tr("authors.longPressAnAuthorToFollow") : tr("authors.longPressAnAuthorBelowTo")}
+        </p>
         {followedAuthors.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
           {followedAuthors.map(author => renderAuthorChip(author, { showFollowers: false, highlight: false }))}
         </div>}
@@ -187,7 +191,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       {!canAuthors || !supported ? (
         <Empty icon={<IUserF size={26} />} title={tr("authors.currentSourceDoesNotSupportThe")} action={tr("common.back")} onAction={onBack} />
       ) : loading && !authors ? (
-        <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
+        <div className="flex justify-center py-12"><Loader className="w-8 h-8" /></div>
       ) : error && !authors ? (
         <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(true)} />
       ) : authors?.length ? (
@@ -206,7 +210,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
                 {filterActive ? tr("authors.fractionCount", filteredAuthors.length, authors.length) : tr("authors.count", total)}
               </span>
             </div>
-            <div className={`mt-3 flex flex-wrap gap-2 ${wide ? "max-w-4xl" : ""}`}>
+            <div className="mt-3 flex flex-wrap gap-2">
               {filteredAuthors.map(author => renderAuthorChip(author))}
             </div>
           </Surface>

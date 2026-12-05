@@ -20,13 +20,13 @@
 .hg-agreement-card { display:flex; flex-direction:column; width:100%; max-width:680px; flex:0 1 auto; max-height:820px; min-height:0; overflow:hidden; border:1px solid var(--ios-edge,rgba(128,128,128,.3)); border-radius:28px; background:var(--p-s1,#1c1e22); box-shadow:0 18px 60px rgba(0,0,0,.16); transition:opacity 160ms ease; }
 .hg-agreement[data-qlb-open="true"] .hg-agreement-card { opacity:.55; pointer-events:none; }
 .hg-agreement-header { padding:24px 24px 16px; flex:none; }
-.hg-agreement-header h1 { margin-top:8px; font-size:clamp(21px,4.7vw,26px); font-weight:750; line-height:1.35; outline:none; }
+.hg-agreement-header h1 { margin-top:8px; font-size:clamp(21px,4.7vw,26px); font-weight:700; line-height:1.35; outline:none; }
 .hg-agreement-summary { margin-top:10px; font-size:13px; line-height:1.65; color:var(--p-mut,#a9adb6); }
 .hg-agreement-scroll { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:4px 24px 20px; scroll-padding:16px; flex:1 1 auto; }
 .hg-agreement-text section+section { margin-top:20px; }
 .hg-agreement-text h2 { font-size:15px; line-height:1.5; font-weight:700; margin-bottom:6px; }
-.hg-agreement-text p { font-size:14px; line-height:1.8; color:var(--p-mut,#a9adb6); overflow-wrap:anywhere; }
-.hg-agreement-text strong { font-weight:650; color:var(--p-on,#f2f3f5); }
+.hg-agreement-text p { font-size:14px; line-height:1.8; color:var(--p-mut,#a9adb6); overflow-wrap:break-word; word-break:break-word; overflow-wrap:anywhere; }
+.hg-agreement-text strong { font-weight:600; color:var(--p-on,#f2f3f5); }
 .hg-agreement-region { border:1px solid var(--ios-edge,rgba(128,128,128,.3)); background:var(--p-s2,#24272c); border-radius:16px; padding:14px; }
 .hg-agreement-footer { flex:none; padding:16px 24px 12px; border-top:1px solid var(--ios-edge,rgba(128,128,128,.3)); }
 .hg-agreement-check { display:flex; gap:10px; align-items:flex-start; min-height:44px; padding:4px 0 10px; cursor:pointer; font-size:12px; line-height:1.65; }
@@ -47,11 +47,18 @@
 }
 html[data-legacy-flex-gap] .hg-agreement-checkbox { margin-right:6px; }
 .hg-agreement-actions { display:flex; flex-wrap:wrap; gap:10px; }
-.hg-agreement-actions button { min-height:48px; flex:1; border-radius:999px; padding:10px 16px; font:inherit; font-size:14px; font-weight:600; cursor:pointer; transition:opacity 120ms,background-color 120ms; }
+.hg-agreement-actions button { min-height:48px; flex:1; border-radius:999px; padding:10px 16px; font:inherit; font-size:14px; font-weight:600; cursor:pointer; transition:opacity 140ms ease,background-color 140ms ease,border-color 140ms ease; }
 .hg-agreement-exit { border:1px solid var(--ios-edge,rgba(128,128,128,.3)); color:var(--p-on,#f2f3f5); background:var(--p-s2,#24272c); }
 .hg-agreement-accept { border:1px solid transparent; color:var(--p-on-primary,#101113); background:var(--p-primary,#60cdff); }
 .hg-agreement-actions button:disabled { opacity:.4; cursor:default; }
 .hg-agreement-actions button:not(:disabled):active { opacity:.75; }
+@media (pointer:fine) {
+  .hg-agreement-actions button { min-height:42px; }
+}
+@media (hover:hover) and (pointer:fine) {
+  .hg-agreement-exit:not(:disabled):hover { background:var(--p-s3,#2e3238); border-color:var(--p-s4,rgba(128,128,128,.5)); }
+  .hg-agreement-accept:not(:disabled):hover { opacity:.88; }
+}
 .hg-agreement :is(button,input,[tabindex="0"]):focus-visible { outline:2px solid var(--p-primary,#60cdff); outline-offset:3px; }
 .hg-agreement-footnote { margin-top:10px; text-align:center; font-size:11px; color:var(--p-mut,#a9adb6); }
 .hg-agreement-error { padding:8px 0; font-size:13px; line-height:1.6; color:var(--p-danger,#ff8585); }
@@ -67,3 +74,9 @@ html[data-legacy-flex-gap] .hg-agreement-checkbox { margin-right:6px; }
   .hg-agreement-header { padding-top:16px; }
 }
 @media(prefers-reduced-motion:reduce) { .hg-agreement-card, .hg-agreement-actions button, .hg-agreement-checkbox-mark { transition:none; } }
+html[data-app-edition="tv"] .hg-agreement-scroll {
+  padding-bottom:1.5rem;
+  -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - 1.6rem),transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - 1.6rem),transparent 100%);
+}
+html[data-app-edition="tv"] .hg-agreement-actions button:disabled { opacity:.52; }

@@ -7,7 +7,7 @@ import { formatApiErrorReason, formatSourceImportError } from "../../shared/api/
 import { useStore } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
-import { Modal, Sheet } from "../../shared/ui/ui";
+import { ConfirmDialog, DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
 import { tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
@@ -79,9 +79,13 @@ type OrganizationView =
   | { kind: "groups" }
   | { kind: "source"; id: string; name: string }
   | { kind: "share"; id: string; name: string; code: string };
-const SOURCE_ACTION = "min-h-11 text-[13px] font-medium";
+const SOURCE_ACTION = isMobile ? "min-h-11 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium";
 
-export default function SourceManager({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function SourceManager({ open, onClose, embedded = false }: {
+  open: boolean;
+  onClose: () => void;
+  embedded?: boolean;
+}) {
   const locale = useLocale();
   const { toast } = useStore();
   const [state, setState] = useState<SourceStateSnapshot | null>(null);
@@ -97,7 +101,7 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
   const [organizationError, setOrganizationError] = useState("");
   const [organizationView, setOrganizationView] = useState<OrganizationView | null>(null);
   const organizationTrigger = useRef<HTMLButtonElement | null>(null);
-  const organizationTitle = useRef<HTMLHeadingElement>(null);
+  const organizationTitle = useRef<HTMLDivElement>(null);
   const sourceFilterRef = useRef<HTMLButtonElement>(null);
   const [managing, setManaging] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -510,10 +514,11 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
     const trigger = openMenu.trigger;
     if (!panel || !menu || !trigger.isConnected) return;
 
+    const scroller = embedded ? panel.closest<HTMLElement>(".scroll-y") : scrollBodyRef.current;
+
     const place = () => {
       const panelRect = panel.getBoundingClientRect();
       const triggerRect = trigger.getBoundingClientRect();
-      const scroller = scrollBodyRef.current;
       if (scroller) {
         const scrollerRect = scroller.getBoundingClientRect();
         if (triggerRect.bottom < scrollerRect.top || triggerRect.top > scrollerRect.bottom) {
@@ -523,17 +528,21 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
       }
       const margin = 10;
       const gap = 6;
-      const menuHeight = Math.min(menu.scrollHeight || 220, Math.max(140, panelRect.height - margin * 2));
-      const spaceBelow = panelRect.bottom - triggerRect.bottom - margin - gap;
-      const spaceAbove = triggerRect.top - panelRect.top - margin - gap;
+      const boundsTop = embedded ? Math.max(panelRect.top, scroller?.getBoundingClientRect().top ?? 0) : panelRect.top;
+      const boundsBottom = embedded ? Math.min(panelRect.bottom, scroller?.getBoundingClientRect().bottom ?? window.innerHeight) : panelRect.bottom;
+      const availableSpan = Math.max(140, boundsBottom - boundsTop - margin * 2);
+      const menuHeight = Math.min(menu.scrollHeight || 220, availableSpan);
+      const spaceBelow = boundsBottom - triggerRect.bottom - margin - gap;
+      const spaceAbove = triggerRect.top - boundsTop - margin - gap;
       const placeAbove = spaceBelow < menuHeight && spaceAbove > spaceBelow;
       const maxHeight = Math.max(120, Math.floor(placeAbove ? spaceAbove : spaceBelow));
       const effectiveHeight = Math.min(menuHeight, maxHeight);
       const rawTop = placeAbove
         ? triggerRect.top - panelRect.top - effectiveHeight - gap
         : triggerRect.bottom - panelRect.top + gap;
-      const maxTop = Math.max(margin, panelRect.height - effectiveHeight - margin);
-      const top = Math.max(margin, Math.min(rawTop, maxTop));
+      const minTop = Math.max(margin, boundsTop - panelRect.top + margin);
+      const maxTop = Math.max(minTop, boundsBottom - panelRect.top - effectiveHeight - margin);
+      const top = Math.max(minTop, Math.min(rawTop, maxTop));
       const rawRight = panelRect.right - triggerRect.right;
       const maxRight = Math.max(margin, panelRect.width - menu.offsetWidth - margin);
       const right = Math.max(margin, Math.min(rawRight, maxRight));
@@ -545,14 +554,28 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
     const target = openMenu.focusEdge === "last" ? items[items.length - 1] : items[0];
     (target ?? menu).focus({ preventScroll: true });
 
-    const scroller = scrollBodyRef.current;
     window.addEventListener("resize", place);
     scroller?.addEventListener("scroll", place, { passive: true });
     return () => {
       window.removeEventListener("resize", place);
       scroller?.removeEventListener("scroll", place);
     };
-  }, [openMenu, activeMenuSource, closeMenu]);
+  }, [openMenu, activeMenuSource, closeMenu, embedded]);
+
+  useEffect(() => {
+    if (!embedded || !open || (!openMenu && !organizationView)) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      if (document.querySelector(".ios-overlay.is-open")) return;
+      if (panelRootRef.current?.closest("[inert], [hidden]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (openMenuRef.current) closeMenu(true);
+      else if (organizationView) leaveOrganization();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [embedded, open, openMenu, organizationView, closeMenu]);
 
   useEffect(() => {
     if (isMobile || !openMenu || !activeMenuSource) return;
@@ -602,6 +625,8 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
     setOpenMenu({ id, trigger, focusEdge });
   };
 
+  const showFilterSelect = Boolean(state?.sources.length)
+    && (organization.groups.length > 0 || Boolean(sourceQuery.trim()) || activeFilter !== "all");
   const panelTitle = organizationView?.kind === "groups" ? tr("source.manageGroups") : organizationView?.name ?? tr("nav.sources");
   const closeHeaderPanel = organizationView ? leaveOrganization : onClose;
   const closePanel = !isMobile && openMenu && activeMenuSource ? () => closeMenu(true) : closeHeaderPanel;
@@ -702,19 +727,50 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
     </>
   ) : null;
   const body = (
-    <div ref={panelRootRef} data-sheet-body="" className={`src-panel-root flex flex-col min-h-0 ${isMobile ? "max-h-full" : "max-h-[82dvh]"}`}>
-      <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3.5 border-b border-s3">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="ios-setting-icon" aria-hidden="true"><ILink size={16} /></span>
-          <h2 ref={organizationTitle} tabIndex={-1} className="text-[16px] font-bold text-on truncate">{panelTitle}</h2>
+    <div
+      ref={panelRootRef}
+      data-sheet-body={embedded ? undefined : ""}
+      className={embedded ? "src-panel-root flex flex-col min-h-0" : `src-panel-root flex flex-col min-h-0 ${isMobile ? "max-h-full" : "max-h-[82dvh]"}`}
+    >
+      {!embedded ? (
+        <div ref={organizationTitle} tabIndex={-1} className="shrink-0 outline-none">
+          <DialogHeader
+            leading={organizationView ? (
+              <Button
+                type="button"
+                onClick={leaveOrganization}
+                aria-label={tr("common.back")}
+                className="ios-icon-button ios-dialog-header-close"
+              >
+                <IBack size={18} />
+              </Button>
+            ) : (
+              <span className="ios-setting-icon" aria-hidden="true"><ILink size={16} /></span>
+            )}
+            title={panelTitle}
+            onClose={onClose}
+          />
         </div>
-        <Button onClick={closeHeaderPanel} aria-label={organizationView ? tr("common.back") : tr("common.close")} className="ios-icon-button">
-          {organizationView ? <IBack size={18} /> : <IClose size={18} />}
-        </Button>
-      </div>
+      ) : organizationView ? (
+        <div
+          ref={organizationTitle}
+          tabIndex={-1}
+          className="shrink-0 flex items-center gap-2.5 px-5 py-3 border-b border-[var(--ios-edge)] outline-none"
+        >
+          <Button
+            type="button"
+            onClick={leaveOrganization}
+            aria-label={tr("common.back")}
+            className="ios-icon-button ios-dialog-header-close"
+          >
+            <IBack size={17} />
+          </Button>
+          <h3 className="text-[15px] font-bold text-on truncate">{panelTitle}</h3>
+        </div>
+      ) : null}
 
       {organizationView && (
-        <div className="flex-1 min-h-0 scroll-y overflow-y-auto p-4">
+        <div className={embedded ? "p-5" : "flex-1 min-h-0 scroll-y overflow-y-auto p-4"}>
           {organizationView.kind === "groups"
             ? <SourceGroupsPanel organization={organization} commit={commitOrganization} />
             : organizationView.kind === "share"
@@ -742,8 +798,12 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
                 organization={organization} commit={commitOrganization} onDone={leaveOrganization} />}
         </div>
       )}
-      <div ref={scrollBodyRef} hidden={!!organizationView} className="flex-1 min-h-0 scroll-y overflow-y-auto p-4 space-y-4">
-        <Surface className="rounded-(--r-md) bg-s2 p-3.5 space-y-2.5">
+      <div
+        ref={scrollBodyRef}
+        hidden={!!organizationView}
+        className={embedded ? "px-5 py-4 space-y-4" : "flex-1 min-h-0 scroll-y overflow-y-auto p-4 space-y-4"}
+      >
+        <div className={embedded ? "rounded-(--r-md) bg-s2 border border-[var(--ios-edge)] p-4 space-y-3" : "ios-surface rounded-(--r-md) bg-s2 p-3.5 space-y-2.5"}>
           {subscription ? (
             <>
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
@@ -773,19 +833,24 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
                 className={`w-full h-20 p-2.5 rounded-(--r-sm) bg-s3 ${isMobile ? "text-[16px]" : "text-[12px]"} text-on font-mono resize-none`}
               />
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-              <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className="w-full min-h-11 px-5 text-[13px] font-semibold">
+              <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className={`${embedded ? "w-auto min-w-[148px] min-h-9" : `w-full ${isMobile ? "min-h-11" : "min-h-10"}`} px-5 text-[13px] font-semibold`}>
                 {busy ? tr("common.importing") : tr("common.import")}
               </Button>
             </>
           )}
-        </Surface>
+        </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div className="px-1 flex items-center justify-between flex-wrap gap-2">
             <div className="text-[12px] font-semibold text-dim">
               {tr("i18n.installed")}{installed.length > 0 ? ` (${installed.length})` : ""}
             </div>
             <div className="flex gap-2 flex-wrap">
+              {!managing && !showFilterSelect && (
+                <Button variant="secondary" className={SOURCE_ACTION} onClick={event => showOrganizationView({ kind: "groups" }, event.currentTarget)}>
+                  {tr("source.manageGroups")}
+                </Button>
+              )}
               {installed.length > 0 && !managing && (checks.batch?.phase === "running" || checks.batch?.phase === "stopping"
                 ? <Button variant="secondary" className={SOURCE_ACTION} disabled={checks.batch.phase === "stopping"} onClick={checks.stop}>
                     {tr("source.stopChecks")}
@@ -831,9 +896,9 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
               clearLabel={tr("common.clearSearch")}
             />
           )}
-          {((state?.sources.length ?? 0) > 0 || !managing) && (
+          {showFilterSelect && (
             <div className="flex items-center flex-wrap gap-2">
-              {!!state?.sources.length && <SourceSelect ref={sourceFilterRef} label={tr("source.filterVideoSources")}
+              <SourceSelect ref={sourceFilterRef} label={tr("source.filterVideoSources")}
                 value={activeFilter} onChange={setSourceFilter} className="flex-1" groups={[
                   { options: [
                     { value: "all", label: tr("common.all") },
@@ -847,8 +912,8 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
                   ...(organization.groups.length ? [{ label: tr("source.customGroups"),
                     options: organization.groups.map(group => ({ value: group.id, label: group.name })),
                   }] : []),
-                ]} />}
-              {!managing && <Button variant="secondary" className="min-h-12 text-[13px] font-medium" onClick={event => showOrganizationView({ kind: "groups" }, event.currentTarget)}>
+                ]} />
+              {!managing && <Button variant="secondary" className={isMobile ? "min-h-12 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium"} onClick={event => showOrganizationView({ kind: "groups" }, event.currentTarget)}>
                 {tr("source.manageGroups")}
               </Button>}
             </div>
@@ -1111,11 +1176,52 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
     </div>
   );
 
+  const removeConfirmDialog = (
+    <ConfirmDialog
+      open={open && !scanOpen && confirmRemoveSource !== null}
+      onClose={() => { if (!actionId) { setConfirmRemoveSource(null); setRemoveError(""); } }}
+      title={tr("source.removeSourceTitle")}
+      body={
+        confirmRemoveSource ? (
+          <>
+            <p className="break-words">{tr("source.removeSourceConfirm", confirmRemoveSource.name)}</p>
+            {confirmRemoveSource.active && (
+              <p className="mt-3 rounded-(--r-sm) bg-danger/10 ring-1 ring-danger/35 px-3 py-2 text-[13px] text-danger leading-relaxed">
+                {tr("source.removeActiveSourceWarning")}
+              </p>
+            )}
+          </>
+        ) : ""
+      }
+      confirmLabel={actionId === `rm:${confirmRemoveSource?.id}` ? tr("account.removing") : tr("common.remove2")}
+      danger
+      busy={Boolean(confirmRemoveSource && actionId === `rm:${confirmRemoveSource.id}`)}
+      error={removeError || null}
+      onConfirm={async () => {
+        if (!confirmRemoveSource) return;
+        const ok = await remove(confirmRemoveSource.id);
+        if (ok) {
+          setConfirmRemoveSource(null);
+          setRemoveError("");
+        }
+      }}
+    />
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {body}
+        {removeConfirmDialog}
+      </>
+    );
+  }
+
   return (
     <>
       {isMobile
         ? <Sheet open={open && !scanOpen} onClose={closePanel} label={panelTitle} avoidNativeKeyboard>{body}</Sheet>
-        : <Modal open={open && !scanOpen} onClose={closePanel} label={panelTitle} width={520}>{body}</Modal>}
+        : <Modal open={open && !scanOpen} onClose={closePanel} label={panelTitle} width={720}>{body}</Modal>}
       {isMobile && (
         <Sheet
           open={open && !scanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
@@ -1147,57 +1253,7 @@ export default function SourceManager({ open, onClose }: { open: boolean; onClos
           )}
         </Sheet>
       )}
-      <Modal
-        open={open && !scanOpen && !!confirmRemoveSource}
-        onClose={() => { if (!sourceActionsBusy) { setConfirmRemoveSource(null); setRemoveError(""); } }}
-        label={tr("source.removeSourceTitle")}
-        width={360}
-      >
-        {confirmRemoveSource && (
-          <div className="p-5">
-            <h2 className="text-[16px] font-bold text-on">{tr("source.removeSourceTitle")}</h2>
-            <p className="mt-2.5 text-[14px] text-mut leading-relaxed break-words">
-              {tr("source.removeSourceConfirm", confirmRemoveSource.name)}
-            </p>
-            {confirmRemoveSource.active && (
-              <p className="mt-3 rounded-(--r-sm) bg-danger/10 ring-1 ring-danger/35 px-3 py-2 text-[13px] text-danger leading-relaxed">
-                {tr("source.removeActiveSourceWarning")}
-              </p>
-            )}
-            {removeError && (
-              <p role="alert" className="mt-3 text-[13px] text-danger break-words">{removeError}</p>
-            )}
-            <div className="mt-5 flex gap-3">
-              <Button
-                variant="secondary"
-                autoFocus
-                disabled={sourceActionsBusy}
-                onClick={() => { setConfirmRemoveSource(null); setRemoveError(""); }}
-                className="flex-1 min-h-11 px-4"
-              >
-                {tr("common.cancel")}
-              </Button>
-              <Button
-                variant="danger"
-                disabled={sourceActionsBusy}
-                aria-busy={actionId === `rm:${confirmRemoveSource.id}`}
-                onClick={() => {
-                  const id = confirmRemoveSource.id;
-                  void remove(id).then((ok) => {
-                    if (ok) {
-                      setConfirmRemoveSource(null);
-                      setRemoveError("");
-                    }
-                  });
-                }}
-                className="flex-1 min-h-11 px-4 font-semibold"
-              >
-                {actionId === `rm:${confirmRemoveSource.id}` ? tr("account.removing") : tr("common.remove2")}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {removeConfirmDialog}
       {isMobile && <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} onSuccess={() => { void load(); }} onSubscription={(p) => { setError(""); setSubscription(p); }} />}
     </>
   );

@@ -1,0 +1,541 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  api,
+  hostOf,
+  type InstalledSourceSummary,
+  type LineItem,
+  type LineState,
+  type SourceStateSnapshot,
+} from "../shared/api/api";
+import { classifyApiError, formatSourceImportError } from "../shared/api/errorFormat";
+import { tr, trDynamic } from "../shared/i18n";
+import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../shared/lib/demoSource";
+import { pickLine, setAutoLine } from "../shared/network/autoLine";
+import { focusElement, useRemoteScope } from "./remote";
+import { TvModal } from "./ui";
+
+export type SourceCardStatus = { text: string; isError?: boolean };
+
+type Props = {
+  active: boolean;
+  isSettingsVisible: () => boolean;
+  allowLines: boolean;
+  busy: boolean;
+  sources: SourceStateSnapshot | null;
+  setSources: (next: SourceStateSnapshot) => void;
+  lines: LineState | null;
+  setLines: (next: LineState | null) => void;
+  auto: boolean;
+  setAuto: (next: boolean) => void;
+  mirrors: LineItem[];
+  mirrorError: string;
+  readMirrors: () => Promise<void>;
+  run: (action: () => Promise<unknown>, success?: string) => Promise<void>;
+  showInfo: (text: string) => void;
+  showError: (text: string) => void;
+  onGoSync: () => void;
+  formatError: (error: unknown, fallback?: string) => string;
+};
+
+export default function SettingsSourcesPanel({
+  active,
+  isSettingsVisible,
+  allowLines,
+  busy,
+  sources,
+  setSources,
+  lines,
+  setLines,
+  auto,
+  setAuto,
+  mirrors,
+  mirrorError,
+  readMirrors,
+  run,
+  showInfo,
+  showError,
+  onGoSync,
+  formatError,
+}: Props) {
+  const [managingSources, setManagingSources] = useState(false);
+  const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string>>(() => new Set());
+  const [batchRemoveConfirm, setBatchRemoveConfirm] = useState(false);
+  const [pendingRemoveSource, setPendingRemoveSource] = useState<InstalledSourceSummary | null>(null);
+  const [sourceStatuses, setSourceStatuses] = useState<Record<string, SourceCardStatus>>({});
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const resetBatchState = () => {
+    setManagingSources(false);
+    setSelectedSourceIds(new Set());
+    setBatchRemoveConfirm(false);
+  };
+
+  useEffect(() => {
+    if (!active) {
+      resetBatchState();
+      setPendingRemoveSource(null);
+    }
+  }, [active]);
+
+  // Reset batch-manage state if the Settings tab or main shell becomes hidden.
+  useEffect(() => {
+    if (!active || !managingSources) return;
+    const checkHidden = () => {
+      if (!isSettingsVisible()) {
+        resetBatchState();
+        setPendingRemoveSource(null);
+      }
+    };
+    checkHidden();
+    const targets: HTMLElement[] = [];
+    let el = panelRef.current?.parentElement ?? null;
+    while (el && el !== document.body) {
+      targets.push(el);
+      el = el.parentElement;
+    }
+    if (!targets.length || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(checkHidden);
+    targets.forEach((node) => observer.observe(node, { attributes: true, attributeFilter: ["hidden"] }));
+    return () => observer.disconnect();
+  }, [active, managingSources, isSettingsVisible]);
+
+  // Pressing Back while in batch-manage mode exits batch mode instead of leaving Settings.
+  useRemoteScope({
+    id: "settings-source-batch",
+    priority: 50,
+    onKey: (key) => {
+      if (
+        key !== "back" ||
+        !active ||
+        !managingSources ||
+        batchRemoveConfirm ||
+        pendingRemoveSource ||
+        !isSettingsVisible()
+      ) {
+        return false;
+      }
+      resetBatchState();
+      requestAnimationFrame(() => {
+        focusElement(document.querySelector<HTMLElement>('[data-tv-focus="src-batch-toggle"]'));
+      });
+      return true;
+    },
+  });
+
+  const setCardStatus = (id: string, status: SourceCardStatus) => {
+    setSourceStatuses((prev) => ({ ...prev, [id]: status }));
+  };
+
+  const clearCardStatuses = (ids: readonly string[]) => {
+    setSourceStatuses((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of ids) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const installedSources = sources?.sources || [];
+  const validSelectedIds = installedSources.filter((s) => selectedSourceIds.has(s.id)).map((s) => s.id);
+  const selectedCount = validSelectedIds.length;
+  const availableLines = [...new Map([...(lines?.fixed || []), ...mirrors].map((line) => [line.url, line])).values()];
+
+  if (!active) return null;
+
+  return (
+    <div ref={panelRef}>
+      <p>
+        {tr(
+          "tv.sourcesInstalledActive",
+          installedSources.length,
+          sources?.activeSourceId
+            ? (installedSources.find((s) => s.id === sources.activeSourceId)?.name || sources.activeSourceId)
+            : tr("common.notSet"),
+        )}
+      </p>
+      <div className="tv-options" data-tv-region={managingSources ? "source-batch-actions" : "source-actions"}>
+        {managingSources ? (
+          <>
+            <button
+              key="sel-all"
+              data-tv-focus="src-sel-all"
+              disabled={busy}
+              onClick={() => setSelectedSourceIds(new Set(installedSources.map((s) => s.id)))}
+            >
+              {tr("common.selectAll")}
+            </button>
+            <button
+              key="sel-inactive"
+              data-tv-focus="src-sel-inactive"
+              disabled={busy}
+              onClick={() => setSelectedSourceIds(new Set(installedSources.filter((s) => !s.active).map((s) => s.id)))}
+            >
+              {tr("source.inactive")}
+            </button>
+            <button
+              key="sel-clear"
+              data-tv-focus="src-sel-clear"
+              disabled={busy}
+              onClick={() => setSelectedSourceIds(new Set())}
+            >
+              {tr("common.clearShort")}
+            </button>
+            <button
+              key="rm-batch"
+              className="tv-danger-btn"
+              data-tv-focus="src-rm-batch"
+              disabled={busy || selectedCount === 0}
+              onClick={() => setBatchRemoveConfirm(true)}
+            >
+              {tr("tv.remove", selectedCount)}
+            </button>
+          </>
+        ) : (
+          <>
+            <button key="go-sync" data-tv-focus="src-go-sync" onClick={onGoSync}>
+              {tr("tv.scanQrToImport")}
+            </button>
+            {!installedSources.some((s) => isDemoOfflineSource(s)) && (
+              <button
+                key="try-demo"
+                data-tv-focus="src-try-demo"
+                disabled={busy}
+                onClick={() => void run(async () => {
+                  await api.sourceImport(buildDemoOfflinePackageJson(), true);
+                  setSources(await api.sourceState());
+                  window.dispatchEvent(new Event("hg:line-changed"));
+                  window.dispatchEvent(new Event("hg:source-changed"));
+                }, tr("source.offlineDemoSourceEnabled"))}
+              >
+                {tr("source.tryOfflineDemoSource")}
+              </button>
+            )}
+          </>
+        )}
+        {(managingSources || installedSources.length >= 2) && (
+          <button
+            key="batch-toggle"
+            data-tv-focus="src-batch-toggle"
+            disabled={busy}
+            onClick={() => {
+              setManagingSources((v) => {
+                if (v) setSelectedSourceIds(new Set());
+                return !v;
+              });
+            }}
+          >
+            {managingSources ? tr("common.done") : tr("common.batchManage")}
+          </button>
+        )}
+      </div>
+
+      <div
+        className="tv-source-list"
+        data-tv-region={managingSources ? "source-batch-list" : undefined}
+        data-tv-columns={managingSources ? "1" : undefined}
+      >
+        {installedSources.map((src) => managingSources ? (
+          <button
+            key={src.id}
+            className="tv-source-pick"
+            role="checkbox"
+            aria-checked={selectedSourceIds.has(src.id)}
+            data-tv-focus={`src-pick-${src.id}`}
+            disabled={busy}
+            onClick={() => setSelectedSourceIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(src.id)) next.delete(src.id);
+              else next.add(src.id);
+              return next;
+            })}
+          >
+            <span className="tv-source-name">{src.name}</span>
+            <span className="tv-source-meta">v{src.version}{src.active ? ` · ${tr("common.active")}` : ""}</span>
+          </button>
+        ) : (() => {
+          const cardStatus = sourceStatuses[src.id];
+          return (
+            <div key={src.id} className={`tv-source-card${src.active ? " is-active" : ""}`}>
+              <div className="tv-source-head">
+                <span className="tv-source-name">{src.name}</span>
+                <span className="tv-source-ver">v{src.version}</span>
+                {isDemoOfflineSource(src) && <span className="tv-badge">{tr("common.demo")}</span>}
+                {src.active && <span className="tv-badge">{tr("common.active")}</span>}
+              </div>
+              <div className="tv-source-actions-row" data-tv-region={`source-row-${src.id}`}>
+                {src.active ? (
+                  <button
+                    data-tv-focus={`src-off-${src.id}`}
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      setSources(await api.sourceActivate(null));
+                      window.dispatchEvent(new Event("hg:line-changed"));
+                      window.dispatchEvent(new Event("hg:source-changed"));
+                    }, tr("source.disabled"))}
+                  >
+                    {tr("common.disable")}
+                  </button>
+                ) : (
+                  <button
+                    data-tv-focus={`src-act-${src.id}`}
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      setSources(await api.sourceActivate(src.id));
+                      window.dispatchEvent(new Event("hg:line-changed"));
+                      window.dispatchEvent(new Event("hg:source-changed"));
+                    }, tr("tv.enabled", src.name))}
+                  >
+                    {tr("common.enable")}
+                  </button>
+                )}
+                <button
+                  data-tv-focus={`src-test-${src.id}`}
+                  disabled={busy}
+                  onClick={() => void run(async () => {
+                    try {
+                      const r = await api.sourceTest(src.id);
+                      const text = r.ok
+                        ? tr("source.okMsItems", r.ms, r.itemCount)
+                        : tr("tv.testFailed", r.error ? classifyApiError(r.error).message : tr("common.failed"));
+                      setCardStatus(src.id, { text, isError: !r.ok });
+                      if (r.ok) showInfo(text);
+                      else showError(text);
+                    } catch (e) {
+                      const text = tr("tv.testFailed", formatError(e));
+                      setCardStatus(src.id, { text, isError: true });
+                      showError(text);
+                    }
+                  }, "")}
+                >
+                  {tr("source.test")}
+                </button>
+                {src.updateUrls.length > 0 && (
+                  <button
+                    data-tv-focus={`src-upd-${src.id}`}
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      try {
+                        const r = await api.sourceCheckUpdate(src.id);
+                        setSources(await api.sourceState());
+                        if (r.updated) {
+                          window.dispatchEvent(new Event("hg:line-changed"));
+                          window.dispatchEvent(new Event("hg:source-changed"));
+                        }
+                        const text = r.updated
+                          ? tr("source.updatedToV", r.toVersion)
+                          : tr("source.upToDateV", r.fromVersion);
+                        setCardStatus(src.id, { text, isError: false });
+                        showInfo(text);
+                      } catch (e) {
+                        const rawMsg = formatSourceImportError(e).message.replace(/^Error:\s*/i, "").trim();
+                        const text = rawMsg ? trDynamic(rawMsg) : tr("common.failed");
+                        setCardStatus(src.id, { text, isError: true });
+                        showError(text);
+                      }
+                    }, "")}
+                  >
+                    {tr("i18n.update")}
+                  </button>
+                )}
+                {src.previousVersion && (
+                  <button
+                    data-tv-focus={`src-rb-${src.id}`}
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      const r = await api.sourceRollback(src.id);
+                      setSources(await api.sourceState());
+                      window.dispatchEvent(new Event("hg:line-changed"));
+                      window.dispatchEvent(new Event("hg:source-changed"));
+                      const text = tr("source.rolledBackToV", r.version);
+                      setCardStatus(src.id, { text, isError: false });
+                      showInfo(text);
+                    }, "")}
+                  >
+                    {tr("source.rollback")}
+                  </button>
+                )}
+                <button
+                  className="tv-danger-btn"
+                  data-tv-focus={`src-rm-${src.id}`}
+                  disabled={busy}
+                  onClick={() => setPendingRemoveSource(src)}
+                >
+                  {tr("common.remove")}
+                </button>
+              </div>
+              {cardStatus && (
+                <p
+                  className={`tv-source-card-status${cardStatus.isError ? " is-error" : ""}`}
+                  role={cardStatus.isError ? "alert" : "status"}
+                >
+                  {cardStatus.text}
+                </p>
+              )}
+            </div>
+          );
+        })())}
+      </div>
+
+      {allowLines && (
+        <>
+          <h3 id="tv-lines-label">{tr("network.line")}</h3>
+          <p>{tr("network.current", lines ? (hostOf(lines.base) || tr("common.notSet")) : tr("tv.loading2"))}</p>
+          <div className="tv-options tv-settings-stack-gap" data-tv-region="line-controls">
+            <button
+              disabled={busy}
+              role="switch"
+              aria-checked={auto}
+              data-tv-focus="auto-line"
+              onClick={() => void run(async () => {
+                await setAutoLine(!auto);
+                setAuto(!auto);
+              })}
+            >
+              {auto ? tr("tv.autoLineSelectionOn") : tr("tv.autoLineSelectionOff")}
+            </button>
+            <button
+              data-tv-focus="pick-line"
+              disabled={busy || !auto}
+              onClick={() => void run(async () => {
+                await pickLine("tv-settings", true);
+                setLines(await api.lineState());
+              })}
+            >
+              {tr("tv.recheckAvailableLines")}
+            </button>
+            <button
+              data-tv-focus="refresh-mirrors"
+              disabled={busy}
+              onClick={() => void run(readMirrors, tr("tv.mirrorLinesUpdated"))}
+            >
+              {tr("tv.refreshMirrorLines")}
+            </button>
+          </div>
+          {mirrorError && <p role="alert" className="tv-lan-error">{mirrorError}</p>}
+          {availableLines.length > 0 && (
+            <div role="radiogroup" aria-labelledby="tv-lines-label" data-tv-region="line-options" data-tv-columns="1">
+              {availableLines.map((line) => (
+                <button
+                  key={line.url}
+                  data-tv-focus={`line-${line.url}`}
+                  role="radio"
+                  aria-checked={lines?.base === line.url}
+                  disabled={busy}
+                  onClick={() => void run(async () => {
+                    await setAutoLine(false);
+                    setAuto(false);
+                    await api.lineSet(line.url);
+                    window.dispatchEvent(new Event("hg:line-changed"));
+                    setLines(await api.lineState());
+                  })}
+                >
+                  {line.name || hostOf(line.url)}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {pendingRemoveSource && (
+        <TvModal
+          id="tv-remove-source-confirm"
+          title={tr("tv.confirmRemoveSourceTitle", pendingRemoveSource.name)}
+          hideClose
+          compact
+          onClose={() => { if (!busy) setPendingRemoveSource(null); }}
+        >
+          <p>{tr("tv.confirmRemoveSourceBody")}</p>
+          <div className="tv-options" data-tv-region="remove-source-confirm">
+            <button
+              data-tv-initial=""
+              data-tv-focus="remove-source-cancel"
+              disabled={busy}
+              onClick={() => setPendingRemoveSource(null)}
+            >
+              {tr("common.cancel")}
+            </button>
+            <button
+              className="tv-danger-btn"
+              data-tv-focus="remove-source-ok"
+              disabled={busy}
+              onClick={() => {
+                const target = pendingRemoveSource;
+                void run(async () => {
+                  let next: SourceStateSnapshot;
+                  try {
+                    next = await api.sourceRemove(target.id);
+                  } catch (e) {
+                    setPendingRemoveSource(null);
+                    throw e;
+                  }
+                  setSources(next);
+                  clearCardStatuses([target.id]);
+                  setPendingRemoveSource(null);
+                  window.dispatchEvent(new Event("hg:line-changed"));
+                  window.dispatchEvent(new Event("hg:source-changed"));
+                }, tr("common.removed"));
+              }}
+            >
+              {tr("common.remove2")}
+            </button>
+          </div>
+        </TvModal>
+      )}
+
+      {batchRemoveConfirm && (
+        <TvModal
+          id="tv-batch-remove-sources"
+          title={tr("tv.removeVideoSources", selectedCount)}
+          hideClose
+          compact
+          onClose={() => { if (!busy) setBatchRemoveConfirm(false); }}
+        >
+          <p>{tr("tv.selectedSourcesWillBeUninstalledFrom")}</p>
+          <div className="tv-options" data-tv-region="batch-remove-confirm">
+            <button
+              data-tv-initial=""
+              data-tv-focus="batch-remove-cancel"
+              disabled={busy}
+              onClick={() => setBatchRemoveConfirm(false)}
+            >
+              {tr("common.cancel")}
+            </button>
+            <button
+              className="tv-danger-btn"
+              data-tv-focus="batch-remove-ok"
+              disabled={busy}
+              onClick={() => void run(async () => {
+                const ids = (sources?.sources || []).filter((s) => selectedSourceIds.has(s.id)).map((s) => s.id);
+                if (!ids.length) {
+                  setBatchRemoveConfirm(false);
+                  return;
+                }
+                let next: SourceStateSnapshot;
+                try {
+                  next = await api.sourceRemoveMany(ids);
+                } catch (e) {
+                  setBatchRemoveConfirm(false);
+                  throw e;
+                }
+                setSources(next);
+                clearCardStatuses(ids);
+                resetBatchState();
+                window.dispatchEvent(new Event("hg:line-changed"));
+                window.dispatchEvent(new Event("hg:source-changed"));
+                showInfo(tr("source.removedVideoSources", ids.length));
+              }, "")}
+            >
+              {tr("common.remove2")}
+            </button>
+          </div>
+        </TvModal>
+      )}
+    </div>
+  );
+}

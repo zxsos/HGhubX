@@ -1106,7 +1106,7 @@ async function ambientGlowChecks(page) {
     await page.getByRole("button", { name: "诊断设置", exact: true }).click();
     const settings = page.locator(".ios-settings-page");
     await settings.waitFor({ state: "visible" });
-    await settings.getByRole("button", { name: "播放设置", exact: true }).click();
+    await settings.locator("#settings-title-playback").click();
     await page.waitForFunction(() => {
       const panel = document.querySelector("#settings-playback");
       return panel && !panel.querySelector("[hidden]");
@@ -1288,10 +1288,18 @@ async function seekChecks(page, legacy) {
   await clickProgress(page, .1);
   assert.equal((await getLogs(page)).length, 0, "Default-off must not record seeks");
   await page.getByRole("button", { name: "诊断设置", exact: true }).click();
-  const diagnostics = page.getByRole("button", { name: "诊断与日志设置", exact: true });
-  assert.equal(await diagnostics.getAttribute("aria-expanded"), "false");
-  await diagnostics.click();
-  assert.equal(await diagnostics.getAttribute("aria-expanded"), "true");
+  const diagnostics = page.locator("#settings-title-diagnostics");
+  await diagnostics.waitFor();
+  const diagExpanded = await diagnostics.getAttribute("aria-expanded");
+  if (diagExpanded !== null) {
+    assert.equal(diagExpanded, "false");
+    await diagnostics.click();
+    assert.equal(await diagnostics.getAttribute("aria-expanded"), "true");
+  } else {
+    assert.notEqual(await diagnostics.getAttribute("aria-current"), "location");
+    await diagnostics.click();
+    assert.equal(await diagnostics.getAttribute("aria-current"), "location");
+  }
   await page.getByRole("switch", { name: "播放诊断日志", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="播放诊断日志"]').getAttribute("aria-checked") === "true");
   await page.getByRole("button", { name: "诊断设置", exact: true }).click();

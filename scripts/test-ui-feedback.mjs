@@ -44,14 +44,15 @@ try {
   await page.goto(`${origin}tests/ui-feedback.html`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.uiFeedbackProbe && document.querySelector(".ios-page > .shrink-0") && document.querySelector(".ios-page > .scroll-y"));
 
-  // ---- 契约 2：宽屏限宽居中 ----
+  // ---- 契约 2：宽屏通栏滚动体 + 对称居中内容上限 1720 ----
   const measure = () => page.evaluate(() => {
     const page = document.querySelector(".ios-page");
     const head = document.querySelector(".ios-page > .shrink-0");
     const body = document.querySelector(".ios-page > .scroll-y");
     const r = el => {
       const b = el.getBoundingClientRect(), s = getComputedStyle(el);
-      return { width: b.width, left: b.left, right: b.right, paddingLeft: parseFloat(s.paddingLeft), paddingRight: parseFloat(s.paddingRight) };
+      const paddingLeft = parseFloat(s.paddingLeft), paddingRight = parseFloat(s.paddingRight);
+      return { width: b.width, left: b.left, right: b.right, paddingLeft, paddingRight, contentWidth: b.width - paddingLeft - paddingRight };
     };
     return { viewport: window.innerWidth, page: r(page), head: r(head), body: r(body) };
   });
@@ -64,19 +65,27 @@ try {
   };
   await settle();
   report.geometry = { wide: [], narrow: [] };
-  for (const [width, height] of [[768, 1024], [1024, 768], [1280, 900]]) {
+  for (const [width, height] of [[768, 1024], [1024, 768], [1280, 900], [1920, 1080]]) {
     await page.setViewportSize({ width, height });
     const wide = await measure();
     report.geometry.wide.push(wide);
     for (const part of [wide.head, wide.body]) {
-      assert.ok(part.width < wide.viewport - 1, `宽屏应限宽：width=${part.width} viewport=${wide.viewport}`);
-      assert.ok(part.width <= 960 + 0.5, `宽屏上限 960：width=${part.width}`);
-      const leftGap = part.left - wide.page.left;
-      const rightGap = wide.page.right - part.right;
-      assert.ok(leftGap > 1, `宽屏应有左留白：leftGap=${leftGap}`);
-      assert.ok(Math.abs(leftGap - rightGap) <= 1, `宽屏留白应对称：left=${leftGap} right=${rightGap}`);
+      assert.ok(Math.abs(part.width - wide.viewport) <= 1, `宽屏滚动/头栏应通栏贴边：width=${part.width} viewport=${wide.viewport}`);
+      assert.ok(Math.abs(part.left - wide.page.left) <= 1, `宽屏滚动/头栏应贴左：left=${part.left}`);
+      assert.ok(part.paddingLeft >= 17.5 && part.paddingRight >= 17.5, `宽屏应保留左右安全留白：left=${part.paddingLeft} right=${part.paddingRight}`);
+      assert.ok(Math.abs(part.paddingLeft - part.paddingRight) <= 1, `宽屏留白应对称：left=${part.paddingLeft} right=${part.paddingRight}`);
+      assert.ok(part.contentWidth <= 1720 + 0.5, `宽屏内容上限 1720：contentWidth=${part.contentWidth}`);
+      if (width > 1784) {
+        assert.ok(part.paddingLeft > 32, `超宽屏留白应随上限对称扩张：paddingLeft=${part.paddingLeft}`);
+      }
     }
-    assert.ok(Math.abs(wide.head.width - wide.body.width) <= 1 && Math.abs(wide.head.left - wide.body.left) <= 1, "头栏与滚动体应等宽对齐");
+    assert.ok(
+      Math.abs(wide.head.width - wide.body.width) <= 1
+        && Math.abs(wide.head.left - wide.body.left) <= 1
+        && Math.abs(wide.head.paddingLeft - wide.body.paddingLeft) <= 1
+        && Math.abs(wide.head.paddingRight - wide.body.paddingRight) <= 1,
+      "头栏与滚动体应等宽且内边距对齐",
+    );
   }
   await page.screenshot({ path: join(output, "wide.png") });
   report.passed.push("wide-centering");
@@ -204,27 +213,23 @@ try {
 
   await page.waitForFunction(() => document.querySelectorAll(".a-toast").length === 0);
   await page.evaluate(() => { window.__FAVORITE_VIDEO_CALLS__ = []; });
-  const pullOnce = async () => {
-    const region = page.locator("[data-favorite-refresh-region]");
-    const box = await region.boundingBox();
-    assert.ok(box, "favorite refresh region should be visible");
-    const x = box.x + box.width / 2;
-    const y = box.y + 18;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    for (let step = 1; step <= 10; step++) await page.mouse.move(x, y + step * 18);
-    await page.mouse.up();
-    await page.waitForTimeout(350);
-    await page.waitForFunction(() => !document.querySelector("[data-favorite-pull-indicator]"));
+  const refreshOnce = async () => {
+    const refreshBtn = page.locator("[data-favorite-refresh-button]");
+    await refreshBtn.waitFor({ state: "visible" });
+    await refreshBtn.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector("[data-favorite-refresh-button]");
+      return Boolean(el) && !el.hasAttribute("disabled") && el.getAttribute("aria-busy") !== "true";
+    });
   };
-  await pullOnce();
+  await refreshOnce();
   await page.waitForFunction(() => document.querySelectorAll(".a-toast").length === 1);
-  await pullOnce();
-  await pullOnce();
+  await refreshOnce();
+  await refreshOnce();
   await page.waitForTimeout(200);
-  assert.equal(await toastCount(), 1, "three consecutive pulls should keep one favorite-refresh toast");
+  assert.equal(await toastCount(), 1, "three consecutive refreshes should keep one favorite-refresh toast");
   assert.equal(await page.evaluate(() => window.__FAVORITE_VIDEO_CALLS__.length), 18,
-    "three consecutive pulls should each revalidate all six favorites");
+    "three consecutive refreshes should each revalidate all six favorites");
   const favoriteToast = await page.evaluate(() => {
     const list = window.uiFeedbackProbe.toasts();
     return { count: list.length, tag: list[0]?.tag, msg: list[0]?.msg, text: document.querySelector(".a-toast")?.textContent ?? "" };

@@ -54,6 +54,7 @@ const AuthorsPage = lazy(() => import("../features/authors/AuthorsPage").then(mo
 const TagPage = lazy(() => import("../features/discover/Discover").then(module => ({ default: module.TagPage })));
 const FollowingPage = lazy(() => import("../features/account/User").then(module => ({ default: module.FollowingPage })));
 const UserPage = lazy(() => import("../features/account/User").then(module => ({ default: module.UserPage })));
+const KeyboardShortcutsModal = lazy(() => import("../features/feed/KeyboardShortcutsModal"));
 
 function PageLoading() {
   return <div className="absolute inset-0 grid place-items-center bg-bg"><Loader label={tr("app.loadingPage")} /></div>;
@@ -74,8 +75,11 @@ function OverlayLoading({ label }: { label: string }) {
   );
 }
 
-const SELECTABLE_TEXT = 'input, textarea, [contenteditable="true"], .select-text, .article-body';
-const isSelectableText = (target: EventTarget | null) => target instanceof Element && !!target.closest(SELECTABLE_TEXT);
+const SELECTABLE_TEXT = 'input, textarea, [contenteditable="true"], [contenteditable=""], .select-text, .article-body';
+const isSelectableText = (target: EventTarget | null) => {
+  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  return Boolean(el?.closest(SELECTABLE_TEXT));
+};
 
 function useAvailableTabs(): readonly Tab[] {
   const { capabilities, activeSource } = useStore();
@@ -976,8 +980,10 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { stack, pop, loginOpen, setLoginOpen, tab, setTab, platform, fs, setFs, setTheater, clean, locked, activeSource } = useStore();
+  const { stack, pop, loginOpen, setLoginOpen, setTab, openRootPage, platform, fs, setFs, setTheater, clean, locked, activeSource, capabilities } = useStore();
   const availableTabs = useAvailableTabs();
+  const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
+  const topStackKind = stack[stack.length - 1]?.kind;
   const mainRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(true);
 
@@ -992,9 +998,9 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
 
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
-        if (e.key === "Escape") t.blur();
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) {
+        if (e.key === "Escape" && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) t.blur();
         return;
       }
       if (loginOpen) { if (e.key === "Escape") setLoginOpen(false); return; }
@@ -1007,16 +1013,30 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
         if (theater) { setTheater(false); return; }
         return;
       }
-      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
+      if (sourceOverlayOpen || t?.closest?.('[role="dialog"], [role="menu"]')) return;
       if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search"); return; }
       if (["1", "2", "3", "4"].includes(e.key) && !e.repeat) {
-        const next = availableTabs[Number(e.key) - 1];
-        if (next) setTab(next);
+        if (stack.length > 0 && topStackKind === "feed") return;
+        const targets: (() => void)[] = [];
+        if (capabilities.home) targets.push(() => setTab("home"));
+        if (canCategory) targets.push(() => setTab("category"));
+        targets.push(() => setTab("profile"));
+        if (capabilities.catalog.rankings) {
+          targets.push(() => { if (stack[0]?.kind !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); });
+        } else {
+          targets.push(() => { if (stack[0]?.kind !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); });
+        }
+        const action = targets[Number(e.key) - 1];
+        if (action) {
+          e.preventDefault();
+          action();
+        }
       }
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [stack.length, pop, setTab, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs]);
+  }, [stack, topStackKind, pop, setTab, openRootPage, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs, capabilities.home, capabilities.catalog.rankings, canCategory]);
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
@@ -1103,6 +1123,8 @@ export default function App() {
   const [sourceManagerVisited, setSourceManagerVisited] = useState(false);
   const [linePickerVisited, setLinePickerVisited] = useState(false);
   const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsVisited, setShortcutsVisited] = useState(false);
   const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
   const linePickerOpen = capabilities.lines && quickOverlay === "line";
   const proxySettingsOpen = quickOverlay === "proxy";
@@ -1110,7 +1132,7 @@ export default function App() {
     if (!sourceSwitchAvailable) return;
     requestOpenSourceSwitcher();
   }, [sourceSwitchAvailable]);
-  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen;
+  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen;
 
   useEffect(() => {
     if (sourceSwitcherOpen) setSourceSwitcherVisited(true);
@@ -1126,7 +1148,8 @@ export default function App() {
 
   useEffect(() => {
     if (quickOverlay !== null && sourceManagerOpen) setSourceManagerOpen(false);
-  }, [quickOverlay, sourceManagerOpen]);
+    if (quickOverlay !== null && shortcutsOpen) setShortcutsOpen(false);
+  }, [quickOverlay, sourceManagerOpen, shortcutsOpen]);
 
   useEffect(() => {
     if (!sourceSwitchAvailable) return;
@@ -1145,14 +1168,45 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [sourceSwitchAvailable, sourceSwitcherOpen, loginOpen, sourceManagerOpen]);
 
+  useEffect(() => {
+    if (isMobile) return undefined;
+    const onOpenShortcuts = () => {
+      if (!shortcutsOpen && document.querySelector(".shortcuts-modal")) return;
+      setShortcutsVisited(true);
+      setShortcutsOpen(true);
+    };
+    const onQuestionKey = (e: KeyboardEvent) => {
+      if (e.key !== "?" || e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      if (loginOpen || rootOverlayOpen || target?.closest?.('[role="dialog"], [role="menu"]')) return;
+      for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')) {
+        if (dialog.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+        if (dialog.getAttribute("aria-hidden") === "true") continue;
+        return;
+      }
+      e.preventDefault();
+      setShortcutsVisited(true);
+      setShortcutsOpen(true);
+    };
+    window.addEventListener("hg:open-shortcuts", onOpenShortcuts);
+    window.addEventListener("keydown", onQuestionKey);
+    return () => {
+      window.removeEventListener("hg:open-shortcuts", onOpenShortcuts);
+      window.removeEventListener("keydown", onQuestionKey);
+    };
+  }, [shortcutsOpen, loginOpen, rootOverlayOpen]);
+
   const updateDialogOpen = useAppUpdateDialog() !== null;
-  const topStackKind = stack[stack.length - 1]?.kind;
+  const topStack = stack[stack.length - 1];
+  const topStackKind = topStack?.kind;
   const updatePromptSuppressed =
     fs || clean || locked || loginOpen || rootOverlayOpen || topStackKind === "settings";
   const langBarSuppressed =
     isMobile ||
     updatePromptSuppressed ||
     updateDialogOpen ||
+    (tab === "home" && stack.length === 0) ||
     topStackKind === "feed" ||
     topStackKind === "post";
   const toastBottomOffset =
@@ -1200,7 +1254,7 @@ export default function App() {
   const backRef = useRef<() => void>(() => {});
   backRef.current = () => {
     if (runBack()) return;                                  // 最上层弹窗/播放器面板
-    if (rootOverlayOpen) { closeQuickOverlay(); setSourceManagerOpen(false); return; }
+    if (rootOverlayOpen) { closeQuickOverlay(); setSourceManagerOpen(false); setShortcutsOpen(false); return; }
     if (fs) { setFs(false); return; }                        // 沉浸全屏
     if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; }
     if (loginOpen) { setLoginOpen(false); return; }
@@ -1260,6 +1314,22 @@ export default function App() {
       {(proxySettingsVisited || proxySettingsOpen) && (
         <Suspense fallback={proxySettingsOpen ? <OverlayLoading label={tr("app.proxySettings")} /> : null}>
           <ProxySettingsOverlay open={proxySettingsOpen} onClose={closeQuickOverlay} />
+        </Suspense>
+      )}
+      {!isMobile && (shortcutsVisited || shortcutsOpen) && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+            isDesktop
+            mode={topStackKind === "feed" ? "context" : (tab === "home" && stack.length === 0) ? "home" : "global"}
+            kind={topStack?.kind === "feed" ? (topStack.feedKind || "video") : "video"}
+            hasVideoUrl
+            canPlay={capabilities.playback.hls || capabilities.playback.mp4}
+            canSearch={capabilities.search}
+            canComments={capabilities.detail.comments}
+            canEpisodes={capabilities.detail.episodes}
+          />
         </Suspense>
       )}
       <ToastHost bottomOffset={toastBottomOffset} />

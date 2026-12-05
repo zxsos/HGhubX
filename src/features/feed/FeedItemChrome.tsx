@@ -46,9 +46,10 @@ type Props = {
   duration: number;
   meta: FeedMeta;
   post?: Post;
-  hevcUrl: string;
-  preferHevc: boolean;
-  setPreferHevc: (v: boolean) => void;
+  hevcUrl?: string;
+  preferHevc?: boolean;
+  setPreferHevc?: (v: boolean) => void;
+  desktopScrubbing?: boolean;
   landscapeVideo: boolean;
   capsuleOn: boolean;
   zoom: { s: number; x: number; y: number; g: boolean };
@@ -88,19 +89,19 @@ type Props = {
   onBarMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onBarUp: (e: ReactPointerEvent<HTMLDivElement>, cancelled?: boolean) => void;
   onRetryStream: () => void;
-  toast: (msg: string, icon?: Toast["icon"]) => void;
+  toast?: (msg: string, icon?: Toast["icon"]) => void;
   topTools?: ReactNode;
 };
 
 export default function FeedItemChrome({
   isActive, isDesktop, fs, clean, controlsLocked, idle, rotated, mode, kind, title, index, effectiveLength, bottomInset,
-  curEp, duration, meta, post, hevcUrl, preferHevc, setPreferHevc,
+  curEp, duration, meta, post, desktopScrubbing = false,
   landscapeVideo, capsuleOn, zoom, setZoom,
   liked, collected, likePending, collectPending, heartBurst, likeCount, collectCount,
   paused, onTogglePlay, waiting, err, scrub, barRef, barPct, playbackClock,
   onBack, enterFs, stepDir, canStep, onLike, onFav, setPanel, openTag, openTagMenu, onOpenAuthor,
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
-  onBarDown, onBarMove, onBarUp, onRetryStream, toast, topTools,
+  onBarDown, onBarMove, onBarUp, onRetryStream, topTools,
 }: Props) {
   const { capabilities, hiddenPlaybackButtons, push } = useStore();
   const isHidden = (button: PlaybackButton) => !isDesktop
@@ -140,7 +141,7 @@ export default function FeedItemChrome({
       {!fs && !clean && mode === "context" ? (
         isDesktop ? (
           <div className="desktop-context-header">
-            <Button onClick={onBack} aria-label={tr("common.back")}><IBack size={17} /></Button>
+            <Button onClick={onBack} aria-label={tr("common.back")} title={tr("common.back")}><IBack size={17} /></Button>
             <span>{title}</span>
             <small>{index + 1} / {effectiveLength}</small>
           </div>
@@ -224,16 +225,16 @@ export default function FeedItemChrome({
       {!fs && !clean && isDesktop && (
         <div className="absolute z-20 flex flex-col items-center desktop-social">
           <div className="desktop-browse-inline">
-            <Button onClick={() => stepDir(-1)} disabled={!canStep(-1)} aria-label={tr("feed.previous")} title={tr("feed.previous2")}>
+            <Button onClick={() => stepDir(-1)} disabled={!canStep(-1)} aria-label={tr("feed.previous")} data-tooltip={tr("feed.previous2")}>
               <IChevronUp size={19} strokeWidth={1.8} />
             </Button>
-            <Button onClick={() => stepDir(1)} disabled={!canStep(1)} aria-label={tr("feed.next")} title={tr("feed.next2")}>
+            <Button onClick={() => stepDir(1)} disabled={!canStep(1)} aria-label={tr("feed.next")} data-tooltip={tr("feed.next2")}>
               <IChevronDown size={19} strokeWidth={1.8} />
             </Button>
             <small>{String(index + 1).padStart(2, "0")} / {String(effectiveLength).padStart(2, "0")}</small>
           </div>
 
-          <Button onClick={() => void onLike()} disabled={likePending} aria-busy={likePending} aria-label={tr("common.likes")} className="flex flex-col items-center gap-1 pressable" aria-pressed={liked}>
+          <Button onClick={() => void onLike()} disabled={likePending} aria-busy={likePending} aria-label={tr("common.likes")} data-tooltip={`${tr("common.likes")} L`} className="flex flex-col items-center gap-1 pressable" aria-pressed={liked}>
             <span key={heartBurst} className={heartBurst ? "a-pop" : ""}>
               {liked ? <IHeartF size={30} className="text-neon" /> : <IHeart size={30} className="text-white tsh" />}
             </span>
@@ -241,19 +242,19 @@ export default function FeedItemChrome({
           </Button>
 
           {capabilities.detail.comments && (
-            <Button onClick={() => setPanel("comments")} aria-label={tr("feed.commentsWithValue", fmt(meta.comment))} className="flex flex-col items-center gap-1 pressable">
+            <Button onClick={() => setPanel("comments")} aria-label={tr("feed.commentsWithValue", fmt(meta.comment))} data-tooltip={`${tr("common.comments")} C`} className="flex flex-col items-center gap-1 pressable">
               <IComment size={27} className="text-white tsh" />
               <span className="text-[12px] text-white/90 tabular-nums">{fmt(meta.comment)}</span>
             </Button>
           )}
 
-          <Button onClick={() => void onFav()} disabled={collectPending} aria-busy={collectPending} aria-label={tr("common.favorites")} className="flex flex-col items-center gap-1 pressable" aria-pressed={collected}>
+          <Button onClick={() => void onFav()} disabled={collectPending} aria-busy={collectPending} aria-label={tr("common.favorites")} data-tooltip={`${tr("common.favorites")} S`} className="flex flex-col items-center gap-1 pressable" aria-pressed={collected}>
             {collected ? <IStarF size={27} className="hg-gold" /> : <IStar size={27} className="hg-ink hg-ov-shadow" />}
             <span className="text-[12px] text-white/90 tabular-nums">{fmt(collectCount)}</span>
           </Button>
 
           {kind === "video" && capabilities.detail.episodes && (
-            <Button onClick={() => setPanel("episodes")} aria-label={tr("common.episodes")} className="flex flex-col items-center gap-1 pressable">
+            <Button onClick={() => setPanel("episodes")} aria-label={tr("common.episodes")} data-tooltip={`${tr("common.episodes")} E`} className="flex flex-col items-center gap-1 pressable">
               <IList size={26} className="text-white tsh" />
               <span className="text-[12px] text-white/90">{tr("common.episodes")}</span>
             </Button>
@@ -265,7 +266,7 @@ export default function FeedItemChrome({
       {!fs && !clean && isDesktop && (
         <>
           <div className="desktop-feed-bottom-scrim" aria-hidden="true" />
-          <div className="desktop-video-meta">
+          <div className="desktop-video-meta" data-scrubbing={desktopScrubbing ? "true" : undefined}>
             <div className="flex items-center gap-2 min-w-0">
               {!!meta.author && (canOpenAuthor ? (
                 <Button type="button" onClick={handleOpenAuthor} aria-label={tr("account.openSProfile", meta.author)}
@@ -285,13 +286,6 @@ export default function FeedItemChrome({
                 <span className="shrink-0 px-1.5 py-px rounded-md text-[12px] font-bold text-white"
                   style={{ background: "rgba(255,255,255,.16)" }}>{tr("feed.epWithValue", curEp, episodes.length)}</span>
               ))}
-              {hevcUrl && (
-                <Button type="button" aria-pressed={preferHevc}
-                  onClick={() => { setPreferHevc(!preferHevc); toast(preferHevc ? tr("feed.switchedBackToStandardQuality") : tr("feed.switchedToHdHevc"), "ok"); }}
-                  className={`shrink-0 min-h-0 h-[18px] px-1.5 rounded-md text-[12px] font-bold flex items-center pressable transition-colors ${preferHevc ? "bg-white text-[#191919]" : "text-white border border-white/30"}`}>
-                  {preferHevc ? "HD" : tr("feed.sd")}
-                </Button>
-              )}
               {!!meta.score && (
                 <span className="shrink-0 text-[12px] font-bold hg-gold hg-ov-shadow">{tr("feed.pts", meta.score.toFixed(1))}</span>
               )}
@@ -301,7 +295,7 @@ export default function FeedItemChrome({
 
             {meta.desc && <p className="mt-1 text-[12px] leading-relaxed hg-ink-4 clamp-1">{meta.desc}</p>}
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button aria-label={tr("feed.videoDetails")} onClick={() => setPanel("detail")} className="desktop-detail-chip min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1">{tr("feed.detailsAndTags")}<IChevR size={13} />
+              <Button aria-label={tr("feed.videoDetails")} data-tooltip={`${tr("feed.details")} D`} onClick={() => setPanel("detail")} className="desktop-detail-chip min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1">{tr("feed.detailsAndTags")}<IChevR size={13} />
               </Button>
             </div>
           </div>

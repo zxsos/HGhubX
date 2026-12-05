@@ -2,28 +2,36 @@ import { useSyncExternalStore } from "react";
 import { api } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { N_ } from "../../shared/i18n";
+import { blockReason } from "../../shared/model/contentPreferences";
 import type { TvContent } from "../model";
 import type { CatalogCheckpoint, CatalogQuery, CatalogStatus, SearchPreferences, WorkerCommand, WorkerResponse } from "./protocol";
 import CatalogWorker from "./index.worker?worker";
 
 const DAY = 24 * 60 * 60 * 1000;
-export type CatalogChannelOptions = { videos?: boolean; posts?: boolean };
+export type CatalogChannelOptions = { videos?: boolean; posts?: boolean; search?: boolean };
 const statuses = new Map<string, CatalogStatus>();
-const originOptions = new Map<string, { videos: boolean; posts: boolean }>();
+const originOptions = new Map<string, { videos: boolean; posts: boolean; search: boolean }>();
 const listeners = new Set<() => void>();
 const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 let worker: Worker | undefined, requestId = 0, source = "", generation = 0;
 let paused = false, running = false, initialized = false, timer: ReturnType<typeof setTimeout> | undefined;
 let lastInteraction = Date.now();
+
 function optionsFor(origin: string) {
-  return originOptions.get(origin) ?? { videos: true, posts: true };
+  return originOptions.get(origin) ?? { videos: true, posts: true, search: true };
 }
 function applyChannelOptions(origin: string, opts?: CatalogChannelOptions) {
   if (!opts) return;
-  originOptions.set(origin, { videos: opts.videos !== false, posts: opts.posts !== false });
+  originOptions.set(origin, {
+    videos: opts.videos !== false,
+    posts: opts.posts !== false,
+    search: opts.search !== false,
+  });
 }
-const empty = (origin: string): CatalogStatus => ({ source: origin, channels: [], count: 0, complete: false, updatedAt: 0,
-  startedAt: 0, error: "", syncing: false, paused, initialized: false });
+const empty = (origin: string): CatalogStatus => ({
+  source: origin, channels: [], count: 0, complete: false, updatedAt: 0,
+  startedAt: 0, error: "", syncing: false, paused, initialized: false,
+});
 function snapshot(origin: string) {
   if (!statuses.has(origin)) statuses.set(origin, empty(origin));
   return statuses.get(origin)!;
@@ -63,8 +71,10 @@ function activate(origin: string) {
 }
 function checkpoint(origin: string): CatalogCheckpoint {
   const value = snapshot(origin);
-  return { source: origin, channels: value.channels, count: value.count, complete: value.complete,
-    updatedAt: value.updatedAt, startedAt: value.startedAt, error: value.error };
+  return {
+    source: origin, channels: value.channels, count: value.count, complete: value.complete,
+    updatedAt: value.updatedAt, startedAt: value.startedAt, error: value.error,
+  };
 }
 function fresh(origin: string): CatalogCheckpoint {
   const opts = optionsFor(origin);
@@ -141,6 +151,7 @@ function installLifecycle() {
   };
   window.addEventListener("hg:line-changed", invalidate);
   window.addEventListener("hg:proxy-changed", invalidate);
+  window.addEventListener("hg:source-changed", invalidate);
 }
 /** First search entry opts this installation into catalog synchronization. */
 export function startCatalog(origin: string, opts?: CatalogChannelOptions) {
@@ -165,15 +176,19 @@ export function useCatalogStatus(origin: string) {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 function videoMetadata(video: VideoCard): TvContent {
-  return { kind: "video", id: video.id, title: video.title, cover: video.cover,
+  return {
+    kind: "video", id: video.id, title: video.title, cover: video.cover,
     ...(video.cover_fallbacks?.length ? { coverFallbacks: video.cover_fallbacks } : {}),
     tags: video.tags || [], hot: video.hot || 0,
-    score: video.score, description: video.description, episodeCount: video.episode_count };
+    score: video.score, description: video.description, episodeCount: video.episode_count,
+  };
 }
 function postMetadata(post: Post): TvContent {
-  return { kind: "post", id: post.id, title: post.title, cover: post.cover,
+  return {
+    kind: "post", id: post.id, title: post.title, cover: post.cover,
     ...(post.cover_fallbacks?.length ? { coverFallbacks: post.cover_fallbacks } : {}),
-    tags: post.tags || [], hot: post.hot ?? post.counts?.hot ?? 0, description: post.desc };
+    tags: post.tags || [], hot: post.hot ?? post.counts?.hot ?? 0, description: post.desc,
+  };
 }
 async function sync() {
   if (running || !canRun()) return;
@@ -213,10 +228,14 @@ async function sync() {
     if (!items.length && page < paging.pages) throw new Error(N_("tv.emptyCatalogPageWithRemainingPages"));
     if (paging.pages < page && !(page === 1 && !items.length && paging.pages === 0)) throw new Error(N_("tv.catalogPaginationChangedSyncStopped"));
     const complete = page >= paging.pages;
-    next = { ...next, channels: next.channels.map((value, index) => index === channelIndex ? {
-      ...value, nextPage: page + 1, pages: paging.pages, signatures: [...value.signatures, signature],
-      seenIds: [...value.seenIds, ...newIds], complete,
-    } : value), error: "" };
+    next = {
+      ...next,
+      channels: next.channels.map((value, index) => index === channelIndex ? {
+        ...value, nextPage: page + 1, pages: paging.pages, signatures: [...value.signatures, signature],
+        seenIds: [...value.seenIds, ...newIds], complete,
+      } : value),
+      error: "",
+    };
     next.complete = next.channels.every(value => value.complete);
     if (next.complete) next.updatedAt = Date.now();
     const saved = await request<CatalogCheckpoint>({ type: "save", source: origin, generation: token, checkpoint: next, items });
@@ -258,7 +277,28 @@ export async function indexMetadata(origin: string, items: TvContent[]) {
     if (!stale(token, origin) && saved.count !== undefined) publish(origin, { count: saved.count });
   } catch (error) { if (!stale(token, origin)) publish(origin, { error: message(error) }); }
 }
-export function queryCatalog(origin: string, query: string, offset: number, preferences: SearchPreferences) {
-  if (!origin) return Promise.resolve<CatalogQuery>({ items: [], total: 0, nextOffset: 0, hasMore: false });
+export async function queryCatalog(origin: string, query: string, offset: number, preferences: SearchPreferences): Promise<CatalogQuery> {
+  if (!origin) return { items: [], total: 0, nextOffset: 0, hasMore: false };
+  const opts = optionsFor(origin);
+  if (!opts.videos && !opts.posts) {
+    if (!opts.search) return { items: [], total: 0, nextOffset: 0, hasMore: false };
+    const trimmed = query.trim();
+    if (!trimmed) return { items: [], total: 0, nextOffset: 0, hasMore: false };
+    const pageSize = 20;
+    const pageNum = Math.floor(Math.max(0, offset) / pageSize) + 1;
+    const res = await api.search(trimmed, pageNum, pageSize, "video");
+    const items = res.items
+      .map(videoMetadata)
+      .filter((item) => !blockReason(item.tags, { ...preferences, pinnedTags: [] }));
+    const paging = res.pagination;
+    const curPage = paging?.page ?? pageNum;
+    const totalPages = paging?.pages ?? curPage;
+    return {
+      items,
+      total: paging?.total ?? (offset + items.length),
+      nextOffset: curPage * pageSize,
+      hasMore: curPage < totalPages && res.items.length > 0,
+    };
+  }
   return request<CatalogQuery>({ type: "query", source: origin, query, offset, limit: 20, preferences });
 }
