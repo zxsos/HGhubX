@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { fmt, isMobile } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { usePreferences } from "../../shared/model/store";
 import { MediaCard, Masonry } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty } from "../../shared/ui/ui";
@@ -79,7 +79,7 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
   onClose: () => void;
   wide?: boolean;
 }) {
-  const { searchHist, addSearch, removeSearch, clearSearchHist } = useStore();
+  const { searchHist, addSearch, removeSearch, clearSearchHist } = usePreferences();
   const [q, setQ] = useState("");
   const [submitted, setSubmitted] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);

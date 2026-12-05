@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { useEffect, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccountScope, useNavigation, useNavigationActions, usePreferences, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { MediaCard, Masonry, RankRow } from "../../shared/ui/cards";
@@ -29,7 +29,10 @@ function renderSearchLoadedSummary(keyword: string, count: number, total: number
 }
 
 export default function Search({ active, wide }: { active: boolean; wide: boolean }) {
-  const { push, searchHist, addSearch, removeSearch, clearSearchHist, lineEpoch, accountScope, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const { searchHist, addSearch, removeSearch, clearSearchHist } = usePreferences();
+  const { lineEpoch, capabilities } = useSourceState();
+  const { accountScope } = useAccountScope();
   const { preferences } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [q, setQ] = useState("");
@@ -364,7 +367,8 @@ const RANK_TABS = [
 ] as const;
 
 export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, lineEpoch, stack } = useStore();
+  const { push, stack } = useNavigation();
+  const { lineEpoch } = useSourceState();
   const showBack = isMobile || stack.length > 1;
   type RankKind = typeof RANK_TABS[number]["k"];
   type RankState = { items: RankItem[]; loadedAt: number; loading: boolean; error: string };

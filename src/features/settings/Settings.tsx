@@ -1,15 +1,12 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Loader } from "../../shared/ui/ios/effects";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useHistory, useNavigation, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
-import LinePicker from "./LinePicker";
-import ProxySettings from "./ProxySettings";
-import SourceManager from "./SourceManager";
-import TvQrSyncModal from "./TvQrSyncModal";
 import ContentPreferencesSettings from "./ContentPreferencesSettings";
 import SettingsSection from "./SettingsSection";
 import SettingsDisclosure from "./SettingsDisclosure";
@@ -35,7 +32,28 @@ import { formatLocaleOptionSummary, tr, trDynamic, useLocaleCatalog } from "../.
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
+const LinePicker = lazy(() => import("./LinePicker"));
+const ProxySettings = lazy(() => import("./ProxySettings"));
+const SourceManager = lazy(() => import("./SourceManager"));
+const TvQrSyncModal = lazy(() => import("./TvQrSyncModal"));
+
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
+
+function useDelayedUnmount(open: boolean): boolean {
+  const [rendered, setRendered] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      return;
+    }
+    if (!rendered) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
+  return open || rendered;
+}
 
 /** On narrow mobile phones, 4–5 option labels like "Categories" or "Unlimited" clip inside equal-width segmented tracks; use wrapping 44px filter pills instead. */
 function SettingsOptionPicker({
@@ -89,7 +107,18 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const localeCatalog = useLocaleCatalog();
   const locale = localeCatalog.locale;
   const hapticLevel = useHapticLevel();
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, hiddenPlaybackButtons, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const {
+    theme, themePreference, setTheme,
+    muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
+    startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
+    hiddenPlaybackButtons, oledGuard, setOledGuard,
+    strictSecurity, strictSecurityReady, securityPending, setStrictSecurity,
+  } = usePreferences();
+  const { favs } = useAccount();
+  const history = useHistory(true);
+  const { capabilities, activeSource } = useSourceState();
+  const { stack } = useNavigation();
+  const toast = useToast();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -103,8 +132,16 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [agreementOpen, setAgreementOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [lineOpen, setLineOpen] = useState(false);
+  const [lineVisited, setLineVisited] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [sourcesGroupVisited, setSourcesGroupVisited] = useState(false);
+  const [networkGroupVisited, setNetworkGroupVisited] = useState(false);
+  const sourceMounted = useDelayedUnmount(sourceOpen);
+  const qrMounted = useDelayedUnmount(qrOpen);
+  useEffect(() => {
+    if (lineOpen) setLineVisited(true);
+  }, [lineOpen]);
   const [pairedCount, setPairedCount] = useState(0);
   const [sourceHint, setSourceHint] = useState("");
   const [lineBase, setLineBase] = useState("");
@@ -351,6 +388,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         ? (visibleGroupSet.has(group) && !searchCollapsed.has(group))
         : openGroups.has(group)
   );
+  const sourcesVisible = isGroupVisible("sources");
+  const networkVisible = isGroupVisible("network");
+  useEffect(() => {
+    if (sourcesVisible) setSourcesGroupVisited(true);
+  }, [sourcesVisible]);
+  useEffect(() => {
+    if (networkVisible) setNetworkGroupVisited(true);
+  }, [networkVisible]);
 
   const selectGroup = (group: SettingGroup) => {
     setActiveGroup(group);
@@ -619,7 +664,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           {section("content", contentSummary, <ContentPreferencesSettings />)}
 
           {section("sources", sourceSummary, wideDesktop ? (
-            <SourceManager embedded open={isGroupVisible("sources")} onClose={readSource} />
+            (sourcesGroupVisited || sourcesVisible) ? (
+              <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
+                <SourceManager embedded open={sourcesVisible} onClose={readSource} />
+              </Suspense>
+            ) : null
           ) : <>
             <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILink size={16} /></span>
@@ -666,7 +715,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 }} />
               </div>
             )}
-            <ProxySettings />
+            {(networkGroupVisited || networkVisible) && (
+              <Suspense fallback={null}>
+                <ProxySettings />
+              </Suspense>
+            )}
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><ILockF size={15} /></span>
               <div className="flex-1 min-w-0">
@@ -911,9 +964,21 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         active={!about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !qrOpen && diagReport === null}
       />
 
-      {capabilities.lines && <LinePicker open={lineOpen} onClose={() => { setLineOpen(false); readLine(); }} />}
-      {!wideDesktop && <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />}
-      {isMobile && <TvQrSyncModal open={qrOpen} initialView={pairedCount > 0 ? "hub" : "scan"} onClose={() => { setQrOpen(false); readSource(); refreshPeers(); }} onSuccess={() => { readSource(); refreshPeers(); }} />}
+      {capabilities.lines && (lineVisited || lineOpen) && (
+        <Suspense fallback={null}>
+          <LinePicker open={lineOpen} onClose={() => { setLineOpen(false); readLine(); }} />
+        </Suspense>
+      )}
+      {!wideDesktop && sourceMounted && (
+        <Suspense fallback={null}>
+          <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />
+        </Suspense>
+      )}
+      {isMobile && qrMounted && (
+        <Suspense fallback={null}>
+          <TvQrSyncModal open={qrOpen} initialView={pairedCount > 0 ? "hub" : "scan"} onClose={() => { setQrOpen(false); readSource(); refreshPeers(); }} onSuccess={() => { readSource(); refreshPeers(); }} />
+        </Suspense>
+      )}
 
       <Modal label={tr("common.termsOfUseAndDisclaimer")} open={agreementOpen} onClose={() => setAgreementOpen(false)} width={680}>
         <div className="flex flex-col min-h-0 max-h-[78dvh]">

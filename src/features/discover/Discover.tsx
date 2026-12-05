@@ -1,9 +1,9 @@
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import type { Post, TagGroup, TopicCard, TopicDetail, VideoCard } from "../../shared/api/types";
-import { ACTION_TOAST_SLOT, useStore } from "../../shared/model/store";
+import { ACTION_TOAST_SLOT, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_TAG_LENGTH, useContentPreferences } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Masonry, MediaCard } from "../../shared/ui/cards";
@@ -13,7 +13,7 @@ import { Empty, Img, PosterGridSkeleton } from "../../shared/ui/ui";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { IBack, IFireF, ILayers, IPin, IPinF, IRefresh, ISearch, ITag } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { tr, useLocale } from "../../shared/i18n";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { TagStatusMenu, type WorkStatus } from "./TagStatusMenu";
@@ -27,36 +27,55 @@ const TAG_METRIC_PAGE_SIZE = 100;
 const TAG_METRIC_MAX_PAGES = 30;
 
 const DISCOVERY_STORAGE_PREFIX = "hghubx_discovery_cache_v1:";
+const DISCOVERY_MEMORY_LIMIT = 16;
 const discoveryMemoryCache = new Map<string, unknown>();
 
-function readDiscoveryCache<T>(key: string): T | null {
-  if (discoveryMemoryCache.has(key)) {
-    return discoveryMemoryCache.get(key) as T;
+function rememberDiscoveryCache(cacheKey: string, data: unknown): void {
+  if (discoveryMemoryCache.has(cacheKey)) discoveryMemoryCache.delete(cacheKey);
+  discoveryMemoryCache.set(cacheKey, data);
+  while (discoveryMemoryCache.size > DISCOVERY_MEMORY_LIMIT) {
+    const oldest = discoveryMemoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    discoveryMemoryCache.delete(oldest);
+  }
+}
+
+function readDiscoveryCache<T>(baseKey: string, scopeKey: string): T | null {
+  const cacheKey = `${scopeKey}:${baseKey}`;
+  if (discoveryMemoryCache.has(cacheKey)) {
+    const hit = discoveryMemoryCache.get(cacheKey) as T;
+    rememberDiscoveryCache(cacheKey, hit);
+    return hit;
   }
   try {
-    const raw = localStorage.getItem(`${DISCOVERY_STORAGE_PREFIX}${key}`);
+    const raw = localStorage.getItem(`${DISCOVERY_STORAGE_PREFIX}${baseKey}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as T;
-    discoveryMemoryCache.set(key, parsed);
-    return parsed;
+    const parsed = JSON.parse(raw) as { scopeKey?: unknown; data?: T } | null;
+    if (!parsed || typeof parsed !== "object" || parsed.scopeKey !== scopeKey || !("data" in parsed)) {
+      return null;
+    }
+    const data = parsed.data as T;
+    rememberDiscoveryCache(cacheKey, data);
+    return data;
   } catch {
     return null;
   }
 }
 
-function writeDiscoveryCache<T>(key: string, data: T): void {
-  discoveryMemoryCache.set(key, data);
+function writeDiscoveryCache<T>(baseKey: string, scopeKey: string, data: T): void {
+  rememberDiscoveryCache(`${scopeKey}:${baseKey}`, data);
   try {
-    localStorage.setItem(`${DISCOVERY_STORAGE_PREFIX}${key}`, JSON.stringify(data));
+    localStorage.setItem(`${DISCOVERY_STORAGE_PREFIX}${baseKey}`, JSON.stringify({ scopeKey, data }));
   } catch { /* Storage may be unavailable or full. */ }
 }
 
 /** Retain cached/last good result on refresh (SWR), and never expose another source/line's data. */
 function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
-  const { lineEpoch, activeSource } = useStore();
-  const key = `${activeSource?.id ?? "default"}:${lineEpoch}:${baseKey}`;
+  const { lineEpoch, activeSource } = useSourceState();
+  const scopeKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
+  const key = `${scopeKey}:${baseKey}`;
   const [state, setState] = useState<{ key: string; data: T | null; loading: boolean; error: string }>(() => {
-    const cached = readDiscoveryCache<T>(key);
+    const cached = readDiscoveryCache<T>(baseKey, scopeKey);
     return { key, data: cached, loading: cached === null, error: "" };
   });
   const sequence = useRef(0);
@@ -67,7 +86,7 @@ function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
     if (busy.current) return;
     busy.current = true;
     const token = ++sequence.current;
-    const cached = readDiscoveryCache<T>(key);
+    const cached = readDiscoveryCache<T>(baseKey, scopeKey);
     setState(previous => {
       const existing = previous.key === key && previous.data !== null ? previous.data : cached;
       return { key, data: existing, loading: manual || existing === null, error: "" };
@@ -75,7 +94,7 @@ function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
     try {
       const data = await requestRef.current();
       if (token === sequence.current) {
-        writeDiscoveryCache(key, data);
+        writeDiscoveryCache(baseKey, scopeKey, data);
         setState({ key, data, loading: false, error: "" });
       }
     } catch (error) {
@@ -94,13 +113,13 @@ function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
     } finally {
       if (token === sequence.current) busy.current = false;
     }
-  }, [key]);
+  }, [baseKey, key, scopeKey]);
   useEffect(() => {
     busy.current = false;
     void load(false);
     return () => { sequence.current++; busy.current = false; };
   }, [load]);
-  const cached = state.key === key ? state.data : readDiscoveryCache<T>(key);
+  const cached = state.key === key ? state.data : readDiscoveryCache<T>(baseKey, scopeKey);
   return {
     data: cached,
     loading: state.key !== key ? cached === null : state.loading,
@@ -119,7 +138,8 @@ function RefreshStatus({ loading, error, onRetry }: { loading: boolean; error: s
 
 /* ================= 专题列表页 ================= */
 export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const { capabilities } = useSourceState();
   const [searching, setSearching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { data, loading, err, load } = useDiscoveryData("topics", api.topics);
@@ -176,7 +196,8 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
 
 /* ================= 专题详情页 ================= */
 export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: string; onBack: () => void; wide: boolean }) {
-  const { push, lineEpoch, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const { lineEpoch, capabilities } = useSourceState();
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
@@ -351,9 +372,11 @@ const TAG_PIN_HOLD_MS = 600;
 const TAG_PIN_MOVE_PX = 10;
 
 /** A tag chip that opens on tap and toggles its pinned state on a deliberate hold (or single tap in manage mode). */
-function TagPinChip({ name, hotScore, pinned, board = false, editing = false, onOpen, onTogglePin }: {
+const TagPinChip = memo(function TagPinChip({ name, hotScore, pinned, board = false, editing = false, onOpen, onTogglePin }: {
   name: string; hotScore?: number; pinned: boolean; board?: boolean; editing?: boolean;
-  onOpen: () => void; onTogglePin: (name: string) => void;
+  /** Passed by TagsPage to invalidate memoization on locale switches. */
+  locale: string;
+  onOpen: (name: string) => void; onTogglePin: (name: string) => void;
 }) {
   const [pressing, setPressing] = useState(false);
   const timer = useRef<number | null>(null);
@@ -419,7 +442,7 @@ function TagPinChip({ name, hotScore, pinned, board = false, editing = false, on
       event.stopPropagation();
       return;
     }
-    onOpen();
+    onOpen(name);
   };
 
   const useMobileHold = isMobile && !editing;
@@ -462,12 +485,17 @@ function TagPinChip({ name, hotScore, pinned, board = false, editing = false, on
       </button>
     </span>
   );
-}
+});
 
 export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, toast, lineEpoch, activeSource, sourceStateStatus, capabilities } = useStore();
+  const locale = useLocale();
+  const { push } = useNavigationActions();
+  const toast = useToast();
+  const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
   const { preferences, isTagPinned, togglePinnedTag } = useContentPreferences();
   const pinnedTags = preferences.pinnedTags;
+  const pinnedCountRef = useRef(pinnedTags.length);
+  pinnedCountRef.current = pinnedTags.length;
   const [searching, setSearching] = useState(false);
   const [pinEditing, setPinEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
@@ -536,7 +564,8 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   }, [load]);
 
   const totalTags = groups.reduce((sum, g) => sum + (g.tags?.length || 0), 0);
-  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const deferredFilterQuery = useDeferredValue(filterQuery);
+  const normalizedFilter = deferredFilterQuery.trim().toLowerCase();
   const filterTokens = useMemo(
     () => (normalizedFilter ? normalizedFilter.split(/\s+/).filter(Boolean) : []),
     [normalizedFilter],
@@ -559,15 +588,18 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
     () => filteredGroups.reduce((sum, group) => sum + group.tags.length, 0),
     [filteredGroups],
   );
+  const openTag = useCallback((tagName: string) => {
+    push({ kind: "tag", tag: tagName, name: tagName });
+  }, [push]);
   const togglePin = useCallback((name: string) => {
     const currentlyPinned = isTagPinned(name);
-    if (!currentlyPinned && pinnedTags.length >= MAX_PINNED_TAGS) {
+    if (!currentlyPinned && pinnedCountRef.current >= MAX_PINNED_TAGS) {
       toast(tr("discover.upToPinnedTags", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
       return;
     }
     togglePinnedTag(name);
     toast(currentlyPinned ? tr("discover.unpinned", name) : tr("discover.pinned", name), currentlyPinned ? "info" : "ok", ACTION_TOAST_SLOT);
-  }, [isTagPinned, pinnedTags.length, toast, togglePinnedTag]);
+  }, [isTagPinned, toast, togglePinnedTag]);
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
@@ -631,7 +663,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
               : pinnedTags.length ? tr("discover.longPressATagToPin") : tr("discover.longPressATagBelowTo")}
           </p>
           {pinnedTags.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
-            {pinnedTags.map(name => <TagPinChip key={name} name={name} pinned board editing={pinEditing} onOpen={() => push({ kind: "tag", tag: name, name })} onTogglePin={togglePin} />)}
+            {pinnedTags.map(name => <TagPinChip key={name} name={name} pinned board editing={pinEditing} locale={locale} onOpen={openTag} onTogglePin={togglePin} />)}
           </div>}
         </Surface>}
         {loading && !groups.length ? (
@@ -658,7 +690,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
                 <div className="flex flex-wrap gap-2">
                   {g.tags.map((t) => (
                     <TagPinChip key={`${g.name}:${t.id}`} name={t.name} hotScore={t.hot_score} pinned={isTagPinned(t.name)} editing={pinEditing}
-                      onOpen={() => push({ kind: "tag", tag: t.name, name: t.name })} onTogglePin={togglePin} />
+                      locale={locale} onOpen={openTag} onTogglePin={togglePin} />
                   ))}
                 </div>
               </Surface>
@@ -677,7 +709,9 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
 
 /* ================= 标签视频页 ================= */
 export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string; onBack: () => void; wide: boolean }) {
-  const { push, lineEpoch, toast, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const toast = useToast();
+  const { lineEpoch, capabilities } = useSourceState();
   const { preferences, storageError, isTagBlocked, blockTags, unblockTag, blockReason, isTagPinned, togglePinnedTag } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);

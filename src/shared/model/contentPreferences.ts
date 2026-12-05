@@ -51,6 +51,21 @@ function tagIndex(preferences: ContentPreferences) {
   return index;
 }
 
+const pinnedSets = new WeakMap<ContentPreferences, ReadonlySet<string>>();
+function pinnedSet(preferences: ContentPreferences): ReadonlySet<string> {
+  let set = pinnedSets.get(preferences);
+  if (!set) {
+    const next = new Set<string>();
+    for (const tag of preferences.pinnedTags) {
+      const key = normalizeTag(tag);
+      if (key) next.add(key);
+    }
+    pinnedSets.set(preferences, next);
+    set = next;
+  }
+  return set;
+}
+
 export function blockReason(tags: readonly string[] | undefined, preferences: ContentPreferences): string | null {
   if (preferences.paused || (!preferences.hideUntagged && !preferences.blockedTags.length)) return null;
   const index = tagIndex(preferences);
@@ -102,7 +117,7 @@ const actions = {
   togglePinnedTag(tag: string) {
     const name = displayTag(tag), key = normalizeTag(name);
     if (!name || !key || name.length > MAX_TAG_LENGTH) return;
-    const exists = snapshot.preferences.pinnedTags.some(item => normalizeTag(item) === key);
+    const exists = pinnedSet(snapshot.preferences).has(key);
     update({
       ...snapshot.preferences,
       pinnedTags: exists
@@ -114,7 +129,7 @@ const actions = {
   setHideUntagged(hideUntagged: boolean) { if (typeof hideUntagged === "boolean") update({ ...snapshot.preferences, hideUntagged }); },
   clearBlockedTags() { update({ ...snapshot.preferences, blockedTags: [] }); },
   isTagBlocked(tag: string) { return tagIndex(snapshot.preferences).has(normalizeTag(tag)); },
-  isTagPinned(tag: string) { return snapshot.preferences.pinnedTags.some(item => normalizeTag(item) === normalizeTag(tag)); },
+  isTagPinned(tag: string) { return pinnedSet(snapshot.preferences).has(normalizeTag(tag)); },
   blockReason(tags: readonly string[] | undefined) { return blockReason(tags, snapshot.preferences); },
 };
 

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { APP_VERSION, type UpdateInfo } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { checkAppUpdate, openAppUpdateDialog } from "../../shared/model/appUpdater";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { IChevR, IRefresh } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -10,7 +10,7 @@ import { formatAssetSize, UpdateDownloadIcon } from "./UpdateDialog";
 import "./update-about.css";
 
 export default function AppUpdateSettings({ available }: { available: UpdateInfo | null }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const checking = useRef(false);
   const [busy, setBusy] = useState(false);
 

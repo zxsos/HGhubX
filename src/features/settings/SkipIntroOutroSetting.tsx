@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { isMobile } from "../../shared/api/api";
 import { IClock } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
-import { useStore } from "../../shared/model/store";
+import { usePreferences } from "../../shared/model/store";
 import { tr } from "../../shared/i18n";
 
 const PRESETS = [0, 30, 60, 90, 120] as const;
@@ -109,7 +109,7 @@ function SkipSecondsRow({
 
 /** Settings-only custom intro/outro skip controls. */
 export default function SkipIntroOutroSetting() {
-  const { skipIntroSecs, setSkipIntroSecs, skipOutroSecs, setSkipOutroSecs } = useStore();
+  const { skipIntroSecs, setSkipIntroSecs, skipOutroSecs, setSkipOutroSecs } = usePreferences();
   return (
     <>
       <SkipSecondsRow

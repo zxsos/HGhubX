@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmt } from "../../shared/api/api";
 import type { Paged, UserProfile, VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useAccountScope, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { usePaginatedList } from "../../shared/lib/usePaginatedList";
 import { Masonry } from "../../shared/ui/cards";
@@ -51,12 +51,15 @@ const USER_METRIC_PAGE_SIZE = 100;
 const USER_METRIC_MAX_PAGES = 30;
 
 export function FollowingPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { accountScope, lineEpoch } = useStore();
+  const { accountScope } = useAccountScope();
+  const { lineEpoch } = useSourceState();
   return <FollowingContent key={`${accountScope}:${lineEpoch}`} onBack={onBack} wide={wide} />;
 }
 
 function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, user, follows, setLoginOpen, setTab, accountScope, capabilities } = useStore();
+  const { push, setTab } = useNavigationActions();
+  const { user, follows, setLoginOpen, accountScope } = useAccount();
+  const { capabilities } = useSourceState();
   const [searching, setSearching] = useState(false);
   const [creators, setCreators] = useState<Record<number, UserProfile>>({});
   const creatorsRef = useRef(creators);
@@ -139,12 +142,16 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
 }
 
 export function UserPage({ id, name, onBack, wide }: { id: number; name?: string; onBack: () => void; wide: boolean }) {
-  const { accountScope, lineEpoch } = useStore();
+  const { accountScope } = useAccountScope();
+  const { lineEpoch } = useSourceState();
   return <UserContent key={`${accountScope}:${lineEpoch}:${id}`} id={id} name={name} onBack={onBack} wide={wide} />;
 }
 
 function UserContent({ id, name, onBack, wide }: { id: number; name?: string; onBack: () => void; wide: boolean }) {
-  const { push, toast, follows, setFollowing, toggleFollowLocal, actionPending, accountScope, user, setLoginOpen, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const toast = useToast();
+  const { followSet, setFollowing, toggleFollowLocal, actionPending, accountScope, user, setLoginOpen } = useAccount();
+  const { capabilities } = useSourceState();
   const [searching, setSearching] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.userStats>> | null>(null);
@@ -265,7 +272,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   };
 
   const isOwnProfile = user?.id === id;
-  const following = follows.includes(id);
+  const following = followSet.has(id);
   const onFollow = async () => {
     if (isOwnProfile || followPending.current || actionPending(`follow:${id}`)) return;
     if (!user) {

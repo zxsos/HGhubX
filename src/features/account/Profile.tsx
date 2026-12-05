@@ -1,6 +1,6 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
@@ -11,12 +11,13 @@ import {
 import {
   DETAIL_LOADED_EVENT,
   FAVORITE_SNAPSHOTS_CLEARED_EVENT,
+  flushFavoriteSnapshot,
   readFavoriteSnapshot,
   saveFavoriteSnapshot,
   type DetailLoadedPayload,
   type FavoriteSnapshotScope,
 } from "../../shared/model/favoriteDetailCache";
-import { useHistory, useStore, type WatchProgress } from "../../shared/model/store";
+import { useAccount, useAccountScope, useHistory, useNavigationActions, useSourceState, useToast, type WatchProgress } from "../../shared/model/store";
 import { Avatar, Empty, Img, Modal, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -48,7 +49,8 @@ type FilterMenuPlacement = {
 
 /* 切换源、账号或线路时同步重挂载 ProfileContent，重置局部状态与批量动作修订（不变量 #2）。 */
 export default function Profile({ wide, active = true }: { wide: boolean; active?: boolean }) {
-  const { activeSource, accountScope, lineEpoch } = useStore();
+  const { activeSource, lineEpoch } = useSourceState();
+  const { accountScope } = useAccountScope();
   return <ProfileContent key={`${activeSource?.id ?? "no-source"}:${accountScope}:${lineEpoch}`} wide={wide} active={active} />;
 }
 
@@ -56,11 +58,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const updateDescription = useId();
   const { blockReason } = useContentPreferences();
   const {
-    user, setLoginOpen, logout, favs, postFavs, favEpCounts,
-    seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, toast,
-    clearHistory, removeHistory, push, accountSync, syncAccount, accountGeneration,
-    accountScope, lineEpoch, capabilities, setTab: setAppTab, activeSource, sourceStateStatus,
-  } = useStore();
+    user, setLoginOpen, logout, favs, favSet, postFavs, favEpCounts,
+    seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected,
+    clearHistory, removeHistory, accountSync, syncAccount, accountGeneration,
+    accountScope,
+  } = useAccount();
+  const { push, setTab: setAppTab } = useNavigationActions();
+  const { lineEpoch, capabilities, activeSource, sourceStateStatus } = useSourceState();
+  const toast = useToast();
   const history = useHistory(active);
   const snapshotSourceId = activeSource?.id ?? null;
   /* source_state 未返回时不启动 hydration：既避免用兼容模式的假 favs 白发请求，
@@ -157,7 +162,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       if (!payload || payload.accountScope !== accountScope || payload.lineEpoch !== lineEpoch) return;
       const detail = payload.detail;
       if (!detail || !Number.isSafeInteger(detail.id) || detail.id <= 0) return;
-      const relevant = favsRef.current.includes(detail.id) || historyRef.current.some((row) => row.id === detail.id);
+      const relevant = favSetRef.current.has(detail.id) || historyRef.current.some((row) => row.id === detail.id);
       if (!relevant) return;
       videoLoadedAtRef.current.set(detail.id, Date.now());
       setVideoCache((previous) => ({ ...previous, [detail.id]: detail }));
@@ -239,6 +244,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   const favsRef = useRef(favs);
   favsRef.current = favs;
+  const favSetRef = useRef(favSet);
+  favSetRef.current = favSet;
   const postFavsRef = useRef(postFavs);
   postFavsRef.current = postFavs;
   const userRef = useRef(user);
@@ -296,11 +303,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         setPostCache((previous) => ({ ...previous, ...loaded }));
         saveFavoriteSnapshot(snapshotScope, { posts: loaded }, keepSnapshot());
         await refreshContinueOutsideTargets();
+        flushFavoriteSnapshot();
         if (!current()) return;
         setFailedIds(failedList);
         toast(tr("account.favoritesRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
       } else {
         const targets = [...favsRef.current];
+        const targetSet = new Set(targets);
         let updatedShows = 0;
         let addedEpisodes = 0;
         const failedList: number[] = [];
@@ -325,12 +334,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               failedList.push(id);
             }
           });
-          setVideoCache((previous) => ({ ...previous, ...loaded }));
-          saveFavoriteSnapshot(snapshotScope, { videos: loaded }, keepSnapshot());
+          if (Object.keys(loaded).length > 0) {
+            setVideoCache((previous) => ({ ...previous, ...loaded }));
+            saveFavoriteSnapshot(snapshotScope, { videos: loaded }, keepSnapshot());
+          }
         }
-        if (continueId !== null && !targets.includes(continueId)) {
+        if (continueId !== null && !targetSet.has(continueId)) {
           await refreshContinueOutsideTargets();
+          flushFavoriteSnapshot();
           if (!current()) return;
+        } else {
+          flushFavoriteSnapshot();
         }
         setFailedIds(failedList);
         if (updatedShows > 0) {
@@ -715,7 +729,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     [tab, history, showingPosts, postFavs, filteredFavIds],
   );
   const baseVisibleIds = baseIds.slice(0, limits[limitKey]);
-  const normalizedLocalQuery = localQuery.trim().toLowerCase();
+  const deferredLocalQuery = useDeferredValue(localQuery);
+  const normalizedLocalQuery = deferredLocalQuery.trim().toLowerCase();
   const localQueryTokens = useMemo(
     () => (normalizedLocalQuery ? normalizedLocalQuery.split(/\s+/).filter(Boolean) : []),
     [normalizedLocalQuery],
@@ -740,12 +755,15 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     () => baseIds.reduce((count, id) => count + ((showingPosts ? viewPostCache[id] : viewVideoCache[id]) ? 0 : 1), 0),
     [baseIds, showingPosts, viewPostCache, viewVideoCache],
   );
-  const visibleIds = hasLocalQuery ? ids : ids.slice(0, limits[limitKey]);
+  const visibleIds = useMemo(() => (hasLocalQuery ? ids : ids.slice(0, limits[limitKey])), [hasLocalQuery, ids, limits, limitKey]);
+  const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
+  const failedSet = useMemo(() => new Set(failedIds), [failedIds]);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const hasMore = !hasLocalQuery && visibleIds.length < ids.length;
   const videoCards = !showingPosts ? visibleIds.map(id => viewVideoCache[id]).filter((card): card is Detail => !!card) : [];
   const postCards = showingPosts ? visibleIds.map(id => viewPostCache[id]).filter((card): card is Post => !!card) : [];
   const cardsCount = showingPosts ? postCards.length : videoCards.length;
-  const failed = failedIds.filter(id => visibleIds.includes(id));
+  const failed = useMemo(() => failedIds.filter(id => visibleSet.has(id)), [failedIds, visibleSet]);
   // Filter pills show live category counts, so every favorite detail is needed
   // even before the user selects a filter. Local text filtering never triggers
   // additional network hydration beyond baseVisibleIds/favs.
@@ -753,8 +771,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const hydrateIds = filterNeedsAllDetails ? favs : baseVisibleIds;
   const hydrateKey = hydrateIds.join(",");
   const filteringHydrating = filterNeedsAllDetails && loading
-    && favs.some(id => !viewVideoCache[id] && !failedIds.includes(id));
-  const filterFailedIds = filterNeedsAllDetails ? failedIds.filter(id => favs.includes(id)) : [];
+    && favs.some(id => !viewVideoCache[id] && !failedSet.has(id));
+  const filterFailedIds = useMemo(
+    () => (filterNeedsAllDetails ? failedIds.filter(id => favSet.has(id)) : []),
+    [filterNeedsAllDetails, failedIds, favSet],
+  );
   const filterEmpty = filterNeedsAllDetails && (favFilter !== "all" || favSeriesFilter !== "all")
     && favs.length > 0 && !loading && !filterFailedIds.length && filteredFavIds.length === 0;
   const favoriteStateUnknown = tab === "fav" && !!user && !accountSync.favoritesKnown && favs.length === 0 && postFavs.length === 0;
@@ -768,7 +789,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   /* 最近一条未看完的观看记录：先读本地快照/内存缓存秒显，再对未覆盖在当前列表里的单条记录后台重验封面与标题。 */
   const continueWatching = useMemo(() => {
     if (!history.length) return null;
-    const ordered = [...history].sort((a, b) => b.at - a.at);
+    let sorted = true;
+    for (let i = 1; i < history.length; i++) {
+      if (history[i].at > history[i - 1].at) {
+        sorted = false;
+        break;
+      }
+    }
+    const ordered = sorted ? history : [...history].sort((a, b) => b.at - a.at);
     for (const row of ordered) {
       const unfinished = row.dur > 0
         ? row.t < row.dur - 10 && (row.t > 5 || row.ep > 1)
@@ -838,7 +866,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   }, [active, sourceReady, continueWatchingId, showingPosts, hydrateKey, reload]);
 
   useEffect(() => {
-    if (!favs.length) return;
+    if (!favs.length || loading || pullRefreshing) return;
     const toSeed: Record<number, number> = {};
     for (const id of favs) {
       if (favEpCounts[id] !== undefined) continue;
@@ -850,7 +878,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       toSeed[id] = Math.max(1, latest - unwatched);
     }
     if (Object.keys(toSeed).length > 0) seedFavoriteEpisodes(toSeed);
-  }, [favs, videoCache, historyById, favEpCounts, seedFavoriteEpisodes]);
+  }, [favs, videoCache, historyById, favEpCounts, seedFavoriteEpisodes, loading, pullRefreshing]);
 
   useEffect(() => {
     // Keep validated favorite ids across tab switches; returning to Profile must
@@ -865,21 +893,27 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     if (!missing.length) { setLoading(false); return; }
     setLoading(true);
     if (showingPosts) {
-      Promise.allSettled(missing.map(id => api.post(id)))
-        .then(results => {
+      void (async () => {
+        const failedList: number[] = [];
+        for (let offset = 0; offset < missing.length; offset += 6) {
+          const batch = missing.slice(offset, offset + 6);
+          const results = await Promise.allSettled(batch.map(id => api.post(id)));
           if (!alive) return;
           const loaded: Record<number, Post> = {};
-          const failedList: number[] = [];
           results.forEach((result, index) => {
-            const id = missing[index];
+            const id = batch[index];
             if (result.status === "fulfilled" && result.value) loaded[id] = result.value;
             else if (!viewPostCacheRef.current[id]) failedList.push(id);
           });
-          setPostCache(previous => ({ ...previous, ...loaded }));
-          saveFavoriteSnapshot(snapshotScope, { posts: loaded }, keepSnapshot());
-          setFailedIds(failedList);
-          setLoading(false);
-        });
+          if (Object.keys(loaded).length > 0) {
+            setPostCache(previous => ({ ...previous, ...loaded }));
+            saveFavoriteSnapshot(snapshotScope, { posts: loaded }, keepSnapshot());
+          }
+        }
+        flushFavoriteSnapshot();
+        setFailedIds(failedList);
+        setLoading(false);
+      })();
     } else {
       void (async () => {
         const failedList: number[] = [];
@@ -898,9 +932,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               if (refreshFavorites) refreshedFavorites.current.add(id);
             } else if (!viewVideoCacheRef.current[id]) failedList.push(id);
           });
-          setVideoCache(previous => ({ ...previous, ...loaded }));
-          saveFavoriteSnapshot(snapshotScope, { videos: loaded }, keepSnapshot());
+          if (Object.keys(loaded).length > 0) {
+            setVideoCache(previous => ({ ...previous, ...loaded }));
+            saveFavoriteSnapshot(snapshotScope, { videos: loaded }, keepSnapshot());
+          }
         }
+        flushFavoriteSnapshot();
         setFailedIds(failedList);
         setLoading(false);
       })();
@@ -978,7 +1015,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     window.addEventListener("hg:profile-reset", reset);
     return () => window.removeEventListener("hg:profile-reset", reset);
   }, []);
-  const allSelected = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
+  const allSelected = ids.length > 0 && ids.every((id) => selectedSet.has(id));
   const selectAll = () => setSelectedIds([...ids]);
   const confirmRemoveSelected = async () => {
     if (removalPending.current || !selectedIds.length) return;
@@ -988,10 +1025,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     removalPending.current = true;
     setRemoving(true); setRemoveError("");
     const targets = [...selectedIds];
+    const targetSet = new Set(targets);
     try {
       if (!current()) return;
       if (tab === "history") {
-        if (history.length > 0 && history.every((h) => targets.includes(h.id))) await clearHistory();
+        if (history.length > 0 && history.every((h) => targetSet.has(h.id))) await clearHistory();
         else await removeHistory(targets);
         if (!current()) return;
       } else {
@@ -1582,7 +1620,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 const reason = blockReason(p.tags);
                 return <MediaCard key={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks}
                   subtitle={p.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(p.hot))}
-                  selectionMode={selectionMode} selected={selectedIds.includes(p.id)} onLongPress={() => beginSelection(p.id)}
+                  selectionMode={selectionMode} selected={selectedSet.has(p.id)} onLongPress={() => beginSelection(p.id)}
                   onOpen={() => {
                     if (selectionMode) { toggleSelection(p.id); return; }
                     if (reason) setBlockedPrompt({ id: p.id, kind: "post", reason, removableFav: true });
@@ -1607,7 +1645,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
                   subtitle={tagLine}
                   progress={formatWatchProgress(progress, latestCount, c.is_finished)}
-                  selectionMode={selectionMode} selected={selectedIds.includes(c.id)} onLongPress={() => beginSelection(c.id)}
+                  selectionMode={selectionMode} selected={selectedSet.has(c.id)} onLongPress={() => beginSelection(c.id)}
                   onOpen={() => {
                     if (selectionMode) { toggleSelection(c.id); return; }
                     if (reason) {
@@ -1708,7 +1746,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               <Button type="button" data-favorite-watch-filter-option="all" role="menuitemradio" aria-checked={favFilter === "all"}
                 data-autofocus={favFilter === "all" || undefined}
                 style={{ minHeight: 44 }}
-                className={`min-h-11 px-3.5 rounded-full text-[13px] font-semibold tabular-nums ${favFilter === "all" ? "bg-pc text-on-pc font-bold" : "bg-s3 text-mut"}`}
+                className={`min-h-11 px-3.5 rounded-full text-[13px] tabular-nums ${favFilter === "all" ? "bg-pc text-on-pc font-bold" : "bg-s3 text-mut font-semibold"}`}
                 onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
                 {tr("account.any")} {favoriteFilterData.watchCounts.all}
               </Button>
@@ -1735,7 +1773,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               <span className="text-[12.5px] font-semibold text-mut">{tr("account.releaseStatus")}</span>
               <Button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
                 style={{ minHeight: 44 }}
-                className={`min-h-11 px-3.5 rounded-full text-[13px] font-semibold tabular-nums ${favSeriesFilter === "all" ? "bg-pc text-on-pc font-bold" : "bg-s3 text-mut"}`}
+                className={`min-h-11 px-3.5 rounded-full text-[13px] tabular-nums ${favSeriesFilter === "all" ? "bg-pc text-on-pc font-bold" : "bg-s3 text-mut font-semibold"}`}
                 onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
                 {tr("account.any")} {favoriteFilterData.seriesCounts.all}
               </Button>

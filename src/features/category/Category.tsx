@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccountScope, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -94,7 +94,9 @@ type SortTab = { key: string; name: string; isDefault: boolean };
 
 /* ================= 分类总览 ================= */
 export default function Category({ wide, active }: { wide: boolean; active: boolean }) {
-  const { push, lineEpoch, accountScope, accountGeneration, activeSource, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const { lineEpoch, activeSource, capabilities } = useSourceState();
+  const { accountScope, accountGeneration } = useAccountScope();
   const [previews, setPreviews] = useState<PreviewSnapshot>(() => ({ scope: "", byChannel: new Map() }));
   const mounted = useRef(false);
   const lastLoadedScope = useRef("");
@@ -339,7 +341,8 @@ const METRIC_MAX_PAGES = 30;
 export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   cate: string; name: string; onBack: () => void; wide: boolean; sorts?: readonly CatalogSort[];
 }) {
-  const { push, lineEpoch, activeSource, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const { lineEpoch, activeSource, capabilities } = useSourceState();
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);

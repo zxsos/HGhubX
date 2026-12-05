@@ -1,7 +1,7 @@
 import { useId, type CSSProperties } from "react";
 import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
-import { useStore } from "../../shared/model/store";
+import { usePreferences } from "../../shared/model/store";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { ICompress } from "../../shared/ui/icons";
 
@@ -9,7 +9,7 @@ const DELAYS = [0, 3, 5, 10] as const;
 
 export default function IdleControlsSetting() {
   const id = useId();
-  const { fsIdleSecs, setFsIdleSecs, idleControlsTransparency, setIdleControlsTransparency } = useStore();
+  const { fsIdleSecs, setFsIdleSecs, idleControlsTransparency, setIdleControlsTransparency } = usePreferences();
   return <div className="ios-settings-row flex-wrap">
     <span className="ios-setting-icon" aria-hidden="true"><ICompress size={16} /></span>
     <div className="flex-1 text-[14px] text-on">{tr("settings.autoHideIdlePlaybackControls")}</div>

@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { api, isMobile } from "../../shared/api/api";
 import type { HotTagItem } from "../../shared/api/types";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { useStore } from "../../shared/model/store";
+import { useNavigationActions, useSourceState } from "../../shared/model/store";
 import { IFireF, IRefresh } from "../../shared/ui/icons";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { tr } from "../../shared/i18n";
@@ -41,7 +41,8 @@ function writeHotTagsCache(key: string, items: HotTagItem[]): void {
 
 /** Curated popular tags returned by the active source. */
 export function SearchTags({ active }: { active: boolean }) {
-  const { push, lineEpoch, activeSource } = useStore();
+  const { push } = useNavigationActions();
+  const { lineEpoch, activeSource } = useSourceState();
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
   const { preferences, isTagBlocked } = useContentPreferences();
   const [tags, setTags] = useState<HotTagItem[] | null>(() => readHotTagsCache(cacheKey));

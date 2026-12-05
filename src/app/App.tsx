@@ -1,11 +1,11 @@
 import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
 import { Button } from "../shared/ui/ios/controls";
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useStore, type Page, type Tab } from "../shared/model/store";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useLoginModal, useNavigation, usePlaybackChrome, useSourceState, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
 import { closeQuickOverlay, openSourceSwitcher as requestOpenSourceSwitcher, useQuickOverlay } from "../shared/model/quickOverlays";
 import { ActiveSourcePill } from "../shared/ui/ActiveSourcePill";
-import { isMobile, selfTest } from "../shared/api/api";
+import { isMobile, platform, selfTest } from "../shared/api/api";
 import { invoke } from "@tauri-apps/api/core";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
@@ -82,14 +82,23 @@ const isSelectableText = (target: EventTarget | null) => {
 };
 
 function useAvailableTabs(): readonly Tab[] {
-  const { capabilities, activeSource } = useStore();
-  const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
-  const tabs: Tab[] = [];
-  if (capabilities.home) tabs.push("home");
-  if (capabilities.search) tabs.push("search");
-  if (canCategory) tabs.push("category");
-  tabs.push("profile");
-  return tabs;
+  const { capabilities, activeSource } = useSourceState();
+  const canHome = capabilities.home;
+  const canSearch = capabilities.search;
+  const canCategory = capabilities.catalog.categories
+    || capabilities.catalog.tags
+    || capabilities.catalog.rankings
+    || capabilities.catalog.authors
+    || capabilities.posts
+    || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
+  return useMemo<readonly Tab[]>(() => {
+    const tabs: Tab[] = [];
+    if (canHome) tabs.push("home");
+    if (canSearch) tabs.push("search");
+    if (canCategory) tabs.push("category");
+    tabs.push("profile");
+    return tabs;
+  }, [canHome, canSearch, canCategory]);
 }
 
 type TabSwipeVisual = {
@@ -142,7 +151,7 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
   onOpenSourceSwitcher?: () => void;
 }) {
   const updateDescription = useId();
-  const { tab, setTab } = useStore();
+  const { tab, setTab } = useNavigation();
   const availableTabs = useAvailableTabs();
   const allItems = [
     { key: "home", label: tr("nav.home"), Icon: IHome, Active: IHomeF },
@@ -485,7 +494,8 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
 }
 
 /* ============ 堆栈页面 ============ */
-function StackPage(props: Parameters<typeof StackPageContent>[0]) {
+const StackPage = memo(function StackPage(props: Parameters<typeof StackPageContent>[0]) {
+  useLocale();
   return (
     <ErrorBoundary
       name={`stack:${props.page.kind}`}
@@ -496,12 +506,12 @@ function StackPage(props: Parameters<typeof StackPageContent>[0]) {
       <Suspense fallback={<PageLoading />}><StackPageContent {...props} /></Suspense>
     </ErrorBoundary>
   );
-}
+});
 
 function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }: {
   page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; overlayOpen: boolean;
 }) {
-  const { capabilities } = useStore();
+  const { capabilities } = useSourceState();
   const unsupported = <Empty icon={<IGrid size={26} />} title={tr("app.currentSourceDoesNotSupportThis")} action={tr("common.back")} onAction={onBack} />;
   if (page.kind === "feed") {
     return (
@@ -616,18 +626,85 @@ function LayerBox({
   );
 }
 
+const HomeTabPane = memo(function HomeTabPane({ sourceScope, active, bottomInset, onHome }: {
+  sourceScope: string;
+  active: boolean;
+  bottomInset: number;
+  /** Passed by MainTabs so React.memo re-renders on locale switches. */
+  locale: string;
+  onHome?: () => void;
+}) {
+  const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  return (
+    <ErrorBoundary name="tab:home" edition="standard" resetKeys={resetKeys} onHome={onHome}>
+      <Home key={sourceScope} active={active} bottomInset={bottomInset} />
+    </ErrorBoundary>
+  );
+});
+
+const SearchTabPane = memo(function SearchTabPane({ sourceScope, active, wide, onHome }: {
+  sourceScope: string;
+  active: boolean;
+  wide: boolean;
+  /** Passed by MainTabs so React.memo re-renders on locale switches. */
+  locale: string;
+  onHome?: () => void;
+}) {
+  const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  return (
+    <ErrorBoundary name="tab:search" edition="standard" resetKeys={resetKeys} onHome={onHome}>
+      <Suspense fallback={<PageLoading />}><Search key={sourceScope} active={active} wide={wide} /></Suspense>
+    </ErrorBoundary>
+  );
+});
+
+const CategoryTabPane = memo(function CategoryTabPane({ sourceScope, active, wide, onHome }: {
+  sourceScope: string;
+  active: boolean;
+  wide: boolean;
+  /** Passed by MainTabs so React.memo re-renders on locale switches. */
+  locale: string;
+  onHome?: () => void;
+}) {
+  const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  return (
+    <ErrorBoundary name="tab:category" edition="standard" resetKeys={resetKeys} onHome={onHome}>
+      <Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={active} /></Suspense>
+    </ErrorBoundary>
+  );
+});
+
+const ProfileTabPane = memo(function ProfileTabPane({ sourceScope, active, wide, onHome }: {
+  sourceScope: string;
+  active: boolean;
+  wide: boolean;
+  /** Passed by MainTabs so React.memo re-renders on locale switches. */
+  locale: string;
+  onHome?: () => void;
+}) {
+  const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  return (
+    <ErrorBoundary name="tab:profile" edition="standard" resetKeys={resetKeys} onHome={onHome}>
+      <Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={active} /></Suspense>
+    </ErrorBoundary>
+  );
+});
+
 /* ============ 应用主体 ============ */
-function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
+const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
   wide: boolean;
   pageActive: boolean;
   covered: boolean;
   bottomInset: number;
   swipe?: TabSwipeBridge;
 }) {
-  const { tab, setTab, activeSource } = useStore();
+  const locale = useLocale();
+  const { tab, setTab } = useNavigation();
+  const { activeSource } = useSourceState();
   const sourceScope = activeSource?.id ?? "";
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
+  const goDefaultTab = useCallback(() => setTab(defaultTab), [setTab, defaultTab]);
   const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set());
   useEffect(() => {
     if (pageActive && availableTabs.includes(tab)) setVisited(previous => previous.has(tab) ? previous : new Set([...previous, tab]));
@@ -697,6 +774,13 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
     };
   }, [swipeVisual, covered, availableTabsKey]);
 
+  const paneRefs = useMemo<Record<Tab, (node: HTMLDivElement | null) => void>>(() => ({
+    home: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.home = node; },
+    search: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.search = node; },
+    category: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.category = node; },
+    profile: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.profile = node; },
+  }), []);
+
   const inSwipeView = (key: Tab) => swiping && swipeVisual.visibleTabs.includes(key);
   const mounted = (key: Tab) => availableTabs.includes(key)
     && (visited.has(key) || (pageActive && tab === key) || inSwipeView(key));
@@ -714,26 +798,26 @@ function MainTabs({ wide, pageActive, covered, bottomInset, swipe }: {
     const pointerClass = swiping || tab !== key ? "pointer-events-none" : "";
     return `absolute inset-0 ${activeClass} ${bgClass} ${swipeClass} ${pointerClass}`.trim();
   };
-  const setPaneRef = (key: Tab) => (node: HTMLDivElement | null) => {
-    if (swipe) swipe.panesRef.current[key] = node;
-  };
   // First visits mount on demand; subsequent switches preserve queries, scroll and playback state.
   // DialogFrame's syncBackground() owns modal inertness so portals inside fullscreenElement never inherit ancestor inert.
   return (
     <LayerBox hidden={covered} inert={covered} ariaHidden={covered} className="absolute inset-0">
-      <div ref={setPaneRef("home")} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || tab !== "home"} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <ErrorBoundary name="tab:home" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "home" ? () => setTab(defaultTab) : undefined}><Home key={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} /></ErrorBoundary>}</div>
-      <div ref={setPaneRef("search")} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <ErrorBoundary name="tab:search" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "search" ? () => setTab(defaultTab) : undefined}><Suspense fallback={<PageLoading />}><Search key={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} /></Suspense></ErrorBoundary>}</div>
-      <div ref={setPaneRef("category")} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <ErrorBoundary name="tab:category" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "category" ? () => setTab(defaultTab) : undefined}><Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={pageActive && tab === "category" && !swiping} /></Suspense></ErrorBoundary>}</div>
-      <div ref={setPaneRef("profile")} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ErrorBoundary name="tab:profile" edition="standard" resetKeys={[sourceScope]} onHome={defaultTab !== "profile" ? () => setTab(defaultTab) : undefined}><Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={pageActive && tab === "profile" && !swiping} /></Suspense></ErrorBoundary>}</div>
+      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || tab !== "home"} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
     </LayerBox>
   );
-}
+});
 
 function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource, capabilities, sourceStateStatus } = useStore();
+  const { tab, setTab, stack, pop } = useNavigation();
+  const { fs, setFs, clean, locked } = usePlaybackChrome();
+  const { loginOpen, setLoginOpen } = useLoginModal();
+  const { activeSource, capabilities, sourceStateStatus } = useSourceState();
   const duo = useIosDuoLayout(platform === "ios");
   useIosDuoRootSync(duo, platform === "ios");
   const availableTabs = useAvailableTabs();
@@ -748,11 +832,8 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   const tabSwipeVisualRef = useRef(tabSwipeVisual);
   tabSwipeVisualRef.current = tabSwipeVisual;
 
-  const tabSwipe: TabSwipeBridge = {
-    visual: tabSwipeVisual,
-    panesRef: tabSwipePanesRef,
-    posRef: tabSwipePosRef,
-    startDrag(startIndex, tabs) {
+  const tabSwipeHandlers = useMemo(() => ({
+    startDrag(startIndex: number, tabs: readonly Tab[]) {
       tabSwipePosRef.current = startIndex;
       const startTab = tabs[startIndex];
       if (!startTab) return;
@@ -771,7 +852,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
       tabSwipeVisualRef.current = next;
       setTabSwipeVisual(next);
     },
-    moveDrag(pos, tabs) {
+    moveDrag(pos: number, tabs: readonly Tab[]) {
       tabSwipePosRef.current = pos;
       const maxIndex = Math.max(0, tabs.length - 1);
       const low = Math.max(0, Math.min(maxIndex, Math.floor(pos)));
@@ -801,7 +882,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
         el.style.transform = `translate3d(${(idx - pos) * 100}%, 0, 0)`;
       }
     },
-    endDrag(fromPos, targetIndex, tabs) {
+    endDrag(fromPos: number, targetIndex: number, tabs: readonly Tab[]) {
       const targetTab = tabs[targetIndex] ?? null;
       const reducedMotion = typeof window !== "undefined"
         && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -844,7 +925,14 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
         setTabSwipeVisual(next);
       }
     },
-  };
+  }), []);
+
+  const tabSwipe = useMemo<TabSwipeBridge>(() => ({
+    visual: tabSwipeVisual,
+    panesRef: tabSwipePanesRef,
+    posRef: tabSwipePosRef,
+    ...tabSwipeHandlers,
+  }), [tabSwipeVisual, tabSwipeHandlers]);
 
   useEffect(() => {
     if ((stack.length > 0 || fs || clean || locked) && tabSwipeVisualRef.current.phase !== "idle") {
@@ -959,7 +1047,7 @@ function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppre
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
-  const { theater, platform } = useStore();
+  const { theater } = usePlaybackChrome();
   return (
     <div className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${platform}`}>
       <DesktopTitleBar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
@@ -980,7 +1068,10 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { stack, pop, loginOpen, setLoginOpen, setTab, openRootPage, platform, fs, setFs, setTheater, clean, locked, activeSource, capabilities } = useStore();
+  const { stack, pop, setTab, openRootPage } = useNavigation();
+  const { fs, setFs, setTheater, clean, locked } = usePlaybackChrome();
+  const { loginOpen, setLoginOpen } = useLoginModal();
+  const { activeSource, capabilities } = useSourceState();
   const availableTabs = useAvailableTabs();
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
   const topStackKind = stack[stack.length - 1]?.kind;
@@ -1074,7 +1165,6 @@ function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSw
   updatePromptSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { platform } = useStore();
   const duo = useIosDuoLayout(platform === "ios");
   const duoSide = duo.active && duo.barEdge !== "bottom";
   const minTop = "12px";
@@ -1110,10 +1200,31 @@ function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSw
   );
 }
 
+function LoginModalHost() {
+  const { loginOpen } = useLoginModal();
+  const [rendered, setRendered] = useState(loginOpen);
+  useEffect(() => {
+    if (loginOpen) {
+      setRendered(true);
+      return;
+    }
+    if (!rendered) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [loginOpen, rendered]);
+  if (!loginOpen && !rendered) return null;
+  return <LoginModal />;
+}
+
 /* ============ 入口 ============ */
 export default function App() {
   useLocale();
-  const { platform, loginOpen, setLoginOpen, tab, setTab, stack, pop, fs, setFs, clean, locked, capabilities, sourceStateStatus, activeSource } = useStore();
+  const { tab, setTab, stack, pop } = useNavigation();
+  const { fs, setFs, clean, locked } = usePlaybackChrome();
+  const { loginOpen, setLoginOpen } = useLoginModal();
+  const { capabilities, sourceStateStatus, activeSource } = useSourceState();
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const sourceSwitchAvailable = sourceStateStatus === "ready";
@@ -1287,7 +1398,7 @@ export default function App() {
       {isMobile
         ? <MobileShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
         : <DesktopShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
-      {capabilities.account && <LoginModal />}
+      {capabilities.account && <LoginModalHost />}
       {sourceSwitchAvailable && (sourceSwitcherVisited || sourceSwitcherOpen) && (
         <Suspense fallback={sourceSwitcherOpen ? <OverlayLoading label={tr("common.switchSource")} /> : null}>
           <SourceQuickSwitcher

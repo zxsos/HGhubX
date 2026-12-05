@@ -33,11 +33,13 @@ const MAX_ENTRIES_PER_KIND = 600;
 const MAX_BUCKETS = 16;
 const MAX_COVER_FALLBACKS = 4;
 const MAX_TAGS = 32;
+const WRITE_DEBOUNCE_MS = 1000;
 
 let memory: Store | null = null;
 let lastWrite = 0;
 let flushTimer: number | undefined;
 let listenersBound = false;
+const serializedBucketJson = new Map<string, string>();
 
 export function favoriteSnapshotAccountKey(user?: { id: number } | null): string {
   return user && Number.isSafeInteger(user.id) && user.id > 0 ? `user:${user.id}` : "guest";
@@ -220,25 +222,34 @@ function pruneAndCapBucket(bucket: Snapshot, keep: { videoIds: Iterable<number>;
   };
 }
 
+function serializeBucket(bucket: Snapshot): string {
+  const videos: Record<number, Record<string, unknown>> = {};
+  for (const [id, detail] of Object.entries(bucket.videos)) {
+    videos[Number(id)] = serializeVideo(detail);
+  }
+  return JSON.stringify({ videos, posts: bucket.posts });
+}
+
 function writeStoreNow(store: Store): void {
   lastWrite = typeof performance !== "undefined" ? performance.now() : Date.now();
   try {
     if (typeof localStorage === "undefined") return;
     const keys = Object.keys(store.buckets);
     if (keys.length === 0) {
+      serializedBucketJson.clear();
       localStorage.removeItem(STORAGE_KEYS.favoriteDetails);
       return;
     }
-    const serializedBuckets: Record<string, { videos: Record<number, Record<string, unknown>>; posts: Record<number, Post> }> = {};
+    const parts: string[] = [];
     for (const key of keys) {
-      const bucket = store.buckets[key];
-      const videos: Record<number, Record<string, unknown>> = {};
-      for (const [id, detail] of Object.entries(bucket.videos)) {
-        videos[Number(id)] = serializeVideo(detail);
+      let bucketJson = serializedBucketJson.get(key);
+      if (bucketJson === undefined) {
+        bucketJson = serializeBucket(store.buckets[key]);
+        serializedBucketJson.set(key, bucketJson);
       }
-      serializedBuckets[key] = { videos, posts: bucket.posts };
+      parts.push(`${JSON.stringify(key)}:${bucketJson}`);
     }
-    localStorage.setItem(STORAGE_KEYS.favoriteDetails, JSON.stringify({ version: 2, buckets: serializedBuckets }));
+    localStorage.setItem(STORAGE_KEYS.favoriteDetails, `{"version":2,"buckets":{${parts.join(",")}}}`);
   } catch { /* 配额不足时保留旧快照，列表仍用内存态 */ }
 }
 
@@ -246,6 +257,11 @@ function flushPendingWrite(): void {
   if (flushTimer === undefined) return;
   cancelFlushTimer();
   if (memory) writeStoreNow(memory);
+}
+
+/** 立即落盘挂起的尾批快照写入（如批量重验结束时）；无挂起写入时为空操作。 */
+export function flushFavoriteSnapshot(): void {
+  flushPendingWrite();
 }
 
 function ensureFlushListeners(): void {
@@ -289,23 +305,27 @@ export function saveFavoriteSnapshot(
   }
   const pruned = pruneAndCapBucket(merged, keep);
   delete store.buckets[bucketKey];
+  serializedBucketJson.delete(bucketKey);
   if (Object.keys(pruned.videos).length || Object.keys(pruned.posts).length) {
     // 新写入的分桶挪到末尾，超出上限时先淘汰最久未写的分桶。
     store.buckets[bucketKey] = pruned;
     const keys = Object.keys(store.buckets);
-    for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_BUCKETS))) delete store.buckets[stale];
+    for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_BUCKETS))) {
+      delete store.buckets[stale];
+      serializedBucketJson.delete(stale);
+    }
   }
-  // 批量重验每 6 条合并一次；落盘最多每 150ms 一次，尾批用定时器或隐藏事件补写。
+  // 批量重验每 6 条合并一次；落盘最多每 1000ms 一次，尾批用定时器、结束刷盘或隐藏事件补写。
   ensureFlushListeners();
   cancelFlushTimer();
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-  if (lastWrite === 0 || now - lastWrite >= 150) {
+  if (lastWrite === 0 || now - lastWrite >= WRITE_DEBOUNCE_MS) {
     writeStoreNow(store);
   } else if (typeof window !== "undefined") {
     flushTimer = window.setTimeout(() => {
       flushTimer = undefined;
       writeStoreNow(store);
-    }, 150);
+    }, WRITE_DEBOUNCE_MS);
   } else {
     writeStoreNow(store);
   }
@@ -320,6 +340,7 @@ export function clearUserFavoriteSnapshots(userId: number | null | undefined): v
   for (const key of Object.keys(store.buckets)) {
     if (key.endsWith(suffix)) {
       delete store.buckets[key];
+      serializedBucketJson.delete(key);
       changed = true;
     }
   }
@@ -330,6 +351,7 @@ export function clearUserFavoriteSnapshots(userId: number | null | undefined): v
 export function clearFavoriteSnapshots(): void {
   cancelFlushTimer();
   memory = { version: 2, buckets: {} };
+  serializedBucketJson.clear();
   lastWrite = 0;
   try {
     if (typeof localStorage !== "undefined") localStorage.removeItem(STORAGE_KEYS.favoriteDetails);

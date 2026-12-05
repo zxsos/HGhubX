@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccountScope, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT } from "../../shared/lib/useAutoLoadMore";
 import { tr } from "../../shared/i18n";
@@ -18,7 +18,8 @@ const CACHE_ITEMS = 200;
 
 /** Keep query identity together with its cards so pending searches never relabel old content. */
 export function useSearchResults() {
-  const { lineEpoch, accountScope } = useStore();
+  const { lineEpoch } = useSourceState();
+  const { accountScope } = useAccountScope();
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);

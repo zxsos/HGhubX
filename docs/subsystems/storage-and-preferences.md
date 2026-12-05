@@ -17,21 +17,21 @@
 - 界面多语言与官方可下载语言包：前端采用**纯语义键引用 + 统一基准模板**（`hghubx-i18n-pack/v2`）：所有界面文案统一通过点分语义键（`MessageKey = keyof typeof zhCNPack.messages`）引用 [`i18n/packs/zh-CN.json`](../../i18n/packs/zh-CN.json) 基准模板，实现编译期 TypeScript 校验；主程序内置 `zh-CN`、`zh-TW` 与 `en`（`BUILTIN_LOCALES`；其中 `zh-CN.json` 作为基准词典静态导入，`zh-TW.json` 与 `en.json` 通过 Vite 按需动态导入，保持单一事实来源、零下载离线秒切且不可卸载）；其余经仓库 PR 审查合入的社区语言包同样位于 [`i18n/packs/`](../../i18n/packs/)，经 `zxsos/HGhubX` 官方 Release `i18n-packs`（`registry.v2.json`）按需下载并校验，**不提供任何第三方本地文件或外部 URL 语言包导入**。前端运行时见 [`src/shared/i18n/index.ts`](../../src/shared/i18n/index.ts) 与 [`src/shared/i18n/packs.ts`](../../src/shared/i18n/packs.ts)（`Locale`、`MessageKey`、`BASE_MESSAGES`、`DEFAULT_LOCALE`／`BUILTIN_LOCALE`、`BUILTIN_LOCALES`、`LocaleMeta`、`DownloadTaskState`、`LocaleCatalogState`、`isLocale()`、`isBuiltinLocale()`、`isMessageKey()`、`readStoredLocale()`、`tr()`、`t()`、`trDynamic()`、`N_()`、`getLocale()`、`getLocaleMeta()`、`useLocale()`、`useLocaleCatalog()`、`initLocale()`、`setLocale()`、`refreshLocaleRegistry()`、`downloadAndApplyLocale()`、`removeLocalePack()`、`getKnownLocaleLabels()`），标准版独立「语言」设置分组见 [`src/features/settings/LanguageSettings.tsx`](../../src/features/settings/LanguageSettings.tsx)（挂载于 [`Settings.tsx`](../../src/features/settings/Settings.tsx) `#settings-language`），TV 设置页见 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx)，方案 A 底部浮岛快捷切换器见 [`src/shared/ui/QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx)；Rust 持久化、校验与下载见 [`src-tauri/src/i18n_packs/mod.rs`](../../src-tauri/src/i18n_packs/mod.rs)、[`commands.rs`](../../src-tauri/src/i18n_packs/commands.rs)、[`store.rs`](../../src-tauri/src/i18n_packs/store.rs)、[`net.rs`](../../src-tauri/src/i18n_packs/net.rs)、[`schema.rs`](../../src-tauri/src/i18n_packs/schema.rs) 与 [`verify.rs`](../../src-tauri/src/i18n_packs/verify.rs)，暴露 5 个 Tauri IPC 命令（`i18n_fetch_registry`、`i18n_download_pack`、`i18n_list_installed`、`i18n_read_pack`、`i18n_remove_pack`）与下载进度事件 `i18n:download-progress`（前端封装见 [`src/shared/api/api.ts`](../../src/shared/api/api.ts)）；源键与语言包静态门禁见 [`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs) 与 [`scripts/check-i18n-packs.mjs`](../../scripts/check-i18n-packs.mjs)，浏览器内置切换与社区包下载／持久化回归见 [`scripts/test-i18n.mjs`](../../scripts/test-i18n.mjs)。
 - 内容偏好：[`src/shared/model/contentPreferences.ts`](../../src/shared/model/contentPreferences.ts) 的
   `CONTENT_PREFERENCES_KEY`、`MAX_BLOCKED_TAGS`、`MAX_TAG_LENGTH`、`normalizeTag()`、
-  `normalizePreferences()`、`readPreferences()`、`tagIndex()`、`blockReason()`、`update()`、
-  `useContentPreferences()`。
+  `normalizePreferences()`、`readPreferences()`、`tagIndex()`、`pinnedSet()`、`blockReason()`、`update()`、
+  `useContentPreferences()`（`blockedTags` 与 `pinnedTags` 均按快照 `WeakMap` 建 O(1) 索引）。
 - 本地账号：[`src/shared/model/accountData.ts`](../../src/shared/model/accountData.ts) 的 `ACCOUNT_KEY`、`CREDENTIAL_KEY`、
-  `SyncState`、`favoritesKnown`、`favEpCounts`、`sanitize()`、`persist()`、`setUser()`、`syncAccount()`、`clearHistory()`、
-  `removeHistory()`、`addHistory()`、`useHistory()`、`getHistorySnapshot()`、`generation()`、`accountScope`、`saveCredential()`/`readCredential()`/`clearCredential()`；观看历史通过外部订阅（`useHistory`）与主 `StoreContext` 隔离，同剧同集高频 5 秒进度写回走 3 秒尾随防抖落盘并在 `visibilitychange`（隐藏）、`pagehide`、`beforeunload`、切换集数／视频、删除／清空历史及切号／切源／退出时同步落盘；
-  「我的」批量取消收藏协调与动作修订见 [`src/features/account/Profile.tsx`](../../src/features/account/Profile.tsx)；
+  `SyncState`、`favoritesKnown`、`favEpCounts`、`favSet`/`postFavSet`/`likeSet`/`postLikeSet`/`followSet`（按不可变数组引用 `WeakMap` 缓存的 O(1) 集合，支撑 `isFav()`/`isLiked()`/`isFollowing()`）、`sanitize()`、`persist()`、`setUser()`、`syncAccount()`、`clearHistory()`、
+  `removeHistory()`、`addHistory()`、`useHistory()`、`getHistorySnapshot()`、`generation()`、`accountScope`、`saveCredential()`/`readCredential()`/`clearCredential()`；观看历史通过外部订阅（`useHistory`）与主 `StoreContext` 隔离，同剧同集高频 5 秒进度写回走 10 秒尾随防抖落盘并在 `visibilitychange`（隐藏）、`pagehide`、`beforeunload`、切换集数／视频、删除／清空历史及切号／切源／退出时同步落盘；
+  「我的」批量取消收藏协调、动作修订、并发限流（视频与帖子均为 6 条一批）与批量结束合并写回 `seedFavoriteEpisodes` 见 [`src/features/account/Profile.tsx`](../../src/features/account/Profile.tsx)；
   收藏观看进度与新集更新计算见
   [`src/shared/model/favoriteProgress.ts`](../../src/shared/model/favoriteProgress.ts)。
 - 收藏详情快照：[`src/shared/model/favoriteDetailCache.ts`](../../src/shared/model/favoriteDetailCache.ts) 的
-  `FavoriteSnapshotScope`、`favoriteSnapshotAccountKey()`、`readFavoriteSnapshot()`、`saveFavoriteSnapshot()`、
+  `FavoriteSnapshotScope`、`favoriteSnapshotAccountKey()`、`readFavoriteSnapshot()`、`saveFavoriteSnapshot()`、`flushFavoriteSnapshot()`、
   `clearUserFavoriteSnapshots()`、`clearFavoriteSnapshots()`、`DETAIL_LOADED_EVENT` 与 `publishLoadedDetail()`；「我的」冷启动先用快照渲染卡片、筛选计数与「继续观看」，
-  后台仍按 6 条一批重验全部收藏并对未覆盖在当前列表里的单条「继续观看」记录补齐／重验详情并节流写回（#386）。
+  后台仍按 6 条一批重验全部收藏并对未覆盖在当前列表里的单条「继续观看」记录补齐／重验详情，按 1000ms 节流并按分桶缓存已序列化 JSON 写回，批次结束及 `pagehide`/`visibilitychange`（隐藏）时同步刷盘（#386）。
 - 应用偏好：[`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `Persist`、`DEFAULTS`、
-  `normalizeHistory()`、`loadPersist()`、`readThemePreference()`、`LS`、
-  `STORAGE_KEYS.theme`/`autoLine`。
+  `normalizeHistory()`、`loadPersistWithMeta()`、`readThemePreference()`、`LS`、
+  `STORAGE_KEYS.theme`/`autoLine`；冷启动若 `hghubx_app_v1` 已符合规范则跳过首挂重写（发生旧键或字段迁移时立即同步落盘），运行期离散偏好修改按序列化去重同步落盘，高频音量拖动走 400ms 防抖并在 `pagehide`/`beforeunload`/`visibilitychange`（隐藏）时同步刷盘；内部按职责拆分为 `useSourceState()`、`useNavigation()`、`useNavigationActions()`、`usePlaybackChrome()`、`usePlaybackAudio()`、`usePlaybackUi()`、`useLoginModal()`、`useAccountScope()`、`useAccount()`、`usePreferences()` 与无订阅 `useToast()`，同时保留 100% 向后兼容的 `useStore()`；`hg:source-changed` 仅由 `loadSourceState(true)` 与新源快照同批次推进 `lineEpoch`，不再重复递增。
 - 视频源整理：[`src/features/settings/sourceOrganization.ts`](../../src/features/settings/sourceOrganization.ts)
   处理标准版「视频源」面板的本地置顶、个人备注和分组，由
   [`src/features/settings/SourceManager.tsx`](../../src/features/settings/SourceManager.tsx) 读取和编辑。
@@ -69,7 +69,7 @@
 | `hghubx_source_library_v1` | — | 游客态按 `sourceId` 分桶隔离的本地喜欢、收藏、关注与观看历史（`version:1`；首次激活带旧游客数据时单次认领，不向其他源复制） |
 | `hghubx_source_organization_v1` | — | 标准版按 `sourceId` 保存置顶、个人备注和分组归属，以及本机的自定义分组（`version:1`） |
 | `hghubx_source_checks_v1` | — | 标准版按源 ID、版本和安装时间记录最近一次检测时间、结果、耗时、条目数及归一化失败原因与 `reasonCode`（`version:1`） |
-| `hghubx_favorite_details_v1` | — | 「我的收藏」详情快照，按 `${encodeURIComponent(sourceId)}:${accountKey}`（`guest` 或 `user:${user.id}`）分桶隔离（`version:2`，每桶视频/帖子各最多 600 条、最多 16 个分桶）；只存卡片、筛选与续播所需的紧凑字段（标题、封面、标签、评分、集数、磁盘存 `ep_nums` 并在读取时还原 `episodes`、完结状态、更新时间），不落播放直链、简介、作者或账号互动态；按 `keep`（收藏优先、近期观看在后）顺序去重裁剪，尾批写入在 `pagehide` 或页面隐藏时同步落盘，写入失败保留上次快照 |
+| `hghubx_favorite_details_v1` | — | 「我的收藏」详情快照，按 `${encodeURIComponent(sourceId)}:${accountKey}`（`guest` 或 `user:${user.id}`）分桶隔离（`version:2`，每桶视频/帖子各最多 600 条、最多 16 个分桶）；只存卡片、筛选与续播所需的紧凑字段（标题、封面、标签、评分、集数、磁盘存 `ep_nums` 并在读取时还原 `episodes`、完结状态、更新时间），不落播放直链、简介、作者或账号互动态；按 `keep`（收藏优先、近期观看在后）顺序去重裁剪，按 1000ms 节流落盘并缓存未改动分桶的序列化 JSON，尾批写入在批次结束、`pagehide` 或页面隐藏时同步落盘，写入失败保留上次快照 |
 | `hghubx_auto_line` | `hg.autoLine` | 自动选线开关 |
 | `hghubx_usage_agreement` | — | 使用协议版本与签署时间 |
 | `hghubx_mobile_hold_guide_v2` | — | 移动端「播放手势」引导已读标记；更新长按调速说明仍沿用本标记，已读用户不再弹出。旧版 `hghubx_mobile_hold_guide_v1` 原样保留，不作为本版已读 |
@@ -77,7 +77,7 @@
 | `hghubx_tv_playback_v1` | `hghubx-tv-playback-v1` | TV 端连播、倍速、编码、画面增强（`pictureEnhancement`，旧记录默认关闭）、跳过片头／片尾（`skipIntroSecs`／`skipOutroSecs`，`0–600` 秒）与 OLED 防烧屏（`oledGuard`）偏好 |
 | `hghubx_tv_pin_v1` | — | TV 端 4 位启动解锁 PIN 码开关与盐值摘要（不存明文密码） |
 | `hghubx_authors_cache_v1` | — | 创作者目录与关注列表本地缓存（`authorDirectory.ts`） |
-| `hghubx_discovery_cache_v1:`（前缀） | — | 发现／专题页按源与范围缓存的本地数据（`Discover.tsx`） |
+| `hghubx_discovery_cache_v1:`（前缀） | — | 发现／专题页按固定 `hghubx_discovery_cache_v1:${baseKey}` 键存 `{ scopeKey, data }`（读取校验 `${sourceId}:${lineEpoch}`，避免切线泄露旧键），内存侧 LRU 上限 16 条（`Discover.tsx`） |
 | `hghubx_hot_tags_cache_v1` | — | 搜索页热门标签本地缓存（`SearchTags.tsx`） |
 | `hghubx_tag_hint_dismissed_v1` | — | Feed 标签引导提示条已关闭标记（`useTagHint.ts`） |
 | `hghubx_update_dismissed_v1` | — | 应用更新浮窗「此版忽略」／「忽略」记录的版本标识（`tag` 或 `latest`，经 `readDismissedUpdateTag()`／`writeDismissedUpdateTag()` 读写；仅抑制同版本浮窗，不隐藏红点与设置页更新入口；清缓存保留不删） |
@@ -96,16 +96,16 @@
 1. `readStorage(key)` 先读新键。新键存在时尝试删除对应旧键；删除失败只留到下次启动重试，不影响
    读取。新键不存在时读旧键，成功 `setItem` 并回读一致后才 `removeItem`；配额不足或禁止写入时
    保留旧键并返回旧值。任何异常返回 `null`，让调用方使用默认值。
-2. `loadPersist()` 从 `STORAGE_KEYS.app` 读取应用状态（收藏、观看记录、搜索历史、音量、静音、
+2. `loadPersistWithMeta()` 从 `STORAGE_KEYS.app` 读取应用状态（收藏、观看记录、搜索历史、音量、静音、
    `swipeEp`、`preferHevc`），用 `DEFAULTS` 合并并 `normalizeHistory()` 升级旧的 `number[]`
-   观看记录。`swipeEp` 有一个一次性迁移：旧配置的 `false` 是旧默认，不视为用户显式关闭；
+   观看记录；若磁盘原始字符串已与规范化结果一致（含 `muteOnStartup` 导致的启动静音归一），首挂不再重复写回 `hghubx_app_v1`，仅在旧键或字段迁移时立即落盘；运行期离散偏好变更经序列化去重后同步落盘，高频音量拖动走 400ms 防抖并在 `pagehide`/`beforeunload`/`visibilitychange`（隐藏）时同步落盘。`swipeEp` 有一个一次性迁移：旧配置的 `false` 是旧默认，不视为用户显式关闭；
    迁移标记写入 `STORAGE_KEYS.swipeEp` 后才不再改用户后来选择的 `false`。`startupTab`
    只接受 `home`/`search`/`category`/`profile`，缺失或非法回退 `home`；启动时以它初始化
    当前标签页，修改后下次启动生效（#180-1）。「设置 → 通用 → 启动时打开的页面」只显示标题
    与视频源支持的页面选项（「首页／搜索／分类／我的」），不另加副标题；移动端对 4–5 档设置选项（启动页、缓存上限、日志上限）使用可折行的 `>=44px` 胶囊组（`SettingsOptionPicker`），桌面端继续保留 `SegmentedControl`。
    `hghubx_app_v1` 中 `enhanceMode`/`enhanceStrength` 与 `hghubx_tv_playback_v1` 中 `pictureEnhancement` 的 UI 开关在 `isLinuxWebKit` 上通过 `isPictureEnhanceSupported()` 隐藏，已写入本地存储的旧偏好值保留不删。
    `idleControlsTransparency` 保存淡化阶段的整数透明百分比（10–90，默认 60），旧记录缺字段时取默认。
-   `hiddenPlaybackButtons` 保存全移动端（Android、iOS 与非 PC HarmonyOS）隐藏的画面按钮 ID（[`playbackControls.ts`](../../src/shared/model/playbackControls.ts)），读取与写入时均经 `normalizeHiddenPlaybackButtons` 过滤无效 ID 并强制剔除常驻不可隐藏的 `settings`（「更多」）。旧版本遗留的 `playbackWheel*` 轮盘配置键在 `loadPersist()` 升级读取时静默剥离，不影响其他用户数据与偏好。
+   `hiddenPlaybackButtons` 保存全移动端（Android、iOS 与非 PC HarmonyOS）隐藏的画面按钮 ID（[`playbackControls.ts`](../../src/shared/model/playbackControls.ts)），读取与写入时均经 `normalizeHiddenPlaybackButtons` 过滤无效 ID 并强制剔除常驻不可隐藏的 `settings`（「更多」）。旧版本遗留的 `playbackWheel*` 轮盘配置键在 `loadPersistWithMeta()` 升级读取时静默剥离，不影响其他用户数据与偏好。
 3. 主题偏好单独存 `STORAGE_KEYS.theme`（`light`/`dark`/`system`）。启动时先应用已保存主题，
    再根据 `prefers-color-scheme` 解析 `system`；解析结果不覆盖偏好本身。写主题失败只忽略，
    不阻塞界面。界面语言单独存 `STORAGE_KEYS.locale`（默认内置 `zh-CN`，不跟随 `navigator.language` 自动切换）：`zh-CN`、`zh-TW`、`en` 三种内置语言零下载离线秒切且不可卸载（统一以 `i18n/packs/zh-CN.json` 为语义键基准模板，`zh-TW`/`en` 按需加载自 `i18n/packs/` 单一词库）；其余经 PR 合入的社区语言包从 `zxsos/HGhubX` Release `i18n-packs`（`registry.v2.json`）按需下载（目录列表自动过滤已内置的 `zh-TW`/`en`），**不提供第三方本地或 URL 导入**；查词按「当前语言包 → 同语族基础包（如 `zh-HK` → `zh-TW`、`en-GB` → `en`）→ `zh-CN` 基准模板」回退；Rust 错误等运行期动态文案通过 `trDynamic()` 优先按 `MessageKey` 匹配再按 `zh-CN` 基准文案反查翻译。协议页默认零网络请求，仅在用户主动点开方案 A 底部快捷浮岛（[`QuickLanguageBar.tsx`](../../src/shared/ui/QuickLanguageBar.tsx)）或展开设置页独立「语言」分组（`#settings-language`）时懒加载 `i18n_fetch_registry`；下载走 `i18n_download_pack`（通过 `i18n:download-progress` 上报进度、校验 `<= 512 KB`／`hghubx-i18n-pack/v2` Schema／语义键格式／`fileSha256` 并原子落盘至 `<app_data_dir>/i18n/v2/packs/<locale>.json`），全部切换／下载受单调 `switchGeneration` 守卫（不变量 2），成功后才写入 `hghubx_locale` 并同步 `<html lang>`。对于非内置社区语言，若 `hghubx_locale` 存有对应标识但本地尚无语言包，**绝不清空原键值**（不变量 7），先无阻塞渲染 `zh-CN`；若使用协议已同意则静默尝试一次后台下载自恢复，失败时保留 `missingSavedLocale` 并在方案 A 浮岛胶囊内提供一键补全入口（未同意协议前绝不发起联网）。标准版与 TV 端默认统一使用纯系统字体栈（`system-ui, -apple-system, BlinkMacSystemFont, sans-serif` 及 Emoji 回退），不再提供独立的「使用系统字体」开关；历史遗留的 `hghubx_system_font` 键不再读写。

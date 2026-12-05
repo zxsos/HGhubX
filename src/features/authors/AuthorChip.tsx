@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { fmt, isMobile } from "../../shared/api/api";
 import { Button } from "../../shared/ui/ios/controls";
 import { IHeart, IHeartF, IUserF } from "../../shared/ui/icons";
@@ -10,9 +10,11 @@ const HOLD_MS = 600;
 const MOVE_PX = 10;
 
 /** Author pill: tap opens the profile; only chips that opt in also support deliberate hold-to-follow. */
-export function AuthorChip({ author, followed, busy = false, showFollowers = true, highlight = true, holdToFollow = true, onOpen, onToggleFollow }: {
+export const AuthorChip = memo(function AuthorChip({ author, followed, busy = false, showFollowers = true, highlight = true, holdToFollow = true, onOpen, onToggleFollow }: {
   author: AuthorItem; followed: boolean; busy?: boolean; showFollowers?: boolean; highlight?: boolean; holdToFollow?: boolean;
-  onOpen: () => void; onToggleFollow?: (author: AuthorItem) => void;
+  /** Passed by callers to invalidate memoization when active locale changes. */
+  locale?: string;
+  onOpen: (author: AuthorItem) => void; onToggleFollow?: (author: AuthorItem) => void;
 }) {
   const [pressing, setPressing] = useState(false);
   const timer = useRef<number | null>(null);
@@ -74,7 +76,7 @@ export function AuthorChip({ author, followed, busy = false, showFollowers = tru
       event.stopPropagation();
       return;
     }
-    onOpen();
+    onOpen(author);
   };
 
   const canToggleFollow = holdToFollow && Boolean(onToggleFollow);
@@ -119,4 +121,4 @@ export function AuthorChip({ author, followed, busy = false, showFollowers = tru
       </button>
     </span>
   );
-}
+});

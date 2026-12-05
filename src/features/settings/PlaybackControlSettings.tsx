@@ -6,7 +6,7 @@ import {
   PLAYBACK_BUTTONS,
   type PlaybackButton,
 } from "../../shared/model/playbackControls";
-import { useStore } from "../../shared/model/store";
+import { usePreferences } from "../../shared/model/store";
 import { IBoltF, IComment, IExpand, IHeart, IList, ILockF, IMore, IStar, IVertSwap, IVolMute } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { Toggle } from "../../shared/ui/ui";
@@ -30,7 +30,7 @@ const ICONS: Record<PlaybackButton, ReactNode> = {
  * 「更多」(`settings`) is locked non-hideable so hidden actions stay reachable inside the Quick Control Center.
  */
 export default function PlaybackControlSettings() {
-  const { hiddenPlaybackButtons, setHiddenPlaybackButtons } = useStore();
+  const { hiddenPlaybackButtons, setHiddenPlaybackButtons } = usePreferences();
   const hidden = new Set(hiddenPlaybackButtons);
   const isMinimalPreset = MINIMAL_HIDDEN_PLAYBACK_BUTTONS.every(id => hidden.has(id))
     && hidden.size === MINIMAL_HIDDEN_PLAYBACK_BUTTONS.length;

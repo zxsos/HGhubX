@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, isMobile, type ProxyMode, type ProxyProbe, type ProxyState } from "../../shared/api/api";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { IChevR, IEye, IEyeOff, ILink } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
@@ -27,7 +27,7 @@ export function ProxySettingsOverlay({
   onClose: () => void;
   onSaved?: (next: ProxyState) => void;
 }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const [mode, setMode] = useState<ProxyMode>("system");
   const [url, setUrl] = useState("");
   const [visible, setVisible] = useState(false);
@@ -178,9 +178,19 @@ export function ProxySettingsOverlay({
 /** Uses the same shared controls as the line picker and keeps proxy credentials out of summaries/logs. */
 export default function ProxySettings() {
   const [open, setOpen] = useState(false);
+  const [overlayRendered, setOverlayRendered] = useState(false);
   const [state, setState] = useState<ProxyState | null>(null);
   const [loadError, setLoadError] = useState("");
   const request = useRef(0);
+
+  useEffect(() => {
+    if (open) { setOverlayRendered(true); return; }
+    if (!overlayRendered) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setOverlayRendered(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [open, overlayRendered]);
 
   const readSummary = async () => {
     const generation = ++request.current;
@@ -210,6 +220,8 @@ export default function ProxySettings() {
       <div className="flex-1 min-w-0"><div className="text-[14px] text-on">{tr("network.proxyAccess")}</div><div className="text-[12px] text-mut truncate">{summary(state, !!loadError)}</div></div>
       <IChevR size={15} className="text-mut" />
     </Button>
-    <ProxySettingsOverlay open={open} onClose={() => setOpen(false)} onSaved={(next) => { setState(next); setLoadError(""); }} />
+    {(open || overlayRendered) && (
+      <ProxySettingsOverlay open={open} onClose={() => setOpen(false)} onSaved={(next) => { setState(next); setLoadError(""); }} />
+    )}
   </>;
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
-import { useStore } from "../../shared/model/store";
+import { useSourceState, useToast } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -24,7 +24,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   onClose: () => void;
   onManage: () => void;
 }) {
-  const { sourceState, toast } = useStore();
+  const { sourceState } = useSourceState();
+  const toast = useToast();
   const initialState = sourceState && sourceState !== "unsupported" ? sourceState : null;
   const [state, setState] = useState<SourceStateSnapshot | null>(initialState);
   const [organization, setOrganization] = useState(EMPTY_ORGANIZATION);

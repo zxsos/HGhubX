@@ -7,7 +7,7 @@ import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
 import { usePendingSourceFile, type PendingSourceFile } from "../shared/lib/sourceFileImport";
-import { AppProvider, useStore } from "../shared/model/store";
+import { AppProvider, usePreferences, useSourceState, useToast } from "../shared/model/store";
 import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/appUpdater";
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
 import { tr, useLocale } from "../shared/i18n";
@@ -74,7 +74,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
   onClose: () => void;
   onImported: () => void;
 }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [subscription, setSubscription] = useState<SubscriptionPreview | null>(null);
@@ -208,9 +208,19 @@ function LazyUpdateDialogHost() {
   );
 }
 
+function LazyOledBurnInGuard() {
+  const { oledGuard } = usePreferences();
+  if (!oledGuard) return null;
+  return (
+    <Suspense fallback={null}>
+      <OledBurnInGuard enabled />
+    </Suspense>
+  );
+}
+
 function SourceGate() {
   useLocale();
-  const { sourceState, activeSource, refreshSourceState, oledGuard } = useStore();
+  const { sourceState, activeSource, refreshSourceState } = useSourceState();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [wide, setWide] = useState(() => window.innerWidth >= 860);
   const updateDialogOpen = useAppUpdateDialog() !== null;
@@ -323,11 +333,7 @@ function SourceGate() {
       )}
       <LazyUpdateDialogHost />
       <DeepLinkImportPrompt onImported={refreshSourceState} />
-      {oledGuard && (
-        <Suspense fallback={null}>
-          <OledBurnInGuard enabled />
-        </Suspense>
-      )}
+      <LazyOledBurnInGuard />
     </>
   );
 }

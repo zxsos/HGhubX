@@ -1,21 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useNavigationActions, useSourceState } from "../../shared/model/store";
+import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IHeart, IHeartF, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { tr, useLocale } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { AuthorChip } from "./AuthorChip";
 import { useAuthorFollow } from "./useAuthorFollow";
 import { asAuthor, loadAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
 
+const AUTHORS_CHUNK_SIZE = 120;
+
 export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, lineEpoch, follows, activeSource, sourceStateStatus, capabilities } = useStore();
+  const locale = useLocale();
+  const { push } = useNavigationActions();
+  const { follows, followSet } = useAccount();
+  const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
   const { busyId, toggleFollow } = useAuthorFollow();
   const [authors, setAuthors] = useState<AuthorItem[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -26,11 +32,13 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const [searching, setSearching] = useState(false);
   const [followEditing, setFollowEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const [visibleCount, setVisibleCount] = useState(AUTHORS_CHUNK_SIZE);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
-  useEffect(() => { setFilterQuery(""); setFollowEditing(false); }, [cacheKey]);
+  useEffect(() => { setFilterQuery(""); setFollowEditing(false); setVisibleCount(AUTHORS_CHUNK_SIZE); }, [cacheKey]);
 
   const accept = useCallback((directory: AuthorDirectory) => {
     setSupported(directory.supported);
@@ -65,7 +73,8 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     const ids = followedKey ? followedKey.split(",").map(Number) : [];
     if (!ids.length) { setFollowedAuthors([]); return; }
     let alive = true;
-    const known = (authors ?? []).filter(author => ids.includes(author.id));
+    const idSet = new Set(ids);
+    const known = (authors ?? []).filter(author => idSet.has(author.id));
     const knownIds = new Set(known.map(author => author.id));
     const missing = ids.filter(id => !knownIds.has(id));
     const finish = (loaded: AuthorItem[]) => {
@@ -90,13 +99,14 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     return () => { alive = false; };
   }, [authors, canAuthors, followedKey, supported]);
 
-  const openAuthor = (author: AuthorItem) => push({ kind: "user", id: author.id, name: author.name });
-  const isFollowing = (id: number) => follows.includes(id);
+  const openAuthor = useCallback((author: AuthorItem) => {
+    push({ kind: "user", id: author.id, name: author.name });
+  }, [push]);
   const renderAuthorChip = (author: AuthorItem, { showFollowers = true, highlight = true }: { showFollowers?: boolean; highlight?: boolean } = {}) => {
-    const followed = isFollowing(author.id);
+    const followed = followSet.has(author.id);
     if (!followEditing) {
       return <AuthorChip key={author.id} author={author} followed={followed} showFollowers={showFollowers} highlight={highlight}
-        busy={busyId === author.id} onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />;
+        busy={busyId === author.id} locale={locale} onOpen={openAuthor} onToggleFollow={toggleFollow} />;
     }
     return (
       <Button key={author.id} type="button"
@@ -112,12 +122,14 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       </Button>
     );
   };
-  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const deferredFilterQuery = useDeferredValue(filterQuery);
+  const normalizedFilter = deferredFilterQuery.trim().toLowerCase();
   const filterTokens = useMemo(
     () => (normalizedFilter ? normalizedFilter.split(/\s+/).filter(Boolean) : []),
     [normalizedFilter],
   );
   const filterActive = filterTokens.length > 0;
+  useEffect(() => { setVisibleCount(AUTHORS_CHUNK_SIZE); }, [normalizedFilter]);
   const filteredAuthors = useMemo(() => {
     if (!authors) return [];
     if (!filterActive) return authors;
@@ -126,6 +138,19 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       return filterTokens.every((token) => haystack.includes(token));
     });
   }, [authors, filterActive, filterTokens]);
+  const renderedAuthors = useMemo(
+    () => (filteredAuthors.length > visibleCount ? filteredAuthors.slice(0, visibleCount) : filteredAuthors),
+    [filteredAuthors, visibleCount],
+  );
+  const hasMoreAuthors = renderedAuthors.length < filteredAuthors.length;
+  useAutoLoadMore({
+    scrollRef,
+    sentinelRef,
+    enabled: hasMoreAuthors && !loading && !searching,
+    watchKey: `${cacheKey}:${normalizedFilter}:${renderedAuthors.length}:${filteredAuthors.length}`,
+    onLoadMore: () => setVisibleCount((count) => Math.min(filteredAuthors.length, count + AUTHORS_CHUNK_SIZE)),
+    rootMargin: "360px",
+  });
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -211,8 +236,9 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
               </span>
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
-              {filteredAuthors.map(author => renderAuthorChip(author))}
+              {renderedAuthors.map(author => renderAuthorChip(author))}
             </div>
+            {hasMoreAuthors && <div ref={sentinelRef} className="h-4" aria-hidden="true" />}
           </Surface>
         )
       ) : (

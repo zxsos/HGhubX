@@ -15,7 +15,7 @@ import {
   type DownloadTaskState,
 } from "../../shared/i18n";
 import { formatPackSize } from "../../shared/i18n/packs";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { ICheck, IRefresh } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -36,7 +36,7 @@ function formatDownloadPhase(task: DownloadTaskState): string {
 
 export default function LanguageSettings({ open = true }: { open?: boolean }) {
   const catalog = useLocaleCatalog();
-  const { toast } = useStore();
+  const toast = useToast();
   const [busyLocale, setBusyLocale] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<{ code: string; summary: string } | null>(null);
   const [removeError, setRemoveError] = useState("");

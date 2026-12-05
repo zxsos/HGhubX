@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, isMobile } from "../../shared/api/api";
 import type { User } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useLoginModal, useSourceState, useToast } from "../../shared/model/store";
 import { saveCredential } from "../../shared/model/accountData";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { Button, Form, Input, SegmentedControl } from "../../shared/ui/ios/controls";
@@ -10,7 +10,10 @@ import { IEye, IEyeOff, ILogin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 
 export default function LoginModal() {
-  const { user, loginOpen, setLoginOpen, setUser, toast, accountScope, lineEpoch } = useStore();
+  const { user, setUser, accountScope } = useAccount();
+  const { loginOpen, setLoginOpen } = useLoginModal();
+  const { lineEpoch } = useSourceState();
+  const toast = useToast();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

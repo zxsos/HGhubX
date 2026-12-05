@@ -14,7 +14,7 @@ import { formatSourceImportError } from "../../shared/api/errorFormat";
 import { decodeQrFromFile, decodeQrFromVideo, hasNativeBarcodeDetector, parseTvLanTarget } from "../../shared/lib/qrDecode";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { useContentPreferences, mergeContentPreferences } from "../../shared/model/contentPreferences";
-import { useHistory, useStore } from "../../shared/model/store";
+import { useAccount, useHistory, usePreferences, useToast } from "../../shared/model/store";
 import { autoLineEnabled } from "../../shared/network/autoLine";
 import { tr } from "../../shared/i18n";
 import { ICheck, IClose, IRefresh, IScan } from "../../shared/ui/icons";
@@ -150,7 +150,9 @@ export default function TvQrSyncModal({
   onSubscription?: (preview: SubscriptionPreview) => void;
   initialView?: "scan" | "hub";
 }) {
-  const { favs, postFavs, preferHevc, mergePeerLibrary, toast } = useStore();
+  const { favs, postFavs, mergePeerLibrary } = useAccount();
+  const { preferHevc } = usePreferences();
+  const toast = useToast();
   const history = useHistory(open);
   const { preferences } = useContentPreferences();
 

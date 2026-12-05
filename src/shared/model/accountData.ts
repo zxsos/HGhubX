@@ -98,7 +98,28 @@ const isSourceUnsupported = (error: unknown) => {
 };
 const FOCUS_REFRESH_DEBOUNCE_MS = 300;
 const AUTO_REFRESH_COOLDOWN_MS = 5_000;
-const HISTORY_PERSIST_DEBOUNCE_MS = 3_000;
+const HISTORY_PERSIST_DEBOUNCE_MS = 10_000;
+
+const idSetCache = new WeakMap<readonly number[], ReadonlySet<number>>();
+function idSetOf(list: readonly number[]): ReadonlySet<number> {
+  let set = idSetCache.get(list);
+  if (!set) {
+    set = new Set(list);
+    idSetCache.set(list, set);
+  }
+  return set;
+}
+const likeEpSetCache = new WeakMap<readonly { video_id: number; ep: number }[], ReadonlySet<string>>();
+function likeEpSetOf(list: readonly { video_id: number; ep: number }[]): ReadonlySet<string> {
+  let set = likeEpSetCache.get(list);
+  if (!set) {
+    const next = new Set<string>();
+    for (const row of list) next.add(`${row.video_id}:${row.ep}`);
+    likeEpSetCache.set(list, next);
+    set = next;
+  }
+  return set;
+}
 const CREDENTIAL_KEY = "hghubx_credential_v1";
 type SavedCredential = { username: string; password: string; userId: number; origin: string };
 /** 仅用于当前线路账号 401 后的静默重登；不进入日志、IPC 返回值或同步错误文案。 */
@@ -651,13 +672,19 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       dirtyHistory = { ...dirtyHistory, [id]: { ep: nextEp, at: row.at } };
     }
     let favEpCounts = s.data.favEpCounts;
-    if (s.data.favs.includes(id) && favEpCounts?.[id] !== undefined && nextEp > favEpCounts[id]) {
+    if (idSetOf(s.data.favs).has(id) && favEpCounts?.[id] !== undefined && nextEp > favEpCounts[id]) {
       favEpCounts = { ...favEpCounts, [id]: nextEp };
     }
     const historyOnly = favEpCounts === s.data.favEpCounts;
     const isFrequentProgressTick = Boolean(previous && !changed && time !== undefined && historyOnly);
+    const nextHistory: WatchProgress[] = [row];
+    for (let i = 0; i < s.data.history.length; i++) {
+      const item = s.data.history[i];
+      if (item.id !== id) nextHistory.push(item);
+    }
+    const nextLocalHistory = s.data.localHistory[0] === id ? s.data.localHistory : selected(s.data.localHistory, id, true);
     persist(
-      { ...s.data, history: [row, ...s.data.history.filter(item => item.id !== id)], dirtyHistory, localHistory: selected(s.data.localHistory, id, true), favEpCounts },
+      { ...s.data, history: nextHistory, dirtyHistory, localHistory: nextLocalHistory, favEpCounts },
       { defer: isFrequentProgressTick, historyOnly },
     );
     if (s.user && accountEnabled.current && !accountUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
@@ -724,7 +751,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   }, []);
   const seedFavoriteEpisodes = useCallback((entries: Record<number, number>) => {
     const cur = state.current!.data;
-    const favSet = new Set(cur.favs);
+    const favSet = idSetOf(cur.favs);
     const nextCounts = { ...(cur.favEpCounts || {}) };
     let changed = false;
     for (const [rawId, count] of Object.entries(entries)) {
@@ -737,12 +764,12 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   }, []);
   const ackFavoriteEpisodes = useCallback((id: number, knownEpisodes: number) => {
     const cur = state.current!.data;
-    if (!cur.favs.includes(id) || !Number.isSafeInteger(knownEpisodes) || knownEpisodes <= 0) return;
+    if (!idSetOf(cur.favs).has(id) || !Number.isSafeInteger(knownEpisodes) || knownEpisodes <= 0) return;
     if ((cur.favEpCounts?.[id] ?? 0) >= knownEpisodes) return;
     persist({ ...cur, favEpCounts: sanitizeEpCounts({ ...(cur.favEpCounts || {}), [id]: knownEpisodes }, cur.favs) });
   }, []);
   const localToggle = useCallback((field: "likes" | "favs" | "follows", id: number) => {
-    const on = !state.current!.data[field].includes(id); mutation.current++;
+    const on = !idSetOf(state.current!.data[field]).has(id); mutation.current++;
     const nextList = selected(state.current!.data[field], id, on);
     const favEpCounts = field === "favs" ? sanitizeEpCounts(state.current!.data.favEpCounts, nextList) : state.current!.data.favEpCounts;
     persist({ ...state.current!.data, [field]: nextList, favEpCounts }); return on;
@@ -887,19 +914,31 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     return { addedFavs: addedVideoFavs.length, addedPostFavs: addedPostFavs.length, updatedHistory };
   }, []);
 
+  const actionPending = useCallback((key: string) => pending.current.has(key), []);
+  const toggleLikeLocal = useCallback((id: number) => localToggle("likes", id), [localToggle]);
+  const toggleFavLocal = useCallback((id: number) => localToggle("favs", id), [localToggle]);
+  const toggleFollowLocal = useCallback((id: number) => localToggle("follows", id), [localToggle]);
+
   const s = state.current;
   const rev = snapshotRevision.current;
-  return useMemo(() => ({
-    user: s.user, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, accountScope: `${s.key}:${s.generation}`, accountSync: s.sync,
-    syncAccount, likes: s.data.likes, favs: s.data.favs, postLikes: s.data.postLikes, postFavs: s.data.postFavs, follows: s.data.follows, history: s.data.history,
-    favEpCounts: s.data.favEpCounts || {}, seedFavoriteEpisodes, ackFavoriteEpisodes,
-    isFav: (id: number, kind: Kind = "video") => (kind === "video" ? s.data.favs : s.data.postFavs).includes(id),
-    isLiked: (id: number, ep?: number, kind: Kind = "video") => kind === "post" ? s.data.postLikes.includes(id)
-      : ep !== undefined && s.data.likeEpisodes ? s.data.likeEpisodes.some(row => row.video_id === id && row.ep === ep) : s.data.likes.includes(id),
-    setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary,
-    actionPending: (key: string) => pending.current.has(key),
-    toggleLikeLocal: (id: number) => localToggle("likes", id),
-    toggleFavLocal: (id: number) => localToggle("favs", id),
-    toggleFollowLocal: (id: number) => localToggle("follows", id),
-  }), [rev, drawTick, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, localToggle]);
+  return useMemo(() => {
+    const favSet = idSetOf(s.data.favs);
+    const postFavSet = idSetOf(s.data.postFavs);
+    const likeSet = idSetOf(s.data.likes);
+    const postLikeSet = idSetOf(s.data.postLikes);
+    const followSet = idSetOf(s.data.follows);
+    const likeEpSet = s.data.likeEpisodes ? likeEpSetOf(s.data.likeEpisodes) : null;
+    return {
+      user: s.user, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, accountScope: `${s.key}:${s.generation}`, accountSync: s.sync,
+      syncAccount, likes: s.data.likes, favs: s.data.favs, postLikes: s.data.postLikes, postFavs: s.data.postFavs, follows: s.data.follows, history: s.data.history,
+      favSet, postFavSet, likeSet, postLikeSet, followSet,
+      favEpCounts: s.data.favEpCounts || {}, seedFavoriteEpisodes, ackFavoriteEpisodes,
+      isFav: (id: number, kind: Kind = "video") => (kind === "video" ? favSet : postFavSet).has(id),
+      isLiked: (id: number, ep?: number, kind: Kind = "video") => kind === "post" ? postLikeSet.has(id)
+        : ep !== undefined && likeEpSet ? likeEpSet.has(`${id}:${ep}`) : likeSet.has(id),
+      isFollowing: (id: number) => followSet.has(id),
+      setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary,
+      actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal,
+    };
+  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
 }

@@ -4,7 +4,7 @@ import { api, isMobile, platform, type DesktopUpdateCapability, type DesktopUpda
 import { tr, useLocale } from "../../shared/i18n";
 import { copyText } from "../../shared/lib/clipboard";
 import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, formatAssetSize, useAppUpdateDialog } from "../../shared/model/appUpdater";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { ICheck, IClose, IInfo, ILink, ILockF, IRefresh, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
@@ -88,7 +88,7 @@ const ERROR_RESULTS = new Set(["download_failed", "desktop_failed", "release_cha
 export function UpdateDialog({ info, checking, onRecheck, onClose }: {
   info: UpdateInfo; checking: boolean; onRecheck: () => void; onClose: () => void;
 }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const [action, setAction] = useState<"android" | "desktop" | "browser" | null>(null);
   const [progress, setProgress] = useState<{ phase: string; percent: number | null } | null>(null);
   const [canceling, setCanceling] = useState(false);
@@ -650,7 +650,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
 export default function UpdateDialogHost() {
   useLocale();
   const dialogInfo = useAppUpdateDialog();
-  const { toast } = useStore();
+  const toast = useToast();
   const checkingRef = useRef(false);
   const [checking, setChecking] = useState(false);
 

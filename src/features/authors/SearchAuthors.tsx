@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { IRefresh, IUserF } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { tr, useLocale } from "../../shared/i18n";
 import { AuthorChip } from "./AuthorChip";
 import { loadAuthors, subscribeAuthors, type AuthorItem } from "./authorDirectory";
 
@@ -12,7 +12,10 @@ const BATCH_SIZE = 7;
 
 /** Popular authors on the search landing page; tap opens a profile, follow actions live on the authors page. */
 export function SearchAuthors({ active }: { active: boolean }) {
-  const { push, lineEpoch, follows, activeSource, sourceStateStatus, capabilities } = useStore();
+  const locale = useLocale();
+  const { push } = useNavigationActions();
+  const { followSet } = useAccount();
+  const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
   const [authors, setAuthors] = useState<AuthorItem[] | null>(null);
   const [supported, setSupported] = useState(true);
   const [batch, setBatch] = useState(0);
@@ -57,10 +60,12 @@ export function SearchAuthors({ active }: { active: boolean }) {
   }), [cacheKey]);
   useEffect(() => () => { sequence.current++; }, []);
 
+  const openAuthor = useCallback((author: AuthorItem) => {
+    push({ kind: "user", id: author.id, name: author.name });
+  }, [push]);
+
   if (!canAuthors || !supported) return null;
 
-  const openAuthor = (author: AuthorItem) => push({ kind: "user", id: author.id, name: author.name });
-  const isFollowing = (id: number) => follows.includes(id);
   const topAuthors = (authors ?? []).slice(0, TOP_COUNT);
   const batchCount = Math.max(1, Math.ceil(topAuthors.length / BATCH_SIZE));
   const safeBatch = batch % batchCount;
@@ -76,8 +81,8 @@ export function SearchAuthors({ active }: { active: boolean }) {
       {authors?.length ? tr("authors.refreshFailedKeepingLoadedAuthors") : tr("authors.authorsHaventLoaded")}{error}
     </p>}
     {visible.length > 0 ? <div className="mt-3 flex flex-wrap gap-2">
-      {visible.map(author => <AuthorChip key={author.id} author={author} followed={isFollowing(author.id)} showFollowers={false} holdToFollow={false}
-        onOpen={() => openAuthor(author)} />)}
+      {visible.map(author => <AuthorChip key={author.id} author={author} followed={followSet.has(author.id)} showFollowers={false} holdToFollow={false}
+        locale={locale} onOpen={openAuthor} />)}
     </div> : !error && <p role="status" className="mt-3 text-[13px] text-mut">
       {loading || authors === null ? tr("authors.loadingAuthors") : tr("authors.noAuthorsAvailable")}
     </p>}

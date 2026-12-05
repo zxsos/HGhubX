@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, hostOf, isMobile, type LineApply, type LineItem, type LineProbe, type LineState } from "../../shared/api/api";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, IRefresh, ISettings } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -51,7 +51,7 @@ function GroupHead({ title, hint, actions }: { title: string; hint: string; acti
 }
 /* 线路选择：桌面居中弹窗，移动端底部抽屉 */
 export default function LinePicker({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const [state, setState] = useState<LineState | null>(null);
   const [mirrors, setMirrors] = useState<LineItem[] | null>(null);
   const [mirrorErr, setMirrorErr] = useState("");

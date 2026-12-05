@@ -5,7 +5,7 @@ import { tr, useLocale } from "../../shared/i18n";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { copyText } from "../../shared/lib/clipboard";
 import { checkAppUpdate, openAppUpdateDialog, useAppUpdate } from "../../shared/model/appUpdater";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { useEdgeSwipeBack } from "../../shared/ui/hooks/useEdgeSwipeBack";
 import { IBack, IChevR, IInfo, ILink, ILockF, IRefresh, ISendF, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
@@ -75,7 +75,7 @@ export default function AboutView({
   wide: boolean;
 }) {
   useLocale();
-  const { toast } = useStore();
+  const toast = useToast();
   const appUpdate = useAppUpdate();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);

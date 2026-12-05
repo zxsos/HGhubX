@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   api, isMobile,
   type InstalledSourceSummary, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
 import { formatApiErrorReason, formatSourceImportError } from "../../shared/api/errorFormat";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
+import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ConfirmDialog, DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
@@ -20,10 +21,11 @@ import {
   EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry, readSourceOrganization,
   SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization, type SourceOrganizationUpdate,
 } from "./sourceOrganization";
-import SubscriptionPicker from "./SubscriptionPicker";
-import TvQrSyncModal from "./TvQrSyncModal";
 import { useSourceChecks } from "./useSourceChecks";
 import "./source-manager.css";
+
+const SubscriptionPicker = lazy(() => import("./SubscriptionPicker"));
+const TvQrSyncModal = lazy(() => import("./TvQrSyncModal"));
 
 function IEdit({ size = 15 }: { size?: number }) {
   return (
@@ -87,13 +89,22 @@ export default function SourceManager({ open, onClose, embedded = false }: {
   embedded?: boolean;
 }) {
   const locale = useLocale();
-  const { toast } = useStore();
+  const toast = useToast();
   const [state, setState] = useState<SourceStateSnapshot | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionId, setActionId] = useState("");
   const [error, setError] = useState("");
   const [scanOpen, setScanOpen] = useState(false);
+  const [scanRendered, setScanRendered] = useState(false);
+  useEffect(() => {
+    if (scanOpen) { setScanRendered(true); return; }
+    if (!scanRendered) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setScanRendered(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [scanOpen, scanRendered]);
   const [subscription, setSubscription] = useState<SubscriptionPreview | null>(null);
   const [sourceQuery, setSourceQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -807,12 +818,14 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           {subscription ? (
             <>
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-              <SubscriptionPicker
-                preview={subscription}
-                busy={busy}
-                onCancel={() => { setSubscription(null); setError(""); }}
-                onConfirm={confirmSubscription}
-              />
+              <Suspense fallback={<div className="flex justify-center py-6"><Loader className="w-5 h-5" /></div>}>
+                <SubscriptionPicker
+                  preview={subscription}
+                  busy={busy}
+                  onCancel={() => { setSubscription(null); setError(""); }}
+                  onConfirm={confirmSubscription}
+                />
+              </Suspense>
             </>
           ) : (
             <>
@@ -1254,7 +1267,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         </Sheet>
       )}
       {removeConfirmDialog}
-      {isMobile && <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} onSuccess={() => { void load(); }} onSubscription={(p) => { setError(""); setSubscription(p); }} />}
+      {isMobile && (scanOpen || scanRendered) && (
+        <Suspense fallback={null}>
+          <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} onSuccess={() => { void load(); }} onSubscription={(p) => { setError(""); setSubscription(p); }} />
+        </Suspense>
+      )}
     </>
   );
 }
