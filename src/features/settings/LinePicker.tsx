@@ -188,7 +188,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
     <div className="flex flex-col min-h-0" style={{ maxHeight: isMobile ? "74dvh" : "min(72dvh, 620px)" }}>
       <DialogHeader
         leading={<span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>}
-        title={tr("network.line")}
+        title={tr("network.selectPlaybackLine")}
         subtitle={tr("network.current", state ? (hostOf(state.base) || tr("common.notSet")) : tr("network.loading"))}
         onClose={close}
         closeDisabled={!!switching}

@@ -134,9 +134,9 @@
 - 偏好：读取 → normalize → 内存快照 + revision；编辑 → 写 localStorage → 成功则更新快照；
   失败则仍更新快照并设置 `storageError`；storage 事件只接受本键或 `key=null`。
 - 视频源整理：置顶仅影响列表顺序，同层保留原顺序及「使用中」标记，不改变启用源或线路。
-  搜索同时匹配备注和组名；可以按「已置顶」「未分组」或自定义组筛选。筛选和编辑分组共用应用内单选面板，
-  手机从底部展开，桌面使用对话框。选项标记当前值，返回或取消不会改值。筛选即时生效，编辑分组只更新草稿，
-  点「保存」才写入。每个源最多属于一个组，
+  搜索同时匹配备注和组名；可以按「已置顶」「未分组」或自定义组筛选（无自定义组且未筛选时自动隐藏冗余筛选条，保留工具栏「管理分组」入口）。筛选和编辑分组共用应用内单选控件（[`SourceSelect.tsx`](../../src/features/settings/SourceSelect.tsx)），
+  手机从底部 `Sheet` 展开，桌面使用锚定视口的 Portal 浮层列表（支持键盘 `aria-activedescendant` 导航）。选项标记当前值，返回或取消不会改值。筛选即时生效，编辑分组只更新草稿，
+  点「保存」才写入。宽屏桌面设置页在「视频源」面板内直接内嵌 `SourceManager`，单条源移除前弹出 `ConfirmDialog` 确认。每个源最多属于一个组，
   删除分组只解除归属，不删除源、置顶或备注。置顶、备注和分组在同一源更新、回滚或移除后重新导入时保留，
   不上传账号，不随视频源推送到 TV。更新读取当前值并在写入成功后更新界面；读写失败保留原数据并提示。
 - 视频源检测：[`useSourceChecks.ts`](../../src/features/settings/useSourceChecks.ts) 在标准版面板打开后读取最近结果，
@@ -167,7 +167,7 @@
   `video_id` 映射为删除接口所需的行 `id` 并分批删除 → 过滤本地选中记录及其 dirty/local 标记；
   未选中的 dirty history 恢复定时上传，失败保留本地快照，账号切换丢弃旧结果。
 - 清缓存：媒体内存缓存 → `clearFavoriteSnapshots()` 清空收藏详情快照 → 平台缓存报告；不改账号、收藏列表、历史、会话、线路、代理、主题、`hghubx_locale`、`hghubx_locale_bar_dismissed_v1`、`hghubx_update_dismissed_v1` 或 `<app_data_dir>/i18n/v2/` 已安装语言包与目录缓存。
-- 官方可下载语言包：首启／协议页零网络请求，默认内置 `zh-CN`、`zh-TW` 与 `en` 离线秒切（仅当 `hghubx_locale` 存有缺失的非内置社区语言且已同意协议时，先无阻塞渲染 `zh-CN` 并静默尝试单次后台下载恢复，失败保留 `missingSavedLocale` 供方案 A 胶囊一键补全）；仅在打开方案 A 底部胶囊或展开设置页独立「语言」分组时懒加载 `i18n_fetch_registry`（300 秒本地缓存、自动过滤内置语言；无缓存失败置 `registryStatus="error"`，有缓存失败返回 `stale: true`）；下载经 `i18n_download_pack`（派发 `i18n:download-progress`：`connecting → downloading → verifying → saving → ready/error`，遇 404 自动强刷一次目录重试）校验 `fileSha256` 与 `hghubx-i18n-pack/v2` Schema 并原子写入 `<app_data_dir>/i18n/v2/packs/<locale>.json` 及 `installed.json`，随后按单调 `switchGeneration` 校验通过才调用 `i18n_read_pack` 生效并持久化 `hghubx_locale`；前端与 `removeLocalePack` 拒绝卸载 `zh-CN`/`zh-TW`/`en` 内置语言，卸载当前已下载社区语言时自动切回 `zh-CN`。
+- 官方可下载语言包：首启／协议页零网络请求，默认内置 `zh-CN`、`zh-TW` 与 `en` 离线秒切（仅当 `hghubx_locale` 存有缺失的非内置社区语言且已同意协议时，先无阻塞渲染 `zh-CN` 并静默尝试单次后台下载恢复，失败保留 `missingSavedLocale` 供方案 A 胶囊一键补全）；仅在打开方案 A 底部胶囊或展开设置页独立「语言」分组时懒加载 `i18n_fetch_registry`（300 秒本地缓存、自动过滤内置语言；无缓存失败置 `registryStatus="error"`，有缓存失败返回 `stale: true`）；下载经 `i18n_download_pack`（派发 `i18n:download-progress`：`connecting → downloading → verifying → saving → ready/error`，遇 404 自动强刷一次目录重试）校验 `fileSha256` 与 `hghubx-i18n-pack/v2` Schema 并原子写入 `<app_data_dir>/i18n/v2/packs/<locale>.json` 及 `installed.json`，随后按单调 `switchGeneration` 校验通过才调用 `i18n_read_pack` 生效并持久化 `hghubx_locale`；前端与 `removeLocalePack` 拒绝卸载 `zh-CN`/`zh-TW`/`en` 内置语言，移除已下载社区语言包前先经 `ConfirmDialog` 二次确认，卸载当前已下载社区语言时自动切回 `zh-CN`。
 - TV 启动 PIN：设置模态按 `verify → enter → confirm` 推进（`setup` 直接从 `enter` 开始）；
   凑满 4 位时 `appendDigit` 同步清空输入缓冲并回调 `onComplete`，confirm 与 draft 不一致时清
   draft 回 `enter`；`verify` 连续失败 5 次进入 15 秒冷却。成功后写盐值 SHA-256 摘要到

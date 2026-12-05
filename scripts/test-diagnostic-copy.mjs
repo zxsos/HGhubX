@@ -109,7 +109,7 @@ try {
   const load = async () => {
     await page.goto(`${origin}tests/diagnostic-copy.html`);
     await page.waitForFunction(() => document.querySelector('[aria-label="播放诊断日志"]')?.disabled === false);
-    const trigger = page.getByRole("button", { name: "诊断与日志设置", exact: true });
+    const trigger = page.locator("#settings-title-diagnostics");
     assert.equal(await trigger.getAttribute("aria-expanded"), "false");
     await trigger.click();
     assert.equal(await trigger.getAttribute("aria-expanded"), "true");
