@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 import {
   api,
   canSilentReloginForSource,
+  DEFAULT_ACCOUNT_FEATURES,
   platform as envPlatform,
   resolveAccountFeatures,
   type InstalledSourceSummary,
@@ -742,6 +743,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const sourceReqRef = useRef(0);
   const loadedSourceIdRef = useRef<string | null | undefined>(undefined);
   const pendingEpochBumpRef = useRef(false);
+  const initialSourceReadyRef = useRef<Promise<void> | null>(null);
+  const resolveInitialSourceReadyRef = useRef<(() => void) | null>(null);
+  if (!initialSourceReadyRef.current) {
+    initialSourceReadyRef.current = new Promise<void>((resolve) => {
+      resolveInitialSourceReadyRef.current = resolve;
+    });
+  }
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -751,21 +759,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const loadSourceState = useCallback((bumpEpoch = false) => {
     if (bumpEpoch === true) pendingEpochBumpRef.current = true;
     const req = ++sourceReqRef.current;
+    const markSourceReady = () => {
+      resolveInitialSourceReadyRef.current?.();
+      resolveInitialSourceReadyRef.current = null;
+    };
     void api.sourceState()
       .then((snap) => {
         if (!mountedRef.current || req !== sourceReqRef.current) return;
         if (snap && typeof snap === "object" && Array.isArray(snap.sources)) {
-          const nextSourceId =
-            snap.sources.find((s) => s.active)?.id ??
+          const nextSource =
+            snap.sources.find((s) => s.active) ??
             (snap.activeSourceId
-              ? snap.sources.find((s) => s.id === snap.activeSourceId)?.id ?? null
+              ? snap.sources.find((s) => s.id === snap.activeSourceId) ?? null
               : null);
+          const nextSourceId = nextSource?.id ?? null;
           const prevSourceId = loadedSourceIdRef.current;
           loadedSourceIdRef.current = nextSourceId;
           const sourceChanged = prevSourceId !== undefined && prevSourceId !== nextSourceId;
           const shouldBump = pendingEpochBumpRef.current || sourceChanged;
           pendingEpochBumpRef.current = false;
           accountRef.current.setGuestSource(nextSourceId);
+          accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
+          accountRef.current.setAccountFeatures(resolveAccountFeatures(nextSource));
+          accountRef.current.setSilentReloginEnabled(canSilentReloginForSource(nextSource));
+          markSourceReady();
           setSourceState(snap);
           if (shouldBump) {
             setLineEpoch((n) => n + 1);
@@ -773,6 +790,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else {
           pendingEpochBumpRef.current = false;
           accountRef.current.setGuestSource(null);
+          accountRef.current.setAccountEnabled(true);
+          accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
+          accountRef.current.setSilentReloginEnabled(true);
+          markSourceReady();
           setSourceState("unsupported");
         }
       })
@@ -780,6 +801,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!mountedRef.current || req !== sourceReqRef.current) return;
         pendingEpochBumpRef.current = false;
         accountRef.current.setGuestSource(null);
+        accountRef.current.setAccountEnabled(true);
+        accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
+        accountRef.current.setSilentReloginEnabled(true);
+        markSourceReady();
         setSourceState("unsupported");
       });
   }, []);
@@ -969,7 +994,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const readBoot = () => {
       const current = ++request;
       const generation = accountRef.current.generation();
-      void api.boot().then((r) => {
+      const bootReq = api.boot();
+      void Promise.all([bootReq, initialSourceReadyRef.current]).then(([r]) => {
         if (!active || current !== request) return;
         setSiteOrigin(r.base || "");
         accountRef.current.restoreSession(r.user && (r.user as User).id ? r.user as User : null, r.base || "", generation);

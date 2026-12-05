@@ -207,6 +207,9 @@ export default function LoginModal() {
         fetchCaptcha(field);
       }
     }
+    return () => {
+      requestEpoch.current++;
+    };
   }, [loginOpen, sourceId, effectiveMode, user?.username, activeForm, fetchCaptcha]);
 
   const hasActiveCooldown = Object.values(codeCooldowns).some((secs) => secs > 0);
