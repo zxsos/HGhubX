@@ -12,7 +12,18 @@ import {
   setPlaybackLogLimit,
   usePlaybackLog,
 } from "../shared/diagnostics/playbackDiagnostics";
-import { LOCALE_OPTIONS, N_, setLocale, tr, useLocale, type Locale } from "../shared/i18n";
+import {
+  downloadAndApplyLocale,
+  getLocaleMeta,
+  N_,
+  refreshLocaleRegistry,
+  removeLocalePack,
+  setLocale,
+  tr,
+  useLocaleCatalog,
+  type DownloadTaskState,
+} from "../shared/i18n";
+import { formatPackSize } from "../shared/i18n/packs";
 import { autoLineEnabled, setAutoLine, pickLine } from "../shared/network/autoLine";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { UsageAgreementText } from "../shared/ui/UsageAgreement";
@@ -72,8 +83,21 @@ function formatSyncTime(ts: number) {
   return tr("{0} 天前同步", Math.floor(diff / 86400));
 }
 
+function isPackDownloading(task?: DownloadTaskState): boolean {
+  return Boolean(task && task.phase !== "error" && task.phase !== "ready");
+}
+
+function formatTvPackPhase(task: DownloadTaskState): string {
+  if (task.phase === "connecting") return tr("连接中…");
+  if (task.phase === "verifying") return tr("校验中…");
+  if (task.phase === "saving") return tr("保存中…");
+  if (task.percent !== null) return `${task.percent}%`;
+  return tr("下载中…");
+}
+
 export default function SettingsPage({ requestedGroup }: { requestedGroup?: { group: string; seq: number } | null } = {}){
-  const locale = useLocale();
+  const localeCatalog = useLocaleCatalog();
+  const locale = localeCatalog.locale;
   const [localeBusy, setLocaleBusy] = useState(false);
   const { activeSource, sourceState } = useTv();
   const allowLines = sourceState === "unsupported" || Boolean(activeSource?.capabilities.lines);
@@ -113,6 +137,7 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
   const logLimitMb = playbackLog.unlimited || playbackLog.limitMb === 0 ? 0 : playbackLog.limitMb;
   const logUnlimited = logLimitMb === 0;
   useEffect(()=>{
+    if(group==="语言")void refreshLocaleRegistry();
     if(group==="线路"&&allowLines)void readMirrors();
     if(group==="视频源")refreshSources();
     else { setManagingSources(false); setSelectedSourceIds(new Set()); setBatchRemoveConfirm(false); }
@@ -212,30 +237,182 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
         </div>
       </>}
       {group==="画面边距"&&<><p>{tr("背景和视频始终铺满屏幕。边距只作用于文字与控件。")}</p>{([["horizontal",N_("左右")],["top",N_("顶部")],["bottom",N_("底部")]] as const).map(([key,label])=>{const labelText=tr(label);return <div className="tv-setting-row" data-tv-region={`margin-${key}`} key={key}><span>{labelText} {display[key]}%</span><button data-tv-focus={`margin-${key}-minus`} disabled={display[key]<=0} aria-label={tr("减少{0}边距",labelText)} onClick={()=>{if(!setTvDisplay({...display,[key]:display[key]-1}))setMessage(tr("边距已生效，保存失败，请重试"));}}>−</button><button data-tv-focus={`margin-${key}-plus`} disabled={display[key]>=12} aria-label={tr("增加{0}边距",labelText)} onClick={()=>{if(!setTvDisplay({...display,[key]:display[key]+1}))setMessage(tr("边距已生效，保存失败，请重试"));}}>＋</button></div>;})}<button data-tv-focus="margin-reset" onClick={()=>{if(!setTvDisplay({horizontal:3,top:3,bottom:3}))setMessage(tr("边距已生效，保存失败，请重试"));}}>{tr("恢复 3% 边距")}</button></>}
-      {group==="语言"&&<>
-        <p>{tr("默认简体中文；切换后立即生效")}</p>
-        <div className="tv-options" data-tv-region="locale-options" role="radiogroup" aria-label={tr("界面语言")}>
-          {LOCALE_OPTIONS.map((option) => (
+      {group==="语言"&&(()=>{
+        const installedCodes = new Set(localeCatalog.installed.map((item) => item.code));
+        const registryByLocale = new Map((localeCatalog.registry?.packs ?? []).map((pack) => [pack.locale, pack]));
+        const downloadable = (localeCatalog.registry?.packs ?? []).filter((pack) => !installedCodes.has(pack.locale));
+        const missingMeta = localeCatalog.missingSavedLocale ? getLocaleMeta(localeCatalog.missingSavedLocale) : null;
+        return <>
+          {missingMeta && localeCatalog.missingSavedLocale && (
+            <div className="tv-source-card" style={{ marginBottom: ".6rem" }}>
+              <div className="tv-source-head">
+                <span className="tv-source-name">
+                  {localeCatalog.autoRecovering
+                    ? tr("正在恢复语言（{0}）…", missingMeta.label)
+                    : tr("上次使用的语言（{0}）尚未安装", missingMeta.label)}
+                </span>
+              </div>
+              {!localeCatalog.autoRecovering && (
+                <div className="tv-source-actions-row" data-tv-region="locale-recovery">
+                  <button
+                    data-tv-focus="locale-recover"
+                    disabled={localeBusy}
+                    onClick={() => {
+                      setMessage("");
+                      void downloadAndApplyLocale(localeCatalog.missingSavedLocale!).then((ok) => {
+                        if (!ok) setMessage(tr("语言包下载失败"));
+                      });
+                    }}
+                  >{tr("恢复语言")}</button>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="tv-options" data-tv-region="locale-actions">
             <button
-              key={option.id}
-              role="radio"
-              aria-checked={locale === option.id}
-              data-tv-focus={`locale-${option.id}`}
-              disabled={localeBusy}
-              onClick={() => {
-                if (localeBusy || option.id === locale) return;
-                setLocaleBusy(true);
-                setMessage("");
-                void setLocale(option.id as Locale)
-                  .catch((e) => setMessage(e instanceof Error && e.message ? tr(e.message) : tr("语言包加载失败")))
-                  .finally(() => setLocaleBusy(false));
-              }}
+              data-tv-focus="locale-refresh"
+              disabled={localeCatalog.registryStatus === "loading"}
+              onClick={() => { setMessage(""); void refreshLocaleRegistry(true); }}
             >
-              {option.label}
+              {localeCatalog.registryStatus === "loading" ? tr("正在获取语言列表…") : tr("刷新语言列表")}
             </button>
-          ))}
-        </div>
-      </>}
+          </div>
+          <div className="tv-source-list" role="radiogroup" aria-label={tr("界面语言")}>
+            {localeCatalog.installed.map((item) => {
+              const active = locale === item.code;
+              const regPack = registryByLocale.get(item.code);
+              const task = localeCatalog.downloads[item.code];
+              const downloading = isPackDownloading(task);
+              const hasUpdate = Boolean(!item.builtin && regPack && item.packVersion && regPack.packVersion !== item.packVersion);
+              return (
+                <div key={item.code} className={`tv-source-card${active ? " is-active" : ""}`} style={downloading || task?.phase === "error" ? { flexWrap: "wrap" } : undefined}>
+                  <div className="tv-source-head">
+                    <span className="tv-source-name">{item.label}</span>
+                    {item.englishName && item.englishName !== item.label && <span className="tv-source-ver">{item.englishName}</span>}
+                    {item.builtin && <span className="tv-badge">{tr("内置")}</span>}
+                    {typeof item.coverage === "number" && item.coverage < 100 && <span className="tv-source-ver">{tr("覆盖率 {0}%", item.coverage)}</span>}
+                    {active && <span className="tv-badge">{tr("使用中")}</span>}
+                  </div>
+                  <div className="tv-source-actions-row" data-tv-region={`locale-row-${item.code}`}>
+                    <button
+                      role="radio"
+                      aria-checked={active}
+                      data-tv-focus={`locale-${item.code}`}
+                      disabled={localeBusy || downloading}
+                      onClick={() => {
+                        if (localeBusy || (active && !localeCatalog.missingSavedLocale)) return;
+                        setLocaleBusy(true);
+                        setMessage("");
+                        void setLocale(item.code)
+                          .catch((e) => setMessage(e instanceof Error && e.message ? tr(e.message) : tr("语言包加载失败")))
+                          .finally(() => setLocaleBusy(false));
+                      }}
+                    >
+                      {active ? tr("使用中") : tr("使用")}
+                    </button>
+                    {hasUpdate && (
+                      <button
+                        data-tv-focus={`locale-upd-${item.code}`}
+                        disabled={localeBusy || downloading}
+                        onClick={() => {
+                          setMessage("");
+                          void downloadAndApplyLocale(item.code).then((ok) => {
+                            if (!ok) setMessage(tr("语言包下载失败"));
+                          });
+                        }}
+                      >
+                        {downloading && task ? formatTvPackPhase(task) : tr("更新")}
+                      </button>
+                    )}
+                    {!item.builtin && (
+                      <button
+                        className="tv-danger-btn"
+                        data-tv-focus={`locale-rm-${item.code}`}
+                        disabled={localeBusy || downloading}
+                        onClick={() => {
+                          if (localeBusy) return;
+                          setLocaleBusy(true);
+                          setMessage("");
+                          void removeLocalePack(item.code)
+                            .then(() => setMessage(tr("已移除")))
+                            .catch((e) => setMessage(e instanceof Error && e.message ? tr(e.message) : tr("移除失败")))
+                            .finally(() => setLocaleBusy(false));
+                        }}
+                      >
+                        {tr("移除")}
+                      </button>
+                    )}
+                  </div>
+                  {downloading && task && (
+                    <div className="tv-update-bar" style={{ flexBasis: "100%" }} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={task.percent ?? 0}>
+                      <div className="tv-update-bar-fill" style={{ width: `${Math.max(4, task.percent ?? 20)}%` }} />
+                    </div>
+                  )}
+                  {task?.phase === "error" && (
+                    <p role="alert" className="tv-lan-error" style={{ flexBasis: "100%" }}>{task.error || tr("语言包下载失败")}</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {(localeCatalog.registryStatus === "loading" || localeCatalog.registryStatus === "error" || downloadable.length > 0) && (
+            <h3>{tr("可下载语言")}</h3>
+          )}
+          {localeCatalog.registryStatus === "loading" && !localeCatalog.registry && (
+            <p>{tr("正在获取语言列表…")}</p>
+          )}
+          {localeCatalog.registryStatus === "error" && (
+            <>
+              <p role="alert" className="tv-lan-error">{localeCatalog.registryError || tr("获取语言列表失败")}</p>
+              <div className="tv-options" data-tv-region="locale-retry">
+                <button data-tv-focus="locale-retry" onClick={() => { setMessage(""); void refreshLocaleRegistry(true); }}>{tr("重试")}</button>
+              </div>
+            </>
+          )}
+          {downloadable.length > 0 && (
+            <div className="tv-source-list">
+              {downloadable.map((pack) => {
+                const task = localeCatalog.downloads[pack.locale];
+                const downloading = isPackDownloading(task);
+                const sizeLabel = formatPackSize(pack.sizeBytes);
+                return (
+                  <div key={pack.locale} className="tv-source-card" style={downloading || task?.phase === "error" ? { flexWrap: "wrap" } : undefined}>
+                    <div className="tv-source-head">
+                      <span className="tv-source-name">{pack.nativeName}</span>
+                      {pack.name && pack.name !== pack.nativeName && <span className="tv-source-ver">{pack.name}</span>}
+                      {sizeLabel && <span className="tv-source-ver">{sizeLabel}</span>}
+                      {pack.coverage < 100 && <span className="tv-source-ver">{tr("覆盖率 {0}%", pack.coverage)}</span>}
+                      {localeCatalog.recommendedLocale === pack.locale && <span className="tv-badge">{tr("推荐")}</span>}
+                    </div>
+                    <div className="tv-source-actions-row" data-tv-region={`locale-row-${pack.locale}`}>
+                      <button
+                        data-tv-focus={`locale-${pack.locale}`}
+                        disabled={downloading}
+                        onClick={() => {
+                          setMessage("");
+                          void downloadAndApplyLocale(pack.locale).then((ok) => {
+                            if (!ok) setMessage(tr("语言包下载失败"));
+                          });
+                        }}
+                      >
+                        {downloading && task ? formatTvPackPhase(task) : task?.phase === "error" ? tr("重试") : tr("下载")}
+                      </button>
+                    </div>
+                    {downloading && task && (
+                      <div className="tv-update-bar" style={{ flexBasis: "100%" }} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={task.percent ?? 0}>
+                        <div className="tv-update-bar-fill" style={{ width: `${Math.max(4, task.percent ?? 20)}%` }} />
+                      </div>
+                    )}
+                    {task?.phase === "error" && (
+                      <p role="alert" className="tv-lan-error" style={{ flexBasis: "100%" }}>{task.error || tr("语言包下载失败")}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>;
+      })()}
       {group==="启动密码"&&<><p>{tr("开启后，每次打开软件都需输入 4 位数字 PIN 码后才能进入。")}</p><div data-tv-region="pin-options" data-tv-columns="1"><button role="switch" aria-checked={pin.enabled} data-tv-focus="pin-toggle" onClick={()=>{setMessage("");setPinModal(pin.enabled?"disable":"setup");}}>{pin.enabled?tr("启动密码锁：开启"):tr("启动密码锁：关闭")}</button>{pin.enabled&&<button data-tv-focus="pin-change" onClick={()=>{setMessage("");setPinModal("change");}}>{tr("修改 4 位密码")}</button>}{pin.enabled&&<button data-tv-focus="pin-lock-now" onClick={()=>lockTvSession()}>{tr("立即锁定软件")}</button>}</div></>}
       {group==="标签屏蔽"&&<><div data-tv-region="tag-switches" data-tv-columns="1"><button role="switch" aria-checked={!preferences.preferences.paused} data-tv-focus="block-paused" onClick={()=>preferences.setPaused(!preferences.preferences.paused)}>{preferences.preferences.paused?tr("内容屏蔽：关闭"):tr("内容屏蔽：开启")}</button><button role="switch" aria-checked={preferences.preferences.hideUntagged} disabled={preferences.preferences.paused} data-tv-focus="hide-untagged" onClick={()=>preferences.setHideUntagged(!preferences.preferences.hideUntagged)}>{preferences.preferences.hideUntagged?tr("隐藏无标签内容：开启"):tr("隐藏无标签内容：关闭")}</button></div><p>{tr("在作品详情的“更多”中选择标签屏蔽。选择下方标签可以解除。")}</p><div className="tv-tags" data-tv-region="blocked-tags" data-tv-columns="3">{preferences.preferences.blockedTags.map(tag=><button key={tag} data-tv-focus={`blocked-${tag}`} onClick={()=>preferences.unblockTag(tag)}>{tr("解除：{0}",tag)}</button>)}</div></>}
       {group==="手机同步"&&<>
