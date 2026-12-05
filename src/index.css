@@ -175,10 +175,6 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 }
 .win-nav-item:hover { background: var(--p-hover); color: var(--p-on); }
 .win-nav-item.is-selected { background: var(--p-s3); color: var(--p-on); font-weight: 600; }
-.win-nav-item.is-selected::before {
-  content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px;
-  border-radius: 2px; background: var(--p-primary);
-}
 .win-nav-copy { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .win-nav-key {
   font-size: 10px; color: var(--p-dim); background: var(--p-s2); border-radius: 4px;
