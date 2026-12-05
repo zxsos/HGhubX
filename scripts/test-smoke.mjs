@@ -41,7 +41,7 @@ const tests = [
   ["cross-origin-redirect", "scripts/test-cross-origin-redirect.mjs", 5],
   ["error-boundary", "scripts/test-error-boundary.mjs", 3],
   ["ui-resilience", "scripts/test-ui-resilience.mjs", 5],
-  ["ios-native-media", "scripts/test-ios-native-media.mjs", 17],
+  ["ios-native-media", "scripts/test-ios-native-media.mjs", 23],
   ["inplace-search-back", "scripts/test-inplace-search-back.mjs", 9],
   ["network-settings", "scripts/test-network-settings.mjs", 9],
 ];
