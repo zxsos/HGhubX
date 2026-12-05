@@ -2,12 +2,13 @@ import { Button, Input, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, hostOf, isMobile, type LineApply, type LineItem, type LineProbe, type LineState } from "../../shared/api/api";
+import { classifyApiError } from "../../shared/api/errorFormat";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
 import { useToast } from "../../shared/model/store";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, IRefresh, ISettings } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { tr, trDynamic } from "../../shared/i18n";
 import "../../styles/line-picker.css";
 
 type ProbeMap = Record<string, LineProbe>;
@@ -21,13 +22,13 @@ function Row({ item, current, probe, busy, disabled, onPick, onProbe }: {
     <div className={`flex items-center gap-2 px-3.5 py-2.5 transition-colors ${current ? "bg-s3/70" : "hover:bg-[var(--p-hover)]"}`}>
       <Button onClick={() => onPick(item.url)} disabled={disabled} className="flex-1 min-w-0 text-left pressable disabled:opacity-60">
         <div className="flex items-center gap-1.5 text-[14px] text-on">
-          <span className="truncate">{item.name || item.host || hostOf(item.url)}</span>
+          <span className="truncate">{item.name ? trDynamic(item.name) : (item.host || hostOf(item.url))}</span>
           {current && <ICheck size={13} className="text-mint shrink-0" />}
         </div>
         <div className="text-[12px] text-mut truncate mt-0.5">{item.url}</div>
       </Button>
       <span
-        title={probe ? (probe.error || (probe.status ? `HTTP ${probe.status}` : "")) : ""}
+        title={probe ? (probe.error ? classifyApiError(probe.error).message : (probe.status ? `HTTP ${probe.status}` : "")) : ""}
         className={`text-[12px] tabular-nums shrink-0 ${probe ? (probe.ok ? "text-mint" : "text-danger") : "text-dim"}`}>
         {busy ? "…" : probe ? (probe.ok ? `${probe.ms}ms` : probe.status ? `HTTP ${probe.status}` : tr("common.failed")) : "—"}
       </span>

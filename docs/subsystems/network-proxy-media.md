@@ -62,7 +62,7 @@
   `bind()`、`install_panic_hook()`、`sanitize_panic_payload()`、`format_panic_record()`；
   无 panic 毒锁恢复辅助函数位于 [`src-tauri/src/media/mod.rs`](../../src-tauri/src/media/mod.rs) 与 [`src-tauri/src/session.rs`](../../src-tauri/src/session.rs) 的 `lock()`；
   前端统一错误归一化 [`src/shared/api/errorFormat.ts`](../../src/shared/api/errorFormat.ts)
-  （`classifyApiError()`、`formatErrorWithCode()`、`formatSourceImportError()`、`sanitizeErrorForLog()`）与
+  （`classifyApiError()`、`formatApiErrorReason()`、`formatDiagnosticError()`、`formatErrorWithCode()`、`formatSourceImportError()`、`formatUserError()`、`sanitizeErrorForLog()`）与
   [`src/shared/api/api.ts`](../../src/shared/api/api.ts) 的 `call()`/`READ_ONLY`。
 
 ## 主运行时路径
@@ -76,12 +76,12 @@
    `source/runtime.rs` 将插件抛出的 `"401"` / `status: 401` / `"HTTP 401..."` 统一规范为 `"401"`，其余 `"HTTP <nnn>..."`
    原样透传以供前端识别 403 并触发自动切线；同时在 `HOST_SHIM_JS` 标记宿主网络/桥接错误（`__isHostError` → `__hostError`）
    并与脚本自身异常（`__sourceError`）分离返回，剥离 QuickJS 内部 `eval_script` 堆栈。前端 `api.ts` 的 `call()` 统一经
-   `classifyApiError()` 归类，界面只展示「简明中文原因 + 统一代号」（`NET_TIMEOUT`/`NET_DNS`/`NET_PROXY`/`NET_TLS`/
+   `classifyApiError()` 归类并在抛出的错误对象上附带 `code`、`reasonCode` 与 `networkish`（直调 `invoke()` 路径与 JSON 错误字段经 `formatUserError()` / `trDynamic()` 归一化），界面按当前语言展示「本地化原因 + 统一代号」（`NET_TIMEOUT`/`NET_DNS`/`NET_PROXY`/`NET_TLS`/
    `NET_CONN`/`NET_REDIRECT`/`HTTP_*`/`SEC_POLICY`/`SRC_TIMEOUT`/`SRC_PARSE`/`SRC_UNSUPPORTED`/`SRC_RUNTIME`，
-   保留精确 `"401"` 与业务侧明确中文提示；其中 `classifyApiError()` 先剥离 JS 堆栈与 URL 再按
-   `CROSS_ORIGIN_REDIRECT_RE` → `SEC_POLICY_RE` → `REDIRECT_FAIL_RE` → 传输层正则的顺序匹配（同时导出单源
+   保留精确 `"401"` 与经 `trDynamic()` 解码的语义键／`@@i18n:` 业务提示；其中 `classifyApiError()` 先剥离 JS 堆栈与 URL，优先匹配结构化错误码（`SEC_POLICY_*`、`NET_REDIRECT_*`、`NET_TIMEOUT`、`NET_DNS_*`、`SRC_TIMEOUT`、`SRC_UNSUPPORTED`、`SRC_PARSE_*`、`SOURCE_IMPORT_*`、`UPDATE_STALE_RELEASE`、`DOWNLOAD_CANCELED`）与语义键／`@@i18n:` 信封，再按
+   `CROSS_ORIGIN_REDIRECT_RE` → `SEC_POLICY_RE` → `REDIRECT_FAIL_RE` → 传输层与第三方插件兼容正则的顺序匹配（同时导出单源
    `reasonCode` 与 `formatApiErrorReason()`），防止 URL 中的 `proxy`/`timeout`/`dns`/`ssl` 字样劫持归类，
-   `重定向目标不在 manifest.network 白名单内` 明确归类为 `NET_REDIRECT` 并提示外部域名跳转/失效风险，不混淆为 `SEC_POLICY`），诊断日志记录结构化 `code` 与去 URL 摘要，且只读重试名单 `READ_ONLY` 包含
+   `NET_REDIRECT_CROSS_ORIGIN`／`重定向目标不在 manifest.network 白名单内` 明确归类为 `NET_REDIRECT` 并提示外部域名跳转/失效风险，不混淆为 `SEC_POLICY`），诊断日志记录结构化 `code` 与去 URL 摘要（`sanitizeErrorForLog()` 同步将 `@@i18n:`／`@@i18n_join:` 压缩为可读 ASCII 摘要），网络诊断报告 [`src/shared/diagnostics/netDiagReport.ts`](../../src/shared/diagnostics/netDiagReport.ts) 全量多语言化并通过 `trDynamic()`／`formatDiagnosticError()` 渲染后端字段，且只读重试名单 `READ_ONLY` 包含
    `api_account_history`。
 2. `with_retry()` 只对逻辑 GET、无 body 的请求重试，最多 3 次；408/425/429/5xx、超时/连接类
    错误可重试，401、404、403、地址策略拒绝和重定向错误一次即终止。重试前 `heal_client()` 会在

@@ -16,7 +16,7 @@ import { registerOverlayBack } from "../../shared/lib/back";
 import { useContentPreferences, mergeContentPreferences } from "../../shared/model/contentPreferences";
 import { useAccount, useHistory, usePreferences, useToast } from "../../shared/model/store";
 import { autoLineEnabled } from "../../shared/network/autoLine";
-import { tr } from "../../shared/i18n";
+import { tr, trDynamic } from "../../shared/i18n";
 import { ICheck, IClose, IRefresh, IScan } from "../../shared/ui/icons";
 import { Button, Input, Surface } from "../../shared/ui/ios/controls";
 import { useDialogFocusTrap } from "../../shared/ui/ios/dialogFocus";
@@ -317,7 +317,7 @@ export default function TvQrSyncModal({
 
     const title = res.legacySourceOnly
       ? tr("tvSync.sourceConfiguredOlderTvDoesntSupport")
-      : tr("tvSync.syncedWith", res.tvName);
+      : tr("tvSync.syncedWith", trDynamic(res.tvName));
     setDoneBanner({ title, badges });
     setStatus("done");
     toast(badges.length ? `${title} · ${badges.join(" · ")}` : title, res.legacySourceOnly ? "info" : "ok");

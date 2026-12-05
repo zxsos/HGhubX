@@ -153,14 +153,15 @@ static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建视频源目录失败：{e}"))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
     }
     let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp.{seq}"));
-    fs::write(&tmp, bytes).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    fs::write(&tmp, bytes).map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("原子落盘失败：{e}")
+        crate::i18n_err::fmt1("error.sourceStoreIoFailed", e)
     })
 }
 
@@ -204,7 +205,7 @@ fn flush_one_kv(state: &StoreState, source_id: &str) -> Result<bool, String> {
         return Ok(false);
     };
     let write_res = bytes_res
-        .map_err(|e| format!("保存源状态失败：{e}"))
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))
         .and_then(|bytes| write_atomic(&path, &bytes));
     let mut w = state.inner.write().unwrap_or_else(|e| e.into_inner());
     match write_res {
@@ -289,7 +290,7 @@ impl SourceStore {
     fn save_registry(inner: &Inner) -> Result<(), String> {
         let Some(root) = &inner.root else { return Ok(()) };
         let bytes = serde_json::to_vec_pretty(&inner.registry)
-            .map_err(|e| format!("序列化注册表失败：{e}"))?;
+            .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
         write_atomic(&root.join("registry.json"), &bytes)
     }
 
@@ -300,7 +301,8 @@ impl SourceStore {
             .join("releases")
             .join(&pkg.manifest.version)
             .join("package.json");
-        let bytes = serde_json::to_vec_pretty(pkg).map_err(|e| format!("序列化包文件失败：{e}"))?;
+        let bytes = serde_json::to_vec_pretty(pkg)
+            .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
         write_atomic(&path, &bytes)
     }
 
@@ -456,7 +458,7 @@ impl SourceStore {
         let _ = pkg.code_sha256();
         let id = pkg.manifest.id.clone();
         if !is_safe_id(&id) {
-            return Err("视频源 id 非法".into());
+            return Err(crate::i18n_err::key("error.sourceInvalidId"));
         }
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let prev_ver = g.registry.records.get(&id).and_then(|old| {
@@ -518,7 +520,7 @@ impl SourceStore {
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ref target) = id {
             let Some(rec) = g.registry.records.get_mut(target) else {
-                return Err("目标视频源不存在".into());
+                return Err(crate::i18n_err::key("error.sourceNotFound"));
             };
             if rec.account.is_none() {
                 if let Some(pkg) = hydrated_pkg.as_ref() {
@@ -542,11 +544,11 @@ impl SourceStore {
                 .registry
                 .records
                 .get(id)
-                .ok_or_else(|| "视频源不存在".to_string())?;
+                .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
             let prev = rec
                 .previous_version
                 .clone()
-                .ok_or_else(|| "没有可回滚的上一版本".to_string())?;
+                .ok_or_else(|| crate::i18n_err::key("error.sourceRollbackUnavailable"))?;
             (!g.packages.contains_key(&(id.to_string(), prev.clone()))).then_some(prev)
         };
         if let Some(prev) = prev_needed {
@@ -558,16 +560,16 @@ impl SourceStore {
             .registry
             .records
             .get(id)
-            .ok_or_else(|| "视频源不存在".to_string())?
+            .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?
             .clone();
         let prev = rec
             .previous_version
             .clone()
-            .ok_or_else(|| "没有可回滚的上一版本".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.sourceRollbackUnavailable"))?;
         let prev_pkg = g
             .packages
             .get(&(id.to_string(), prev.clone()))
-            .ok_or_else(|| "上一版本包文件已丢失，无法回滚".to_string())?
+            .ok_or_else(|| crate::i18n_err::key("error.sourceRollbackPackageMissing"))?
             .clone();
 
         let rolled = StoredRecord {
@@ -598,7 +600,7 @@ impl SourceStore {
         let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if g.registry.records.remove(id).is_none() {
-            return Err("视频源不存在".into());
+            return Err(crate::i18n_err::key("error.sourceNotFound"));
         }
         if g.registry.active_source_id.as_deref() == Some(id) {
             g.registry.active_source_id = None;
@@ -619,7 +621,7 @@ impl SourceStore {
 
     pub fn remove_many(&self, ids: &[String]) -> Result<(SourceStateSnapshot, usize), String> {
         if ids.is_empty() {
-            return Err("请至少选择一个视频源".into());
+            return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
         }
         let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -630,7 +632,7 @@ impl SourceStore {
             }
         }
         if removed.is_empty() {
-            return Err("视频源不存在".into());
+            return Err(crate::i18n_err::key("error.sourceNotFound"));
         }
         if let Some(active) = g.registry.active_source_id.as_ref() {
             if removed.iter().any(|id| id == active) {
@@ -689,10 +691,10 @@ impl SourceStore {
 
     pub fn kv_set(&self, source_id: &str, key: &str, val: Option<String>) -> Result<(), String> {
         if key.len() > 128 {
-            return Err("storage key 过长".into());
+            return Err(crate::i18n_err::key("error.sourceStorageKeyTooLong"));
         }
         if val.as_deref().is_some_and(|v| v.len() > 32 * 1024) {
-            return Err("storage value 超出上限（32 KB）".into());
+            return Err(crate::i18n_err::key("error.sourceStorageValueTooLarge"));
         }
         self.ensure_kv_loaded(source_id);
         let async_handle = tokio::runtime::Handle::try_current().ok();
@@ -703,7 +705,7 @@ impl SourceStore {
                 return Ok(());
             }
             if map.len() >= 64 && !map.contains_key(key) {
-                return Err("单源本地存储键数量超出上限（64）".into());
+                return Err(crate::i18n_err::key("error.sourceStorageKeyLimitExceeded"));
             }
             match val {
                 Some(v) => { map.insert(key.to_string(), v); }

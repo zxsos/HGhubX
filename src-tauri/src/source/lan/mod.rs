@@ -710,9 +710,9 @@ impl LanRuntime {
                 Err(_) => TcpListener::bind(SocketAddr::from((bind_ip, 0)))
                     .await
                     .map_err(|e| {
-                        format!(
-                            "启动局域网接收服务失败：{}",
-                            crate::net::redact_error_proxy_auth(&e.to_string())
+                        crate::i18n_err::fmt1(
+                            "error.lanServerStartFailed",
+                            crate::net::redact_error_proxy_auth(&e.to_string()),
                         )
                     })?,
             }
@@ -720,15 +720,15 @@ impl LanRuntime {
             TcpListener::bind(SocketAddr::from((bind_ip, 0)))
                 .await
                 .map_err(|e| {
-                    format!(
-                        "启动局域网接收服务失败：{}",
-                        crate::net::redact_error_proxy_auth(&e.to_string())
+                    crate::i18n_err::fmt1(
+                        "error.lanServerStartFailed",
+                        crate::net::redact_error_proxy_auth(&e.to_string()),
                     )
                 })?
         };
         let port = listener
             .local_addr()
-            .map_err(|e| format!("读取监听端口失败：{e}"))?
+            .map_err(|e| crate::i18n_err::fmt1("error.lanServerStartFailed", e))?
             .port();
 
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -1299,12 +1299,12 @@ impl LanRuntime {
         let ipv4: Ipv4Addr = ip
             .trim()
             .parse()
-            .map_err(|_| "对端 IP 地址格式无效".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanPeerIpInvalid"))?;
         if !is_allowed_lan_ipv4(ipv4) {
-            return Err("仅支持局域网私有 IPv4 地址（10.x / 172.16-31.x / 192.168.x）".into());
+            return Err(crate::i18n_err::key("error.lanPrivateIpv4Only"));
         }
         if port < 1024 {
-            return Err("对端端口无效（需 >= 1024）".into());
+            return Err(crate::i18n_err::key("error.lanPeerPortInvalid"));
         }
 
         let ident = self.self_wire_identity();
@@ -1352,7 +1352,8 @@ impl LanRuntime {
             pairing_proof: req_pairing_proof,
             pairing_mode: req_pairing_mode,
         };
-        let payload = serde_json::to_vec(&body).map_err(|_| "编码握手请求失败".to_string())?;
+        let payload = serde_json::to_vec(&body)
+            .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))?;
         let (status, resp_bytes) = post_lan_http_bytes(
             ipv4,
             port,
@@ -1373,15 +1374,16 @@ impl LanRuntime {
             let msg = parsed
                 .get("error")
                 .and_then(Value::as_str)
-                .unwrap_or("对端已取消配对，请重新连接");
-            return Err(msg.to_string());
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::i18n_err::key("error.lanPeerUnpaired"));
+            return Err(msg);
         }
         if status >= 400 {
             let msg = parsed
                 .get("error")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .unwrap_or_else(|| format!("对端拒绝连接（HTTP {status}）"));
+                .unwrap_or_else(|| crate::i18n_err::fmt1("error.lanPeerRejectedHttp", status));
             return Err(msg);
         }
 
@@ -1392,16 +1394,16 @@ impl LanRuntime {
         let ecdh_pub_b = parsed
             .get("ecdhPubB")
             .and_then(Value::as_str)
-            .ok_or_else(|| "对端握手响应缺少公钥".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanHandshakeResponseInvalid"))?;
         let nonce_b = parsed
             .get("nonceB")
             .and_then(Value::as_str)
-            .ok_or_else(|| "对端握手响应缺少随机数".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanHandshakeResponseInvalid"))?;
         let peer_ident: WirePeerIdentity = parsed
             .get("peer")
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
-            .ok_or_else(|| "对端握手响应缺少设备信息".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanHandshakeResponseInvalid"))?;
 
         let shared = kp_a.agree(ecdh_pub_b)?;
         let derived = derive_handshake_keys(&shared, &nonce_a, nonce_b)?;
@@ -1412,7 +1414,7 @@ impl LanRuntime {
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "对端响应缺少会话标识".to_string())?
+                .ok_or_else(|| crate::i18n_err::key("error.lanHandshakeResponseInvalid"))?
                 .to_string();
             let resp_pair_id = parsed
                 .get("pairId")
@@ -1435,7 +1437,7 @@ impl LanRuntime {
                     ecdh_pub_b,
                 );
                 if !constant_time_str_eq(&expected_b, proof_b) {
-                    return Err("对端身份互认失败，已中止连接".into());
+                    return Err(crate::i18n_err::key("error.lanPeerVerifyFailed"));
                 }
                 let _ = self.peer_store.touch_peer_meta(
                     &p.pair_id,
@@ -1458,7 +1460,7 @@ impl LanRuntime {
                     resp_pair_id.as_deref(),
                 );
                 if !constant_time_str_eq(&expected, accept_proof) {
-                    return Err("对端密钥确认校验失败，已中止连接".into());
+                    return Err(crate::i18n_err::key("error.lanPeerVerifyFailed"));
                 }
                 let remembered = parsed
                     .get("remembered")
@@ -1541,7 +1543,7 @@ impl LanRuntime {
         }
 
         if resp_status != "pending" {
-            return Err("对端返回了未知握手状态".into());
+            return Err(crate::i18n_err::key("error.lanHandshakeResponseInvalid"));
         }
 
         // 1-tap pending path: emit SAS to initiator UI and long-poll `/v2/connect/poll`.
@@ -1571,7 +1573,7 @@ impl LanRuntime {
             from_device_id: ident.device_id.clone(),
             nonce_a: nonce_a.clone(),
         })
-        .map_err(|_| "编码轮询请求失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))?;
 
         let result = loop {
             if Instant::now() >= deadline {
@@ -1657,7 +1659,7 @@ impl LanRuntime {
                         .filter(|s| !s.is_empty())
                     {
                         Some(s) => s.to_string(),
-                        None => break Err("对端确认响应缺少会话标识".into()),
+                        None => break Err(crate::i18n_err::key("error.lanHandshakeResponseInvalid")),
                     };
                     let resp_pair_id = pv
                         .get("pairId")
@@ -1672,7 +1674,7 @@ impl LanRuntime {
                         resp_pair_id.as_deref(),
                     );
                     if !constant_time_str_eq(&expected, accept_proof) {
-                        break Err("对端安全确认码校验失败，已中止连接".into());
+                        break Err(crate::i18n_err::key("error.lanPeerVerifyFailed"));
                     }
 
                     let remembered = pv
@@ -1787,15 +1789,15 @@ impl LanRuntime {
     ) -> Result<(), String> {
         let mut guard = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pending) = guard.as_ref() else {
-            return Err("连接请求已过期或不存在".into());
+            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
         };
         if !constant_time_str_eq(&pending.req_id, req_id) {
-            return Err("连接请求已变更或不存在".into());
+            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
         }
         if pending.expires_at <= Instant::now() {
             let _ = pending.outcome_tx.send(PendingIncomingOutcome::Cancelled);
             *guard = None;
-            return Err("连接请求已超时".into());
+            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
         }
 
         if !accept {
@@ -1914,7 +1916,7 @@ impl LanRuntime {
     ) -> Result<LanPeerCatalog, String> {
         let session = self
             .get_session(session_id)
-            .ok_or_else(|| "当前未建立局域网连接".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanNotConnected"))?;
         let remote: V2CatalogResponse =
             post_encrypted_rpc(&session, "/v2/catalog", &json!({}), 15).await?;
         let local = self.source_store.catalog_records();
@@ -1937,7 +1939,7 @@ impl LanRuntime {
     ) -> Result<LanSourceTransferReport, String> {
         let session = self
             .get_session(session_id)
-            .ok_or_else(|| "当前未建立局域网连接".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanNotConnected"))?;
 
         let mut imported = Vec::new();
         let mut skipped = Vec::new();
@@ -1952,7 +1954,7 @@ impl LanRuntime {
             let Some(raw) = self.source_store.get_package_raw(&sid) else {
                 failed.push(LanSourceTransferFailure {
                     id: sid,
-                    error: "本地未找到该视频源包".into(),
+                    error: crate::i18n_err::key("error.lanLocalSourceNotFound"),
                 });
                 continue;
             };
@@ -1973,7 +1975,9 @@ impl LanRuntime {
                     "skipped" => skipped.push(resp.id.unwrap_or(sid)),
                     _ => failed.push(LanSourceTransferFailure {
                         id: sid,
-                        error: resp.error.unwrap_or_else(|| "对端导入视频源失败".into()),
+                        error: resp
+                            .error
+                            .unwrap_or_else(|| crate::i18n_err::key("error.lanPeerImportFailed")),
                     }),
                 },
                 Err(err) => failed.push(LanSourceTransferFailure { id: sid, error: err }),
@@ -1996,7 +2000,7 @@ impl LanRuntime {
     ) -> Result<LanSourceTransferReport, String> {
         let session = self
             .get_session(session_id)
-            .ok_or_else(|| "当前未建立局域网连接".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanNotConnected"))?;
 
         let mut imported = Vec::new();
         let mut skipped = Vec::new();
@@ -2028,14 +2032,16 @@ impl LanRuntime {
             if !resp.ok {
                 failed.push(LanSourceTransferFailure {
                     id: sid,
-                    error: resp.error.unwrap_or_else(|| "对端导出视频源失败".into()),
+                    error: resp
+                        .error
+                        .unwrap_or_else(|| crate::i18n_err::key("error.lanPeerExportFailed")),
                 });
                 continue;
             }
             let Some(raw) = resp.raw else {
                 failed.push(LanSourceTransferFailure {
                     id: sid,
-                    error: "对端返回了空的视频源包".into(),
+                    error: crate::i18n_err::key("error.lanPeerEmptySource"),
                 });
                 continue;
             };
@@ -2069,7 +2075,7 @@ impl LanRuntime {
     ) -> Result<LanSyncStateResult, String> {
         let session = self
             .get_session(session_id)
-            .ok_or_else(|| "当前未建立局域网连接".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanNotConnected"))?;
         let clean_out = sanitize_lan_sync_payload(payload, &self.source_store);
         let resp: V2LibrarySyncResponse =
             post_encrypted_rpc(&session, "/v2/library/sync", &clean_out, 25).await?;
@@ -2101,7 +2107,7 @@ impl LanRuntime {
         if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let session = self
                 .get_session(sid)
-                .ok_or_else(|| "当前局域网会话已断开，请重新连接".to_string())?;
+                .ok_or_else(|| crate::i18n_err::key("error.lanSessionExpired"))?;
             return post_encrypted_rpc(&session, "/v2/handoff", &clean_payload, 15).await;
         }
 
@@ -2110,12 +2116,12 @@ impl LanRuntime {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "缺少有效的会话或已配对设备标识".to_string())?
+            .ok_or_else(|| crate::i18n_err::key("error.lanMissingSessionOrPeer"))?
             .to_string();
         let peer = self
             .peer_store
             .get_by_pair_id(&pid)
-            .ok_or_else(|| "未找到该已配对设备".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.lanPairedPeerNotFound"))?;
 
         let target_ip = ip
             .as_deref()
@@ -2125,17 +2131,17 @@ impl LanRuntime {
             .to_string();
         let target_port = port.filter(|p| *p >= 1024).unwrap_or(peer.last_port);
         if target_port < 1024 {
-            return Err("目标设备端口无效，请先在「局域网互联」页面刷新发现设备".into());
+            return Err(crate::i18n_err::key("error.lanPeerPortRediscover"));
         }
 
         let conn = self
             .connect_internal(target_ip, target_port, None, Some(pid), None, None, false)
             .await?;
         let Some(ephemeral_sid) = conn.session_id else {
-            return Err("无法与目标设备建立加密接力会话".into());
+            return Err(crate::i18n_err::key("error.lanHandoffSessionFailed"));
         };
         let Some(session) = self.get_session(&ephemeral_sid) else {
-            return Err("加密接力会话已失效".into());
+            return Err(crate::i18n_err::key("error.lanSessionExpired"));
         };
         let res = post_encrypted_rpc(&session, "/v2/handoff", &clean_payload, 15).await;
         let _ = self.disconnect_internal(&ephemeral_sid).await;

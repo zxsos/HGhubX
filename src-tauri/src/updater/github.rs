@@ -35,15 +35,16 @@ pub(super) async fn asset(url: Url, timeout: Duration) -> Result<reqwest::Respon
             return Ok(response);
         }
         if hop == REDIRECTS {
-            return Err("重定向次数超过限制".into());
+            return Err(crate::i18n_err::key("error.downloadRedirectLimit"));
         }
         let location = response.headers().get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok()).ok_or("重定向缺少有效 Location")?;
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| crate::i18n_err::key("error.downloadRedirectMissingLocation"))?;
         let next = crate::network_policy::redirect_target(&target, location)?;
         if next.scheme() != "https" || next.port().is_some() || next.fragment().is_some()
             || !matches!(next.host_str(), Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
         {
-            return Err("仅允许跳转到官方 GitHub 安装包下载地址".into());
+            return Err(crate::i18n_err::key("error.downloadOfficialRedirectOnly"));
         }
         target = next;
     }

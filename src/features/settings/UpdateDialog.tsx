@@ -75,11 +75,18 @@ function StepRail({ step1, step2, step3 }: { step1: StepStatus; step2: StepStatu
 }
 
 function updateErrorCode(error: unknown): string {
+  const reasonCode = (error as { reasonCode?: string } | null)?.reasonCode;
+  if (typeof reasonCode === "string" && reasonCode) return reasonCode;
   return error instanceof Error ? error.message : String(error);
 }
 
 function releaseChanged(code: string): boolean {
-  return code === "desktop_update_stale_release" || code === "最新版本已变化，请重新检查更新";
+  return (
+    code === "UPDATE_STALE_RELEASE" ||
+    code === "error.updateStaleRelease" ||
+    code === "desktop_update_stale_release" ||
+    code === "最新版本已变化，请重新检查更新"
+  );
 }
 
 const SUCCESS_RESULTS = new Set(["restart_required", "installer_opened", "launched", "permission_requested"]);
@@ -197,7 +204,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
     } catch (error) {
       const code = updateErrorCode(error);
       setResult(code === "desktop_update_pending_restart" ? "restart_required"
-        : code === "desktop_update_canceled" || (desktopAttempt.current === null && canceled.current) ? "canceled"
+        : code === "desktop_update_canceled" || code === "DOWNLOAD_CANCELED" || code === "tv.downloadCanceled" || (desktopAttempt.current === null && canceled.current) ? "canceled"
         : releaseChanged(code) ? "release_changed" : "desktop_failed");
     } finally {
       desktopAttempt.current = null;

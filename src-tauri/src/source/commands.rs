@@ -107,7 +107,7 @@ async fn resolve_raw_input(input: &str) -> Result<String, String> {
         }
     }
     if let Some(urls) = expand_import_urls(trimmed) {
-        let mut last_err = String::from("拉取远程视频源失败");
+        let mut last_err = crate::i18n_err::key("error.sourceFetchRemoteFailed");
         for url in urls {
             match host_http_request(
                 "GET",
@@ -138,11 +138,11 @@ async fn resolve_raw_input(input: &str) -> Result<String, String> {
                             || head.get(..14).is_some_and(|b| b.eq_ignore_ascii_case(b"<!doctype html"))
                             || head.get(..5).is_some_and(|b| b.eq_ignore_ascii_case(b"<html"));
                         if looks_html {
-                            return Err("该链接返回的是网页而非视频源文件，请填写原始文件链接或直接粘贴分享口令".into());
+                            return Err("SOURCE_IMPORT_HTML_PAGE".into());
                         }
                         return Ok(text.to_string());
                     }
-                    last_err = format!("拉取远程视频源失败（HTTP {status}）");
+                    last_err = format!("SOURCE_IMPORT_HTTP:{status}");
                 }
                 Err(e) => last_err = e,
             }
@@ -158,7 +158,7 @@ pub(crate) async fn import_source_raw(
 ) -> Result<InstalledSourceSummary, String> {
     let raw = resolve_raw_input(input).await?;
     if parse_subscription(&raw, &HashSet::new())?.is_some() {
-        return Err("这是订阅清单，暂不支持在此直接导入；请在手机/电脑端「视频源管理」中导入订阅后，再推送或同步到电视".into());
+        return Err(crate::i18n_err::key("error.sourceSubscriptionNotSupportedDirect"));
     }
     let pkg = Arc::new(decode_package_input(&raw)?);
     validate_package(&pkg)?;
@@ -250,7 +250,10 @@ pub async fn source_probe_subscription(
         return Ok(Vec::new());
     }
     if items.len() > MAX_SUBSCRIPTION_ITEMS {
-        return Err(format!("单次最多检测 {MAX_SUBSCRIPTION_ITEMS} 个站点"));
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceProbeLimitExceeded",
+            MAX_SUBSCRIPTION_ITEMS,
+        ));
     }
     let sem = Arc::new(Semaphore::new(6));
     let mut join_set = JoinSet::new();
@@ -279,10 +282,13 @@ pub async fn source_import_subscription(
     activate_first: Option<bool>,
 ) -> Result<SubscriptionImportOutcome, String> {
     if items.is_empty() {
-        return Err("请至少选择一个站点".into());
+        return Err(crate::i18n_err::key("error.sourceSelectAtLeastOneSite"));
     }
     if items.len() > MAX_SUBSCRIPTION_ITEMS {
-        return Err(format!("单次最多导入 {MAX_SUBSCRIPTION_ITEMS} 个站点"));
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceImportLimitExceeded",
+            MAX_SUBSCRIPTION_ITEMS,
+        ));
     }
 
     // Probe each selected site's MacCMS categories concurrently (bounded) so category shelves
@@ -374,7 +380,7 @@ pub async fn source_import_subscription(
         let first_err = failed
             .first()
             .map(|f| f.error.clone())
-            .unwrap_or_else(|| "导入失败".into());
+            .unwrap_or_else(|| crate::i18n_err::key("error.sourceImportFailed"));
         return Err(first_err);
     }
 
@@ -430,7 +436,7 @@ pub async fn source_set_allow_untrusted(allow: bool) -> Result<SourceStateSnapsh
 pub async fn source_export_share_code(id: String) -> Result<String, String> {
     let pkg = store_arc()
         .get_package(&id)
-        .ok_or_else(|| "视频源不存在".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
     encode_share_code(&pkg)
 }
 
@@ -439,12 +445,12 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
     let store = store_arc();
     let current = store
         .get_package(&id)
-        .ok_or_else(|| "视频源不存在".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
     if current.update_urls.is_empty() {
-        return Err("该视频源未配置更新链接（updateUrls）；请直接复制新口令覆盖导入".into());
+        return Err(crate::i18n_err::key("error.sourceNoUpdateUrls"));
     }
     let from_version = current.manifest.version.clone();
-    let mut last_err = String::from("所有更新链接均不可用");
+    let mut last_err = crate::i18n_err::key("error.sourceAllUpdateUrlsUnavailable");
     for url in &current.update_urls {
         match resolve_raw_input(url).await {
             Ok(raw) => {
@@ -453,7 +459,7 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                     Err(e) => { last_err = e; continue; }
                 };
                 if candidate.manifest.id != id {
-                    last_err = "远程视频源 id 与当前源不一致，已拒绝覆盖".into();
+                    last_err = crate::i18n_err::key("error.sourceUpdateIdMismatch");
                     continue;
                 }
                 if let Err(e) = validate_package(&candidate) {
@@ -470,7 +476,7 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                         .sources
                         .into_iter()
                         .find(|s| s.id == id)
-                        .ok_or_else(|| "视频源不存在".to_string())?;
+                        .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
                     return Ok(SourceUpdateOutcome {
                         updated: false,
                         from_version: from_version.clone(),
@@ -479,7 +485,7 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                     });
                 }
                 if let Err(e) = invoke_source(store.clone(), Arc::clone(&candidate), "init", json!({}), Some(6)).await {
-                    last_err = format!("新版视频源初始化失败，已保留旧版：{e}");
+                    last_err = crate::i18n_err::fmt1("error.sourceUpdateInitFailed", e);
                     continue;
                 }
                 let origins_changed = current.manifest.network.origins != candidate.manifest.network.origins;
@@ -509,7 +515,7 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
     let store = store_arc();
     let pkg = store
         .get_package(&id)
-        .ok_or_else(|| "视频源不存在".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
     let started = Instant::now();
     let q = query.unwrap_or_default().trim().to_string();
     let (method, input) = if !q.is_empty() {
@@ -527,7 +533,7 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
     };
     let result = invoke_source_for_check(store, pkg, method, input).await.and_then(|val| {
         let items = val.get("items").and_then(Value::as_array)
-            .ok_or_else(|| "视频源返回的数据缺少条目列表".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.sourceMissingItemsList"))?;
         let sample_title = items.first()
             .and_then(|v| v.get("title").or_else(|| v.get("name")))
             .and_then(Value::as_str)
@@ -672,7 +678,7 @@ pub(crate) async fn invoke_active(
     let store = store_arc();
     let pkg = store
         .active_package()
-        .ok_or_else(|| "尚未导入视频源，请先在「视频源」中导入口令或链接".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.sourceNotImportedYet"))?;
     super::runtime::invoke_source_with_ctx(store, pkg, method, input, auth_token, base_override, None).await
 }
 
@@ -688,7 +694,7 @@ pub(crate) async fn invoke_active_with_fallback(
     let store = store_arc();
     let pkg = store
         .active_package()
-        .ok_or_else(|| "尚未导入视频源，请先在「视频源」中导入口令或链接".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.sourceNotImportedYet"))?;
     super::runtime::invoke_source_with_fallback(
         store,
         pkg,

@@ -80,7 +80,7 @@ async fn probe_hit_with_timeout(tier: &'static str, raw: &str, timeout: Duration
         error: None,
     };
     let Some(origin) = crate::net::normalize_base(raw) else {
-        hit.error = Some("线路必须是安全 HTTPS origin".into());
+        hit.error = Some(crate::i18n_err::key("error.lineRequireSecureHttpsOrigin"));
         return hit;
     };
     hit.url = origin.clone();
@@ -100,14 +100,17 @@ async fn probe_hit_with_timeout(tier: &'static str, raw: &str, timeout: Duration
             hit.status = Some(200);
             hit.ok = healthy_video_data(&data);
             if !hit.ok {
-                hit.error = Some("接口未返回有效视频列表数据".into());
+                hit.error = Some(crate::i18n_err::key("error.lineProbeInvalidVideoData"));
             }
         }
         Ok(Err(error)) => {
             hit.error = Some(error);
         }
         Err(_) => {
-            hit.error = Some(format!("视频接口探测超时（{} 秒）", timeout.as_secs()));
+            hit.error = Some(crate::i18n_err::fmt1(
+                "error.lineProbeTimeoutSeconds",
+                timeout.as_secs(),
+            ));
         }
     }
     hit.ms = started.elapsed().as_millis() as u64;
@@ -183,7 +186,7 @@ pub async fn auto_pick() -> Value {
     }
     let listing = match mirrors_task.await {
         Ok(res) => res,
-        Err(_) => Err("镜像线路任务异常终止".into()),
+        Err(_) => Err(crate::i18n_err::key("error.lineMirrorTaskAborted")),
     };
     if let Ok(listing) = &listing {
         let items = listing
@@ -238,7 +241,7 @@ pub async fn auto_pick() -> Value {
 pub async fn try_main() -> Value {
     let main_origin = crate::source::active_default_origin();
     if main_origin.is_empty() {
-        return json!({ "ok": false, "base": "", "tier": "none", "ms": 0, "status": null, "error": "尚未导入视频源" });
+        return json!({ "ok": false, "base": "", "tier": "none", "ms": 0, "status": null, "error": "error.sourceNotImported" });
     }
     let hit = probe_hit("main", &main_origin).await;
     let mut result = hit.json();
@@ -250,7 +253,7 @@ pub async fn health() -> Value {
     crate::net::refresh_client_if_transport_changed().await;
     let cur = crate::net::base();
     if cur.is_empty() {
-        return json!({ "ok": false, "base": "", "tier": "none", "ms": 0, "status": null, "error": "尚未导入视频源" });
+        return json!({ "ok": false, "base": "", "tier": "none", "ms": 0, "status": null, "error": "error.sourceNotImported" });
     }
     let hit = probe_hit("current", &cur).await;
     let mut result = hit.json();

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import App from "./App";
 import { api, isMobile, platform, type SubscriptionPreview, type SubscriptionSiteInput } from "../shared/api/api";
-import { formatSourceImportError } from "../shared/api/errorFormat";
+import { formatSourceImportError, formatUserError } from "../shared/api/errorFormat";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
@@ -10,7 +10,7 @@ import { usePendingSourceFile, type PendingSourceFile } from "../shared/lib/sour
 import { AppProvider, usePreferences, useSourceState, useToast } from "../shared/model/store";
 import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/appUpdater";
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
-import { tr, useLocale } from "../shared/i18n";
+import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../shared/i18n";
 import { Button } from "../shared/ui/ios/controls";
 import { DialogHeader, Modal, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
@@ -130,7 +130,11 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       if (!res.imported.length) {
         // 全部失败：留在订阅清单并展示失败原因，便于调整勾选后重试。
         setError(res.failed.length > 0
-          ? tr("app.sitesFailedToImport", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
+          ? tr(
+              "app.sitesFailedToImport",
+              res.failed.length,
+              formatI18nList(res.failed.map((f) => formatNamedError(f.name, formatSourceImportError(f.error).message))),
+            )
           : tr("common.failed"));
         return;
       }
@@ -145,7 +149,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       );
       onImported();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
+      setError(formatUserError(e, N_("common.failed")));
     } finally {
       busyRef.current = false;
       setBusy(false);

@@ -3,6 +3,7 @@ mod apple_proxy;
 mod authors;
 mod cache;
 mod env;
+pub(crate) mod i18n_err;
 mod i18n_packs;
 #[cfg(target_os = "ios")]
 mod ios_layout;
@@ -49,7 +50,7 @@ async fn media_http_origin() -> Result<String, String> {
     }
     #[cfg(not(target_os = "ios"))]
     {
-        Err("原生媒体 HTTP 通道仅适用于 iOS".into())
+        Err(i18n_err::key("error.mediaHttpIosOnly"))
     }
 }
 
@@ -107,12 +108,12 @@ async fn trigger_haptic(
 ) -> Result<(), String> {
     let kind = match kind.as_str() {
         "tap" | "tick" | "medium" | "heavy" => kind.as_str(),
-        _ => return Err("无效的震动类型".into()),
+        _ => return Err(i18n_err::key("error.hapticInvalidKind")),
     };
     let level = match level.as_str() {
         "light" | "medium" | "strong" => level.as_str(),
         "off" => return Ok(()),
-        _ => return Err("无效的震动强度".into()),
+        _ => return Err(i18n_err::key("error.hapticInvalidLevel")),
     };
     let duration_ms = duration_ms.clamp(1, 80);
     let amplitude = amplitude.clamp(1, 255);

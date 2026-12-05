@@ -434,7 +434,7 @@ export default function SettingsSourcesPanel({
                     setLines(await api.lineState());
                   })}
                 >
-                  {line.name || hostOf(line.url)}
+                  {line.name ? trDynamic(line.name) : hostOf(line.url)}
                 </button>
               ))}
             </div>

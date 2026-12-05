@@ -1,5 +1,5 @@
 import { isMobile } from "../../../shared/api/api";
-import { tr } from "../../../shared/i18n";
+import { tr, trDynamic } from "../../../shared/i18n";
 import type { LanDiscoveredPeer } from "../../../shared/lan/types";
 import { Button } from "../../../shared/ui/ios/controls";
 import { DialogHeader, Modal, Sheet } from "../../../shared/ui/ui";
@@ -20,7 +20,7 @@ export default function LanPeerMenu({ peer, connected, busy, onClose, onDisconne
   const content = peer ? (
     <div className="lan-peer-menu">
       <DialogHeader
-        title={peer.name}
+        title={trDynamic(peer.name)}
         onClose={onClose}
         leading={(
           <span className="lan-list-orb" aria-hidden="true">
@@ -50,8 +50,9 @@ export default function LanPeerMenu({ peer, connected, busy, onClose, onDisconne
     </div>
   ) : null;
 
+  const label = peer?.name ? trDynamic(peer.name) : tr("lan.moreActions");
   if (isMobile) {
-    return <Sheet open={open} onClose={onClose} label={peer?.name || tr("lan.moreActions")}>{content}</Sheet>;
+    return <Sheet open={open} onClose={onClose} label={label}>{content}</Sheet>;
   }
-  return <Modal open={open} onClose={onClose} label={peer?.name || tr("lan.moreActions")} width={360}>{content}</Modal>;
+  return <Modal open={open} onClose={onClose} label={label} width={360}>{content}</Modal>;
 }

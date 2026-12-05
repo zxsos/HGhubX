@@ -340,6 +340,10 @@ export default function QuickLanguageBar({
     .filter(Boolean)
     .join(" ");
 
+  const languageAriaLabel = catalog.locale === "en"
+    ? tr("i18n.interfaceLanguage")
+    : `Language / ${tr("i18n.interfaceLanguage")}`;
+
   const innerContent = (
     <div className="qlb-dock">
       {open && isTvSurface && (
@@ -359,7 +363,7 @@ export default function QuickLanguageBar({
           ref={triggerRef}
           type="button"
           className="qlb-trigger"
-          aria-label="Language / 界面语言"
+          aria-label={languageAriaLabel}
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-controls={open ? popoverId : undefined}
@@ -406,7 +410,7 @@ export default function QuickLanguageBar({
           className="qlb-popover"
           role="dialog"
           aria-modal={isTvSurface || undefined}
-          aria-label="Language / 界面语言"
+          aria-label={languageAriaLabel}
           data-lang-popover=""
           data-tv-modal={isTvSurface ? "locale-picker" : undefined}
           onKeyDown={handlePopoverKeyDown}
@@ -611,7 +615,7 @@ export default function QuickLanguageBar({
           rootRef.current = el;
         }}
         className={rootClass}
-        aria-label="Language / 界面语言"
+        aria-label={languageAriaLabel}
       >
         {innerContent}
       </nav>

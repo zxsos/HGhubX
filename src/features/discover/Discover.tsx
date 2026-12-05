@@ -784,7 +784,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
         return await api.tagVideos(tag, pageNum, pageSize);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error ?? "");
-        if (/未实现|unimplemented|not implemented/i.test(msg)) {
+        if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED" || /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i.test(msg)) {
           return api.search(name, pageNum, pageSize, "video");
         }
         throw error;
@@ -849,7 +849,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           result = await api.tagVideos(tag, next, 20);
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error ?? "");
-          if (/未实现|unimplemented|not implemented/i.test(msg)) {
+          if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED" || /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i.test(msg)) {
             result = await api.search(name, next, 20, "video");
           } else {
             throw error;
@@ -1002,7 +1002,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
             <p className="min-w-0 text-[13px] text-mut">{tagBlocked ? tr("discover.thisTagIsAlreadyBlocked") : tr("discover.tagFilterPreferences")}</p>
             <div className="flex items-center gap-2 ml-auto">
               <Button className="inline-flex items-center min-h-10 px-2.5 text-[12.5px] font-medium text-mut hover:text-on"
-                onClick={() => push({ kind: "settings", section: "内容偏好" })}>{tr("common.manageBlockedTags")}</Button>
+                onClick={() => push({ kind: "settings", section: "content" })}>{tr("common.manageBlockedTags")}</Button>
               <Button style={{ minBlockSize: 38 }} disabled={!tagBlocked && cannotAdd} aria-pressed={tagBlocked}
                 onClick={() => tagBlocked ? unblockTag(name) : blockTags([name])}
                 className={`inline-flex items-center justify-center rounded-(--r-ctl) px-3.5 text-[13px] font-semibold border ${tagBlocked ? "bg-pc text-on-pc border-transparent" : "bg-s1 text-on border-[var(--ios-edge)] shadow-xs"}`}>{tagBlocked ? tr("discover.unblockThisTag") : tr("discover.blockThisTag")}</Button>

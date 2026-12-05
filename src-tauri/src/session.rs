@@ -27,7 +27,7 @@ pub async fn verify_relogin_origins(saved: &str, expected: &str) -> Result<(), S
     if rebase_trust(saved) && rebase_trust(expected) {
         Ok(())
     } else {
-        Err("登录信息不适用于当前线路，请手动重新登录".into())
+        Err(crate::i18n_err::key("error.sessionLineMismatch"))
     }
 }
 
@@ -209,10 +209,10 @@ impl SessionStore {
         user: serde_json::Value,
     ) -> Result<(), String> {
         if expected_user_id.is_some_and(|id| user.get("id").and_then(serde_json::Value::as_i64) != Some(id)) {
-            return Err("当前线路返回的账号与本地登录不一致，请手动重新登录".into());
+            return Err(crate::i18n_err::key("error.sessionAccountMismatch"));
         }
         if !self.set_if_revision(revision, origin, token, user) {
-            return Err("登录期间账号状态已变化，请重试".into());
+            return Err(crate::i18n_err::key("error.sessionLoginStateChanged"));
         }
         Ok(())
     }
@@ -347,7 +347,7 @@ mod tests {
         let result = store.commit_login(
             original.revision, origin, Some(9), "replacement-token".into(), json!({ "id": 10 }),
         );
-        assert_eq!(result.unwrap_err(), "当前线路返回的账号与本地登录不一致，请手动重新登录");
+        assert_eq!(result.unwrap_err(), "error.sessionAccountMismatch");
         assert!(store.is_current(&original), "a mismatched identity must not replace or advance the existing session");
     }
 

@@ -40,10 +40,10 @@ pub(crate) fn build_client(host: &str, addrs: &[SocketAddr], route: &ProxyRoute)
     if route.mode == crate::proxy::Mode::Off {
         builder = builder.no_proxy();
     } else if let Some(proxy) = &route.explicit {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|_| "代理配置无效（已隐藏原始值）")?;
+        let proxy = reqwest::Proxy::all(proxy).map_err(|_| "error.proxyConfigInvalidRedacted")?;
         builder = builder.no_proxy().proxy(proxy);
     }
-    builder.build().map_err(|_| "无法创建 HTTP 客户端".to_string())
+    builder.build().map_err(|_| "error.httpClientBuildFailed".to_string())
 }
 
 fn explicit_proxy_info(proxy: Option<&str>) -> (Option<String>, bool) {
@@ -365,8 +365,8 @@ async fn resolve_strict_fast(
 pub(crate) async fn client_for_dns(raw: &str, public_dns: bool) -> Result<(url::Url, Arc<reqwest::Client>), String> {
     let strict = network_policy::strict_security();
     let target = network_policy::parse_target_with_mode(raw, strict)?;
-    let host = target.host_str().ok_or("目标缺少主机名")?;
-    let port = target.port_or_known_default().ok_or("目标端口无效")?;
+    let host = target.host_str().ok_or("error.targetMissingHost")?;
+    let port = target.port_or_known_default().ok_or("error.targetInvalidPort")?;
     let config = crate::proxy::snapshot();
     if config.mode == crate::proxy::Mode::System {
         crate::net_pool::ensure_proxy_caches_warm().await;
@@ -511,21 +511,21 @@ pub(crate) async fn get_with_dns(
                 return Ok(response);
             }
             if hop == 5 {
-                return Err("重定向次数超过限制".into());
+                return Err("NET_REDIRECT_LIMIT".into());
             }
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|h| h.to_str().ok())
-                .ok_or("重定向缺少有效 Location")?;
+                .ok_or("NET_REDIRECT_MISSING_LOCATION")?;
             next = network_policy::redirect_target(&target, location).map_err(|e| policy_error("redirect", e))?;
             if crate::playback_log::enabled() {
                 crate::playback_log::record("network.redirect", json!({"resource": crate::playback_log::resource_id(raw), "from": crate::playback_log::resource_id(target.as_str()), "to": crate::playback_log::resource_id(next.as_str()), "status": response.status().as_u16(), "hop": hop + 1}));
             }
         }
-        Err("重定向次数超过限制".into())
+        Err("NET_REDIRECT_LIMIT".into())
     })
     .await
-    .map_err(|_| "请求超时".to_string())?
+    .map_err(|_| "NET_TIMEOUT".to_string())?
 }
 

@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { tr } from "../../shared/i18n";
+import { tr, trDynamic } from "../../shared/i18n";
 import type { LanDeviceKind, LanDiscoveredPeer } from "../../shared/lan/types";
 
 /** Peers that fit on the arc; more than this falls back to one scrolling row. */
@@ -123,14 +123,14 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
                   style={style}
                   data-tv-focus={`lan-peer-${key}`}
                   aria-busy={busy || undefined}
-                  aria-label={tr("lan.peerAriaLabel", peer.name, deviceKindLabel(peer.kind), status.text)}
+                  aria-label={tr("lan.peerAriaLabel", trDynamic(peer.name), deviceKindLabel(peer.kind), status.text)}
                   onClick={() => onPeer(peer)}
                 >
                   <span className="tv-lan-orb">
                     <DeviceGlyph kind={peer.kind} />
                     {peer.paired && <i className="tv-lan-orb-dot" aria-hidden="true" />}
                   </span>
-                  <span className="tv-lan-node-name">{peer.name}</span>
+                  <span className="tv-lan-node-name">{trDynamic(peer.name)}</span>
                   <span className="tv-lan-node-sub">
                     <span className="tv-lan-node-status">{status.text}</span>
                     {peer.ip && <span className="tv-lan-node-ip">{peer.ip}</span>}
@@ -175,11 +175,11 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
                   type="button"
                   className="tv-lan-offline-chip"
                   data-tv-focus={`lan-peer-${key}`}
-                  aria-label={tr("lan.peerAriaLabel", peer.name, deviceKindLabel(peer.kind), tr("lan.sectionPairedOffline"))}
+                  aria-label={tr("lan.peerAriaLabel", trDynamic(peer.name), deviceKindLabel(peer.kind), tr("lan.sectionPairedOffline"))}
                   onClick={() => onPeer(peer)}
                 >
                   <DeviceGlyph kind={peer.kind} />
-                  <span>{peer.name}</span>
+                  <span>{trDynamic(peer.name)}</span>
                 </button>
               );
             })}

@@ -26,6 +26,39 @@
         var timer = null;
         var readyTimer = null;
         var version = /(?:Chrome|Chromium)\/([\d.]+)/.exec(navigator.userAgent);
+        var bootStrings = {
+          "zh-CN": {
+            copied: "已复制诊断",
+            copyFail: "请拍照记录下方诊断",
+            title: "HGhubX 启动遇到问题",
+            desc: "请复制下方诊断反馈。如果设备支持更新 Android System WebView，可更新后重试。",
+            retry: "重新启动",
+            copy: "复制诊断"
+          },
+          "zh-TW": {
+            copied: "已複製診斷",
+            copyFail: "請拍照記錄下方診斷",
+            title: "HGhubX 啟動遇到問題",
+            desc: "請複製下方診斷並回報。如果裝置支援更新 Android System WebView，可更新後重試。",
+            retry: "重新啟動",
+            copy: "複製診斷"
+          },
+          en: {
+            copied: "Diagnostics copied",
+            copyFail: "Please photograph the diagnostics below",
+            title: "HGhubX failed to start",
+            desc: "Please copy the diagnostics below when reporting this issue. If your device supports updating Android System WebView, update it and try again.",
+            retry: "Restart",
+            copy: "Copy diagnostics"
+          }
+        };
+        function bootText() {
+          var loc = "";
+          try { loc = localStorage.getItem("hghubx_locale") || ""; } catch (e) {}
+          if (loc === "zh-TW" || loc === "zh-HK" || loc === "zh-MO" || loc === "zh-Hant") return bootStrings["zh-TW"];
+          if (!loc || loc === "zh-CN" || loc === "zh-SG" || loc === "zh-Hans" || loc.indexOf("zh") === 0) return bootStrings["zh-CN"];
+          return bootStrings.en;
+        }
         function scriptName(value) {
           var name = String(value || "").split(/[?#]/)[0].split("/").pop();
           return /^[A-Za-z0-9_.-]+\.(?:js|mjs|css)$/.test(name) ? name : "";
@@ -48,11 +81,13 @@
           var copied = false;
           try { copied = document.execCommand("copy"); } catch (e) {}
           document.body.removeChild(field);
-          button.textContent = copied ? "已复制诊断" : "请拍照记录下方诊断";
+          var t = bootText();
+          button.textContent = copied ? t.copied : t.copyFail;
           button.focus();
         }
         function show() {
           if (!document.body || !firstFailure || panel) return;
+          var t = bootText();
           panel = document.createElement("section");
           panel.id = "hg-startup-error";
           panel.setAttribute("role", "alertdialog");
@@ -61,10 +96,10 @@
           panel.style.cssText = "position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;box-sizing:border-box;overflow:auto;padding:32px;background:#101012;color:#f5f5f7;font:16px/1.65 sans-serif;text-align:left";
           var title = document.createElement("h1");
           title.id = "hg-startup-error-title";
-          title.textContent = "HGhubX 启动遇到问题";
+          title.textContent = t.title;
           title.style.cssText = "margin:0 0 16px;font-size:24px;color:#f5f5f7";
           var explanation = document.createElement("p");
-          explanation.textContent = "请复制下方诊断反馈。如果设备支持更新 Android System WebView，可更新后重试。";
+          explanation.textContent = t.desc;
           explanation.style.cssText = "margin:0 0 16px;color:#c9c9d0";
           var diagnostic = "HGhubX startup\nWebView: " + (version ? version[1] : "unknown") + "\nError: " + firstFailure.kind;
           if (firstFailure.file) diagnostic += "\nAsset: " + firstFailure.file;
@@ -74,11 +109,11 @@
           detail.style.cssText = "white-space:pre-wrap;word-wrap:break-word;padding:16px;background:#232325;border-radius:12px;color:#f5f5f7;font:14px/1.7 monospace";
           var retry = document.createElement("button");
           retry.type = "button";
-          retry.textContent = "重新启动";
+          retry.textContent = t.retry;
           retry.onclick = function () { location.reload(); };
           var copyButton = document.createElement("button");
           copyButton.type = "button";
-          copyButton.textContent = "复制诊断";
+          copyButton.textContent = t.copy;
           copyButton.onclick = function () { copy(diagnostic, copyButton); };
           var buttons = [retry, copyButton];
           for (var i = 0; i < buttons.length; i++) {

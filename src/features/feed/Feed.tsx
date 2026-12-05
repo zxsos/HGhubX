@@ -167,7 +167,7 @@ export default function Feed({
   const blocked = filtering && tagsReady ? blockReason(currentTags) : null;
   const allowed = !filtering || (tagsReady && !blocked);
   const closePanels = useCallback(() => { setPanel(null); setTagMenu(false); setShortcutsOpen(false); }, [setPanel]);
-  const openPreferences = () => { closePanels(); store.push({ kind: "settings", section: "内容偏好" }); };
+  const openPreferences = () => { closePanels(); store.push({ kind: "settings", section: "content" }); };
   const openTagMenu = (selected: string[] = []) => { setTagSelection(selected); setPanel(null); setTagMenu(true); };
   const openTag = (tag: string) => { closePanels(); store.push({ kind: "tag", tag, name: tag }); };
   const notifyLocked = useCallback(() => toast(tr("feed.tapButtonToUnlock"), "info", "playback-hint"), [toast]);

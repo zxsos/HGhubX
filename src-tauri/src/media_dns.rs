@@ -56,9 +56,9 @@ pub(crate) struct Resolution {
 
 fn answers(value: &Value, port: u16) -> Result<Resolution, String> {
     if value["Status"].as_u64() != Some(0) {
-        return Err("备用 DNS 解析失败".into());
+        return Err("NET_DNS_DOH:status_error".into());
     }
-    let records = value["Answer"].as_array().ok_or("备用 DNS 没有可用地址")?;
+    let records = value["Answer"].as_array().ok_or("NET_DNS_DOH:no_addresses")?;
     let mut addresses = Vec::new();
     let mut ttl = 180;
     for record in records {
@@ -70,21 +70,21 @@ fn answers(value: &Value, port: u16) -> Result<Resolution, String> {
         }
         let ip: Ipv4Addr = record["data"]
             .as_str()
-            .ok_or("备用 DNS 地址无效")?
+            .ok_or("NET_DNS_DOH:invalid_address")?
             .parse()
-            .map_err(|_| "备用 DNS 地址无效")?;
+            .map_err(|_| "NET_DNS_DOH:invalid_address")?;
         let [first, second, _, _] = ip.octets();
         if !network_policy::allowed_ip(ip.into())
             || (first == 198 && (second == 18 || second == 19))
         {
-            return Err("备用 DNS 返回内网或保留地址".into());
+            return Err("NET_DNS_DOH:private_address".into());
         }
         addresses.push(SocketAddr::new(ip.into(), port));
     }
     addresses.sort_unstable();
     addresses.dedup();
     if addresses.is_empty() || addresses.len() > 32 {
-        return Err("备用 DNS 没有可用地址".into());
+        return Err("NET_DNS_DOH:no_addresses".into());
     }
     Ok(Resolution {
         addresses,
@@ -103,17 +103,17 @@ pub(crate) async fn resolve(
         .timeout(Duration::from_secs(4))
         .send()
         .await
-        .map_err(|_| "备用 DNS 请求失败")?
+        .map_err(|_| "NET_DNS_DOH:request_failed")?
         .error_for_status()
-        .map_err(|_| "备用 DNS 服务不可用")?;
+        .map_err(|_| "NET_DNS_DOH:service_unavailable")?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "备用 DNS 响应失败")? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| "NET_DNS_DOH:read_failed")? {
         if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err("备用 DNS 响应过大".into());
+            return Err("NET_DNS_DOH:response_too_large".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "备用 DNS 响应无效")?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "NET_DNS_DOH:invalid_json")?;
     answers(&value, port)
 }
 
@@ -164,8 +164,8 @@ mod tests {
     fn recovery_only_applies_to_https_domains_and_connection_failures() {
         let url = url::Url::parse("https://media.example/list.m3u8?auth_key=secret").unwrap();
         for error in [
-            "DNS 解析失败",
-            "请求超时",
+            "NET_DNS_FAILED",
+            "NET_TIMEOUT",
             "client error (Connect) ← operation timed out",
             "tls handshake eof",
         ] {
@@ -175,8 +175,8 @@ mod tests {
             "HTTP 403 Forbidden",
             "HTTP 404 Not Found",
             "HTTP 503 Service Unavailable",
-            "禁止访问内网",
-            "禁止 HTTPS 降级重定向",
+            "SEC_POLICY_PRIVATE_ADDR",
+            "SEC_POLICY_HTTPS_DOWNGRADE",
         ] {
             assert!(!eligible(&url, error), "{error}");
         }
@@ -185,7 +185,7 @@ mod tests {
             "https://127.0.0.1/video",
             "https://[::1]/video",
         ] {
-            assert!(!eligible(&url::Url::parse(raw).unwrap(), "请求超时"));
+            assert!(!eligible(&url::Url::parse(raw).unwrap(), "NET_TIMEOUT"));
         }
     }
 

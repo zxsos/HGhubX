@@ -45,7 +45,8 @@ import AppUpdateDot from "../shared/ui/AppUpdateDot";
 import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { useAppUpdateDialog } from "../shared/model/appUpdater";
-import { tr, useLocale } from "../shared/i18n";
+import { formatUserError } from "../shared/api/errorFormat";
+import { N_, tr, useLocale } from "../shared/i18n";
 import DemoSourceBanner from "./DemoSourceBanner";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
 import { useIosDuoLayout, useIosDuoRootSync, type DuoBarEdge } from "../shared/lib/iosDuo";
@@ -1529,7 +1530,7 @@ export default function App() {
       setIncomingHandoff(null);
     } catch (err) {
       setPendingHandoffNav(null);
-      toast(err instanceof Error ? err.message : String(err || tr("common.failed")), "info");
+      toast(formatUserError(err, N_("common.failed")), "info");
     } finally {
       setHandoffBusy(false);
     }

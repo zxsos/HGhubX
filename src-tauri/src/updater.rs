@@ -46,7 +46,7 @@ impl DownloadControl {
         if self.sequence.load(Ordering::Acquire) == seq {
             Ok(())
         } else {
-            Err("下载已取消".into())
+            Err(crate::i18n_err::key("tv.downloadCanceled"))
         }
     }
 
@@ -300,7 +300,7 @@ pub async fn check_for_edition(
         return Ok(no_standard_update(&current));
     }
     if !status.is_success() {
-        return Err(format!("GitHub 返回 HTTP {status}"));
+        return Err(crate::i18n_err::fmt1("error.updateGithubHttp", status.as_u16()));
     }
 
     let v: Value = resp.json().await.map_err(|e| crate::net::err_text(&e))?;
@@ -356,7 +356,7 @@ async fn check_tv(current_override: Option<&str>) -> Result<Value, String> {
         }));
     }
     if !status.is_success() {
-        return Err(format!("GitHub 返回 HTTP {status}"));
+        return Err(crate::i18n_err::fmt1("error.updateGithubHttp", status.as_u16()));
     }
 
     let list: Vec<Value> = resp.json().await.map_err(|e| crate::net::err_text(&e))?;
@@ -493,7 +493,7 @@ fn validate_tv_apk_url(raw: &str) -> Result<url::Url, String> {
         || target.query().is_some()
         || target.fragment().is_some()
     {
-        return Err("仅允许从官方 GitHub Release 下载 TV 更新包".into());
+        return Err(crate::i18n_err::key("error.updateTvOfficialUrlOnly"));
     }
     let segments: Vec<&str> = target
         .path_segments()
@@ -505,7 +505,7 @@ fn validate_tv_apk_url(raw: &str) -> Result<url::Url, String> {
         || segments[2] != "releases"
         || segments[3] != "download"
     {
-        return Err("更新包地址不属于本仓库 Release 资产".into());
+        return Err(crate::i18n_err::key("error.updateInvalidReleaseAssetUrl"));
     }
     let (tag, filename) = (segments[4], segments[5]);
     let lower_file = filename.to_ascii_lowercase();
@@ -515,7 +515,7 @@ fn validate_tv_apk_url(raw: &str) -> Result<url::Url, String> {
         || !lower_file.starts_with("hghubx-tv_")
         || !lower_file.ends_with(".apk")
     {
-        return Err("更新包文件名或版本标签不受信任".into());
+        return Err(crate::i18n_err::key("error.updateUntrustedAssetName"));
     }
     Ok(target)
 }
@@ -565,7 +565,7 @@ pub async fn download_android_update(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, expected_tag, on_progress);
-        Err("仅安卓标准版支持应用内下载更新".into())
+        Err(crate::i18n_err::key("error.updateAndroidStandardOnly"))
     }
 }
 
@@ -590,7 +590,7 @@ pub fn reserve_desktop_update(app: tauri::AppHandle) -> Result<Value, String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
     {
         let _ = app;
-        Err("当前安装方式不支持应用内更新".into())
+        Err(crate::i18n_err::key("error.updateInstallMethodUnsupported"))
     }
 }
 
@@ -606,7 +606,7 @@ pub async fn install_desktop_update(
     #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
     {
         let _ = (app, expected_tag, attempt_id, on_progress);
-        Err("当前安装方式不支持应用内更新".into())
+        Err(crate::i18n_err::key("error.updateInstallMethodUnsupported"))
     }
 }
 
@@ -649,9 +649,9 @@ impl ApkTransfer<'_> {
         self.control.ensure_active(self.seq)?;
         self.progress("connecting", 0, self.expected_size, Some(0));
         tokio::select! {
-            _ = self.control.cancelled(self.seq) => Err("下载已取消".into()),
+            _ = self.control.cancelled(self.seq) => Err(crate::i18n_err::key("tv.downloadCanceled")),
             res = tokio::time::timeout(Duration::from_secs(12), request) => {
-                res.map_err(|_| "连接超时".to_string())?
+                res.map_err(|_| crate::i18n_err::key("error.downloadConnectTimeout"))?
             }
         }
     }
@@ -661,7 +661,7 @@ async fn stream_apk(
     transfer: &ApkTransfer<'_>,
     mut resp: reqwest::Response,
     part_path: &Path,
-    write_error: &str,
+    write_error_key: &str,
 ) -> Result<(u64, String), String> {
     let ApkTransfer { control, seq, expected_size, expected_sha256, .. } = *transfer;
     control.ensure_active(seq)?;
@@ -673,10 +673,11 @@ async fn stream_apk(
         .filter(|&n| n > 0)
         .or_else(|| resp.content_length().filter(|&n| n > 0));
     if total.is_some_and(|n| n > MAX_APK_BYTES) {
-        return Err("安装包体积超出安全限制".into());
+        return Err(crate::i18n_err::key("error.updatePackageSizeExceeded"));
     }
 
-    let mut file = std::fs::File::create(part_path).map_err(|_| "无法写入更新缓存目录".to_string())?;
+    let mut file = std::fs::File::create(part_path)
+        .map_err(|_| crate::i18n_err::key("error.updateCacheWriteFailed"))?;
     let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
     let mut downloaded = 0_u64;
     let mut magic = [0_u8; 4];
@@ -686,9 +687,9 @@ async fn stream_apk(
     loop {
         control.ensure_active(seq)?;
         let next_chunk = tokio::select! {
-            _ = control.cancelled(seq) => return Err("下载已取消".into()),
+            _ = control.cancelled(seq) => return Err(crate::i18n_err::key("tv.downloadCanceled")),
             res = tokio::time::timeout(Duration::from_secs(15), resp.chunk()) => {
-                res.map_err(|_| "下载读取超时".to_string())?
+                res.map_err(|_| crate::i18n_err::key("error.downloadReadTimeout"))?
                     .map_err(|e| crate::net::err_text(&e))?
             }
         };
@@ -702,22 +703,23 @@ async fn stream_apk(
             magic[prev..prev + copy_len].copy_from_slice(&chunk[..copy_len]);
             if prev + copy_len == 4 {
                 if &magic != b"PK\x03\x04" {
-                    return Err("返回内容不是有效 APK 安装包".into());
+                    return Err(crate::i18n_err::key("error.updateInvalidApk"));
                 }
                 magic_checked = true;
             }
         }
         downloaded = downloaded
             .checked_add(chunk.len() as u64)
-            .ok_or_else(|| "安装包大小溢出".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.updatePackageSizeExceeded"))?;
         if downloaded > MAX_APK_BYTES {
-            return Err("安装包体积超出安全限制".into());
+            return Err(crate::i18n_err::key("error.updatePackageSizeExceeded"));
         }
         if expected_size.is_some_and(|exp| exp > 0 && downloaded > exp) {
-            return Err("返回文件超出预期字节数".into());
+            return Err(crate::i18n_err::key("error.updateSizeMismatch"));
         }
         hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|_| write_error.to_string())?;
+        file.write_all(&chunk)
+            .map_err(|_| crate::i18n_err::key(write_error_key))?;
 
         if last_emit.elapsed() >= Duration::from_millis(120) {
             last_emit = Instant::now();
@@ -730,11 +732,15 @@ async fn stream_apk(
 
     control.ensure_active(seq)?;
     if !magic_checked || downloaded < 4 {
-        return Err("更新包不完整".into());
+        return Err(crate::i18n_err::key("error.updatePackageIncomplete"));
     }
     if let Some(exp) = expected_size.filter(|&n| n > 0) {
         if downloaded != exp {
-            return Err(format!("字节数不完整（{downloaded}/{exp}）"));
+            return Err(crate::i18n_err::fmt2(
+                "error.updateBytesIncomplete",
+                downloaded,
+                exp,
+            ));
         }
     }
 
@@ -744,11 +750,11 @@ async fn stream_apk(
     let actual_sha256 = encode_hex(digest.as_ref());
     if let Some(exp_sha) = expected_sha256 {
         if actual_sha256 != exp_sha {
-            return Err("SHA-256 完整性校验未通过".into());
+            return Err(crate::i18n_err::key("error.updateIntegrityVerifyFailed"));
         }
     }
     file.sync_all()
-        .map_err(|_| "刷新更新包文件失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.updateCacheWriteFailed"))?;
     Ok((downloaded, actual_sha256))
 }
 
@@ -762,10 +768,13 @@ pub async fn download_tv_update(
     use tauri::Manager;
     let canonical = validate_tv_apk_url(url)?;
     if expected_size.is_some_and(|n| n > MAX_APK_BYTES) {
-        return Err("安装包体积超出安全限制".into());
+        return Err(crate::i18n_err::key("error.updatePackageSizeExceeded"));
     }
     let normalized_sha = match expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(parse_sha256_digest(raw).ok_or("安装包校验摘要无效")?),
+        Some(raw) => Some(
+            parse_sha256_digest(raw)
+                .ok_or_else(|| crate::i18n_err::key("error.updateInvalidDigest"))?,
+        ),
         None => None,
     };
 
@@ -774,9 +783,10 @@ pub async fn download_tv_update(
     let cache_dir = app
         .path()
         .app_cache_dir()
-        .map_err(|_| "无法获取应用缓存目录".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.updateCacheDirUnavailable"))?;
     let updates_dir = cache_dir.join("updates");
-    std::fs::create_dir_all(&updates_dir).map_err(|_| "无法创建更新缓存目录".to_string())?;
+    std::fs::create_dir_all(&updates_dir)
+        .map_err(|_| crate::i18n_err::key("error.updateCacheDirUnavailable"))?;
     let part_path = updates_dir.join(TV_APK_PART);
     let final_path = updates_dir.join(TV_APK_FILE);
     let _ = std::fs::remove_file(&part_path);
@@ -796,7 +806,7 @@ pub async fn download_tv_update(
             let response = transfer.connect(get_with_doh_fallback(
                 candidate_url, Duration::from_secs(300), Some("application/octet-stream"),
             )).await?;
-            stream_apk(&transfer, response, &part_path, "写入更新包失败（请检查电视存储空间）").await
+            stream_apk(&transfer, response, &part_path, "error.updateWriteTvStorageFailed").await
         }.await;
         match result {
             Ok((bytes, sha256)) => {
@@ -805,7 +815,7 @@ pub async fn download_tv_update(
                     return Err(err);
                 }
                 std::fs::rename(&part_path, &final_path)
-                    .map_err(|_| "准备安装包文件失败".to_string())?;
+                    .map_err(|_| crate::i18n_err::key("error.updatePreparePackageFailed"))?;
                 transfer.progress("ready", bytes, Some(bytes), Some(100));
                 crate::playback_log::record(
                     "updater.tv_downloaded",
@@ -824,15 +834,22 @@ pub async fn download_tv_update(
             }
             Err(err) => {
                 let _ = std::fs::remove_file(&part_path);
-                if TV_DOWNLOAD.ensure_active(seq).is_err() || err == "下载已取消" {
-                    return Err("下载已取消".into());
+                if TV_DOWNLOAD.ensure_active(seq).is_err() || err == "tv.downloadCanceled" {
+                    return Err(crate::i18n_err::key("tv.downloadCanceled"));
                 }
-                failures.push(format!("{source_label}: {err}"));
+                failures.push(crate::i18n_err::fmt2(
+                    "error.remoteSourceAttempt",
+                    source_label,
+                    &err,
+                ));
             }
         }
     }
 
-    Err(format!("更新包下载失败（{}）", failures.join("；")))
+    Err(crate::i18n_err::fmt1(
+        "error.updateDownloadFailed",
+        crate::i18n_err::join(&failures),
+    ))
 }
 
 #[cfg(test)]

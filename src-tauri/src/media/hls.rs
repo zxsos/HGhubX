@@ -86,8 +86,8 @@ pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc
     super::segment::coalesce(&PL_LOADING, cache_key, move || async move {
         if let Some(hit) = super::lock(&PL_CACHE).get(&key) { return Ok(hit); }
         let (final_url, _, bytes) = fetch_bytes_with_url(url).await?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| "播放列表不是 UTF-8 文本")?;
-        if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") { return Err("响应不是 HLS 播放列表".into()); }
+        let text = std::str::from_utf8(&bytes).map_err(|_| "playlist is not valid UTF-8")?;
+        if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") { return Err("response is not an HLS playlist".into()); }
         crate::media_prefetch::on_playlist(&final_url, text, preheat);
         let arc = Arc::new(rewrite_playlist(&final_url, text, prefix));
         let mut cache = super::lock(&PL_CACHE);

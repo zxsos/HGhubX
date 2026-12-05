@@ -111,24 +111,41 @@ pub fn resource_id(raw: &str) -> String {
 }
 
 pub fn error_kind(error: &str) -> &'static str {
-    if error.contains("禁止") || error.contains("只允许") || error.contains("控制字符") {
-        if error.contains("降级") {
+    if error.starts_with("SEC_POLICY_")
+        || error.contains("禁止")
+        || error.contains("只允许")
+        || error.contains("控制字符")
+    {
+        if error == "SEC_POLICY_HTTPS_DOWNGRADE" || error.contains("降级") {
             "https_downgrade_denied"
-        } else if error.contains("内网") || error.contains("保留地址") {
+        } else if matches!(error, "SEC_POLICY_PRIVATE_ADDR" | "SEC_POLICY_LOCAL_HOST")
+            || error.contains("内网")
+            || error.contains("保留地址")
+        {
             "private_address_denied"
         } else {
             "target_policy_denied"
         }
-    } else if error.contains("DNS") {
+    } else if error.starts_with("NET_DNS")
+        || error.starts_with("error.netDiagDns")
+        || error.starts_with("diag.dns")
+        || error.contains("DNS")
+    {
         "dns_error"
-    } else if error.contains("超时")
+    } else if error == "NET_TIMEOUT"
+        || error == "error.netDiagTimeout"
+        || error == "diag.tcpSynTimeout"
+        || error.contains("超时")
         || error.to_ascii_lowercase().contains("timeout")
         || error.to_ascii_lowercase().contains("timed out")
     {
         "timeout"
     } else if error.starts_with("HTTP ") {
         "http_error"
-    } else if error.contains("重定向") {
+    } else if error.starts_with("NET_REDIRECT")
+        || error.starts_with("error.netDiagRedirect")
+        || error.contains("重定向")
+    {
         "redirect_error"
     } else {
         "transport_error"
@@ -217,7 +234,7 @@ fn clear_private_exports(dir: &Path) -> Result<u64, String> {
         let path = entry.path();
         if is_private_export_file(&path) {
             let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            fs::remove_file(&path).map_err(|_| "无法清理临时日志导出文件")?;
+            fs::remove_file(&path).map_err(|_| "error.logClearTempExportFailed")?;
             freed = freed.saturating_add(len);
         }
     }
@@ -270,7 +287,7 @@ impl Journal {
                 .create(true)
                 .append(true)
                 .open(path)
-                .map_err(|_| "无法写入诊断日志".to_string())?;
+                .map_err(|_| "error.logWriteFailed".to_string())?;
             let len = file.metadata().map(|m| m.len()).unwrap_or(0);
             self.writer = Some(BufWriter::with_capacity(16 * 1024, file));
             self.writer_path = Some(path.to_path_buf());
@@ -278,7 +295,7 @@ impl Journal {
         }
         self.writer
             .as_mut()
-            .ok_or_else(|| "无法写入诊断日志".to_string())
+            .ok_or_else(|| "error.logWriteFailed".to_string())
     }
 
     fn status(&mut self) -> Status {
@@ -299,13 +316,13 @@ impl Journal {
     }
 
     fn persist_config(&self, enabled: bool, limit_mb: u64) -> Result<(), String> {
-        let dir = self.dir.as_ref().ok_or("日志目录尚未初始化")?;
+        let dir = self.dir.as_ref().ok_or("error.logDirUninitialized")?;
         let temp = dir.join("playback-diagnostics.json.tmp");
         fs::write(&temp, json!({"enabled": enabled, "limitMb": limit_mb}).to_string())
             .and_then(|_| fs::rename(&temp, dir.join("playback-diagnostics.json")))
             .map_err(|_| {
                 let _ = fs::remove_file(&temp);
-                "无法保存日志设置".to_string()
+                "error.logSaveSettingsFailed".to_string()
             })
     }
 
@@ -320,7 +337,7 @@ impl Journal {
         limit: Option<u64>,
         flush_now: bool,
     ) -> Result<(), String> {
-        let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
+        let dir = self.dir.clone().ok_or("error.logDirUninitialized")?;
         let path = dir.join("playback.log");
         let ts = crate::logging::utc_timestamp()?;
         let line = json!({ "ts": ts, "pid": std::process::id(), "seq": SEQ.fetch_add(1, Ordering::Relaxed), "event": event, "strict": crate::network_policy::strict_security(), "data": scrub(&data, 0) }).to_string() + "\n";
@@ -335,10 +352,10 @@ impl Journal {
                 self.close_writer();
                 let previous = dir.join("playback.previous.log");
                 if previous.exists() {
-                    fs::remove_file(&previous).map_err(|_| "无法轮转诊断日志")?;
+                    fs::remove_file(&previous).map_err(|_| "error.logRotateFailed")?;
                 }
                 if path.exists() {
-                    fs::rename(&path, previous).map_err(|_| "无法轮转诊断日志")?;
+                    fs::rename(&path, previous).map_err(|_| "error.logRotateFailed")?;
                 }
             }
         }
@@ -346,11 +363,11 @@ impl Journal {
             let writer = self.ensure_writer(&path)?;
             writer
                 .write_all(line.as_bytes())
-                .map_err(|_| "无法写入诊断日志".to_string())?;
+                .map_err(|_| "error.logWriteFailed".to_string())?;
             if flush_now {
                 writer
                     .flush()
-                    .map_err(|_| "无法写入诊断日志".to_string())?;
+                    .map_err(|_| "error.logWriteFailed".to_string())?;
             }
         }
         self.writer_bytes = self.writer_bytes.saturating_add(line_len);
@@ -358,13 +375,13 @@ impl Journal {
     }
 
     fn set(&mut self, on: bool) -> Result<(), String> {
-        let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
+        let dir = self.dir.clone().ok_or("error.logDirUninitialized")?;
         if on {
             OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(dir.join("playback.log"))
-                .map_err(|_| "无法创建诊断日志")?;
+                .map_err(|_| "error.logCreateFailed")?;
         }
         self.persist_config(on, self.limit_mb)?;
         self.enabled = on;
@@ -385,8 +402,8 @@ impl Journal {
 
     fn set_limit_mb(&mut self, limit_mb: u64) -> Result<(), String> {
         let valid = normalize_log_limit_mb(limit_mb)
-            .ok_or_else(|| "日志上限须为 0（无上限）或 1–1024 MB".to_string())?;
-        let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
+            .ok_or_else(|| "error.logLimitRangeInvalid".to_string())?;
+        let dir = self.dir.clone().ok_or("error.logDirUninitialized")?;
         self.persist_config(self.enabled, valid)?;
         self.limit_mb = valid;
         self.close_writer();
@@ -403,14 +420,14 @@ impl Journal {
     }
 
     fn clear_logs(&mut self) -> Result<ClearReport, String> {
-        let dir = self.dir.clone().ok_or("日志目录尚未初始化")?;
+        let dir = self.dir.clone().ok_or("error.logDirUninitialized")?;
         self.close_writer();
         let mut freed = 0u64;
         for name in ["playback.log", "playback.previous.log"] {
             let path = dir.join(name);
             if path.exists() {
                 let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                fs::remove_file(&path).map_err(|_| "无法清理诊断日志")?;
+                fs::remove_file(&path).map_err(|_| "error.logClearFailed")?;
                 freed = freed.saturating_add(len);
             }
         }
@@ -493,12 +510,12 @@ pub fn record(event: &str, data: Value) {
 
 #[tauri::command]
 pub fn playback_log_status() -> Result<Status, String> {
-    Ok(LOG.lock().map_err(|_| "日志锁失败")?.status())
+    Ok(LOG.lock().map_err(|_| "error.logLockFailed")?.status())
 }
 
 #[tauri::command]
 pub fn playback_log_set(enabled: bool) -> Result<Status, String> {
-    let mut log = LOG.lock().map_err(|_| "日志锁失败")?;
+    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
     let result = log.set(enabled);
     ENABLED.store(log.enabled, Ordering::Relaxed);
     result?;
@@ -507,14 +524,14 @@ pub fn playback_log_set(enabled: bool) -> Result<Status, String> {
 
 #[tauri::command]
 pub fn playback_log_set_limit(limit_mb: u64) -> Result<Status, String> {
-    let mut log = LOG.lock().map_err(|_| "日志锁失败")?;
+    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
     log.set_limit_mb(limit_mb)?;
     Ok(log.status())
 }
 
 #[tauri::command]
 pub fn playback_log_clear() -> Result<ClearReport, String> {
-    let mut log = LOG.lock().map_err(|_| "日志锁失败")?;
+    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
     log.clear_logs()
 }
 
@@ -530,9 +547,9 @@ pub fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
         return Ok(());
     }
     if entries.len() > 128 {
-        return Err("日志批次过大".into());
+        return Err("error.logBatchTooLarge".into());
     }
-    let mut log = LOG.lock().map_err(|_| "日志锁失败")?;
+    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
     if !log.enabled {
         return Ok(());
     }
@@ -546,7 +563,7 @@ pub fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
             || entry.data.to_string().len() > 8192
         {
             log.flush_writer();
-            return Err("日志条目无效".into());
+            return Err("error.logEntryInvalid".into());
         }
         log.append_inner(&format!("web.{}", entry.event), entry.data, limit, false)?;
     }
@@ -561,9 +578,9 @@ pub async fn playback_log_export_full(
     title: Option<String>,
 ) -> Result<FullExport, String> {
     let dir = {
-        let mut log = LOG.lock().map_err(|_| "日志锁失败")?;
+        let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
         log.flush_writer();
-        log.dir.clone().ok_or("日志目录尚未初始化")?
+        log.dir.clone().ok_or("error.logDirUninitialized")?
     };
     let filename = export_filename();
     let app_io = app.clone();
@@ -574,7 +591,7 @@ pub async fn playback_log_export_full(
         Ok::<_, String>((content, line_count, truncated, saved))
     })
     .await
-    .map_err(|_| "导出诊断日志任务异常".to_string())??;
+    .map_err(|_| "error.logExportTaskFailed".to_string())??;
     let bytes = content.len();
     if let Some(ref saved_path) = saved {
         if let Ok(mut log) = LOG.lock() {
@@ -598,7 +615,7 @@ pub async fn playback_log_export_full(
                 };
                 (res.opened, Some(res.outcome), err)
             }
-            None => (false, Some("failed".into()), Some("无法写入临时导出文件".into())),
+            None => (false, Some("failed".into()), Some("error.logWriteTempExportFailed".into())),
         }
     } else {
         (false, None, None)
@@ -622,21 +639,21 @@ pub async fn playback_log_reveal_export(
     title: Option<String>,
 ) -> Result<NativeExportResult, String> {
     let path = {
-        let log = LOG.lock().map_err(|_| "日志锁失败")?;
+        let log = LOG.lock().map_err(|_| "error.logLockFailed")?;
         log.last_export.clone()
     };
     let Some(path) = path else {
         return Ok(NativeExportResult {
             opened: false,
             outcome: "failed".into(),
-            detail: Some("没有可分享的导出文件".into()),
+            detail: Some("error.logNoExportToShare".into()),
         });
     };
     if !path.is_file() {
         return Ok(NativeExportResult {
             opened: false,
             outcome: "failed".into(),
-            detail: Some("导出文件不存在".into()),
+            detail: Some("error.logExportFileMissing".into()),
         });
     }
     let filename = path
@@ -1040,8 +1057,15 @@ mod tests {
     fn connection_timeout_and_policy_errors_keep_their_categories() {
         assert_eq!(error_kind("client error (Connect) ← operation timed out"), "timeout");
         assert_eq!(error_kind("request timeout"), "timeout");
+        assert_eq!(error_kind("NET_TIMEOUT"), "timeout");
+        assert_eq!(error_kind("error.netDiagTimeout"), "timeout");
+        assert_eq!(error_kind("NET_DNS_TIMEOUT"), "dns_error");
         assert_eq!(error_kind("DNS 解析超时"), "dns_error");
+        assert_eq!(error_kind("SEC_POLICY_PRIVATE_ADDR"), "private_address_denied");
+        assert_eq!(error_kind("SEC_POLICY_HTTPS_DOWNGRADE"), "https_downgrade_denied");
         assert_eq!(error_kind("禁止访问普通内网"), "private_address_denied");
+        assert_eq!(error_kind("NET_REDIRECT_LIMIT"), "redirect_error");
+        assert_eq!(error_kind("error.netDiagRedirectLimit"), "redirect_error");
         assert_eq!(error_kind("HTTP 403 Forbidden"), "http_error");
     }
 
