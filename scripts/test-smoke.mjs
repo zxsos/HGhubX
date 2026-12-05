@@ -44,6 +44,7 @@ const tests = [
   ["ios-native-media", "scripts/test-ios-native-media.mjs", 23],
   ["inplace-search-back", "scripts/test-inplace-search-back.mjs", 9],
   ["network-settings", "scripts/test-network-settings.mjs", 9],
+  ["lan-sync-merge", "scripts/test-lan-sync-merge.mjs", 2],
 ];
 
 function selectShard(entries, shardIndex, shardTotal) {

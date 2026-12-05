@@ -6,8 +6,32 @@ import { autoLineEnabled, pickLine, waitForPendingLinePick } from "../network/au
 import { STORAGE_KEYS } from "../storage/storage";
 import { clearUserFavoriteSnapshots } from "./favoriteDetailCache";
 import { tr } from "../i18n";
+import { MAX_LAN_HISTORY_ITEMS, mergeSourceLibraryBucket } from "../lan/merge";
+import type { LanSourceLibraryBucket } from "../lan/types";
 
 export type SaveGuestOptions = { quiet?: boolean; flush?: boolean };
+
+export type PeerLibraryMergeInput = {
+  favoritesKnown?: boolean;
+  favs?: readonly number[];
+  postFavs?: readonly number[];
+  history?: readonly WatchProgress[];
+};
+
+export type MergePeerLibraryOptions = {
+  targetSourceId?: string | null;
+  expectedAccountScope?: string;
+};
+
+export type PeerLibraryMergeResult = {
+  addedFavs: number;
+  addedPostFavs: number;
+  updatedHistory: number;
+};
+
+export type MultiSourceMergeResult = PeerLibraryMergeResult & {
+  sourcesMerged: number;
+};
 
 /** External watch-history store so 5s playback ticks never fan out to monolithic useStore() consumers. */
 let historySnapshot: WatchProgress[] = [];
@@ -835,83 +859,211 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
-  const mergePeerLibrary = useCallback((incoming: {
-    favs?: readonly number[];
-    postFavs?: readonly number[];
-    history?: readonly WatchProgress[];
-  }) => {
+  const mergePeerLibrary = useCallback((
+    incoming: PeerLibraryMergeInput,
+    targetOrOptions?: string | null | MergePeerLibraryOptions,
+  ): PeerLibraryMergeResult => {
     const s = state.current!;
+    const activeSid = guestSourceId.current;
+    const targetSourceId =
+      typeof targetOrOptions === "string"
+        ? targetOrOptions.trim() || null
+        : targetOrOptions && typeof targetOrOptions === "object"
+          ? targetOrOptions.targetSourceId?.trim() || null
+          : null;
+    const expectedAccountScope =
+      targetOrOptions && typeof targetOrOptions === "object"
+        ? targetOrOptions.expectedAccountScope
+        : undefined;
+
+    // Non-active sourceId: write strictly into its isolated guest bucket in hghubx_source_library_v1.
+    if (targetSourceId !== null && targetSourceId !== activeSid) {
+      const existing = sourceBuckets.current[targetSourceId] ?? empty();
+      const merged = mergeSourceLibraryBucket(
+        {
+          favoritesKnown: true,
+          favs: existing.favs,
+          postFavs: existing.postFavs,
+          history: existing.history,
+        },
+        incoming,
+      );
+      if (!merged.changed) {
+        return { addedFavs: 0, addedPostFavs: 0, updatedHistory: 0 };
+      }
+      const localOnly = new Set(existing.localHistory);
+      for (const row of merged.updatedHistory) localOnly.add(row.id);
+      sourceBuckets.current[targetSourceId] = sanitize({
+        ...existing,
+        favs: merged.bucket.favs,
+        postFavs: merged.bucket.postFavs,
+        history: merged.bucket.history,
+        localHistory: [...localOnly],
+      });
+      try {
+        saveSourceBuckets();
+        storageError.current = "";
+      } catch {
+        storageError.current = tr("shared.failedToSaveLocalAccountCache");
+        s.sync = { ...s.sync, error: storageError.current };
+        if (mounted.current) render();
+      }
+      return {
+        addedFavs: merged.addedFavs.length,
+        addedPostFavs: merged.addedPostFavs.length,
+        updatedHistory: merged.updatedHistory.length,
+      };
+    }
+
+    // Active sourceId (or legacy unscoped caller): verify accountScope & generation guards (Invariant 2).
     const version = s.generation;
-    const cur = s.data;
-    const existingFavs = new Set(cur.favs);
-    const existingPostFavs = new Set(cur.postFavs);
-    const addedVideoFavs: number[] = [];
-    const addedPostFavs: number[] = [];
-    for (const id of incoming.favs ?? []) {
-      if (Number.isSafeInteger(id) && id > 0 && !existingFavs.has(id)) {
-        existingFavs.add(id);
-        addedVideoFavs.push(id);
-      }
-    }
-    for (const id of incoming.postFavs ?? []) {
-      if (Number.isSafeInteger(id) && id > 0 && !existingPostFavs.has(id)) {
-        existingPostFavs.add(id);
-        addedPostFavs.push(id);
-      }
-    }
-
-    const histMap = new Map(cur.history.map((row) => [row.id, row]));
-    const localOnly = new Set(cur.localHistory);
-    const dirtyHistory = { ...cur.dirtyHistory };
-    let updatedHistory = 0;
-    let dirtyAdded = 0;
-
-    for (const raw of incoming.history ?? []) {
-      if (!validProgress(raw)) continue;
-      const existing = histMap.get(raw.id);
-      if (!existing || raw.at > existing.at) {
-        histMap.set(raw.id, raw);
-        localOnly.add(raw.id);
-        updatedHistory++;
-        if (s.user && accountEnabled.current && !accountUnsupported.current && raw.t >= 3 && sentHistory.current.get(raw.id) !== raw.ep && dirtyHistory[raw.id]?.ep !== raw.ep && dirtyAdded < 20) {
-          dirtyHistory[raw.id] = { ep: raw.ep, at: raw.at };
-          dirtyAdded++;
-        }
-      }
-    }
-
-    if (!addedVideoFavs.length && !addedPostFavs.length && !updatedHistory) {
+    const currentScope = `${s.key}:${version}`;
+    if (expectedAccountScope && expectedAccountScope !== currentScope) {
       return { addedFavs: 0, addedPostFavs: 0, updatedHistory: 0 };
     }
 
+    const cur = s.data;
+    const currentFavoritesKnown = s.user ? s.sync.favoritesKnown : true;
+    const merged = mergeSourceLibraryBucket(
+      {
+        favoritesKnown: currentFavoritesKnown,
+        favs: cur.favs,
+        postFavs: cur.postFavs,
+        history: cur.history,
+      },
+      incoming,
+    );
+    if (!merged.changed) {
+      return { addedFavs: 0, addedPostFavs: 0, updatedHistory: 0 };
+    }
+
+    const localOnly = new Set(cur.localHistory);
+    const dirtyHistory = { ...cur.dirtyHistory };
+    let dirtyAdded = 0;
+
+    for (const row of merged.updatedHistory) {
+      localOnly.add(row.id);
+      if (
+        s.user &&
+        accountEnabled.current &&
+        !accountUnsupported.current &&
+        row.t >= 3 &&
+        sentHistory.current.get(row.id) !== row.ep &&
+        dirtyHistory[row.id]?.ep !== row.ep &&
+        dirtyAdded < 20
+      ) {
+        dirtyHistory[row.id] = { ep: row.ep, at: row.at };
+        dirtyAdded++;
+      }
+    }
+
     mutation.current++;
-    if (updatedHistory > 0) historyMutation.current++;
+    if (merged.updatedHistory.length > 0) historyMutation.current++;
     persist({
       ...cur,
-      favs: [...addedVideoFavs, ...cur.favs],
-      postFavs: [...addedPostFavs, ...cur.postFavs],
-      history: [...histMap.values()].sort((a, b) => b.at - a.at),
+      favs: merged.bucket.favs,
+      postFavs: merged.bucket.postFavs,
+      history: merged.bucket.history,
       dirtyHistory,
       localHistory: [...localOnly],
     });
 
-    if (s.user && accountEnabled.current && !accountUnsupported.current) {
+    const isSameScope = () =>
+      isCurrent(version) && `${state.current!.key}:${state.current!.generation}` === currentScope;
+
+    if (s.user && accountEnabled.current && !accountUnsupported.current && isSameScope()) {
       if (dirtyAdded > 0) scheduleUpload(version);
-      if (addedVideoFavs.length || addedPostFavs.length) {
+      if (merged.addedFavs.length || merged.addedPostFavs.length) {
         const auth = identity();
+        const videoIds = merged.addedFavs.slice(0, 30);
+        const postIds = merged.addedPostFavs.slice(0, 30);
         void (async () => {
-          for (const id of addedVideoFavs.slice(0, 30)) {
-            if (!isCurrent(version)) return;
+          for (const id of videoIds) {
+            if (!isSameScope()) return;
             await api.collect(id, true, auth).catch(() => {});
           }
-          for (const id of addedPostFavs.slice(0, 30)) {
-            if (!isCurrent(version)) return;
+          for (const id of postIds) {
+            if (!isSameScope()) return;
             await api.postCollect(id, true, auth).catch(() => {});
           }
         })();
       }
     }
-    return { addedFavs: addedVideoFavs.length, addedPostFavs: addedPostFavs.length, updatedHistory };
+    return {
+      addedFavs: merged.addedFavs.length,
+      addedPostFavs: merged.addedPostFavs.length,
+      updatedHistory: merged.updatedHistory.length,
+    };
+  }, []);
+
+  const mergePeerLibraries = useCallback((
+    buckets: Readonly<Record<string, PeerLibraryMergeInput>> | null | undefined,
+    installedSourceIds?: Iterable<string>,
+    expectedAccountScope?: string,
+  ): MultiSourceMergeResult => {
+    if (!buckets || typeof buckets !== "object") {
+      return { addedFavs: 0, addedPostFavs: 0, updatedHistory: 0, sourcesMerged: 0 };
+    }
+    const allowed = installedSourceIds ? new Set(installedSourceIds) : null;
+    let addedFavs = 0;
+    let addedPostFavs = 0;
+    let updatedHistory = 0;
+    let sourcesMerged = 0;
+    for (const [rawId, bucket] of Object.entries(buckets)) {
+      const sourceId = rawId.trim();
+      if (!sourceId || (allowed && !allowed.has(sourceId))) continue;
+      const res = mergePeerLibrary(bucket, {
+        targetSourceId: sourceId,
+        expectedAccountScope,
+      });
+      if (res.addedFavs || res.addedPostFavs || res.updatedHistory) {
+        addedFavs += res.addedFavs;
+        addedPostFavs += res.addedPostFavs;
+        updatedHistory += res.updatedHistory;
+        sourcesMerged++;
+      }
+    }
+    return { addedFavs, addedPostFavs, updatedHistory, sourcesMerged };
+  }, [mergePeerLibrary]);
+
+  const exportSourceLibraries = useCallback((
+    installedSourceIds?: Iterable<string>,
+  ): Record<string, LanSourceLibraryBucket> => {
+    const s = state.current!;
+    const activeSid = guestSourceId.current;
+    const allowed = installedSourceIds ? new Set(installedSourceIds) : null;
+    const out: Record<string, LanSourceLibraryBucket> = {};
+
+    const toHistory = (list: readonly WatchProgress[]) =>
+      [...list]
+        .sort((a, b) => b.at - a.at || a.id - b.id)
+        .slice(0, MAX_LAN_HISTORY_ITEMS)
+        .map((h) => ({ id: h.id, ep: h.ep, t: h.t, dur: h.dur, at: h.at }));
+
+    for (const [rawId, bucket] of Object.entries(sourceBuckets.current)) {
+      const sid = rawId.trim();
+      if (!sid || sid === activeSid || (allowed && !allowed.has(sid))) continue;
+      if (!bucket.favs.length && !bucket.postFavs.length && !bucket.history.length) continue;
+      out[sid] = {
+        favoritesKnown: true,
+        favs: [...bucket.favs],
+        postFavs: [...bucket.postFavs],
+        history: toHistory(bucket.history),
+      };
+    }
+
+    if (activeSid && (!allowed || allowed.has(activeSid))) {
+      // Invariant 1: when logged in and favoritesKnown is false, NEVER emit cached/empty favs as known.
+      const favoritesKnown = s.user ? s.sync.favoritesKnown : true;
+      out[activeSid] = {
+        favoritesKnown,
+        favs: favoritesKnown ? [...s.data.favs] : [],
+        postFavs: favoritesKnown ? [...s.data.postFavs] : [],
+        history: toHistory(s.data.history),
+      };
+    }
+
+    return out;
   }, []);
 
   const actionPending = useCallback((key: string) => pending.current.has(key), []);
@@ -937,8 +1089,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       isLiked: (id: number, ep?: number, kind: Kind = "video") => kind === "post" ? postLikeSet.has(id)
         : ep !== undefined && likeEpSet ? likeEpSet.has(`${id}:${ep}`) : likeSet.has(id),
       isFollowing: (id: number) => followSet.has(id),
-      setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary,
+      setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, mergePeerLibraries, exportSourceLibraries,
       actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal,
     };
-  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
+  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, mergePeerLibraries, exportSourceLibraries, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
 }

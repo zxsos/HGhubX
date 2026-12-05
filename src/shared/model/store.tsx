@@ -11,8 +11,13 @@ import {
   useAccountData,
   useHistory,
   type GuestData,
+  type MergePeerLibraryOptions,
+  type MultiSourceMergeResult,
+  type PeerLibraryMergeInput,
+  type PeerLibraryMergeResult,
   type SaveGuestOptions,
 } from "./accountData";
+import type { LanSourceLibraryBucket } from "../lan/types";
 import { normalizeHiddenPlaybackButtons, type PlaybackButton } from "./playbackControls";
 import { runSilentSourceUpdate } from "./sourceAutoUpdate";
 import { tr } from "../i18n";
@@ -343,7 +348,9 @@ type Store = {
   addHistory: (id: number, ep?: number, t?: number, dur?: number) => void;
   clearHistory: () => Promise<void>;
   removeHistory: (ids: number[]) => Promise<void>;
-  mergePeerLibrary: (incoming: { favs?: readonly number[]; postFavs?: readonly number[]; history?: readonly WatchProgress[] }) => { addedFavs: number; addedPostFavs: number; updatedHistory: number };
+  mergePeerLibrary: (incoming: PeerLibraryMergeInput, targetOrOptions?: string | null | MergePeerLibraryOptions) => PeerLibraryMergeResult;
+  mergePeerLibraries: (buckets: Readonly<Record<string, PeerLibraryMergeInput>> | null | undefined, installedSourceIds?: Iterable<string>, expectedAccountScope?: string) => MultiSourceMergeResult;
+  exportSourceLibraries: (installedSourceIds?: Iterable<string>) => Record<string, LanSourceLibraryBucket>;
   toggleFollowLocal: (uid: number) => boolean;
   theater: boolean; setTheater: (v: boolean | ((p: boolean) => boolean)) => void;
   fs: boolean; setFs: (v: boolean | ((p: boolean) => boolean)) => void;
@@ -473,7 +480,7 @@ export type AccountState = Pick<
   | "isLiked" | "isFav" | "isFollowing"
   | "setCollected" | "setLiked" | "setFollowing" | "actionPending"
   | "toggleLikeLocal" | "toggleFavLocal" | "toggleFollowLocal"
-  | "addHistory" | "clearHistory" | "removeHistory" | "mergePeerLibrary"
+  | "addHistory" | "clearHistory" | "removeHistory" | "mergePeerLibrary" | "mergePeerLibraries" | "exportSourceLibraries"
 >;
 export type PreferencesState = Pick<
   Store,
@@ -1215,7 +1222,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isLiked: account.isLiked, isFav: account.isFav, isFollowing: account.isFollowing,
     setCollected: account.setCollected, setLiked: account.setLiked, setFollowing: account.setFollowing, actionPending: account.actionPending,
     toggleLikeLocal: account.toggleLikeLocal, toggleFavLocal: account.toggleFavLocal, toggleFollowLocal: account.toggleFollowLocal,
-    addHistory: account.addHistory, clearHistory: account.clearHistory, removeHistory: account.removeHistory, mergePeerLibrary: account.mergePeerLibrary,
+    addHistory: account.addHistory, clearHistory: account.clearHistory, removeHistory: account.removeHistory, mergePeerLibrary: account.mergePeerLibrary, mergePeerLibraries: account.mergePeerLibraries, exportSourceLibraries: account.exportSourceLibraries,
   }), [user, setUser, setLoginOpen, logout, account]);
 
   const preferencesValue = useMemo<PreferencesState>(() => ({

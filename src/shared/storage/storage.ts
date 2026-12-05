@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   favoriteDetails: "hghubx_favorite_details_v1",
   updateDismissed: UPDATE_DISMISSED_KEY,
   localeBarDismissed: "hghubx_locale_bar_dismissed_v1",
+  lanBgSync: "hghubx_lan_bg_sync_v1",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];
@@ -83,6 +84,25 @@ export function writeLocaleBarDismissed(dismissed: boolean): void {
   try {
     if (dismissed) localStorage.setItem(STORAGE_KEYS.localeBarDismissed, "1");
     else localStorage.removeItem(STORAGE_KEYS.localeBarDismissed);
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
+/** 读取局域网互联后台已配对同步监听开关（默认关闭）；存储不可用时安全返回 false。 */
+export function readLanBgSync(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.lanBgSync) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 写入局域网互联后台已配对同步监听开关；存储异常时静默忽略。 */
+export function writeLanBgSync(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(STORAGE_KEYS.lanBgSync, "1");
+    else localStorage.removeItem(STORAGE_KEYS.lanBgSync);
   } catch {
     /* 隐私模式或存储受限时保持内存态生效 */
   }

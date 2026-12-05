@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { tr } from "../i18n";
+import { mergeContentTagLists } from "../lan/merge";
 
 export type ContentPreferences = { blockedTags: string[]; pinnedTags: string[]; paused: boolean; hideUntagged: boolean };
 export const CONTENT_PREFERENCES_KEY = "hghubx_content_preferences_v1";
@@ -133,14 +134,20 @@ const actions = {
   blockReason(tags: readonly string[] | undefined) { return blockReason(tags, snapshot.preferences); },
 };
 
-export function mergeContentPreferences(incoming: Partial<ContentPreferences> | null | undefined): void {
+export function mergeContentPreferences(
+  incoming: Partial<ContentPreferences> | null | undefined,
+  options?: { overwriteBooleans?: boolean },
+): void {
   if (!incoming || typeof incoming !== "object") return;
   const cur = snapshot.preferences;
+  const merged = mergeContentTagLists(cur, incoming);
   update({
-    blockedTags: Array.isArray(incoming.blockedTags) ? [...cur.blockedTags, ...incoming.blockedTags] : cur.blockedTags,
-    pinnedTags: Array.isArray(incoming.pinnedTags) ? [...cur.pinnedTags, ...incoming.pinnedTags] : cur.pinnedTags,
-    paused: typeof incoming.paused === "boolean" ? incoming.paused : cur.paused,
-    hideUntagged: typeof incoming.hideUntagged === "boolean" ? incoming.hideUntagged : cur.hideUntagged,
+    ...merged,
+    paused: options?.overwriteBooleans === true && typeof incoming.paused === "boolean" ? incoming.paused : cur.paused,
+    hideUntagged:
+      options?.overwriteBooleans === true && typeof incoming.hideUntagged === "boolean"
+        ? incoming.hideUntagged
+        : cur.hideUntagged,
   });
 }
 

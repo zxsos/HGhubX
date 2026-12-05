@@ -3,6 +3,21 @@ import { tracePlayback } from "../diagnostics/playbackDiagnostics";
 import type {
   AccountHistoryPage, AccountIdentity, AccountSnapshot, CommentPage, Detail, HotSearchVideo, HotTagItem, Paged, PlayInfo, Post, PostCategory, RankItem, TagGroup, TopicCard, TopicDetail, User, UserDirectory, UserProfile, VideoCard,
 } from "./types";
+import type {
+  LanConnectResult,
+  LanDeviceConfig,
+  LanDeviceKind,
+  LanDiscoveredPeer,
+  LanEdition,
+  LanHandoffPayload,
+  LanHandoffResult,
+  LanPairedPeerSummary,
+  LanPeerCatalog,
+  LanSessionInfo,
+  LanSourceTransferReport,
+  LanSyncPayload,
+  LanSyncStateResult,
+} from "../lan/types";
 import { tr } from "../i18n";
 import { classifyApiError } from "./errorFormat";
 
@@ -308,6 +323,100 @@ export const api = {
     call<TvBidirectionalSyncResult>("tv_peer_pair_code", { ip, port, code, phoneName, includeSource, sync: sync ?? null }),
   tvPeerSync: (pairId: string, ipOverride?: string | null, portOverride?: number | null, includeSource = true, sync?: TvSyncData | null) =>
     call<TvBidirectionalSyncResult>("tv_peer_sync", { pairId, ipOverride: ipOverride ?? null, portOverride: portOverride ?? null, includeSource, sync: sync ?? null }),
+
+  /* 局域网互联 v2（跨端对称发现、加密握手、多源传输、分源片库同步与跨屏接力） */
+  lanSessionStart: (opts: {
+    deviceName?: string | null;
+    deviceKind: LanDeviceKind;
+    edition: LanEdition;
+    appVersion?: string;
+    discoverable: boolean;
+    allowBackground?: boolean | null;
+  }) =>
+    call<LanSessionInfo>("lan_session_start", {
+      deviceName: opts.deviceName ?? null,
+      deviceKind: opts.deviceKind,
+      edition: opts.edition,
+      appVersion: opts.appVersion ?? APP_VERSION,
+      discoverable: opts.discoverable,
+      allowBackground: opts.allowBackground ?? null,
+    }),
+  lanSessionStop: (opts?: { keepBackground?: boolean | null } | boolean) =>
+    call<void>("lan_session_stop", {
+      keepBackground: typeof opts === "boolean" ? opts : opts?.keepBackground ?? null,
+    }),
+  lanSessionUpdateConfig: (opts: { deviceName?: string | null; allowBackground?: boolean | null }) =>
+    call<LanDeviceConfig>("lan_session_update_config", {
+      deviceName: opts.deviceName ?? null,
+      allowBackground: opts.allowBackground ?? null,
+    }),
+  lanGetConfig: () => call<LanDeviceConfig>("lan_get_config"),
+  lanDiscoverRefresh: () => call<LanDiscoveredPeer[]>("lan_discover_refresh"),
+  lanConnect: (opts: {
+    ip: string;
+    port: number;
+    deviceId?: string | null;
+    pairId?: string | null;
+    code?: string | null;
+    token?: string | null;
+    wantRemember?: boolean;
+  }) =>
+    call<LanConnectResult>("lan_connect", {
+      ip: opts.ip,
+      port: opts.port,
+      deviceId: opts.deviceId ?? null,
+      pairId: opts.pairId ?? null,
+      code: opts.code ?? null,
+      token: opts.token ?? null,
+      wantRemember: opts.wantRemember ?? true,
+    }),
+  lanConnectCancel: (reqId: string) => call<void>("lan_connect_cancel", { reqId }),
+  lanRespondRequest: (reqId: string, accept: boolean, remember = true) =>
+    call<void>("lan_respond_request", { reqId, accept, remember }),
+  lanDisconnect: (sessionId: string) => call<void>("lan_disconnect", { sessionId }),
+  lanFetchPeerCatalog: (sessionId: string) =>
+    call<LanPeerCatalog>("lan_fetch_peer_catalog", { sessionId }),
+  lanPushSources: (
+    sessionId: string,
+    sourceIds: string[],
+    opts?: { overwriteConflicts?: boolean | null; activateFirstIfNone?: boolean | null },
+  ) =>
+    call<LanSourceTransferReport>("lan_push_sources", {
+      sessionId,
+      sourceIds,
+      overwriteConflicts: opts?.overwriteConflicts ?? null,
+      activateFirstIfNone: opts?.activateFirstIfNone ?? null,
+    }),
+  lanPullSources: (
+    sessionId: string,
+    sourceIds: string[],
+    opts?: { overwriteConflicts?: boolean | null },
+  ) =>
+    call<LanSourceTransferReport>("lan_pull_sources", {
+      sessionId,
+      sourceIds,
+      overwriteConflicts: opts?.overwriteConflicts ?? null,
+    }),
+  lanSyncState: (sessionId: string, payload: LanSyncPayload) =>
+    call<LanSyncStateResult>("lan_sync_state", { sessionId, payload }),
+  lanUpdateLocalSnapshot: (snapshot: LanSyncPayload) =>
+    call<void>("lan_update_local_snapshot", { snapshot }),
+  lanSendHandoff: (opts: {
+    sessionId?: string | null;
+    pairId?: string | null;
+    ip?: string | null;
+    port?: number | null;
+    payload: LanHandoffPayload;
+  }) =>
+    call<LanHandoffResult>("lan_send_handoff", {
+      sessionId: opts.sessionId ?? null,
+      pairId: opts.pairId ?? null,
+      ip: opts.ip ?? null,
+      port: opts.port ?? null,
+      payload: opts.payload,
+    }),
+  lanListPeers: () => call<LanPairedPeerSummary[]>("lan_list_peers"),
+  lanUnpairPeer: (pairId: string) => call<void>("lan_unpair_peer", { pairId }),
 
   /* 更新检查：对比 GitHub Release 的 tag */
   checkUpdate: (opts?: { edition?: "tv"; currentVersion?: string }) =>
@@ -646,6 +755,38 @@ export type LanPushClientResult = {
   syncedHistory: number;
   legacySourceOnly: boolean;
 };
+
+export type {
+  LanCatalogItem,
+  LanCatalogStatus,
+  LanConnectResult,
+  LanConnectStatus,
+  LanDeviceConfig,
+  LanDeviceKind,
+  LanDiscoveredPeer,
+  LanEdition,
+  LanHandoffEvent,
+  LanHandoffKind,
+  LanHandoffPayload,
+  LanHandoffResult,
+  LanIncomingRequest,
+  LanOutgoingSas,
+  LanPairedPeerSummary,
+  LanPeerCatalog,
+  LanSessionClosedEvent,
+  LanSessionConnectedEvent,
+  LanSessionInfo,
+  LanSourceLibraryBucket,
+  LanSourceOrgEntry,
+  LanSourcesReceivedEvent,
+  LanSourceTransferFailure,
+  LanSourceTransferReport,
+  LanSyncContentPrefs,
+  LanSyncPayload,
+  LanSyncPlaybackPrefs,
+  LanSyncReceivedEvent,
+  LanSyncStateResult,
+} from "../lan/types";
 
 export type LanPushStatus = {
   active: boolean;
