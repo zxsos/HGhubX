@@ -216,3 +216,17 @@
 .plat-android .player-root .feed-current-quality,
 .plat-android .player-root .feed-top-tool-btn:not(.is-active),
 .plat-android .player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
+
+@media (pointer: fine) {
+  .content-tag-link.ios-button { min-height: 34px; padding: 6px 11px; border-radius: 10px; }
+  .video-details-author-link { min-height: 38px; padding: 4px 6px; margin-left: -6px; border-radius: 12px; }
+  .video-details-follow.ios-button { min-height: 34px; padding: 6px 14px; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .content-tag-link.ios-button:not(:disabled):hover { background-color: var(--p-s4); border-color: var(--p-s4); }
+  button.video-details-author-link:not(:disabled):hover { background-color: var(--p-hover); }
+  .video-details-follow.ios-button:not(:disabled):hover { opacity: .88; }
+  .current-video-tag.ios-button:not(:disabled):hover { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+  .playback-quick-tile.ios-button:not(:disabled):hover { background-color: var(--p-s2); border-color: var(--p-s4); }
+  .episode-chunk-pill.ios-filter-pill:not(:disabled):hover { background-color: var(--p-s4); color: var(--p-on); }
+}
