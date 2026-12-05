@@ -6,6 +6,7 @@ import type { Paged, UserProfile, VideoCard } from "../../shared/api/types";
 import { useAccount, useAccountScope, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { usePaginatedList } from "../../shared/lib/usePaginatedList";
+import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Masonry } from "../../shared/ui/cards";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
@@ -171,6 +172,8 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const [metricDirection, setMetricDirection] = useState<VideoSortDirection>("desc");
   const [workStatus, setWorkStatus] = useState<WorkStatus>("all");
   const [metricItems, setMetricItems] = useState<VideoCard[] | null>(null);
+  const [metricVisible, setMetricVisible] = useState(20);
+  const metricSentinel = useRef<HTMLDivElement>(null);
   const [metricLoading, setMetricLoading] = useState(false);
   const [metricError, setMetricError] = useState("");
   const metricLoaded = useRef(false);
@@ -253,13 +256,26 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     () => metricSort === "default" ? statusWorks : sortVideosByMetric(statusWorks, metricSort, metricDirection),
     [metricSort, metricDirection, statusWorks],
   );
+  const visibleWorks = useMemo(
+    () => allWorksLoaded ? works.slice(0, metricVisible) : works,
+    [allWorksLoaded, works, metricVisible],
+  );
   const needsAllWorks = metricSort !== "default" || workStatus !== "all";
   const worksLoading = needsAllWorks ? metricLoading : state.loading;
   const worksError = needsAllWorks ? metricError : state.err;
   const worksTotal = state.total ?? metricItems?.length ?? state.items.length;
+  useAutoLoadMore({
+    scrollRef: state.scroller,
+    sentinelRef: metricSentinel,
+    enabled: allWorksLoaded && !metricLoading && !metricError && metricVisible < works.length,
+    watchKey: `${works.length}:${metricSort}:${metricDirection}:${workStatus}:${metricVisible}`,
+    onLoadMore: () => setMetricVisible(count => Math.min(count + 20, works.length)),
+    rootMargin: "300px",
+  });
   const changeMetricSort = (value: VideoSortMetric, direction: VideoSortDirection = "desc") => {
     if (value === metricSort && direction === metricDirection) return;
     if (state.scroller.current) state.scroller.current.scrollTop = 0;
+    setMetricVisible(20);
     setMetricSort(value);
     setMetricDirection(direction);
     if (value !== "default" && !metricLoaded.current) void loadAllWorks();
@@ -267,6 +283,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const changeWorkStatus = (value: WorkStatus) => {
     if (value === workStatus) return;
     if (state.scroller.current) state.scroller.current.scrollTop = 0;
+    setMetricVisible(20);
     setWorkStatus(value);
     if (value !== "all" && !metricLoaded.current) void loadAllWorks();
   };
@@ -341,7 +358,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       </div>
       {worksLoading && !works.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         : worksError && !works.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))} />
-        : works.length ? <Masonry videos={works} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
+        : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
         : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")}
           action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
           onAction={() => {
@@ -350,20 +367,25 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
           }} />}
       {!allWorksLoaded && !needsAllWorks ? (
         <PaginationFeedback state={state} />
-      ) : needsAllWorks && works.length > 0 ? (
+      ) : (
         <>
-          {worksError && (
-            <div role="alert" className="mt-3 rounded-(--r-md) bg-s2 p-3 text-[13px]">
-              <p className="font-semibold">{tr("account.failedToLoadWorks")}</p>
-              <p className="mt-1 break-words text-mut">{worksError}</p>
-              <Button disabled={metricLoading} onClick={() => void loadAllWorks()} className="mt-2 px-4 text-primary">
-                {tr("common.retry")}
-              </Button>
-            </div>
+          {allWorksLoaded && metricVisible < works.length && <div ref={metricSentinel} className="h-10" aria-hidden="true" />}
+          {needsAllWorks && works.length > 0 && (
+            <>
+              {worksError && (
+                <div role="alert" className="mt-3 rounded-(--r-md) bg-s2 p-3 text-[13px]">
+                  <p className="font-semibold">{tr("account.failedToLoadWorks")}</p>
+                  <p className="mt-1 break-words text-mut">{worksError}</p>
+                  <Button disabled={metricLoading} onClick={() => void loadAllWorks()} className="mt-2 px-4 text-primary">
+                    {tr("common.retry")}
+                  </Button>
+                </div>
+              )}
+              {metricLoading && <div className="flex justify-center py-3"><Loader label={tr("account.loadMoreWorks")} /></div>}
+            </>
           )}
-          {metricLoading && <div className="flex justify-center py-3"><Loader label={tr("account.loadMoreWorks")} /></div>}
         </>
-      ) : null}
+      )}
     </div>
     <ScrollEdgeButtons target={state.scroller} inset="page" active={!searching} />
     {searching && capabilities.search && <InplaceSearch kind="video" wide={wide} onClose={() => setSearching(false)} onOpenVideo={(v, list, kw) => push({ kind: "feed", videoIds: list.map(x => x.id), index: list.findIndex(x => x.id === v.id), title: kw ? tr("common.searchWithValue", kw) : tr("common.search") })} />}

@@ -12,13 +12,24 @@ export function useFsOrientation(
   restoreOrientationRef?: RefObject<boolean>,
 ) {
   const wasFs = useRef(false);
+  const immersiveAppliedRef = useRef(false);
   useEffect(() => {
     if (isDesktop) return undefined;
-    setMobileImmersive(active && fs);
-    return () => {
-      if (active) setMobileImmersive(false);
-    };
+    const next = active && fs;
+    if (next || immersiveAppliedRef.current) {
+      immersiveAppliedRef.current = next;
+      setMobileImmersive(next);
+    }
+    return undefined;
   }, [fs, isDesktop, active]);
+  useEffect(() => {
+    return () => {
+      if (!isDesktop && immersiveAppliedRef.current) {
+        immersiveAppliedRef.current = false;
+        setMobileImmersive(false);
+      }
+    };
+  }, [isDesktop]);
   useEffect(() => {
     const entered = wasFs.current;
     wasFs.current = fs;

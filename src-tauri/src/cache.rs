@@ -370,7 +370,7 @@ fn dir_bytes_recursive(dir: &Path, depth: usize) -> u64 {
 }
 
 #[cfg(any(
-    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "linux",
     target_os = "macos",
     target_os = "ios",
     target_os = "windows",
@@ -403,6 +403,13 @@ fn remove_dir_contents_best_effort(dir: &Path, skip_top_names: &[&str]) {
     }
 }
 
+#[cfg(target_env = "ohos")]
+const OHOS_ARKWEB_CACHE_SUBDIRS: &[&str] = &[
+    "web/Cache",
+    "web/Code Cache",
+    "web/GPUCache",
+];
+
 fn disk_cache_bytes(app: &tauri::AppHandle) -> u64 {
     use tauri::Manager;
     let Ok(cache_dir) = app.path().app_cache_dir() else {
@@ -423,7 +430,41 @@ fn disk_cache_bytes(app: &tauri::AppHandle) -> u64 {
             .map(|p| dir_bytes_recursive(&p, 0))
             .sum()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_env = "ohos")]
+    {
+        // On HarmonyOS, app_cache_dir() contains ArkWeb's `web/` profile (Local Storage,
+        // Session Storage, IndexedDB, Cookies). Measure only non-web entries plus pure
+        // ArkWeb HTTP/Code/GPU cache subdirectories to stay aligned with clear_all().
+        let mut total = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("web") || name.to_ascii_lowercase().starts_with("web"))
+                {
+                    continue;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_file() {
+                    total = total.saturating_add(meta.len());
+                } else if meta.is_dir() {
+                    total = total.saturating_add(dir_bytes_recursive(&path, 1));
+                }
+            }
+        }
+        for sub in OHOS_ARKWEB_CACHE_SUBDIRS {
+            total = total.saturating_add(dir_bytes_recursive(&cache_dir.join(sub), 0));
+        }
+        total
+    }
+    #[cfg(not(any(target_os = "windows", target_env = "ohos")))]
     {
         dir_bytes_recursive(&cache_dir, 0)
     }
@@ -531,8 +572,25 @@ pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, Str
         false
     };
 
+    #[cfg(target_env = "ohos")]
+    let web_cache = {
+        if let Some(dir) = cache_dir {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::updater::cleanup_tv_updates(&dir);
+                // Preserve ArkWeb Local Storage, Session Storage, IndexedDB, and Cookies under `web/`
+                // (Invariant 7); clear only non-web cache entries and ArkWeb's pure HTTP/Code/GPU caches.
+                remove_dir_contents_best_effort(&dir, &["web"]);
+                for sub in OHOS_ARKWEB_CACHE_SUBDIRS {
+                    remove_dir_contents_best_effort(&dir.join(sub), &[]);
+                }
+            })
+            .await;
+        }
+        true
+    };
+
     #[cfg(not(any(
-        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "linux",
         target_os = "macos",
         target_os = "ios",
         target_os = "windows",
@@ -552,9 +610,13 @@ pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, Str
     let after = tokio::task::spawn_blocking(move || cache_stats(&app_after).used_bytes)
         .await
         .unwrap_or(0);
+    #[cfg(target_env = "ohos")]
+    let platform = "harmony";
+    #[cfg(not(target_env = "ohos"))]
+    let platform = std::env::consts::OS;
     Ok(CacheClearReport {
         web_cache,
-        platform: std::env::consts::OS,
+        platform,
         freed_bytes: before.saturating_sub(after),
         remaining_bytes: after,
     })

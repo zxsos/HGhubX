@@ -268,9 +268,9 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 内容过长时在安全区内滚动。老 WebView 用原生变量回退，无需新增布局依赖。
 `App.tsx` 的 `LayerBox` 对被压栈覆盖的 `MainTabs` 与非顶层栈页统一使用 `.ios-layer-hidden`（`visibility: hidden; content-visibility: hidden; contain: strict; pointer-events: none; z-index: 0`，仅在容器内存在活跃 `document.pictureInPictureElement` 时退回保留绘制的 `visibility: hidden`），为每层栈页分配递增
 `zIndex: 30 + i` 与 `isolate`，同时记录并同步恢复返回时的滚动位置，入场动画结束（`onAnimationEnd` 或 480ms 兜底）后
-立即移除 `a-page-in`/`win-page-in` 与左侧过渡边线（`borderLeft`），且 Android 进入 `feed` 栈页直接跳过变换/透明度入场动画；
+立即移除 `a-page-in`/`win-page-in` 与左侧过渡边线（`borderLeft`），且 Android 与 HarmonyOS 进入 `feed` 栈页直接跳过变换/透明度入场动画（`Feed.tsx` 亦对 Android 与 HarmonyOS 一并禁用关闭微光时的全屏 `blur-3xl` 氛围背景，`ambient-glow.css` 与 `post-player.css` 同步覆盖 `.plat-harmony`）；
 `store.tsx` 将页面栈上限控制在 8 层，`.ios-poster-art` 使用 `isolation: isolate` 替代逐卡片 `transform: translateZ(0)`，
-防止 Android WebView 在跳转播放后因合成层、动画节点与瓦片预算溢出出现错层遮盖与闪烁（#240）。
+防止 Android WebView 与 HarmonyOS ArkWeb 在跳转播放后因合成层、动画节点与瓦片预算溢出出现错层遮盖与闪烁（#240）。
 
 `scripts/test-ui-feedback.mjs` 的同一组几何断言覆盖 320/390px 竖屏、667px 横屏
 （模拟左右非对称安全区）、768/1024px 平板、1280px 桌面及 1920px 超宽视口（校验通栏滚动体、对称留白与 `1720px` 内容上限）。Chromium 模拟不等同于原生设备验收。
@@ -303,7 +303,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   补应用。输入框 focus/blur → `set_text_interaction` 开关。
 - 移动全屏方向与沉浸：`setMobileOrientation` / `setMobileImmersive` 统一先派发 `set_orientation` /
   `set_immersive` IPC（iOS 经 `ios_layout`、HarmonyOS 经 `ohos_window` → `WindowBridgePlugin`），
-  再兼容 Android `__HG_ANDROID__` 桥接；HarmonyOS 退出横屏先切 `PORTRAIT` 并以单调令牌在 450ms 后
+  再兼容 Android `__HG_ANDROID__` 桥接；`setMobileImmersive` 按当前目标值与桥接实例去重（页面回到前台时重置去重状态），`useFsOrientation` 仅在实际进入沉浸态后于失活或卸载时恢复 `false`，避免进入全屏时的 `true → false → true` 系统栏闪烁与切页冗余桥接；HarmonyOS 退出横屏先切 `PORTRAIT` 并以单调令牌在 450ms 后
   恢复 `AUTO_ROTATION_RESTRICTED`。
 - iOS 媒体：首次播放 → `origin()` 启动 listener；已有且任务未结束 → 复用；listener 结束 →
   下一次 `origin()` 替换成新端口。服务端不跨进程持久化 capability。

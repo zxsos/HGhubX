@@ -1017,7 +1017,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
             return (
               <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
                 className="absolute inset-0 bg-bg isolate"
-                enterClass={platform === "android" && p.kind === "feed" ? undefined : "a-page-in"}
+                enterClass={(platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in"}
                 style={{ zIndex: 30 + i }}
                 swipeBack={p.kind === "feed" ? undefined : { enabled: top && !overlayOpen && !fs, onBack: pop }}>
                 <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={stackInset} overlayOpen={overlayOpen} />

@@ -8,8 +8,11 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
+const ERR_RESPONSE_TOO_LARGE: &str = "媒体文件超出大小上限";
+
 pub(super) fn retryable_error(error: &str) -> bool {
-    if error == "401" {
+    if error == "401" || error == ERR_RESPONSE_TOO_LARGE {
         return false;
     }
     if let Some(status) = error
@@ -135,11 +138,17 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
                     .get(reqwest::header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
+                if resp.content_length().is_some_and(|n| n > MAX_FETCH_BYTES as u64) {
+                    return Err(ERR_RESPONSE_TOO_LARGE.into());
+                }
                 let cap = resp.content_length().and_then(|n| usize::try_from(n).ok()).map_or(0, |n| n.min(8 * 1024 * 1024));
                 let mut bytes = Vec::with_capacity(cap);
                 let body_budget = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(2));
                 tokio::time::timeout(body_budget, async {
                     while let Some(chunk) = resp.chunk().await.map_err(|e| err_text(&e))? {
+                        if bytes.len().saturating_add(chunk.len()) > MAX_FETCH_BYTES {
+                            return Err(ERR_RESPONSE_TOO_LARGE.into());
+                        }
                         crate::media_stats::record_rx(chunk.len() as u64);
                         bytes.extend_from_slice(&chunk);
                     }
