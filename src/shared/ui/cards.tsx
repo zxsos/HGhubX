@@ -153,7 +153,7 @@ export function RowCard({ v, onOpen }: { v: VideoCard; onOpen: () => void }) {
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("更新至 {0} 集", v.episode_count)}
     progress={views}
     progressLabel={tr("{0} 次播放", views)}
-    subtitle={v.score ? (v.tags?.[0] ? tr("{0} 分 · {1}", v.score.toFixed(1), v.tags[0]) : tr("{0} 分", v.score.toFixed(1))) : v.tags?.slice(0, 2).join(" · ")} />
+    subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""} />
   </div>;
 }
 

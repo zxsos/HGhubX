@@ -236,35 +236,38 @@ export default function FeedItemChrome({
         </div>
       )}
 
-      {/* 桌面：左下信息 */}
+      {/* 桌面：底部微弱渐变护读层 + 左下信息 */}
       {!fs && !clean && isDesktop && (
-        <div className="desktop-video-meta">
-          <div className="flex items-center gap-2 min-w-0">
-            {!!meta.author && <span className="min-w-0 text-[16px] font-bold text-white tsh truncate">@{meta.author}</span>}
-            {episodes.length > 0 && (
-              <span className="shrink-0 px-1.5 py-px rounded-md text-[12px] font-bold text-white"
-                style={{ background: "rgba(255,255,255,.16)" }}>{tr("第 {0}/{1} 集", curEp, episodes.length)}</span>
-            )}
-            {hevcUrl && (
-              <Button type="button" aria-pressed={preferHevc}
-                onClick={() => { setPreferHevc(!preferHevc); toast(preferHevc ? tr("已切回标准画质") : tr("已切换高清 HEVC"), "ok"); }}
-                className={`shrink-0 min-h-0 h-[18px] px-1.5 rounded-md text-[12px] font-bold flex items-center pressable transition-colors ${preferHevc ? "bg-white text-[#191919]" : "text-white border border-white/30"}`}>
-                {preferHevc ? "HD" : tr("标清")}
+        <>
+          <div className="desktop-feed-bottom-scrim" aria-hidden="true" />
+          <div className="desktop-video-meta">
+            <div className="flex items-center gap-2 min-w-0">
+              {!!meta.author && <span className="min-w-0 text-[16px] font-bold text-white tsh truncate">@{meta.author}</span>}
+              {episodes.length > 0 && (
+                <span className="shrink-0 px-1.5 py-px rounded-md text-[12px] font-bold text-white"
+                  style={{ background: "rgba(255,255,255,.16)" }}>{tr("第 {0}/{1} 集", curEp, episodes.length)}</span>
+              )}
+              {hevcUrl && (
+                <Button type="button" aria-pressed={preferHevc}
+                  onClick={() => { setPreferHevc(!preferHevc); toast(preferHevc ? tr("已切回标准画质") : tr("已切换高清 HEVC"), "ok"); }}
+                  className={`shrink-0 min-h-0 h-[18px] px-1.5 rounded-md text-[12px] font-bold flex items-center pressable transition-colors ${preferHevc ? "bg-white text-[#191919]" : "text-white border border-white/30"}`}>
+                  {preferHevc ? "HD" : tr("标清")}
+                </Button>
+              )}
+              {!!meta.score && (
+                <span className="shrink-0 text-[12px] font-bold hg-gold hg-ov-shadow">{tr("{0} 分", meta.score.toFixed(1))}</span>
+              )}
+            </div>
+
+            <p className="mt-1 text-[14px] leading-snug hg-ink-2 hg-ov-shadow clamp-2">{meta.title}</p>
+
+            {meta.desc && <p className="mt-1 text-[12px] leading-relaxed hg-ink-4 clamp-1">{meta.desc}</p>}
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button aria-label={tr("视频详情")} onClick={() => setPanel("detail")} className="desktop-detail-chip min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1">{tr("详情与标签")}<IChevR size={13} />
               </Button>
-            )}
-            {!!meta.score && (
-              <span className="shrink-0 text-[12px] font-bold hg-gold hg-ov-shadow">{tr("{0} 分", meta.score.toFixed(1))}</span>
-            )}
+            </div>
           </div>
-
-          <p className="mt-1 text-[14px] leading-snug hg-ink-2 hg-ov-shadow clamp-2">{meta.title}</p>
-
-          {meta.desc && <p className="mt-1 text-[12px] leading-relaxed hg-ink-4 clamp-1">{meta.desc}</p>}
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button aria-label={tr("视频详情")} onClick={() => setPanel("detail")} className="min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1">{tr("详情与标签")}<IChevR size={13} />
-            </Button>
-          </div>
-        </div>
+        </>
       )}
 
       {/* 移动端：标题 + 详情标签 + 底部进度条（横拖画面或直拖底栏时统一突出显示下方进度条，不在屏幕中央叠进度条） */}

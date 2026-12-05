@@ -95,18 +95,18 @@ html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .ios-mobile-nav-item > span {
 
 html[data-ios-duo-bar-edge="right"] .ios-mobile-nav .ios-mobile-nav-item[aria-current="page"],
 html[data-ios-duo-bar-edge="left"] .ios-mobile-nav .ios-mobile-nav-item[aria-current="page"] {
-  background: radial-gradient(90% 110% at 50% 0%, rgb(255 255 255 / .38), rgb(255 255 255 / .12) 60%, rgb(96 205 255 / .14) 100%);
-  border: 1px solid rgb(255 255 255 / .34);
+  background: radial-gradient(90% 110% at 50% 0%, rgb(255 252 246 / .36), rgb(244 241 235 / .12) 60%, rgb(240 109 95 / .14) 100%);
+  border: 1px solid rgb(244 241 235 / .34);
   color: #fff;
-  box-shadow: 0 4px 12px rgb(0 0 0 / .22), inset 0 1px 0 rgb(255 255 255 / .72);
+  box-shadow: 0 4px 12px rgb(0 0 0 / .22), inset 0 1px 0 rgb(255 252 246 / .72);
 }
 
 html.theme-light[data-ios-duo-bar-edge="right"] .ios-mobile-nav:not([data-over-video="true"]) .ios-mobile-nav-item[aria-current="page"],
 html.theme-light[data-ios-duo-bar-edge="left"] .ios-mobile-nav:not([data-over-video="true"]) .ios-mobile-nav-item[aria-current="page"] {
-  background: radial-gradient(90% 110% at 50% 0%, rgb(255 255 255 / .96), rgb(255 255 255 / .70) 65%, color-mix(in srgb, var(--p-primary) 12%, transparent) 100%);
-  border: 1px solid rgb(255 255 255 / .96);
+  background: radial-gradient(90% 110% at 50% 0%, rgb(255 255 255 / .96), rgb(247 246 241 / .74) 65%, color-mix(in srgb, var(--p-accent) 10%, transparent) 100%);
+  border: 1px solid rgb(255 253 249 / .96);
   color: var(--p-primary);
-  box-shadow: 0 4px 12px rgb(15 23 42 / .10), inset 0 1px 0 #fff;
+  box-shadow: 0 4px 12px rgb(36 32 26 / .10), inset 0 1px 0 #fff;
 }
 
 /* 独立圆形搜索玻璃按钮（深色／视频上与浅色页分别对齐 .hg-glass 液态玻璃质感） */
@@ -121,30 +121,30 @@ html.theme-light[data-ios-duo-bar-edge="left"] .ios-mobile-nav:not([data-over-vi
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(180deg, rgb(255 255 255 / .15) 0%, rgb(255 255 255 / .04) 48%, rgb(255 255 255 / .08) 100%), rgb(14 17 24 / .54);
-  border: 1px solid rgb(255 255 255 / .28);
-  box-shadow: 0 14px 32px rgb(0 0 0 / .30), inset 0 1px 0 rgb(255 255 255 / .56), inset 0 -1px 0 rgb(255 255 255 / .16);
-  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(180%);
+  background: linear-gradient(180deg, rgb(244 241 235 / .15) 0%, rgb(244 241 235 / .04) 48%, rgb(244 241 235 / .08) 100%), rgb(28 26 24 / .56);
+  border: 1px solid rgb(244 241 235 / .24);
+  box-shadow: 0 14px 32px rgb(0 0 0 / .30), inset 0 1px 0 rgb(255 252 246 / .48), inset 0 -1px 0 rgb(244 241 235 / .14);
   -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(180%);
-  color: rgb(255 255 255 / .82);
+  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(180%);
+  color: rgb(244 241 235 / .82);
 }
 
 .ios-duo-search-orb.ios-button[aria-current="page"] {
-  background: radial-gradient(90% 110% at 50% 0%, rgb(255 255 255 / .40), rgb(255 255 255 / .14) 60%, rgb(96 205 255 / .16) 100%), rgb(14 17 24 / .54);
-  border-color: rgb(255 255 255 / .46);
+  background: radial-gradient(90% 110% at 50% 0%, rgb(255 252 246 / .38), rgb(244 241 235 / .14) 60%, rgb(240 109 95 / .16) 100%), rgb(28 26 24 / .56);
+  border-color: rgb(244 241 235 / .44);
   color: #fff;
 }
 
 html.theme-light .ios-mobile-nav:not([data-over-video="true"]) .ios-duo-search-orb.ios-button {
-  background: linear-gradient(180deg, rgb(255 255 255 / .76) 0%, rgb(255 255 255 / .48) 52%, rgb(255 255 255 / .60) 100%);
-  border-color: rgb(255 255 255 / .90);
-  box-shadow: 0 14px 30px rgb(15 23 42 / .13), inset 0 1px 0 #fff, inset 0 -1px 0 rgb(148 163 184 / .28);
-  color: rgb(15 23 42 / .72);
+  background: linear-gradient(180deg, rgb(252 251 248 / .80) 0%, rgb(247 246 241 / .58) 52%, rgb(242 239 233 / .68) 100%);
+  border-color: rgb(255 253 249 / .90);
+  box-shadow: 0 14px 30px rgb(36 32 26 / .12), inset 0 1px 0 #fff, inset 0 -1px 0 rgb(60 56 48 / .14);
+  color: rgb(37 36 31 / .74);
 }
 
 html.theme-light .ios-mobile-nav:not([data-over-video="true"]) .ios-duo-search-orb.ios-button[aria-current="page"] {
-  background: radial-gradient(90% 110% at 50% 0%, rgb(255 255 255 / .98), rgb(255 255 255 / .74) 65%, color-mix(in srgb, var(--p-primary) 12%, transparent) 100%);
-  border-color: rgb(255 255 255 / .98);
+  background: radial-gradient(90% 110% at 50% 0%, rgb(255 255 255 / .98), rgb(247 246 241 / .78) 65%, color-mix(in srgb, var(--p-accent) 10%, transparent) 100%);
+  border-color: rgb(255 253 249 / .98);
   color: var(--p-primary);
 }
 
@@ -274,8 +274,8 @@ html[data-ios-duo-split^="side-"] .player-root:not([data-orient-transition]) .fe
   bottom: 0;
   z-index: 38;
   background: color-mix(in srgb, var(--p-s1) 86%, transparent);
-  backdrop-filter: blur(26px) saturate(170%);
   -webkit-backdrop-filter: blur(26px) saturate(170%);
+  backdrop-filter: blur(26px) saturate(170%);
   border-left: 1px solid var(--ios-edge);
   overflow: hidden;
   box-shadow: -12px 0 36px rgb(0 0 0 / .28);
@@ -358,10 +358,10 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
   --ios-glass: #242424;
   --ios-glass-solid: #242424;
   --ios-selected: #f4f1eb;
-  --glass-bg: rgb(36 36 40 / .70);
-  --glass-bg-strong: rgb(42 42 47 / .84);
-  --glass-card-bg: rgb(42 42 46 / .68);
-  --glass-edge: rgb(255 255 255 / .25);
+  --glass-bg: rgb(36 35 33 / .76);
+  --glass-bg-strong: rgb(38 37 35 / .92);
+  --glass-card-bg: var(--p-s1);
+  --glass-edge: rgb(255 255 255 / .22);
   --glass-shine: linear-gradient(135deg, rgb(255 255 255 / .22), transparent 42%);
   --control-shadow: 0 2px 6px rgb(0 0 0 / .16), inset 0 1px 0 rgb(255 255 255 / .14);
   --surface-shadow: 0 8px 24px rgb(0 0 0 / .14), inset 0 1px 0 rgb(255 255 255 / .14);

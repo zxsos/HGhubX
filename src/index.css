@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
 /* Only shipping UI contributes utilities, not tests, reports or old artifacts. */
 @source "./";
+@source not "./tv";
 @source "../index.html";
 @import "./styles/ios.css";
 @import "./styles/ios-duo.css";
@@ -37,7 +38,7 @@
 }
 
 @layer legacy {
-html, body, #root { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+html, body, [id="root"] { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
 body {
   margin: 0;
   background: var(--p-canvas);
@@ -249,6 +250,13 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   font-variant-numeric: tabular-nums;
 }
 
+.desktop-feed-bottom-scrim {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 196px; z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, .58) 0%, rgba(0, 0, 0, .24) 48%, transparent 100%);
+  transition: opacity .28s ease;
+}
+
 .desktop-video-meta {
   position: absolute; left: 26px; right: 108px; bottom: 84px; z-index: 10;
   max-width: 620px; pointer-events: none;
@@ -277,13 +285,13 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 }
 .desktop-browse-inline button {
   width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
-  background: rgba(255,255,255,.06); color: #cdd3dd;
+  background: rgba(255,255,255,.10); color: rgba(255,255,255,.88);
   transition: background .16s, transform .16s, color .16s;
 }
-.desktop-browse-inline button:hover:not(:disabled) { background: rgba(255,255,255,.15); transform: scale(1.06); }
+.desktop-browse-inline button:hover:not(:disabled) { background: rgba(255,255,255,.18); transform: scale(1.06); }
 .desktop-browse-inline button:active:not(:disabled) { transform: scale(.94); }
-.desktop-browse-inline button:disabled { color: #5e6570; background: rgba(255,255,255,.02); cursor: default; }
-.desktop-browse-inline small { color: #8b929d; font-size: 9.5px; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+.desktop-browse-inline button:disabled { color: rgba(255,255,255,.56); background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.10); cursor: default; }
+.desktop-browse-inline small { color: rgba(255,255,255,.68); font-size: 9.5px; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
 .desktop-browse button {
   width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
   background: rgba(255,255,255,.05); color: #cdd3dd;
@@ -323,11 +331,13 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .playback-unlock:hover, .playback-unlock:focus-visible, .playback-unlock.is-nudged { color: rgba(255,255,255,.95); background: rgba(0,0,0,.52); box-shadow: 0 0 0 2px rgba(255,255,255,.28); }
 .player-root.is-locked [inert] button,
 .player-root.is-locked .desktop-controls,
+.player-root.is-locked .desktop-feed-bottom-scrim,
 .player-root.is-locked .desktop-video-meta,
 .player-root.is-locked .desktop-social,
 .player-root.is-locked .desktop-browse-inline,
 .player-root.is-locked .desktop-context-header,
 .player-root.is-locked .mobile-idle-chrome { visibility: hidden; }
+.player-root[data-clean="true"] .desktop-feed-bottom-scrim { display: none; }
 .desktop-control-row { display: flex; align-items: center; gap: 5px; height: 38px; }
 .player-control {
   height: 32px; min-width: 32px; padding: 0 8px; border-radius: 7px;
@@ -401,7 +411,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .ios-mobile-nav[data-home-nav-idle] { transition: opacity .25s ease; }
 .ios-mobile-nav[data-home-nav-idle="faded"] { opacity: var(--idle-controls-opacity); }
 .ios-mobile-nav[data-home-nav-idle="hidden"] { opacity: 0; visibility: hidden; }
-.player-root[data-idle-controls="faded"] :is(.desktop-controls:not(.is-hidden), .desktop-social, .desktop-video-meta, .desktop-context-header, .mobile-idle-chrome),
+.player-root[data-idle-controls="faded"] :is(.desktop-controls:not(.is-hidden), .desktop-feed-bottom-scrim, .desktop-social, .desktop-video-meta, .desktop-context-header, .mobile-idle-chrome),
 .player-root[data-idle-controls="faded"]:not([data-clean="true"]) .mobile-clean-lock { opacity: var(--idle-controls-opacity); }
 .player-root[data-idle-controls="hidden"] .mobile-idle-chrome { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
@@ -409,10 +419,11 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   .player-root[data-orient-transition],
   .player-root[data-orient-transition] [data-playback-surface],
   .player-root .mobile-idle-chrome, .player-root .mobile-clean-lock, .player-root .mobile-fs-controls,
-  .player-root .desktop-controls, .player-root .desktop-social,
+  .player-root .desktop-controls, .player-root .desktop-feed-bottom-scrim, .player-root .desktop-social,
   .player-root .desktop-video-meta, .player-root .desktop-context-header { animation: none !important; transition: none !important; }
 }
 .player-root.is-idle .desktop-controls,
+.player-root.is-idle .desktop-feed-bottom-scrim,
 .player-root.is-idle .desktop-social,
 .player-root.is-idle .desktop-video-meta,
 .player-root.is-idle .desktop-browse-inline,

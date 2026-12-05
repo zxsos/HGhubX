@@ -29,7 +29,7 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { LOCALE_OPTIONS, N_, setLocale, tr, useLocale, type Locale } from "../../shared/i18n";
 
 const SETTING_GROUP_TITLES = {
@@ -201,7 +201,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <span className="ios-setting-icon">{themePreference === "system" ? <IRefresh size={16} /> : theme === "dark" ? <IMoon size={16} /> : <ISun size={16} />}</span>
               <div className="flex-1">
                 <div className="text-[14px] text-on">{tr("外观模式")}</div>
-                <div className="text-[12px] text-mut">{themePreference === "system" ? tr("跟随系统（当前{0}）", theme === "dark" ? tr("深色") : tr("浅色")) : theme === "dark" ? tr("深色外观") : tr("浅色外观")}</div>
+                {themePreference === "system" && (
+                  <div className="text-[12px] text-mut">{tr("跟随系统（当前{0}）", theme === "dark" ? tr("深色") : tr("浅色"))}</div>
+                )}
               </div>
               <SegmentedControl className="ios-appearance-picker" aria-label={tr("外观模式")} activeIndex={(["system", "light", "dark"] as const).indexOf(themePreference)}>
                 {([['system', tr("跟随")], ['light', tr("浅色")], ['dark', tr("深色")]] as const).map(([value, label]) => (
@@ -252,7 +254,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               </SegmentedControl>
             </div>}
             <div className="ios-settings-row flex-wrap">
-              <div className="w-full text-[14px] text-on">{tr("启动时打开的页面")}</div>
+              <span className="ios-setting-icon"><IHome size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("启动时打开的页面")}</div>
+              </div>
               <SegmentedControl className="w-full" aria-label={tr("启动时打开的页面")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
                 {startupTabs.map(([value, label]) => (
                   <Button key={value} type="button" aria-pressed={startupTab === value} onClick={() => setStartupTab(value)}>{label}</Button>

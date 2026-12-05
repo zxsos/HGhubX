@@ -152,7 +152,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
                 <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
                   <Img src={t.cover} fallbacks={t.cover_fallbacks} />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                  <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/62 border border-white/15 backdrop-blur-sm text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", t.video_count ?? 0)}</span>
+                  <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/72 border border-white/15 text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", t.video_count ?? 0)}</span>
                 </div>
                 <div className="px-3 py-2.5">
                   <div className="text-[14px] font-semibold text-on clamp-1 leading-snug">{t.title}</div>

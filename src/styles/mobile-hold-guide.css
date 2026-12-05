@@ -1,7 +1,7 @@
 .ios-overlay.ios-overlay-guide { padding:0; align-items:stretch; overflow:hidden; touch-action:none; }
 .ios-overlay.ios-overlay-guide .ios-dialog {
   position:absolute; inset:0; width:100%; max-width:none; height:100%; max-height:none; margin:0; border:0;
-  border-radius:0; background:transparent; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
+  border-radius:0; background:transparent; box-shadow:none; -webkit-backdrop-filter:none; backdrop-filter:none;
   transform:none; scale:1; translate:none; animation:none; overflow:hidden; color:#fff;
 }
 .ios-overlay.ios-overlay-guide .ios-dialog::before,.ios-overlay.ios-overlay-guide .ios-dialog::after { display:none; }
