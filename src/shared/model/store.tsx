@@ -147,7 +147,7 @@ const LS = STORAGE_KEYS.app;
 const DEFAULTS: Persist = {
   likes: [], favs: [], history: [], follows: [],
   muted: true, muteOnStartup: true, volume: 0.7, searchHist: [], swipeEp: true, preferHevc: true,
-  balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: true, enhanceMode: "off", enhanceStrength: "standard",
+  balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: false, enhanceMode: "off", enhanceStrength: "standard",
   idleControlsTransparency: 60,
   skipIntroSecs: 0, skipOutroSecs: 0, holdSlowEnabled: false, hiddenPlaybackButtons: [], oledGuard: false,
 };
@@ -229,7 +229,7 @@ function loadPersistWithMeta(): LoadedPersist {
     } catch { /* ignore */ }
     const fsIdleSecs = [0, 3, 5, 10].includes(p.fsIdleSecs) ? p.fsIdleSecs : DEFAULTS.fsIdleSecs;
     const startupTab: Tab = (["home", "search", "category", "profile"] as Tab[]).includes(p.startupTab) ? p.startupTab : "home";
-    const ambientGlow = p.ambientGlow !== false;
+    const ambientGlow = p.ambientGlow === true;
     const balanceVolume = p.balanceVolume === true;
     const enhanceMode = normalizeEnhanceMode(p.enhanceMode) ?? "off";
     const enhanceStrength = normalizeEnhanceStrength(p.enhanceStrength) ?? "standard";

@@ -1122,15 +1122,12 @@ async function ambientGlowChecks(page) {
   await open();
   await dismissGuide();
   await waitForPlayback();
-  await page.waitForFunction(() => Number(document.querySelector(".hg-ambient-glow-canvas")?.dataset.frames || 0) > 0);
-  const on = await page.evaluate(() => ({
+  const initial = await page.evaluate(() => ({
     layers: document.querySelectorAll(".hg-ambient-glow").length,
-    frames: Number(document.querySelector(".hg-ambient-glow-canvas")?.dataset.frames || 0),
     canvas: !!document.querySelector(".hg-ambient-glow-canvas"),
   }));
-  assert.equal(on.layers, 1, "Ambient glow must render by default");
-  assert.equal(on.canvas, true, "Ambient glow needs a sample canvas");
-  assert(on.frames > 0, "Ambient glow must sample the playing video");
+  assert.equal(initial.layers, 0, "Ambient glow must be off by default");
+  assert.equal(initial.canvas, false, "Ambient glow must not mount a sample canvas when off");
 
   const settings = await openSettingsPage();
   const glow = settings.getByRole("switch", { name: "微光效果", exact: true });
@@ -1140,12 +1137,21 @@ async function ambientGlowChecks(page) {
   assert(Math.abs(glowBox.x - hevcBox.x) <= 1, "Ambient glow toggle must right-align with the priority-HD toggle");
   assert(Math.abs(glowBox.width - hevcBox.width) <= 1 && Math.abs(glowBox.height - hevcBox.height) <= 1,
     "Ambient glow toggle must match the priority-HD toggle size");
-  assert.equal(await glow.getAttribute("aria-checked"), "true", "Settings page must reflect the persisted ambient glow setting");
+  assert.equal(await glow.getAttribute("aria-checked"), "false", "Settings page must reflect the default disabled ambient glow setting");
   await glow.click();
-  await page.waitForFunction(() => document.querySelectorAll(".hg-ambient-glow").length === 0);
-  assert.equal(await glow.getAttribute("aria-checked"), "false", "Settings page switch must disable ambient glow");
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem("hghubx_app_v1") || "{}").ambientGlow === false);
+  await page.waitForFunction(() => document.querySelectorAll(".hg-ambient-glow").length === 1);
+  assert.equal(await glow.getAttribute("aria-checked"), "true", "Settings page switch must enable ambient glow");
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("hghubx_app_v1") || "{}").ambientGlow === true);
   await closeSettingsPage(settings);
+  await page.waitForFunction(() => Number(document.querySelector(".hg-ambient-glow-canvas")?.dataset.frames || 0) > 0);
+  const on = await page.evaluate(() => ({
+    layers: document.querySelectorAll(".hg-ambient-glow").length,
+    frames: Number(document.querySelector(".hg-ambient-glow-canvas")?.dataset.frames || 0),
+    canvas: !!document.querySelector(".hg-ambient-glow-canvas"),
+  }));
+  assert.equal(on.layers, 1, "Enabling ambient glow must render the layer");
+  assert.equal(on.canvas, true, "Ambient glow needs a sample canvas");
+  assert(on.frames > 0, "Ambient glow must sample the playing video");
 
   await page.getByRole("button", { name: "更多播放设置", exact: true }).click();
   const more = page.getByRole("dialog", { name: "播放设置", exact: true });
@@ -1158,20 +1164,21 @@ async function ambientGlowChecks(page) {
   await page.reload();
   await dismissGuide();
   await waitForPlayback();
-  const off = await page.evaluate(() => ({
+  await page.waitForFunction(() => Number(document.querySelector(".hg-ambient-glow-canvas")?.dataset.frames || 0) > 0);
+  const reloaded = await page.evaluate(() => ({
     layers: document.querySelectorAll(".hg-ambient-glow").length,
     persisted: JSON.parse(localStorage.getItem("hghubx_app_v1") || "{}").ambientGlow,
   }));
-  assert.equal(off.layers, 0, "Disabling ambient glow must remove the layer");
-  assert.equal(off.persisted, false, "Ambient glow preference must persist");
+  assert.equal(reloaded.layers, 1, "Enabling ambient glow must persist across reload");
+  assert.equal(reloaded.persisted, true, "Ambient glow preference must persist");
 
   const settingsAfterReload = await openSettingsPage();
   const glowAfterReload = settingsAfterReload.getByRole("switch", { name: "微光效果", exact: true });
-  assert.equal(await glowAfterReload.getAttribute("aria-checked"), "false", "Settings page must restore the disabled state");
+  assert.equal(await glowAfterReload.getAttribute("aria-checked"), "true", "Settings page must restore the enabled state");
   await glowAfterReload.click();
-  await page.waitForFunction(() => document.querySelectorAll(".hg-ambient-glow").length === 1);
-  assert.equal(await persistedAmbient(), true, "Settings page switch must persist re-enabling");
-  return { defaultOn: true, sampledFrames: on.frames, offLayers: off.layers, settingsToggle: true, morePanelToggle: false };
+  await page.waitForFunction(() => document.querySelectorAll(".hg-ambient-glow").length === 0);
+  assert.equal(await persistedAmbient(), false, "Settings page switch must persist disabling");
+  return { defaultOn: false, sampledFrames: on.frames, offLayers: initial.layers, settingsToggle: true, morePanelToggle: false };
 }
 
 async function portraitFitChecks(page, dir) {
