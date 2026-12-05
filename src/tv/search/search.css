@@ -21,19 +21,21 @@
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
-.tv-search-sync-badge.is-error,
+.tv-search-sync-badge.is-error {
+  background: var(--tv-danger-bg);
+  border-color: var(--tv-danger-border);
+  color: #fecdd3;
+}
 .tv-search-sync-error {
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
-  padding: .16rem .65rem;
-  border-radius: 999px;
-  background: var(--tv-danger-bg);
-  border: 1px solid var(--tv-danger-border);
-  color: #fecdd3;
-  font-size: .82rem;
-  font-weight: 600;
-  line-height: 1.35;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.tv-search-sync-error button {
+  min-height: 2rem;
+  padding: .22rem .75rem;
+  font-size: .84rem;
 }
 
 .tv-search-layout {

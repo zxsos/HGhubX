@@ -39,7 +39,6 @@ import {
   type MessageKey,
 } from "../shared/i18n";
 import { formatPackSize } from "../shared/i18n/packs";
-import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled } from "../shared/network/autoLine";
 import { Logo } from "../shared/ui/icons";
@@ -187,10 +186,6 @@ export default function SettingsPage({
   const [localeBusy, setLocaleBusy] = useState(false);
 
   const tv = useTv();
-  const tvExt = tv as typeof tv & {
-    strictSecurity?: boolean;
-    setStrictSecurity?: (strict: boolean) => Promise<void>;
-  };
   const { activeSource, sourceState } = tv;
   const allowLines = sourceState === "unsupported" || Boolean(activeSource?.capabilities.lines);
 
@@ -212,10 +207,6 @@ export default function SettingsPage({
   const [cacheInfo, setCacheInfo] = useState<CacheStatsReport | null>(null);
   const [mirrors, setMirrors] = useState<LineItem[]>([]);
   const [mirrorError, setMirrorError] = useState("");
-
-  const hasProviderSecurity = typeof tvExt.strictSecurity === "boolean";
-  const [localStrictSecurity, setLocalStrictSecurity] = useState(true);
-  const [localSecurityReady, setLocalSecurityReady] = useState(false);
 
   const operation = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -249,23 +240,6 @@ export default function SettingsPage({
     const timer = window.setTimeout(() => setToast(null), TOAST_AUTO_CLEAR_MS);
     return () => window.clearTimeout(timer);
   }, [toast]);
-
-  useEffect(() => {
-    if (hasProviderSecurity) return;
-    let alive = true;
-    void api.boot()
-      .then((boot) => {
-        if (!alive) return;
-        const strict = boot.strict_security !== false;
-        setLocalStrictSecurity(strict);
-        setStrictSecurityMode(strict);
-        setLocalSecurityReady(true);
-      })
-      .catch(() => {
-        if (alive) setLocalSecurityReady(true);
-      });
-    return () => { alive = false; };
-  }, [hasProviderSecurity]);
 
   useEffect(() => {
     const mapped = resolveRequestedGroup(requestedGroup?.group);
@@ -373,6 +347,8 @@ export default function SettingsPage({
   const run = useCallback(
     async (action: () => Promise<unknown>, success = tr("common.saved")) => {
       if (operation.current) return;
+      const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const triggerFocusId = trigger?.getAttribute("data-tv-focus") ?? "";
       operation.current = true;
       setBusy(true);
       setToast(null);
@@ -384,6 +360,13 @@ export default function SettingsPage({
       } finally {
         operation.current = false;
         setBusy(false);
+        if (triggerFocusId) {
+          requestAnimationFrame(() => {
+            if (document.querySelector("[data-tv-modal]")) return;
+            const target = document.querySelector<HTMLElement>(`[data-tv-focus=${JSON.stringify(triggerFocusId)}]`);
+            if (target && !target.matches(":disabled")) focusElement(target);
+          });
+        }
       }
     },
     [showError, showInfo],
@@ -403,19 +386,11 @@ export default function SettingsPage({
     }
   };
 
-  const strictSecurity = hasProviderSecurity ? Boolean(tvExt.strictSecurity) : localStrictSecurity;
-  const strictSecurityReady = hasProviderSecurity ? true : localSecurityReady;
+  const strictSecurity = tv.strictSecurity;
   const toggleStrictSecurity = () => {
     const next = !strictSecurity;
     void run(async () => {
-      let confirmed = next;
-      if (tvExt.setStrictSecurity) {
-        await tvExt.setStrictSecurity(next);
-      } else {
-        confirmed = await api.securitySet(next);
-        setLocalStrictSecurity(confirmed);
-        setStrictSecurityMode(confirmed);
-      }
+      const confirmed = await tv.setStrictSecurity(next);
       showInfo(confirmed ? tr("settings.strictSecurityModeEnabled") : tr("settings.switchedToCompatibilityMode"));
     }, "");
   };
@@ -1080,7 +1055,7 @@ export default function SettingsPage({
                     <div className="tv-pref-toggle-copy">
                       <h3 id="tv-pin-label">{tr("tv.settings.group.pin")}</h3>
                       <p className="tv-pref-effect">{tr("tv.whenEnabledA4DigitPin")}</p>
-                      <p className="tv-pref-effect tv-pin-recovery">{tr("tv.pinRecoveryHint")}</p>
+                      <p className="tv-pref-effect">{tr("tv.pinRecoveryHint")}</p>
                     </div>
                     <button
                       role="switch"
@@ -1170,7 +1145,7 @@ export default function SettingsPage({
                   aria-labelledby="tv-strict-security-label"
                   aria-checked={strictSecurity}
                   data-tv-focus="strict-security"
-                  disabled={busy || !strictSecurityReady}
+                  disabled={busy}
                   onClick={toggleStrictSecurity}
                 >
                   {strictSecurity ? tr("common.enabled") : tr("common.disabled")}

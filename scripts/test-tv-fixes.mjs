@@ -5,7 +5,7 @@
 //   3. LibraryPage clear-history modal has Cancel initial focus, clears stale error on reopen, locks Escape/buttons while busy.
 //   4. BrowsePage hides tag groups whose tags are all blocked and shows empty state when all groups are hidden.
 //   5. HomePage source channel titled "推荐" uses stable ch-{idx}-{id} region/key and does not collide with built-in "home-推荐".
-//   6. SettingsPage "日志" group wires toggle, limit tiers, clear action with freed size, and path readout.
+//   6. SettingsPage "network" group wires playback log toggle, limit tiers, clear action with freed size, and path readout.
 //   7. TV locale switch (zh-CN -> en -> zh-TW -> zh-CN) updates UI immediately, persists across reload, and preserves canonical IDs.
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
@@ -392,7 +392,7 @@ try {
   {
     const { context, page } = await openTv();
     await activate(page, "nav-settings");
-    await activate(page, "settings-日志");
+    await activate(page, "settings-network");
     await page.locator('[data-tv-focus="log-enabled"]').waitFor();
     await page.getByText("/data/hghubx/playback.log").waitFor();
     assert.equal(await page.locator('[data-tv-focus="log-enabled"]').getAttribute("aria-checked"), "false");
@@ -412,7 +412,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.lang), "zh-CN");
     await page.locator('[data-tv-region="home-推荐"] .tv-card').first().waitFor();
     await activate(page, "nav-settings");
-    await activate(page, "settings-语言");
+    await activate(page, "settings-general");
     // Built-in zh-CN, zh-TW, and en cannot be removed
     for (const code of ["zh-CN", "zh-TW", "en"]) {
       assert.equal(await page.locator(`[data-tv-focus="locale-rm-${code}"]`).count(), 0);
@@ -421,16 +421,16 @@ try {
     await activate(page, "locale-en");
     await page.waitForFunction(() => document.documentElement.lang === "en");
     await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-    await page.getByRole("heading", { name: "Language", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "General & Security", exact: true }).waitFor();
     assert.equal(
       await page.evaluate(() => window.__tvFixture.calls.filter((c) => c.command === "i18n_download_pack" || c.command === "i18n_read_pack").length),
       0,
       "Built-in TV en switch must not call i18n_download_pack or i18n_read_pack",
     );
-    // Canonical settings-* focus IDs stay invariant in English
-    assert.equal(await page.locator('[data-tv-focus="settings-启动密码"]').count(), 1);
-    assert.equal(await page.locator('[data-tv-focus="settings-视频源"]').count(), 1);
-    assert.equal(await page.locator('[data-tv-focus="settings-日志"]').count(), 1);
+    // Canonical 6-group settings-* focus IDs stay invariant in English
+    for (const id of ["playback", "sources", "sync", "general", "network", "about"]) {
+      assert.equal(await page.locator(`[data-tv-focus="settings-${id}"]`).count(), 1);
+    }
     await activate(page, "nav-home");
     await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
     await page.getByRole("heading", { name: "Recommended", exact: true }).waitFor();
@@ -444,7 +444,7 @@ try {
 
     // Instant switch to zh-TW, verify en still has no remove button, then switch back to zh-CN
     await activate(page, "nav-settings");
-    await activate(page, "settings-语言");
+    await activate(page, "settings-general");
     await activate(page, "locale-zh-TW");
     await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
     await page.getByRole("heading", { name: "設定", exact: true }).waitFor();

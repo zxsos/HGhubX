@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { listen } from "@tauri-apps/api/event";
 import { api, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
 import { tr, trDynamic } from "../shared/i18n";
+import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine } from "../shared/network/autoLine";
 import { initializeLibrary, listLibrary, setFavorite, setLibrarySource, saveProgress, subscribeLibrary, clearHistory as clearLocalHistory } from "./library";
@@ -27,7 +28,7 @@ type TvState = {
   activeSource: InstalledSourceSummary | null;
   refreshSourceState: () => void;
   strictSecurity: boolean;
-  setStrictSecurity: (strict: boolean) => Promise<void>;
+  setStrictSecurity: (strict: boolean) => Promise<boolean>;
   library: TvLibraryEntry[];
   ready: boolean;
   error: string;
@@ -180,10 +181,13 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
   const setStrictSecurity = useCallback(async (strict: boolean) => {
     const applied = await api.securitySet(strict);
+    const confirmed = typeof applied === "boolean" ? applied : strict;
+    setStrictSecurityMode(confirmed);
     if (alive.current) {
-      setStrictSecurityState(typeof applied === "boolean" ? applied : strict);
+      setStrictSecurityState(confirmed);
       clearError();
     }
+    return confirmed;
   }, [clearError]);
 
   useEffect(() => {
@@ -194,7 +198,9 @@ export function TvProvider({ children }: { children: ReactNode }) {
         const generation = sourceGeneration.current;
         const boot = await api.boot();
         if (disposed) return;
-        setStrictSecurityState(boot.strict_security !== false);
+        const strict = boot.strict_security !== false;
+        setStrictSecurityState(strict);
+        setStrictSecurityMode(strict);
         await initializeLibrary(boot.pending_migration_identity);
         if (disposed) return;
         await reload();

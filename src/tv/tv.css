@@ -264,7 +264,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   scroll-padding: 1rem;
   scrollbar-width: none;
 }
-.tv-page-heading { padding: .25rem 14.5rem .65rem 0; }
+.tv-page-heading { padding: .1rem 14.5rem .45rem 0; }
 .tv-page-heading h1 { margin: 0; }
 
 /* Top active-source bar (inside .tv-page-scroll, top-right on header row) */
@@ -314,11 +314,11 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
 }
 .tv-source-pill:focus svg { color: var(--tv-focus-fg); }
 
-/* Home Spotlight stage (~9.5rem cinema stage above shelves) */
+/* Home Spotlight stage (~6.9rem cinema stage so first shelf + resume line fits cleanly above the fold) */
 .tv-spotlight {
   position: relative;
-  height: 9.5rem;
-  margin: .15rem .75rem 1.15rem;
+  height: 6.9rem;
+  margin: 0 .75rem .55rem;
   border-radius: var(--tv-radius-lg);
   overflow: hidden;
   background: linear-gradient(125deg, #131821 0%, #0e1116 68%);
@@ -333,7 +333,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   top: 0;
   right: 0;
   bottom: 0;
-  width: 58%;
+  width: 56%;
   overflow: hidden;
   pointer-events: none;
 }
@@ -343,8 +343,8 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center 22%;
-  opacity: .52;
+  object-position: center 42%;
+  opacity: .66;
 }
 .tv-spotlight-backdrop::after,
 .tv-spotlight-bg::after,
@@ -356,7 +356,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   bottom: 0;
   left: 0;
   background:
-    linear-gradient(90deg, #11151d 0%, rgba(17, 21, 29, .84) 26%, rgba(17, 21, 29, .24) 68%, rgba(11, 13, 16, .34) 100%),
+    linear-gradient(90deg, #11151d 0%, rgba(17, 21, 29, .88) 28%, rgba(17, 21, 29, .22) 70%, rgba(11, 13, 16, .34) 100%),
     linear-gradient(180deg, rgba(11, 13, 16, .08) 0%, rgba(11, 13, 16, .52) 100%);
 }
 .tv-spotlight-copy,
@@ -366,23 +366,23 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   position: relative;
   z-index: 1;
   max-width: 66%;
-  padding: 1.1rem 1.45rem;
+  padding: .75rem 1.35rem;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: .4rem;
+  gap: .3rem;
   min-width: 0;
 }
 .tv-spotlight-title,
 .tv-spotlight h2 {
   margin: 0;
-  font-size: 1.42rem;
+  font-size: 1.32rem;
   line-height: 1.24;
   font-weight: 700;
   letter-spacing: -.015em;
   color: var(--tv-fg);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: break-word;
@@ -440,13 +440,13 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
 }
 
 /* Shelves & poster cards */
-.tv-shelf { margin-bottom: 1.4rem; }
-.tv-shelf > h2 { margin: 0 0 0 .75rem; }
+.tv-shelf { margin-bottom: 1.2rem; }
+.tv-shelf > h2 { margin: 0 0 .15rem .75rem; line-height: 1.35; }
 .tv-shelf-track {
   display: flex;
   gap: .9rem;
   overflow-x: auto;
-  padding: .75rem .75rem 1rem;
+  padding: .65rem .75rem .9rem;
   scroll-padding: .75rem;
   scrollbar-width: none;
 }
@@ -472,7 +472,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   outline-offset: .2rem;
 }
 .tv-card-art {
-  height: 11rem;
+  height: 9.8rem;
   border-radius: var(--tv-radius-sm);
   overflow: hidden;
   position: relative;
@@ -1218,12 +1218,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   height: .52rem;
   border-radius: 999px;
   background: var(--tv-accent);
-  box-shadow: 0 0 .5rem var(--tv-accent);
-  animation: tv-pulse 1.8s ease-in-out infinite;
-}
-@keyframes tv-pulse {
-  0%, 100% { opacity: .45; transform: scale(.9); }
-  50% { opacity: 1; transform: scale(1.15); }
+  box-shadow: 0 0 .45rem rgba(96, 205, 255, .65);
 }
 .tv-connect-ip {
   margin-left: .3rem;
@@ -1351,11 +1346,6 @@ html[data-oled-guard="on"] .tv-player-controls {
   .tv-tabs-rail,
   .tv-modal-body {
     scroll-behavior: auto !important;
-  }
-  .tv-connect-dot {
-    animation: none !important;
-    opacity: 1;
-    transform: none;
   }
   button,
   .tv-sidebar button span,
