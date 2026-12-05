@@ -129,10 +129,10 @@ function main() {
     });
   }
 
-  // Sort official packs first (zh-TW, en), then community packs alphabetically by locale.
+  // Sort packs alphabetically A–Z by English name (tie-breaking by locale code).
   entries.sort((a, b) => {
-    if (a.tier !== b.tier) return a.tier === "official" ? -1 : 1;
-    return a.locale.localeCompare(b.locale);
+    const cmp = a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+    return cmp !== 0 ? cmp : a.locale.localeCompare(b.locale, "en");
   });
 
   const prevRevision = Number.isInteger(prevRegistry?.revision) && prevRegistry.revision > 0 ? prevRegistry.revision : 0;

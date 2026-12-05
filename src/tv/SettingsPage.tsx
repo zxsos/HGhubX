@@ -14,8 +14,10 @@ import {
 } from "../shared/diagnostics/playbackDiagnostics";
 import {
   BUILTIN_METAS,
+  compareByEnglishName,
   downloadAndApplyLocale,
   filterDownloadablePacks,
+  formatLocaleOptionSummary,
   getLocaleMeta,
   N_,
   refreshLocaleRegistry,
@@ -240,7 +242,7 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
       </>}
       {group==="画面边距"&&<><p>{tr("背景和视频始终铺满屏幕。边距只作用于文字与控件。")}</p>{([["horizontal",N_("左右")],["top",N_("顶部")],["bottom",N_("底部")]] as const).map(([key,label])=>{const labelText=tr(label);return <div className="tv-setting-row" data-tv-region={`margin-${key}`} key={key}><span>{labelText} {display[key]}%</span><button data-tv-focus={`margin-${key}-minus`} disabled={display[key]<=0} aria-label={tr("减少{0}边距",labelText)} onClick={()=>{if(!setTvDisplay({...display,[key]:display[key]-1}))setMessage(tr("边距已生效，保存失败，请重试"));}}>−</button><button data-tv-focus={`margin-${key}-plus`} disabled={display[key]>=12} aria-label={tr("增加{0}边距",labelText)} onClick={()=>{if(!setTvDisplay({...display,[key]:display[key]+1}))setMessage(tr("边距已生效，保存失败，请重试"));}}>＋</button></div>;})}<button data-tv-focus="margin-reset" onClick={()=>{if(!setTvDisplay({horizontal:3,top:3,bottom:3}))setMessage(tr("边距已生效，保存失败，请重试"));}}>{tr("恢复 3% 边距")}</button></>}
       {group==="语言"&&(()=>{
-        const communityInstalled = localeCatalog.installed.filter((item) => !item.builtin);
+        const communityInstalled = localeCatalog.installed.filter((item) => !item.builtin).sort(compareByEnglishName);
         const registryByLocale = new Map((localeCatalog.registry?.packs ?? []).map((pack) => [pack.locale, pack]));
         const downloadable = filterDownloadablePacks(localeCatalog.registry, localeCatalog.installed);
         const missingMeta = localeCatalog.missingSavedLocale ? getLocaleMeta(localeCatalog.missingSavedLocale) : null;
@@ -250,8 +252,8 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
               <div className="tv-source-head">
                 <span className="tv-source-name">
                   {localeCatalog.autoRecovering
-                    ? tr("正在恢复语言（{0}）…", missingMeta.label)
-                    : tr("上次使用的语言（{0}）尚未安装", missingMeta.label)}
+                    ? tr("正在恢复语言（{0}）…", formatLocaleOptionSummary(missingMeta))
+                    : tr("上次使用的语言（{0}）尚未安装", formatLocaleOptionSummary(missingMeta))}
                 </span>
               </div>
               {!localeCatalog.autoRecovering && (
@@ -290,7 +292,7 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
                       .finally(() => setLocaleBusy(false));
                   }}
                 >
-                  {item.label}
+                  {formatLocaleOptionSummary(item)}
                 </button>
               );
             })}
@@ -305,11 +307,13 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
                   const task = localeCatalog.downloads[item.code];
                   const downloading = isPackDownloading(task);
                   const hasUpdate = Boolean(regPack && item.packVersion && regPack.packVersion !== item.packVersion);
+                  const englishName = item.englishName || item.label || item.code;
                   return (
                     <div key={item.code} className={`tv-source-card${active ? " is-active" : ""}`} style={downloading || task?.phase === "error" ? { flexWrap: "wrap" } : undefined}>
                       <div className="tv-source-head">
-                        <span className="tv-source-name">{item.label}</span>
-                        {item.englishName && item.englishName !== item.label && <span className="tv-source-ver">{item.englishName}</span>}
+                        <span className="tv-source-name">{englishName}</span>
+                        {item.label && item.label.toLowerCase() !== englishName.toLowerCase() && <span className="tv-source-ver">{item.label}</span>}
+                        <span className="tv-source-ver">{item.code}</span>
                         {typeof item.coverage === "number" && item.coverage < 100 && <span className="tv-source-ver">{tr("覆盖率 {0}%", item.coverage)}</span>}
                         {active && <span className="tv-badge">{tr("使用中")}</span>}
                       </div>
@@ -402,11 +406,13 @@ export default function SettingsPage({ requestedGroup }: { requestedGroup?: { gr
                 const task = localeCatalog.downloads[pack.locale];
                 const downloading = isPackDownloading(task);
                 const sizeLabel = formatPackSize(pack.sizeBytes);
+                const englishName = pack.name || pack.nativeName || pack.locale;
                 return (
                   <div key={pack.locale} className="tv-source-card" style={downloading || task?.phase === "error" ? { flexWrap: "wrap" } : undefined}>
                     <div className="tv-source-head">
-                      <span className="tv-source-name">{pack.nativeName}</span>
-                      {pack.name && pack.name !== pack.nativeName && <span className="tv-source-ver">{pack.name}</span>}
+                      <span className="tv-source-name">{englishName}</span>
+                      {pack.nativeName && pack.nativeName.toLowerCase() !== englishName.toLowerCase() && <span className="tv-source-ver">{pack.nativeName}</span>}
+                      <span className="tv-source-ver">{pack.locale}</span>
                       {sizeLabel && <span className="tv-source-ver">{sizeLabel}</span>}
                       {pack.coverage < 100 && <span className="tv-source-ver">{tr("覆盖率 {0}%", pack.coverage)}</span>}
                       {localeCatalog.recommendedLocale === pack.locale && <span className="tv-badge">{tr("推荐")}</span>}

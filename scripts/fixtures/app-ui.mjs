@@ -34,7 +34,7 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
   const I18N_OFFICIAL_PACKS = [
     {
       locale: "zh-TW",
-      name: "Traditional Chinese",
+      name: "Chinese (Traditional)",
       nativeName: "繁體中文",
       htmlLang: "zh-Hant",
       dir: "ltr",

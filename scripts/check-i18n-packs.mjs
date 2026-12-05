@@ -240,6 +240,9 @@ export function validatePackBuffer({
       if (findSuspiciousDomains(val).size > 0) {
         errors.push(`${field} 禁止包含 URL 或域名`);
       }
+      if (field === "name" && !/^[A-Za-z][A-Za-z0-9 ()',/-]*$/.test(val.trim())) {
+        errors.push(`name 必须为以英文字母开头的英文语言名（便于 A–Z 排序与跨语言识别，如 "Japanese"、"Chinese (Traditional)"）`);
+      }
     }
   }
 

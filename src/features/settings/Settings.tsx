@@ -31,7 +31,7 @@ import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
-import { tr, useLocaleCatalog } from "../../shared/i18n";
+import { formatLocaleOptionSummary, tr, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
@@ -152,7 +152,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   const themeSummary = themePreference === "system" ? tr("跟随") : theme === "dark" ? tr("深色") : tr("浅色");
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
   const generalSummary = [themeSummary, startupTabLabel].filter(Boolean).join(" · ");
-  const languageSummary = localeCatalog.activeMeta.label;
+  const languageSummary = formatLocaleOptionSummary(localeCatalog.activeMeta);
   const playbackSummary = [
     preferHevc && tr("优先高清"),
     skipIntroSecs > 0 && tr("片头 {0}秒", skipIntroSecs),

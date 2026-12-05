@@ -156,9 +156,19 @@ html.theme-light .qlb-root:not(.is-tv) {
 }
 
 .qlb-label {
-  max-width: 148px;
+  max-width: 176px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.qlb-native-tag {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--qlb-dim);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .qlb-chevron {
@@ -418,6 +428,28 @@ html.theme-light .qlb-root:not(.is-tv) {
 
 .qlb-item:disabled {
   cursor: default;
+}
+
+.qlb-index {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--qlb-border);
+  background: var(--qlb-s3);
+  color: var(--qlb-mut);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.qlb-item.is-selected .qlb-index {
+  border-color: rgba(232, 106, 88, 0.42);
+  background: rgba(232, 106, 88, 0.16);
+  color: var(--qlb-text);
 }
 
 .qlb-item-left {

@@ -41,7 +41,7 @@ export function installTvFixture({ accepted = false, legacy, contentPreferences,
   const I18N_OFFICIAL_PACKS = [
     {
       locale: "zh-TW",
-      name: "Traditional Chinese",
+      name: "Chinese (Traditional)",
       nativeName: "繁體中文",
       htmlLang: "zh-Hant",
       dir: "ltr",

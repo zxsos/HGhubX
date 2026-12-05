@@ -12,6 +12,8 @@ import {
 import {
   downloadAndApplyLocale,
   filterDownloadablePacks,
+  formatLocaleOptionSummary,
+  getLocaleIndexLetter,
   getLocaleMeta,
   isBuiltinLocale,
   refreshLocaleRegistry,
@@ -247,19 +249,10 @@ export default function QuickLanguageBar({
     [catalog.installed],
   );
 
-  const downloadable = useMemo(() => {
-    const list = filterDownloadablePacks(catalog.registry, catalog.installed);
-    const rec = catalog.recommendedLocale;
-    return [...list].sort((a, b) => {
-      const aRec = rec && a.locale === rec ? 0 : 1;
-      const bRec = rec && b.locale === rec ? 0 : 1;
-      if (aRec !== bRec) return aRec - bRec;
-      const aOfficial = a.tier === "official" ? 0 : 1;
-      const bOfficial = b.tier === "official" ? 0 : 1;
-      if (aOfficial !== bOfficial) return aOfficial - bOfficial;
-      return a.locale.localeCompare(b.locale);
-    });
-  }, [catalog.registry, catalog.installed, catalog.recommendedLocale]);
+  const downloadable = useMemo(
+    () => filterDownloadablePacks(catalog.registry, catalog.installed),
+    [catalog.registry, catalog.installed],
+  );
 
   const activeCoverage = catalog.activeMeta.coverage;
   const showPillCoverage =
@@ -328,7 +321,13 @@ export default function QuickLanguageBar({
   const missingCode = showRestoreCue ? catalog.missingSavedLocale! : null;
   const missingTask = missingCode ? catalog.downloads[missingCode] : undefined;
   const missingBusy = Boolean(catalog.autoRecovering || isDownloadActive(missingTask));
-  const missingLabel = missingCode ? getLocaleMeta(missingCode).label : "";
+  const missingLabel = missingCode ? formatLocaleOptionSummary(getLocaleMeta(missingCode)) : "";
+  const activeEnglish = catalog.activeMeta.englishName || catalog.activeMeta.label;
+  const activeNativeDistinct =
+    catalog.activeMeta.label &&
+    catalog.activeMeta.label.toLowerCase() !== activeEnglish.toLowerCase()
+      ? catalog.activeMeta.label
+      : "";
 
   const rootClass = [
     "qlb-root",
@@ -371,7 +370,8 @@ export default function QuickLanguageBar({
           }}
         >
           <IGlobe size={16} className="qlb-globe" />
-          <span className="qlb-label">{catalog.activeMeta.label}</span>
+          <span className="qlb-label">{activeEnglish}</span>
+          {activeNativeDistinct && <span className="qlb-native-tag">{activeNativeDistinct}</span>}
           {showPillCoverage && <span className="qlb-badge qlb-badge-cov">{activeCoverage}%</span>}
           {showRestoreCue && <span className="qlb-restore-dot" aria-hidden="true" />}
           <IChevronUp size={15} className={open ? "qlb-chevron is-open" : "qlb-chevron"} />
@@ -453,6 +453,12 @@ export default function QuickLanguageBar({
               const isRecommended = catalog.recommendedLocale === meta.code && !isCurrent;
               const cov = meta.coverage;
               const hasPartial = typeof cov === "number" && Number.isFinite(cov) && cov < 100;
+              const englishName = meta.englishName || meta.label || meta.code;
+              const indexLetter = getLocaleIndexLetter(englishName, meta.code);
+              const subParts = [
+                meta.label && meta.label.toLowerCase() !== englishName.toLowerCase() ? meta.label : "",
+                meta.code,
+              ].filter(Boolean);
               return (
                 <button
                   key={meta.code}
@@ -464,13 +470,14 @@ export default function QuickLanguageBar({
                   data-tv-initial={isTvSurface && isCurrent ? "" : undefined}
                   onClick={() => void handleSelectInstalled(meta)}
                 >
+                  <span className="qlb-index" aria-hidden="true">{indexLetter}</span>
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
-                      <span>{meta.label}</span>
+                      <span>{englishName}</span>
                       {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("推荐")}</span>}
                     </span>
-                    {meta.englishName && meta.englishName !== meta.label && (
-                      <span className="qlb-item-sub">{meta.englishName}</span>
+                    {subParts.length > 0 && (
+                      <span className="qlb-item-sub">{subParts.join(" · ")}</span>
                     )}
                   </span>
                   <span className="qlb-item-right">
@@ -540,8 +547,11 @@ export default function QuickLanguageBar({
               const isRecommended = catalog.recommendedLocale === pack.locale;
               const sizeText = formatPackSize(pack.sizeBytes);
               const hasPartial = Number.isFinite(pack.coverage) && pack.coverage < 100;
+              const englishName = pack.name || pack.nativeName || pack.locale;
+              const indexLetter = getLocaleIndexLetter(englishName, pack.locale);
               const subParts = [
-                pack.name && pack.name !== pack.nativeName ? pack.name : "",
+                pack.nativeName && pack.nativeName.toLowerCase() !== englishName.toLowerCase() ? pack.nativeName : "",
+                pack.locale,
                 sizeText,
               ].filter(Boolean);
 
@@ -552,14 +562,15 @@ export default function QuickLanguageBar({
                   className="qlb-item"
                   disabled={active}
                   aria-busy={active || undefined}
-                  aria-label={tr("下载 {0}", pack.nativeName)}
+                  aria-label={tr("下载 {0}", formatLocaleOptionSummary(pack))}
                   data-qlb-locale={pack.locale}
                   data-tv-focus={isTvSurface ? `qlb-pack-${pack.locale}` : undefined}
                   onClick={() => void handleDownloadAndApply(pack.locale)}
                 >
+                  <span className="qlb-index" aria-hidden="true">{indexLetter}</span>
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
-                      <span>{pack.nativeName}</span>
+                      <span>{englishName}</span>
                       {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("推荐")}</span>}
                       {hasPartial && <span className="qlb-badge qlb-badge-cov">{pack.coverage}%</span>}
                     </span>

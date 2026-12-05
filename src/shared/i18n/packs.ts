@@ -52,7 +52,7 @@ export type Dictionary = Record<string, string>;
 export const BUILTIN_META: LocaleMeta = {
   code: BUILTIN_LOCALE,
   label: "简体中文",
-  englishName: "Simplified Chinese",
+  englishName: "Chinese (Simplified)",
   htmlLang: "zh-CN",
   dir: "ltr",
   builtin: true,
@@ -65,7 +65,7 @@ export const BUILTIN_META_MAP: Readonly<Record<BuiltinLocale, LocaleMeta>> = {
   "zh-TW": {
     code: "zh-TW",
     label: "繁體中文",
-    englishName: "Traditional Chinese",
+    englishName: "Chinese (Traditional)",
     htmlLang: "zh-Hant",
     dir: "ltr",
     builtin: true,
@@ -84,9 +84,36 @@ export const BUILTIN_META_MAP: Readonly<Record<BuiltinLocale, LocaleMeta>> = {
   },
 };
 
+/** Extract an uppercase ASCII A–Z index letter from the English language name (fallback "#"). */
+export function getLocaleIndexLetter(englishName: string | undefined, code: string): string {
+  const raw = (englishName || code || "").trim();
+  const match = /[A-Za-z]/.exec(raw);
+  return match ? match[0].toUpperCase() : "#";
+}
+
+/** Sort languages alphabetically A–Z by English name, tie-breaking by BCP-47 locale code. */
+export function compareByEnglishName(
+  a: { englishName?: string; name?: string; code?: string; locale?: string },
+  b: { englishName?: string; name?: string; code?: string; locale?: string },
+): number {
+  const aName = (a.englishName || a.name || a.code || a.locale || "").trim();
+  const bName = (b.englishName || b.name || b.code || b.locale || "").trim();
+  const cmp = aName.localeCompare(bName, "en", { sensitivity: "base" });
+  if (cmp !== 0) return cmp;
+  return (a.code || a.locale || "").localeCompare(b.code || b.locale || "", "en");
+}
+
+/** Format compact display text that always includes the English identifier (e.g. "Chinese (Simplified) · 简体中文"). */
+export function formatLocaleOptionSummary(meta: { englishName?: string; name?: string; label?: string; nativeName?: string; code?: string; locale?: string }): string {
+  const english = (meta.englishName || meta.name || meta.code || meta.locale || "").trim();
+  const native = (meta.label || meta.nativeName || "").trim();
+  if (!native || native.toLowerCase() === english.toLowerCase()) return english;
+  return `${english} · ${native}`;
+}
+
 export const BUILTIN_METAS: readonly LocaleMeta[] = BUILTIN_LOCALES.map(
   (code) => BUILTIN_META_MAP[code],
-);
+).sort(compareByEnglishName);
 
 export function isBuiltinLocale(value: unknown): value is BuiltinLocale {
   return value === "zh-CN" || value === "zh-TW" || value === "en";
@@ -227,7 +254,7 @@ export function buildInstalledList(
     seen.add(item.locale);
     list.push(metaFromInstalledPack(item, regByLocale));
   }
-  return list;
+  return list.sort(compareByEnglishName);
 }
 
 export function enrichInstalledList(
@@ -249,19 +276,19 @@ export function enrichInstalledList(
       coverage: item.coverage ?? reg.coverage,
       tier: item.tier ?? reg.tier,
     };
-  });
+  }).sort(compareByEnglishName);
 }
 
-/** Remote official/community packs that are neither built-in nor already installed. */
+/** Remote official/community packs that are neither built-in nor already installed, sorted A–Z by English name. */
 export function filterDownloadablePacks(
   registry: I18nRegistrySnapshot | null,
   installed: readonly LocaleMeta[],
 ): I18nRegistryPack[] {
   if (!registry?.packs?.length) return [];
   const installedCodes = new Set(installed.map((item) => item.code));
-  return registry.packs.filter(
-    (pack) => !isBuiltinLocale(pack.locale) && !installedCodes.has(pack.locale),
-  );
+  return registry.packs
+    .filter((pack) => !isBuiltinLocale(pack.locale) && !installedCodes.has(pack.locale))
+    .sort(compareByEnglishName);
 }
 
 export function resolveLocaleMeta(

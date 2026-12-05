@@ -2,7 +2,7 @@
 
 > 简体中文指南：[README.md](README.md)
 
-HGhubX bundles only Simplified Chinese (`zh-CN`) as its source language. All other UI locales are stored as standalone JSON packs under [`i18n/packs/`](packs/), reviewed and merged via Pull Request, and automatically published by official workflows so users can download and verify them inside the app.
+HGhubX bundles Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), and English (`en`) out of the box—using [`i18n/packs/zh-TW.json`](packs/zh-TW.json) and [`i18n/packs/en.json`](packs/en.json) as the single source of truth. Additional community UI locales live as standalone JSON packs under [`i18n/packs/`](packs/), are reviewed and merged via Pull Request, and are automatically published by official workflows so users can download and verify them inside the app.
 
 **HGhubX intentionally does not support third-party local or external URL pack imports.** Only language packs reviewed and merged into this repository are offered for download.
 
@@ -38,6 +38,7 @@ HGhubX bundles only Simplified Chinese (`zh-CN`) as its source language. All oth
    - Do not introduce URLs, domains, HTML/script snippets, or control/BiDi spoofing characters absent from the source key.
    - Strings mentioning `HGhubX` or `PolyForm Noncommercial 1.0.0` must preserve those identifiers verbatim.
    - New packs require at least `30%` coverage; untranslated keys should simply be omitted (the app falls back to `zh-CN` automatically). Unknown keys not present in `src/` are rejected.
+   - `name` must be an ASCII English language name starting with a Latin letter (e.g. `Chinese (Traditional)`, `Japanese`, `Thai`) for cross-language identification and A–Z sorting.
    - `dir` currently accepts `"ltr"` only.
 
 ---

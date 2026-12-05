@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BUILTIN_METAS,
+  compareByEnglishName,
   downloadAndApplyLocale,
   filterDownloadablePacks,
+  formatLocaleOptionSummary,
+  getLocaleIndexLetter,
   getLocaleMeta,
   refreshLocaleRegistry,
   removeLocalePack,
@@ -14,7 +17,7 @@ import {
 import { formatPackSize } from "../../shared/i18n/packs";
 import { useStore } from "../../shared/model/store";
 import { ICheck, IRefresh } from "../../shared/ui/icons";
-import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
+import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import "./language-settings.css";
 
@@ -40,28 +43,18 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
     if (open) void refreshLocaleRegistry();
   }, [open]);
 
-  const builtinActiveIndex = BUILTIN_METAS.findIndex((item) => item.code === catalog.locale);
   const communityInstalled = useMemo(
-    () => catalog.installed.filter((item) => !item.builtin),
+    () => catalog.installed.filter((item) => !item.builtin).sort(compareByEnglishName),
     [catalog.installed],
   );
   const registryByLocale = useMemo(
     () => new Map((catalog.registry?.packs ?? []).map((pack) => [pack.locale, pack])),
     [catalog.registry],
   );
-  const downloadable = useMemo(() => {
-    const list = filterDownloadablePacks(catalog.registry, catalog.installed);
-    const rec = catalog.recommendedLocale;
-    return [...list].sort((a, b) => {
-      const aRec = rec && a.locale === rec ? 0 : 1;
-      const bRec = rec && b.locale === rec ? 0 : 1;
-      if (aRec !== bRec) return aRec - bRec;
-      const aOff = a.tier === "official" ? 0 : 1;
-      const bOff = b.tier === "official" ? 0 : 1;
-      if (aOff !== bOff) return aOff - bOff;
-      return a.locale.localeCompare(b.locale);
-    });
-  }, [catalog.registry, catalog.installed, catalog.recommendedLocale]);
+  const downloadable = useMemo(
+    () => filterDownloadablePacks(catalog.registry, catalog.installed),
+    [catalog.registry, catalog.installed],
+  );
 
   const handleSwitch = async (code: string) => {
     if (busyLocale !== null) return;
@@ -106,8 +99,8 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
         <div className="hg-lang-recovery" role="status">
           <span>
             {catalog.autoRecovering
-              ? tr("正在恢复语言（{0}）…", missingMeta.label)
-              : tr("上次使用的语言（{0}）尚未安装", missingMeta.label)}
+              ? tr("正在恢复语言（{0}）…", formatLocaleOptionSummary(missingMeta))
+              : tr("上次使用的语言（{0}）尚未安装", formatLocaleOptionSummary(missingMeta))}
           </span>
           {!catalog.autoRecovering && (
             <Button
@@ -123,28 +116,49 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
 
       <div className="hg-lang-block">
         <div className="hg-lang-group-label">{tr("内置语言")}</div>
-        <SegmentedControl
-          className="ios-language-picker hg-lang-builtin-seg"
-          activeIndex={builtinActiveIndex}
-          aria-label={tr("内置语言")}
-        >
+        <div className="hg-lang-list" role="list" aria-label={tr("内置语言")}>
           {BUILTIN_METAS.map((item) => {
             const active = catalog.locale === item.code;
+            const recommended = catalog.recommendedLocale === item.code && !active;
+            const indexLetter = getLocaleIndexLetter(item.englishName, item.code);
+            const subParts = [
+              item.label && item.label.toLowerCase() !== item.englishName.toLowerCase() ? item.label : "",
+              item.code,
+            ].filter(Boolean);
             return (
-              <Button
-                key={item.code}
-                type="button"
-                data-locale={item.code}
-                data-locale-state="builtin"
-                aria-pressed={active}
-                disabled={busyLocale !== null}
-                onClick={() => void handleSwitch(item.code)}
-              >
-                {item.label}
-              </Button>
+              <div key={item.code} role="listitem" className={`hg-lang-item${active ? " is-active" : ""}`}>
+                <div className="hg-lang-row">
+                  <Button
+                    type="button"
+                    className="hg-lang-main"
+                    data-locale={item.code}
+                    data-locale-state="builtin"
+                    aria-pressed={active}
+                    disabled={busyLocale !== null}
+                    onClick={() => void handleSwitch(item.code)}
+                  >
+                    <span className="hg-lang-index" aria-hidden="true">{indexLetter}</span>
+                    <span className="hg-lang-info">
+                      <span className="hg-lang-name-row">
+                        <span className="hg-lang-native">{item.englishName}</span>
+                        {recommended && <span className="hg-lang-badge is-rec">{tr("推荐")}</span>}
+                      </span>
+                      {subParts.length > 0 && <span className="hg-lang-sub">{subParts.join(" · ")}</span>}
+                    </span>
+                    <span className="hg-lang-status">
+                      {active && (
+                        <span className="hg-lang-active-mark">
+                          <ICheck size={15} />
+                          <span>{tr("使用中")}</span>
+                        </span>
+                      )}
+                    </span>
+                  </Button>
+                </div>
+              </div>
             );
           })}
-        </SegmentedControl>
+        </div>
       </div>
 
       {communityInstalled.length > 0 && (
@@ -161,8 +175,11 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                 item.packVersion &&
                 regPack.packVersion !== item.packVersion,
               );
+              const englishName = item.englishName || item.label || item.code;
+              const indexLetter = getLocaleIndexLetter(englishName, item.code);
               const subParts = [
-                item.englishName && item.englishName !== item.label ? item.englishName : "",
+                item.label && item.label.toLowerCase() !== englishName.toLowerCase() ? item.label : "",
+                item.code,
                 formatPackSize(item.sizeBytes),
               ].filter(Boolean);
 
@@ -178,9 +195,10 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                       disabled={busyLocale !== null || downloading}
                       onClick={() => void handleSwitch(item.code)}
                     >
+                      <span className="hg-lang-index" aria-hidden="true">{indexLetter}</span>
                       <span className="hg-lang-info">
                         <span className="hg-lang-name-row">
-                          <span className="hg-lang-native">{item.label}</span>
+                          <span className="hg-lang-native">{englishName}</span>
                           {typeof item.coverage === "number" && item.coverage < 100 && (
                             <span className="hg-lang-badge">{tr("覆盖率 {0}%", item.coverage)}</span>
                           )}
@@ -201,7 +219,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                         type="button"
                         className="hg-lang-act"
                         data-locale-update={item.code}
-                        aria-label={tr("更新 {0}", item.label)}
+                        aria-label={tr("更新 {0}", formatLocaleOptionSummary(item))}
                         disabled={busyLocale !== null || downloading}
                         onClick={() => void handleDownload(item.code)}
                       >
@@ -212,7 +230,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                       type="button"
                       className="hg-lang-remove"
                       data-locale-remove={item.code}
-                      aria-label={tr("移除 {0}", item.label)}
+                      aria-label={tr("移除 {0}", formatLocaleOptionSummary(item))}
                       disabled={busyLocale !== null || downloading}
                       onClick={() => void handleRemove(item.code)}
                     >
@@ -286,8 +304,11 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
               const task = catalog.downloads[pack.locale];
               const downloading = isDownloadingTask(task);
               const recommended = catalog.recommendedLocale === pack.locale;
+              const englishName = pack.name || pack.nativeName || pack.locale;
+              const indexLetter = getLocaleIndexLetter(englishName, pack.locale);
               const subParts = [
-                pack.name && pack.name !== pack.nativeName ? pack.name : "",
+                pack.nativeName && pack.nativeName.toLowerCase() !== englishName.toLowerCase() ? pack.nativeName : "",
+                pack.locale,
                 formatPackSize(pack.sizeBytes),
               ].filter(Boolean);
 
@@ -299,13 +320,14 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                       className="hg-lang-main"
                       data-locale={pack.locale}
                       data-locale-state="downloadable"
-                      aria-label={tr("下载 {0}", pack.nativeName)}
+                      aria-label={tr("下载 {0}", formatLocaleOptionSummary(pack))}
                       disabled={downloading}
                       onClick={() => void handleDownload(pack.locale)}
                     >
+                      <span className="hg-lang-index" aria-hidden="true">{indexLetter}</span>
                       <span className="hg-lang-info">
                         <span className="hg-lang-name-row">
-                          <span className="hg-lang-native">{pack.nativeName}</span>
+                          <span className="hg-lang-native">{englishName}</span>
                           {recommended && <span className="hg-lang-badge is-rec">{tr("推荐")}</span>}
                           {pack.coverage < 100 && (
                             <span className="hg-lang-badge">{tr("覆盖率 {0}%", pack.coverage)}</span>
