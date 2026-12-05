@@ -172,7 +172,7 @@
 - 「OLED 防烧屏」（[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx)，默认关闭）：保留静态
   界面位移与待机暗屏；暂停／静止时，标准版在无操作 3 分钟后、TV 版在 2 分钟后开启暗屏遮罩（TV 版文案使用 `tv.pressAnyKeyToWake`）。
   TV 版位移通过 [`src/tv/tv.css`](../../src/tv/tv.css) 的 `transform: translate3d(var(--oled-shift-x, 0px), var(--oled-shift-y, 0px), 0)` 作用于 `.tv-sidebar` 与 `.tv-player-controls`（兼容 Chrome 36+，不依赖 Chrome 104+ 独立 `translate:`），在 `prefers-reduced-motion: reduce` 下跳过像素偏移与屏保文案漂移；同时经 [`src/tv/remote.ts`](../../src/tv/remote.ts) 的 `subscribeRemoteActivity` 与 `registerRemoteInterceptor` 接入统一遥控器控制器（保持每 WebView 单一键盘监听）：遥控器按键操作会重置待机计时，暗屏遮罩激活期间任意遥控器按键与原生 `app/back-button` 返回事件均在模态框、长按与页面栈之前被最先消费以唤醒画面，不透传触发下层焦点移动、确认或退出应用。
-  播放控件只由上述闲置设置淡化与隐藏，不再受防烧屏的播放淡化计时影响。TV 版播控 HUD（[`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx)、[`src/tv/player/player.css`](../../src/tv/player/player.css)、[`src/tv/preferences.ts`](../../src/tv/preferences.ts)）提供顶栏状态胶囊（倍速、`HEVC`、跳过片头片尾）、带旋钮与亮底暗晕焦点环的进度滑块、SVG 图标操作行，并与标准版对齐 `0.5×`–`3×` 倍速序列及「标准」／「高清 HEVC」画质标签。
+  播放控件只由上述闲置设置淡化与隐藏，不再受防烧屏的播放淡化计时影响。TV 版播控 HUD（[`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx)、[`src/tv/player/player.css`](../../src/tv/player/player.css)、[`src/tv/preferences.ts`](../../src/tv/preferences.ts)）提供顶栏状态胶囊（倍速、`HEVC`、跳过片头片尾）、带旋钮与亮底暗晕焦点环的进度滑块、SVG 图标操作行，并与标准版对齐 `0.5×`–`3×` 倍速序列及「标准」／「高清 HEVC」画质标签。遥控器播控契约：快进／快退沿用 `previewSeek` 预览累加并新增 750ms 停手防抖自动提交（按确认立即跳转、按返回立即取消，异常／弹窗／切集／卸载时清理计时器）；全屏隐藏 HUD 且非片尾跳过期按「下」／「上」直切下一集／上一集（长按 `repeat` 忽略防连跳，边界顶部轻提示 4 秒，按确认仍只唤出 HUD 不切换暂停），遥控器 `ChannelUp`/`ChannelDown`（`166`/`167`）与 `MediaTrackNext`/`MediaTrackPrevious` 同步触发切集与顶部飘字反馈；HUD 展开时「上」／「下」保持常规控件焦点移动。
 
 ## 约束与失败行为
 

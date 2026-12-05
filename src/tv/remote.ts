@@ -3,12 +3,13 @@ import { addPluginListener } from "@tauri-apps/api/core";
 
 export type RemoteDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9";
 export type RemoteKey = "up" | "down" | "left" | "right" | "confirm" | "back" | "menu" | "playPause" | "play" | "pause" | "next" | "previous" | RemoteDigit;
-type Scope = { id: string; priority?: number; onKey: (key: RemoteKey) => boolean | void };
+export type RemoteKeyMeta = { repeat?: boolean };
+type Scope = { id: string; priority?: number; onKey: (key: RemoteKey, meta?: RemoteKeyMeta) => boolean | void };
 type RemoteInterceptor = (key: RemoteKey | "tab" | "other") => boolean;
 const scopes: Scope[] = [];
 const activityListeners = new Set<() => void>();
 const interceptors: RemoteInterceptor[] = [];
-let installed = false, lastBack = -Infinity;
+let installed = false, lastBack = -Infinity, lastContentLeftAt = -Infinity;
 function notifyActivity() {
   for (const listener of [...activityListeners]) {
     try { listener(); } catch { /* ignore */ }
@@ -104,13 +105,13 @@ export function focusElement(element?: HTMLElement | null) {
 export function registerRemoteScope(scope: Scope) { scopes.push(scope); return () => { const index = scopes.indexOf(scope); if (index >= 0) scopes.splice(index, 1); }; }
 export function useRemoteScope(scope: Scope) {
   const ref = useRef(scope); ref.current = scope;
-  useLayoutEffect(() => registerRemoteScope({ id: scope.id, priority: scope.priority, onKey: key => ref.current.onKey(key) }), [scope.id, scope.priority]);
+  useLayoutEffect(() => registerRemoteScope({ id: scope.id, priority: scope.priority, onKey: (key, meta) => ref.current.onKey(key, meta) }), [scope.id, scope.priority]);
 }
 export const registerStartupBack = (handler: () => void) => registerRemoteScope({ id: "startup", priority: 1000, onKey: key => { if (key === "back") { handler(); return true; } } });
 
 // Explicit region/grid coordinates decide within rows; geometry is used only to
 // choose between regions, never to reorder cards in a row or a five-column grid.
-function navigate(key: RemoteKey) {
+function navigate(key: RemoteKey, meta?: RemoteKeyMeta) {
   const root = surface(), all = focusables(root);
   let active = document.activeElement as HTMLElement;
   if (!all.includes(active)) { focusElement(all[0]); return; }
@@ -168,17 +169,27 @@ function navigate(key: RemoteKey) {
       }
     }
   }
-  if (target >= 0) { focusElement(peers[target]); return; }
+  if (target >= 0) {
+    if (key === "left" && !active.closest("nav")) lastContentLeftAt = performance.now();
+    focusElement(peers[target]);
+    return;
+  }
   const a = active.getBoundingClientRect(), ax = (a.left + a.right) / 2, ay = (a.top + a.bottom) / 2;
   const horizontal = key === "left" || key === "right", sign = key === "left" || key === "up" ? -1 : 1;
-  const candidates = all.filter(item => item !== active && (!region || item.closest('[data-tv-region]') !== region)).map(item => {
+  // Prevent held/rapid Left presses at a row's leading edge from spilling straight into the sidebar <nav>.
+  const blockNavLeft = key === "left" && !active.closest("nav") && (Boolean(meta?.repeat) || performance.now() - lastContentLeftAt < 260);
+  const candidates = all.filter(item => item !== active && (!region || item.closest('[data-tv-region]') !== region) && (!blockNavLeft || !item.closest("nav"))).map(item => {
     const b = item.getBoundingClientRect(), dx = (b.left + b.right) / 2 - ax, dy = (b.top + b.bottom) / 2 - ay;
     const forward = (horizontal ? dx : dy) * sign, across = Math.abs(horizontal ? dy : dx);
     return { item, forward, score: forward + across * 3 };
   }).filter(item => item.forward > 2).sort((a, b) => a.score - b.score);
-  focusElement(candidates[0]?.item);
+  const chosen = candidates[0]?.item;
+  if (chosen && key === "left" && !active.closest("nav") && !chosen.closest("nav")) {
+    lastContentLeftAt = performance.now();
+  }
+  focusElement(chosen);
 }
-function dispatch(key: RemoteKey) {
+function dispatch(key: RemoteKey, meta?: RemoteKeyMeta) {
   if (key === "back") {
     const now = performance.now(), duplicate = now-lastBack<180;
     // A trailing gate suppresses a continuous native callback burst rather
@@ -196,14 +207,14 @@ function dispatch(key: RemoteKey) {
   const eligible = modal ? scopes.filter(scope => scope.id === modal || scope.id === "startup") : scopes;
   const ordered = eligible.map((scope,index)=>({scope,index})).sort((a,b)=>(b.scope.priority||0)-(a.scope.priority||0)||b.index-a.index);
   for (const {scope} of ordered) {
-    if (scope.onKey(key) === true) return;
+    if (scope.onKey(key, meta) === true) return;
   }
-  navigate(key);
+  navigate(key, meta);
 }
 const CONFIRM_LONG_PRESS_MS = 500;
-const keys: Record<string, RemoteKey> = { ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", " ":"confirm", Escape:"back", Backspace:"back", BrowserBack:"back", GoBack:"back", ContextMenu:"menu", F2:"menu", MediaPlayPause:"playPause", MediaPlay:"play", MediaPause:"pause", MediaTrackNext:"next", MediaTrackPrevious:"previous", "0":"0", "1":"1", "2":"2", "3":"3", "4":"4", "5":"5", "6":"6", "7":"7", "8":"8", "9":"9" };
+const keys: Record<string, RemoteKey> = { ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right", Enter:"confirm", " ":"confirm", Escape:"back", Backspace:"back", BrowserBack:"back", GoBack:"back", ContextMenu:"menu", F2:"menu", MediaPlayPause:"playPause", MediaPlay:"play", MediaPause:"pause", MediaTrackNext:"next", MediaTrackPrevious:"previous", ChannelUp:"next", ChannelDown:"previous", "0":"0", "1":"1", "2":"2", "3":"3", "4":"4", "5":"5", "6":"6", "7":"7", "8":"8", "9":"9" };
 const keyCodeDigit = (code: number): RemoteDigit | undefined => (code >= 48 && code <= 57 ? String(code - 48) as RemoteDigit : code >= 96 && code <= 105 ? String(code - 96) as RemoteDigit : undefined);
-const eventKey = (event: KeyboardEvent) => keys[event.key] || keyCodeDigit(event.keyCode) || ({ 23:"confirm", 4:"back", 461:"back", 82:"menu", 179:"playPause" } as Record<number, RemoteKey>)[event.keyCode];
+const eventKey = (event: KeyboardEvent) => keys[event.key] || keyCodeDigit(event.keyCode) || ({ 23:"confirm", 4:"back", 461:"back", 82:"menu", 166:"next", 167:"previous", 179:"playPause" } as Record<number, RemoteKey>)[event.keyCode];
 /** Exactly one keyboard listener and one native back subscription per WebView. */
 export function installRemoteController() {
   if (installed) return; installed = true;
@@ -262,7 +273,7 @@ export function installRemoteController() {
         return;
       }
     }
-    dispatch(key);
+    dispatch(key, { repeat: event.repeat });
   }, true);
   window.addEventListener("keyup", event => {
     const key = eventKey(event);
@@ -384,6 +395,31 @@ function applyPendingRestore(): boolean {
   for (const scroll of saved.scroll) { const el = Array.from(root.querySelectorAll<HTMLElement>('[data-tv-scroll-id]')).find(e => visible(e) && e.dataset.tvScrollId === scroll.id); if (el) { el.scrollTop = scroll.top; el.scrollLeft = scroll.left; } }
   pendingRestore = undefined;
   focusElement(target);
+  return true;
+}
+export function focusContent(page: string): boolean {
+  const root = surface();
+  const nonNav = focusables(root).filter(el => !el.closest("nav"));
+  if (!nonNav.length) return false;
+  pendingRestore = undefined;
+  restoration++;
+  const saved = lastNonNavByPage.get(page) ?? memories.get(page);
+  let target: HTMLElement | undefined;
+  if (saved) {
+    const exact = nonNav.find(
+      el => el.dataset.tvFocus === saved.id && (!saved.region || el.closest<HTMLElement>('[data-tv-region]')?.dataset.tvRegion === saved.region),
+    );
+    if (exact) {
+      target = exact;
+    } else if (saved.region) {
+      const region = Array.from(root.querySelectorAll<HTMLElement>('[data-tv-region]')).find(
+        el => visible(el) && !el.closest("nav") && el.dataset.tvRegion === saved.region,
+      );
+      const peers = region ? focusables(region).filter(el => !el.closest("nav")) : [];
+      if (peers.length) target = peers[Math.min(Math.max(saved.index, 0), peers.length - 1)];
+    }
+  }
+  focusElement(target || nonNav.find(el => el.hasAttribute("data-tv-initial")) || nonNav[0]);
   return true;
 }
 let restoration = 0;

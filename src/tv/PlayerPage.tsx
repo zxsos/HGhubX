@@ -39,6 +39,7 @@ type Prepared = { request: string; content: TvContent; parts: TvPart[]; streams:
 type Clock = { key: string; content: TvContent; part: string; seconds: number; duration: number; ready: boolean };
 
 const PLAYER_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
+const SEEK_AUTO_COMMIT_MS = 750;
 const finiteSeconds = (value: number | undefined) => Number.isFinite(value) ? Math.max(0, value || 0) : 0;
 
 function cleanFailure(cause: unknown, fallback: string): string {
@@ -162,6 +163,14 @@ export default function PlayerPage({
   const clock = useRef<Clock>({ key, content, part: initialPart, seconds: finiteSeconds(resumeSeconds), duration: 0, ready: false });
   const controlsRef = useRef(controls); controlsRef.current = controls;
   const outroCountdownRef = useRef(outroCountdown); outroCountdownRef.current = outroCountdown;
+  const seekRef = useRef<number | null>(seek); seekRef.current = seek;
+  const seekTimerRef = useRef<number>(0);
+  const clearSeekTimer = () => {
+    if (seekTimerRef.current) {
+      window.clearTimeout(seekTimerRef.current);
+      seekTimerRef.current = 0;
+    }
+  };
   const lastSaved = useRef(0);
   const prefetched = useRef(new Map<string, { streams: TvStreams; at: number }>());
   const preheated = useRef(new Set<string>());
@@ -213,7 +222,7 @@ export default function PlayerPage({
     };
     const pagehide = () => persistRef.current();
     const sourceChanged = () => {
-      cancelPreheat(); persistRef.current(); transportEpoch.current++; pendingNotice.current = ""; setPrepared(null); setDenied(null);
+      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(); transportEpoch.current++; pendingNotice.current = ""; setPrepared(null); setDenied(null);
       setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setModal(null); setSeek(null); setControls(true);
     };
     document.addEventListener("visibilitychange", visibility);
@@ -223,7 +232,7 @@ export default function PlayerPage({
     window.addEventListener("hg:source-changed", sourceChanged);
     const timer = window.setInterval(() => { if (!document.hidden) persistRef.current(); }, 5000);
     return () => {
-      cancelPreheat(); persistRef.current(); mounted.current = false;
+      cancelPreheat(); clearSeekTimer(); persistRef.current(); mounted.current = false;
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", pagehide);
       window.removeEventListener("hg:line-changed", sourceChanged);
@@ -237,6 +246,7 @@ export default function PlayerPage({
     let alive = true;
     const transport = transportEpoch.current;
     const current = () => alive && mounted.current && latest.current.request === request && transport === transportEpoch.current;
+    clearSeekTimer(); seekRef.current = null;
     setError(""); setFallbackNotice(pendingNotice.current); pendingNotice.current = ""; setOutroCountdown(null); setWaiting(true); setPlaying(false); setSeek(null); setModal(null); setControls(true);
     persistRef.current();
     if (clock.current.key !== key || clock.current.part !== part) {
@@ -337,40 +347,68 @@ export default function PlayerPage({
     return () => window.cancelAnimationFrame(frame);
   }, [outroActive, controls, modal, blocked]);
 
+  useEffect(() => {
+    if (error || blocked || modal) clearSeekTimer();
+  }, [error, blocked, modal]);
+
   const changePart = (next: string) => {
     if (!loaded?.parts.some(candidate => candidate.id === next) || next === part) return;
+    clearSeekTimer();
+    seekRef.current = null;
     persist(); wanted.current = true; setPart(next); setModal(null); setSeek(null); interact();
     latest.current.onPartChange?.(next);
   };
-  const stepPart = (delta: number) => {
-    if (!loaded) return;
+  const stepPart = (delta: number, showBoundaryNotice = false) => {
+    if (!loaded || !loaded.parts.length) return;
     const index = loaded.parts.findIndex(candidate => candidate.id === part);
+    if (index < 0) return;
     const target = loaded.parts[index + delta];
-    if (target) changePart(target.id);
+    if (target) {
+      pendingNotice.current = tr("tv.switchedToPart", target.label);
+      changePart(target.id);
+    } else if (showBoundaryNotice) {
+      setFallbackNotice(
+        delta > 0
+          ? (content.kind === "post" ? tr("tv.alreadyLastSegment") : tr("tv.alreadyLastPart"))
+          : (content.kind === "post" ? tr("tv.alreadyFirstSegment") : tr("tv.alreadyFirstPart")),
+      );
+    }
   };
-  const exit = () => { persist(); wanted.current = false; video.current?.pause(); latest.current.onBack(); };
+  const exit = () => { clearSeekTimer(); persist(); wanted.current = false; video.current?.pause(); latest.current.onBack(); };
   const pause = () => { wanted.current = false; video.current?.pause(); setPlaying(false); interact(); persist(); };
   const play = () => {
     if (session && endedSession.current === session) { replay(); return; }
     wanted.current = true; video.current?.play(); interact();
   };
   const toggle = () => { if (playing || wanted.current && waiting) pause(); else play(); };
+  const commitSeek = () => {
+    clearSeekTimer();
+    const target = seekRef.current;
+    if (target === null) return;
+    try {
+      video.current?.seek(target, "tv_remote");
+      if (skipOutroSecs > 0 && duration > 0) {
+        if (target >= duration - skipOutroSecs) outroSkippedSession.current = session;
+        else if (target < duration - skipOutroSecs - 1 && outroSkippedSession.current === session) outroSkippedSession.current = "";
+      }
+      clock.current.seconds = target; seekRef.current = null; setTime(target); setSeek(null); persist(); interact();
+    } catch { setError(tr("tv.seekFailedPleaseRetry")); }
+  };
+  const commitSeekRef = useRef(commitSeek); commitSeekRef.current = commitSeek;
   const previewSeek = (delta: number) => {
     interact();
     if (!duration || !loaded || blocked) return;
     setSeekHintDismissed(false);
-    setSeek(previous => Math.max(0, Math.min(Math.max(0, duration - .15), (previous ?? clock.current.seconds) + delta)));
-  };
-  const commitSeek = () => {
-    if (seek === null) return;
-    try {
-      video.current?.seek(seek, "tv_remote");
-      if (skipOutroSecs > 0 && duration > 0) {
-        if (seek >= duration - skipOutroSecs) outroSkippedSession.current = session;
-        else if (seek < duration - skipOutroSecs - 1 && outroSkippedSession.current === session) outroSkippedSession.current = "";
+    const next = Math.max(0, Math.min(Math.max(0, duration - .15), (seekRef.current ?? clock.current.seconds) + delta));
+    seekRef.current = next;
+    setSeek(next);
+    clearSeekTimer();
+    seekTimerRef.current = window.setTimeout(() => {
+      seekTimerRef.current = 0;
+      if (mounted.current && seekRef.current !== null) {
+        commitSeekRef.current();
       }
-      clock.current.seconds = seek; setTime(seek); setSeek(null); persist(); interact();
-    } catch { setError(tr("tv.seekFailedPleaseRetry")); }
+    }, SEEK_AUTO_COMMIT_MS);
   };
   const retryPlayback = () => { persist(); setAttempt(value => value + 1); interact(); };
   const replay = () => {
@@ -452,10 +490,10 @@ export default function PlayerPage({
   useRemoteScope({
     id: `player:${key}`,
     priority: 60,
-    onKey: remote => {
+    onKey: (remote, meta) => {
       if (remote === "back") {
         if (outroCountdown !== null && !modal) { setOutroCountdown(null); interact(); }
-        else if (seek !== null) { setSeek(null); setSeekHintDismissed(true); interact(); }
+        else if (seek !== null) { clearSeekTimer(); seekRef.current = null; setSeek(null); setSeekHintDismissed(true); interact(); }
         else if (modal) setModal(null);
         else if (controls && loaded && !blocked && !error) setControls(false);
         else exit();
@@ -465,7 +503,7 @@ export default function PlayerPage({
       if (remote === "playPause") { toggle(); return true; }
       if (remote === "play") { play(); return true; }
       if (remote === "pause") { pause(); return true; }
-      if (remote === "next" || remote === "previous") { stepPart(remote === "next" ? 1 : -1); return true; }
+      if (remote === "next" || remote === "previous") { stepPart(remote === "next" ? 1 : -1, true); return true; }
       if (seek !== null) {
         if (remote === "left" || remote === "right") previewSeek(remote === "left" ? -10 : 10);
         else if (remote === "confirm") commitSeek();
@@ -473,7 +511,12 @@ export default function PlayerPage({
       }
       if (!controls && !outroActive) {
         if (remote === "left" || remote === "right") { previewSeek(remote === "left" ? -10 : 10); return true; }
-        if (remote === "confirm" || remote === "up" || remote === "down") { showControls(); return true; }
+        if (remote === "down" || remote === "up") {
+          if (meta?.repeat) return true;
+          stepPart(remote === "down" ? 1 : -1, true);
+          return true;
+        }
+        if (remote === "confirm") { showControls(); return true; }
       }
       if ((remote === "left" || remote === "right") && document.activeElement?.getAttribute("data-tv-focus") === "player:progress") {
         previewSeek(remote === "left" ? -10 : 10); return true;
@@ -642,7 +685,7 @@ export default function PlayerPage({
                 aria-label={tr("tv.positionOfLeftRightToPreview", fmtTime(displayTime), fmtTime(duration))}
                 onFocus={() => { setProgressFocused(true); setSeekHintDismissed(false); }}
                 onBlur={() => { setProgressFocused(false); setSeekHintDismissed(false); }}
-                onClick={() => { if (seek !== null) commitSeek(); else { setSeekHintDismissed(false); setSeek(clock.current.seconds); interact(); } }}
+                onClick={() => { if (seekRef.current !== null) commitSeek(); else { setSeekHintDismissed(false); seekRef.current = clock.current.seconds; setSeek(clock.current.seconds); interact(); } }}
               >
                 <span className="tv-player-progress-track">
                   <span className="tv-player-progress-fill" style={{ width: `${percent}%` }} />

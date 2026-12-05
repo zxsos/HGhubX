@@ -9,7 +9,7 @@ import { IHome, IGrid, ISearch, IStar, ISettings, ILayers, IChevronDown, Logo } 
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { useTv } from "./TvProvider";
-import { registerRemoteInterceptor, rememberFocus, restoreFocus, subscribeRemoteActivity, useRemoteScope } from "./remote";
+import { focusContent, registerRemoteInterceptor, rememberFocus, restoreFocus, subscribeRemoteActivity, useRemoteScope } from "./remote";
 import { indexMetadata, setCatalogPaused } from "./search/catalog";
 import { saveContent } from "./library";
 import { setPlaybackPreferences, usePlaybackPreferences } from "./preferences";
@@ -127,14 +127,21 @@ export default function TvApp(){
     allowKeyboardMenu:true,
   });
   useRemoteScope({id:"app",priority:0,onKey:key=>{
-    if(key==="back"){back();return true;}
+    if(key==="back"){
+      const active=document.activeElement as HTMLElement|null;
+      if(!current&&active?.closest(".tv-sidebar")&&focusContent(page))return true;
+      back();return true;
+    }
     if(key==="menu"&&!playing&&!sourceSwitcherOpen&&sourceSwitchAvailable){
       setSourceSwitcherOpen(true);
       return true;
     }
   }});
   const open=(content:TvContent)=>{rememberFocus(page);setStack(s=>[...s,{kind:"detail",content}]);};
-  const navigate=(next:Tab)=>{rememberFocus(page);setTab(next);setVisited(v=>v.includes(next)?v:[...v,next]);setStack([]);};
+  const navigate=(next:Tab)=>{
+    if(next===tab&&stack.length===0){focusContent(page);return;}
+    rememberFocus(page);setTab(next);setVisited(v=>v.includes(next)?v:[...v,next]);setStack([]);
+  };
   const metadata=(content:TvContent)=>{void indexMetadata(tv.source,[content]).catch(()=>{});void saveContent(content).catch(()=>{});};
   const entry=current?tv.library.find(item=>item.key===contentKey(current.content)):undefined;
   const tryDemoOffline=async()=>{
@@ -169,8 +176,8 @@ export default function TvApp(){
   const installedCount=sourceState&&sourceState!=="unsupported"?sourceState.sources.length:0;
   if(!tv.ready||sourceState===null)return <main className="tv-boot-status"><h1>{tr("tv.preparingLocalLibrary")}</h1><TvStatus busy={!tv.error} error={tv.error} onRetry={tv.retry}/></main>;
   return <div className="tv-app">
-    {!playing&&<nav className="tv-sidebar" aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);const isParentActive=current?.kind==="detail"&&tab===id;const disabledNav=needsSource&&id!=="settings";const navClass=[id==="settings"?"tv-nav-settings":"",isParentActive?"is-parent-active":""].filter(Boolean).join(" ")||undefined;return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable&&!disabledNav?"true":undefined} disabled={disabledNav} className={navClass} aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText} title={id==="home"&&sourceSwitchAvailable&&!disabledNav?tr("tv.longPressOrPressMenuTo"):undefined} aria-current={!current&&tab===id&&!disabledNav?"page":undefined} {...(id==="home"&&!disabledNav?homeLongPress.bind:{})} onClick={event=>{if(disabledNav)return;if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
-    {!playing&&<div className="tv-sidebar-scrim" aria-hidden="true"/>}
+    {!current&&<nav className="tv-sidebar" aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);const disabledNav=needsSource&&id!=="settings";const navClass=id==="settings"?"tv-nav-settings":undefined;return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable&&!disabledNav?"true":undefined} disabled={disabledNav} className={navClass} aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText} title={id==="home"&&sourceSwitchAvailable&&!disabledNav?tr("tv.longPressOrPressMenuTo"):undefined} aria-current={tab===id&&!disabledNav?"page":undefined} {...(id==="home"&&!disabledNav?homeLongPress.bind:{})} onClick={event=>{if(disabledNav)return;if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
+    {!current&&<div className="tv-sidebar-scrim" aria-hidden="true"/>}
     <main className={`tv-main-area${demoActive&&!current?" is-demo-active":""}`} hidden={!!current}>
       {demoActive&&!current&&tab!=="settings"&&(
         <div className="tv-demo-banner" role="status" data-tv-region="demo-banner" data-tv-columns="1">
