@@ -97,12 +97,12 @@ body:
       description: |
         排查卡顿、播放、网络或报错时强烈建议附上日志（日志已自动脱敏）：
         1. 进入「设置 → 诊断与日志」，开启「播放诊断日志」；
-        2. 复现一次问题后，点「分享全量诊断日志」（或「复制播放诊断日志」／「网络诊断」）；
+        2. 复现一次问题后，点「导出诊断日志」（或「网络诊断」）；
         3. 将导出的 `.jsonl.txt` 文件或截图／录屏直接拖拽到此输入框上传。
 
         Logs are strongly recommended for playback, stutter, network, or error reports (sensitive data is redacted automatically):
         1. Go to **Settings → Diagnostics & Logs** and enable **Playback Diagnostic Log**;
-        2. Reproduce the issue, then tap **Share Full Diagnostic Log** (or **Copy Playback Diagnostic Log** / **Network Diagnostics**);
+        2. Reproduce the issue, then tap **Export Diagnostic Log** (or **Network Diagnostics**);
         3. Drag and drop the exported `.jsonl.txt` file, screenshots, or recordings here.
       placeholder: 可将全量诊断日志文件、截图或录屏直接拖拽到此处，或粘贴脱敏日志片段... / Drag and drop exported diagnostic logs, screenshots, or recordings here, or paste redacted log snippets...
 

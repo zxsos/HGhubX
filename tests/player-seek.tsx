@@ -85,7 +85,10 @@ if (diagnosticTest) {
     const collect = (window as typeof window & { collectPlaybackLogs?: (entries: typeof fixture.logs) => Promise<void> }).collectPlaybackLogs;
     await collect?.(entries);
   };
-  playbackLogApi.read = async () => fixture.logs.map(e => JSON.stringify(e)).join("\n");
+  playbackLogApi.exportFull = async () => {
+    const content = fixture.logs.map(e => JSON.stringify(e)).join("\n");
+    return { filename: "hghubx-logs-fixture.jsonl.txt", path: null, content, bytes: new TextEncoder().encode(content).length, lineCount: fixture.logs.length, truncated: false, nativeOpened: false };
+  };
   api.lineState = async () => ({ base: "https://fixture.invalid", default: "https://fixture.invalid", fixed: [] });
   void initPlaybackLog();
 }

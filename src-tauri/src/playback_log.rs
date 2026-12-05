@@ -15,12 +15,7 @@ use crate::logging::{
 };
 use tauri::Manager;
 
-// 导出上限：安卓 ClipboardManager.setPrimaryClip 走 Binder，单次事务约 1 MiB，
-// 整份复制可能触发 TransactionTooLargeException（issue #142）。
-// 这里把剪贴板导出裁到安全尺寸，保留环境头 + 最近的事件，并插一行 truncation 说明（仍是 JSONL）。
-const MAX_EXPORT: usize = 256 * 1024;
-const MAX_CLIPBOARD_DEBUG: usize = 64 * 1024;
-// 文件分享/导出通道不走剪贴板 Binder，按文件保留最新尾部保护上限（兼容大上限与无上限模式，防止异常大文件撑爆内存）。
+// 文件分享/导出通道按文件保留最新尾部保护上限（兼容大上限与无上限模式，防止异常大文件撑爆内存）。
 const MAX_FULL_PLAYBACK_FILE: usize = 32 * 1024 * 1024;
 const MAX_FULL_DEBUG: usize = 8 * 1024 * 1024;
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -485,13 +480,6 @@ pub fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn playback_log_read() -> Result<String, String> {
-    let log = LOG.lock().map_err(|_| "日志锁失败")?;
-    let dir = log.dir.as_ref().ok_or("日志目录尚未初始化")?;
-    export(dir)
-}
-
-#[tauri::command]
 pub async fn playback_log_export_full(
     app: tauri::AppHandle,
     reveal: Option<bool>,
@@ -825,43 +813,7 @@ fn current_line_host() -> String {
     host.split('/').next().unwrap_or(host).to_string()
 }
 
-// 纯函数：从目录组装并裁剪导出。不依赖全局 LOG，便于并行单测直接验证尺寸上限。
-fn export(dir: &Path) -> Result<String, String> {
-    let host = current_line_host();
-    let header = env_line(&host)?;
-    let (mut body, _) = read_playback_lines(dir)?;
-    body.extend(debug_lines(dir)?);
-
-    let mut text = header;
-    let total: usize = body.iter().map(|l| l.len() + 1).sum();
-    if total > MAX_EXPORT {
-        let note = json!({
-            "event": "log.truncated",
-            "data": { "total_bytes": total, "kept_bytes": MAX_EXPORT }
-        })
-        .to_string();
-        let mut used = note.len() + 1;
-        let mut start = body.len();
-        while start > 0 && used + body[start - 1].len() < MAX_EXPORT {
-            used += body[start - 1].len() + 1;
-            start -= 1;
-        }
-        text.push_str(&note);
-        text.push('\n');
-        for line in &body[start..] {
-            text.push_str(line);
-            text.push('\n');
-        }
-    } else {
-        for line in &body {
-            text.push_str(line);
-            text.push('\n');
-        }
-    }
-    Ok(text)
-}
-
-/// 纯函数：组装全量脱敏 JSONL（不受 256 KiB 剪贴板裁剪上限限制），供直接分享/文件导出使用。
+/// 纯函数：组装全量脱敏 JSONL，供文件导出与系统分享使用。
 fn export_full(dir: &Path) -> Result<(String, usize, bool), String> {
     let host = current_line_host();
     let header = env_line(&host)?;
@@ -902,13 +854,7 @@ fn export_full(dir: &Path) -> Result<(String, usize, bool), String> {
 }
 
 /// 始终在写的 debug.previous.log + debug.log 尾部，也转成同构记录（`debug.line`）。
-/// 好处：忘了先开诊断，复制出来也不是空的；而且整份导出依旧是一个 JSON 对象一行，
-/// 能直接 grep / jq，不会出现纯文本块。
-fn debug_lines(dir: &Path) -> Result<Vec<String>, String> {
-    let (lines, _) = debug_lines_bounded(dir, MAX_CLIPBOARD_DEBUG, 2000)?;
-    Ok(lines)
-}
-
+/// 整份导出保持每行一个 JSON 对象，便于 grep / jq 分析。
 fn debug_lines_bounded(
     dir: &Path,
     max_bytes: usize,
@@ -1043,7 +989,7 @@ mod tests {
         .unwrap();
         record("test.off", json!({"n": 2}));
         assert_eq!(fs::metadata(dir.join("playback.log")).unwrap().len(), size);
-        let text = playback_log_read().unwrap();
+        let (text, _, _) = export_full(&dir).unwrap();
         assert!(text.contains("web.seek.request"));
         assert!(!text.contains("test.off"));
         // 导出的就是 JSONL 本体：环境记录 + 每行事件，一行一个对象，不掺纯文本。
@@ -1103,44 +1049,6 @@ mod tests {
         log.dir = Some(dir.join("missing"));
         assert!(log.set(false).is_err());
         assert!(log.enabled);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn log_export_is_bounded_for_clipboard() {
-        let dir = std::env::temp_dir().join(format!(
-            "hghubx-playback-log-{}",
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        // 两份接近上限的日志，拼起来远超安卓 Binder 单次事务的安全尺寸（issue #142）。
-        let line = json!({
-            "ts": "2026-11-17T00:00:00Z", "pid": 1, "seq": 1,
-            "event": "web.seek.request", "data": { "blob": "x".repeat(2000) }
-        })
-        .to_string();
-        let mut big = String::new();
-        for _ in 0..900 {
-            big.push_str(&line);
-            big.push('\n');
-        }
-        assert!(big.len() <= MAX_FULL_PLAYBACK_FILE);
-        fs::write(dir.join("playback.previous.log"), &big).unwrap();
-        fs::write(dir.join("playback.log"), &big).unwrap();
-        let text = export(&dir).unwrap();
-        assert!(text.len() <= MAX_EXPORT + 4096, "导出超出剪贴板安全尺寸: {}", text.len());
-        assert!(text.contains("\"diagnostics.env\""), "环境头必须保留");
-        assert!(text.contains("\"log.truncated\""), "超限必须插裁剪说明");
-        for line in text.lines() {
-            assert!(line.starts_with('{') && line.ends_with('}'), "不是 JSONL 行: {line}");
-            serde_json::from_str::<Value>(line).expect("导出行必须可解析");
-        }
-        // 小日志不裁剪，原样导出。
-        fs::write(dir.join("playback.previous.log"), "").unwrap();
-        fs::write(dir.join("playback.log"), format!("{line}\n")).unwrap();
-        let small = export(&dir).unwrap();
-        assert!(!small.contains("\"log.truncated\""));
-        assert!(small.contains("web.seek.request"));
         fs::remove_dir_all(dir).unwrap();
     }
 

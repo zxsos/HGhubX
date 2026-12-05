@@ -3,7 +3,6 @@ import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type Hls from "hls.js";
 import type { FragBufferedData, FragLoadedData, FragLoadingData, HlsListeners } from "hls.js";
 import { N_, tr } from "../i18n";
-import { copyText } from "../lib/clipboard";
 
 let registeredHlsVersion: string | null = null;
 export function registerHlsVersion(version: string) {
@@ -55,7 +54,7 @@ export type NativeExportResult = {
   outcome: string;
   detail: string | null;
 };
-export type ShareLogResult = {
+export type ExportLogResult = {
   method: "share" | "reveal" | "download" | "saved" | "cancelled";
   filename: string;
   path: string | null;
@@ -70,7 +69,6 @@ export const playbackLogApi = {
   setLimit: (limitMb: number) => invoke<RawStatus>("playback_log_set_limit", { limitMb }),
   clear: () => invoke<{ freedBytes: number; remainingBytes: number; status: RawStatus }>("playback_log_clear"),
   write: (entries: Entry[]) => invoke<void>("playback_log_write", { entries }),
-  read: () => invoke<string>("playback_log_read"),
   exportFull: (reveal = false, title?: string) => invoke<FullLogExport>("playback_log_export_full", { reveal, title }),
   revealExport: (title?: string) => invoke<NativeExportResult | boolean>("playback_log_reveal_export", { title }),
 };
@@ -202,13 +200,6 @@ export async function clearPlaybackLog(): Promise<ClearPlaybackLogResult> {
   } finally { if (state.pending) publish({ pending: false }); }
 }
 
-export async function copyPlaybackLog() {
-  await flushPlaybackLog();
-  const text = await playbackLogApi.read();
-  if (!text) throw new Error(N_("尚无诊断日志，请开启后复现问题"));
-  await copyText(text);
-}
-
 export function formatLogSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -265,7 +256,7 @@ async function tryWebShareFile(filename: string, content: string, title: string)
   }
 }
 
-export async function sharePlaybackLog(opts: { title: string; isMobile: boolean; platform: string }): Promise<ShareLogResult> {
+export async function exportPlaybackLog(opts: { title: string; isMobile: boolean; platform: string }): Promise<ExportLogResult> {
   await flushPlaybackLog();
   const isHarmony = opts.platform === "harmony";
   const isIos = opts.platform === "ios";

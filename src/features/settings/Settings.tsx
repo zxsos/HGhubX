@@ -18,7 +18,7 @@ import { useAppUpdate } from "../../shared/model/appUpdater";
 import { UsageAgreementText } from "../../shared/ui/UsageAgreement";
 import { USAGE_AGREEMENT_VERSION } from "../../shared/storage/usageAgreement";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-import { clearPlaybackLog, copyPlaybackLog, formatLogSize, initPlaybackLog, LOG_LIMIT_TIERS, refreshPlaybackLogStatus, setPlaybackLog, setPlaybackLogLimit, sharePlaybackLog, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
+import { clearPlaybackLog, exportPlaybackLog, formatLogSize, initPlaybackLog, LOG_LIMIT_TIERS, refreshPlaybackLogStatus, setPlaybackLog, setPlaybackLogLimit, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
 import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagReport";
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
@@ -79,8 +79,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const [clearing, setClearing] = useState(false);
   const appUpdate = useAppUpdate();
   const playbackLog = usePlaybackLog();
-  const [copyingLog, setCopyingLog] = useState(false);
-  const [sharingLog, setSharingLog] = useState(false);
+  const [exportingLog, setExportingLog] = useState(false);
   const [logSavingLimit, setLogSavingLimit] = useState(false);
   const [clearLogOpen, setClearLogOpen] = useState(false);
   const [clearingLog, setClearingLog] = useState(false);
@@ -482,40 +481,27 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               <Toggle desktop label={tr("播放诊断日志")} on={playbackLog.enabled} disabled={!playbackLog.ready || playbackLog.pending}
                 onChange={(on) => { void setPlaybackLog(on).then(() => toast(on ? tr("已开启播放诊断，请复现问题") : tr("已关闭播放诊断，已有日志保留"), "ok")).catch(() => toast(tr("日志设置保存失败，请重试"), "info")); }} />
             </div>
-            <Button disabled={!playbackLog.ready || playbackLog.pending || copyingLog} onClick={async () => {
-              setCopyingLog(true);
-              try { await copyPlaybackLog(); toast(tr("播放诊断日志已复制"), "ok"); }
-              catch (e) { toast((e as Error).message ? tr((e as Error).message) : tr("复制日志失败"), "info"); }
-              finally { setCopyingLog(false); }
-            }} className="ios-settings-row text-left pressable disabled:opacity-60">
-              <span className="ios-setting-icon"><ILink size={16} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{copyingLog ? tr("正在复制…") : tr("复制播放诊断日志")}</div>
-                <div className="text-[12px] text-mut">{tr("含版本、平台、当前线路和播放失败原因")}</div>
-              </div>
-              <IChevR size={15} className="text-mut" />
-            </Button>
-            <Button disabled={!playbackLog.ready || playbackLog.pending || sharingLog} onClick={async () => {
-              setSharingLog(true);
+            <Button disabled={!playbackLog.ready || playbackLog.pending || exportingLog} onClick={async () => {
+              setExportingLog(true);
               try {
-                const res = await sharePlaybackLog({ title: tr("HGhubX 全量诊断日志"), isMobile, platform });
+                const res = await exportPlaybackLog({ title: tr("HGhubX 诊断日志"), isMobile, platform });
                 if (res.method === "cancelled") return;
                 const size = formatLogSize(res.bytes);
                 if (res.method === "share") toast(tr("已调起分享（{0}）", size), "ok");
-                else if (res.method === "reveal") toast(tr("全量日志已保存并打开位置（{0}）", size), "ok");
-                else if (res.path && !isMobile) toast(tr("全量日志已保存（{0}）：{1}", size, res.path), "ok");
-                else toast(tr("全量日志已导出（{0}）", size), "ok");
+                else if (res.method === "reveal") toast(tr("诊断日志已保存并打开位置（{0}）", size), "ok");
+                else if (res.path && !isMobile) toast(tr("诊断日志已保存（{0}）：{1}", size, res.path), "ok");
+                else toast(tr("诊断日志已导出（{0}）", size), "ok");
               } catch (e) {
-                toast((e as Error).message ? tr((e as Error).message) : tr("分享日志失败"), "info");
+                toast((e as Error).message ? tr((e as Error).message) : tr("导出日志失败"), "info");
               } finally {
-                setSharingLog(false);
+                setExportingLog(false);
                 void refreshPlaybackLogStatus();
               }
             }} className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><IShare size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{sharingLog ? tr("正在导出…") : tr("分享全量诊断日志")}</div>
-                <div className="text-[12px] text-mut">{(isMobile || platform === "harmony") ? tr("导出完整日志（含轮转与错误记录），直接调起系统分享") : tr("导出完整日志到下载目录并打开位置，不受剪贴板长度限制")}</div>
+                <div className="text-[14px] text-on">{exportingLog ? tr("正在导出…") : tr("导出诊断日志")}</div>
+                <div className="text-[12px] text-mut">{(isMobile || platform === "harmony") ? tr("导出完整日志（含轮转与错误记录），直接调起系统分享") : tr("导出完整日志到下载目录并打开位置")}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>

@@ -26,10 +26,10 @@ try {
   });
   await page.addInitScript(() => {
     const fixture = {
-      delay: 0, failDiag: false, failCopy: false, emptyLog: false, failRead: false,
+      delay: 0, failDiag: false, failCopy: false, emptyLog: false, failExport: false, failShare: false,
       failLimit: false, failClear: false,
       logEnabled: false, logLimitMb: 4, logUsedBytes: 256 * 1024,
-      limitCalls: [], clearCalls: 0,
+      limitCalls: [], clearCalls: 0, exportCalls: [],
       diagCalls: 0, nativeCopies: [], webCopies: 0, calls: [],
     };
     const logStatus = () => ({
@@ -77,10 +77,22 @@ try {
           if (fixture.failDiag) throw "fixture: diagnostic unavailable";
           return { verdict: "ok_proxy", summary: "应用 HTTP 请求已成功", host: "fixture.invalid", base: "https://fixture.invalid", dns: { count: 1 }, tcp: { ok: false, timeout: true, proxy_bypassed: true, family: "IPv6" }, http: { status: 200, proxy_configured: true }, env: { app_proxy_mode: "custom", app_proxy: "http://127.0.0.1:7897" }, runtime: { os: "linux", ver: "fixture" } };
         }
-        if (command === "playback_log_read") {
+        if (command === "playback_log_export_full") {
           await new Promise(done => setTimeout(done, 30));
-          if (fixture.failRead) throw new Error("fixture: log unavailable");
-          return fixture.emptyLog ? "" : '{"event":"fixture.playback","data":{"unicode":"诊断日志"}}\n';
+          fixture.exportCalls.push(args);
+          if (fixture.failExport) throw new Error("fixture: log unavailable");
+          const content = fixture.emptyLog ? "" : '{"event":"fixture.playback","data":{"unicode":"诊断日志"}}\n';
+          return {
+            filename: "hghubx-logs-fixture.jsonl.txt",
+            path: content ? "/private/cache/hghubx-logs-fixture.jsonl.txt" : null,
+            content,
+            bytes: new TextEncoder().encode(content).length,
+            lineCount: content ? 1 : 0,
+            truncated: false,
+            nativeOpened: !fixture.failShare,
+            nativeOutcome: fixture.failShare ? "failed" : "shared",
+            nativeError: fixture.failShare ? "" : null,
+          };
         }
         if (command === "plugin:clipboard-manager|write_text") {
           if (fixture.failCopy) throw "fixture: clipboard unavailable";
@@ -141,27 +153,30 @@ try {
   report.passed.push("Diagnostic failure is distinct from clipboard failure and never reports a successful copy");
 
   await load();
-  await page.getByRole("button").filter({ has: page.getByText("复制播放诊断日志", { exact: true }) }).click();
-  await page.waitForFunction(() => window.diagnosticCopyFixture.nativeCopies.length === 1);
-  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.nativeCopies[0]), '{"event":"fixture.playback","data":{"unicode":"诊断日志"}}\n');
-  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.webCopies), 0);
-  report.passed.push("Playback logs use the same native copy path after async reading, preserving Unicode and newlines");
+  assert.equal(await page.getByText("复制播放诊断日志", { exact: true }).count(), 0);
+  const exportButton = () => page.getByRole("button").filter({ has: page.getByText("导出诊断日志", { exact: true }) });
+  await exportButton().click();
+  await page.getByText(/已调起分享（/).waitFor();
+  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.exportCalls.length), 1);
+  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.exportCalls[0].reveal), true);
+  assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.nativeCopies.length), 0);
+  report.passed.push("Playback logs export via playback_log_export_full without the removed clipboard copy entry");
 
-  for (const failure of ["emptyLog", "failRead"]) {
+  for (const failure of ["emptyLog", "failExport"]) {
     await load();
     await page.evaluate(key => { window.diagnosticCopyFixture[key] = true; }, failure);
-    await page.getByRole("button").filter({ has: page.getByText("复制播放诊断日志", { exact: true }) }).click();
+    await exportButton().click();
     await page.getByText(failure === "emptyLog" ? "尚无诊断日志，请开启后复现问题" : "fixture: log unavailable", { exact: true }).waitFor();
-    assert.equal(await page.evaluate(() => window.diagnosticCopyFixture.nativeCopies.length), 0);
+    assert.equal(await page.getByText(/已调起分享（/).count(), 0);
   }
-  report.passed.push("Empty or unreadable logs are not copied");
+  report.passed.push("Empty or unreadable logs report an error instead of claiming a successful export");
 
   await load();
-  await page.evaluate(() => { window.diagnosticCopyFixture.failCopy = true; });
-  await page.getByRole("button").filter({ has: page.getByText("复制播放诊断日志", { exact: true }) }).click();
-  await page.getByText("复制日志失败", { exact: true }).waitFor();
-  assert.equal(await page.getByText("播放诊断日志已复制", { exact: true }).count(), 0);
-  report.passed.push("Native playback log copy failure displays failure rather than a success message");
+  await page.evaluate(() => { window.diagnosticCopyFixture.failShare = true; });
+  await exportButton().click();
+  await page.getByText("导出日志失败", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/已调起分享（/).count(), 0);
+  report.passed.push("Native playback log export failure displays failure rather than a success message");
 
   await load();
   await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }); });
