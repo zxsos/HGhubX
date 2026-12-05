@@ -32,7 +32,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
     </div>}
     <div className="video-details-scroll scroll-y">
       <div className="video-details-overview">
-        <Surface className="video-details-cover"><Img src={meta.cover} fallbacks={meta.cover_fallbacks} eager loadingIndicator alt={meta.title} /></Surface>
+        <Surface className="video-details-cover"><Img src={meta.cover} fallbacks={meta.cover_fallbacks} eager loadingIndicator alt={meta.title} adaptive /></Surface>
         <div className="video-details-copy">
           <h3 className="select-text">{meta.title}</h3>
           <div className="video-details-stats">

@@ -176,6 +176,7 @@ export default function SearchPage({ source, paused, allowVideos = true, allowPo
                         src={item.cover}
                         fallbacks={item.coverFallbacks}
                         loading="lazy"
+                        adaptive={item.kind !== "post"}
                         fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>}
                       />
                       {!!item.score && <span className="tv-score">{item.score.toFixed(1)}</span>}

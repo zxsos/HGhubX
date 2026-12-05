@@ -128,6 +128,7 @@ export function LibraryCard({
                 src={content.cover}
                 fallbacks={content.coverFallbacks}
                 loading="lazy"
+                adaptive={content.kind !== "post"}
                 fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>}
               />
             )}

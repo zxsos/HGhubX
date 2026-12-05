@@ -212,6 +212,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                   src={item.cover}
                   fallbacks={item.coverFallbacks}
                   alt={tr("tv.cover", item.title)}
+                  adaptive={content.kind !== "post"}
                   fallback={<span>{tr("tv.noCover")}</span>}
                 />
               ) : (

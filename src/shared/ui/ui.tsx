@@ -1,5 +1,5 @@
 import { Button, Image, Surface } from "./ios/controls";
-import React, { useEffect, useId, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { coverCandidates, isMobile, platform } from "../api/api";
 import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
@@ -9,6 +9,7 @@ import { useToasts } from "../model/store";
 import { Loader } from "./ios/effects";
 import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
+import { cssBackgroundUrl, getCachedWideCover, recordCoverDimensions } from "./coverFit";
 
 /* ——— 头像 ——— */
 export function Avatar({ hue = 250, icon, name, size = 40, ring = false, className = "" }: {
@@ -160,28 +161,43 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
   return host ? createPortal(content, host) : content;
 }
 
-/* ——— 图片（骨架 + 渐显，自动走本地解密协议） ——— */
-export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, onError }: {
-  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; onError?: () => void;
+/* ——— 图片（骨架 + 渐显，自动走本地解密协议；竖版壳可选按原图比例缩放 + 模糊铺底） ——— */
+export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, onError }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; adaptive?: boolean; onError?: () => void;
 }) {
   const urls = coverCandidates(src, fallbacks, raw);
   // 每个候选列表独立持有状态，避免换图后的 effect 把缓存命中的 onLoad 重置掉。
-  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} onError={onError} />;
+  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} adaptive={adaptive} onError={onError} />;
 }
 
-function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, onError }: {
-  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; onError?: () => void;
+function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, onError }: {
+  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; onError?: () => void;
 }) {
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState(false);
   const [index, setIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  const [wideByUrl, setWideByUrl] = useState<Record<string, boolean>>({});
+  const imgRef = useRef<HTMLImageElement>(null);
   const url = urls[index] ?? "";
   const isLast = index >= urls.length - 1;
   const maxRetries = !raw && isLast ? (urls.length > 1 ? 1 : 2) : 0;
   /* 封面走本地解密代理，网络抖动会偶发失败：主地址失败时依次切换备选地址，无更多备选后按上限重试再落到占位。
      代理入口只读 `u`，多余查询参数会被忽略，用它做重试的缓存戳。 */
   const retryUrl = !url || raw || attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}r=${attempt}`;
+  const isWide = adaptive && !err && Boolean(url) && (wideByUrl[url] ?? getCachedWideCover(url) ?? false);
+  const syncLoaded = (img: HTMLImageElement) => {
+    if (adaptive && url && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const wide = recordCoverDimensions(url, img.naturalWidth, img.naturalHeight);
+      setWideByUrl((prev) => (prev[url] === wide ? prev : { ...prev, [url]: wide }));
+    }
+    setOk(true);
+    setErr(false);
+  };
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) syncLoaded(img);
+  }, [retryUrl, adaptive]);
   const handleError = () => {
     if (!isLast) { setIndex(index + 1); setAttempt(0); return; }
     if (attempt < maxRetries) { setAttempt(attempt + 1); return; }
@@ -191,14 +207,15 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
     }
   };
   return (
-    <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame">
+    <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame" data-cover-fit={isWide ? "contain" : "cover"}>
       {!ok && !err && <div className="absolute inset-0 shimmer" />}
       {loadingIndicator && !ok && <div className="absolute inset-0 grid place-items-center"><Loader label={tr("shared.loadingCover")} /></div>}
       {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || tr("shared.coverUnavailable")}>HG</div>}
-      {url && <Image src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"} fetchPriority={fetchPriority}
-        onLoad={() => { setOk(true); setErr(false); }}
+      {isWide && ok && url && <span className="ios-image-backdrop" aria-hidden="true" style={{ backgroundImage: cssBackgroundUrl(retryUrl) }} />}
+      {url && <Image ref={imgRef} src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"} fetchPriority={fetchPriority}
+        onLoad={(event) => syncLoaded(event.currentTarget)}
         onError={handleError}
-        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${ok ? "opacity-100" : "opacity-0"}`} draggable={false} />}
+        className={`ios-image-fg transition-opacity duration-300 ${ok ? "opacity-100" : "opacity-0"}`} draggable={false} />}
     </div>
   );
 }

@@ -1417,6 +1417,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     fallbacks={continueWatching.detail?.cover_fallbacks}
                     alt=""
                     eager
+                    adaptive
                     onError={() => handleContinueCoverError(continueWatching.row.id, continueCover, continueCoverKey)}
                   />
                   <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">

@@ -2,31 +2,69 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { coverCandidates } from "../shared/api/api";
 import { tr } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
+import { cssBackgroundUrl, getCachedWideCover, recordCoverDimensions } from "../shared/ui/coverFit";
 import { contentKey, type TvContent } from "./model";
 import { focusElement, focusables, useRemoteScope } from "./remote";
 
-function TvCoverImageLoad({ urls, alt, loading, fallback }: {
-  urls: string[]; alt: string; loading?: "lazy" | "eager"; fallback?: ReactNode;
+function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
+  urls: string[]; alt: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive: boolean;
 }) {
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [loadedUrl, setLoadedUrl] = useState("");
+  const [wideByUrl, setWideByUrl] = useState<Record<string, boolean>>({});
+  const imgRef = useRef<HTMLImageElement>(null);
   const url = urls[index] ?? "";
+  const loaded = Boolean(url) && loadedUrl === url;
+  const isWide = adaptive && !failed && Boolean(url) && (wideByUrl[url] ?? getCachedWideCover(url) ?? false);
+  const syncLoaded = (img: HTMLImageElement) => {
+    if (!url) return;
+    if (adaptive && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const wide = recordCoverDimensions(url, img.naturalWidth, img.naturalHeight);
+      setWideByUrl((prev) => (prev[url] === wide ? prev : { ...prev, [url]: wide }));
+    }
+    setLoadedUrl(url);
+  };
+  useEffect(() => {
+    if (!adaptive || !url || failed) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) syncLoaded(img);
+  }, [url, adaptive, failed]);
+  const handleError = () => {
+    if (index < urls.length - 1) setIndex(index + 1);
+    else setFailed(true);
+  };
   if (!url || failed) return <>{fallback ?? null}</>;
+  if (!adaptive) {
+    return <img src={url} alt={alt} loading={loading} decoding="async" onError={handleError} />;
+  }
   return (
-    <img src={url} alt={alt} loading={loading} decoding="async" onError={() => {
-      if (index < urls.length - 1) setIndex(index + 1);
-      else setFailed(true);
-    }} />
+    <span className="tv-cover-frame" data-cover-fit={isWide ? "contain" : "cover"}>
+      {isWide && loaded && (
+        <span className="tv-cover-backdrop" aria-hidden="true" style={{ backgroundImage: cssBackgroundUrl(url) }} />
+      )}
+      <img
+        ref={imgRef}
+        className="tv-cover-fg"
+        src={url}
+        alt={alt}
+        loading={loading}
+        decoding="async"
+        draggable={false}
+        onLoad={(event) => syncLoaded(event.currentTarget)}
+        onError={handleError}
+      />
+    </span>
   );
 }
 
 /** 渲染 TV 端封面，主地址加载失败时按顺序尝试源声明的备选封面。 */
-export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback }: {
-  src: string; fallbacks?: readonly string[]; alt?: string; loading?: "lazy" | "eager"; fallback?: ReactNode;
+export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback, adaptive = false }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive?: boolean;
 }) {
   const urls = coverCandidates(src, fallbacks);
   if (!urls.length) return <>{fallback ?? null}</>;
-  return <TvCoverImageLoad key={urls.join("\n")} urls={urls} alt={alt} loading={loading} fallback={fallback} />;
+  return <TvCoverImageLoad key={urls.join("\n")} urls={urls} alt={alt} loading={loading} fallback={fallback} adaptive={adaptive} />;
 }
 
 export function TvCard({
@@ -66,6 +104,7 @@ export function TvCard({
             src={content.cover}
             fallbacks={content.coverFallbacks}
             loading="lazy"
+            adaptive={content.kind !== "post"}
             fallback={<span className="tv-neutral">{tr("tv.noCover")}</span>}
           />
         )}
