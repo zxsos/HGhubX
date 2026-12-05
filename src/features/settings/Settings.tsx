@@ -31,16 +31,17 @@ import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
-import { LOCALE_OPTIONS, setLocale, tr, useLocale, type Locale } from "../../shared/i18n";
+import { tr, useLocaleCatalog } from "../../shared/i18n";
+import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, wide, initialSection }: { onBack: () => void; wide: boolean; initialSection?: "内容偏好" }) {
-  const locale = useLocale();
+  const localeCatalog = useLocaleCatalog();
+  const locale = localeCatalog.locale;
   const hapticLevel = useHapticLevel();
-  const [localeBusy, setLocaleBusy] = useState(false);
   const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, hiddenPlaybackButtons, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
@@ -148,7 +149,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
 
   const showBack = isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("跟随") : theme === "dark" ? tr("深色") : tr("浅色");
-  const localeSummary = LOCALE_OPTIONS.find((o) => o.id === locale)?.label ?? locale;
+  const localeSummary = localeCatalog.activeMeta.label;
   const playbackSummary = [
     preferHevc && tr("优先高清"),
     skipIntroSecs > 0 && tr("片头 {0}秒", skipIntroSecs),
@@ -190,10 +191,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
         about: aboutSummary,
       },
     ),
-    // locale triggers recomputation when switching language
+    // locale/catalog triggers recomputation when switching language or refreshing pack names
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume,
+      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume,
       generalSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
@@ -343,27 +344,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
                 ))}
               </SegmentedControl>
             </div>
-            <div className="ios-appearance-row items-center">
-              <span className="ios-setting-icon"><IGlobe size={16} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("语言")}</div>
-                <div className="text-[12px] text-mut">{tr("默认简体中文；切换后立即生效")}</div>
-              </div>
-              <SegmentedControl className="ios-language-picker" aria-label={tr("界面语言")} activeIndex={LOCALE_OPTIONS.findIndex((o) => o.id === locale)}>
-                {LOCALE_OPTIONS.map((option) => (
-                  <Button key={option.id} type="button" disabled={localeBusy} aria-pressed={locale === option.id}
-                    onClick={() => {
-                      if (localeBusy || option.id === locale) return;
-                      setLocaleBusy(true);
-                      void setLocale(option.id as Locale)
-                        .catch((e) => toast(e instanceof Error ? e.message : tr("语言包加载失败"), "info"))
-                        .finally(() => setLocaleBusy(false));
-                    }}>
-                    {option.label}
-                  </Button>
-                ))}
-              </SegmentedControl>
-            </div>
+            <LanguageSettings open={searchActive ? (visibleGroupSet.has("general") && !searchCollapsed.has("general")) : openGroups.has("general")} />
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">

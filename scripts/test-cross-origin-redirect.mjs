@@ -157,7 +157,7 @@ try {
   const moduleCheck = await page.evaluate(async () => {
     const { classifyApiError, formatApiErrorReason } = await import("/src/shared/api/errorFormat.ts");
     const { formatNetDiag } = await import("/src/shared/diagnostics/netDiagReport.ts");
-    const { setLocale } = await import("/src/shared/i18n/index.ts");
+    const { downloadAndApplyLocale, setLocale } = await import("/src/shared/i18n/index.ts");
 
     const crossOrigin = classifyApiError(
       "重定向目标不在 manifest.network 白名单内：https://timeout-dns.ssl-proxy.example",
@@ -184,7 +184,7 @@ try {
         redirected_origin: "https://external.example",
       },
     });
-    await setLocale("en");
+    await downloadAndApplyLocale("en");
     const enRedirectMsg = formatApiErrorReason("NET_REDIRECT_CROSS_ORIGIN");
     await setLocale("zh-CN");
     return {
@@ -262,7 +262,7 @@ try {
   await page.getByRole("dialog", { name: "视频源" }).getByRole("button", { name: "关闭", exact: true }).click();
   const generalBtn = page.locator("#settings-title-general");
   if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
-  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.locator('[data-locale="en"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "en");
 
   const sourcesBtnEn = page.locator("#settings-title-sources");

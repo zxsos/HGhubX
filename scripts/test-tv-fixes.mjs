@@ -403,13 +403,16 @@ try {
     console.log("PASS tv-fix 6/7 settings-log-limit-and-cleanup");
   }
 
-  // 7. TV locale switch (zh-CN -> en -> zh-TW -> zh-CN) + canonical IDs preserved
+  // 7. TV downloadable locale packs (zh-CN -> download en -> persist -> download zh-TW -> remove -> zh-CN) + canonical IDs preserved
   {
     const { context, page } = await openTv();
     assert.equal(await page.evaluate(() => document.documentElement.lang), "zh-CN");
     await page.locator('[data-tv-region="home-推荐"] .tv-card').first().waitFor();
     await activate(page, "nav-settings");
     await activate(page, "settings-语言");
+    // Built-in zh-CN cannot be removed
+    assert.equal(await page.locator('[data-tv-focus="locale-rm-zh-CN"]').count(), 0);
+    // Download & apply English in 1 click
     await activate(page, "locale-en");
     await page.waitForFunction(() => document.documentElement.lang === "en");
     await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
@@ -423,18 +426,20 @@ try {
     await page.getByRole("heading", { name: "Recommended", exact: true }).waitFor();
     assert.equal(await page.locator('[data-tv-region="home-推荐"]').count(), 1, "Canonical home-推荐 region must stay invariant in English");
 
-    // Reload and verify English persists
+    // Reload and verify English persists from installed pack
     await page.reload();
     await page.locator('[data-tv-focus="nav-home"]').waitFor();
     await page.waitForFunction(() => document.documentElement.lang === "en");
     await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
-    // Switch to zh-TW and back to zh-CN
+    // Download & apply zh-TW, remove en, then switch back to zh-CN
     await activate(page, "nav-settings");
     await activate(page, "settings-语言");
     await activate(page, "locale-zh-TW");
     await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
     await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
+    await activate(page, "locale-rm-en");
+    await page.waitForFunction(() => !document.querySelector('[data-tv-focus="locale-rm-en"]'));
     await activate(page, "locale-zh-CN");
     await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
     await page.getByRole("heading", { name: "设置", exact: true }).waitFor();

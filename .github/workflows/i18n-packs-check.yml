@@ -57,6 +57,12 @@ jobs:
               printf '  %s\n' $OUTSIDE
               exit 1
             fi
+            SRC_CHANGED="$(printf '%s\n' "$OUTSIDE" | grep -E '^src/' || true)"
+            if [ -n "$SRC_CHANGED" ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::检测到维护者／i18n-infra PR 同时修改 src/ 与 i18n/packs/，由 CI / Frontend build 基于 PR head 最新源键校验语言包。"
+              exit 0
+            fi
             echo "::notice::检测到维护者／i18n-infra 基建 PR，允许跨目录变更。"
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"

@@ -33,12 +33,17 @@ src/
 │   ├── model/               应用状态、账号同步、内容偏好
 │   ├── network/             自动选线与网络结果观察
 │   ├── storage/             存储键迁移、使用协议版本与接受记录
-│   ├── i18n/                界面多语言（默认简体中文，按需加载繁体中文与英语词典）
+│   ├── i18n/                界面多语言运行时（内置 zh-CN，按需下载并加载官方语言包）
 │   ├── diagnostics/         播放、布局和网络诊断
 │   ├── lib/                 HTML 处理、剪贴板、返回处理、工具函数
-│   └── ui/                  跨功能控件、卡片、图标与 iOS 风格基础控件
+│   └── ui/                  跨功能控件、卡片、图标、快捷语言浮岛与 iOS 风格基础控件
 ├── index.css                全局样式入口
 └── styles/                  共用及功能样式
+
+i18n/                        仓库顶层官方与社区语言包目录（位于 src/ 之外，不打进前端主 bundle）
+├── README.md                译者语言包贡献指南（简体中文）
+├── README.en.md             译者语言包贡献指南（英文）
+└── packs/                   一语言一文件的纯 JSON 语言包（zh-TW.json、en.json 及 PR 合入的社区包）
 ```
 
 页面与专属组件在同一功能目录，例如设置页与线路选择器放在 `features/settings/`，
@@ -74,8 +79,9 @@ external store，由多个页面共享，而非设置页私有状态。
 
 ## Rust 与验证文件
 
-`src-tauri/src/api/`、`net/`、`media/`、`lines/`、`source/`、`updater/` 分别承载业务命令委托、网络、媒体协议、
-源驱动线路选择、QuickJS 视频源沙箱/验签/订阅列表导入（含通用 MacCMS v10 适配器）/局域网推源与 TV 双向同步（`lan_push.rs`、`peer_store.rs`），以及应用内更新下载安装；顶层 `updater.rs`、`net_diag.rs`、`authors.rs` 分别承载更新检查、网络诊断与作者目录命令。
+`src-tauri/src/api/`、`net/`、`media/`、`lines/`、`source/`、`updater/`、`i18n_packs/` 分别承载业务命令委托、网络、媒体协议、
+源驱动线路选择、QuickJS 视频源沙箱/验签/订阅列表导入（含通用 MacCMS v10 适配器）/局域网推源与 TV 双向同步（`lan_push.rs`、`peer_store.rs`）、应用内更新下载安装，以及官方可下载语言包的目录拉取、Ed25519／SHA-256 校验、`<app_data_dir>/i18n/` 原子持久化与 5 个 IPC 命令；顶层 `updater.rs`、`net_diag.rs`、`authors.rs` 分别承载更新检查、网络诊断与作者目录命令。
+`i18n_packs/` 仅复用 `net`、`media_dns`、`network_policy` 与 `playback_log`，不依赖 `api`、`source` 或平台专属 `cfg` 壳代码，且不提供第三方本地或任意 URL 导入路径。仓库顶层 `i18n/` 位于 `src/` 之外，不参与前端打包，由独立工作流验证并发布到滚动预发布通道 `i18n-packs`。
 平台壳（含 `ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`apple_proxy.rs`、`linux_http.rs`、`linux_webview.rs`、`macos_titlebar.rs` 及 `lib.rs` 中的 Windows/Android/HarmonyOS 钩子）、会话、缓存和安全策略仍保留在 `src-tauri/src/` 顶层；没有创建 `platform/` 或
 `state/` 目录。完整调用路径见各子系统页。
 
