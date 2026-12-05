@@ -9,7 +9,7 @@ import { IHome, IGrid, ISearch, IStar, ISettings, Logo } from "../shared/ui/icon
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { useTv } from "./TvProvider";
-import { rememberFocus, restoreFocus, useRemoteScope } from "./remote";
+import { registerRemoteInterceptor, rememberFocus, restoreFocus, subscribeRemoteActivity, useRemoteScope } from "./remote";
 import { indexMetadata, setCatalogPaused } from "./search/catalog";
 import { saveContent } from "./library";
 import { setPlaybackPreferences, usePlaybackPreferences } from "./preferences";
@@ -38,6 +38,7 @@ import {
 type Tab = "home"|"browse"|"search"|"library"|"settings";
 type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string;seconds:number};
 const nav = [{id:"home",label:N_("nav.home"),Icon:IHome},{id:"browse",label:N_("tv.browse"),Icon:IGrid},{id:"search",label:N_("common.search"),Icon:ISearch},{id:"library",label:N_("tv.library"),Icon:IStar},{id:"settings",label:N_("nav.settings"),Icon:ISettings}] as const;
+const registerOledWake = (onWake: () => boolean) => registerRemoteInterceptor(() => onWake());
 function TvLaunchLanguageBar({ suppressed }: { suppressed: boolean }) {
   useRemoteScope({
     id: "locale-picker",
@@ -208,6 +209,12 @@ export default function TvApp(){
       </div>
     </TvModal>}
     <TvLaunchLanguageBar suppressed={Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink)} />
-    <OledBurnInGuard enabled={playback.oledGuard} edition="tv" dimAfterMs={120_000} />
+    <OledBurnInGuard
+      enabled={playback.oledGuard}
+      edition="tv"
+      dimAfterMs={120_000}
+      subscribeActivity={subscribeRemoteActivity}
+      registerWakeInterceptor={registerOledWake}
+    />
   </div>;
 }

@@ -171,6 +171,7 @@
 - 自定义「跳过片头 / 跳过片尾」（仅在设置页 [`SkipIntroOutroSetting.tsx`](../../src/features/settings/SkipIntroOutroSetting.tsx) 与 TV 端 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 调整，分别持久化于 `hghubx_app_v1` 与 `hghubx_tv_playback_v1` 的 `skipIntroSecs` / `skipOutroSecs`，范围 `0–600` 秒、默认 `0`）：标准版 `Feed` 通过 `VideoSurface` 的 `skipTiming`（单集/末集 `"intro"`，有下一集 `"both"`）驱动，TV 端由 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 驱动；历史续播、代理/切页恢复或用户手动拖动优先于自动跳过，且仅在总时长至少比跳过区间多 15 秒时触发；无下一集时片尾跳过不提前中断播放（TV 端片尾跳过还需同时开启「作品内自动续集」`autoplayNext`）；到达片尾窗口时先展示 5 秒可取消倒计时提示（支持「取消」或「立即下一集」，TV 端按返回键也可直接取消；暂停、拖动或失活时自动取消倒计时），取消后本集不再重复触发。
 - 「OLED 防烧屏」（[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx)，默认关闭）：保留静态
   界面位移与待机暗屏；暂停／静止时，标准版在无操作 3 分钟后、TV 版在 2 分钟后开启暗屏遮罩。
+  TV 版经 [`src/tv/remote.ts`](../../src/tv/remote.ts) 的 `subscribeRemoteActivity` 与 `registerRemoteInterceptor` 接入统一遥控器控制器（保持每 WebView 单一键盘监听）：遥控器按键操作会重置待机计时，暗屏遮罩激活期间任意遥控器按键与原生 `app/back-button` 返回事件均在模态框、长按与页面栈之前被最先消费以唤醒画面，不透传触发下层焦点移动、确认或退出应用。
   播放控件只由上述闲置设置淡化与隐藏，不再受防烧屏的播放淡化计时影响。TV 版播放控件沿用原规则。
 
 ## 约束与失败行为

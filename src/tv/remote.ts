@@ -4,8 +4,31 @@ import { addPluginListener } from "@tauri-apps/api/core";
 export type RemoteDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9";
 export type RemoteKey = "up" | "down" | "left" | "right" | "confirm" | "back" | "menu" | "playPause" | "play" | "pause" | "next" | "previous" | RemoteDigit;
 type Scope = { id: string; priority?: number; onKey: (key: RemoteKey) => boolean | void };
+type RemoteInterceptor = (key: RemoteKey | "tab" | "other") => boolean;
 const scopes: Scope[] = [];
+const activityListeners = new Set<() => void>();
+const interceptors: RemoteInterceptor[] = [];
 let installed = false, lastBack = -Infinity;
+function notifyActivity() {
+  for (const listener of [...activityListeners]) {
+    try { listener(); } catch { /* ignore */ }
+  }
+}
+function runInterceptors(key: RemoteKey | "tab" | "other"): boolean {
+  for (const interceptor of [...interceptors].reverse()) {
+    if (interceptor(key)) return true;
+  }
+  return false;
+}
+export function subscribeRemoteActivity(listener: () => void) {
+  activityListeners.add(listener);
+  return () => { activityListeners.delete(listener); };
+}
+/** Top-most remote key interceptor (runs before modals, Tab, long-press, and native Back). */
+export function registerRemoteInterceptor(interceptor: RemoteInterceptor) {
+  interceptors.push(interceptor);
+  return () => { const index = interceptors.indexOf(interceptor); if (index >= 0) interceptors.splice(index, 1); };
+}
 const selector = '[data-tv-focus]:not(:disabled), .hg-agreement button:not(:disabled)';
 const visible = (element: HTMLElement | null) => !!element && !element.closest('[hidden], [aria-hidden="true"], [inert]') && element.getClientRects().length > 0;
 export function focusables(root: ParentNode = document): HTMLElement[] { return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(visible); }
@@ -57,7 +80,6 @@ function navigate(key: RemoteKey) {
   focusElement(candidates[0]?.item);
 }
 function dispatch(key: RemoteKey) {
-  pendingRestore = undefined; restoration++;
   if (key === "back") {
     const now = performance.now(), duplicate = now-lastBack<180;
     // A trailing gate suppresses a continuous native callback burst rather
@@ -65,6 +87,9 @@ function dispatch(key: RemoteKey) {
     lastBack = now;
     if (duplicate) return;
   }
+  notifyActivity();
+  if (runInterceptors(key)) return;
+  pendingRestore = undefined; restoration++;
   const root = surface();
   const modal = root instanceof HTMLElement ? root.dataset.tvModal : undefined;
   // The topmost modal owns every key, including media keys. A player/page
@@ -94,19 +119,31 @@ export function installRemoteController() {
   };
   window.addEventListener("keydown", event => {
     const key = eventKey(event);
-    if (!key && event.key !== "Tab") return;
+    if (!key && event.key !== "Tab") {
+      notifyActivity();
+      if (interceptors.length > 0 && runInterceptors("other")) {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+      return;
+    }
     event.preventDefault(); event.stopImmediatePropagation();
-    if (event.key === "Tab") {
+    notifyActivity();
+    if (key && onePerPress.has(key)) {
+      if (event.repeat || pressed.has(key)) return;
+      pressed.add(key);
+    }
+    if (interceptors.length > 0 && runInterceptors(key ?? "tab")) {
+      clearConfirmHold();
+      if (key === "back") lastBack = performance.now();
+      return;
+    }
+    if (!key) {
       clearConfirmHold();
       pendingRestore = undefined; restoration++;
       const all = focusables(surface()), index = all.indexOf(document.activeElement as HTMLElement);
       focusElement(all[(index + (event.shiftKey ? -1 : 1) + all.length) % all.length]); return;
     }
     if (key !== "confirm") clearConfirmHold();
-    if (onePerPress.has(key)) {
-      if (event.repeat || pressed.has(key)) return;
-      pressed.add(key);
-    }
     if (key === "confirm") {
       const active = document.activeElement as HTMLElement | null;
       if (active && visible(active) && surface().contains(active) && active.hasAttribute("data-tv-long-press")) {
