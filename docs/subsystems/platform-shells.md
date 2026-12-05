@@ -194,13 +194,13 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    `plugin:app|exit`；由此避免 Tauri `AppPlugin.exit` 调 `activity.finishAffinity()` 后，旧
    `MainActivity` 延迟 `onDestroy()` 结束 `tao` 事件循环并触发 `std::process::exit(0)`，把用户紧接着
    重新点开的新前台 `MainActivity` 一并杀掉。标准版 `AppBridge.setOrientation(false)` 在切回竖屏时通过 `OrientationEventListener` 等待满 `450ms` 且物理朝向回到竖直竖屏（`orientation <= 35 || orientation >= 325`）或平放／未知朝向（`ORIENTATION_UNKNOWN`）后恢复 `SCREEN_ORIENTATION_UNSPECIFIED`（无法探测传感器时退回 450ms 延时，旧 token 计时器与监听不干扰新会话，并于 `setOrientation(true)`、待竖屏态 `onStop()` 及 `onDestroy()` 清理监听并避免离场锁死方向）；[`scripts/patch-android-splash.mjs`](../../scripts/patch-android-splash.mjs) 的 `previousPatchedHashes` 同步保留既有版本的真实求值模板摘要以便无损升级。
-6. 老 WebView（Chromium 66 车机/电视、旧 iOS WKWebView）启动支持分三层：
+6. 老 WebView（标准版 Chromium 66／旧 iOS WKWebView，TV 版下探至 Tauri 2 IPC 协议下限 Chromium 60）启动支持分三层：
    `index.html` 内嵌 ES5 启动看门狗（模块图之外的 error/unhandledrejection 监听 +
    15s 超时，失败渲染可复制诊断的 `#hg-startup-error` 面板）；`src/legacyRuntime.ts`
-   补 `globalThis`/`Object.fromEntries`/`Promise.allSettled`/`flat(Map)`/`queueMicrotask`/
+   补 `globalThis`/`Object.fromEntries`/`Promise.prototype.finally`/`Promise.allSettled`/`flat(Map)`/`String.prototype.trimStart`/`trimEnd`/`matchAll`/`AbortController`/`AbortSignal`/`queueMicrotask`/
    `matchMedia.addEventListener`/`ResizeObserver` 等运行时 API，并探测 flex-gap 写
-   `data-legacy-flex-gap`；构建层 `vite.config.ts` 以 `chrome66/safari14.1` 为语法目标，
-   `scripts/legacy-css.ts` 在 CSS 汇总后做 dvh/color-mix 回退、postcss-preset-env 降级与
+   `data-legacy-flex-gap`；构建层 `vite.config.ts` 对标准版保持 `chrome66/safari14.1` 语法目标与 ESM 懒加载分包，对 TV 版单独切为 `chrome60` 语法目标、`format: "iife"` + `inlineDynamicImports: true` 单包经典 `<script defer>`，
+   `scripts/legacy-css.ts` 在 CSS 汇总后按目标版本（标准版 `Chrome >= 66 / Safari >= 13`，TV 版 `Chrome >= 60`，保留 `rgba()` 与 `grid-gap` 回退）做 dvh/color-mix 回退、postcss-preset-env 降级与
    lightningcss 压缩，并追加 `src/styles/legacy-webview.css` 的几何回退。标准入口
    `src/main.tsx` 与 TV 入口 `src/tv/bootstrap.tsx` 都在首个成功 commit 调
    `markStartupReady()` 解除看门狗；协议未签署不算启动失败。

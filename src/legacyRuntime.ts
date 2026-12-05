@@ -20,6 +20,20 @@ if (!Object.fromEntries) {
   });
 }
 
+if (!Promise.prototype.finally) {
+  Object.defineProperty(Promise.prototype, "finally", {
+    configurable: true, writable: true,
+    value<T>(this: Promise<T>, onFinally?: (() => void) | null): Promise<T> {
+      if (typeof onFinally !== "function") return this.then(undefined, undefined);
+      const Ctor = (this.constructor as PromiseConstructor) || Promise;
+      return this.then(
+        value => Ctor.resolve(onFinally()).then(() => value),
+        reason => Ctor.resolve(onFinally()).then(() => { throw reason; }),
+      );
+    },
+  });
+}
+
 if (!Promise.allSettled) {
   Object.defineProperty(Promise, "allSettled", {
     configurable: true, writable: true,
@@ -58,6 +72,116 @@ if (!Array.prototype.flatMap) {
       return Array.prototype.map.call(this, callback, thisArg).flat();
     },
   });
+}
+
+if (!String.prototype.trimStart) {
+  const legacyTrimLeft = (String.prototype as unknown as { trimLeft?: () => string }).trimLeft;
+  if (typeof legacyTrimLeft === "function") {
+    Object.defineProperty(String.prototype, "trimStart", { configurable: true, writable: true, value: legacyTrimLeft });
+  }
+}
+
+if (!String.prototype.trimEnd) {
+  const legacyTrimRight = (String.prototype as unknown as { trimRight?: () => string }).trimRight;
+  if (typeof legacyTrimRight === "function") {
+    Object.defineProperty(String.prototype, "trimEnd", { configurable: true, writable: true, value: legacyTrimRight });
+  }
+}
+
+if (!String.prototype.matchAll) {
+  Object.defineProperty(String.prototype, "matchAll", {
+    configurable: true, writable: true,
+    value(this: string, pattern: RegExp | string): IterableIterator<RegExpExecArray> {
+      const input = String(this);
+      let source: string;
+      let flags: string;
+      let startIndex = 0;
+      if (pattern instanceof RegExp) {
+        if (!pattern.global) throw new TypeError("String.prototype.matchAll called with a non-global RegExp argument");
+        source = pattern.source;
+        flags = pattern.flags;
+        startIndex = pattern.lastIndex;
+      } else {
+        source = String(pattern);
+        flags = "g";
+      }
+      const matcher = new RegExp(source, flags);
+      matcher.lastIndex = startIndex;
+      const iterator: IterableIterator<RegExpExecArray> = {
+        [Symbol.iterator]() { return iterator; },
+        next(): IteratorResult<RegExpExecArray> {
+          const match = matcher.exec(input);
+          if (!match) return { value: undefined, done: true };
+          if (match[0] === "") matcher.lastIndex += 1;
+          return { value: match, done: false };
+        },
+      };
+      return iterator;
+    },
+  });
+}
+
+// Chromium < 66 lacks AbortController / AbortSignal (used by TV data loaders and hls.js).
+if (typeof window.AbortController === "undefined") {
+  type AbortListener = { listener: EventListenerOrEventListenerObject; once: boolean };
+  const makeAbortError = () => {
+    try { return new DOMException("The operation was aborted.", "AbortError"); }
+    catch {
+      const err = new Error("The operation was aborted.");
+      err.name = "AbortError";
+      return err;
+    }
+  };
+  class LegacyAbortSignal {
+    aborted = false;
+    reason: unknown = undefined;
+    onabort: ((event: Event) => void) | null = null;
+    private listeners: AbortListener[] = [];
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+      if (type !== "abort" || !listener) return;
+      if (this.listeners.some(entry => entry.listener === listener)) return;
+      this.listeners.push({ listener, once: Boolean(options && typeof options === "object" && options.once) });
+    }
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
+      if (type !== "abort" || !listener) return;
+      this.listeners = this.listeners.filter(entry => entry.listener !== listener);
+    }
+    dispatchEvent(event: Event): boolean {
+      if (event.type !== "abort") return true;
+      if (typeof this.onabort === "function") {
+        try { this.onabort.call(this, event); } catch { /* ignore */ }
+      }
+      const snapshot = this.listeners.slice();
+      for (const entry of snapshot) {
+        if (entry.once) this.removeEventListener("abort", entry.listener);
+        try {
+          if (typeof entry.listener === "function") entry.listener.call(this, event);
+          else entry.listener.handleEvent(event);
+        } catch { /* ignore */ }
+      }
+      return true;
+    }
+    throwIfAborted() {
+      if (this.aborted) throw this.reason;
+    }
+  }
+  class LegacyAbortController {
+    readonly signal = new LegacyAbortSignal();
+    abort(reason?: unknown) {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      this.signal.reason = reason !== undefined ? reason : makeAbortError();
+      let event: Event;
+      try { event = new Event("abort"); }
+      catch {
+        event = document.createEvent("Event");
+        event.initEvent("abort", false, false);
+      }
+      this.signal.dispatchEvent(event);
+    }
+  }
+  Object.defineProperty(window, "AbortSignal", { value: LegacyAbortSignal, configurable: true, writable: true });
+  Object.defineProperty(window, "AbortController", { value: LegacyAbortController, configurable: true, writable: true });
 }
 
 if (!window.queueMicrotask) {
