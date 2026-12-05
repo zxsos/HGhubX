@@ -1,7 +1,7 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, APP_VERSION, fmt, isMobile, platform } from "../../shared/api/api";
+import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
 import {
   detailEpisodeCount, favoriteWatchState, filterFavoriteVideoIds, formatWatchProgress, resolveResumeTarget,
@@ -14,13 +14,13 @@ import {
   type FavoriteSnapshotScope,
 } from "../../shared/model/favoriteDetailCache";
 import { useStore } from "../../shared/model/store";
-import { Avatar, Empty, Modal } from "../../shared/ui/ui";
+import { Avatar, Empty, Img, Modal } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { MediaCard } from "../../shared/ui/cards";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
-import { ICheck, IChevR, IClock, IHeart, ILogout, IRefresh, IScan, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
+import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
@@ -554,6 +554,30 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const syncingFavorites = favoriteStateUnknown && !favoriteSyncFailed;
   /** 观看记录里这条的进度（我的收藏与观看历史共享） */
   const progressOf = (id: number) => history.find((h) => h.id === id);
+  /* 最近一条未看完的观看记录，仅读取本地快照/内存缓存，不额外发网络请求。 */
+  const continueWatching = useMemo(() => {
+    if (!history.length) return null;
+    const ordered = [...history].sort((a, b) => b.at - a.at);
+    for (const row of ordered) {
+      const unfinished = row.dur > 0
+        ? row.t < row.dur - 10 && (row.t > 5 || row.ep > 1)
+        : row.t > 5 || row.ep > 1;
+      if (!unfinished) continue;
+      const detail = viewVideoCache[row.id];
+      if (detail && blockReason(detail.tags)) continue;
+      const target = resolveResumeTarget(detail, row);
+      const ep = target.startEp ?? row.ep;
+      const t = target.startTime ?? (row.t >= 1 ? row.t : 0);
+      const totalEps = detail ? detailEpisodeCount(detail) : 0;
+      const showEp = ep > 1 || totalEps > 1;
+      const progressText = showEp
+        ? (t >= 1 ? tr("第 {0} 集 · {1}", ep, fmtTime(t)) : tr("第 {0} 集", ep))
+        : fmtTime(t);
+      const pct = row.dur > 0 ? Math.max(2, Math.min(100, Math.round((t / row.dur) * 100))) : null;
+      return { row, detail, ep, t, progressText, pct };
+    }
+    return null;
+  }, [history, viewVideoCache, blockReason]);
 
   useEffect(() => {
     if (!favs.length) return;
@@ -819,6 +843,74 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             <CollectionLink icon={<IUser size={18} />} title={tr("我的主页")}
               onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} />
           </CollectionLinks>
+        )}
+
+        {/* 继续观看：最近一条未看完的视频，一键直达断点 */}
+        {continueWatching && (
+          <Button
+            data-card=""
+            data-continue-watching=""
+            onClick={() => {
+              const { row, ep, t } = continueWatching;
+              const playableIds = history
+                .map((h) => h.id)
+                .filter((id) => {
+                  const cached = viewVideoCache[id];
+                  return !cached || !blockReason(cached.tags);
+                });
+              const list = playableIds.includes(row.id) ? playableIds : [row.id, ...playableIds];
+              push({
+                kind: "feed",
+                videoIds: list,
+                index: Math.max(0, list.indexOf(row.id)),
+                title: tr("继续观看"),
+                startEp: ep,
+                startTime: t > 1 ? t : undefined,
+              });
+            }}
+            aria-label={continueWatching.detail?.title
+              ? `${tr("继续观看")} ${continueWatching.detail.title} ${continueWatching.progressText}`
+              : `${tr("继续观看")} ${continueWatching.progressText}`}
+            className="mt-4 shrink-0 w-full min-h-11 rounded-(--r-md) bg-s1 border border-[var(--ios-edge)] px-3 py-2.5 flex items-center gap-3 text-left pressable a-rise"
+          >
+            <span className="relative w-11 h-14 rounded-(--r-xs) overflow-hidden bg-s3 shrink-0 flex items-center justify-center">
+              {continueWatching.detail?.cover ? (
+                <>
+                  <Img src={continueWatching.detail.cover} fallbacks={continueWatching.detail.cover_fallbacks} alt="" eager />
+                  <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                    <IPlayF size={16} />
+                  </span>
+                </>
+              ) : (
+                <span aria-hidden="true" className="w-full h-full flex items-center justify-center bg-pc text-on-pc">
+                  <IPlayF size={16} />
+                </span>
+              )}
+            </span>
+            <span className="flex-1 min-w-0 flex flex-col gap-1">
+              {continueWatching.detail?.title ? (
+                <>
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11.5px] font-semibold text-primary shrink-0">{tr("继续观看")}</span>
+                    <span aria-hidden="true" className="text-[11px] text-mut shrink-0">·</span>
+                    <span className="text-[12px] text-mut tabular-nums truncate">{continueWatching.progressText}</span>
+                  </span>
+                  <span className="text-[14.5px] font-semibold text-on truncate leading-snug">{continueWatching.detail.title}</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[14.5px] font-semibold text-on leading-snug">{tr("继续观看")}</span>
+                  <span className="text-[12.5px] text-mut tabular-nums truncate">{continueWatching.progressText}</span>
+                </>
+              )}
+              {continueWatching.pct !== null && (
+                <span className="h-[3px] w-full rounded-full bg-s3 overflow-hidden mt-0.5 block" aria-hidden="true">
+                  <span className="h-full rounded-full bg-primary block transition-[width] duration-300" style={{ width: `${continueWatching.pct}%` }} />
+                </span>
+              )}
+            </span>
+            <IChevR aria-hidden="true" size={16} className="text-mut shrink-0" />
+          </Button>
         )}
 
         {/* 我的内容 */}

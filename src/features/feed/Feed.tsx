@@ -19,6 +19,7 @@ import MobileHoldGuide from "./MobileHoldGuide";
 import { useFsIdle, useHomeNavIdle } from "./fsIdle";
 import { useMobileHoldGuide } from "./useMobileHoldGuide";
 import { useFeedDetails } from "./useFeedDetails";
+import { useFeedEpisodeState, useFeedResume, useFeedResumeToast } from "./useFeedResume";
 import { useFeedViewport, type FeedPanel, type PinchState } from "./useFeedViewport";
 import { useFeedTouchGestures } from "./useFeedTouchGestures";
 import { useFeedActions, type FeedMeta } from "./useFeedActions";
@@ -87,7 +88,7 @@ export default function Feed({
   const videoRef = useRef<VideoHandle>(null);
   const pinchRef = useRef<PinchState | null>(null);
 
-  const [epMap, setEpMap] = useState<Record<number, number>>(() => (startEp && videoIds[startIndex] !== undefined ? { [videoIds[startIndex]]: startEp } : {}));
+  const episodeState = useFeedEpisodeState(accountScope, videoIds[startIndex], startEp, startTime);
   const [playUrls, setPlayUrls] = useState<Record<string, string>>({});
   const [hevcUrls, setHevcUrls] = useState<Record<string, string>>({});
   const [playingKey, setPlayingKey] = useState("");
@@ -105,14 +106,6 @@ export default function Feed({
   const [panel, setPanel] = useState<FeedPanel>(null);
   const [seatedDetail, setSeatedDetail] = useState(false);
 
-  /* 续播：拿到时长后再 seek 一次（只对进入时那一条生效） */
-  const resumeRef = useRef<{ key: string; t: number } | null>(
-    startTime && startTime > 1 && videoIds[startIndex] !== undefined ? { key: `${videoIds[startIndex]}:${startEp || 1}`, t: startTime } : null,
-  );
-  /* 观看进度：onTime 里节流写回 store，卸载时再兜一次 */
-  const liveRef = useRef({ id: 0, ep: 1, dur: 0, t: 0, permissionKey: "", accountScope: "" });
-  const historyWriter = useRef(addHistory);
-  const lastSaveRef = useRef(0);
   const theater = store.theater;
   const setTheater = store.setTheater;
   const fs = active && store.fs;
@@ -139,7 +132,7 @@ export default function Feed({
     onScroll, go, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
-    isItemAllowed, isDesktop, iosDuoEnabled: store.platform === "ios", fs, setFs, setClean, paused, wake, swipeEp, epMap, setEpMap,
+    isItemAllowed, isDesktop, iosDuoEnabled: store.platform === "ios", fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
     details, canSelectEpisodes: capabilities.detail.episodes, setPanel, onNearEnd, toast,
   });
 
@@ -178,26 +171,19 @@ export default function Feed({
   useEffect(() => { if (blocked && mode === "home" && active) onBlocked?.(curId); }, [blocked, mode, active, curId, onBlocked]);
   useEffect(() => { if (!allowed) { setPanel(null); setTagMenu(false); } }, [allowed]);
 
-  const curEp = epMap[curId] || 1;
-  const actionContext = useRef({ accountScope, lineEpoch: store.lineEpoch, id: curId, ep: curEp, kind });
+  const actionContext = useRef({ accountScope, lineEpoch: store.lineEpoch, id: curId, ep: 1, kind });
+  const playGuard = useRef({ allowed, id: curId, permissionKey, playKey: "" });
+  const { curEp, epMap, playKey, isCurrentPlayback, recordPlayStart, onTimeTick, onDurationTick, pickEp, resolvePrefetchEp } = useFeedResume({
+    episodeState, kind, active, allowed, accountScope, history: store.history, addHistory,
+    curId, detail, initialVideoId: videoIds[startIndex], startEp, permissionKey, duration, setDuration,
+    videoRef, playbackClock, playGuard, actionContext, setPanel,
+  });
   actionContext.current = { accountScope, lineEpoch: store.lineEpoch, id: curId, ep: curEp, kind };
-  const progressScope = useRef(accountScope);
-  useLayoutEffect(() => {
-    if (progressScope.current === accountScope) return;
-    progressScope.current = accountScope;
-    resumeRef.current = null;
-    lastSaveRef.current = 0;
-    liveRef.current = { id: 0, ep: 1, dur: 0, t: 0, permissionKey: "", accountScope };
-  }, [accountScope]);
+  playGuard.current = { allowed, id: curId, permissionKey, playKey };
 
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const playKey = `${accountScope}:${curId}:${curEp}`;
   useEffect(wake, [playKey, fullscreen, wake]);
-  const playGuard = useRef({ allowed, id: curId, permissionKey, playKey });
-  playGuard.current = { allowed, id: curId, permissionKey, playKey };
-  const isCurrentPlayback = () => playGuard.current.allowed && playGuard.current.id === curId
-    && playGuard.current.permissionKey === permissionKey && playGuard.current.playKey === playKey;
 
   const mainUrl = playUrls[playKey] || "";
   const hevcUrl = hevcUrls[playKey] || "";
@@ -227,6 +213,7 @@ export default function Feed({
     setPendingEpisodeToast(null);
     toast(pendingEpisodeToast, "info", "playback-hint");
   }, [err, fs, isDesktop, pendingEpisodeToast, toast, videoSize]);
+  useFeedResumeToast(episodeState, { active, allowed, kind, curId, curEp, accountScope, playUrl, err, showEpisodeToast });
   // 等播放画面就绪再提示，启动动画/协议、加载失败和其他面板不叠加教程。
   const showHoldGuide = !isDesktop && !holdGuide.seen && active && allowed
     && !!playUrl && duration > 0 && !err && !panel && !tagMenu && !controlsLocked;
@@ -270,37 +257,6 @@ export default function Feed({
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const episodes = detail?.episodes || [];
   const post = posts[curId];
-
-  /* 观看进度：onTime 里每 5 秒落一次；退出播放页时再用 liveRef 兜一次 */
-  const onTimeTick = (t: number) => {
-    if (!isCurrentPlayback()) return;
-    // Keep the writer from this observation; a later clear must invalidate old cleanup data.
-    if (active) historyWriter.current = addHistory;
-    liveRef.current = { id: curId, ep: curEp, dur: duration, t, permissionKey, accountScope };
-    playbackClock.publish(t);
-    const now = Date.now();
-    if (duration > 0 && now - lastSaveRef.current > 5000) {
-      lastSaveRef.current = now;
-      if (kind === "video" && active) addHistory(curId, curEp, t, duration);
-    }
-  };
-
-  /* 拿到时长后再续播：只对进入时那一条生效，且不跳到片尾 */
-  const onDurationTick = (d: number) => {
-    if (!isCurrentPlayback()) return;
-    setDuration(d);
-    liveRef.current = {
-      id: curId, ep: curEp, dur: d,
-      t: historyWriter.current === addHistory && liveRef.current.id === curId && liveRef.current.ep === curEp && liveRef.current.accountScope === accountScope ? liveRef.current.t : 0,
-      permissionKey, accountScope,
-    };
-    const r = resumeRef.current;
-    if (r && r.key === `${curId}:${curEp}` && r.t > 1 && (!d || r.t < d - 3)) {
-      resumeRef.current = null;
-      videoRef.current?.seek(r.t, "history_resume");
-      playbackClock.publish(r.t);
-    }
-  };
 
   /** 统一视图模型：视频与图文帖子共用同一套播放界面 */
   const meta: FeedMeta = kind === "post"
@@ -353,7 +309,7 @@ export default function Feed({
     scrub, barRef, barPct, onDown, onMove, onUp, onBarDown, onBarMove, onBarUp,
   } = useFeedTouchGestures({
     videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, rate,
-    rotated, fs, clean, setClean, idle, autoIdle: phase !== "visible", setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap,
+    rotated, fs, clean, setClean, idle, autoIdle: phase !== "visible", setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap: episodeState.setEpMap,
     episodesLength: episodes.length, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
     holdEnabled: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle",
   });
@@ -437,7 +393,7 @@ export default function Feed({
         if (!streamUrl) throw new Error(tr("暂无播放地址"));
         setPlayUrls((m) => ({ ...m, [playKey]: streamUrl }));
         if (hevcStream) setHevcUrls((m) => ({ ...m, [playKey]: hevcStream }));
-        if (kind === "video") addHistory(curId, curEp);
+        recordPlayStart(curId, curEp);
       })
       .catch((e) => { if (alive) setErr((e as Error).message || tr("取播放地址失败")); });
       return () => { alive = false; };
@@ -446,7 +402,8 @@ export default function Feed({
 
   /* 当前集起播后先预取下一集播放地址，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
   const nextEpKey = `${accountScope}:${curId}:${curEp + 1}`;
-  const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:1` : "";
+  const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
+  const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
   const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
   useNextEpisodeUrlPrefetch({
     active, curId, curEp, episodesLength: episodes.length, kind, allowed, playingKey, playKey,
@@ -458,18 +415,17 @@ export default function Feed({
     scopeKey: `${accountScope}:${store.lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${curEp + 1}:${preferHevc ? "h" : "m"}`,
     nextFeedEnabled: preheatReady && Boolean(nextVideoId),
     nextFeedUrl: nextFeedKey ? (preferHevc && hevcUrls[nextFeedKey] ? hevcUrls[nextFeedKey] : playUrls[nextFeedKey] || "") : "",
-    nextFeedScopeKey: `${accountScope}:${store.lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${preferHevc ? "h" : "m"}`,
+    nextFeedScopeKey: `${accountScope}:${store.lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${nextFeedEp}:${preferHevc ? "h" : "m"}`,
   });
 
   /* 当前视频首帧请求完成后，再验证并预取下一部，屏蔽规则始终先于播放地址。 */
   useEffect(() => {
     const nextId = nextVideoId;
     if (!active || !curId || !nextId || kind !== "video" || !allowed || playingKey !== playKey) return;
+    if (detailsRef.current[nextId] && playUrls[nextFeedKey]) return;
     let alive = true;
     const currentId = curId;
     const currentPermission = permissionKey;
-    const nextKey = `${accountScope}:${nextId}:1`;
-    if (playUrls[nextKey]) return;
     const stillRelevant = () => alive && mounted.current && playGuard.current.id === currentId
       && playGuard.current.permissionKey === currentPermission && idsRef.current[index + 1] === nextId;
     void (async () => {
@@ -484,7 +440,10 @@ export default function Feed({
           if (mode === "home") onBlocked?.(nextId);
           return;
         }
-        const info = await requestPlay(nextId, 1);
+        const targetEp = resolvePrefetchEp(nextId, nextDetail);
+        const nextKey = `${accountScope}:${nextId}:${targetEp}`;
+        if (playUrls[nextKey]) return;
+        const info = await requestPlay(nextId, targetEp);
         if (!stillRelevant()) return;
         const hevc = info?.streams?.hevc || info?.video_url_hevc || "";
         const url = info?.streams?.main || info?.video_url || hevc;
@@ -495,7 +454,7 @@ export default function Feed({
       }
     })();
     return () => { alive = false; };
-  }, [active, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey, playUrls[`${accountScope}:${nextVideoId}:1`], permissionKey, accountScope, store.lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, idsRef, detailsRef, setDetails]);
+  }, [active, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey, nextFeedKey, playUrls[nextFeedKey], permissionKey, accountScope, store.lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, resolvePrefetchEp, idsRef, detailsRef, setDetails]);
 
   /* 切换条目/集数时重置播放状态 */
   useEffect(() => {
@@ -511,15 +470,6 @@ export default function Feed({
   useEffect(() => { videoRef.current?.volume(effectiveVolume); }, [effectiveVolume]);
   /* 倍速同步（长按 2x / 锁定 2x / 基准倍速） */
   useEffect(() => { videoRef.current?.rate(effRate); }, [effRate, playKey]);
-
-  /* 离开播放页时把最后位置落盘 */
-  useEffect(() => () => {
-    const s = liveRef.current;
-    if (kind === "video" && s.id && s.dur && playGuard.current.allowed && playGuard.current.id === s.id
-      && actionContext.current.accountScope === s.accountScope
-      && playGuard.current.permissionKey === s.permissionKey) historyWriter.current(s.id, s.ep, s.t, s.dur);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   /* 键盘 */
   useEffect(() => {
@@ -564,11 +514,6 @@ export default function Feed({
     if (!active || !panel) return undefined;
     return registerOverlayBack(() => { setPanel(null); return true; });
   }, [active, panel]);
-
-  const pickEp = (ep: number) => {
-    setEpMap((m) => ({ ...m, [curId]: ep }));
-    setPanel(null);
-  };
 
   if (curId && mode === "home" && blocked) {
     return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>

@@ -1477,6 +1477,9 @@ const en: Record<string, string> = {
   "重试下载": "Retry Download",
   "问题反馈": "Report an Issue",
   "非商业使用与地区说明": "Non-Commercial & Regional Notice",
+  "已续播至 {0}": "Resumed at {0}",
+  "已续播至第 {0} 集": "Resumed Ep {0}",
+  "已续播至第 {0} 集 {1}": "Resumed Ep {0} at {1}",
   "项目仓库": "Repository",
 };
 

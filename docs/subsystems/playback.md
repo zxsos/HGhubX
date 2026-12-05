@@ -15,8 +15,11 @@
 ## 事实来源
 
 - Feed 调用方：[`src/features/feed/Feed.tsx`](../../src/features/feed/Feed.tsx) 中的
-  `requestPlay`、`playKey`、`playGuard`、`isCurrentPlayback`、`onTimeTick`、
-  `onDurationTick`、`resumeRef`；视口全屏与保活状态（`enterFs`/`exitFs`、`keepAlive`）位于
+  `requestPlay`、`playKey`、`playGuard`；全入口自动续播与进度落盘位于
+  [`src/features/feed/useFeedResume.ts`](../../src/features/feed/useFeedResume.ts)
+  （`useFeedEpisodeState`、`useFeedResume`、`useFeedResumeToast`、`computeAutoResumePlan`、
+  `isCurrentPlayback`、`onTimeTick`、`onDurationTick`、`recordPlayStart`、`pickEp`）；
+  视口全屏与保活状态（`enterFs`/`exitFs`、`keepAlive`）位于
   [`src/features/feed/useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts)。
 - Feed 播放内核：[`src/features/playback/VideoSurface.tsx`](../../src/features/playback/VideoSurface.tsx)
   的 `VideoSurface`、`VideoHandle.seek`、`reportSize`、`handleVideoError`。
@@ -72,7 +75,15 @@
    通知 hls `startLoad(target)`，写入 `currentTime`，原本在播放才续播。
 6. 播放时钟是外部 store：`onTime` 只 `publish` 时钟，进度组件
    `PlaybackProgress`/`PlaybackTime` 用 `useSyncExternalStore` 重绘，避免整个 Feed
-   每 250ms 重渲染。Feed 每 5 秒把观看进度通过 `addHistory` 落盘，卸载时再补一次。
+   每 250ms 重渲染。Feed 通过 [`useFeedResume.ts`](../../src/features/feed/useFeedResume.ts)
+   实现全入口自动续播与进度保护：任一视频激活且本会话未手动选集、未传入显式 `startEp`/`startTime` 时，
+   按当前 `accountScope` 查 `store.history` 并经 [`resolveResumeTarget`](../../src/shared/model/favoriteProgress.ts)
+   在渲染期同步派生目标集数（`ep > 1` 或 `t > 5` 且尚有余量时）并预置 `resume` 目标，确保在 `requestPlay`
+   触发前完成选集，防止默认第 1 集覆盖历史第 N 集进度（仍允许用户在选集面板显式切回第 1 集并记录）；
+   拿到时长后由 `history_resume` seek 优先于 `skipIntroSecs` 生效，播放地址就绪且无报错后按
+   `(accountScope, curId, ep)` 去重在 `playback-hint` 单槽展示一次续播提示；每 5 秒把观看进度通过
+   `addHistory` 落盘，卸载时再补一次（待续播 seek 未完成时不覆写旧位置）。「我的」页
+   [`Profile.tsx`](../../src/features/account/Profile.tsx) 另基于本地缓存与 `store.history` 渲染最近一条未看完视频的一键「继续观看」入口，不发额外网络请求。
 7. `hg:proxy-changed` 会触发 `useProxyPlaybackRecovery.retry`：保存
    `src/time/playing/rate`，增加 revision，在同一 `video` 元素上重建 HLS/原生媒体连接；
    收到 metadata/data 后恢复位置、倍速与播放意图，期间用户显式暂停则保持暂停。
