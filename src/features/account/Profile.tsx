@@ -1,6 +1,6 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
 import {
@@ -13,7 +13,7 @@ import {
   saveFavoriteSnapshot,
   type FavoriteSnapshotScope,
 } from "../../shared/model/favoriteDetailCache";
-import { useStore } from "../../shared/model/store";
+import { useHistory, useStore, type WatchProgress } from "../../shared/model/store";
 import { Avatar, Empty, Img, Modal } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
@@ -25,7 +25,8 @@ import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { registerOverlayBack } from "../../shared/lib/back";
-import TvQrSyncModal from "../settings/TvQrSyncModal";
+
+const TvQrSyncModal = lazy(() => import("../settings/TvQrSyncModal"));
 
 const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
 
@@ -39,11 +40,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const updateDescription = useId();
   const { blockReason } = useContentPreferences();
   const {
-    user, setLoginOpen, logout, history, favs, postFavs, favEpCounts,
+    user, setLoginOpen, logout, favs, postFavs, favEpCounts,
     seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, toast,
     clearHistory, removeHistory, push, accountSync, syncAccount, accountGeneration,
     capabilities, setTab: setAppTab, activeSource, sourceStateStatus,
   } = useStore();
+  const history = useHistory(active);
   const snapshotSourceId = activeSource?.id ?? null;
   /* source_state 未返回时不启动 hydration：既避免用兼容模式的假 favs 白发请求，
    * 也让快照在真实源就绪后的同一轮渲染里同步上屏（#386）。 */
@@ -490,15 +492,22 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     };
   }, [active, selectionMode, tab]);
   const limitKey = tab === "history" ? "history" : showingPosts ? "favPost" : "favVideo";
+  const historyById = useMemo(() => {
+    const map = new Map<number, WatchProgress>();
+    for (const row of history) {
+      if (!map.has(row.id)) map.set(row.id, row);
+    }
+    return map;
+  }, [history]);
   const favoriteUnwatchedCount = (id: number, detail: Detail) =>
-    unwatchedEpisodeCount(detail, history.find(h => h.id === id));
+    unwatchedEpisodeCount(detail, historyById.get(id));
   const favoriteWatchStateOf = (id: number, detail: Detail) =>
-    favoriteWatchState(detail, history.find(h => h.id === id));
+    favoriteWatchState(detail, historyById.get(id));
   const filteredFavIds = useMemo(
     () => (refreshFavorites
       ? filterFavoriteVideoIds(favs, viewVideoCache, favFilter, favSeriesFilter, favoriteWatchStateOf)
       : favs),
-    [refreshFavorites, favs, viewVideoCache, favFilter, favSeriesFilter, history, favEpCounts],
+    [refreshFavorites, favs, viewVideoCache, favFilter, favSeriesFilter, historyById, favEpCounts],
   );
   const favoriteFilterData = useMemo(() => {
     const watchCounts = { all: 0, watching: 0, watched: 0 };
@@ -518,7 +527,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       }
     }
     return { watchCounts, seriesCounts };
-  }, [favs, viewVideoCache, history, favEpCounts, favFilter, favSeriesFilter]);
+  }, [favs, viewVideoCache, historyById, favEpCounts, favFilter, favSeriesFilter]);
   const activeFavoriteFilterLabel = favFilter === "watching" ? tr("未看完")
     : favFilter === "watched" ? tr("已看完") : "";
   const activeFavoriteFilterCount = favFilter === "watching" ? favoriteFilterData.watchCounts.watching
@@ -553,7 +562,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const favoriteSyncFailed = favoriteStateUnknown && !accountSync.busy;
   const syncingFavorites = favoriteStateUnknown && !favoriteSyncFailed;
   /** 观看记录里这条的进度（我的收藏与观看历史共享） */
-  const progressOf = (id: number) => history.find((h) => h.id === id);
+  const progressOf = (id: number) => historyById.get(id);
   /* 最近一条未看完的观看记录，仅读取本地快照/内存缓存，不额外发网络请求。 */
   const continueWatching = useMemo(() => {
     if (!history.length) return null;
@@ -588,11 +597,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       if (!detail) continue;
       const latest = detailEpisodeCount(detail);
       if (latest <= 0) continue;
-      const unwatched = unwatchedNewEpisodes(detail, history.find(h => h.id === id), undefined);
+      const unwatched = unwatchedNewEpisodes(detail, historyById.get(id), undefined);
       toSeed[id] = Math.max(1, latest - unwatched);
     }
     if (Object.keys(toSeed).length > 0) seedFavoriteEpisodes(toSeed);
-  }, [favs, videoCache, history, favEpCounts, seedFavoriteEpisodes]);
+  }, [favs, videoCache, historyById, favEpCounts, seedFavoriteEpisodes]);
 
   useEffect(() => {
     // Keep validated favorite ids across tab switches; returning to Profile must
@@ -1202,7 +1211,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         </div>
       </Modal>
-      {isMobile && <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} />}
+      {isMobile && scanOpen && (
+        <Suspense fallback={null}>
+          <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

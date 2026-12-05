@@ -462,8 +462,8 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         <section aria-label={tr(meta.label)} aria-busy={loading}>
           {items.length > 0 ? <>
             {loading && <p role="status" className="text-[12px] text-mut mb-2">{tr("正在刷新，当前显示上次榜单…")}</p>}
-            <FilteredContent items={items} scopeKey={tab}>{visible => visible.map((it) => (
-              <RankRow key={`${it.video_id}-${it.rank}`} item={it} metricMax={max}
+            <FilteredContent items={items} scopeKey={tab}>{visible => visible.map((it, index) => (
+              <RankRow key={`${it.video_id}-${it.rank}`} item={it} metricMax={max} priority={index < 4}
                 onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.video_id), index: visible.findIndex((x) => x.video_id === it.video_id), title: tr(meta.label) })} />
             ))}</FilteredContent>
           </> : loading ? (

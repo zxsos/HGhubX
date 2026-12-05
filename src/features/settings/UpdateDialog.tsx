@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { api, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
 import { copyText } from "../../shared/lib/clipboard";
-import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, useAppUpdateDialog } from "../../shared/model/appUpdater";
+import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, formatAssetSize, useAppUpdateDialog } from "../../shared/model/appUpdater";
 import { useStore } from "../../shared/model/store";
 import { ICheck, IInfo, ILink, ILockF, IRefresh, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
@@ -11,16 +11,7 @@ import { Modal } from "../../shared/ui/ui";
 import ReleaseNotes from "./ReleaseNotes";
 import "./update-about.css";
 
-export function formatAssetSize(bytes?: number | null): string {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes >= 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2).replace(/\.0+$/, "")} GB`;
-  }
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
+export { formatAssetSize };
 
 function formatProgressBytes(downloadedBytes: number, totalBytes: number): string {
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return "";

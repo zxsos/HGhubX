@@ -1,13 +1,14 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { isLinuxWebKit, platform } from "../../shared/api/api";
+import { isLinuxWebKit, isMobile } from "../../shared/api/api";
 import "../../styles/ambient-glow.css";
 
-// Android WebView skips the full-screen 44px CSS blur pass and relies on GPU bilinear
-// upscaling of an 8x5 sample grid at 4 Hz to avoid Skia tile corruption over <video> (#240).
-const ANDROID_GLOW = platform === "android";
-const SAMPLE_WIDTH = ANDROID_GLOW ? 8 : 32;
-const SAMPLE_HEIGHT = ANDROID_GLOW ? 5 : 18;
-const SAMPLE_INTERVAL_MS = ANDROID_GLOW ? 250 : 140;
+// Mobile WebViews (Android, iOS, non-PC HarmonyOS) skip the full-screen 44px CSS blur pass
+// and rely on GPU bilinear upscaling of an 8x5 sample grid at 4 Hz to save compositor
+// fill-rate and avoid Skia/WebKit tile corruption over <video> (#240, Invariant 14).
+const MOBILE_GLOW = isMobile;
+const SAMPLE_WIDTH = MOBILE_GLOW ? 8 : 32;
+const SAMPLE_HEIGHT = MOBILE_GLOW ? 5 : 18;
+const SAMPLE_INTERVAL_MS = MOBILE_GLOW ? 250 : 140;
 
 /**
  * Linux WebKitGTK + GStreamer hardware decode (DMABUF / External OES) fails to map
@@ -94,7 +95,7 @@ export default function AmbientGlow({ videoRef, active }: {
   if (!supported) return null;
 
   return (
-    <div className="hg-ambient-glow" data-ambient-glow="on" aria-hidden="true">
+    <div className={`hg-ambient-glow${MOBILE_GLOW ? " is-mobile" : ""}`} data-ambient-glow="on" aria-hidden="true">
       <canvas ref={canvasRef} width={SAMPLE_WIDTH} height={SAMPLE_HEIGHT} className="hg-ambient-glow-canvas" />
     </div>
   );

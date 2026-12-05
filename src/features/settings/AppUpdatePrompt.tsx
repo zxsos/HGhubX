@@ -3,6 +3,7 @@ import { tr, useLocale } from "../../shared/i18n";
 import {
   appUpdateKey,
   dismissAppUpdate,
+  formatAssetSize,
   openAppUpdateDialog,
   useAppUpdate,
   useAppUpdateDialog,
@@ -11,7 +12,6 @@ import {
 import { useStore } from "../../shared/model/store";
 import { IClose, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
-import { formatAssetSize } from "./UpdateDialog";
 import "./update-about.css";
 
 function extractUpdateSummary(notes?: string): string {

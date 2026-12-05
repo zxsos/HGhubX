@@ -5,6 +5,7 @@ import {
 import { fmtTime } from "../../shared/api/api";
 import type { Detail } from "../../shared/api/types";
 import { tr } from "../../shared/i18n";
+import { getHistorySnapshot, hasHistoryStore } from "../../shared/model/accountData";
 import { resolveResumeTarget } from "../../shared/model/favoriteProgress";
 import type { WatchProgress } from "../../shared/model/store";
 import type { PlaybackClock, VideoHandle } from "../playback";
@@ -150,6 +151,7 @@ export function useFeedResume({
   const { refs, setEpState } = episodeState;
   const historyRef = useRef(history);
   historyRef.current = history;
+  const readLiveHistory = () => (hasHistoryStore() ? getHistorySnapshot() : historyRef.current);
 
   /* 观看进度：onTime 里节流写回 store，卸载时再兜一次 */
   const liveRef = useRef({ id: 0, ep: 1, dur: 0, t: 0, permissionKey: "", accountScope: "" });
@@ -175,8 +177,9 @@ export function useFeedResume({
     && !refs.current.manualEp.has(itemKey)
     && !refs.current.resolvedItems.has(itemKey)
     && episodeState.epMap[curId] === undefined;
+  const currentHistory = hasHistoryStore() ? getHistorySnapshot() : history;
   const autoPlan = canAutoResume
-    ? computeAutoResumePlan(history.find((row) => row.id === curId), detail)
+    ? computeAutoResumePlan(currentHistory.find((row) => row.id === curId), detail)
     : null;
 
   /* Synchronously derive curEp & epMap so requestPlay never fires Ep 1 when Ep N exists. */
@@ -222,7 +225,7 @@ export function useFeedResume({
     const isExplicit = refs.current.manualEp.has(`${scope}:${id}`)
       || (id === initialVideoId && scope === refs.current.initialScope && startEp !== undefined);
     if (isExplicit) return false;
-    const previous = historyRef.current.find((row) => row.id === id);
+    const previous = readLiveHistory().find((row) => row.id === id);
     return Boolean(previous && previous.ep > 1);
   };
 
@@ -308,7 +311,7 @@ export function useFeedResume({
   const resolvePrefetchEp = useCallback((id: number | undefined, itemDetail?: Detail): number => {
     if (kind !== "video" || id === undefined) return 1;
     if (episodeState.epMap[id] !== undefined) return episodeState.epMap[id];
-    const plan = computeAutoResumePlan(historyRef.current.find((row) => row.id === id), itemDetail);
+    const plan = computeAutoResumePlan(readLiveHistory().find((row) => row.id === id), itemDetail);
     return plan?.ep ?? 1;
   }, [kind, episodeState.epMap]);
 

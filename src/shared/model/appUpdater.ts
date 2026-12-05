@@ -27,6 +27,17 @@ export function appUpdateKey(target: UpdateInfo | null): string {
   return (target?.tag || target?.latest || "").trim();
 }
 
+export function formatAssetSize(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2).replace(/\.0+$/, "")} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 export function checkAppUpdate(): Promise<UpdateInfo> {
   if (!pending) {
     pending = api.checkUpdate().then(next => {

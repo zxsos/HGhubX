@@ -153,16 +153,16 @@ export function ToastHost() {
 }
 
 /* ——— 图片（骨架 + 渐显，自动走本地解密协议） ——— */
-export function Img({ src, fallbacks, alt = "", className = "", eager = false, raw = false, loadingIndicator = false }: {
-  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; raw?: boolean; loadingIndicator?: boolean;
+export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean;
 }) {
   const urls = coverCandidates(src, fallbacks, raw);
   // 每个候选列表独立持有状态，避免换图后的 effect 把缓存命中的 onLoad 重置掉。
-  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} raw={raw} loadingIndicator={loadingIndicator} />;
+  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} />;
 }
 
-function ImageLoad({ urls, alt, className, eager, raw, loadingIndicator }: {
-  urls: string[]; alt: string; className: string; eager: boolean; raw: boolean; loadingIndicator: boolean;
+function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator }: {
+  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean;
 }) {
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState(false);
@@ -184,7 +184,7 @@ function ImageLoad({ urls, alt, className, eager, raw, loadingIndicator }: {
       {!ok && !err && <div className="absolute inset-0 shimmer" />}
       {loadingIndicator && !ok && <div className="absolute inset-0 grid place-items-center"><Loader label={tr("封面加载中")} /></div>}
       {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || tr("封面暂不可用")}>HG</div>}
-      {url && <Image src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"}
+      {url && <Image src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"} fetchPriority={fetchPriority}
         onLoad={() => { setOk(true); setErr(false); }}
         onError={handleError}
         className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${ok ? "opacity-100" : "opacity-0"}`} draggable={false} />}

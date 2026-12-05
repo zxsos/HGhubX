@@ -1,26 +1,26 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import App from "./App";
-import SourceOnboarding from "./startup/SourceOnboarding";
 import { api, isMobile, platform, type SubscriptionPreview, type SubscriptionSiteInput } from "../shared/api/api";
 import { formatSourceImportError } from "../shared/api/errorFormat";
-import SubscriptionPicker from "../features/settings/SubscriptionPicker";
-import UpdateDialogHost from "../features/settings/UpdateDialog";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
 import { usePendingSourceFile, type PendingSourceFile } from "../shared/lib/sourceFileImport";
 import { AppProvider, useStore } from "../shared/model/store";
-import { checkAppUpdateInBackground } from "../shared/model/appUpdater";
+import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/appUpdater";
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
-import { initAutoLine } from "../shared/network/autoLine";
 import { tr, useLocale } from "../shared/i18n";
 import { Button } from "../shared/ui/ios/controls";
 import { Modal, ToastHost } from "../shared/ui/ui";
-import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
+import { initAutoLine } from "../shared/network/autoLine";
 
 const Settings = lazy(() => import("../features/settings/Settings"));
+const SourceOnboarding = lazy(() => import("./startup/SourceOnboarding"));
+const SubscriptionPicker = lazy(() => import("../features/settings/SubscriptionPicker"));
+const UpdateDialogHost = lazy(() => import("../features/settings/UpdateDialog"));
+const OledBurnInGuard = lazy(() => import("../shared/ui/OledBurnInGuard"));
 
 const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("top", "max(1px, 2px)");
 function preSourceShellStyle(): CSSProperties | undefined {
@@ -158,18 +158,20 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
         {subscription ? (
           <>
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-            <SubscriptionPicker
-              preview={subscription}
-              busy={busy}
-              onCancel={() => {
-                if (file) close();
-                else {
-                  setSubscription(null);
-                  setError("");
-                }
-              }}
-              onConfirm={confirmSubscription}
-            />
+            <Suspense fallback={null}>
+              <SubscriptionPicker
+                preview={subscription}
+                busy={busy}
+                onCancel={() => {
+                  if (file) close();
+                  else {
+                    setSubscription(null);
+                    setError("");
+                  }
+                }}
+                onConfirm={confirmSubscription}
+              />
+            </Suspense>
           </>
         ) : (
           <>
@@ -191,6 +193,16 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
         )}
       </div>
     </Modal>
+  );
+}
+
+function LazyUpdateDialogHost() {
+  const open = useAppUpdateDialog() !== null;
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <UpdateDialogHost />
+    </Suspense>
   );
 }
 
@@ -273,11 +285,13 @@ function SourceGate() {
               aria-hidden={settingsOpen || undefined}
               inert={settingsOpen || undefined}
             >
-              <SourceOnboarding
-                state={sourceState}
-                onChanged={refreshSourceState}
-                onOpenSettings={() => setSettingsOpen(true)}
-              />
+              <Suspense fallback={null}>
+                <SourceOnboarding
+                  state={sourceState}
+                  onChanged={refreshSourceState}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                />
+              </Suspense>
             </div>
           )}
           {settingsOpen && (
@@ -294,9 +308,13 @@ function SourceGate() {
           <App />
         </ErrorBoundary>
       )}
-      <UpdateDialogHost />
+      <LazyUpdateDialogHost />
       <DeepLinkImportPrompt onImported={refreshSourceState} />
-      <OledBurnInGuard enabled={oledGuard} />
+      {oledGuard && (
+        <Suspense fallback={null}>
+          <OledBurnInGuard enabled />
+        </Suspense>
+      )}
     </>
   );
 }

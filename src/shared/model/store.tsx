@@ -1,14 +1,23 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, platform as envPlatform, type InstalledSourceSummary, type SourceStateSnapshot } from "../api/api";
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
-import { setSiteOrigin } from "../lib/html";
+import { setSiteOrigin } from "../lib/siteOrigin";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import type { User } from "../api/types";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
-import { pickGuestData, useAccountData, type GuestData } from "./accountData";
+import {
+  getHistorySnapshot,
+  pickGuestData,
+  useAccountData,
+  useHistory,
+  type GuestData,
+  type SaveGuestOptions,
+} from "./accountData";
 import { normalizeHiddenPlaybackButtons, type PlaybackButton } from "./playbackControls";
 import { runSilentSourceUpdate } from "./sourceAutoUpdate";
 import { tr } from "../i18n";
+
+export { getHistorySnapshot, useHistory };
 
 export type Platform = "android" | "ios" | "windows" | "macos" | "linux" | "harmony";
 export type Theme = "dark" | "light";
@@ -518,11 +527,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const tabRef = useRef(tab);
   tabRef.current = tab;
   const [stack, setStack] = useState<Page[]>([]);
+  const persistRef = useRef<Persist>(p);
+  persistRef.current = p;
+  const guestOverrideRef = useRef<GuestData | null>(null);
+  const initialGuestRef = useRef<GuestData | null>(null);
+  if (!initialGuestRef.current) initialGuestRef.current = pickGuestData(p);
   // Guest library writes must not roll back sound, quality, gestures or search preferences.
-  const account = useAccountData(
-    pickGuestData(p),
-    data => setP(previous => ({ ...previous, ...pickGuestData(data) })),
-  );
+  const saveGuest = useCallback((data: GuestData, options?: SaveGuestOptions) => {
+    const picked = pickGuestData(data);
+    if (options?.quiet) {
+      guestOverrideRef.current = picked;
+      if (options.flush) {
+        try { localStorage.setItem(LS, JSON.stringify({ ...persistRef.current, ...picked })); } catch { /* ignore */ }
+      }
+      return;
+    }
+    guestOverrideRef.current = null;
+    const nextPersist = { ...persistRef.current, ...picked };
+    persistRef.current = nextPersist;
+    if (options?.flush) {
+      try { localStorage.setItem(LS, JSON.stringify(nextPersist)); } catch { /* ignore */ }
+    }
+    setP((previous) => ({ ...previous, ...picked }));
+  }, []);
+  const account = useAccountData(initialGuestRef.current, saveGuest);
   const { user, setUser } = account;
   const accountRef = useRef(account); accountRef.current = account;
   const [loginOpen, setLoginOpen] = useState(false);
@@ -706,7 +734,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    try { localStorage.setItem(LS, JSON.stringify(p)); } catch { /* ignore */ }
+    const payload = guestOverrideRef.current ? { ...p, ...guestOverrideRef.current } : p;
+    try { localStorage.setItem(LS, JSON.stringify(payload)); } catch { /* ignore */ }
   }, [p]);
 
   useEffect(() => {
@@ -952,7 +981,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     user, setUser, loginOpen, setLoginOpen, logout,
     accountScope: account.accountScope, accountSync: account.accountSync, syncAccount: account.syncAccount,
     accountGeneration: account.generation,
-    likes: account.likes, favs: account.favs, postLikes: account.postLikes, postFavs: account.postFavs, history: account.history, follows: account.follows,
+    likes: account.likes, favs: account.favs, postLikes: account.postLikes, postFavs: account.postFavs, get history() { return getHistorySnapshot(); }, follows: account.follows,
     favEpCounts: account.favEpCounts, seedFavoriteEpisodes: account.seedFavoriteEpisodes, ackFavoriteEpisodes: account.ackFavoriteEpisodes,
     isLiked: account.isLiked, isFav: account.isFav,
     setCollected: account.setCollected, setLiked: account.setLiked, setFollowing: account.setFollowing, actionPending: account.actionPending,

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useImperativeHandle, useRef, forwardRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
-import Hls from "hls.js";
+import type Hls from "hls.js";
 import { isLinuxWebKit, isMobile, isPictureEnhanceSupported, platform } from "../../shared/api/api";
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { connectNativeMedia, playbackSource } from "./mediaTransport";
@@ -18,7 +18,61 @@ import { tr } from "../../shared/i18n";
 
 const OUTRO_COUNTDOWN_SECS = 5;
 
-if (Hls.version) registerHlsVersion(Hls.version);
+type HlsCtor = typeof import("hls.js")["default"];
+type MediaSourceCtor = { isTypeSupported?: (mime: string) => boolean };
+type MseGlobal = typeof globalThis & {
+  MediaSource?: MediaSourceCtor;
+  ManagedMediaSource?: MediaSourceCtor;
+  WebKitMediaSource?: MediaSourceCtor;
+  SourceBuffer?: { prototype?: { appendBuffer?: unknown; remove?: unknown } };
+  WebKitSourceBuffer?: { prototype?: { appendBuffer?: unknown; remove?: unknown } };
+};
+
+let cachedHlsCtor: HlsCtor | null = null;
+let pendingHlsLoad: Promise<HlsCtor> | null = null;
+
+function loadHls(): Promise<HlsCtor> {
+  if (cachedHlsCtor) return Promise.resolve(cachedHlsCtor);
+  if (!pendingHlsLoad) {
+    pendingHlsLoad = import("hls.js").then(
+      (module) => {
+        const ctor = module.default;
+        cachedHlsCtor = ctor;
+        if (ctor.version) registerHlsVersion(ctor.version);
+        return ctor;
+      },
+      (error) => {
+        pendingHlsLoad = null;
+        throw error;
+      },
+    );
+  }
+  return pendingHlsLoad;
+}
+
+/** Synchronous MSE/MMS probe matching hls.js so native MP4 / iOS / Linux paths never load hls.js. */
+function canUseHlsJs(): boolean {
+  if (cachedHlsCtor) return cachedHlsCtor.isSupported();
+  if (typeof globalThis === "undefined") return false;
+  const g = globalThis as MseGlobal;
+  const mediaSource = g.ManagedMediaSource || g.MediaSource || g.WebKitMediaSource;
+  if (!mediaSource || typeof mediaSource.isTypeSupported !== "function") return false;
+  const sourceBuffer = g.SourceBuffer || g.WebKitSourceBuffer;
+  if (
+    sourceBuffer &&
+    (!sourceBuffer.prototype ||
+      typeof sourceBuffer.prototype.appendBuffer !== "function" ||
+      typeof sourceBuffer.prototype.remove !== "function")
+  ) {
+    return false;
+  }
+  return (
+    ["avc1.42E01E,mp4a.40.2", "av01.0.01M.08", "vp09.00.50.08"].some((codec) =>
+      mediaSource.isTypeSupported!(`video/mp4;codecs=${codec}`),
+    ) ||
+    ["mp4a.40.2", "fLaC"].some((codec) => mediaSource.isTypeSupported!(`audio/mp4;codecs=${codec}`))
+  );
+}
 
 type SuperResolutionComponent = typeof import("./SuperResolutionCanvas")["default"];
 type PictureEnhancementComponent = typeof import("./PictureEnhancementCanvas")["default"];
@@ -253,9 +307,9 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     video.addEventListener("resize", onVideoResize);
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
 
-    const source = playbackSource(src, Hls.isSupported(), preferDirect);
+    let disposed = false;
+    const source = playbackSource(src, canUseHlsJs(), preferDirect);
     let disconnectNative: (() => void) | undefined;
-    trace("source.load", { engine: source.engine, auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
 
     /* 换源时先把音量/倍速套回去：hls 重新 attach 后浏览器会把它们重置成默认值 */
     const applySettings = () => {
@@ -268,7 +322,23 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     applySettings();
     attachedSource.current = src;
 
-    if (source.engine === "hls.js") {
+    const attachNative = () => {
+      if (disposed || latestSource.current !== src || videoRef.current !== video) return;
+      trace("source.load", { engine: "native", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
+      disconnectNative = connectNativeMedia(video, { ...source, engine: "native" }, {
+        isCurrent: () => !disposed && latestSource.current === src && videoRef.current === video,
+        onReady: () => { if (activity.isPlayWanted() && !resume) activity.play("native_autoplay", true); },
+        onError: message => { trace("source.transport_error"); onError?.(message); },
+      });
+    };
+
+    const attachHls = (Hls: HlsCtor) => {
+      if (disposed || latestSource.current !== src || videoRef.current !== video) return;
+      if (!Hls.isSupported()) {
+        attachNative();
+        return;
+      }
+      trace("source.load", { engine: "hls.js", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
       const hls = new Hls({
         // 禁用从插播/内容引导 JSON 派生直连 URL 的可选功能。
         interstitialsController: undefined,
@@ -323,15 +393,22 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onClearError?.();
       });
       hls.on(Hls.Events.ERROR, (_e, data) => recovery.error(data));
+    };
+
+    if (source.engine === "hls.js") {
+      if (cachedHlsCtor) {
+        attachHls(cachedHlsCtor);
+      } else {
+        void loadHls().then(attachHls, () => {
+          if (!disposed) onError?.(tr("视频加载失败，请重试"));
+        });
+      }
     } else {
-      disconnectNative = connectNativeMedia(video, source, {
-        isCurrent: () => latestSource.current === src && videoRef.current === video,
-        onReady: () => { if (activity.isPlayWanted() && !resume) activity.play("native_autoplay", true); },
-        onError: message => { trace("source.transport_error"); onError?.(message); },
-      });
+      attachNative();
     }
 
     return () => {
+      disposed = true;
       const releasingCovered = suspendedRef.current && latestSource.current === src;
       if (releasingCovered) proxyRecovery.stash("page_covered");
       attachedSource.current = null;

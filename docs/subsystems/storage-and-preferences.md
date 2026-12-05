@@ -26,7 +26,7 @@
   `useContentPreferences()`。
 - 本地账号：[`src/shared/model/accountData.ts`](../../src/shared/model/accountData.ts) 的 `ACCOUNT_KEY`、`CREDENTIAL_KEY`、
   `SyncState`、`favoritesKnown`、`favEpCounts`、`sanitize()`、`persist()`、`setUser()`、`syncAccount()`、`clearHistory()`、
-  `removeHistory()`、`addHistory()`、`generation()`、`accountScope`、`saveCredential()`/`readCredential()`/`clearCredential()`；
+  `removeHistory()`、`addHistory()`、`useHistory()`、`getHistorySnapshot()`、`generation()`、`accountScope`、`saveCredential()`/`readCredential()`/`clearCredential()`；观看历史通过外部订阅（`useHistory`）与主 `StoreContext` 隔离，同剧同集高频 5 秒进度写回走 3 秒尾随防抖落盘并在 `visibilitychange`（隐藏）、`pagehide`、`beforeunload`、切换集数／视频、删除／清空历史及切号／切源／退出时同步落盘；
   「我的」批量取消收藏协调与动作修订见 [`src/features/account/Profile.tsx`](../../src/features/account/Profile.tsx)；
   收藏观看进度与新集更新计算见
   [`src/shared/model/favoriteProgress.ts`](../../src/shared/model/favoriteProgress.ts)。

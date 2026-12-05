@@ -146,11 +146,11 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
           <Empty icon={<TopicIcon size={26} />} title={tr("专题加载失败")} sub={err} action={tr("重试")} onAction={load} />
         ) : items.length ? (
           <div className={`grid gap-3.5 ${wide ? "grid-cols-3 xl:grid-cols-4" : "grid-cols-2"}`}>
-            {items.map((t) => (
+            {items.map((t, index) => (
               <Button key={t.id} onClick={() => push({ kind: "topic", slug: t.slug, name: t.title })}
                 title={t.title} className="ios-topic-card min-w-0 text-left pressable a-rise">
                 <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
-                  <Img src={t.cover} fallbacks={t.cover_fallbacks} />
+                  <Img src={t.cover} fallbacks={t.cover_fallbacks} eager={index < 4} />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
                   <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/72 border border-white/15 text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", t.video_count ?? 0)}</span>
                 </div>
@@ -299,11 +299,11 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
           <div className="mb-5">
             <h2 className="text-[13.5px] font-bold text-on/90 mb-2.5">{tr("相关专题")}</h2>
             <div className="scroll-x flex gap-3 snap-x">
-              {related.map((r) => (
+              {related.map((r, index) => (
                 <Button key={r.id} onClick={() => push({ kind: "topic", slug: r.slug, name: r.title })}
                   className="ios-topic-card w-[156px] shrink-0 text-left snap-start pressable">
                   <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
-                    <Img src={r.cover} fallbacks={r.cover_fallbacks} />
+                    <Img src={r.cover} fallbacks={r.cover_fallbacks} fetchPriority={index >= 4 ? "low" : undefined} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
                     <span className="absolute bottom-1.5 left-2 inline-flex items-center h-5 px-2 rounded-full bg-black/62 border border-white/15 text-[11px] font-semibold text-white/95 tabular-nums">{tr("{0} 部", r.video_count ?? 0)}</span>
                   </div>

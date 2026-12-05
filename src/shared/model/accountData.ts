@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api/api";
 import type { AccountHistoryItem, AccountIdentity, AccountInteractions, User } from "../api/types";
 import type { WatchProgress } from "./store";
@@ -6,6 +6,33 @@ import { autoLineEnabled, pickLine, waitForPendingLinePick } from "../network/au
 import { STORAGE_KEYS } from "../storage/storage";
 import { clearUserFavoriteSnapshots } from "./favoriteDetailCache";
 import { tr } from "../i18n";
+
+export type SaveGuestOptions = { quiet?: boolean; flush?: boolean };
+
+/** External watch-history store so 5s playback ticks never fan out to monolithic useStore() consumers. */
+let historySnapshot: WatchProgress[] = [];
+let historyStoreActive = false;
+const historyListeners = new Set<() => void>();
+const noopHistorySubscribe = () => () => {};
+const subscribeHistory = (listener: () => void) => {
+  historyListeners.add(listener);
+  return () => { historyListeners.delete(listener); };
+};
+export function getHistorySnapshot(): WatchProgress[] {
+  return historySnapshot;
+}
+export function hasHistoryStore(): boolean {
+  return historyStoreActive;
+}
+function publishHistorySnapshot(next: WatchProgress[], notify = true) {
+  historyStoreActive = true;
+  if (historySnapshot === next) return;
+  historySnapshot = next;
+  if (notify) historyListeners.forEach((listener) => listener());
+}
+export function useHistory(enabled = true): WatchProgress[] {
+  return useSyncExternalStore(enabled ? subscribeHistory : noopHistorySubscribe, getHistorySnapshot);
+}
 
 type Kind = "video" | "post";
 export type GuestData = {
@@ -71,6 +98,7 @@ const isSourceUnsupported = (error: unknown) => {
 };
 const FOCUS_REFRESH_DEBOUNCE_MS = 300;
 const AUTO_REFRESH_COOLDOWN_MS = 5_000;
+const HISTORY_PERSIST_DEBOUNCE_MS = 3_000;
 const CREDENTIAL_KEY = "hghubx_credential_v1";
 type SavedCredential = { username: string; password: string; userId: number; origin: string };
 /** 仅用于当前线路账号 401 后的静默重登；不进入日志、IPC 返回值或同步错误文案。 */
@@ -98,7 +126,7 @@ function applyInteractions(data: AccountData, incoming?: AccountInteractions): A
 }
 
 /** Separate guest/account caches. Async responses may commit only to their initiating session. */
-export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestData) => void) {
+export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestData, options?: SaveGuestOptions) => void) {
   const [drawTick, redraw] = useState(0);
   const snapshotRevision = useRef(0);
   const render = () => { snapshotRevision.current++; redraw(n => n + 1); };
@@ -129,6 +157,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       }
     } catch { /* A damaged per-source cache must not block startup or erase legacy data. */ }
     state.current = { user: null, origin: "", key: "guest", generation: 0, data: guest.current, sync: { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false } };
+    publishHistorySnapshot(guest.current.history, false);
   }
   const saveSourceBuckets = () => {
     const buckets = Object.fromEntries(
@@ -173,6 +202,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const flushTimer = useRef<number | undefined>(undefined);
   const syncTimer = useRef<number | undefined>(undefined);
   const refreshTimer = useRef<number | undefined>(undefined);
+  const persistTimer = useRef<number | undefined>(undefined);
+  const persistDirty = useRef(false);
   const accountEnabled = useRef(true);
   const accountUnsupported = useRef(false);
   const lastAutoSyncAt = useRef(0);
@@ -182,30 +213,90 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     if (!s.user || !s.origin) throw new Error(tr("请先登录当前线路的账号"));
     return { expectedUserId: s.user.id, expectedOrigin: s.origin };
   };
-  const persist = (data: AccountData, silent = false) => {
+  const writeStorage = (data: AccountData, options?: { quietGuest?: boolean; flushGuest?: boolean }): boolean => {
     const s = state.current!;
-    s.data = data;
     if (!s.user) {
       const sid = guestSourceId.current;
       if (!sid) {
         guest.current = data;
-        snapshotRevision.current++;
-        saveGuestRef.current(pickGuestData(data));
-        return;
+        saveGuestRef.current(pickGuestData(data), { quiet: options?.quietGuest, flush: options?.flushGuest });
+        return false;
       }
       sourceBuckets.current[sid] = data;
-      let storageFailed = false;
-      try { saveSourceBuckets(); storageError.current = ""; }
-      catch { storageError.current = tr("本机账号缓存保存失败，请检查存储空间"); s.sync = { ...s.sync, error: storageError.current }; storageFailed = true; }
-      if (mounted.current && (!silent || storageFailed)) render();
-      else snapshotRevision.current++;
-      return;
+      try {
+        saveSourceBuckets();
+        storageError.current = "";
+        return false;
+      } catch {
+        storageError.current = tr("本机账号缓存保存失败，请检查存储空间");
+        s.sync = { ...s.sync, error: storageError.current };
+        return true;
+      }
     }
     accounts.current[s.key] = data;
-    let storageFailed = false;
-    try { localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ version: 1, accounts: accounts.current })); storageError.current = ""; }
-    catch { storageError.current = tr("本机账号缓存保存失败，请检查存储空间"); s.sync = { ...s.sync, error: storageError.current }; storageFailed = true; }
-    if (mounted.current && (!silent || storageFailed)) render();
+    try {
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ version: 1, accounts: accounts.current }));
+      storageError.current = "";
+      return false;
+    } catch {
+      storageError.current = tr("本机账号缓存保存失败，请检查存储空间");
+      s.sync = { ...s.sync, error: storageError.current };
+      return true;
+    }
+  };
+  const flushPendingPersist = () => {
+    if (persistTimer.current !== undefined) {
+      window.clearTimeout(persistTimer.current);
+      persistTimer.current = undefined;
+    }
+    if (!persistDirty.current || !state.current) return;
+    persistDirty.current = false;
+    const storageFailed = writeStorage(state.current.data, { quietGuest: true, flushGuest: true });
+    if (mounted.current && storageFailed) render();
+  };
+  const persist = (
+    data: AccountData,
+    options: boolean | { silent?: boolean; defer?: boolean; historyOnly?: boolean } = false,
+  ) => {
+    const opts = typeof options === "boolean" ? { silent: options } : options;
+    const silent = opts.silent === true;
+    const defer = opts.defer === true;
+    const historyOnly = opts.historyOnly === true;
+    const s = state.current!;
+    s.data = data;
+    publishHistorySnapshot(data.history);
+    if (defer) {
+      if (!s.user) {
+        const sid = guestSourceId.current;
+        if (!sid) {
+          guest.current = data;
+          saveGuestRef.current(pickGuestData(data), { quiet: true, flush: false });
+        } else {
+          sourceBuckets.current[sid] = data;
+        }
+      } else {
+        accounts.current[s.key] = data;
+      }
+      persistDirty.current = true;
+      if (persistTimer.current !== undefined) window.clearTimeout(persistTimer.current);
+      persistTimer.current = window.setTimeout(() => {
+        persistTimer.current = undefined;
+        flushPendingPersist();
+      }, HISTORY_PERSIST_DEBOUNCE_MS);
+      return;
+    }
+    if (persistTimer.current !== undefined) {
+      window.clearTimeout(persistTimer.current);
+      persistTimer.current = undefined;
+    }
+    persistDirty.current = false;
+    const storageFailed = writeStorage(data, { quietGuest: historyOnly, flushGuest: true });
+    if (!s.user && !guestSourceId.current) {
+      if (!historyOnly) snapshotRevision.current++;
+      return;
+    }
+    if (mounted.current && ((!silent && !historyOnly) || storageFailed)) render();
+    else if (!historyOnly) snapshotRevision.current++;
   };
   const flushHistory = async () => {
     const generation = state.current!.generation;
@@ -411,6 +502,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   }, []);
   syncRef.current = syncAccount;
   const setUser = useCallback((user: User | null, origin?: string) => {
+    flushPendingPersist();
     const s = state.current!;
     const nextOrigin = origin ?? s.origin;
     const next = user && Number.isSafeInteger(user.id) && user.id > 0 ? user : null;
@@ -431,6 +523,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     s.generation++; mutation.current++; historyMutation.current++;
     s.user = next; s.origin = nextOrigin; s.key = key;
     s.data = next ? accounts.current[key] || applyInteractions(empty(), next.interactions) : resolveGuestData(guestSourceId.current);
+    publishHistorySnapshot(s.data.history);
     s.sync = { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false };
     sentHistory.current.clear(); pending.current.clear(); needsResync.current = false; storageError.current = ""; authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false; lastAutoSyncAt.current = 0;
     render();
@@ -450,12 +543,14 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const nextId = sourceId?.trim() || null;
     const prevId = guestSourceId.current;
     if (prevId === nextId) return;
-    guestSourceId.current = nextId;
     const s = state.current!;
+    if (!s.user) flushPendingPersist();
+    guestSourceId.current = nextId;
     if (s.user) return;
     const prevData = s.data;
     const nextData = resolveGuestData(nextId);
     s.data = nextData;
+    publishHistorySnapshot(nextData.history);
     // Initial cold-boot hydration from null -> first active source must not churn
     // generation so an in-flight initial readBoot() is never dropped by isCurrent(),
     // while real switches between sources (prevId !== null) still bump generation.
@@ -486,6 +581,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     setUser(effectiveUser, origin);
   }, [setUser]);
   const logout = useCallback(async () => {
+    flushPendingPersist();
     const version = state.current!.generation;
     const loggedOutUserId = state.current!.user?.id ?? null;
     await api.logout(state.current!.user ? identity() : undefined);
@@ -558,7 +654,12 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     if (s.data.favs.includes(id) && favEpCounts?.[id] !== undefined && nextEp > favEpCounts[id]) {
       favEpCounts = { ...favEpCounts, [id]: nextEp };
     }
-    persist({ ...s.data, history: [row, ...s.data.history.filter(item => item.id !== id)], dirtyHistory, localHistory: selected(s.data.localHistory, id, true), favEpCounts });
+    const historyOnly = favEpCounts === s.data.favEpCounts;
+    const isFrequentProgressTick = Boolean(previous && !changed && time !== undefined && historyOnly);
+    persist(
+      { ...s.data, history: [row, ...s.data.history.filter(item => item.id !== id)], dirtyHistory, localHistory: selected(s.data.localHistory, id, true), favEpCounts },
+      { defer: isFrequentProgressTick, historyOnly },
+    );
     if (s.user && accountEnabled.current && !accountUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
   }, [currentGeneration, currentClearVersion]);
   const clearHistory = useCallback(async () => {
@@ -648,6 +749,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   }, []);
   useEffect(() => {
     mounted.current = true;
+    if (state.current) publishHistorySnapshot(state.current.data.history);
     const cancelRefresh = () => {
       window.clearTimeout(refreshTimer.current);
       refreshTimer.current = undefined;
@@ -668,6 +770,13 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         });
       }, FOCUS_REFRESH_DEBOUNCE_MS);
     };
+    const onVisibilityChange = () => {
+      if (document.hidden || document.visibilityState === "hidden") flushPendingPersist();
+      refresh();
+    };
+    const onPageFlush = () => {
+      flushPendingPersist();
+    };
     const onOnline = () => {
       cancelRefresh();
       lineRecovered.current = false;
@@ -681,9 +790,23 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
           }
         });
     };
-    window.addEventListener("focus", refresh); window.addEventListener("online", onOnline); document.addEventListener("visibilitychange", refresh);
-    return () => { mounted.current = false; cancelRefresh(); window.clearTimeout(flushTimer.current); window.clearTimeout(syncTimer.current);
-      window.removeEventListener("focus", refresh); window.removeEventListener("online", onOnline); document.removeEventListener("visibilitychange", refresh); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pagehide", onPageFlush);
+    window.addEventListener("beforeunload", onPageFlush);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      flushPendingPersist();
+      mounted.current = false;
+      cancelRefresh();
+      window.clearTimeout(flushTimer.current);
+      window.clearTimeout(syncTimer.current);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pagehide", onPageFlush);
+      window.removeEventListener("beforeunload", onPageFlush);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
   const mergePeerLibrary = useCallback((incoming: {
     favs?: readonly number[];

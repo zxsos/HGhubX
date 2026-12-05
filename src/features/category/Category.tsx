@@ -44,7 +44,9 @@ function CompactCollectionLink({ icon, title, onClick }: { icon: ReactNode; titl
 }
 
 /** Horizontal shelf with edge-to-edge mobile bleed and hover chevrons + fade masks on desktop. */
-function ShelfRow({ label, children }: { label: string; children: ReactNode }) {
+function ShelfRow({ label, active = true, itemCount, children }: {
+  label: string; active?: boolean; itemCount: number; children: ReactNode;
+}) {
   const railRef = useRef<HTMLDivElement>(null);
   const [fade, setFade] = useState({ left: false, right: false });
   const sync = useCallback(() => {
@@ -55,13 +57,17 @@ function ShelfRow({ label, children }: { label: string; children: ReactNode }) {
     setFade(prev => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
   useEffect(() => {
+    if (!active) return;
     sync();
     const el = railRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(sync);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [sync, children]);
+  }, [sync, active]);
+  useEffect(() => {
+    if (active) sync();
+  }, [sync, active, itemCount]);
   const step = (dir: -1 | 1) => {
     const el = railRef.current;
     if (!el) return;
@@ -276,9 +282,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               <section key={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
                 <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                   onOpenAll={() => push({ kind: "posts" })} />
-                <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("{0}内容预览", c.label)}>
-                  {visible.map((post) => (
+                <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("{0}内容预览", c.label)} active={active} itemCount={visible.length}>
+                  {visible.map((post, idx) => (
                     <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                      fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
                       subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
                   ))}
                   {!list.length && <PreviewStatus name={c.label} loading={preview?.loading !== false} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />}
@@ -294,9 +301,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 onOpenAll={() => c.preview?.moreKind === "ranks" && capabilities.catalog.rankings
                   ? push({ kind: "ranks" })
                   : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
-              <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("{0}影片预览", c.label)}>
-                {visible.map((v) => (
-                  <RowCard key={v.id} v={v} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />
+              <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("{0}影片预览", c.label)} active={active} itemCount={visible.length}>
+                {visible.map((v, idx) => (
+                  <RowCard key={v.id} v={v} fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />
                 ))}
                 {!list.length && <PreviewStatus name={c.label} loading={preview?.loading !== false} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />}
               </ShelfRow>}</FilteredContent>
@@ -308,9 +315,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           <section aria-label={tr("图文帖子")} className="mb-5 a-rise">
             <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("图文帖子")}
               onOpenAll={() => push({ kind: "posts" })} />
-            <FilteredContent items={defaultPostPreview?.posts || []} scopeKey="posts">{visible => <ShelfRow label={tr("帖子内容预览")}>
-              {visible.map((post) => (
+            <FilteredContent items={defaultPostPreview?.posts || []} scopeKey="posts">{visible => <ShelfRow label={tr("帖子内容预览")} active={active} itemCount={visible.length}>
+              {visible.map((post, idx) => (
                 <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                  fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
                   subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
               ))}
               {!defaultPostPreview?.posts?.length && <PreviewStatus name={tr("图文帖子")} loading={defaultPostPreview?.loading !== false} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />}
@@ -382,7 +390,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   const [metricVisible, setMetricVisible] = useState(20);
   const metricLoaded = useRef(false);
   const [pageItems, setPageItems] = useState<VideoCard[][]>([]);
-  const items = pageItems.flat();
+  const items = useMemo(() => pageItems.flat(), [pageItems]);
   const sortedItems = useMemo(() => sortVideosByMetric(items, metricSort, metricDirection), [items, metricSort, metricDirection]);
   const visibleItems = metricSort === "default" ? sortedItems : sortedItems.slice(0, metricVisible);
   const [page, setPage] = useState(0);
