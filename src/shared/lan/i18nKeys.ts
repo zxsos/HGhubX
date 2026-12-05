@@ -110,4 +110,18 @@ export const LAN_KEYS = {
   quickReceive: N_("lan.quickReceive"),
   quickTransfer: N_("lan.quickTransfer"),
   manageDevices: N_("lan.manageDevices"),
+
+  // Spatial view & simplified action dock
+  peerAriaLabel: N_("lan.peerAriaLabel"),
+  statusUnpaired: N_("lan.statusUnpaired"),
+  moreActions: N_("lan.moreActions"),
+  moreOptions: N_("lan.moreOptions"),
+  transferSources: N_("lan.transferSources"),
+  sendCount: N_("lan.sendCount"),
+  pullCount: N_("lan.pullCount"),
+  sendMissingSources: N_("lan.sendMissingSources"),
+  sourcesMissingOnPeer: N_("lan.sourcesMissingOnPeer"),
+  sourcesUpToDate: N_("lan.sourcesUpToDate"),
+  lastSynced: N_("lan.lastSynced"),
+  neverSynced: N_("lan.neverSynced"),
 } as const;
