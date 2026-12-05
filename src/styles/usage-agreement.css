@@ -7,13 +7,13 @@
 }
 .hg-agreement-card { display:flex; flex-direction:column; width:100%; max-width:680px; flex:0 1 auto; max-height:820px; min-height:0; overflow:hidden; border:1px solid var(--ios-edge,rgba(128,128,128,.3)); border-radius:28px; background:var(--p-s1,#1c1e22); box-shadow:0 18px 60px rgba(0,0,0,.16); }
 .hg-agreement-header { padding:24px 24px 16px; flex:none; }
-.hg-agreement-header h1 { margin-top:8px; font-size:clamp(21px,4.7vw,26px); font-weight:750; line-height:1.35; outline:none; }
+.hg-agreement-header h1 { margin-top:8px; font-size:clamp(21px,4.7vw,26px); font-weight:700; line-height:1.35; outline:none; }
 .hg-agreement-summary { margin-top:10px; font-size:13px; line-height:1.65; color:var(--p-mut,#a9adb6); }
 .hg-agreement-scroll { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:4px 24px 20px; scroll-padding:16px; flex:1 1 auto; }
 .hg-agreement-text section+section { margin-top:20px; }
 .hg-agreement-text h2 { font-size:15px; line-height:1.5; font-weight:700; margin-bottom:6px; }
-.hg-agreement-text p { font-size:14px; line-height:1.8; color:var(--p-mut,#a9adb6); overflow-wrap:anywhere; }
-.hg-agreement-text strong { font-weight:650; color:var(--p-on,#f2f3f5); }
+.hg-agreement-text p { font-size:14px; line-height:1.8; color:var(--p-mut,#a9adb6); overflow-wrap:break-word; word-break:break-word; overflow-wrap:anywhere; }
+.hg-agreement-text strong { font-weight:600; color:var(--p-on,#f2f3f5); }
 .hg-agreement-region { border:1px solid var(--ios-edge,rgba(128,128,128,.3)); background:var(--p-s2,#24272c); border-radius:16px; padding:14px; }
 .hg-agreement-footer { flex:none; padding:16px 24px 12px; border-top:1px solid var(--ios-edge,rgba(128,128,128,.3)); }
 .hg-agreement-check { display:flex; gap:10px; align-items:flex-start; min-height:44px; padding:4px 0 10px; cursor:pointer; font-size:12px; line-height:1.65; }
@@ -39,3 +39,9 @@
   .hg-agreement-header { padding-top:16px; }
 }
 @media(prefers-reduced-motion:reduce) { .hg-agreement-actions button { transition:none; } }
+html[data-app-edition="tv"] .hg-agreement-scroll {
+  padding-bottom:1.5rem;
+  -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - 1.6rem),transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - 1.6rem),transparent 100%);
+}
+html[data-app-edition="tv"] .hg-agreement-actions button:disabled { opacity:.52; }
