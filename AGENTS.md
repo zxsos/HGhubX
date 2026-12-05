@@ -23,7 +23,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 make check
 ```
 
-- `pnpm build` 分别按 `tsconfig.json`、`tsconfig.node.json` 和 `tsconfig.tests.json` 执行三次 TypeScript 检查，再执行 Vite 构建。
+- `pnpm build` 通过 `scripts/typecheck.mjs` 并行按 `tsconfig.json`、`tsconfig.node.json` 和 `tsconfig.tests.json` 执行三次 TypeScript 检查，再执行 Vite 构建；已前置完成类型检查的构建可用 `pnpm run build:web` 仅执行 Vite 构建。
 - `pnpm test:smoke` 运行不需要 ffmpeg、真实 Tauri 宿主或上游网络的稳定浏览器用例。
 - `make check` 当前执行 `test-rust`、`test-web`、`i18n`、`docs`、`budget`、`release-check`、`purity`、`workflows`；**不包含** `test:smoke` 与 TV 验收。
 - `make test-tv` 检查 TV 独立版本字段（`src-tauri/tauri.tv.conf.json`）并执行 `VITE_APP_EDITION=tv pnpm build`；完整 TV 验收用 `node scripts/test-tv-remote.mjs`。
