@@ -1,10 +1,12 @@
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../../shared/api/api";
+import { api, isMobile } from "../../shared/api/api";
 import type { VideoCard } from "../../shared/api/types";
 import { useStore } from "../../shared/model/store";
 import { ISearch } from "../../shared/ui/icons";
 import { Empty } from "../../shared/ui/ui";
+import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import ErrorBoundary from "../../shared/ui/ErrorBoundary";
 import { Button } from "../../shared/ui/ios/controls";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -132,7 +134,7 @@ async function fetchPinnedTagsBatch(
 }
 
 export default function Home({ active, bottomInset }: { active: boolean; bottomInset: number }) {
-  const { toast, lineEpoch, push, activeSource, accountScope } = useStore();
+  const { toast, lineEpoch, push, activeSource, accountScope, theater } = useStore();
   const sourceId = activeSource?.id ?? "";
   const { preferences, revision, blockReason, storageError } = useContentPreferences();
   const pinnedTags = preferences.pinnedTags;
@@ -375,6 +377,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         </ErrorBoundary>
       ) : hiddenCount > 0 ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-bg px-5 pb-24">
+          {(isMobile || theater) && (
+            <div className="absolute z-10" style={{ top: "calc(var(--sat, 0px) + 12px)", right: "calc(var(--sar, 0px) + 16px)" }}>
+              <ActiveSourcePill />
+            </div>
+          )}
           <Empty icon={<ISearch size={26} />} title={tr("已隐藏不感兴趣的内容")}
             sub={loading ? tr("正在补充其他内容…") : error ? tr("继续加载失败：{0}", error) : done ? tr("当前推荐已筛选完，可调整屏蔽标签。") : tr("已达到本次自动补充上限，可继续加载。")} />
           {loading ? <Loader label={tr("正在补充内容")} /> : !done && <Button className="mt-3 px-5 rounded-full bg-s3" onClick={loadNextFilteredPage}>{error ? tr("重试加载") : tr("继续加载")}</Button>}
@@ -382,10 +389,24 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         </div>
       ) : !loading && error ? (
         <div className="absolute inset-0 flex items-center justify-center bg-bg">
-          <Empty icon={<ISearch size={26} />} title={tr("首页加载失败")} sub={error} action={tr("重试")} onAction={() => void load(true)} />
+          {(isMobile || theater) && (
+            <div className="absolute z-10" style={{ top: "calc(var(--sat, 0px) + 12px)", right: "calc(var(--sar, 0px) + 16px)" }}>
+              <ActiveSourcePill />
+            </div>
+          )}
+          <Empty icon={<ISearch size={26} />} title={tr("首页加载失败")} sub={error} action={tr("重试")} onAction={() => void load(true)}>
+            <ErrorRecoveryActions variant="surface" className="mt-3" />
+          </Empty>
         </div>
       ) : !loading && done ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-bg"><Empty icon={<ISearch size={26} />} title={tr("暂无视频")} sub={tr("稍后刷新试试")} action={tr("刷新")} onAction={() => void load(true)} /></div>
+        <div className="absolute inset-0 flex items-center justify-center bg-bg">
+          {(isMobile || theater) && (
+            <div className="absolute z-10" style={{ top: "calc(var(--sat, 0px) + 12px)", right: "calc(var(--sar, 0px) + 16px)" }}>
+              <ActiveSourcePill />
+            </div>
+          )}
+          <Empty icon={<ISearch size={26} />} title={tr("暂无视频")} sub={tr("稍后刷新试试")} action={tr("刷新")} onAction={() => void load(true)} />
+        </div>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>
       )}

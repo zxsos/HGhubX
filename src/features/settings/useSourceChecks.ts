@@ -5,7 +5,7 @@ import { STORAGE_KEYS } from "../../shared/storage/storage";
 
 const MAX_IN_FLIGHT = 2;
 type Result = "passed" | "unreachable" | "failed";
-type SourceCheck = {
+export type SourceCheckSnapshot = {
   version: string;
   installedAt: number;
   checkedAt: number;
@@ -15,6 +15,7 @@ type SourceCheck = {
   reason?: string;
   reasonCode?: string;
 };
+type SourceCheck = SourceCheckSnapshot;
 type SourceCheckBatch = {
   done: number;
   total: number;
@@ -47,6 +48,18 @@ function readChecks() {
     }
   }
   return checks;
+}
+
+export function readSourceChecks(): ReadonlyMap<string, SourceCheckSnapshot> {
+  return readChecks();
+}
+
+export function sourceCheckFor(
+  checks: ReadonlyMap<string, SourceCheckSnapshot>,
+  source: InstalledSourceSummary,
+): SourceCheckSnapshot | undefined {
+  const entry = checks.get(source.id);
+  return entry?.version === source.version && entry.installedAt === source.installedAt ? entry : undefined;
 }
 
 export function useSourceChecks(open: boolean) {
@@ -159,10 +172,7 @@ export function useSourceChecks(open: boolean) {
     }
   };
 
-  const resultFor = (source: InstalledSourceSummary) => {
-    const entry = checks.get(source.id);
-    return entry?.version === source.version && entry.installedAt === source.installedAt ? entry : undefined;
-  };
+  const resultFor = (source: InstalledSourceSummary) => sourceCheckFor(checks, source);
 
   return { start, stop, busy, batch, checkingIds, resultFor, storageError };
 }

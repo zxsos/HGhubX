@@ -16,6 +16,7 @@ import type { FeedPanel } from "./useFeedViewport";
 import "../../styles/video-details.css";
 import { tr } from "../../shared/i18n";
 import { hasPlaybackCapability } from "../../shared/lib/demoSource";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 
 function MobileTagHint() {
   const tagHint = useTagHint();
@@ -375,11 +376,12 @@ export default function FeedItemChrome({
         </div>
       )}
       {isActive && err && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center pb-[18%] pointer-events-none">
-          <div className="rounded-[22px] px-6 py-5 flex flex-col items-center gap-3 text-[14px] text-white/95 border border-white/15 backdrop-blur-md shadow-2xl pointer-events-auto" style={{ background: "rgba(24,24,28,.82)" }}>
+        <div className="absolute inset-0 z-20 flex items-center justify-center pb-[18%] px-4 pointer-events-none">
+          <div className="max-w-[min(320px,calc(100vw-32px))] rounded-[22px] px-6 py-5 flex flex-col items-center gap-3 text-[14px] text-white/95 border border-white/15 backdrop-blur-md shadow-2xl pointer-events-auto" style={{ background: "rgba(24,24,28,.82)" }}>
             <span className="font-semibold">{tr("视频暂时无法加载")}</span>
             <span className="text-[12px] text-white/70 max-w-[240px] text-center break-all">{err}</span>
             <Button className="mt-1 min-h-10 px-6 rounded-full bg-white text-[#191919] text-[13.5px] font-semibold pressable" onClick={onRetryStream}>{tr("重试")}</Button>
+            <ErrorRecoveryActions variant="overlay" />
           </div>
         </div>
       )}

@@ -46,8 +46,8 @@ export function Toggle({ on, onChange, label, disabled = false }: {
 }
 
 /* ——— 空状态 ——— */
-export function Empty({ icon, title, sub, action, onAction }: {
-  icon: React.ReactNode; title: string; sub?: string; action?: string; onAction?: () => void;
+export function Empty({ icon, title, sub, action, onAction, children }: {
+  icon: React.ReactNode; title: string; sub?: string; action?: string; onAction?: () => void; children?: React.ReactNode;
 }) {
   return (
     <div className="ios-empty flex flex-col items-center justify-center py-16 px-8 text-center a-rise">
@@ -57,6 +57,7 @@ export function Empty({ icon, title, sub, action, onAction }: {
       {action && (
         <Button onClick={onAction} className="mt-5 px-6 h-10 rounded-(--r-ctl) bg-primary text-on-primary text-[14px] font-bold pressable">{action}</Button>
       )}
+      {children}
     </div>
   );
 }

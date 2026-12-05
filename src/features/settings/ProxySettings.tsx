@@ -17,11 +17,17 @@ function summary(state: ProxyState | null, failed: boolean): string {
   return state.mode === "custom" ? tr("自定义代理") : state.system_proxy || state.env_proxy ? tr("跟随系统 · 已检测到代理") : tr("跟随系统 · 未检测到代理");
 }
 
-/** Uses the same shared controls as the line picker and keeps proxy credentials out of summaries/logs. */
-export default function ProxySettings() {
+/** Standalone proxy dialog/sheet mounted either from Settings or the root quick-overlay host. */
+export function ProxySettingsOverlay({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved?: (next: ProxyState) => void;
+}) {
   const { toast } = useStore();
-  const [open, setOpen] = useState(false);
-  const [state, setState] = useState<ProxyState | null>(null);
   const [mode, setMode] = useState<ProxyMode>("system");
   const [url, setUrl] = useState("");
   const [visible, setVisible] = useState(false);
@@ -35,20 +41,17 @@ export default function ProxySettings() {
   const probeGeneration = useRef(0);
   const pending = useRef(false);
 
-  const read = async (fillDraft: boolean) => {
+  const read = async () => {
     const generation = ++request.current;
     setLoading(true);
     setLoadError("");
-    if (fillDraft) setReady(false);
+    setReady(false);
     try {
       const next = await api.proxyState();
       if (generation !== request.current) return;
-      setState(next);
-      if (fillDraft) {
-        setMode(next.mode);
-        setUrl(next.url || "");
-        setReady(true);
-      }
+      setMode(next.mode);
+      setUrl(next.url || "");
+      setReady(true);
     } catch (failure) {
       if (generation === request.current) setLoadError(message(failure, tr("代理设置读取失败，请重试")));
     } finally {
@@ -57,24 +60,25 @@ export default function ProxySettings() {
   };
 
   useEffect(() => {
-    void read(false);
-    const invalidateProbe = () => { probeGeneration.current++; setProbe(null); };
-    window.addEventListener("hg:line-changed", invalidateProbe);
-    return () => { request.current++; probeGeneration.current++; window.removeEventListener("hg:line-changed", invalidateProbe); };
-  }, []);
-
-  const openForm = () => {
-    setOpen(true);
+    if (!open) return;
     setVisible(false);
     setProbe(null);
     setError("");
-    void read(true);
-  };
+    void read();
+    const invalidateProbe = () => { probeGeneration.current++; setProbe(null); };
+    window.addEventListener("hg:line-changed", invalidateProbe);
+    return () => {
+      request.current++;
+      probeGeneration.current++;
+      window.removeEventListener("hg:line-changed", invalidateProbe);
+    };
+  }, [open]);
+
   const close = () => {
     if (pending.current) return;
     request.current++;
-    setOpen(false);
     setVisible(false);
+    onClose();
   };
   const change = () => { probeGeneration.current++; setProbe(null); setError(""); };
   const run = async (action: "test" | "save") => {
@@ -95,11 +99,11 @@ export default function ProxySettings() {
         else setError(tr("线路已更新，请重新检测当前线路"));
       } else {
         const next = await api.proxySet(mode, mode === "custom" ? url.trim() : "");
-        setState(next);
         setMode(next.mode);
         setUrl(next.url || "");
-        setOpen(false);
         setVisible(false);
+        onSaved?.(next);
+        onClose();
         window.dispatchEvent(new Event("hg:proxy-changed"));
         toast(tr("代理设置已保存 · {0}", tr(LABELS[next.mode])), "ok");
       }
@@ -122,7 +126,7 @@ export default function ProxySettings() {
       <p className="text-[13px] text-mut leading-relaxed">{tr("只应用于 HGhubX。测试当前草稿的连通性后，可保存为应用的网络设置。")}</p>
       {loadError && <div role="alert" className="text-[13px] text-danger">
         {loadError}
-        <Button onClick={() => { void read(true); }} disabled={loading} className="min-h-12 px-3 ml-1 text-primary">{tr("重新读取")}</Button>
+        <Button onClick={() => { void read(); }} disabled={loading} className="min-h-12 px-3 ml-1 text-primary">{tr("重新读取")}</Button>
       </div>}
       {loading && <p role="status" className="text-[13px] text-mut">{tr("正在读取代理设置…")}</p>}
       <SegmentedControl aria-label={tr("代理模式")} activeIndex={MODES.indexOf(mode)}>
@@ -156,12 +160,46 @@ export default function ProxySettings() {
     </form>
   </div>;
 
+  return isMobile
+    ? <Sheet open={open} onClose={close} label={tr("代理访问")}>{body}</Sheet>
+    : <Modal open={open} onClose={close} label={tr("代理访问")} width={460}>{body}</Modal>;
+}
+
+/** Uses the same shared controls as the line picker and keeps proxy credentials out of summaries/logs. */
+export default function ProxySettings() {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<ProxyState | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const request = useRef(0);
+
+  const readSummary = async () => {
+    const generation = ++request.current;
+    try {
+      const next = await api.proxyState();
+      if (generation !== request.current) return;
+      setState(next);
+      setLoadError("");
+    } catch (failure) {
+      if (generation === request.current) setLoadError(message(failure, tr("代理设置读取失败，请重试")));
+    }
+  };
+
+  useEffect(() => {
+    void readSummary();
+    const onProxyChanged = () => { void readSummary(); };
+    window.addEventListener("hg:proxy-changed", onProxyChanged);
+    return () => {
+      request.current++;
+      window.removeEventListener("hg:proxy-changed", onProxyChanged);
+    };
+  }, []);
+
   return <>
-    <Button onClick={openForm} className="ios-settings-row text-left pressable">
+    <Button onClick={() => setOpen(true)} className="ios-settings-row text-left pressable">
       <span className="ios-setting-icon" aria-hidden="true"><ILink size={16} /></span>
       <div className="flex-1 min-w-0"><div className="text-[14px] text-on">{tr("代理访问")}</div><div className="text-[12px] text-mut truncate">{summary(state, !!loadError)}</div></div>
       <IChevR size={15} className="text-mut" />
     </Button>
-    {isMobile ? <Sheet open={open} onClose={close} label={tr("代理访问")}>{body}</Sheet> : <Modal open={open} onClose={close} label={tr("代理访问")} width={460}>{body}</Modal>}
+    <ProxySettingsOverlay open={open} onClose={() => setOpen(false)} onSaved={(next) => { setState(next); setLoadError(""); }} />
   </>;
 }

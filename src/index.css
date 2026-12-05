@@ -155,6 +155,13 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .win-sidebar { width: 236px; flex: none; background: var(--p-bg); display: flex; flex-direction: column; }
 .win-sidebar.is-compact { width: 72px; }
 .win-sidebar-inner { display: flex; flex-direction: column; gap: 6px; padding: 10px 10px 14px; height: 100%; }
+.win-source-pill {
+  display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; width: 100%; min-width: 0;
+  border: 1px solid var(--ios-edge); background: var(--p-s1); color: var(--p-on);
+  border-radius: var(--r-md); font-size: 13px; font-weight: 600;
+}
+.win-source-pill:hover { background: var(--p-s2); }
+.win-source-chevron { color: var(--p-mut); }
 .win-search-launch {
   display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border: 0;
   background: var(--p-s2); color: var(--p-mut); border-radius: var(--r-md); font-size: 13px;
@@ -179,9 +186,11 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 }
 .win-sidebar.is-compact .win-nav-copy,
 .win-sidebar.is-compact .win-nav-key,
+.win-sidebar.is-compact .win-source-chevron,
 .win-sidebar.is-compact .win-account-copy,
 .win-sidebar.is-compact .win-sidebar-version { display: none; }
 .win-sidebar.is-compact .win-nav-item,
+.win-sidebar.is-compact .win-source-pill,
 .win-sidebar.is-compact .win-search-launch { justify-content: center; padding: 0; }
 .win-sidebar-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
 .win-account {

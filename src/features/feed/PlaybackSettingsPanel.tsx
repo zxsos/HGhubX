@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Toggle } from "../../shared/ui/ui";
 import {
-  IBoltF, IClock, IClose, IComment, ICompress, IExpand, IHeart, IHeartF,
+  IBoltF, IClock, IClose, IComment, ICompress, IExpand, IGlobe, IHeart, IHeartF,
   IList, ILockF, IRefresh, IStar, IStarF, IVertSwap, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -48,6 +48,8 @@ export type PlaybackSettingsPanelProps = {
   onToggleSwipe?: () => void;
   canEpisodes?: boolean;
   onOpenEpisodes?: () => void;
+  canLines?: boolean;
+  onOpenLines?: () => void;
   onReplay?: () => void;
   fs?: boolean;
   fullscreenHidden?: boolean;
@@ -64,6 +66,7 @@ export function PlaybackSettingsPanel({
   canComments = false, onOpenComments,
   canSwipeEpisode = false, swipeEp = false, onToggleSwipe,
   canEpisodes = false, onOpenEpisodes,
+  canLines = false, onOpenLines,
   onReplay, fs = false, fullscreenHidden = false, onToggleFullscreen,
   onClose,
 }: PlaybackSettingsPanelProps) {
@@ -140,6 +143,14 @@ export function PlaybackSettingsPanel({
       label: tr("选集"),
       icon: <IList size={18} />,
       onClick: onOpenEpisodes,
+    });
+  }
+  if (canLines && onOpenLines) {
+    tiles.push({
+      id: "lines",
+      label: tr("切换线路"),
+      icon: <IGlobe size={18} />,
+      onClick: onOpenLines,
     });
   }
   if (hasMedia && !playbackDisabled && onReplay) {

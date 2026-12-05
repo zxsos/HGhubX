@@ -9,6 +9,7 @@ import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { MediaCard, Masonry, RankRow } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty } from "../../shared/ui/ui";
+import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { useSearchResults } from "./useSearchResults";
 import { SearchTags } from "./SearchTags";
@@ -214,7 +215,12 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
-      <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}><h1 className="ios-page-title">{tr("搜索")}</h1></div>
+      <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="ios-page-title">{tr("搜索")}</h1>
+          {isMobile && <ActiveSourcePill />}
+        </div>
+      </div>
       {/* 搜索栏 */}
       <div className="shrink-0 pb-3 flex items-center gap-2.5" >
         <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"

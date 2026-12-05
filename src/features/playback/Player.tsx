@@ -9,6 +9,7 @@ import VideoSurface, { type VideoHandle } from "./VideoSurface";
 import { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
 import "../../styles/post-player.css";
 import { ICompress, IExpand, ILockF, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { tr } from "../../shared/i18n";
 
 type Props = {
@@ -139,9 +140,12 @@ export default function Player({
           />
 
           {errMsg && (
-            <div role="alert" className="absolute left-2 top-2 z-30 max-w-[80%] rounded bg-black/70 px-2 py-1 text-[12px] leading-tight text-red-300 break-all">
-              <span>{errMsg}</span>
-              <Button onClick={retry} disabled={!active} className="ml-2 px-2 py-1 text-white">{tr("重试")}</Button>
+            <div role="alert" className="absolute left-2 top-2 right-2 z-30 max-w-[min(360px,calc(100%-16px))] rounded-xl bg-black/80 px-3 py-2 text-[12px] leading-snug text-red-300 border border-white/15 backdrop-blur-md">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="break-all flex-1 min-w-0">{errMsg}</span>
+                <Button onClick={retry} disabled={!active} className="shrink-0 min-h-8 px-3 rounded-full bg-white text-[#191919] text-[12px] font-semibold pressable">{tr("重试")}</Button>
+              </div>
+              <ErrorRecoveryActions variant="overlay" compact disabled={!active} className="mt-2 justify-start" />
             </div>
           )}
 

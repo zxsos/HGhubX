@@ -3,6 +3,8 @@ import { Button } from "../shared/ui/ios/controls";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useStore, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
+import { closeQuickOverlay, openSourceSwitcher as requestOpenSourceSwitcher, useQuickOverlay } from "../shared/model/quickOverlays";
+import { ActiveSourcePill } from "../shared/ui/ActiveSourcePill";
 import { isMobile, selfTest } from "../shared/api/api";
 import { invoke } from "@tauri-apps/api/core";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
@@ -39,6 +41,8 @@ const Profile = lazy(() => import("../features/account/Profile"));
 const SettingsPage = lazy(() => import("../features/settings/Settings"));
 const SourceQuickSwitcher = lazy(() => import("../features/settings/SourceQuickSwitcher"));
 const SourceManager = lazy(() => import("../features/settings/SourceManager"));
+const LinePicker = lazy(() => import("../features/settings/LinePicker"));
+const ProxySettingsOverlay = lazy(() => import("../features/settings/ProxySettings").then(module => ({ default: module.ProxySettingsOverlay })));
 const PostsPage = lazy(() => import("../features/posts/Posts").then(module => ({ default: module.PostsPage })));
 const PostDetail = lazy(() => import("../features/posts/Posts").then(module => ({ default: module.PostDetail })));
 const TopicsPage = lazy(() => import("../features/discover/Discover").then(module => ({ default: module.TopicsPage })));
@@ -694,7 +698,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource } = useStore();
+  const { platform, tab, setTab, stack, pop, loginOpen, setLoginOpen, fs, setFs, clean, locked, activeSource, capabilities, sourceStateStatus } = useStore();
   const duo = useIosDuoLayout(platform === "ios");
   useIosDuoRootSync(duo, platform === "ios");
   const availableTabs = useAvailableTabs();
@@ -836,7 +840,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
         return;
       }
       if (loginOpen) { if (e.key === "Escape") setLoginOpen(false); return; }
-      if (e.key === "Escape") { if (runBack()) return; if (fs) { setFs(false); return; } if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; } if (stack.length) pop(); return; }
+      if (e.key === "Escape") { if (runBack()) return; if (sourceOverlayOpen) { closeQuickOverlay(); return; } if (fs) { setFs(false); return; } if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; } if (stack.length) pop(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search"); return; }
       if (["1", "2", "3", "4"].includes(e.key) && !e.repeat) {
@@ -846,7 +850,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [stack.length, pop, setTab, loginOpen, setLoginOpen, fs, setFs, availableTabs]);
+  }, [stack.length, pop, setTab, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, availableTabs]);
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
@@ -857,12 +861,23 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
      「底栏」似的窄缝（底部的压暗渐变到不了屏幕最底）。 */
   const stackInset = 0;
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
+  const showMobileSourceStrip =
+    !capabilities.home && !capabilities.search && !fs && !clean && !locked && stack.length === 0
+    && sourceStateStatus === "ready" && Boolean(activeSource);
 
   return (
     <div className={`absolute inset-0 flex bg-canvas plat-${platform}`}>
       <div ref={mainRef} className="relative flex-1 min-w-0 overflow-hidden win-main flex flex-col">
         {showDemoBanner && <DemoSourceBanner />}
-        <div className="relative flex-1 min-h-0 overflow-hidden" style={showDemoBanner ? ({ "--sat": "0px" } as CSSProperties) : undefined}>
+        {showMobileSourceStrip && (
+          <div
+            className="shrink-0 flex items-center justify-end bg-bg px-4 pb-1"
+            style={{ paddingTop: showDemoBanner ? "8px" : "calc(var(--sat, 0px) + 8px)" }}
+          >
+            <ActiveSourcePill onClick={onOpenSourceSwitcher} />
+          </div>
+        )}
+        <div className="relative flex-1 min-h-0 overflow-hidden" style={showDemoBanner || showMobileSourceStrip ? ({ "--sat": "0px" } as CSSProperties) : undefined}>
           <HomeNavIdleContext.Provider value={setHomeNavIdle}>
             <DuoSeatedDeckContext.Provider value={setHomeSeatedMounted}>
               <MainTabs wide={wide} pageActive={pageActive} covered={stack.length > 0} bottomInset={bottomInset} swipe={tabSwipe} />
@@ -948,6 +963,7 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, onOpenSourceSwitche
       if (loginOpen) { if (e.key === "Escape") setLoginOpen(false); return; }
       if (e.key === "Escape") {
         if (runBack()) return;
+        if (sourceOverlayOpen) { closeQuickOverlay(); return; }
         if (fs) { setFs(false); return; }
         if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; }
         if (stack.length) { pop(); return; }
@@ -963,7 +979,7 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, onOpenSourceSwitche
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [stack.length, pop, setTab, loginOpen, setLoginOpen, fs, setFs, theater, setTheater, availableTabs]);
+  }, [stack.length, pop, setTab, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs]);
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
@@ -1036,19 +1052,57 @@ export default function App() {
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const sourceSwitchAvailable = sourceStateStatus === "ready";
-  const [sourceSwitcherOpen, setSourceSwitcherOpen] = useState(false);
+  const quickOverlay = useQuickOverlay();
   const [sourceSwitcherVisited, setSourceSwitcherVisited] = useState(false);
   const [sourceManagerOpen, setSourceManagerOpen] = useState(false);
   const [sourceManagerVisited, setSourceManagerVisited] = useState(false);
+  const [linePickerVisited, setLinePickerVisited] = useState(false);
+  const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
+  const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
+  const linePickerOpen = capabilities.lines && quickOverlay === "line";
+  const proxySettingsOpen = quickOverlay === "proxy";
   const openSourceSwitcher = useCallback(() => {
     if (!sourceSwitchAvailable) return;
-    setSourceSwitcherVisited(true);
-    setSourceSwitcherOpen(true);
+    requestOpenSourceSwitcher();
   }, [sourceSwitchAvailable]);
-  const sourceOverlayOpen = sourceSwitcherOpen || sourceManagerOpen;
+  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen;
+
+  useEffect(() => {
+    if (sourceSwitcherOpen) setSourceSwitcherVisited(true);
+    if (linePickerOpen) setLinePickerVisited(true);
+    if (proxySettingsOpen) setProxySettingsVisited(true);
+  }, [sourceSwitcherOpen, linePickerOpen, proxySettingsOpen]);
+
+  useEffect(() => {
+    if ((quickOverlay === "line" && !capabilities.lines) || (quickOverlay === "source" && !sourceSwitchAvailable)) {
+      closeQuickOverlay();
+    }
+  }, [quickOverlay, capabilities.lines, sourceSwitchAvailable]);
+
+  useEffect(() => {
+    if (quickOverlay !== null && sourceManagerOpen) setSourceManagerOpen(false);
+  }, [quickOverlay, sourceManagerOpen]);
+
+  useEffect(() => {
+    if (!sourceSwitchAvailable) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.repeat || e.altKey) return;
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+      if (e.key.toLowerCase() !== "s") return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (loginOpen || sourceManagerOpen) return;
+      e.preventDefault();
+      if (sourceSwitcherOpen) closeQuickOverlay();
+      else requestOpenSourceSwitcher();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [sourceSwitchAvailable, sourceSwitcherOpen, loginOpen, sourceManagerOpen]);
+
   const topStackKind = stack[stack.length - 1]?.kind;
   const updatePromptSuppressed =
-    fs || clean || locked || loginOpen || sourceOverlayOpen || topStackKind === "settings";
+    fs || clean || locked || loginOpen || rootOverlayOpen || topStackKind === "settings";
   useEffect(() => {
     if (!availableTabs.includes(tab)) setTab(defaultTab);
   }, [availableTabs, tab, defaultTab, setTab]);
@@ -1088,10 +1142,11 @@ export default function App() {
      层级：面板/弹层 → 全屏 → 登录框 → 页面栈 → 回首页 → 退出/退后台。
      不注册这个监听，Android 会直接 webView.goBack() 或退出，HarmonyOS 则被原生默认拦截吞掉。 */
   const hasBackConsumer = useHasBackConsumer();
-  const canConsumeBack = hasBackConsumer || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
+  const canConsumeBack = hasBackConsumer || rootOverlayOpen || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
   const backRef = useRef<() => void>(() => {});
   backRef.current = () => {
     if (runBack()) return;                                  // 最上层弹窗/播放器面板
+    if (rootOverlayOpen) { closeQuickOverlay(); setSourceManagerOpen(false); return; }
     if (fs) { setFs(false); return; }                        // 沉浸全屏
     if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; }
     if (loginOpen) { setLoginOpen(false); return; }
@@ -1122,16 +1177,16 @@ export default function App() {
   return (
     <>
       {isMobile
-        ? <MobileShell sourceOverlayOpen={sourceOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
-        : <DesktopShell sourceOverlayOpen={sourceOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
+        ? <MobileShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />
+        : <DesktopShell sourceOverlayOpen={rootOverlayOpen} updatePromptSuppressed={updatePromptSuppressed} onOpenSourceSwitcher={sourceSwitchAvailable ? openSourceSwitcher : undefined} />}
       {capabilities.account && <LoginModal />}
-      {sourceSwitchAvailable && sourceSwitcherVisited && (
+      {sourceSwitchAvailable && (sourceSwitcherVisited || sourceSwitcherOpen) && (
         <Suspense fallback={sourceSwitcherOpen ? <OverlayLoading label={tr("切换视频源")} /> : null}>
           <SourceQuickSwitcher
             open={sourceSwitcherOpen}
-            onClose={() => setSourceSwitcherOpen(false)}
+            onClose={closeQuickOverlay}
             onManage={() => {
-              setSourceSwitcherOpen(false);
+              closeQuickOverlay();
               setSourceManagerVisited(true);
               setSourceManagerOpen(true);
             }}
@@ -1141,6 +1196,16 @@ export default function App() {
       {sourceSwitchAvailable && sourceManagerVisited && (
         <Suspense fallback={sourceManagerOpen ? <OverlayLoading label={tr("管理视频源")} /> : null}>
           <SourceManager open={sourceManagerOpen} onClose={() => setSourceManagerOpen(false)} />
+        </Suspense>
+      )}
+      {capabilities.lines && (linePickerVisited || linePickerOpen) && (
+        <Suspense fallback={linePickerOpen ? <OverlayLoading label={tr("切换线路")} /> : null}>
+          <LinePicker open={linePickerOpen} onClose={closeQuickOverlay} />
+        </Suspense>
+      )}
+      {(proxySettingsVisited || proxySettingsOpen) && (
+        <Suspense fallback={proxySettingsOpen ? <OverlayLoading label={tr("代理设置")} /> : null}>
+          <ProxySettingsOverlay open={proxySettingsOpen} onClose={closeQuickOverlay} />
         </Suspense>
       )}
       <ToastHost />

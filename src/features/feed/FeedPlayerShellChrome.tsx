@@ -4,6 +4,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { fmtTime } from "../../shared/api/api";
 import type { Episode, Post, VideoCard } from "../../shared/api/types";
 import { useStore, type PageInput, type Toast } from "../../shared/model/store";
+import { openLinePicker } from "../../shared/model/quickOverlays";
 import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
 import { Sheet } from "../../shared/ui/ui";
 import { registerOverlayBack } from "../../shared/lib/back";
@@ -443,6 +444,8 @@ export function FeedPlayerShellChrome({
               onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("上下划切集已开启") : tr("上下划切集已关闭"), "info", "playback-hint"); }}
               canEpisodes={kind === "video" && capabilities.detail.episodes}
               onOpenEpisodes={() => setPanel("episodes")}
+              canLines={capabilities.lines}
+              onOpenLines={() => { setPanel(null); openLinePicker(); }}
               onReplay={() => {
                 videoRef.current?.seek(0, "mobile_replay");
                 playbackClock.publish(0);

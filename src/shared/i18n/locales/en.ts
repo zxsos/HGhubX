@@ -1480,6 +1480,13 @@ const en: Record<string, string> = {
   "已续播至 {0}": "Resumed at {0}",
   "已续播至第 {0} 集": "Resumed Ep {0}",
   "已续播至第 {0} 集 {1}": "Resumed Ep {0} at {1}",
+  "代理设置": "Proxy Settings",
+  "切换线路": "Switch Line",
+  "切换视频源，当前：{0}": "Switch source, current: {0}",
+  "快捷恢复操作": "Quick recovery actions",
+  "按分组筛选": "Filter by group",
+  "搜索视频源": "Search sources",
+  "搜索视频源…": "Search sources…",
   "项目仓库": "Repository",
 };
 

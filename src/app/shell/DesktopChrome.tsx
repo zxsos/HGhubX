@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useStore, type Tab } from "../../shared/model/store";
 import { APP_VERSION } from "../../shared/api/api";
 import { Avatar } from "../../shared/ui/ui";
+import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import {
   IClose, IGrid, IGridF, IHome, IHomeF, IMinus, IMoon, IRestore, ISearch, ISettings, ISidebar,
@@ -92,6 +93,7 @@ export function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: bo
   return (
     <nav className={`win-sidebar ${collapsed ? "is-compact" : ""}`} aria-label={tr("主导航")}>
       <div className="win-sidebar-inner">
+        <ActiveSourcePill variant="sidebar" collapsed={collapsed} onClick={onOpenSourceSwitcher} />
         {capabilities.search && (
           <Button className={`win-search-launch ${onTab("search") ? "is-selected" : onOriginTab("search") ? "is-ancestor" : ""}`}
             onClick={() => setTab("search")} aria-label={tr("搜索")}>
