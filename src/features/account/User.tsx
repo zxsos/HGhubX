@@ -11,7 +11,8 @@ import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 import { WorkStatusMenu, type WorkStatus } from "./WorkStatusMenu";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
-import { Avatar, Empty } from "../../shared/ui/ui";
+import { Avatar, Empty, PosterGridSkeleton } from "../../shared/ui/ui";
+import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -105,7 +106,7 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
               <h2 className="text-[13px] font-semibold text-on/90">{tr("account.followedCreators")}</h2>
               <span className="text-[12px] text-mut">{tr("account.creators", follows.length)}</span>
             </div>
-            <div className="scroll-x flex gap-3 snap-x">
+            <HorizontalShelf bleed={false} label={tr("account.followedCreators")} itemCount={followSlice.length} railClassName="gap-3">
               {followSlice.map(uid => {
                 const info = creators[uid];
                 const label = info?.nickname || tr("account.user", uid);
@@ -118,10 +119,10 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
                   </Button>
                 );
               })}
-            </div>
+            </HorizontalShelf>
           </Surface>
         )}
-        {state.loading && !state.items.length ? <div className="flex justify-center py-12"><Loader /></div>
+        {state.loading && !state.items.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
           : state.err && !state.items.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadFollowingFeed")} sub={state.err} action={tr("common.retry")} onAction={() => void state.loadMore()} />
           : state.items.length ? <>
             {followSlice.length > 0 && <h2 className="mb-2.5 text-[14px] font-bold text-on">{tr("account.latestUpdates")}</h2>}
@@ -323,12 +324,12 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         <p className="font-semibold">{tr("account.profileDataIncomplete")}</p><p className="mt-1 text-mut break-words">{infoError}</p>
         <Button disabled={infoLoading} onClick={() => setInfoReload(value => value + 1)} className="mt-2 px-3 text-primary">{tr("account.retryProfile")}</Button>
       </div>}
-      {profile?.sign && <details className="group mt-3 text-[13px] text-mut"><summary className="cursor-pointer min-h-11 flex items-center gap-2 text-on">{tr("account.creatorBio")}<IChevronDown size={16} className="group-open:rotate-180" /></summary><p className="leading-relaxed whitespace-pre-wrap break-words">{profile.sign}</p></details>}
+      {profile?.sign && <details className="group mt-3 text-[13px] text-mut"><summary className="cursor-pointer min-h-11 flex items-center gap-2 text-on">{tr("account.creatorBio")}<IChevronDown size={16} className="group-open:rotate-180" /></summary><p className="select-text leading-relaxed whitespace-pre-wrap break-words">{profile.sign}</p></details>}
       <div className="mt-4 mb-2.5 flex items-center gap-2">
         <WorkStatusMenu total={worksTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
         <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
       </div>
-      {worksLoading && !works.length ? <div className="flex justify-center py-12"><Loader /></div>
+      {worksLoading && !works.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         : worksError && !works.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore())} />
         : works.length ? <Masonry videos={works} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
         : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")} />}

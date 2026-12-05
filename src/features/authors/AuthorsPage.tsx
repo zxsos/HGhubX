@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../../shared/api/api";
+import { api, isMobile } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -142,7 +142,11 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
           <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("authors.followedAuthors")}</h2>
           <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("account.creators", follows.length)}</span>
         </div>
-        <p className="mt-1 text-[12px] leading-relaxed text-mut">{follows.length ? tr("authors.longPressAnAuthorToFollow") : tr("authors.longPressAnAuthorBelowTo")}</p>
+        <p className="mt-1 text-[12px] leading-relaxed text-mut">
+          {!isMobile
+            ? tr("authors.desktopFollowHint")
+            : follows.length ? tr("authors.longPressAnAuthorToFollow") : tr("authors.longPressAnAuthorBelowTo")}
+        </p>
         {followedAuthors.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
           {followedAuthors.map(author => <AuthorChip key={author.id} author={author} followed showFollowers={false} highlight={false}
             busy={busyId === author.id} onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
@@ -151,7 +155,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       {!canAuthors || !supported ? (
         <Empty icon={<IUserF size={26} />} title={tr("authors.currentSourceDoesNotSupportThe")} />
       ) : loading && !authors ? (
-        <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
+        <div className="flex justify-center py-12"><Loader className="w-8 h-8" /></div>
       ) : error && !authors ? (
         <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(true)} />
       ) : authors?.length ? (
@@ -170,7 +174,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
                 {filterActive ? tr("authors.fractionCount", filteredAuthors.length, authors.length) : tr("authors.count", total)}
               </span>
             </div>
-            <div className={`mt-3 flex flex-wrap gap-2 ${wide ? "max-w-4xl" : ""}`}>
+            <div className="mt-3 flex flex-wrap gap-2">
               {filteredAuthors.map(author => <AuthorChip key={author.id} author={author} followed={isFollowing(author.id)} busy={busyId === author.id}
                 onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
             </div>
