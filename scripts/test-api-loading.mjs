@@ -51,7 +51,9 @@ try {
   await page.waitForFunction(() => window.apiLoadingFixture.history.length === 4);
   await complete("api_category", "channel-a", "item");
   await visible(page.getByText("已加载channel-a", { exact: true }));
-  await visible(page.getByRole("region", { name: "热播频道", exact: true }).getByText("加载中…", { exact: true }));
+  const hotLoading = page.getByRole("region", { name: "热播频道", exact: true }).getByRole("status", { name: "加载中", exact: true });
+  await visible(hotLoading);
+  assert.equal(await hotLoading.getAttribute("aria-busy"), "true", "Pending channel must show a busy loading skeleton");
   await complete("api_category", "channel-c", "empty");
   await visible(page.getByRole("region", { name: "专题频道", exact: true }).getByText("暂无内容", { exact: true }));
   await complete("api_post_category", "post-channel", "item");

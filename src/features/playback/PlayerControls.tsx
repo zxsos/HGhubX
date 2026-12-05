@@ -165,6 +165,11 @@ export default function PlayerControls({
             {preferHevc ? tr("feed.hd") : tr("feed.sd")}
           </Button>
         )}
+        {onOpenLines && (
+          <Button className="player-control" aria-label={tr("common.switchLine")} data-tooltip={tr("common.switchLine")} onClick={onOpenLines}>
+            <IGlobe size={18} strokeWidth={1.7} />
+          </Button>
+        )}
         <div className="player-speed-slot">
           <Button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label={tr("common.speed")} aria-haspopup="menu" aria-expanded={speedOpen}
             data-tooltip={tr("player.playbackSpeed")} onClick={() => setSpeedOpen((v) => !v)}>
@@ -199,11 +204,6 @@ export default function PlayerControls({
             </div>
           )}
         </div>
-        {onOpenLines && (
-          <Button className="player-control" aria-label={tr("common.switchLine")} data-tooltip={tr("common.switchLine")} onClick={onOpenLines}>
-            <IGlobe size={18} strokeWidth={1.7} />
-          </Button>
-        )}
         <div className="player-volume">
           <Button className="player-control" aria-label={muted ? tr("player.unmuteAudio") : tr("common.mute")} data-tooltip={tr("player.muteM")} onClick={onMute}>
             {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
