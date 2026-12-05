@@ -8,8 +8,8 @@
 //! without buffering the entire media file into memory.
 
 use crate::media::{
-    is_cached_segment, load_segment, proxy_err_status, respond, segment_response,
-    PROXIED_MEDIA_CACHE_CONTROL,
+    apply_byte_range, is_cached_segment, load_segment, load_segment_raw, proxy_err_status, respond,
+    rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
 };
 use crate::net::{
     base, client_for_dns, err_text, heal_client, mark_public_dns, prefers_public_dns,
@@ -17,8 +17,175 @@ use crate::net::{
 use crate::network_policy;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::http::{HeaderValue, Response};
+use tauri::http::{HeaderValue, Response, StatusCode};
+
+/// Zero-copy response body wrapper so loopback HTTP servers (`linux_http`,
+/// `ios_media_http`) can stream directly from cached `Arc<Vec<u8>>` / `Arc<String>`
+/// without cloning 1–4 MiB buffers, while custom URI protocols slice only the
+/// requested byte range when converting to `Vec<u8>`.
+pub(crate) enum MediaBody {
+    Owned(Vec<u8>),
+    Shared {
+        data: Arc<Vec<u8>>,
+        start: usize,
+        end: usize,
+    },
+    SharedStr(Arc<String>),
+}
+
+impl MediaBody {
+    pub(crate) fn shared(data: Arc<Vec<u8>>) -> Self {
+        let end = data.len();
+        Self::Shared { data, start: 0, end }
+    }
+
+    pub(crate) fn shared_slice(data: Arc<Vec<u8>>, start: usize, end: usize) -> Self {
+        let end = end.min(data.len());
+        let start = start.min(end);
+        Self::Shared { data, start, end }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v.as_slice(),
+            Self::Shared { data, start, end } => &data[*start..*end],
+            Self::SharedStr(s) => s.as_bytes(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared { data, start, end } => {
+                if start == 0 && end == data.len() {
+                    Arc::try_unwrap(data).unwrap_or_else(|arc| arc.as_ref().clone())
+                } else {
+                    data[start..end].to_vec()
+                }
+            }
+            Self::SharedStr(s) => s.as_bytes().to_vec(),
+        }
+    }
+}
+
+pub(crate) fn respond_body(
+    status: u16,
+    ctype: &str,
+    body: MediaBody,
+    cache: &str,
+) -> Response<MediaBody> {
+    let len = body.len().to_string();
+    let mut builder = Response::builder()
+        .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
+        .header("Content-Type", ctype)
+        .header(
+            "Access-Control-Expose-Headers",
+            "Content-Length, Content-Type, Accept-Ranges, Content-Range",
+        )
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", cache);
+    if status != 204 {
+        builder = builder.header("Content-Length", len);
+    }
+    builder
+        .body(body)
+        .unwrap_or_else(|_| Response::new(MediaBody::Owned(Vec::new())))
+}
+
+enum CachedRange {
+    Full,
+    Partial(usize, usize),
+    Unsatisfiable,
+}
+
+fn parse_cached_byte_range(range: Option<&str>, len: usize) -> CachedRange {
+    let Some((first, last)) = range
+        .and_then(|v| v.trim().strip_prefix("bytes="))
+        .and_then(|v| v.split_once('-'))
+    else {
+        return CachedRange::Full;
+    };
+    let number = |s: &str| -> Option<usize> {
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            None
+        } else {
+            s.parse().ok()
+        }
+    };
+    let bounds = if first.is_empty() {
+        let Some(suffix) = number(last) else {
+            return CachedRange::Full;
+        };
+        (suffix > 0 && len > 0).then(|| (len.saturating_sub(suffix), len - 1))
+    } else {
+        let Some(start) = number(first) else {
+            return CachedRange::Full;
+        };
+        let end = if last.is_empty() {
+            len.saturating_sub(1)
+        } else {
+            let Some(end) = number(last) else {
+                return CachedRange::Full;
+            };
+            if end < start {
+                return CachedRange::Full;
+            }
+            end
+        };
+        (start < len).then(|| (start, end.min(len - 1)))
+    };
+    match bounds {
+        Some((start, end)) => CachedRange::Partial(start, end),
+        None => CachedRange::Unsatisfiable,
+    }
+}
+
+/// Serve a cached `Arc<Vec<u8>>` with zero-copy Range slicing.
+pub(crate) fn serve_cached_body(
+    ctype: &str,
+    bytes: Arc<Vec<u8>>,
+    range: Option<&str>,
+    cache: &str,
+) -> Response<MediaBody> {
+    let len = bytes.len();
+    match parse_cached_byte_range(range, len) {
+        CachedRange::Full => {
+            let mut resp = respond_body(200, ctype, MediaBody::shared(bytes), cache);
+            resp.headers_mut()
+                .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+            resp
+        }
+        CachedRange::Partial(start, end) => {
+            let mut resp = respond_body(
+                206,
+                ctype,
+                MediaBody::shared_slice(bytes, start, end + 1),
+                cache,
+            );
+            resp.headers_mut()
+                .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")) {
+                resp.headers_mut().insert("Content-Range", value);
+            }
+            resp
+        }
+        CachedRange::Unsatisfiable => {
+            let mut resp = respond_body(416, ctype, MediaBody::Owned(Vec::new()), "no-store");
+            resp.headers_mut()
+                .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
+                resp.headers_mut().insert("Content-Range", value);
+            }
+            resp
+        }
+    }
+}
 
 /// Maximum byte window requested per upstream `Range` call (2 MiB).
 const MAX_RANGE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
@@ -259,7 +426,6 @@ async fn send_range_attempt(
 async fn fetch_range_once(
     url: &str,
     req_range: &UpstreamRange,
-    resource: &str,
     attempt: u32,
     public_dns: bool,
     deadline: Instant,
@@ -286,10 +452,12 @@ async fn fetch_range_once(
         referer.is_some(),
         resp.status().as_u16(),
     ) {
-        crate::playback_log::record(
-            "network.referer_fallback",
-            json!({"resource": resource, "attempt": attempt}),
-        );
+        if crate::playback_log::enabled() {
+            crate::playback_log::record(
+                "network.referer_fallback",
+                json!({"resource": crate::playback_log::resource_id(url), "attempt": attempt}),
+            );
+        }
         let retry_remaining = deadline.saturating_duration_since(Instant::now());
         if retry_remaining >= Duration::from_secs(2) {
             let retry_timeout = retry_remaining.min(Duration::from_secs(11));
@@ -446,7 +614,6 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
         .to_string();
     let public_dns = AtomicBool::new(prefers_public_dns(&host));
     let deadline = Instant::now() + Duration::from_secs(WALL_DEADLINE_SECS);
-    let resource = crate::playback_log::resource_id(url);
 
     let mut last_err = String::from("network error");
     for attempt in 0u32..3 {
@@ -454,7 +621,6 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
         match fetch_range_once(
             url,
             &req_range,
-            &resource,
             attempt + 1,
             using_public_dns,
             deadline,
@@ -479,7 +645,10 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
                     }
                     RangeOutcome::FullBody { ctype, bytes } => {
                         let mime = infer_mime(url, ctype.as_deref());
-                        Some(segment_response(url, Some(&mime), bytes, origin))
+                        Some(apply_byte_range(
+                            segment_response(url, Some(&mime), bytes, origin),
+                            range,
+                        ))
                     }
                     RangeOutcome::FallbackToSegment => None,
                 };
@@ -494,14 +663,16 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
                 {
                     public_dns.store(true, Ordering::Relaxed);
                 }
-                crate::playback_log::record(
-                    "media_range.attempt_failed",
-                    json!({
-                        "resource": resource,
-                        "attempt": attempt + 1,
-                        "error_kind": crate::playback_log::error_kind(&text),
-                    }),
-                );
+                if crate::playback_log::enabled() {
+                    crate::playback_log::record(
+                        "media_range.attempt_failed",
+                        json!({
+                            "resource": crate::playback_log::resource_id(url),
+                            "attempt": attempt + 1,
+                            "error_kind": crate::playback_log::error_kind(&text),
+                        }),
+                    );
+                }
                 last_err = text;
                 if matches!(err, RangeError::Fatal(_)) {
                     break;
@@ -524,12 +695,69 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
 
 /// Unified `/seg` dispatcher: serves bounded upstream byte ranges for uncached
 /// direct media, or falls back to the cached HLS segment/sub-playlist pipeline.
-pub(crate) async fn serve_segment(url: &str, range: Option<&str>, origin: &str) -> Response<Vec<u8>> {
-    if let Some(resp) = try_range(url, range, origin).await {
-        return resp;
+/// When `preheat` is true, warms the Rust cache without bumping `media_prefetch::EPOCH`,
+/// returning `204 No Content` for binary segments to avoid copying 1–4 MiB over IPC,
+/// while still returning rewritten `200 OK` text for nested variant playlists.
+pub(crate) async fn serve_segment(
+    url: &str,
+    range: Option<&str>,
+    origin: &str,
+    preheat: bool,
+) -> Response<MediaBody> {
+    if !preheat {
+        if let Some(resp) = try_range(url, range, origin).await {
+            return resp.map(MediaBody::Owned);
+        }
     }
-    match load_segment(url).await {
-        Ok((ctype, bytes)) => segment_response(url, ctype.as_deref(), bytes.as_ref().clone(), origin),
-        Err(e) => respond(proxy_err_status(&e), "text/plain", e.into_bytes(), "no-store"),
+    let loaded = if preheat {
+        load_segment_raw(url).await
+    } else {
+        load_segment(url).await
+    };
+    match loaded {
+        Ok((ctype, bytes)) => {
+            let is_playlist = is_playlist_mime(ctype.as_deref())
+                || bytes.starts_with(b"#EXTM3U")
+                || bytes.starts_with(b"\xef\xbb\xbf#EXTM3U");
+            if is_playlist {
+                return match std::str::from_utf8(&bytes) {
+                    Ok(text) => {
+                        crate::media_prefetch::on_playlist(url, text, preheat);
+                        respond_body(
+                            200,
+                            "application/vnd.apple.mpegurl",
+                            MediaBody::Owned(rewrite_playlist(url, text, origin).into_bytes()),
+                            PROXIED_MEDIA_CACHE_CONTROL,
+                        )
+                    }
+                    Err(_) => respond_body(
+                        502,
+                        "text/plain",
+                        MediaBody::Owned(b"invalid playlist encoding".to_vec()),
+                        "no-store",
+                    ),
+                };
+            }
+            if preheat {
+                return respond_body(
+                    204,
+                    "application/octet-stream",
+                    MediaBody::Owned(Vec::new()),
+                    "no-store",
+                );
+            }
+            serve_cached_body(
+                ctype.as_deref().unwrap_or("application/octet-stream"),
+                bytes,
+                range,
+                PROXIED_MEDIA_CACHE_CONTROL,
+            )
+        }
+        Err(e) => respond_body(
+            proxy_err_status(&e),
+            "text/plain",
+            MediaBody::Owned(e.into_bytes()),
+            "no-store",
+        ),
     }
 }

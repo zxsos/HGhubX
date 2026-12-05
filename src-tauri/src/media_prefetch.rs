@@ -149,10 +149,17 @@ fn schedule_urls(urls: Vec<String>, epoch: u64) {
     }
 }
 
-/// Index a media playlist's segments and immediately warm its key/map + first segments.
-pub(crate) fn on_playlist(base_url: &str, text: &str) {
+/// Index a media playlist's segments and, for active playback (`!preheat`),
+/// advance `EPOCH` and immediately warm its key/map + first segments.
+/// Background episode/feed preheat (`preheat == true`) only indexes segments
+/// so active playback lookahead is never cancelled.
+pub(crate) fn on_playlist(base_url: &str, text: &str, preheat: bool) {
     let (mut warm, segments) = parse_media_playlist(base_url, text);
     if segments.is_empty() {
+        return;
+    }
+    if preheat {
+        register_playlist(segments);
         return;
     }
     for seg in segments.iter().take(INITIAL_SEGMENTS) {

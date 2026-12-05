@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_LIMIT_MB: u64 = 128;
 const MIN_FINITE_LIMIT_MB: u64 = 32;
@@ -137,57 +137,125 @@ pub fn set_limit_mb(app: &tauri::AppHandle, limit_mb: u64) -> Result<CacheStatsR
     Ok(cache_stats(app))
 }
 
-/// Bounded or unlimited in-memory cache with automatic LRU eviction when capped.
+struct LruNode<V> {
+    key: Arc<str>,
+    value: V,
+    bytes: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// Bounded or unlimited in-memory cache with automatic O(1) LRU eviction when capped.
 pub struct LruCache<V> {
-    entries: HashMap<String, (V, usize, u64)>,
+    index: HashMap<Arc<str>, usize>,
+    nodes: Vec<Option<LruNode<V>>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
     total_bytes: usize,
     max_items: Option<usize>,
     max_bytes: Option<usize>,
-    clock: u64,
 }
 
 impl<V> LruCache<V> {
     pub fn new(max_items: usize, max_bytes: usize) -> Self {
         Self {
-            entries: HashMap::new(),
+            index: HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
             total_bytes: 0,
             max_items: Some(max_items),
             max_bytes: Some(max_bytes),
-            clock: 0,
         }
     }
 
-    fn tick(&mut self) -> u64 {
-        self.clock = self.clock.wrapping_add(1);
-        self.clock
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let Some(node) = self.nodes[idx].as_mut() else {
+                return;
+            };
+            (node.prev.take(), node.next.take())
+        };
+        match prev {
+            Some(p) => {
+                if let Some(prev_node) = self.nodes[p].as_mut() {
+                    prev_node.next = next;
+                }
+            }
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => {
+                if let Some(next_node) = self.nodes[n].as_mut() {
+                    next_node.prev = prev;
+                }
+            }
+            None => self.tail = prev,
+        }
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        let old_head = self.head;
+        if let Some(node) = self.nodes[idx].as_mut() {
+            node.prev = None;
+            node.next = old_head;
+        }
+        match old_head {
+            Some(h) => {
+                if let Some(head_node) = self.nodes[h].as_mut() {
+                    head_node.prev = Some(idx);
+                }
+            }
+            None => self.tail = Some(idx),
+        }
+        self.head = Some(idx);
+    }
+
+    fn move_to_front(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.detach(idx);
+        self.push_front(idx);
+    }
+
+    fn pop_lru(&mut self) -> bool {
+        let Some(idx) = self.tail else {
+            return false;
+        };
+        self.detach(idx);
+        if let Some(node) = self.nodes[idx].take() {
+            self.index.remove(&node.key);
+            self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+        }
+        self.free.push(idx);
+        true
     }
 
     pub fn set_limits(&mut self, max_items: Option<usize>, max_bytes: Option<usize>) {
         self.max_items = max_items;
         self.max_bytes = max_bytes;
         self.evict_excess(false, 0);
+        if self.index.is_empty() {
+            self.nodes.clear();
+            self.free.clear();
+        }
     }
 
     fn evict_excess(&mut self, reserve_slot: bool, incoming_bytes: usize) {
         let slot = usize::from(reserve_slot);
-        while !self.entries.is_empty()
+        while !self.index.is_empty()
             && (self
                 .max_items
-                .is_some_and(|m| self.entries.len().saturating_add(slot) > m)
+                .is_some_and(|m| self.index.len().saturating_add(slot) > m)
                 || self
                     .max_bytes
                     .is_some_and(|m| self.total_bytes.saturating_add(incoming_bytes) > m))
         {
-            let Some(victim) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, _, ts))| *ts)
-                .map(|(k, _)| k.clone())
-            else {
+            if !self.pop_lru() {
                 break;
-            };
-            if let Some((_, evicted_bytes, _)) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
             }
         }
     }
@@ -196,40 +264,67 @@ impl<V> LruCache<V> {
     where
         V: Clone,
     {
-        let next = self.tick();
-        let entry = self.entries.get_mut(key)?;
-        entry.2 = next;
-        Some(entry.0.clone())
+        let idx = *self.index.get(key)?;
+        self.move_to_front(idx);
+        self.nodes[idx].as_ref().map(|node| node.value.clone())
     }
 
     pub fn insert(&mut self, key: String, value: V, bytes: usize) {
         if self.max_items == Some(0) || self.max_bytes.is_some_and(|m| bytes > m) {
             return;
         }
-        if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        if let Some(old_idx) = self.index.remove(key.as_str()) {
+            self.detach(old_idx);
+            if let Some(old) = self.nodes[old_idx].take() {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            }
+            self.free.push(old_idx);
         }
         self.evict_excess(true, bytes);
-        let ts = self.tick();
-        self.entries.insert(key, (value, bytes, ts));
+        let key_arc: Arc<str> = Arc::from(key);
+        let node = LruNode {
+            key: Arc::clone(&key_arc),
+            value,
+            bytes,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(slot) = self.free.pop() {
+            self.nodes[slot] = Some(node);
+            slot
+        } else {
+            let slot = self.nodes.len();
+            self.nodes.push(Some(node));
+            slot
+        };
+        self.push_front(idx);
+        self.index.insert(key_arc, idx);
         self.total_bytes = self.total_bytes.saturating_add(bytes);
     }
 
     #[cfg(test)]
     pub fn remove(&mut self, key: &str) {
-        if let Some((_, bytes, _)) = self.entries.remove(key) {
-            self.total_bytes = self.total_bytes.saturating_sub(bytes);
+        if let Some(idx) = self.index.remove(key) {
+            self.detach(idx);
+            if let Some(node) = self.nodes[idx].take() {
+                self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+            }
+            self.free.push(idx);
         }
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.index.clear();
+        self.nodes.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
         self.total_bytes = 0;
     }
 
     pub fn stats(&self) -> (usize, usize, usize) {
         (
-            self.entries.len(),
+            self.index.len(),
             self.total_bytes,
             self.max_bytes.unwrap_or(0),
         )

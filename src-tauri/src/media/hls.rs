@@ -74,7 +74,7 @@ fn rewrite_uri_attr(line: &str, prefix: &str) -> String {
 }
 
 /// 取 m3u8 并把 key / 分片地址改写到本地协议。
-pub async fn load_playlist(url: &str, prefix: &str) -> Result<Arc<String>, String> {
+pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc<String>, String> {
     // 缓存 key 要带请求作用域与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
     let req_scope = crate::net::request_scope();
     let generation = PL_CACHE_GENERATION.load(Ordering::Acquire);
@@ -86,7 +86,7 @@ pub async fn load_playlist(url: &str, prefix: &str) -> Result<Arc<String>, Strin
         let (final_url, _, bytes) = fetch_bytes_with_url(url).await?;
         let text = std::str::from_utf8(&bytes).map_err(|_| "播放列表不是 UTF-8 文本")?;
         if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") { return Err("响应不是 HLS 播放列表".into()); }
-        crate::media_prefetch::on_playlist(&final_url, text);
+        crate::media_prefetch::on_playlist(&final_url, text, preheat);
         let arc = Arc::new(rewrite_playlist(&final_url, text, prefix));
         let mut cache = super::lock(&PL_CACHE);
         if PL_CACHE_GENERATION.load(Ordering::Acquire) == generation && crate::net::request_scope() == req_scope {
@@ -96,7 +96,7 @@ pub async fn load_playlist(url: &str, prefix: &str) -> Result<Arc<String>, Strin
     }).await
 }
 
-pub(super) fn rewrite_playlist(url: &str, text: &str, prefix: &str) -> String {
+pub(crate) fn rewrite_playlist(url: &str, text: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(text.len() + 512);
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim_end();

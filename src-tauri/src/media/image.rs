@@ -20,6 +20,7 @@ type ImageLoad = tokio::sync::OnceCell<ImageResult>;
 type ImageFlights = HashMap<(u64, String), Weak<ImageLoad>>;
 static IMG_LOADING: Lazy<Mutex<ImageFlights>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static IMG_GENERATION: AtomicU64 = AtomicU64::new(0);
+static IMG_FETCH_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 const IMG_CACHE_MAX: usize = 240;
 const IMG_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
@@ -104,6 +105,7 @@ async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::Reque
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
+    let _permit = IMG_FETCH_SEM.acquire().await.map_err(|_| "图片请求通道已关闭".to_string())?;
     let (_, bytes) = fetch_bytes(url).await?;
     let plain = if bytes.is_empty() { return Err("封面内容为空".into()); } else if image_kind(&bytes).is_some() {
         bytes

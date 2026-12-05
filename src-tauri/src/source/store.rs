@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,7 +90,7 @@ struct Inner {
     root: Option<PathBuf>,
     registry: RegistryFile,
     /// In-memory cache of installed packages keyed by `(id, version)` (also supports unbound tests).
-    packages: HashMap<(String, String), SourcePackage>,
+    packages: HashMap<(String, String), Arc<SourcePackage>>,
     /// Per-source isolated key-value storage.
     kv: HashMap<String, HashMap<String, String>>,
 }
@@ -151,7 +151,7 @@ impl SourceStore {
                 let pkg_path = root.join(&rec.id).join("releases").join(ver).join("package.json");
                 if let Ok(bytes) = fs::read(&pkg_path) {
                     if let Ok(pkg) = serde_json::from_slice::<SourcePackage>(&bytes) {
-                        packages.insert((rec.id.clone(), ver.clone()), pkg);
+                        packages.insert((rec.id.clone(), ver.clone()), Arc::new(pkg));
                     }
                 }
             }
@@ -242,25 +242,26 @@ impl SourceStore {
         Ok(self.snapshot())
     }
 
-    pub fn active_package(&self) -> Option<SourcePackage> {
+    pub fn active_package(&self) -> Option<Arc<SourcePackage>> {
         let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let id = g.registry.active_source_id.as_ref()?;
         let rec = g.registry.records.get(id)?;
-        g.packages.get(&(id.clone(), rec.version.clone())).cloned()
+        g.packages.get(&(id.clone(), rec.version.clone())).map(Arc::clone)
     }
 
-    pub fn get_package(&self, id: &str) -> Option<SourcePackage> {
+    pub fn get_package(&self, id: &str) -> Option<Arc<SourcePackage>> {
         let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let rec = g.registry.records.get(id)?;
-        g.packages.get(&(rec.id.clone(), rec.version.clone())).cloned()
+        g.packages.get(&(rec.id.clone(), rec.version.clone())).map(Arc::clone)
     }
 
     pub fn install(
         &self,
-        pkg: SourcePackage,
+        pkg: impl Into<Arc<SourcePackage>>,
         signature: SignatureInfo,
         activate_if_none: bool,
     ) -> Result<InstalledSourceSummary, String> {
+        let pkg = pkg.into();
         let id = pkg.manifest.id.clone();
         if !is_safe_id(&id) {
             return Err("视频源 id 非法".into());

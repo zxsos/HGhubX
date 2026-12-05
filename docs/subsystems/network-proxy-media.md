@@ -35,13 +35,14 @@
   `strict_security()`、`parse_target()`、`parse_target_with_mode()`、`allowed_ip()`、
   `resolve_target()`、`redirect_target()`。
 - 媒体入口与整形：[`src-tauri/src/media/mod.rs`](../../src-tauri/src/media/mod.rs) 的
-  `LOCAL_ORIGIN`、`handle()`、`clear_caches()`；
+  `LOCAL_ORIGIN`、`handle()`、`handle_body()`、`clear_caches()`；
   [`hls.rs`](../../src-tauri/src/media/hls.rs) 的 `load_playlist()`、`rewrite_playlist()`；
-  [`image.rs`](../../src-tauri/src/media/image.rs) 的 `load_image()`；
+  [`image.rs`](../../src-tauri/src/media/image.rs) 的 `load_image()`（`IMG_FETCH_SEM` 限制 6 路并发上游拉取／解密）；
   [`segment.rs`](../../src-tauri/src/media/segment.rs) 的 `load_segment()`、`load_segment_raw()`；
   [`response.rs`](../../src-tauri/src/media/response.rs) 的 `respond()`、`apply_byte_range()`、
   `segment_response()`；
-  直通媒体分段透传：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `serve_segment()`；
+  直通媒体分段透传与零拷贝缓存切片：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `MediaBody`、`respond_body()`、`serve_cached_body()`、`serve_segment()`；
+  内存缓存 O(1) LRU 淘汰：[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的 `LruCache`（双向链表槽位数组）；
   跨源媒体 Referer 回退：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
   HLS 并发预读：[`src-tauri/src/media_prefetch.rs`](../../src-tauri/src/media_prefetch.rs) 的
   `on_playlist()`、`on_segment_access()`、`clear()`。
@@ -83,7 +84,7 @@
    对同一新 CDN 域名重复触发 DNS 解析）。系统代理匹配器与 GNOME `gsettings` 探针各缓存 10 秒并在
    `refresh_client()` 时立即清空。直连严格模式下优先走系统 DNS（保障本机 FakeIP 毫秒返回），若 HTTPS
    域名系统解析超过 900ms 未返回或快速失败，则并发竞速 AliDNS DoH：系统 DNS 路径经 `resolve_target()` / `pinable_addresses()`
-   只保留可放行地址（丢弃 TUN 合成的 ULA 假地址），DoH 路径经 `check_addresses_with_mode()` 整体校验，最终通过 `resolve_to_addrs()` 固定进客户端；有代理时跳过本地解析把域名交给代理。缓存 180 秒
+   只保留可放行地址（丢弃 TUN 合成的 ULA 假地址），DoH 路径复用按 `(route.fingerprint, generation)` 缓存的 `DOH_CLIENT`（并在 `refresh_client()` 时清空）且经 `check_addresses_with_mode()` 整体校验，最终通过 `resolve_to_addrs()` 固定进客户端；有代理时跳过本地解析把域名交给代理。缓存 180 秒
    （DoH 胜出时取 `min(180s, TTL)`），命中不延长 TTL，最多 64 项，配置/代理/安全模式变化会推进 generation 并清空。
 4. `get_with_dns()` 关闭自动重定向，最多跟 5 跳。每一跳都重新检查 scheme、主机/IP、DNS 和固定地址；
    `redirect_target_with_mode()` 拒绝跨协议降级、认证信息和非法目标。
@@ -93,21 +94,22 @@
    `media_dns::eligible()` 判断是否切换公网 DNS。默认随请求发送 `Referer: {base()}/` 以兼容需防盗链校验的站点；
    当跨源媒体请求带 `Referer` 返回 `403` 时（含经 `/seg` 的 `media_range` 分段透传），在既有总时限内自动去掉 `Referer` 重试一次并记录 `network.referer_fallback`，重试成功则按 `(base_origin, media_host)` 记忆 600 秒（上限 64 项，在 `refresh_client()`、`media::clear_caches()` 或后续免 `Referer` 请求返回 `403` 时失效）。公网 DNS 只对 HTTPS 域名、DNS/timeout/transport
    类错误回退；403/404/503 或地址策略拒绝不回退。成功的公网 DNS 路由按 host 记住 30 秒。
-6. `media::handle()` 接受 `/img?u=`、`/hls?u=`、`/seg?u=`。当激活源通过 `manifest.media.imageDecrypt`
-   声明解密参数且响应字节不是已知图片魔数时，`/img` 使用该参数执行 AES-128-CBC 解密并校验图片魔数；
+6. `media::handle()` / `media::handle_body()` 接受 `/img?u=`、`/hls?u=`、`/seg?u=`（并支持可选 `&preheat=1` 预热标记）；`media/mod.rs` 与 `media_range.rs` 的诊断埋点均先经 `playback_log::enabled()` 短路，未开启日志时不分配 JSON 或资源哈希。当激活源通过 `manifest.media.imageDecrypt`
+   声明解密参数且响应字节不是已知图片魔数时，`/img` 在 `IMG_FETCH_SEM`（上限 6 并发）约束下执行上游拉取与 AES-128-CBC 解密并校验图片魔数；
    明文 JPEG/PNG/GIF/WebP 直接透传；未声明解密参数且非图片魔数时直接报错，不在壳内内置默认密钥。
    `/hls` 拉清单（以及 `/seg` 遇到嵌套子清单）时，在把 variant、key、init、part、media 等 URI 改写到本地
-   `LOCAL_ORIGIN`、移除可派生 URI 字段的同时，由 `media_prefetch::on_playlist()` 索引当前媒体清单并立刻后台并发
+   `LOCAL_ORIGIN`、移除可派生 URI 字段的同时，由 `media_prefetch::on_playlist()` 索引当前媒体清单并（仅活跃播放时）立刻后台并发
    预热首个非 `NONE` Key/Map 与前 2 个分片；当播放器通过 `/seg` 请求第 `N` 片时，`media_prefetch::on_segment_access()`
    立即后台并发滑窗预读 `N+1`、`N+2` 两片进入 `KEY_CACHE`/`SEG_CACHE`（调用无递归的 `load_segment_raw()`，复用
    `coalesce` 单飞去重、全局上限 3 路并发，按代次与 `request_scope` 取消过期队列，清缓存时同步清空）。
+   当前端下一集／下一视频预热（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）携带 `&preheat=1` 请求 `/hls` 与 `/seg` 时，仍走完全相同的严格 SSRF／origin／媒体校验并写入 Rust 缓存，但仅索引清单、**不推进 `media_prefetch::EPOCH`**（不中断当前活跃播放的滑窗预读）；预热命中的二进制 `/seg` 资源在入缓存后直接返回空体 `204 No Content`（嵌套子清单仍返回改写后的 `200 OK`），省去 1–4 MiB IPC 拷贝。
 7. `/seg` 在收到无条件单段 `Range` 且目标未命中分片缓存、路径非 `.m3u8`/`.m3u` 时，由
    `media_range::serve_segment()` 沿用同一套严格目标校验、DNS 固定、最多 5 跳手动重定向、
    DoH 回退与 22 秒总时限，向上游透传单次上限 2 MiB 的 `Range`（带 `Accept-Encoding: identity`）并校验
    `Content-Range` 与响应体长度一致后直接返回 `206 Partial Content`（越界返回 `416`，
    不把大 MP4 整包缓冲进内存）；若响应类型为 `mpegurl` 或首字节命中 `#EXTM3U`／BOM 前缀（含 `0-1` 探测），
    立即回退 `load_segment()` 完整拉取并改写清单；若上游忽略 `Range` 返回 `200 OK`（限 64 MiB），
-   再由 `apply_byte_range()` 按请求切片。`apply_byte_range()` 只处理单段 `bytes=`，支持 `start-end`、
+   再由 `apply_byte_range()` 按请求切片。命中缓存的 `/seg` 与 `/img` 统一经 `serve_cached_body()` 返回 `MediaBody::Shared`：仅按请求字节区间切片（不先整块克隆 1–4 MiB 缓存），Linux `linux_http.rs` 与 iOS `ios_media_http.rs` 直接经 `handle_body()` 零拷贝写出回环套接字（`HEAD` 与 `204` 不写出响应体且 `204` 省略 `Content-Length`）。`apply_byte_range()` 与 `serve_cached_body()` 只处理单段 `bytes=`，支持 `start-end`、
    `start-`、`-suffix`；无效/多段范围退回完整 200，越界返回 416。m3u8 永远完整返回，避免原生播放器的
    0-1 字节探测把 `#EXTM3U` 截掉。Linux 的 loopback HTTP 还支持 HEAD，并只发送一份 `Content-Length`/CORS 头。
 8. `diagnose()` 用与真实请求相同的路径做 DNS → TCP → HTTP 探测，读取 Windows 注册表、

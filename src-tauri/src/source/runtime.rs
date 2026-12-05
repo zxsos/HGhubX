@@ -6,17 +6,18 @@ use super::store::SourceStore;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
 use dom_query::Document;
+use once_cell::sync::Lazy;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
 use ring::hkdf::{self, HKDF_SHA256};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
-use rquickjs::{CatchResultExt, Context, Function, Object, Runtime};
+use rquickjs::{CatchResultExt, CaughtError, Context, Function, Module, Object, Runtime, WriteOptions};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
@@ -26,8 +27,39 @@ const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HTML_RESULTS: usize = 200;
+const MAX_CACHED_HTML_DOCS: usize = 4;
+const MAX_CACHED_HTML_TOTAL_BYTES: usize = MAX_HTML_BYTES * 2;
 const MAX_REDIRECTS: usize = 5;
 const MAX_EPHEMERAL_KEYS: usize = 16;
+const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
+const BYTECODE_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+static BYTECODE_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<u8>>>>> = Lazy::new(|| {
+    Mutex::new(crate::cache::LruCache::new(
+        BYTECODE_CACHE_MAX_ITEMS,
+        BYTECODE_CACHE_MAX_BYTES,
+    ))
+});
+
+fn bytecode_cache_key(pkg: &SourcePackage) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, pkg.code.as_bytes());
+    let mut key = String::with_capacity(pkg.manifest.id.len() + pkg.manifest.version.len() + 66);
+    key.push_str(&pkg.manifest.id);
+    key.push('\0');
+    key.push_str(&pkg.manifest.version);
+    key.push('\0');
+    for b in digest.as_ref() {
+        use std::fmt::Write;
+        let _ = write!(&mut key, "{b:02x}");
+    }
+    key
+}
+
+fn wrap_source_script(code: &str) -> String {
+    format!(
+        "const __mod = {{ exports: {{}} }};\n(function(module, exports, host) {{\n{code}\n}})(__mod, __mod.exports, globalThis.host);\nglobalThis.__SOURCE__ = (__mod.exports && Object.keys(__mod.exports).length) ? __mod.exports : (globalThis.source || __mod.exports);\n"
+    )
+}
 
 struct KeyLen(usize);
 impl hkdf::KeyType for KeyLen {
@@ -250,14 +282,56 @@ pub(crate) async fn host_http_request(
     Err("重定向异常终止".into())
 }
 
-fn run_html_query(html: &str, selector: &str) -> Result<Value, String> {
+struct HtmlDocCache {
+    entries: Vec<([u8; 32], usize, Document)>,
+    total_bytes: usize,
+}
+
+impl HtmlDocCache {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn get_or_parse(&mut self, html: &str) -> &Document {
+        let digest = ring::digest::digest(&ring::digest::SHA256, html.as_bytes());
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(digest.as_ref());
+        let bytes = html.len();
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .position(|(h, len, _)| *h == hash && *len == bytes)
+        {
+            let entry = self.entries.remove(idx);
+            self.entries.push(entry);
+            return &self.entries[self.entries.len() - 1].2;
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= MAX_CACHED_HTML_DOCS
+                || self.total_bytes.saturating_add(bytes) > MAX_CACHED_HTML_TOTAL_BYTES)
+        {
+            let (_, evicted_bytes, _) = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+        }
+        let doc = Document::from(html);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.push((hash, bytes, doc));
+        &self.entries[self.entries.len() - 1].2
+    }
+}
+
+fn run_html_query(cache: &RefCell<HtmlDocCache>, html: &str, selector: &str) -> Result<Value, String> {
     if html.len() > MAX_HTML_BYTES {
         return Err("HTML 文本超出解析上限（2 MB）".into());
     }
     if selector.trim().is_empty() || selector.len() > 256 {
         return Err("CSS 选择器无效".into());
     }
-    let doc = Document::from(html);
+    let mut cache_guard = cache.borrow_mut();
+    let doc = cache_guard.get_or_parse(html);
     let mut items = Vec::new();
     for node in doc.select(selector).iter().take(MAX_HTML_RESULTS) {
         let mut attrs = serde_json::Map::new();
@@ -549,17 +623,17 @@ const HOST_SHIM_JS: &str = r#"
 /// Execute one method on a QuickJS source package in a bounded, isolated sandbox.
 pub async fn invoke_source(
     store: Arc<SourceStore>,
-    pkg: SourcePackage,
+    pkg: impl Into<Arc<SourcePackage>>,
     method: &str,
     input: Value,
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
-    invoke_source_with_ctx(store, pkg, method, input, None, None, timeout_secs).await
+    invoke_source_with_ctx(store, pkg.into(), method, input, None, None, timeout_secs).await
 }
 
 pub async fn invoke_source_with_ctx(
     store: Arc<SourceStore>,
-    pkg: SourcePackage,
+    pkg: Arc<SourcePackage>,
     method: &str,
     input: Value,
     auth_token: Option<String>,
@@ -575,7 +649,7 @@ pub async fn invoke_source_with_ctx(
 /// A check belongs to the installed package, not the currently active line.
 pub(super) async fn invoke_source_for_check(
     store: Arc<SourceStore>,
-    pkg: SourcePackage,
+    pkg: Arc<SourcePackage>,
     method: &str,
     input: Value,
 ) -> Result<Value, String> {
@@ -584,7 +658,7 @@ pub(super) async fn invoke_source_for_check(
 
 async fn invoke_source_in_scope(
     store: Arc<SourceStore>,
-    pkg: SourcePackage,
+    pkg: Arc<SourcePackage>,
     method: &str,
     input: Value,
     line_context: Option<(Option<String>, Option<String>)>,
@@ -653,6 +727,12 @@ async fn invoke_source_in_scope(
         let source_id = pkg.manifest.id.clone();
         let allowed_rc = Rc::new(allowed_origins);
         let crypto_vault = Rc::new(RefCell::new(CryptoVault::new()));
+        let html_cache = Rc::new(RefCell::new(HtmlDocCache::new()));
+        let bc_key = bytecode_cache_key(&pkg);
+        let cached_bc = BYTECODE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&bc_key);
 
         ctx.with(|ctx| -> Result<Value, String> {
             let globals = ctx.globals();
@@ -706,8 +786,9 @@ async fn invoke_source_in_scope(
                 .set("fetch", fetch_fn)
                 .map_err(|e| format!("绑定 host.fetch 失败：{e}"))?;
 
-            let html_fn = Function::new(ctx.clone(), |html: String, selector: String| -> String {
-                match run_html_query(&html, &selector) {
+            let html_ref = Rc::clone(&html_cache);
+            let html_fn = Function::new(ctx.clone(), move |html: String, selector: String| -> String {
+                match run_html_query(&html_ref, &html, &selector) {
                     Ok(v) => v.to_string(),
                     Err(e) => json!({ "__hostError": e }).to_string(),
                 }
@@ -768,14 +849,39 @@ async fn invoke_source_in_scope(
                 .catch(&ctx)
                 .map_err(|e| format!("初始化宿主桥接脚本失败：{e}"))?;
 
-            // Load source.js inside a CommonJS-like module wrapper.
-            let wrapped = format!(
-                "const __mod = {{ exports: {{}} }};\n(function(module, exports, host) {{\n{}\n}})(__mod, __mod.exports, globalThis.host);\nglobalThis.__SOURCE__ = (__mod.exports && Object.keys(__mod.exports).length) ? __mod.exports : (globalThis.source || __mod.exports);\n",
-                pkg.code
-            );
-            ctx.eval::<(), _>(wrapped)
-                .catch(&ctx)
-                .map_err(|e| format!("加载视频源脚本失败：{e}"))?;
+            // Load source.js inside a CommonJS-like module wrapper, reusing cached QuickJS bytecode
+            // per `(source_id, version, code_sha256)` while always executing inside this fresh Context.
+            let map_load_err = |e: CaughtError<'_>| -> String {
+                let msg = e.to_string();
+                if msg.contains("interrupted") {
+                    "视频源脚本执行超时，已强制中止".to_string()
+                } else {
+                    format!("加载视频源脚本失败：{e}")
+                }
+            };
+            let module = if let Some(ref bc) = cached_bc {
+                // SAFETY: `bc` was serialized in-process by `Module::write` on the same QuickJS build.
+                match unsafe { Module::load(ctx.clone(), bc) }.catch(&ctx) {
+                    Ok(loaded) => loaded,
+                    Err(_) => Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
+                        .catch(&ctx)
+                        .map_err(map_load_err)?,
+                }
+            } else {
+                let declared = Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
+                    .catch(&ctx)
+                    .map_err(map_load_err)?;
+                if let Ok(bytes) = declared.write(WriteOptions::default()) {
+                    let len = bytes.len();
+                    BYTECODE_CACHE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(bc_key, Arc::new(bytes), len);
+                }
+                declared
+            };
+            let (_, promise) = module.eval().catch(&ctx).map_err(map_load_err)?;
+            promise.finish::<()>().catch(&ctx).map_err(map_load_err)?;
 
             globals
                 .set("__CALL_METHOD__", method_owned)

@@ -595,7 +595,7 @@ fn active_package_raw_and_version() -> (Option<String>, Option<String>, Option<S
     };
     let id = pkg.manifest.id.clone();
     let ver = pkg.manifest.version.clone();
-    let raw = serde_json::to_string(&pkg).ok();
+    let raw = serde_json::to_string(pkg.as_ref()).ok();
     (raw, Some(id), Some(ver))
 }
 
@@ -1437,7 +1437,7 @@ async fn perform_pair(
     let source_raw = if include_source {
         store_arc()
             .active_package()
-            .and_then(|pkg| serde_json::to_string(&pkg).ok())
+            .and_then(|pkg| serde_json::to_string(pkg.as_ref()).ok())
     } else {
         None
     };

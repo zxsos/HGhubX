@@ -34,7 +34,7 @@ pub(crate) fn respond(status: u16, ctype: &str, body: Vec<u8>, cache: &str) -> R
 }
 
 /// 为原生播放器提供单段 byte range；无效/多段范围按 HTTP 语义退回完整 200。
-pub(super) fn apply_byte_range(mut response: Response<Vec<u8>>, range: Option<&str>) -> Response<Vec<u8>> {
+pub(crate) fn apply_byte_range(mut response: Response<Vec<u8>>, range: Option<&str>) -> Response<Vec<u8>> {
     use tauri::http::HeaderValue;
 
     if response.status() != StatusCode::OK {
@@ -112,7 +112,7 @@ pub(crate) fn segment_response(
     if playlist {
         return match std::str::from_utf8(&bytes) {
             Ok(text) => {
-                crate::media_prefetch::on_playlist(target, text);
+                crate::media_prefetch::on_playlist(target, text, false);
                 respond(200, "application/vnd.apple.mpegurl", rewrite_playlist(target, text, origin).into_bytes(), PROXIED_MEDIA_CACHE_CONTROL)
             }
             Err(_) => respond(

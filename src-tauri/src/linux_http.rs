@@ -131,10 +131,10 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     } else {
         None
     };
-    let response = tauri::async_runtime::block_on(crate::media::handle(path, query, ORIGIN, range));
+    let response = tauri::async_runtime::block_on(crate::media::handle_body(path, query, ORIGIN, range));
     let (parts, body) = response.into_parts();
 
-    write_response(&mut stream, method, parts, &body)
+    write_response(&mut stream, method, parts, body.as_slice())
 }
 
 fn write_response(
@@ -143,13 +143,19 @@ fn write_response(
     parts: tauri::http::response::Parts,
     body: &[u8],
 ) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+
+    let no_body = parts.status == tauri::http::StatusCode::NO_CONTENT;
     let mut head = String::with_capacity(320);
-    head.push_str(&format!(
+    let _ = write!(
+        head,
         "HTTP/1.1 {} {}\r\n",
         parts.status.as_u16(),
         parts.status.canonical_reason().unwrap_or("OK")
-    ));
-    head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    );
+    if !no_body {
+        let _ = write!(head, "Content-Length: {}\r\n", body.len());
+    }
     for (name, value) in parts.headers.iter() {
         // This server sends a complete body and closes the connection. Do not
         // duplicate media::handle's length/CORS headers or forward framing for
@@ -161,13 +167,13 @@ fn write_response(
             continue;
         }
         if let Ok(value) = value.to_str() {
-            head.push_str(&format!("{}: {}\r\n", name.as_str(), value));
+            let _ = write!(head, "{}: {}\r\n", name.as_str(), value);
         }
     }
     head.push_str("Access-Control-Allow-Origin: *\r\n");
     head.push_str("Connection: close\r\n\r\n");
     stream.write_all(head.as_bytes())?;
-    if method != "HEAD" {
+    if method != "HEAD" && !no_body && !body.is_empty() {
         stream.write_all(body)?;
     }
     stream.flush()

@@ -2,10 +2,11 @@
 //! process-local, capability-protected HTTP endpoint without exposing images or
 //! the business API. The listener exists only after the first player asks for it.
 
+use crate::media_range::MediaBody;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::http::{HeaderName, HeaderValue, Response};
+use tauri::http::{HeaderName, HeaderValue, Response, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Semaphore};
@@ -72,9 +73,9 @@ enum Handler {
 }
 
 impl Handler {
-    async fn response(&self, request: &Request, origin: &str) -> Response<Vec<u8>> {
+    async fn response(&self, request: &Request, origin: &str) -> Response<MediaBody> {
         match self {
-            Self::Media => crate::media::handle(&request.path, &request.query, origin, request.range.as_deref()).await,
+            Self::Media => crate::media::handle_body(&request.path, &request.query, origin, request.range.as_deref()).await,
             #[cfg(test)]
             Self::Fixture(calls) => {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -87,6 +88,7 @@ impl Handler {
                     ("video/mp2t", b"0123456789".as_slice())
                 };
                 crate::media::fixture_response("https://fixture.example/video/master.m3u8", mime, bytes, origin, request.range.as_deref())
+                    .map(MediaBody::Owned)
             }
         }
     }
@@ -197,14 +199,14 @@ async fn read_headers(stream: &mut TcpStream, bytes: &mut Vec<u8>) -> Result<(),
     }
 }
 
-fn error_response(status: u16) -> Response<Vec<u8>> {
+fn error_response(status: u16) -> Response<MediaBody> {
     let message = match status {
         400 => "bad request", 403 => "forbidden", 404 => "not found",
         405 => "method not allowed", 408 => "request timeout", 431 => "headers too large",
         _ => "request failed",
     };
     Response::builder().status(status).header("Content-Type", "text/plain")
-        .body(message.as_bytes().to_vec()).expect("fixed HTTP response")
+        .body(MediaBody::Owned(message.as_bytes().to_vec())).expect("fixed HTTP response")
 }
 
 async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) -> io::Result<()> {
@@ -229,12 +231,25 @@ async fn write_response(
     stream: &mut TcpStream,
     head: bool,
     origin: Option<&str>,
-    response: Response<Vec<u8>>,
+    response: Response<MediaBody>,
 ) -> io::Result<()> {
+    use std::fmt::Write as _;
+
     let (parts, body) = response.into_parts();
+    let bytes = body.as_slice();
     let status = parts.status;
-    let mut headers = format!("HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n",
-        status.as_u16(), status.canonical_reason().unwrap_or("Response"), body.len());
+    let no_body = status == StatusCode::NO_CONTENT;
+    let mut headers = String::with_capacity(320);
+    let _ = write!(
+        headers,
+        "HTTP/1.1 {} {}\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("Response")
+    );
+    if !no_body {
+        let _ = write!(headers, "Content-Length: {}\r\n", bytes.len());
+    }
+    headers.push_str("Connection: close\r\nCache-Control: no-store\r\n");
     for (name, value) in &parts.headers {
         if matches!(name.as_str(), "content-length" | "connection" | "transfer-encoding" | "cache-control" | "access-control-allow-origin" | "vary") {
             continue;
@@ -253,7 +268,9 @@ async fn write_response(
     }
     headers.push_str("\r\n");
     stream.write_all(headers.as_bytes()).await?;
-    if !head { stream.write_all(&body).await?; }
+    if !head && !no_body && !bytes.is_empty() {
+        stream.write_all(bytes).await?;
+    }
     stream.shutdown().await
 }
 

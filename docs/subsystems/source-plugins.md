@@ -35,7 +35,8 @@
    - 包校验与自签完整性检查通过后调用可选 `init` 再落盘，初始化失败保留旧版。
    - `source_check_update` 与 TV `/peer/sync` 强制同 ID 且三段版本号严格更高（`semver_gt`）；手动覆盖导入允许同版本或旧版本，版本不同时保留 `previous_version` 供 `source_rollback` 回滚。
 3. **沙箱调用与能力门控**：
-   - 激活源后，Rust 业务 IPC 直接把 JSON 参数转发给激活源，**每次调用同时新建独立 QuickJS `Runtime` 与 `Context`**（不在 Rust 业务入口预检 `manifest.capabilities`，未实现方法返回明确错误；`authors.rs` 将缺方法映射为 `supported: false`）。`manifest.capabilities` 在前端门控页面与控件显隐，Rust 仅在清单校验、`source_test` 与 `capabilities.lines` 处检查。
+   - `SourceStore` 以 `Arc<SourcePackage>` 缓存并返回已安装包体，避免每次 `source_call` 深拷贝高达 256 KB 的包体与源码。
+   - 激活源后，Rust 业务 IPC 直接把 JSON 参数转发给激活源，**每次调用仍新建独立 QuickJS `Runtime` 与 `Context`** 并施加完整内存／栈／中断超时／沙箱限制（不在 Rust 业务入口预检 `manifest.capabilities`，未实现方法返回明确错误；`authors.rs` 将缺方法映射为 `supported: false`）；插件源码经 `rquickjs::Module` 编译为字节码后按 `(source_id, version, code_sha256)` 缓存在有界 `BYTECODE_CACHE`（上限 16 项 / 4 MiB），跨次调用复用字节码而不共享任何运行时状态；单次调用内的 `host.htmlQuery` 经 `HtmlDocCache`（上限 4 份文档 / 4 MiB 原始 HTML）缓存已解析的 `dom_query::Document`，同一份 HTML 多次选择器查询只解析一次，调用结束即释放。`manifest.capabilities` 在前端门控页面与控件显隐，Rust 仅在清单校验、`source_test` 与 `capabilities.lines` 处检查。
    - 地址策略、超时、授权及 KV 由宿主处理（具体内存／栈／响应体积与每源 64 键限制见 [包格式与宿主接口](../source-plugins/host.md#宿主接口)）。插件返回的 JSON 由调用端解释。
 4. **TV 局域网推源与双向同步**：
    - TV 端监听本地局域网 HTTP（默认尝试 TCP `17656`，UDP 发现端口 `17655` 协议 `HGHUBX_DISCOVER_V1`），仅放行 RFC1918 私网 IPv4 且端口 `>= 1024`。配对码有效期 600 秒，连续输错 5 次锁定。
