@@ -83,7 +83,7 @@
 | `hghubx_update_dismissed_v1` | — | 应用更新浮窗「此版忽略」／「忽略」记录的版本标识（`tag` 或 `latest`，经 `readDismissedUpdateTag()`／`writeDismissedUpdateTag()` 读写；仅抑制同版本浮窗，不隐藏红点与设置页更新入口；清缓存保留不删） |
 | `CONTENT_PREFERENCES_KEY` | — | 屏蔽标签、暂停过滤、隐藏无标签内容 |
 | `ACCOUNT_KEY` | — | 按 `[origin, user.id]` 分桶的账号本地副本 |
-| `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | 登录/注册成功时保存的 `{username, password, userId, origin}`，仅用于同账号 401 后的静默重登；无归属的旧值不用于重登 |
+| `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | 登录/注册成功时保存的 `{username, password, userId, origin, fields?}`，仅用于可静默重登源（登录表单不含 `code`/`captcha`/`turnstile`）的同账号 401 静默重登；无归属的旧值不用于重登 |
 
 移动端按钮的默认触觉由 [`src/shared/lib/haptics.ts`](../../src/shared/lib/haptics.ts) 的
 `initMobileHaptics()` 统一处理：只在按钮的 `click` 完成时触发一次 `tap`；滚动、拖拽、长按
@@ -115,14 +115,14 @@
    本次内存偏好仍生效，同时把 `storageError` 暴露给 `PreferenceStorageNotice`，重启可能回退。
 5. 账号数据按 `[origin, user.id]` 分桶保存在 `ACCOUNT_KEY`，值带 `version:1`。`accountScope`
    是 `${key}:${generation}`，`generation` 在登录/退出/切换账号时递增；所有详情、标签门、
-   播放和动作 key 都使用它。`favoritesKnown` 独立于 `favs`：只有远端返回了
-   `favorite_video_ids` 数组才置 true；缺字段或读取失败保持 false，UI 显示“收藏状态未知”，
-   不能显示“还没有收藏”。
+   播放和动作 key 都使用它。`favoritesKnown` 独立于 `favs`：在云端收藏开启（`accountFeatures.favorites !== false`，默认值）时，只有远端返回了
+   `favorite_video_ids` 数组才置 true，缺字段或读取失败保持 false，UI 显示“收藏状态未知”，
+   不能显示“还没有收藏”；仅当源在 `manifest.account.features.favorites` 显式声明 `false` 时，收藏退化为账号本地桶，不要求远端返回 `favorite_video_ids` 也不触发“收藏状态未知”。同理 `features.history = false` 时跳过远端观看历史的上传、读取与删除，仅维护账号本地桶。
 6. 游客数据在无源/兼容模式下由 `store.tsx` 的 `saveGuest` 写入 `STORAGE_KEYS.app`，存在激活视频源时按 `sourceId` 分桶写入 `STORAGE_KEYS.sourceLibrary`（切换视频源时递增 `generation` 并更新 `accountScope` 为 `guest:${sourceId}:${generation}`，避免跨源数字 ID 串号；首次激活存在旧游客数据时仅由该源单次认领，写入失败保留旧值）；登录用户的数据写
    `ACCOUNT_KEY`。登录/退出时 `setUser()` 清空 pending、上传计时器和同步状态，但不清空本地
    收藏/历史对象；账号同步的合并、dirty history、`clearHistory()` 和 `removeHistory()` 的远端删除见
-   `accountData.ts`。登录/注册成功另写 `CREDENTIAL_KEY`；显式退出、静默重登被上游拒绝
-   （密码错误）或重登返回不同账号时清除它。
+   `accountData.ts`。登录/注册成功时，仅当当前源登录表单不含一次性校验字段（`code`/`captcha`/`turnstile`，即 `canSilentRelogin === true`）才写 `CREDENTIAL_KEY`（可选附带可复用登录 `fields`）；若登录表单含一次性校验字段则显式清除 `CREDENTIAL_KEY` 并在 401 时跳过静默重登、直接提示手动重登；显式退出、静默重登被上游拒绝
+   （密码错误）或重登返回不同账号时同样清除它。
 7. `SessionStore` 把 `{origin, token, user, revision}` 写入应用数据目录的 `session.json`。
    旧版本没有 `origin`，反序列化后 `token()`/`snapshot()` 不会把它分配给当前线路，升级后必须
    重新登录。`revision` 是进程内代次，不落盘；同 token 重新登录也会推进 revision。
@@ -158,8 +158,8 @@
   或收到线路/代理变化事件、组件卸载导致修订号递增时，停止队列中尚未发送的项目，不写旧批次反馈。
   `removeHistory()` 自身仍按账号代次与请求身份保护远端删除；外层确认流程只在调用前后校验组件反馈，
   不把线路事件描述为可中断其内部远端队列。
-- 收藏未知：初始/登录/失败同步 → `favoritesKnown=false` → “收藏状态未知”；
-  成功返回 `favorite_video_ids`（即使为空）→ true → 才允许显示“还没有收藏”。
+- 收藏未知：云端收藏启用（`accountFeatures.favorites !== false`）时，初始/登录/失败同步 → `favoritesKnown=false` → “收藏状态未知”，
+  成功返回 `favorite_video_ids`（即使为空）→ true → 才允许显示“还没有收藏”；`accountFeatures.favorites === false` 时视为仅本机收藏，不触发未知态。
 - 收藏详情快照：冷启动时 [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `loadSourceState()` 在提交 `setSourceState()` 前同步调用 `setGuestSource()`（初始 `null` → 首个源认领旧游客数据时保留 `generation = 0`，避免误丢同轮在途 `app_boot` 登录态并保证首屏仅 1 轮拉取）。「我的」在 `sourceReady` 后按 `{ sourceId, userId }` 读取当前作用域快照，用 `useMemo` 稳定 `viewVideoCache`/`viewPostCache` 引用，同帧渲染卡片、筛选计数与「继续观看」（不依赖任何 `api_video` 响应）；后台按 6 条一批重验全部收藏（失败时仅当 `viewVideoCache`/`viewPostCache` 也无记录才记入失败列表），同时对未包含在当前待拉取列表内的「继续观看」条目单独重验一次（与列表共用 in-flight 去重、不污染 `failedIds`），下拉刷新亦同步重验并在封面载入失败且缓存已过期时触发单次重验（最终仍不可用则退回无叠字的播放占位）；`useFeedDetails` 拉取视频详情成功后按 `(accountScope, lineEpoch)` 派发 `DETAIL_LOADED_EVENT`，使已挂载的「我的」页无需额外请求即可回写最新标题与时效封面。下拉刷新对比集数读取 `viewVideoCacheRef`，`seedFavoriteEpisodes` 只使用已重验的 `videoCache`（避免未重验旧快照锁死 `favEpCounts` 基线）。快照按 `(sourceId, accountKey)` 隔离，游客裁剪不影响已登录账号分桶；显式退出登录调用 `clearUserFavoriteSnapshots(userId)` 清理该账号分桶；「清理缓存」调用 `clearFavoriteSnapshots()` 清空全部快照、取消待落盘定时器并广播 `hg:favorite-snapshots-cleared`。`Profile` 的 key 仍保持 `${activeSource?.id ?? "no-source"}:${accountScope}:${lineEpoch}`（保留完整 `:${generation}`，不变量 #2）。
 - 清历史：确认 → 增加 `clearVersion`、取消定时上传 → 远端分批删除当前账号历史 →
   本地写空数组；账号切换或清除代次变化时丢弃旧结果。
@@ -214,8 +214,8 @@ pnpm test:playback --scenarios tv
 
 `test-storage-migration` 覆盖旧键、写/删失败、损坏 JSON 和一次性 swipe 迁移；
 `pnpm test:smoke` 包含 `account-sync` 套件，调用 `test-account-sync-empty-state.mjs`，覆盖同步中、失败、
-缺收藏字段、历史失败等“未知”状态，账号 401 静默重登成功与失败、返回收藏页后已缓存条目出现新集，
-以及切换账号时停止批量取消收藏队列的回归；如需单独执行该脚本，可运行
+缺收藏字段、历史失败等“未知”状态，账号 401 静默重登成功与失败、返回收藏页后已缓存条目出现新集、
+切换账号时停止批量取消收藏队列，以及插件声明式账号表单（邮箱验证码发码脱敏与倒计时、图形验证码自动刷新与禁静默重登、`register.enabled=false` 与 `turnstile` 预留阻断、`features.favorites=false` 门控）的回归；如需单独执行该脚本，可运行
 `node scripts/test-account-sync-empty-state.mjs`。
 `src-tauri/src/session.rs` 的 `silent_login_preserves_existing_session_on_user_mismatch` 覆盖重登接口返回另一个账号时
 原 token、用户、线路与代次保持不变。

@@ -24,7 +24,21 @@ try {
   }
   browser = await chromium.launch({ headless: true, executablePath });
 
-  const openProfile = async ({ favoriteIds = [], delaySync = false, rejectFirstSync = false, rejectHistory = false, omitFavorites = false, rejectWith401 = false, seedCredential = false, credentialPassword = "fixture-pass", firstEpisodeCount, holdFirstCollect = false } = {}) => {
+  const openProfile = async ({
+    loggedIn = true,
+    favoriteIds = [],
+    delaySync = false,
+    rejectFirstSync = false,
+    rejectHistory = false,
+    omitFavorites = false,
+    rejectWith401 = false,
+    seedCredential = false,
+    credentialPassword = "fixture-pass",
+    firstEpisodeCount,
+    holdFirstCollect = false,
+    sourceAccount = null,
+    rejectFirstCaptchaLogin = false,
+  } = {}) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     await context.addInitScript(installFixture, { theme: "light", titles: ["城市与晚风", "重逢在夏日以后", "星河旅人"] });
     await context.addInitScript(options => {
@@ -36,10 +50,15 @@ try {
         id: 9, username: "fixture", nickname: "示例用户", avatar: "", avatar_color: "#63748b",
         counts: { like: 2, collect: options.favoriteIds.length, following: 4 },
       };
-      let activeUser = user;
+      let activeUser = options.loggedIn ? user : null;
       window.__ALLOW_SYNC_SUCCESS__ = !(options.rejectFirstSync || options.rejectWith401);
       window.__API_ME_CALLS__ = 0;
       window.__API_LOGIN_CALLS__ = 0;
+      window.__API_LOGIN_PAYLOADS__ = [];
+      window.__API_REGISTER_PAYLOADS__ = [];
+      window.__API_SEND_CODE_CALLS__ = [];
+      window.__API_CAPTCHA_CALLS__ = [];
+      window.__API_HISTORY_CALLS__ = 0;
       window.__COLLECT_CALLS__ = [];
       window.__FAVORITE_EPISODE_COUNT__ = options.firstEpisodeCount;
       if (options.seedCredential) localStorage.setItem("hghubx_credential_v1", JSON.stringify({
@@ -56,8 +75,17 @@ try {
         window.dispatchEvent(new Event("hg:line-changed"));
       };
       let firstCollectHeld = false;
+      let captchaLoginAttempt = 0;
+      const samplePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
       window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
-        if (command === "app_boot") return { user: activeUser, logged_in: true, base: "https://fixture.invalid", strict_security: true };
+        if (command === "source_state" && options.sourceAccount) {
+          const snap = await original(command, args);
+          return {
+            ...snap,
+            sources: snap.sources.map((src, index) => (index === 0 ? { ...src, account: options.sourceAccount } : src)),
+          };
+        }
+        if (command === "app_boot") return { user: activeUser, logged_in: Boolean(activeUser), base: "https://fixture.invalid", strict_security: true };
         if (command === "api_video" && args.id === 1 && window.__FAVORITE_EPISODE_COUNT__) {
           const count = window.__FAVORITE_EPISODE_COUNT__;
           return { ...await original(command, args), is_finished: false, episode_count: count, total_episodes: count,
@@ -69,15 +97,38 @@ try {
           if (!window.__ALLOW_SYNC_SUCCESS__) throw options.rejectWith401 ? "401" : new Error("模拟账号同步失败");
           return { user: activeUser, interactions: options.omitFavorites ? {} : { favorite_video_ids: options.favoriteIds }, origin: "https://fixture.invalid" };
         }
+        if (command === "api_auth_send_code") {
+          window.__API_SEND_CODE_CALLS__.push(args);
+          return { ok: true, cooldownSecs: 45, message: "验证码已发至邮箱" };
+        }
+        if (command === "api_auth_captcha") {
+          window.__API_CAPTCHA_CALLS__.push(args);
+          const seq = window.__API_CAPTCHA_CALLS__.length;
+          return { challengeId: `cid-${seq}`, image: samplePng, expiresInSecs: 120 };
+        }
+        if (command === "api_register") {
+          window.__API_REGISTER_PAYLOADS__.push(args);
+          activeUser = { ...user, username: args.username || "registered", nickname: "新注册用户" };
+          return { user: activeUser, origin: "https://fixture.invalid" };
+        }
         if (command === "api_login") {
-          if (args.expectedUserId !== activeUser.id || args.expectedOrigin !== "https://fixture.invalid"
-            || args.credentialOrigin !== "https://fixture.invalid") throw new Error("自动登录必须绑定账号与线路");
           window.__API_LOGIN_CALLS__ += 1;
-          if (args.password === "fixture-pass") {
-            window.__ALLOW_SYNC_SUCCESS__ = true;
-            return { user: activeUser, origin: "https://fixture.invalid" };
+          window.__API_LOGIN_PAYLOADS__.push(args);
+          if (args.expectedUserId !== undefined) {
+            if (args.expectedUserId !== activeUser?.id || args.expectedOrigin !== "https://fixture.invalid"
+              || args.credentialOrigin !== "https://fixture.invalid") throw new Error("自动登录必须绑定账号与线路");
+            if (args.password === "fixture-pass") {
+              window.__ALLOW_SYNC_SUCCESS__ = true;
+              return { user: activeUser, origin: "https://fixture.invalid" };
+            }
+            throw "账号或密码不正确";
           }
-          throw "账号或密码不正确";
+          captchaLoginAttempt += 1;
+          if (options.rejectFirstCaptchaLogin && captchaLoginAttempt === 1) {
+            throw "图形验证码错误";
+          }
+          activeUser = { ...user, username: args.username || "fixture", nickname: "验证码登录用户" };
+          return { user: activeUser, origin: "https://fixture.invalid" };
         }
         if (command === "api_collect") {
           window.__COLLECT_CALLS__.push({
@@ -90,6 +141,7 @@ try {
           return { ok: true };
         }
         if (command === "api_account_history") {
+          window.__API_HISTORY_CALLS__ += 1;
           await window.__ACCOUNT_SYNC_GATE__;
           if (options.rejectHistory) throw "模拟历史读取失败";
           if (options.rejectWith401 && !window.__ALLOW_SYNC_SUCCESS__) throw "401";
@@ -97,7 +149,7 @@ try {
         }
         return original(command, args);
       };
-    }, { favoriteIds, delaySync, rejectFirstSync, rejectHistory, omitFavorites, rejectWith401, seedCredential, credentialPassword, firstEpisodeCount, holdFirstCollect });
+    }, { loggedIn, favoriteIds, delaySync, rejectFirstSync, rejectHistory, omitFavorites, rejectWith401, seedCredential, credentialPassword, firstEpisodeCount, holdFirstCollect, sourceAccount, rejectFirstCaptchaLogin });
     const page = await context.newPage();
     page.on("pageerror", error => report.errors.push(error.message));
     await page.route("**/*", route => {
@@ -269,6 +321,169 @@ try {
     assert.equal(await page.getByText("已取消收藏 2 项", { exact: true }).count(), 0,
       "The old batch must not report success after its account has changed");
     report.checks.push("batch favorite removal stops after account switch while its first request is in flight");
+    await context.close();
+  }
+
+  // Scenario A: email + OTP + confirmPassword + inviteCode registration strips password on sendCode and passes custom fields
+  {
+    const { context, page } = await openProfile({
+      loggedIn: false,
+      sourceAccount: {
+        register: {
+          enabled: true,
+          notice: "请使用邮箱接收验证码完成注册",
+          fields: [
+            { name: "email", type: "email", label: "邮箱" },
+            { name: "emailCode", type: "code", label: "邮箱验证码", targetField: "email", purpose: "register", cooldownSecs: 45 },
+            { name: "password", type: "password", label: "密码", minLength: 6 },
+            { name: "confirmPassword", type: "password", label: "确认密码", confirmOf: "password" },
+            { name: "inviteCode", type: "text", label: "邀请码", required: false },
+          ],
+        },
+      },
+    });
+    await page.locator(".ios-account-card").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "注册", exact: true }).click();
+    await dialog.getByText("请使用邮箱接收验证码完成注册", { exact: true }).waitFor();
+
+    await dialog.locator('input[name="email"]').fill("user@example.com");
+    await dialog.locator('input[name="password"]').fill("Secret!123");
+    await dialog.locator('input[name="confirmPassword"]').fill("Secret!123");
+    await dialog.locator('input[name="inviteCode"]').fill("INV-88");
+
+    const sendBtn = dialog.locator('[data-auth-send-code="emailCode"]');
+    await sendBtn.click();
+    await page.waitForFunction(() => window.__API_SEND_CODE_CALLS__.length === 1);
+    const sent = await page.evaluate(() => window.__API_SEND_CODE_CALLS__[0]);
+    assert.equal(sent.mode, "register");
+    assert.equal(sent.field, "emailCode");
+    assert.equal(sent.target, "user@example.com");
+    assert.equal(sent.purpose, "register");
+    assert.equal(sent.fields?.password, undefined, "sendCode must strip password fields");
+    assert.equal(sent.fields?.confirmPassword, undefined, "sendCode must strip confirmPassword fields");
+    assert.equal(await sendBtn.isDisabled(), true, "sendCode button enters cooldown disabled state");
+    assert.match(await sendBtn.innerText(), /\d+s 后重发/);
+
+    await dialog.locator('input[name="emailCode"]').fill("654321");
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator(".ios-account-card").getByText("新注册用户", { exact: true }).waitFor();
+    const regPayload = await page.evaluate(() => window.__API_REGISTER_PAYLOADS__[0]);
+    assert.equal(regPayload.fields.email, "user@example.com");
+    assert.equal(regPayload.fields.emailCode, "654321");
+    assert.equal(regPayload.fields.inviteCode, "INV-88");
+    assert.equal(regPayload.password, "Secret!123");
+    report.checks.push("email OTP registration strips passwords from sendCode, starts cooldown, and submits custom fields");
+    await context.close();
+  }
+
+  // Scenario B: graphic captcha login auto-loads, refreshes on login failure, passes challengeId, and disables silent relogin
+  {
+    const { context, page } = await openProfile({
+      loggedIn: false,
+      rejectFirstCaptchaLogin: true,
+      rejectWith401: true,
+      sourceAccount: {
+        login: {
+          fields: [
+            { name: "email", type: "email", label: "邮箱" },
+            { name: "password", type: "password", label: "密码" },
+            { name: "captcha", type: "captcha", label: "图形验证码", purpose: "login" },
+          ],
+        },
+      },
+    });
+    await page.locator(".ios-account-card").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    await dialog.locator("img.ios-auth-captcha-img").waitFor();
+    const initialCaptchaCalls = await page.evaluate(() => window.__API_CAPTCHA_CALLS__.length);
+    assert.ok(initialCaptchaCalls >= 1, "Opening a captcha login form must auto-fetch captcha");
+
+    await dialog.locator('input[name="email"]').fill("cap@example.com");
+    await dialog.locator('input[name="password"]').fill("fixture-pass");
+    await dialog.locator('input[name="captcha"]').fill("BAD1");
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.getByRole("alert").filter({ hasText: "图形验证码错误" }).waitFor();
+    await page.waitForFunction(prev => window.__API_CAPTCHA_CALLS__.length > prev, initialCaptchaCalls);
+    const refreshedCaptchaCalls = await page.evaluate(() => window.__API_CAPTCHA_CALLS__.length);
+    assert.equal(await dialog.locator('input[name="captcha"]').inputValue(), "",
+      "Failed login must clear stale captcha input and auto-refresh");
+
+    await dialog.locator('input[name="captcha"]').fill("GOOD");
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator(".ios-account-card").getByText("验证码登录用户", { exact: true }).waitFor();
+    const loginPayload = await page.evaluate(() => window.__API_LOGIN_PAYLOADS__[1]);
+    assert.equal(loginPayload.challenges?.captcha, `cid-${refreshedCaptchaCalls}`);
+    assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_credential_v1")), null,
+      "Captcha-protected login source must not persist reusable credentials");
+
+    // Even if a stale credential exists, 401 must NOT trigger silent relogin on a captcha source.
+    await page.getByRole("alert").getByRole("button", { name: "重新登录", exact: true }).waitFor();
+    const meCallsBefore = await page.evaluate(() => {
+      localStorage.setItem("hghubx_credential_v1", JSON.stringify({
+        username: "cap@example.com", password: "fixture-pass", userId: 9, origin: "https://fixture.invalid",
+      }));
+      return window.__API_ME_CALLS__;
+    });
+    await page.getByRole("button", { name: "重试同步", exact: true }).click();
+    await page.waitForFunction(calls => window.__API_ME_CALLS__ > calls, meCallsBefore);
+    assert.equal(await page.evaluate(() => window.__API_LOGIN_CALLS__), 2,
+      "401 on captcha login source must skip silent relogin and prompt manual sign-in");
+    report.checks.push("captcha login auto-refreshes on failure, submits challengeId, and disables silent relogin");
+    await context.close();
+  }
+
+  // Scenario C: register.enabled=false hides register tab and required turnstile blocks submit
+  {
+    const { context, page } = await openProfile({
+      loggedIn: false,
+      sourceAccount: {
+        login: {
+          fields: [
+            { name: "username", type: "text", label: "账号" },
+            { name: "password", type: "password", label: "密码" },
+            { name: "cfToken", type: "turnstile", label: "安全验证", required: true, siteKey: "0x4AAAAAAA_demo" },
+          ],
+        },
+        register: { enabled: false },
+      },
+    });
+    await page.locator(".ios-account-card").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "注册", exact: true }).count(), 0,
+      "register.enabled=false must hide the register tab");
+    await dialog.getByText(/暂不支持 Cloudflare 人机验证/).waitFor();
+    assert.equal(await dialog.locator('button[type="submit"]').isDisabled(), true,
+      "Required reserved turnstile field must disable form submission");
+    report.checks.push("register.enabled=false hides register tab and required turnstile blocks submission");
+    await context.close();
+  }
+
+  // Scenario D: features.favorites/history/following/profile=false avoids false unknown state and hides unsupported links
+  {
+    const { context, page } = await openProfile({
+      omitFavorites: true,
+      sourceAccount: {
+        features: { favorites: false, history: false, following: false, profile: false },
+      },
+    });
+    await page.getByText("还没有收藏", { exact: true }).waitFor();
+    assert.equal(await page.getByText("收藏状态未知", { exact: true }).count(), 0,
+      "features.favorites=false must not report unknown cloud favorites");
+    assert.equal(await page.getByRole("alert").count(), 0,
+      "features.favorites=false must not emit missing-favorites sync error");
+    assert.equal(await page.evaluate(() => window.__API_HISTORY_CALLS__), 0,
+      "features.history=false must skip remote history sync");
+    assert.equal(await page.getByRole("button", { name: "我的关注", exact: true }).count(), 0,
+      "features.following=false must hide following entry");
+    assert.equal(await page.getByRole("button", { name: "我的主页", exact: true }).count(), 0,
+      "features.profile=false must hide profile entry");
+    report.checks.push("account sub-capabilities gate local-only favorites/history and hide unsupported profile links");
     await context.close();
   }
 
