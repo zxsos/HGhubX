@@ -50,7 +50,9 @@ function runPnpm(args) {
 }
 
 function runFrontend(script) {
-  runPnpm(["run", script]);
+  const effectiveScript =
+    script === "build" && process.env.HGHUBX_SKIP_TYPECHECK === "1" ? "build:web" : script;
+  runPnpm(["run", effectiveScript]);
 }
 
 function prepareAndroid() {

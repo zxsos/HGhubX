@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && tsc --project tsconfig.node.json && tsc --project tsconfig.tests.json && vite build",
+    "build": "node scripts/typecheck.mjs && vite build",
+    "build:web": "vite build",
     "build:tv": "node scripts/build-android-tv.mjs",
     "dev:tv": "node scripts/build-android-tv.mjs --dev",
     "preview": "vite preview",

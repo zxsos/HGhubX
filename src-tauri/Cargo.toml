@@ -115,7 +115,7 @@ rquickjs = { version = "0.14", features = ["bindgen"] }
 
 [profile.release]
 panic = "abort"
-codegen-units = 1
-lto = true
+codegen-units = 4
+lto = "thin"
 opt-level = "z"
 strip = true

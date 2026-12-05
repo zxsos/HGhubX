@@ -5,6 +5,10 @@ inputs:
   cache-key:
     description: "Cache key for ~/apt-webkit-debs (must match runner Ubuntu major version)"
     required: true
+  restore-keys:
+    description: "Optional fallback restore keys for ~/apt-webkit-debs"
+    required: false
+    default: ""
   cache-read-only:
     description: "Restore APT cache without saving (avoids cache write denied warnings in read-only jobs)"
     required: false
@@ -20,6 +24,7 @@ runs:
       with:
         path: ~/apt-webkit-debs
         key: ${{ inputs.cache-key }}
+        restore-keys: ${{ inputs.restore-keys }}
     - name: Restore Linux WebKitGTK .deb packages (read-only)
       if: inputs.cache-read-only == 'true'
       id: apt-cache-ro
@@ -27,10 +32,11 @@ runs:
       with:
         path: ~/apt-webkit-debs
         key: ${{ inputs.cache-key }}
+        restore-keys: ${{ inputs.restore-keys }}
     - name: Install system dependencies
       shell: bash
       env:
-        APT_CACHE_HIT: ${{ steps.apt-cache.outputs.cache-hit == 'true' || steps.apt-cache-ro.outputs.cache-hit == 'true' }}
+        APT_CACHE_HIT: ${{ steps.apt-cache.outputs.cache-hit == 'true' || steps.apt-cache-ro.outputs.cache-hit == 'true' || steps.apt-cache-ro.outputs.cache-matched-key != '' || inputs.restore-keys != '' }}
       run: |
         install_from_mirror() {
           mkdir -p ~/apt-webkit-debs
