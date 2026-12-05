@@ -27,8 +27,8 @@
   [`src/shared/model/favoriteProgress.ts`](../../src/shared/model/favoriteProgress.ts)。
 - 收藏详情快照：[`src/shared/model/favoriteDetailCache.ts`](../../src/shared/model/favoriteDetailCache.ts) 的
   `FavoriteSnapshotScope`、`favoriteSnapshotAccountKey()`、`readFavoriteSnapshot()`、`saveFavoriteSnapshot()`、
-  `clearUserFavoriteSnapshots()`、`clearFavoriteSnapshots()`；「我的」冷启动先用快照渲染卡片与筛选计数，
-  后台仍按 6 条一批重验全部收藏并节流写回（#386）。
+  `clearUserFavoriteSnapshots()`、`clearFavoriteSnapshots()`、`DETAIL_LOADED_EVENT` 与 `publishLoadedDetail()`；「我的」冷启动先用快照渲染卡片、筛选计数与「继续观看」，
+  后台仍按 6 条一批重验全部收藏并对未覆盖在当前列表里的单条「继续观看」记录补齐／重验详情并节流写回（#386）。
 - 应用偏好：[`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `Persist`、`DEFAULTS`、
   `normalizeHistory()`、`loadPersist()`、`readThemePreference()`、`LS`、
   `STORAGE_KEYS.theme`/`autoLine`。
@@ -160,7 +160,7 @@
   不把线路事件描述为可中断其内部远端队列。
 - 收藏未知：初始/登录/失败同步 → `favoritesKnown=false` → “收藏状态未知”；
   成功返回 `favorite_video_ids`（即使为空）→ true → 才允许显示“还没有收藏”。
-- 收藏详情快照：冷启动时 [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `loadSourceState()` 在提交 `setSourceState()` 前同步调用 `setGuestSource()`（初始 `null` → 首个源认领旧游客数据时保留 `generation = 0`，避免误丢同轮在途 `app_boot` 登录态并保证首屏仅 1 轮拉取）。「我的」在 `sourceReady` 后按 `{ sourceId, userId }` 读取当前作用域快照，用 `useMemo` 稳定 `viewVideoCache`/`viewPostCache` 引用，同帧渲染卡片与筛选计数（不依赖任何 `api_video` 响应）；后台仍按 6 条一批重验全部收藏（失败时仅当 `viewVideoCache`/`viewPostCache` 也无记录才记入失败列表），下拉刷新对比集数读取 `viewVideoCacheRef`，`seedFavoriteEpisodes` 只使用已重验的 `videoCache`（避免未重验旧快照锁死 `favEpCounts` 基线）。快照按 `(sourceId, accountKey)` 隔离，游客裁剪不影响已登录账号分桶；显式退出登录调用 `clearUserFavoriteSnapshots(userId)` 清理该账号分桶；「清理缓存」调用 `clearFavoriteSnapshots()` 清空全部快照、取消待落盘定时器并广播 `hg:favorite-snapshots-cleared`。`Profile` 的 key 仍保持 `${activeSource?.id ?? "no-source"}:${accountScope}:${lineEpoch}`（保留完整 `:${generation}`，不变量 #2）。
+- 收藏详情快照：冷启动时 [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `loadSourceState()` 在提交 `setSourceState()` 前同步调用 `setGuestSource()`（初始 `null` → 首个源认领旧游客数据时保留 `generation = 0`，避免误丢同轮在途 `app_boot` 登录态并保证首屏仅 1 轮拉取）。「我的」在 `sourceReady` 后按 `{ sourceId, userId }` 读取当前作用域快照，用 `useMemo` 稳定 `viewVideoCache`/`viewPostCache` 引用，同帧渲染卡片、筛选计数与「继续观看」（不依赖任何 `api_video` 响应）；后台按 6 条一批重验全部收藏（失败时仅当 `viewVideoCache`/`viewPostCache` 也无记录才记入失败列表），同时对未包含在当前待拉取列表内的「继续观看」条目单独重验一次（与列表共用 in-flight 去重、不污染 `failedIds`），下拉刷新亦同步重验并在封面载入失败且缓存已过期时触发单次重验（最终仍不可用则退回无叠字的播放占位）；`useFeedDetails` 拉取视频详情成功后按 `(accountScope, lineEpoch)` 派发 `DETAIL_LOADED_EVENT`，使已挂载的「我的」页无需额外请求即可回写最新标题与时效封面。下拉刷新对比集数读取 `viewVideoCacheRef`，`seedFavoriteEpisodes` 只使用已重验的 `videoCache`（避免未重验旧快照锁死 `favEpCounts` 基线）。快照按 `(sourceId, accountKey)` 隔离，游客裁剪不影响已登录账号分桶；显式退出登录调用 `clearUserFavoriteSnapshots(userId)` 清理该账号分桶；「清理缓存」调用 `clearFavoriteSnapshots()` 清空全部快照、取消待落盘定时器并广播 `hg:favorite-snapshots-cleared`。`Profile` 的 key 仍保持 `${activeSource?.id ?? "no-source"}:${accountScope}:${lineEpoch}`（保留完整 `:${generation}`，不变量 #2）。
 - 清历史：确认 → 增加 `clearVersion`、取消定时上传 → 远端分批删除当前账号历史 →
   本地写空数组；账号切换或清除代次变化时丢弃旧结果。
 - 选择性删除历史：`removeHistory(ids)` 取消定时上传并等待当前同步/上传结束 → 读取远端历史，把选中

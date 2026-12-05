@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
+import { publishLoadedDetail } from "../../shared/model/favoriteDetailCache";
 
 type Args = {
   videoIds: number[];
@@ -44,7 +45,10 @@ export function useFeedDetails({
     const key = `${accountScope}:${lineEpoch}:${id}`;
     let request = detailRequests.current.get(key);
     if (!request) {
-      request = api.video(id).finally(() => {
+      request = api.video(id).then((value) => {
+        if (value) publishLoadedDetail(accountScope, lineEpoch, value);
+        return value;
+      }).finally(() => {
         if (detailRequests.current.get(key) === request) detailRequests.current.delete(key);
       });
       detailRequests.current.set(key, request);

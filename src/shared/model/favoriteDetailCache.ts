@@ -10,6 +10,21 @@ export type FavoriteSnapshotScope = {
 };
 
 export const FAVORITE_SNAPSHOTS_CLEARED_EVENT = "hg:favorite-snapshots-cleared";
+export const DETAIL_LOADED_EVENT = "hg:detail-loaded";
+
+export type DetailLoadedPayload = {
+  accountScope: string;
+  lineEpoch: number;
+  detail: Detail;
+};
+
+/** 通知同一作用域内的「我的」页同步最新详情（如 Feed 新拉取的带时效签名封面），不直接写盘。 */
+export function publishLoadedDetail(accountScope: string, lineEpoch: number, detail: Detail): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent<DetailLoadedPayload>(DETAIL_LOADED_EVENT, {
+    detail: { accountScope, lineEpoch, detail },
+  }));
+}
 
 type Snapshot = { videos: Record<number, Detail>; posts: Record<number, Post> };
 type Store = { version: 2; buckets: Record<string, Snapshot> };
