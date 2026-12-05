@@ -34,7 +34,7 @@ fn validate_mode(mode: &str) -> Result<(), String> {
     if matches!(mode, "login" | "register") {
         Ok(())
     } else {
-        Err("认证模式无效（仅支持 login 或 register）".into())
+        Err(crate::i18n_err::key("error.authInvalidMode"))
     }
 }
 
@@ -51,7 +51,7 @@ fn validate_purpose(purpose: Option<&str>) -> Result<Option<String>, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        return Err("验证码 purpose 参数无效".into());
+        return Err(crate::i18n_err::key("error.authInvalidPurpose"));
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -62,15 +62,19 @@ fn validate_auth_map(
     total_bytes: &mut usize,
 ) -> Result<(), String> {
     if map.len() > MAX_AUTH_MAP_ENTRIES {
-        return Err(format!("{label} 字段数量超出上限（最多 {MAX_AUTH_MAP_ENTRIES} 项）"));
+        return Err(crate::i18n_err::fmt2(
+            "error.authFieldCountExceeded",
+            label,
+            MAX_AUTH_MAP_ENTRIES,
+        ));
     }
     for (k, v) in map {
         if !is_valid_auth_field_name(k) {
-            return Err(format!("{label} 包含非法或保留字段名"));
+            return Err(crate::i18n_err::fmt1("error.authInvalidFieldName", label));
         }
         *total_bytes = total_bytes.saturating_add(k.len()).saturating_add(v.len());
         if *total_bytes > MAX_AUTH_TOTAL_BYTES {
-            return Err(format!("{label} 载荷超出上限（最大 4 KiB）"));
+            return Err(crate::i18n_err::fmt1("error.authPayloadTooLarge", label));
         }
     }
     Ok(())
@@ -125,7 +129,7 @@ pub(crate) fn build_auth_payload(
     if mode == "register"
         && form_config_for(account_cfg, "register").and_then(|r| r.enabled) == Some(false)
     {
-        return Err("当前视频源未开启注册功能".into());
+        return Err(crate::i18n_err::key("error.authRegisterDisabled"));
     }
 
     if fields.is_none() && challenges.is_none() {
@@ -262,15 +266,15 @@ pub(crate) fn validate_captcha_response(raw: Value) -> Result<Value, String> {
         .get("image")
         .and_then(Value::as_str)
         .map(str::trim)
-        .ok_or_else(|| "图形验证码返回缺少 image".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.authCaptchaMissingImage"))?;
     if image.len() > MAX_CAPTCHA_IMAGE_BYTES {
-        return Err("图形验证码图片体积超出上限（最大 256 KiB）".into());
+        return Err(crate::i18n_err::key("error.authCaptchaImageTooLarge"));
     }
     let Some(b64_payload) = ALLOWED_CAPTCHA_PREFIXES
         .iter()
         .find_map(|prefix| image.strip_prefix(prefix))
     else {
-        return Err("图形验证码仅支持 PNG/JPEG/WebP/GIF Base64 数据地址".into());
+        return Err(crate::i18n_err::key("error.authCaptchaInvalidFormat"));
     };
     if b64_payload.is_empty()
         || !b64_payload
@@ -278,7 +282,7 @@ pub(crate) fn validate_captcha_response(raw: Value) -> Result<Value, String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
         || B64_STD.decode(b64_payload.as_bytes()).is_err()
     {
-        return Err("图形验证码 Base64 数据无效".into());
+        return Err(crate::i18n_err::key("error.authCaptchaInvalidBase64"));
     }
 
     let challenge_id = match raw.get("challengeId") {
@@ -288,12 +292,12 @@ pub(crate) fn validate_captcha_response(raw: Value) -> Result<Value, String> {
             if trimmed.is_empty() {
                 None
             } else if trimmed.len() > MAX_CHALLENGE_ID_BYTES || trimmed.chars().any(char::is_control) {
-                return Err("图形验证码 challengeId 无效".into());
+                return Err(crate::i18n_err::key("error.authCaptchaInvalidChallengeId"));
             } else {
                 Some(trimmed.to_string())
             }
         }
-        Some(_) => return Err("图形验证码 challengeId 必须为字符串".into()),
+        Some(_) => return Err(crate::i18n_err::key("error.authCaptchaInvalidChallengeId")),
     };
 
     let expires_in_secs = raw
@@ -323,14 +327,14 @@ pub async fn api_auth_send_code(
 ) -> Result<Value, String> {
     validate_mode(&mode)?;
     if !is_valid_auth_field_name(&field) {
-        return Err("验证码字段名无效".into());
+        return Err(crate::i18n_err::key("error.authCodeFieldInvalid"));
     }
     let target_trimmed = target.trim();
     if target_trimmed.is_empty()
         || target_trimmed.len() > MAX_TARGET_BYTES
         || target_trimmed.chars().any(char::is_control)
     {
-        return Err("验证码发送目标无效".into());
+        return Err(crate::i18n_err::key("error.authCodeTargetInvalid"));
     }
     let safe_purpose = validate_purpose(purpose.as_deref())?;
 
@@ -344,11 +348,11 @@ pub async fn api_auth_send_code(
 
     let pkg = super::store_arc().active_package();
     if pkg.as_ref().is_some_and(|p| !p.manifest.capabilities.account) {
-        return Err("当前视频源不支持账号功能".into());
+        return Err(crate::i18n_err::key("error.authUnsupported"));
     }
     let form_cfg = form_config_for(pkg.as_ref().and_then(|p| p.manifest.account.as_ref()), &mode);
     if mode == "register" && form_cfg.and_then(|f| f.enabled) == Some(false) {
-        return Err("当前视频源未开启注册功能".into());
+        return Err(crate::i18n_err::key("error.authRegisterDisabled"));
     }
     let default_cooldown = form_cfg
         .and_then(|f| f.fields.as_deref())
@@ -389,19 +393,19 @@ pub async fn api_auth_captcha(
 ) -> Result<Value, String> {
     validate_mode(&mode)?;
     if !is_valid_auth_field_name(&field) {
-        return Err("图形验证码字段名无效".into());
+        return Err(crate::i18n_err::key("error.authCaptchaFieldInvalid"));
     }
     let safe_purpose = validate_purpose(purpose.as_deref())?;
     let pkg = super::store_arc().active_package();
     if pkg.as_ref().is_some_and(|p| !p.manifest.capabilities.account) {
-        return Err("当前视频源不支持账号功能".into());
+        return Err(crate::i18n_err::key("error.authUnsupported"));
     }
     if mode == "register"
         && form_config_for(pkg.as_ref().and_then(|p| p.manifest.account.as_ref()), "register")
             .and_then(|f| f.enabled)
             == Some(false)
     {
-        return Err("当前视频源未开启注册功能".into());
+        return Err(crate::i18n_err::key("error.authRegisterDisabled"));
     }
 
     let mut input = Map::new();

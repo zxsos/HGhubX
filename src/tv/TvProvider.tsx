@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, APP_VERSION, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
-import { tr, trDynamic } from "../shared/i18n";
+import { formatUserError } from "../shared/api/errorFormat";
+import { N_, tr, trDynamic } from "../shared/i18n";
 import {
   LAN_EVENTS,
   type LanHandoffEvent,
@@ -25,7 +26,6 @@ import {
   type LibraryChange,
 } from "./library";
 import { contentKey, type TvContent, type TvLibraryEntry, type TvProgress } from "./model";
-import { failureMessage } from "./player/content";
 import { usePlaybackPreferences } from "./preferences";
 import { runSilentSourceUpdate } from "../shared/model/sourceAutoUpdate";
 import { setCatalogSource } from "./search/catalog";
@@ -36,9 +36,8 @@ const LINE_RETRY_DELAYS_MS = [800, 2000, 5000] as const;
 const PEER_SNAPSHOT_DEBOUNCE_MS = 250;
 const PEER_SNAPSHOT_THROTTLE_MS = 30_000;
 
-function formatTvError(err: unknown, fallback = tr("common.loadFailed")): string {
-  const raw = failureMessage(err, fallback).replace(/^\s*Error:\s*/i, "").trim();
-  return raw ? trDynamic(raw) : fallback;
+function formatTvError(err: unknown): string {
+  return formatUserError(err, N_("common.loadFailed"));
 }
 
 function compareLibraryEntries(a: TvLibraryEntry, b: TvLibraryEntry): number {
@@ -479,7 +478,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
     if (payload.playbackPrefs) {
       window.dispatchEvent(new Event("hg:line-changed"));
     }
-    const msg = meta?.fromName ? `${meta.fromName} · ${result.summary}` : result.summary;
+    const msg = meta?.fromName ? `${trDynamic(meta.fromName)} · ${result.summary}` : result.summary;
     notifySyncNotice(msg);
     return result.summary;
   }, [reload, clearError, notifySyncNotice]);
@@ -594,7 +593,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event("hg:line-changed"));
         window.dispatchEvent(new Event("hg:source-changed"));
         window.dispatchEvent(new CustomEvent("hg:tv-sync-applied", { detail: { env, summary } }));
-        const msg = env.peerName ? `${env.peerName} · ${summary}` : summary;
+        const msg = env.peerName ? `${trDynamic(env.peerName)} · ${summary}` : summary;
         notifySyncNotice(msg);
       } catch (e) {
         if (!disposed) reportError(e, false);
@@ -623,7 +622,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       window.dispatchEvent(new Event("hg:source-changed"));
       refreshSourceState();
       const summary = tr("lan.sourcesImported", importedCount);
-      notifySyncNotice(ev.fromName ? `${ev.fromName} · ${summary}` : summary);
+      notifySyncNotice(ev.fromName ? `${trDynamic(ev.fromName)} · ${summary}` : summary);
     });
 
     register<LanHandoffEvent>(LAN_EVENTS.handoff, (ev) => {

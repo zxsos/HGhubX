@@ -588,7 +588,7 @@ impl reqwest::dns::Resolve for PinnedDnsResolver {
                 }
                 _ => Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
-                    "目标主机未通过安全 DNS 校验",
+                    "NET_DNS: target host failed secure DNS check",
                 )) as Box<dyn std::error::Error + Send + Sync>),
             }
         })
@@ -680,10 +680,10 @@ fn build_pooled_client(
         {
             resolver.allow_proxy_host(&host);
         }
-        let proxy = reqwest::Proxy::all(proxy_url).map_err(|_| "代理配置无效（已隐藏原始值）")?;
+        let proxy = reqwest::Proxy::all(proxy_url).map_err(|_| "error.proxyConfigInvalidRedacted")?;
         builder = builder.no_proxy().proxy(proxy);
     }
-    let client = builder.build().map_err(|_| "无法创建 HTTP 客户端".to_string())?;
+    let client = builder.build().map_err(|_| "error.httpClientBuildFailed".to_string())?;
     Ok(Arc::new(PooledClient {
         client: Arc::new(client),
         resolver,
@@ -725,7 +725,7 @@ pub(crate) async fn get_or_create_pool(
                 build_pooled_client(&key_blocking, explicit_proxy.as_deref())
             })
             .await
-            .map_err(|_| "创建 HTTP 客户端任务异常".to_string())??;
+            .map_err(|_| "error.httpClientTaskFailed".to_string())??;
             let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(hit) = pool.get(&key_build) {
                 return Ok(hit);

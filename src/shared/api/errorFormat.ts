@@ -1,4 +1,4 @@
-import { tr } from "../i18n";
+import { BASE_MESSAGES, isMessageKey, tr, trDynamic, type MessageKey } from "../i18n";
 
 export type ApiErrorCode =
   | "AUTH_401"
@@ -25,10 +25,41 @@ export type ClassifiedApiError = {
   logSummary: string;
 };
 
+export type ApiCallError = Error & {
+  code?: ApiErrorCode;
+  reasonCode?: string;
+  networkish?: boolean;
+};
+
+const I18N_ENVELOPE_PREFIX = "@@i18n:";
+const I18N_JOIN_PREFIX = "@@i18n_join:";
+const SEMANTIC_KEY_RE = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/;
+const KNOWN_WIRE_NS_RE =
+  /^(?:error|source|diag|tv|i18n|lan|update|network|settings|shared|account|common|lines|proxy|app|nav|feed|player|content|search|discover|posts)\.[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)*$/;
+
 const JS_STACK_TAIL = /\s+at\s+[^\n]*(?:\([^)]*\)|eval_script[^\n]*)[\s\S]*$/i;
 const ANY_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)'"<>]+/gi;
+const WRAPPED_SRC_PREFIX_RE = /^(?:(?:视频源执行失败：|SRC_RUNTIME:)\s*)(?:Error:\s*)?/i;
 
-const HTTP_STATUS_RE = /^(?:视频源执行失败：\s*)?(?:Error:\s*)?HTTP\s+(\d{3})\b/i;
+const HTTP_STATUS_RE = /^(?:(?:视频源执行失败：|SRC_RUNTIME:)\s*)?(?:Error:\s*)?HTTP\s+(\d{3})\b/i;
+
+// Structured Category-2 codes emitted by Rust (evaluated BEFORE legacy Chinese regexes).
+const STRUCTURED_SRC_TIMEOUT_RE = /\bSRC_TIMEOUT\b/;
+const STRUCTURED_CROSS_ORIGIN_REDIRECT_RE = /\bNET_REDIRECT_CROSS_ORIGIN(?::|\b)/;
+const STRUCTURED_SEC_POLICY_RE =
+  /\bSEC_POLICY_(?:CONTROL_CHAR|AUTH_URL|INTERNAL_HOST|LOCAL_HOST|PRIVATE_ADDR|HTTPS_ONLY|HTTPS_DOWNGRADE|ALLOWLIST)(?::|\b)/;
+const STRUCTURED_REDIRECT_FAIL_RE = /\bNET_REDIRECT_(?:LIMIT|MISSING_LOCATION|DENIED|INVALID|ABORTED)\b/;
+const STRUCTURED_NET_TIMEOUT_RE = /\bNET_TIMEOUT\b/;
+const STRUCTURED_NET_DNS_RE = /\bNET_DNS_(?:NO_ADDR|TIMEOUT|FAILED|DOH)(?::|\b)/;
+const STRUCTURED_SRC_UNSUPPORTED_RE = /\bSRC_UNSUPPORTED(?::|\b)/;
+const STRUCTURED_SRC_PARSE_RE = /\bSRC_PARSE(?:_(?:BODY_LIMIT|HTML_LIMIT|JSON))?(?::|\b)/;
+const STRUCTURED_SRC_RUNTIME_RE = /\bSRC_RUNTIME(?::|\b)/;
+const STRUCTURED_SOURCE_IMPORT_HTML_RE = /^SOURCE_IMPORT_HTML_PAGE$/;
+const STRUCTURED_SOURCE_IMPORT_HTTP_RE = /^SOURCE_IMPORT_HTTP:(\d{3})\b/;
+const STRUCTURED_UPDATE_STALE_RE = /^UPDATE_STALE_RELEASE$/;
+const STRUCTURED_DOWNLOAD_CANCELED_RE = /^DOWNLOAD_CANCELED$/;
+
+// Legacy regex fallbacks (kept for third-party JS source plugins and regression tests).
 const PROXY_FAIL_RE = /\b(?:proxy|tunnel|socks5?h?|InvalidContentType|corrupt message)\b/i;
 const TIMEOUT_FAIL_RE = /\b(?:timed?\s*out|timeout|deadline has elapsed)\b|请求超时|连接超时/i;
 const DNS_FAIL_RE = /\b(?:dns error|failed to lookup|name or service not known|nodename nor servname|no such host|temporary failure in name resolution)\b|没有可用的\s*DNS|备用\s*DNS|DNS\s*解析/i;
@@ -42,6 +73,67 @@ const SRC_UNSUPPORTED_RE = /当前视频源未实现该方法/i;
 const SRC_PARSE_RE = /视频源返回\s*JSON\s*无效|JSON\.parse|Unexpected token|响应体超出上限|HTML\s*文本超出解析上限/i;
 const SRC_RUNTIME_RE = /视频源执行失败|加载视频源脚本失败|初始化\s*QuickJS|视频源沙箱线程异常|视频源未导出有效对象|eval_script|\b(?:TypeError|ReferenceError|SyntaxError|RangeError):/i;
 
+function isSemanticKeyToken(value: string): boolean {
+  return value.length <= 96 && (isMessageKey(value) || KNOWN_WIRE_NS_RE.test(value));
+}
+
+function extractEnvelopeKey(raw: string): string | null {
+  if (!raw.startsWith(I18N_ENVELOPE_PREFIX)) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw.slice(I18N_ENVELOPE_PREFIX.length));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length >= 1 &&
+      typeof parsed[0] === "string" &&
+      parsed[0].length <= 96 &&
+      SEMANTIC_KEY_RE.test(parsed[0])
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    /* malformed envelope */
+  }
+  return null;
+}
+
+function formatI18nEnvelopeForLog(raw: string, depth = 0): string {
+  if (depth >= 4) return raw.replace(ANY_URL, "[url]");
+  if (raw.startsWith(I18N_JOIN_PREFIX)) {
+    try {
+      const parsed: unknown = JSON.parse(raw.slice(I18N_JOIN_PREFIX.length));
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map((item) =>
+            typeof item === "string"
+              ? formatI18nEnvelopeForLog(item, depth + 1)
+              : String(item ?? "").replace(ANY_URL, "[url]"),
+          )
+          .filter(Boolean)
+          .join("; ");
+      }
+    } catch {
+      /* malformed envelope */
+    }
+  } else if (raw.startsWith(I18N_ENVELOPE_PREFIX)) {
+    try {
+      const parsed: unknown = JSON.parse(raw.slice(I18N_ENVELOPE_PREFIX.length));
+      if (Array.isArray(parsed) && parsed.length >= 1 && typeof parsed[0] === "string") {
+        const [key, ...args] = parsed as [string, ...unknown[]];
+        if (!args.length) return key;
+        const rendered = args.map((arg) =>
+          typeof arg === "string"
+            ? formatI18nEnvelopeForLog(arg, depth + 1)
+            : String(arg ?? "").replace(ANY_URL, "[url]"),
+        );
+        return `${key}(${rendered.join(", ")})`;
+      }
+    } catch {
+      /* malformed envelope */
+    }
+  }
+  return raw.replace(ANY_URL, "[url]");
+}
+
 /** Append a unified error code to a user-facing reason using locale punctuation. */
 export function formatErrorWithCode(reason: string, code: string): string {
   return tr("error.withCode", reason, code);
@@ -49,7 +141,11 @@ export function formatErrorWithCode(reason: string, code: string): string {
 
 /** Strip JS stacks and embedded URLs so diagnostic logs stay readable and URL-free. */
 export function sanitizeErrorForLog(raw: string): string {
-  const withoutStack = raw.replace(JS_STACK_TAIL, "").split(/\r?\n/)[0] ?? raw;
+  const expanded =
+    raw.startsWith(I18N_ENVELOPE_PREFIX) || raw.startsWith(I18N_JOIN_PREFIX)
+      ? formatI18nEnvelopeForLog(raw)
+      : raw;
+  const withoutStack = expanded.replace(JS_STACK_TAIL, "").split(/\r?\n/)[0] ?? expanded;
   const withoutUrls = withoutStack.replace(ANY_URL, "[url]").replace(/\s+/g, " ").trim();
   return withoutUrls.length > 140 ? `${withoutUrls.slice(0, 140)}…` : withoutUrls;
 }
@@ -92,9 +188,154 @@ export function formatApiErrorReason(reasonCode: string): string | null {
       return formatErrorWithCode(tr("error.invalidDataReturnedByVideoSource"), "SRC_PARSE");
     case "SRC_RUNTIME":
       return formatErrorWithCode(tr("error.videoSourceErrorRetryOrUpdate"), "SRC_RUNTIME");
+    case "UPDATE_STALE_RELEASE":
+      return tr("update.theLatestVersionChangedCheckAgain");
+    case "DOWNLOAD_CANCELED":
+      return tr("tv.downloadCanceled");
     default:
+      if (isMessageKey(reasonCode) && !/\{\d+\}/.test(BASE_MESSAGES[reasonCode])) {
+        return tr(reasonCode);
+      }
       return null;
   }
+}
+
+function classifyStructuredCode(sanitized: string, logSummary: string): ClassifiedApiError | null {
+  if (STRUCTURED_SRC_TIMEOUT_RE.test(sanitized)) {
+    return {
+      code: "SRC_TIMEOUT",
+      reasonCode: "SRC_TIMEOUT",
+      message: formatApiErrorReason("SRC_TIMEOUT")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_CROSS_ORIGIN_REDIRECT_RE.test(sanitized)) {
+    return {
+      code: "NET_REDIRECT",
+      reasonCode: "NET_REDIRECT_CROSS_ORIGIN",
+      message: formatApiErrorReason("NET_REDIRECT_CROSS_ORIGIN")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_SEC_POLICY_RE.test(sanitized)) {
+    return {
+      code: "SEC_POLICY",
+      reasonCode: "SEC_POLICY",
+      message: formatApiErrorReason("SEC_POLICY")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_REDIRECT_FAIL_RE.test(sanitized)) {
+    return {
+      code: "NET_REDIRECT",
+      reasonCode: "NET_REDIRECT",
+      message: formatApiErrorReason("NET_REDIRECT")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_NET_TIMEOUT_RE.test(sanitized)) {
+    return {
+      code: "NET_TIMEOUT",
+      reasonCode: "NET_TIMEOUT",
+      message: formatApiErrorReason("NET_TIMEOUT")!,
+      networkish: true,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_NET_DNS_RE.test(sanitized)) {
+    return {
+      code: "NET_DNS",
+      reasonCode: "NET_DNS",
+      message: formatApiErrorReason("NET_DNS")!,
+      networkish: true,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_SRC_UNSUPPORTED_RE.test(sanitized)) {
+    return {
+      code: "SRC_UNSUPPORTED",
+      reasonCode: "SRC_UNSUPPORTED",
+      message: formatApiErrorReason("SRC_UNSUPPORTED")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_SRC_PARSE_RE.test(sanitized)) {
+    return {
+      code: "SRC_PARSE",
+      reasonCode: "SRC_PARSE",
+      message: formatApiErrorReason("SRC_PARSE")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_SOURCE_IMPORT_HTML_RE.test(sanitized)) {
+    return {
+      code: "APP_ERROR",
+      reasonCode: "error.thisUrlReturnedAWebPage",
+      message: tr("error.thisUrlReturnedAWebPage"),
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  const importHttp = STRUCTURED_SOURCE_IMPORT_HTTP_RE.exec(sanitized);
+  if (importHttp) {
+    return {
+      code: "APP_ERROR",
+      reasonCode: "error.remoteSourceUrlIsUnreachableHttp",
+      message: tr("error.remoteSourceUrlIsUnreachableHttp", importHttp[1]),
+      networkish: true,
+      status: importHttp[1],
+      logSummary,
+    };
+  }
+  if (STRUCTURED_UPDATE_STALE_RE.test(sanitized)) {
+    return {
+      code: "APP_ERROR",
+      reasonCode: "UPDATE_STALE_RELEASE",
+      message: tr("update.theLatestVersionChangedCheckAgain"),
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  if (STRUCTURED_DOWNLOAD_CANCELED_RE.test(sanitized)) {
+    return {
+      code: "APP_ERROR",
+      reasonCode: "tv.downloadCanceled",
+      message: tr("tv.downloadCanceled"),
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
+  return null;
+}
+
+/** Translate structured Category-2 codes and i18n wire envelopes inside diagnostic report fields, leaving raw transport diagnostics readable. */
+export function formatDiagnosticError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const sanitized = trimmed.replace(JS_STACK_TAIL, "").replace(ANY_URL, "[url]");
+  const structured = classifyStructuredCode(sanitized, trimmed);
+  if (structured) return structured.message;
+  if (STRUCTURED_SRC_RUNTIME_RE.test(sanitized)) {
+    return formatApiErrorReason("SRC_RUNTIME")!;
+  }
+  return trDynamic(trimmed);
 }
 
 /** Classify any Tauri IPC / source sandbox error into a unified code + user-facing reason. */
@@ -136,6 +377,36 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
     const message = formatApiErrorReason(reasonCode)
       ?? tr("error.serverRequestFailedHttpRetryLater", status);
     return { code, reasonCode, message, networkish: false, status, logSummary };
+  }
+
+  const structured = classifyStructuredCode(sanitized, logSummary);
+  if (structured) return structured;
+
+  const wireCandidate =
+    raw.startsWith(I18N_ENVELOPE_PREFIX) || raw.startsWith(I18N_JOIN_PREFIX) || isSemanticKeyToken(raw)
+      ? raw
+      : (() => {
+          const inner = sanitized.replace(WRAPPED_SRC_PREFIX_RE, "").trim();
+          return inner !== sanitized &&
+            (inner.startsWith(I18N_ENVELOPE_PREFIX) || inner.startsWith(I18N_JOIN_PREFIX) || isSemanticKeyToken(inner))
+            ? inner
+            : "";
+        })();
+
+  if (wireCandidate) {
+    const reasonCode = wireCandidate.startsWith(I18N_ENVELOPE_PREFIX)
+      ? (extractEnvelopeKey(wireCandidate) ?? "APP_ERROR")
+      : wireCandidate.startsWith(I18N_JOIN_PREFIX)
+        ? "APP_ERROR"
+        : wireCandidate;
+    return {
+      code: "APP_ERROR",
+      reasonCode,
+      message: trDynamic(wireCandidate),
+      networkish: false,
+      status: null,
+      logSummary,
+    };
   }
 
   if (SRC_TIMEOUT_RE.test(sanitized)) {
@@ -259,7 +530,7 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
     };
   }
 
-  if (SRC_RUNTIME_RE.test(sanitized)) {
+  if (STRUCTURED_SRC_RUNTIME_RE.test(sanitized) || SRC_RUNTIME_RE.test(sanitized)) {
     return {
       code: "SRC_RUNTIME",
       reasonCode: "SRC_RUNTIME",
@@ -270,16 +541,32 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
     };
   }
 
-  // Pass through explicit Chinese/business messages (e.g. wrong password, all lines down) intact.
+  // Pass through explicit business messages intact while translating any known base strings.
   const clean = logSummary || tr("error.requestFailedPleaseCheckYourNetwork");
   return {
     code: "APP_ERROR",
     reasonCode: "APP_ERROR",
-    message: clean,
+    message: trDynamic(clean),
     networkish: false,
     status: null,
     logSummary: clean,
   };
+}
+
+/** Extract a user-facing localized error message from any Tauri plain-string or Error rejection. */
+export function formatUserError(err: unknown, fallbackKey?: MessageKey): string {
+  const raw = (
+    typeof err === "string"
+      ? err
+      : err instanceof Error
+        ? err.message
+        : ""
+  ).replace(/^Error:\s*/i, "").trim();
+  if (!raw) return fallbackKey ? tr(fallbackKey) : tr("common.failed");
+  if (err instanceof Error && typeof (err as ApiCallError).code === "string") {
+    return trDynamic(raw);
+  }
+  return classifyApiError(raw).message;
 }
 
 const REMOTE_SOURCE_HTTP_RE = /拉取远程视频源失败（HTTP\s+(\d{3})）/;
@@ -288,6 +575,7 @@ const EMBEDDED_NET_CODE_RE = /\b(NET_PROXY|NET_TIMEOUT|NET_DNS|NET_TLS|NET_CONN)
 
 /** Tailor remote source import errors so network failures point to network/proxy instead of lines. */
 export function formatSourceImportError(rawError: unknown): { message: string; networkish: boolean } {
+  const errMeta = rawError instanceof Error ? (rawError as ApiCallError) : null;
   const raw = (
     typeof rawError === "string"
       ? rawError
@@ -296,8 +584,22 @@ export function formatSourceImportError(rawError: unknown): { message: string; n
         : ""
   ).trim();
   if (!raw) return { message: tr("common.failed"), networkish: false };
-  if (raw === SOURCE_HTML_PAGE_ERR) {
+  if (
+    raw === "SOURCE_IMPORT_HTML_PAGE" ||
+    raw === SOURCE_HTML_PAGE_ERR ||
+    errMeta?.reasonCode === "error.thisUrlReturnedAWebPage"
+  ) {
     return { message: tr("error.thisUrlReturnedAWebPage"), networkish: false };
+  }
+  const structuredHttp = STRUCTURED_SOURCE_IMPORT_HTTP_RE.exec(raw);
+  if (structuredHttp) {
+    return {
+      message: tr("error.remoteSourceUrlIsUnreachableHttp", structuredHttp[1]),
+      networkish: true,
+    };
+  }
+  if (errMeta?.reasonCode === "error.remoteSourceUrlIsUnreachableHttp") {
+    return { message: trDynamic(raw), networkish: true };
   }
   const remoteHttp = REMOTE_SOURCE_HTTP_RE.exec(raw);
   if (remoteHttp) {
@@ -307,7 +609,8 @@ export function formatSourceImportError(rawError: unknown): { message: string; n
     };
   }
   const embeddedCode = EMBEDDED_NET_CODE_RE.exec(raw)?.[1] as ApiErrorCode | undefined;
-  const code = embeddedCode ?? classifyApiError(raw).code;
+  const classified = errMeta?.code ? null : classifyApiError(raw);
+  const code = embeddedCode ?? errMeta?.code ?? classified!.code;
   if (code === "NET_PROXY") {
     return {
       message: formatErrorWithCode(tr("error.proxyConnectionErrorWhileFetching"), "NET_PROXY"),
@@ -323,5 +626,5 @@ export function formatSourceImportError(rawError: unknown): { message: string; n
       networkish: true,
     };
   }
-  return { message: raw, networkish: false };
+  return { message: classified ? classified.message : trDynamic(raw), networkish: false };
 }

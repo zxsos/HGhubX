@@ -7,7 +7,8 @@ import {
   type TvSyncData,
   type TvSyncEnvelope,
 } from "../shared/api/api";
-import { tr, trDynamic } from "../shared/i18n";
+import { formatUserError } from "../shared/api/errorFormat";
+import { N_, tr, trDynamic } from "../shared/i18n";
 import type {
   LanCatalogItem,
   LanCatalogStatus,
@@ -82,11 +83,8 @@ function formatSyncTime(ts?: number | null): string {
   return tr("tv.syncedDAgo", Math.floor(diff / 86400));
 }
 
-function formatLanError(err: unknown, fallback = tr("common.failed")): string {
-  const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "")
-    .replace(/^Error:\s*/i, "")
-    .trim();
-  return raw ? trDynamic(raw) : fallback;
+function formatLanError(err: unknown): string {
+  return formatUserError(err, N_("common.failed"));
 }
 
 function subnetPrefixOf(ip?: string | null): string {
@@ -207,7 +205,7 @@ export default function TvLanInterconnect({
     window.dispatchEvent(new Event("hg:line-changed"));
     window.dispatchEvent(new Event("hg:source-changed"));
     tvRef.current.refreshSourceState();
-    const full = res.tvName ? `${res.tvName} · ${summary}` : summary;
+    const full = res.tvName ? `${trDynamic(res.tvName)} · ${summary}` : summary;
     tvRef.current.notifySyncNotice(full);
     onMessageRef.current?.(full);
     if (res.importedSourceFromTv) onImportedRef.current?.();
@@ -232,7 +230,7 @@ export default function TvLanInterconnect({
       onImportedRef.current?.();
       if (importedCount > 0) {
         const summary = tr("lan.sourcesImported", importedCount);
-        const full = fromName ? `${fromName} · ${summary}` : summary;
+        const full = fromName ? `${trDynamic(fromName)} · ${summary}` : summary;
         tvRef.current.notifySyncNotice(full);
         onMessageRef.current?.(full);
       }
@@ -256,7 +254,7 @@ export default function TvLanInterconnect({
       if (detail.env.source) {
         lastLegacyPushKeyRef.current = `${detail.env.source.id}@${detail.env.source.version}:${detail.env.source.installedAt}`;
       }
-      const msg = detail.env.peerName ? `${detail.env.peerName} · ${detail.summary}` : detail.summary;
+      const msg = detail.env.peerName ? `${trDynamic(detail.env.peerName)} · ${detail.summary}` : detail.summary;
       setLegacyNotice(msg);
       onMessageRef.current?.(msg);
       onImportedRef.current?.();
@@ -813,7 +811,7 @@ export default function TvLanInterconnect({
       {lan.incomingRequest && (
         <TvModal
           id="tv-lan-incoming"
-          title={tr("lan.incomingRequestTitle", lan.incomingRequest.fromName)}
+          title={tr("lan.incomingRequestTitle", trDynamic(lan.incomingRequest.fromName))}
           hideClose
           compact
           onClose={() => void lan.respondIncoming(false, false)}
@@ -871,7 +869,7 @@ export default function TvLanInterconnect({
           compact
           onClose={() => void lan.cancelConnect()}
         >
-          <p className="tv-lan-muted">{lan.outgoingSas.peerName}</p>
+          <p className="tv-lan-muted">{trDynamic(lan.outgoingSas.peerName)}</p>
           <div className="tv-lan-sas-box">
             <span className="tv-lan-sas-label">{tr("lan.verifyCode")}</span>
             <strong className="tv-lan-sas-digits">{formatCodeDigits(lan.outgoingSas.sas)}</strong>
@@ -899,7 +897,7 @@ export default function TvLanInterconnect({
               ? tr("lan.pullSources")
               : sessionSubView === "more"
                 ? tr("lan.moreActions")
-                : tr("lan.connectedTo", lan.activeSession.peer.name)
+                : tr("lan.connectedTo", trDynamic(lan.activeSession.peer.name))
           }
           compact={sessionSubView !== "pull"}
           onClose={() => {
@@ -1019,7 +1017,7 @@ export default function TvLanInterconnect({
                   disabled={lan.busy}
                   onClick={() => setPendingUnpair({
                     pairId: activePairId,
-                    name: lan.activeSession!.peer.name,
+                    name: trDynamic(lan.activeSession!.peer.name),
                   })}
                 >
                   {tr("lan.unpair")}
@@ -1113,7 +1111,7 @@ export default function TvLanInterconnect({
       {offlinePeer && !pendingUnpair && (
         <TvModal
           id="tv-lan-offline-peer"
-          title={offlinePeer.name}
+          title={trDynamic(offlinePeer.name)}
           compact
           onClose={() => setOfflinePeer(null)}
         >
@@ -1180,7 +1178,7 @@ export default function TvLanInterconnect({
           compact
           onClose={() => { if (!unpairBusy) setPendingUnpair(null); }}
         >
-          <p>{tr("lan.unpairConfirm", pendingUnpair.name)}</p>
+          <p>{tr("lan.unpairConfirm", trDynamic(pendingUnpair.name))}</p>
           <div className="tv-options tv-lan-modal-actions" data-tv-region="lan-unpair-confirm">
             <button
               type="button"
@@ -1208,7 +1206,7 @@ export default function TvLanInterconnect({
       {legacyPinPeer && (
         <TvModal
           id="tv-lan-legacy-code"
-          title={legacyPinPeer.name}
+          title={trDynamic(legacyPinPeer.name)}
           compact
           onClose={() => { if (!lan.busy) setLegacyPinPeer(null); }}
         >

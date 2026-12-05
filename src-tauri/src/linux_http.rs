@@ -34,11 +34,11 @@ pub fn start() {
         let listener = match TcpListener::bind(("127.0.0.1", PORT)).await {
             Ok(listener) => listener,
             Err(err) => {
-                eprintln!("[hg] 媒体端口 {PORT} 绑定失败：{err}");
+                eprintln!("[hg] media port {PORT} bind failed: {err}");
                 return;
             }
         };
-        eprintln!("[hg] 媒体代理就绪：{ORIGIN}");
+        eprintln!("[hg] media proxy ready: {ORIGIN}");
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         loop {
             let Ok(permit) = slots.clone().acquire_owned().await else {
@@ -48,7 +48,7 @@ pub fn start() {
                 Ok(conn) => conn,
                 Err(err) => {
                     drop(permit);
-                    eprintln!("[hg] 媒体代理接收连接失败：{err}");
+                    eprintln!("[hg] media proxy accept failed: {err}");
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
@@ -61,7 +61,7 @@ pub fn start() {
                 let _permit = permit;
                 let _ = stream.set_nodelay(true);
                 if let Err(err) = serve(stream).await {
-                    eprintln!("[hg] 媒体请求失败：{err}");
+                    eprintln!("[hg] media request failed: {err}");
                 }
             });
         }

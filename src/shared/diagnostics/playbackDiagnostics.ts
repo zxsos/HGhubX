@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type Hls from "hls.js";
 import type { FragBufferedData, FragLoadedData, FragLoadingData, HlsListeners } from "hls.js";
-import { N_, tr } from "../i18n";
+import { N_, tr, trDynamic } from "../i18n";
 
 let registeredHlsVersion: string | null = null;
 export function registerHlsVersion(version: string) {
@@ -320,7 +320,7 @@ export async function exportPlaybackLog(opts: { title: string; isMobile: boolean
   if (androidShareErr) throw new Error(androidShareErr);
   // 移动端导出文件位于应用私有缓存目录，WebView 中 <a download> 不会真正保存文件；
   // 原生分享与 Web Share 均未成功时直接报错，不再误报“已保存”并暴露沙盒路径。
-  if (res.path) throw new Error(res.nativeError || "");
+  if (res.path) throw new Error(res.nativeError ? trDynamic(res.nativeError) : "");
   if (triggerBlobDownload(res.filename, res.content)) return { ...base, method: "download" };
   throw new Error("");
 }

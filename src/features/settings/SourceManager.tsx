@@ -3,14 +3,14 @@ import {
   api, isMobile,
   type InstalledSourceSummary, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
-import { formatApiErrorReason, formatSourceImportError } from "../../shared/api/errorFormat";
+import { formatApiErrorReason, formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
 import { useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ConfirmDialog, DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
-import { tr, useLocale } from "../../shared/i18n";
+import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
@@ -260,7 +260,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     try {
       const res = await api.sourceImportSubscription(items, true);
       const failedNote = res.failed.length > 0
-        ? tr("app.sitesFailedToImport", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
+        ? tr(
+            "app.sitesFailedToImport",
+            res.failed.length,
+            formatI18nList(res.failed.map((f) => formatNamedError(f.name, formatSourceImportError(f.error).message))),
+          )
         : "";
       if (!res.imported.length) {
         // 全部失败：保留选择器和草稿，便于调整勾选后重试。
@@ -279,7 +283,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         res.failed.length > 0 ? "info" : "ok",
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
+      setError(formatUserError(e, N_("common.failed")));
     } finally {
       setBusy(false);
     }
@@ -310,7 +314,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       notifySourceChanged();
       toast(tr("source.offlineDemoSourceEnabled"), "ok");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
+      setError(formatUserError(e, N_("common.failed")));
     } finally {
       setBusy(false);
     }

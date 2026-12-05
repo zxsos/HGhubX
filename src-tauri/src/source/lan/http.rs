@@ -316,20 +316,21 @@ pub(crate) async fn post_lan_http_bytes(
     timeout_secs: u64,
 ) -> Result<(u16, Vec<u8>), String> {
     if !is_allowed_lan_ipv4(ip) {
-        return Err("仅支持局域网私有 IPv4 地址（10.x / 172.16-31.x / 192.168.x）".into());
+        return Err(crate::i18n_err::key("error.lanPrivateIpv4Only"));
     }
     if port < 1024 {
-        return Err("对端端口无效（需 >= 1024）".into());
+        return Err(crate::i18n_err::key("error.lanPeerPortInvalid"));
     }
 
     let addr = SocketAddr::new(IpAddr::V4(ip), port);
     let mut stream = tokio::time::timeout(Duration::from_secs(6), TcpStream::connect(addr))
         .await
-        .map_err(|_| "连接对端超时，请确认双方处于同一局域网且路由器未开启 AP 隔离".to_string())?
+        .map_err(|_| crate::i18n_err::key("error.lanConnectTimeout"))?
         .map_err(|e| {
-            format!(
-                "无法连接对端（{ip}:{port}）：{}",
-                crate::net::redact_error_proxy_auth(&e.to_string())
+            crate::i18n_err::fmt2(
+                "error.lanConnectFailed",
+                format!("{ip}:{port}"),
+                crate::net::redact_error_proxy_auth(&e.to_string()),
             )
         })?;
 
@@ -344,47 +345,47 @@ pub(crate) async fn post_lan_http_bytes(
 
     let resp = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
         stream.write_all(head.as_bytes()).await.map_err(|e| {
-            format!(
-                "发送请求失败：{}",
-                crate::net::redact_error_proxy_auth(&e.to_string())
+            crate::i18n_err::fmt1(
+                "error.lanSendFailed",
+                crate::net::redact_error_proxy_auth(&e.to_string()),
             )
         })?;
         stream.write_all(body).await.map_err(|e| {
-            format!(
-                "发送数据失败：{}",
-                crate::net::redact_error_proxy_auth(&e.to_string())
+            crate::i18n_err::fmt1(
+                "error.lanSendFailed",
+                crate::net::redact_error_proxy_auth(&e.to_string()),
             )
         })?;
         stream.flush().await.map_err(|e| {
-            format!(
-                "发送数据失败：{}",
-                crate::net::redact_error_proxy_auth(&e.to_string())
+            crate::i18n_err::fmt1(
+                "error.lanSendFailed",
+                crate::net::redact_error_proxy_auth(&e.to_string()),
             )
         })?;
         let mut buf = Vec::with_capacity(4096);
         let mut tmp = [0u8; 4096];
         loop {
             let n = stream.read(&mut tmp).await.map_err(|e| {
-                format!(
-                    "读取对端响应失败：{}",
-                    crate::net::redact_error_proxy_auth(&e.to_string())
+                crate::i18n_err::fmt1(
+                    "error.lanReadResponseFailed",
+                    crate::net::redact_error_proxy_auth(&e.to_string()),
                 )
             })?;
             if n == 0 {
                 break;
             }
             if buf.len() + n > MAX_CLIENT_RESP_BYTES {
-                return Err("对端响应超过大小上限".to_string());
+                return Err(crate::i18n_err::key("error.lanResponseTooLarge"));
             }
             buf.extend_from_slice(&tmp[..n]);
         }
         Ok::<Vec<u8>, String>(buf)
     })
     .await
-    .map_err(|_| "等待对端响应超时".to_string())??;
+    .map_err(|_| crate::i18n_err::key("error.lanResponseTimeout"))??;
 
     let Some(split) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("对端返回了无效响应".into());
+        return Err(crate::i18n_err::key("error.lanInvalidResponse"));
     };
     let status_line = std::str::from_utf8(&resp[..split])
         .unwrap_or("")
@@ -395,7 +396,7 @@ pub(crate) async fn post_lan_http_bytes(
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| "对端状态码无效".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.lanInvalidResponse"))?;
     let resp_body = resp[(split + 4)..].to_vec();
     Ok((status, resp_body))
 }
@@ -420,7 +421,8 @@ pub(crate) async fn post_encrypted_rpc<Req: Serialize, Resp: for<'de> Deserializ
     req: &Req,
     timeout_secs: u64,
 ) -> Result<Resp, String> {
-    let req_bytes = serde_json::to_vec(req).map_err(|_| "序列化同步请求失败".to_string())?;
+    let req_bytes = serde_json::to_vec(req)
+        .map_err(|e| crate::i18n_err::fmt1("error.lanSerializeFailed", e))?;
     let req_scope = format!("POST|{path}");
     let frame = session
         .cipher
@@ -437,7 +439,7 @@ pub(crate) async fn post_encrypted_rpc<Req: Serialize, Resp: for<'de> Deserializ
     .await?;
 
     if status == 401 || status == 404 {
-        return Err("连接会话已过期或已断开，请重新连接".into());
+        return Err(crate::i18n_err::key("error.lanSessionExpired"));
     }
     if status >= 400 {
         let parsed: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
@@ -445,7 +447,7 @@ pub(crate) async fn post_encrypted_rpc<Req: Serialize, Resp: for<'de> Deserializ
             .get("error")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("对端请求失败（HTTP {status}）"));
+            .unwrap_or_else(|| crate::i18n_err::fmt1("error.lanPeerRequestHttpFailed", status));
         return Err(msg);
     }
 
@@ -453,7 +455,8 @@ pub(crate) async fn post_encrypted_rpc<Req: Serialize, Resp: for<'de> Deserializ
     let plain = session
         .cipher
         .open(&session.session_id, &resp_scope, &resp_bytes)?;
-    serde_json::from_slice::<Resp>(&plain).map_err(|_| "解析对端加密响应失败".to_string())
+    serde_json::from_slice::<Resp>(&plain)
+        .map_err(|_| crate::i18n_err::key("error.lanInvalidResponse"))
 }
 
 /* ───────────────────── Inbound TCP Request Dispatcher ───────────────────── */
@@ -477,7 +480,7 @@ pub(crate) async fn handle_tcp_connection(
             write_json(
                 &mut stream,
                 "413 Payload Too Large",
-                &json!({ "ok": false, "error": "内容超过大小限制" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanBodyTooLarge") }),
             )
             .await;
             return;
@@ -486,7 +489,7 @@ pub(crate) async fn handle_tcp_connection(
             write_json(
                 &mut stream,
                 "413 Payload Too Large",
-                &json!({ "ok": false, "error": "同步数据超过 1 MB" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanSyncDataTooLarge") }),
             )
             .await;
             return;
@@ -495,7 +498,7 @@ pub(crate) async fn handle_tcp_connection(
             write_json(
                 &mut stream,
                 "413 Payload Too Large",
-                &json!({ "ok": false, "error": "传输数据超过 2 MB 上限" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanTransferTooLarge") }),
             )
             .await;
             return;
@@ -563,7 +566,12 @@ async fn handle_v2_connect_request(
     let req: V2ConnectRequestBody = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
-            write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "连接请求格式无效" })).await;
+            write_json(
+                stream,
+                "400 Bad Request",
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanConnectRequestInvalid") }),
+            )
+            .await;
             return;
         }
     };
@@ -577,11 +585,16 @@ async fn handle_v2_connect_request(
         || req.ecdh_pub_a.len() < 32
         || req.ecdh_pub_a.len() > 256
     {
-        write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "握手参数无效" })).await;
+        write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "ok": false, "error": crate::i18n_err::key("error.lanConnectRequestInvalid") }),
+        )
+        .await;
         return;
     }
 
-    let from_name = clean_device_name(&req.from_name, "未知设备");
+    let from_name = clean_device_name(&req.from_name, "lan.unknownDevice");
     let from_kind = match req.from_kind.as_str() {
         "phone" | "desktop" | "tv" => req.from_kind.clone(),
         _ => "phone".into(),
@@ -603,7 +616,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "429 Too Many Requests",
-                &json!({ "ok": false, "error": "验证失败次数过多，请稍后再试" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanAuthTooManyAttempts") }),
             )
             .await;
             return;
@@ -615,7 +628,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "401 Unauthorized",
-                &json!({ "ok": false, "error": "设备时间偏差过大，无法完成配对校验" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanClockSkewTooLarge") }),
             )
             .await;
             return;
@@ -626,7 +639,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "401 Unauthorized",
-                &json!({ "ok": false, "error": "对端已取消配对，请重新连接", "code": "unpaired" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPeerUnpaired"), "code": "unpaired" }),
             )
             .await;
             return;
@@ -644,7 +657,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "401 Unauthorized",
-                &json!({ "ok": false, "error": "配对凭证校验失败", "code": "unpaired" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPairCredInvalid"), "code": "unpaired" }),
             )
             .await;
             return;
@@ -655,7 +668,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "401 Unauthorized",
-                &json!({ "ok": false, "error": "检测到重放握手请求" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanHandshakeReplay") }),
             )
             .await;
             return;
@@ -782,7 +795,7 @@ async fn handle_v2_connect_request(
         write_json(
             stream,
             "403 Forbidden",
-            &json!({ "ok": false, "error": "对端未打开「局域网互联」页面，仅接受已配对设备的后台连接" }),
+            &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPeerNotDiscoverable") }),
         )
         .await;
         return;
@@ -797,7 +810,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "429 Too Many Requests",
-                &json!({ "ok": false, "error": "配对尝试次数过多，请 1 分钟后重试" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanAuthTooManyAttempts") }),
             )
             .await;
             return;
@@ -807,7 +820,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "403 Forbidden",
-                &json!({ "ok": false, "error": "配对二维码或配对码已过期，请刷新后重试" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPairingExpiredRefresh") }),
             )
             .await;
             return;
@@ -818,7 +831,7 @@ async fn handle_v2_connect_request(
             write_json(
                 stream,
                 "403 Forbidden",
-                &json!({ "ok": false, "error": "配对码或二维码凭证无效" }),
+                &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPairingProofInvalid") }),
             )
             .await;
             return;
@@ -959,7 +972,7 @@ async fn handle_v2_connect_request(
         write_json(
             stream,
             "429 Too Many Requests",
-            &json!({ "ok": false, "error": "连接请求过于频繁，请稍后再试" }),
+            &json!({ "ok": false, "error": crate::i18n_err::key("error.lanConnectRateLimited") }),
         )
         .await;
         return;
@@ -1019,7 +1032,7 @@ async fn handle_v2_connect_request(
         write_json(
             stream,
             "429 Too Many Requests",
-            &json!({ "ok": false, "error": "对端正在确认其他连接请求，请稍后再试" }),
+            &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPeerBusy") }),
         )
         .await;
         return;
@@ -1152,7 +1165,7 @@ async fn handle_v2_encrypted_route(
         write_json(
             stream,
             "401 Unauthorized",
-            &json!({ "ok": false, "error": "无效或已过期的会话" }),
+            &json!({ "ok": false, "error": crate::i18n_err::key("error.lanSessionExpired") }),
         )
         .await;
         return;
@@ -1183,11 +1196,11 @@ async fn handle_v2_encrypted_route(
                 edition: ident.edition,
                 sources,
             };
-            serde_json::to_vec(&resp).map_err(|_| "编码源目录失败".to_string())
+            serde_json::to_vec(&resp).map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
         }
         "/v2/source/pkg" => {
             let parsed = serde_json::from_slice::<V2SourcePkgRequest>(&plaintext)
-                .map_err(|_| "请求格式无效".to_string());
+                .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"));
             match parsed {
                 Ok(req) => {
                     let resp = match runtime.source_store.get_package_raw(req.source_id.trim()) {
@@ -1201,17 +1214,18 @@ async fn handle_v2_encrypted_route(
                             ok: false,
                             id: req.source_id,
                             raw: None,
-                            error: Some("对端未安装该视频源".into()),
+                            error: Some(crate::i18n_err::key("error.lanPeerSourceNotInstalled")),
                         },
                     };
-                    serde_json::to_vec(&resp).map_err(|_| "编码源包失败".to_string())
+                    serde_json::to_vec(&resp)
+                        .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
                 }
                 Err(e) => Err(e),
             }
         }
         "/v2/source/push" => {
             let parsed = serde_json::from_slice::<V2SourcePushRequest>(&plaintext)
-                .map_err(|_| "推源请求格式无效".to_string());
+                .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"));
             match parsed {
                 Ok(req) => {
                     let resp = match import_source_package_local(
@@ -1265,14 +1279,15 @@ async fn handle_v2_encrypted_route(
                             error: Some(err),
                         },
                     };
-                    serde_json::to_vec(&resp).map_err(|_| "编码推源响应失败".to_string())
+                    serde_json::to_vec(&resp)
+                        .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
                 }
                 Err(e) => Err(e),
             }
         }
         "/v2/library/sync" => {
             let parsed = serde_json::from_slice::<LanSyncPayload>(&plaintext)
-                .map_err(|_| "同步载荷格式无效".to_string());
+                .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"));
             match parsed {
                 Ok(incoming) => {
                     let clean_incoming = sanitize_lan_sync_payload(incoming, &runtime.source_store);
@@ -1296,14 +1311,15 @@ async fn handle_v2_encrypted_route(
                         ok: true,
                         remote_payload: local_snap,
                     };
-                    serde_json::to_vec(&resp).map_err(|_| "编码同步响应失败".to_string())
+                    serde_json::to_vec(&resp)
+                        .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
                 }
                 Err(e) => Err(e),
             }
         }
         "/v2/handoff" => {
             let parsed = serde_json::from_slice::<LanHandoffPayload>(&plaintext)
-                .map_err(|_| "接力载荷格式无效".to_string())
+                .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"))
                 .and_then(|p| validate_handoff_payload(&p));
             match parsed {
                 Ok(clean_payload) => {
@@ -1325,7 +1341,8 @@ async fn handle_v2_encrypted_route(
                         ok: true,
                         source_installed,
                     };
-                    serde_json::to_vec(&resp).map_err(|_| "编码接力响应失败".to_string())
+                    serde_json::to_vec(&resp)
+                        .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
                 }
                 Err(e) => Err(e),
             }
@@ -1345,7 +1362,7 @@ async fn handle_v2_encrypted_route(
             );
             Ok(br#"{"ok":true}"#.to_vec())
         }
-        _ => Err("未知接口".into()),
+        _ => Err(crate::i18n_err::key("error.lanUnknownEndpoint")),
     };
 
     match resp_plain {

@@ -37,7 +37,8 @@ struct Endpoint {
 impl Endpoint {
     fn new(port: u16) -> Result<Self, String> {
         let mut random = [0_u8; 32];
-        getrandom::fill(&mut random).map_err(|_| "生成媒体通道标识失败".to_string())?;
+        getrandom::fill(&mut random)
+            .map_err(|_| crate::i18n_err::key("error.mediaChannelTokenFailed"))?;
         let capability: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let host = format!("127.0.0.1:{port}");
         let origin = format!("http://{host}/{capability}");
@@ -60,8 +61,11 @@ pub(crate) async fn origin() -> Result<String, String> {
 
 async fn start(handler: Handler) -> Result<Running, String> {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await
-        .map_err(|_| "启动原生媒体通道失败".to_string())?;
-    let port = listener.local_addr().map_err(|_| "读取媒体通道地址失败".to_string())?.port();
+        .map_err(|_| crate::i18n_err::key("error.mediaChannelStartFailed"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| crate::i18n_err::key("error.mediaChannelAddrFailed"))?
+        .port();
     let endpoint = Endpoint::new(port)?;
     let task = tokio::spawn(listen(listener, endpoint.clone(), handler));
     Ok(Running { endpoint, task })

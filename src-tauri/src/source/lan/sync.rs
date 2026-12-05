@@ -618,23 +618,23 @@ pub(crate) fn sanitize_lan_sync_payload(
 pub(crate) fn validate_handoff_payload(payload: &LanHandoffPayload) -> Result<LanHandoffPayload, String> {
     let source_id = payload.source_id.trim().to_string();
     if source_id.is_empty() || !is_safe_id(&source_id) {
-        return Err("接力视频源标识无效".into());
+        return Err(crate::i18n_err::key("error.lanHandoffInvalidPayload"));
     }
     let kind = payload.kind.trim().to_ascii_lowercase();
     if kind != "video" && kind != "post" {
-        return Err("接力内容类型无效（仅支持 video 或 post）".into());
+        return Err(crate::i18n_err::key("error.lanHandoffInvalidPayload"));
     }
     if payload.id <= 0 {
-        return Err("接力内容编号无效".into());
+        return Err(crate::i18n_err::key("error.lanHandoffInvalidPayload"));
     }
     if let Some(ep) = payload.ep {
         if ep < 1 {
-            return Err("接力剧集编号无效".into());
+            return Err(crate::i18n_err::key("error.lanHandoffInvalidPayload"));
         }
     }
     if let Some(pos) = payload.position_secs {
         if !pos.is_finite() || pos < 0.0 {
-            return Err("接力播放进度无效".into());
+            return Err(crate::i18n_err::key("error.lanHandoffInvalidPayload"));
         }
     }
     let title = payload
@@ -674,14 +674,14 @@ pub(crate) async fn import_source_package_local(
 ) -> Result<LocalImportOutcome, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("视频源包内容为空".into());
+        return Err(crate::i18n_err::key("error.lanEmptyContent"));
     }
     if trimmed.len() > MAX_PACKAGE_JSON_BYTES {
-        return Err("视频源包超过 512 KB 限制".into());
+        return Err(crate::i18n_err::key("error.lanBodyTooLarge"));
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("hghubx://") {
-        return Err("局域网传输仅接受完整视频源包，拒绝远程链接拉取".into());
+        return Err(crate::i18n_err::key("error.lanRemoteUrlRejected"));
     }
 
     let pkg = Arc::new(decode_package_input(trimmed)?);

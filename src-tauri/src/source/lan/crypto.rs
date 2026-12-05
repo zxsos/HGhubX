@@ -44,7 +44,7 @@ pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut out = [0u8; N];
     SystemRandom::new()
         .fill(&mut out)
-        .map_err(|_| "生成安全随机数失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanCryptoRandomFailed"))?;
     Ok(out)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn random_b64url(num_bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; num_bytes];
     SystemRandom::new()
         .fill(&mut buf)
-        .map_err(|_| "生成安全随机令牌失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanCryptoRandomFailed"))?;
     Ok(B64_URL.encode(&buf))
 }
 
@@ -85,10 +85,10 @@ impl EphemeralKeypair {
     pub(crate) fn generate() -> Result<Self, String> {
         let rng = SystemRandom::new();
         let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-            .map_err(|_| "生成临时密钥对失败".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoKeypairFailed"))?;
         let pub_key = priv_key
             .compute_public_key()
-            .map_err(|_| "计算临时公钥失败".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoKeypairFailed"))?;
         Ok(Self {
             priv_key,
             pub_bytes: pub_key.as_ref().to_vec(),
@@ -102,13 +102,13 @@ impl EphemeralKeypair {
     pub(crate) fn agree(self, peer_pub_b64: &str) -> Result<Vec<u8>, String> {
         let peer_bytes = B64_URL
             .decode(peer_pub_b64.trim())
-            .map_err(|_| "对端公钥格式无效".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoPeerKeyInvalid"))?;
         if peer_bytes.len() != 65 || peer_bytes[0] != 0x04 {
-            return Err("对端 ECDH P-256 公钥无效".into());
+            return Err(crate::i18n_err::key("error.lanCryptoPeerKeyInvalid"));
         }
         let peer_pub = UnparsedPublicKey::new(&ECDH_P256, peer_bytes);
         agreement::agree_ephemeral(self.priv_key, &peer_pub, |shared| shared.to_vec())
-            .map_err(|_| "ECDH 密钥协商失败".to_string())
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoHandshakeFailed"))
     }
 }
 
@@ -133,10 +133,10 @@ fn hkdf_expand<const N: usize>(shared: &[u8], salt: &[u8], info: &[u8]) -> Resul
     let info_slices = [info];
     let okm = prk
         .expand(&info_slices, FixedLen(N))
-        .map_err(|_| "HKDF 密钥派生失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanCryptoHandshakeFailed"))?;
     let mut out = [0u8; N];
     okm.fill(&mut out)
-        .map_err(|_| "HKDF 密钥填充失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanCryptoHandshakeFailed"))?;
     Ok(out)
 }
 
@@ -321,7 +321,7 @@ impl SessionCipher {
 
     fn new(session_key: &[u8; 32], dir_send: u8, dir_recv: u8) -> Result<Self, String> {
         let unbound = UnboundKey::new(&AES_256_GCM, session_key)
-            .map_err(|_| "初始化会话加密器失败".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoHandshakeFailed"))?;
         Ok(Self {
             key: LessSafeKey::new(unbound),
             dir_send,
@@ -356,14 +356,16 @@ impl SessionCipher {
     ) -> Result<Vec<u8>, String> {
         let seq = self.send_seq.fetch_add(1, Ordering::Relaxed);
         if seq == 0 || seq == u64::MAX {
-            return Err("会话加密序号耗尽，请重新连接".into());
+            return Err(crate::i18n_err::key("error.lanSessionSeqExhausted"));
         }
 
         let (mut payload, flags) = if plaintext.len() > GZIP_THRESHOLD_BYTES {
             let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
             enc.write_all(plaintext)
-                .map_err(|_| "压缩同步载荷失败".to_string())?;
-            let compressed = enc.finish().map_err(|_| "完成载荷压缩失败".to_string())?;
+                .map_err(|_| crate::i18n_err::key("error.lanCryptoEncryptFailed"))?;
+            let compressed = enc
+                .finish()
+                .map_err(|_| crate::i18n_err::key("error.lanCryptoEncryptFailed"))?;
             if compressed.len() < plaintext.len() {
                 (compressed, FLAG_GZIP)
             } else {
@@ -377,7 +379,7 @@ impl SessionCipher {
         let nonce = Self::make_nonce(self.dir_send, seq);
         self.key
             .seal_in_place_append_tag(nonce, Aad::from(&aad_bytes), &mut payload)
-            .map_err(|_| "加密载荷失败".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoEncryptFailed"))?;
 
         let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
         frame.extend_from_slice(&seq.to_be_bytes());
@@ -393,14 +395,14 @@ impl SessionCipher {
         frame: &[u8],
     ) -> Result<Vec<u8>, String> {
         if frame.len() <= FRAME_HEADER_LEN + AES_256_GCM.tag_len() {
-            return Err("密文帧长度无效".into());
+            return Err(crate::i18n_err::key("error.lanCryptoFrameInvalid"));
         }
         let mut seq_bytes = [0u8; 8];
         seq_bytes.copy_from_slice(&frame[0..8]);
         let seq = u64::from_be_bytes(seq_bytes);
         let flags = frame[8];
         if (flags & !FLAG_GZIP) != 0 {
-            return Err("密文帧标志位不受支持".into());
+            return Err(crate::i18n_err::key("error.lanCryptoFrameInvalid"));
         }
 
         // Authenticate BEFORE updating replay window so forged packets cannot shift the window.
@@ -410,13 +412,13 @@ impl SessionCipher {
         let pt = self
             .key
             .open_in_place(nonce, Aad::from(&aad_bytes), &mut buf)
-            .map_err(|_| "会话密文校验失败".to_string())?;
+            .map_err(|_| crate::i18n_err::key("error.lanCryptoAuthFailed"))?;
         let pt_len = pt.len();
 
         {
             let mut win = self.recv_window.lock().unwrap_or_else(|e| e.into_inner());
             if !win.check_and_record(seq) {
-                return Err("检测到重放密文帧，已拒绝".into());
+                return Err(crate::i18n_err::key("error.lanCryptoReplayRejected"));
             }
         }
 
@@ -425,9 +427,9 @@ impl SessionCipher {
             let mut dec = GzDecoder::new(raw_pt).take((MAX_DECOMPRESSED_BYTES + 1) as u64);
             let mut out = Vec::new();
             dec.read_to_end(&mut out)
-                .map_err(|_| "解压同步载荷失败".to_string())?;
+                .map_err(|_| crate::i18n_err::key("error.lanCryptoDecompressFailed"))?;
             if out.len() > MAX_DECOMPRESSED_BYTES {
-                return Err("解压后同步载荷超过大小上限".into());
+                return Err(crate::i18n_err::key("error.lanCryptoPayloadTooLarge"));
             }
             Ok(out)
         } else {

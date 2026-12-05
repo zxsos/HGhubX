@@ -405,21 +405,21 @@ async fn send_range_attempt(
                 return Ok(response);
             }
             if hop == 5 {
-                return Err(RangeError::Fatal("重定向次数超过限制".into()));
+                return Err(RangeError::Fatal("NET_REDIRECT_LIMIT".into()));
             }
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|h| h.to_str().ok())
-                .ok_or_else(|| RangeError::Fatal("重定向缺少有效 Location".into()))?;
+                .ok_or_else(|| RangeError::Fatal("NET_REDIRECT_MISSING_LOCATION".into()))?;
             next = network_policy::redirect_target(&target, location).map_err(RangeError::Fatal)?;
         }
-        Err(RangeError::Fatal("重定向次数超过限制".into()))
+        Err(RangeError::Fatal("NET_REDIRECT_LIMIT".into()))
     })
     .await;
     match inner {
         Ok(result) => result,
-        Err(_) => Err(RangeError::Retryable("请求超时".into())),
+        Err(_) => Err(RangeError::Retryable("NET_TIMEOUT".into())),
     }
 }
 
@@ -432,7 +432,7 @@ async fn fetch_range_once(
 ) -> Result<RangeOutcome, RangeError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining < Duration::from_secs(2) {
-        return Err(RangeError::Retryable("请求超时".into()));
+        return Err(RangeError::Retryable("NET_TIMEOUT".into()));
     }
     let attempt_timeout = remaining.min(Duration::from_secs(11));
     let base_origin = base();
@@ -505,7 +505,7 @@ async fn fetch_range_once(
             return Ok(RangeOutcome::FallbackToSegment);
         };
         if expected_len > MAX_RANGE_RESPONSE_BYTES as u64 {
-            return Err(RangeError::Fatal("上游分片响应超出安全上限".into()));
+            return Err(RangeError::Fatal("upstream range response exceeded safety limit".into()));
         }
         let mut bytes = Vec::with_capacity((expected_len as usize).min(MAX_RANGE_CHUNK_BYTES));
         let body_budget = deadline
@@ -514,7 +514,7 @@ async fn fetch_range_once(
         tokio::time::timeout(body_budget, async {
             while let Some(chunk) = resp.chunk().await.map_err(|e| RangeError::Retryable(err_text(&e)))? {
                 if bytes.len() + chunk.len() > MAX_RANGE_RESPONSE_BYTES {
-                    return Err(RangeError::Fatal("上游分片响应超出安全上限".into()));
+                    return Err(RangeError::Fatal("upstream range response exceeded safety limit".into()));
                 }
                 crate::media_stats::record_rx(chunk.len() as u64);
                 bytes.extend_from_slice(&chunk);
@@ -522,10 +522,10 @@ async fn fetch_range_once(
             Ok::<(), RangeError>(())
         })
         .await
-        .map_err(|_| RangeError::Retryable("请求超时".into()))??;
+        .map_err(|_| RangeError::Retryable("NET_TIMEOUT".into()))??;
 
         if bytes.len() as u64 != expected_len {
-            return Err(RangeError::Retryable("分片响应不完整".into()));
+            return Err(RangeError::Retryable("incomplete range response".into()));
         }
         if req_range.starts_at_zero && looks_like_playlist_prefix(&bytes) {
             return Ok(RangeOutcome::FallbackToSegment);
@@ -545,7 +545,7 @@ async fn fetch_range_once(
             .content_length()
             .is_some_and(|n| n > MAX_FULL_FALLBACK_BYTES as u64)
         {
-            return Err(RangeError::Fatal("媒体文件过大且上游不支持 Range 分段读取".into()));
+            return Err(RangeError::Fatal("media file too large and upstream does not support Range requests".into()));
         }
         let cap = resp
             .content_length()
@@ -558,7 +558,7 @@ async fn fetch_range_once(
         tokio::time::timeout(body_budget, async {
             while let Some(chunk) = resp.chunk().await.map_err(|e| RangeError::Retryable(err_text(&e)))? {
                 if bytes.len() + chunk.len() > MAX_FULL_FALLBACK_BYTES {
-                    return Err(RangeError::Fatal("媒体文件过大且上游不支持 Range 分段读取".into()));
+                    return Err(RangeError::Fatal("media file too large and upstream does not support Range requests".into()));
                 }
                 crate::media_stats::record_rx(chunk.len() as u64);
                 bytes.extend_from_slice(&chunk);
@@ -566,7 +566,7 @@ async fn fetch_range_once(
             Ok::<(), RangeError>(())
         })
         .await
-        .map_err(|_| RangeError::Retryable("请求超时".into()))??;
+        .map_err(|_| RangeError::Retryable("NET_TIMEOUT".into()))??;
         return Ok(RangeOutcome::FullBody { ctype, bytes });
     }
 

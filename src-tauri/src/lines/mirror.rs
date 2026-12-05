@@ -53,7 +53,7 @@ pub fn fixed() -> Value {
     let list: Vec<Value> = crate::source::active_origins()
         .into_iter()
         .enumerate()
-        .map(|(i, url)| json!({ "name": format!("主线路 {}", i + 1), "url": url }))
+        .map(|(i, url)| json!({ "name": crate::i18n_err::fmt1("network.primaryLine", i + 1), "url": url }))
         .collect();
     json!(list)
 }

@@ -117,20 +117,20 @@ fn persist_limit_mb(limit_mb: u64) -> Result<(), String> {
         let _ = std::fs::create_dir_all(parent);
     }
     let bytes = serde_json::to_vec_pretty(&CacheConfigFile { limit_mb })
-        .map_err(|e| format!("序列化缓存设置失败：{e}"))?;
+        .map_err(|e| crate::i18n_err::fmt1("error.cacheSerializeFailed", e))?;
     let tmp = path.with_extension("json.tmp");
     if let Err(err) = std::fs::write(&tmp, &bytes) {
-        return Err(format!("写入缓存设置失败：{err}"));
+        return Err(crate::i18n_err::fmt1("error.cacheWriteFailed", err));
     }
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("保存缓存设置失败：{e}")
+        crate::i18n_err::fmt1("error.cacheSaveFailed", e)
     })
 }
 
 pub fn set_limit_mb(app: &tauri::AppHandle, limit_mb: u64) -> Result<CacheStatsReport, String> {
     let valid = normalize_limit_mb(limit_mb)
-        .ok_or_else(|| "缓存上限须为 0（无上限）或 32–65536 MB".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.cacheLimitRangeInvalid"))?;
     persist_limit_mb(valid)?;
     CACHE_LIMIT_MB.store(valid, Ordering::Release);
     crate::media::apply_cache_limits(&bucket_limits(valid));
@@ -656,7 +656,7 @@ mod linux {
         webview
             .with_webview(move |platform| {
                 let Some(manager) = platform.inner().website_data_manager() else {
-                    let _ = done.send(Err("WebKit 数据管理器不可用".to_string()));
+                    let _ = done.send(Err(crate::i18n_err::key("error.webkitDataManagerUnavailable")));
                     return;
                 };
                 manager.clear(
@@ -668,13 +668,13 @@ mod linux {
                     },
                 );
             })
-            .map_err(|error| format!("无法访问 WebView：{error}"))?;
+            .map_err(|error| crate::i18n_err::fmt1("error.webviewAccessFailed", error))?;
 
         match tokio::time::timeout(Duration::from_secs(20), result).await {
             Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(error))) => Err(format!("WebKit 缓存清理失败：{error}")),
-            Ok(Err(_)) => Err("WebKit 缓存清理未返回结果".to_string()),
-            Err(_) => Err("WebKit 缓存清理超时".to_string()),
+            Ok(Ok(Err(error))) => Err(crate::i18n_err::fmt1("error.webkitCacheClearFailed", error)),
+            Ok(Err(_)) => Err(crate::i18n_err::key("error.webkitCacheClearNoResult")),
+            Err(_) => Err(crate::i18n_err::key("error.webkitCacheClearTimeout")),
         }
     }
 

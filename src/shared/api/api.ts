@@ -19,7 +19,7 @@ import type {
   LanSyncStateResult,
 } from "../lan/types";
 import { tr } from "../i18n";
-import { classifyApiError } from "./errorFormat";
+import { classifyApiError, type ApiCallError, type ClassifiedApiError } from "./errorFormat";
 
 /* ── 运行环境 ───────────────────────────────────────────── */
 
@@ -105,6 +105,14 @@ const notifyNet = (r: Parameters<NetObserver>[0]) => {
   try { netObserver?.(r); } catch { /* 观察者不能影响请求本身 */ }
 };
 
+function makeApiError(classified: ClassifiedApiError): ApiCallError {
+  const err = new Error(classified.message) as ApiCallError;
+  err.code = classified.code;
+  err.reasonCode = classified.reasonCode;
+  err.networkish = classified.networkish;
+  return err;
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const once = () => invoke(cmd, args) as Promise<T>;
   try {
@@ -119,23 +127,23 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     notifyNet({ ok: false, cmd, msg: first.message, networkish: first.networkish || first.status === "403" });
     // 线路可能正被自动切走：给切换留一点时间，只读请求重试一次，用户就不用看见这条错误
     if (first.networkish && READ_ONLY.has(cmd)) {
-      logLine(`[api] ${cmd} [${first.code}] 链路异常，1.2s 后重试一次`);
+      logLine(`[api] ${cmd} [${first.code}] transient network error, retrying once in 1.2s`);
       tracePlayback("api.retry", { cmd, code: first.code, err: first.logSummary });
       await new Promise((r) => setTimeout(r, 1200));
       try {
         const r = await once();
-        logLine(`[api] ${cmd} 重试成功`);
+        logLine(`[api] ${cmd} retry succeeded`);
         tracePlayback("api.retry_ok", { cmd });
         notifyNet({ ok: true, cmd });
         return r;
       } catch (e2) {
         const second = classifyApiError(e2 ?? e);
-        logLine(`[api] ${cmd} [${second.code}] 重试仍失败 → ${typeof e2 === "string" ? e2 : second.logSummary}`);
+        logLine(`[api] ${cmd} [${second.code}] retry failed → ${typeof e2 === "string" ? e2 : second.logSummary}`);
         tracePlayback("api.retry_failed", { cmd, code: second.code, err: second.logSummary, status: second.status });
-        throw new Error(second.message);
+        throw makeApiError(second);
       }
     }
-    throw new Error(first.message);
+    throw makeApiError(first);
   }
 }
 

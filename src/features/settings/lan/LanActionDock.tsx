@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { isMobile } from "../../../shared/api/api";
-import { tr } from "../../../shared/i18n";
+import { formatUserError } from "../../../shared/api/errorFormat";
+import { formatI18nList, formatNamedError, N_, tr, trDynamic } from "../../../shared/i18n";
 import type { LanCatalogItem, LanCatalogStatus, LanDiscoveredPeer } from "../../../shared/lan/types";
 import type { LanInterconnectHandle } from "../../../shared/lan/useLanInterconnect";
 import { IChevronDown, ILayers, IMore, IRefresh, IVertSwap } from "../../../shared/ui/icons";
@@ -143,12 +144,20 @@ export default function LanActionDock({
       if (direction === "send") {
         const report = await lan.pushSources(sendIds, { overwriteConflicts, activateFirstIfNone: true });
         if (report.imported.length > 0) toast(tr("lan.sourcesSent", report.imported.length), "ok");
-        else if (report.failed.length > 0) toast(report.failed.map((f) => `${f.id}: ${f.error}`).join("；"), "info");
+        else if (report.failed.length > 0) {
+          toast(
+            formatI18nList(report.failed.map((f) => formatNamedError(f.id, formatUserError(f.error, N_("common.failed"))))),
+            "info",
+          );
+        }
         else toast(tr("lan.syncComplete"), "info");
       } else {
         const report = await lan.pullSources(pullIds, { overwriteConflicts });
         if (report.imported.length === 0 && report.failed.length > 0) {
-          toast(report.failed.map((f) => `${f.id}: ${f.error}`).join("；"), "info");
+          toast(
+            formatI18nList(report.failed.map((f) => formatNamedError(f.id, formatUserError(f.error, N_("common.failed"))))),
+            "info",
+          );
         } else if (report.imported.length === 0) {
           toast(tr("lan.syncComplete"), "info");
         }
@@ -346,10 +355,10 @@ export default function LanActionDock({
   );
 
   return (
-    <section ref={dockRef} className="lan-dock" aria-label={tr("lan.connectedTo", peer.name)}>
+    <section ref={dockRef} className="lan-dock" aria-label={tr("lan.connectedTo", trDynamic(peer.name))}>
       <div className="lan-dock-head">
         <span className="lan-dot is-online" aria-hidden="true" />
-        <span className="lan-dock-title">{tr("lan.connectedTo", peer.name)}</span>
+        <span className="lan-dock-title">{tr("lan.connectedTo", trDynamic(peer.name))}</span>
         <Button
           type="button"
           onClick={onMenu}

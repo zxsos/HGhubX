@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { tr } from "../../../shared/i18n";
+import { tr, trDynamic } from "../../../shared/i18n";
 import type { LanDeviceKind, LanDiscoveredPeer } from "../../../shared/lan/types";
 import { IMore, IRefresh, IScan } from "../../../shared/ui/icons";
 import { Button, Input } from "../../../shared/ui/ios/controls";
@@ -17,7 +17,7 @@ function peerAriaLabel(peer: LanDiscoveredPeer, connected: boolean): string {
       ? tr("lan.statusPaired")
       : tr("lan.statusUnpaired");
   const fullStatus = peer.protocolVersion === 1 ? `${status} · ${tr("lan.legacyTv")}` : status;
-  return tr("lan.peerAriaLabel", peer.name, deviceKindLabel(peer.kind), fullStatus);
+  return tr("lan.peerAriaLabel", trDynamic(peer.name), deviceKindLabel(peer.kind), fullStatus);
 }
 
 /** Long-press (touch) and right-click / context-menu key open the peer menu; a plain tap activates. */
@@ -279,14 +279,14 @@ export default function LanSpace(props: LanSpaceProps) {
             style={{ left: node.x - layout.sizes.nodeWidth / 2, top: node.y - layout.sizes.nodeIcon / 2 }}
             disabled={busy && !connected}
             aria-label={peerAriaLabel(peer, connected)}
-            title={peer.name}
+            title={trDynamic(peer.name)}
             {...press(() => onActivate(peer), menuFor(peer))}
           >
             <span className="lan-node-orb">
               <LanDeviceKindIcon kind={peer.kind} size={layout.sizes.nodeIcon > 44 ? 20 : 18} />
               {peer.paired && <span className="lan-node-pair-dot" aria-hidden="true" />}
             </span>
-            <span className="lan-node-name">{peer.name}</span>
+            <span className="lan-node-name">{trDynamic(peer.name)}</span>
           </button>
         );
       })}
@@ -318,7 +318,7 @@ export default function LanSpace(props: LanSpaceProps) {
                 {peer.paired && <span className="lan-node-pair-dot" aria-hidden="true" />}
               </span>
               <span className="lan-list-copy">
-                <span className="lan-list-name">{peer.name}</span>
+                <span className="lan-list-name">{trDynamic(peer.name)}</span>
                 <span className="lan-list-sub">
                   {connected ? tr("lan.statusConnected") : peer.paired ? tr("lan.statusPaired") : deviceKindLabel(peer.kind)}
                   {peer.protocolVersion === 1 ? ` · ${tr("lan.legacyTv")}` : ""}
@@ -377,7 +377,7 @@ export default function LanSpace(props: LanSpaceProps) {
                 }}
               >
                 <LanDeviceKindIcon kind={peer.kind} size={13} />
-                <span className="truncate">{peer.name}</span>
+                <span className="truncate">{trDynamic(peer.name)}</span>
               </button>
             ))}
           </div>

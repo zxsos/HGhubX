@@ -9,6 +9,7 @@ import {
   type ProxyState,
   type SourceStateSnapshot,
 } from "../shared/api/api";
+import { formatUserError } from "../shared/api/errorFormat";
 import {
   clearPlaybackLog,
   formatLogSize,
@@ -43,7 +44,6 @@ import { Logo } from "../shared/ui/icons";
 import { UsageAgreementText } from "../shared/ui/UsageAgreement";
 import { setTvDisplay, useTvDisplay } from "./display";
 import { lockTvSession, useTvPin } from "./pinLock";
-import { failureMessage } from "./player/content";
 import { setPlaybackPreferences, TV_PLAYBACK_RATES, usePlaybackPreferences } from "./preferences";
 import { focusElement } from "./remote";
 import SettingsSourcesPanel from "./SettingsSourcesPanel";
@@ -156,8 +156,9 @@ function formatTvPackPhase(task: DownloadTaskState): string {
 }
 
 function formatSettingsError(error: unknown, fallback = tr("common.failed")): string {
-  const raw = failureMessage(error, "").replace(/^Error:\s*/i, "").trim();
-  return raw ? trDynamic(raw) : fallback;
+  const formatted = formatUserError(error, N_("common.failed"));
+  const raw = typeof error === "string" ? error.trim() : error instanceof Error ? error.message.trim() : "";
+  return raw ? formatted : fallback;
 }
 
 function progressFillStyle(percent: number | null | undefined, fallbackPercent: number) {
@@ -697,7 +698,7 @@ export default memo(function SettingsPage({
                         aria-label={tr("tv.increaseMargin", labelText)}
                         onClick={() => applyMargin({ ...display, [key]: display[key] + 1 })}
                       >
-                        ＋
+                        +
                       </button>
                     </div>
                   );
@@ -902,7 +903,7 @@ export default memo(function SettingsPage({
                               </div>
                             )}
                             {task?.phase === "error" && (
-                              <p role="alert" className="tv-lan-error">{task.error || tr("i18n.downloadFailed")}</p>
+                              <p role="alert" className="tv-lan-error">{task.error ? trDynamic(task.error) : tr("i18n.downloadFailed")}</p>
                             )}
                           </div>
                         );
@@ -929,7 +930,7 @@ export default memo(function SettingsPage({
                 {localeCatalog.registryStatus === "error" && (
                   <>
                     <p role="alert" className="tv-lan-error">
-                      {localeCatalog.registryError || tr("i18n.failedToLoadLanguages")}
+                      {localeCatalog.registryError ? trDynamic(localeCatalog.registryError) : tr("i18n.failedToLoadLanguages")}
                     </p>
                     <div className="tv-options" data-tv-region="locale-retry">
                       <button
@@ -995,7 +996,7 @@ export default memo(function SettingsPage({
                             </div>
                           )}
                           {task?.phase === "error" && (
-                            <p role="alert" className="tv-lan-error">{task.error || tr("i18n.downloadFailed")}</p>
+                            <p role="alert" className="tv-lan-error">{task.error ? trDynamic(task.error) : tr("i18n.downloadFailed")}</p>
                           )}
                         </div>
                       );

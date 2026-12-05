@@ -50,7 +50,7 @@ pub(crate) fn resolve_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
-        .map_err(|_| "无法获取应用数据目录".to_string())?
+        .map_err(|_| crate::i18n_err::key("error.i18nAppDataDirUnavailable"))?
         .join("i18n")
         .join("v2");
     if let Ok(mut guard) = ROOT_DIR.write() {
@@ -68,7 +68,8 @@ pub(crate) fn unix_secs() -> u64 {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| "无法创建语言包目录".to_string())?;
+        fs::create_dir_all(parent)
+            .map_err(|_| crate::i18n_err::key("error.i18nStoreSaveFailed"))?;
     }
     let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp.{seq}"));
@@ -80,11 +81,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })();
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err("写入语言包临时文件失败".into());
+        return Err(crate::i18n_err::key("error.i18nStoreSaveFailed"));
     }
     fs::rename(&tmp, path).map_err(|_| {
         let _ = fs::remove_file(&tmp);
-        "保存语言包文件失败".to_string()
+        crate::i18n_err::key("error.i18nStoreSaveFailed")
     })
 }
 
@@ -104,17 +105,18 @@ fn read_index(root: &Path) -> Result<InstalledIndexFile, String> {
     let path = index_path(root);
     match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<InstalledIndexFile>(&bytes)
-            .map_err(|_| "语言包索引格式无效".to_string()),
+            .map_err(|_| crate::i18n_err::key("error.i18nStoreReadFailed")),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(InstalledIndexFile {
             schema_version: 1,
             packs: HashMap::new(),
         }),
-        Err(_) => Err("读取语言包索引失败".to_string()),
+        Err(_) => Err(crate::i18n_err::key("error.i18nStoreReadFailed")),
     }
 }
 
 fn write_index(root: &Path, index: &InstalledIndexFile) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(index).map_err(|_| "序列化语言包索引失败".to_string())?;
+    let bytes = serde_json::to_vec_pretty(index)
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreSaveFailed"))?;
     write_atomic(&index_path(root), &bytes)
 }
 
@@ -125,7 +127,9 @@ fn sorted_summaries(packs: &HashMap<String, InstalledPackSummary>) -> Vec<Instal
 }
 
 pub(crate) fn list_installed(root: &Path) -> Result<Vec<InstalledPackSummary>, String> {
-    let _guard = IO_LOCK.lock().map_err(|_| "语言包存储锁失败".to_string())?;
+    let _guard = IO_LOCK
+        .lock()
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreLockFailed"))?;
     let mut index = read_index(root)?;
     let before = index.packs.len();
     index.packs.retain(|locale, summary| {
@@ -142,15 +146,18 @@ pub(crate) fn list_installed(root: &Path) -> Result<Vec<InstalledPackSummary>, S
 pub(crate) fn read_pack(root: &Path, raw_locale: &str) -> Result<LoadedPack, String> {
     let locale = schema::validate_locale(raw_locale)?;
     let (expected_sha, bytes) = {
-        let _guard = IO_LOCK.lock().map_err(|_| "语言包存储锁失败".to_string())?;
+        let _guard = IO_LOCK
+            .lock()
+            .map_err(|_| crate::i18n_err::key("error.i18nStoreLockFailed"))?;
         let index = read_index(root)?;
         let expected_sha = index
             .packs
             .get(&locale)
             .map(|s| s.file_sha256.clone())
-            .ok_or_else(|| "未安装该语言包".to_string())?;
+            .ok_or_else(|| crate::i18n_err::key("error.i18nPackNotInstalled"))?;
         let path = pack_path(root, &locale);
-        let bytes = fs::read(&path).map_err(|_| "未安装该语言包".to_string())?;
+        let bytes =
+            fs::read(&path).map_err(|_| crate::i18n_err::key("error.i18nPackNotInstalled"))?;
         (expected_sha, bytes)
     };
     let (parsed, actual_sha) =
@@ -177,7 +184,9 @@ pub(crate) fn save_pack(
     let locale = schema::validate_locale(raw_locale)?;
     let (parsed, actual_sha) =
         schema::validate_pack_bytes(bytes, &locale, Some(&entry.file_sha256))?;
-    let _guard = IO_LOCK.lock().map_err(|_| "语言包存储锁失败".to_string())?;
+    let _guard = IO_LOCK
+        .lock()
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreLockFailed"))?;
     let mut index = read_index(root)?;
     write_atomic(&pack_path(root, &locale), bytes)?;
     index.schema_version = 1;
@@ -205,11 +214,13 @@ pub(crate) fn remove_pack(
     raw_locale: &str,
 ) -> Result<Vec<InstalledPackSummary>, String> {
     let locale = schema::validate_locale(raw_locale)?;
-    let _guard = IO_LOCK.lock().map_err(|_| "语言包存储锁失败".to_string())?;
+    let _guard = IO_LOCK
+        .lock()
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreLockFailed"))?;
     let mut index = read_index(root)?;
     let path = pack_path(root, &locale);
     if path.exists() {
-        fs::remove_file(&path).map_err(|_| "删除语言包文件失败".to_string())?;
+        fs::remove_file(&path).map_err(|_| crate::i18n_err::key("error.i18nRemoveFailed"))?;
     }
     index.packs.remove(&locale);
     write_index(root, &index)?;
@@ -229,15 +240,17 @@ pub(crate) fn save_cached_registry(
     document: &RegistryDocument,
     verified_signature: bool,
 ) -> Result<u64, String> {
-    let _guard = IO_LOCK.lock().map_err(|_| "语言包存储锁失败".to_string())?;
+    let _guard = IO_LOCK
+        .lock()
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreLockFailed"))?;
     let fetched_at = unix_secs();
     let payload = CachedRegistry {
         fetched_at,
         verified_signature,
         document: document.clone(),
     };
-    let bytes =
-        serde_json::to_vec_pretty(&payload).map_err(|_| "序列化语言目录缓存失败".to_string())?;
+    let bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreSaveFailed"))?;
     write_atomic(&registry_cache_path(root), &bytes)?;
     Ok(fetched_at)
 }

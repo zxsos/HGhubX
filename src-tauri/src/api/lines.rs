@@ -11,7 +11,7 @@ use tauri::State;
 static LINE_SELECTION: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 fn begin_line_selection() -> Result<u64, String> {
-    let mut generation = LINE_SELECTION.lock().map_err(|_| "线路选择锁失败")?;
+    let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
     *generation = generation.wrapping_add(1);
     Ok(*generation)
 }
@@ -36,7 +36,7 @@ pub async fn line_state() -> Result<Value, String> {
 /// 可信↔可信切换保留会话（同一账号体系）；任一端不可信则清空。
 #[tauri::command]
 pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, String> {
-    let mut generation = LINE_SELECTION.lock().map_err(|_| "线路选择锁失败")?;
+    let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
     *generation = generation.wrapping_add(1);
     let previous = base();
     let applied = crate::net::set_base(&url)?;
@@ -47,7 +47,7 @@ pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, Stri
 
 #[tauri::command]
 pub async fn line_custom_set(state: State<'_, Api>, url: String) -> Result<Value, String> {
-    let mut generation = LINE_SELECTION.lock().map_err(|_| "线路选择锁失败")?;
+    let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
     *generation = generation.wrapping_add(1);
     let previous = base();
     let applied = crate::net::set_custom_base(&url)?;
@@ -63,7 +63,7 @@ pub async fn line_custom_set(state: State<'_, Api>, url: String) -> Result<Value
 pub async fn line_reset(state: State<'_, Api>) -> Result<Value, String> {
     let default_origin = crate::source::active_default_origin();
     if default_origin.is_empty() {
-        return Err("尚未导入视频源，无默认线路可恢复".into());
+        return Err("error.lineResetNoSource".into());
     }
     let base = line_set(state, default_origin).await?;
     Ok(json!({ "base": base, "custom": false }))
@@ -73,7 +73,7 @@ pub async fn line_reset(state: State<'_, Api>) -> Result<Value, String> {
 pub async fn proxy_state() -> Result<Value, String> {
     tokio::task::spawn_blocking(crate::net::proxy_state)
         .await
-        .map_err(|_| "读取代理状态任务异常".to_string())
+        .map_err(|_| "error.proxyStateTaskFailed".to_string())
 }
 
 #[tauri::command]
@@ -81,14 +81,14 @@ pub async fn proxy_set(mode: String, url: String) -> Result<Value, String> {
     // Serialize with line application: probes using the previous proxy must
     // never switch the line after the new proxy has been saved.
     {
-        let mut generation = LINE_SELECTION.lock().map_err(|_| "线路选择锁失败")?;
+        let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
         crate::proxy::set(&mode, &url)?;
         *generation = generation.wrapping_add(1);
     }
     crate::net::refresh_client();
     let state = tokio::task::spawn_blocking(crate::net::proxy_state)
         .await
-        .map_err(|_| "读取代理状态任务异常".to_string())?;
+        .map_err(|_| "error.proxyStateTaskFailed".to_string())?;
     if crate::playback_log::enabled() {
         crate::playback_log::record("proxy.changed", json!({
             "mode": state.get("mode"), "proxy": state.get("effective"),
@@ -132,7 +132,7 @@ pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
         .unwrap_or_default()
         .to_string();
     let mut switched = false;
-    let generation = LINE_SELECTION.lock().map_err(|_| "线路选择锁失败")?;
+    let generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
     let previous = base();
     if *generation == selection
         && pick.get("reason").and_then(Value::as_str) != Some("all-down")
@@ -161,7 +161,7 @@ pub async fn line_try_main(state: State<'_, Api>) -> Result<Value, String> {
     crate::net::refresh_client_if_transport_changed().await;
     let probe = crate::lines::try_main().await;
     let mut switched = false;
-    let generation = LINE_SELECTION.lock().map_err(|_| "线路选择锁失败")?;
+    let generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
     let previous = base();
     if *generation == selection && probe.get("ok").and_then(Value::as_bool).unwrap_or(false) {
         let chosen = probe.get("base").and_then(Value::as_str).unwrap_or_default();

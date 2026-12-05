@@ -7,7 +7,8 @@ import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { Button, Form, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { ILogin } from "../../shared/ui/icons";
-import { tr, useLocale } from "../../shared/i18n";
+import { formatUserError } from "../../shared/api/errorFormat";
+import { N_, tr, useLocale } from "../../shared/i18n";
 import AuthFormFields, { type CaptchaSlotState } from "./AuthFormFields";
 import {
   extractReusableLoginFields,
@@ -138,7 +139,7 @@ export default function LoginModal() {
           ...prev,
           [field.name]: {
             loading: false,
-            error: error instanceof Error ? error.message : tr("account.captchaLoadFailed"),
+            error: formatUserError(error, N_("account.captchaLoadFailed")),
           },
         }));
       });
@@ -322,7 +323,7 @@ export default function LoginModal() {
       focusField(codeField.name);
     } catch (error) {
       if (isStale(started)) return;
-      setErr(error instanceof Error ? error.message : tr("account.actionFailedPleaseRetry"));
+      setErr(formatUserError(error, N_("account.actionFailedPleaseRetry")));
       setErrField(codeField.name);
       // Refresh any preceding captcha so a consumed challenge is replaced automatically.
       const codeIdx = activeForm.fields.findIndex((f) => f.name === codeField.name);
@@ -392,7 +393,7 @@ export default function LoginModal() {
       );
     } catch (error) {
       if (mounted.current && !isStale(started)) {
-        setErr(error instanceof Error ? error.message : tr("account.actionFailedPleaseRetry"));
+        setErr(formatUserError(error, N_("account.actionFailedPleaseRetry")));
         setErrField(undefined);
         const captchaFields = activeForm.fields.filter((f) => f.type === "captcha");
         if (captchaFields.length > 0) {

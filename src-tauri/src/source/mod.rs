@@ -302,14 +302,14 @@ module.exports = {
         let err = invoke_source(store.clone(), ssrf_pkg, "init", json!({}), Some(5))
             .await
             .unwrap_err();
-        assert!(err.contains("白名单"), "unexpected err: {err}");
+        assert!(err.contains("SEC_POLICY_ALLOWLIST"), "unexpected err: {err}");
 
         // Safety: infinite loop is terminated cleanly by QuickJS interrupt handler.
         let loop_pkg = sample_pkg("1.0.0", "module.exports = { init() { while(true) {} } };");
         let err = invoke_source(store.clone(), loop_pkg, "init", json!({}), Some(1))
             .await
             .unwrap_err();
-        assert!(err.contains("超时") || err.contains("interrupted"), "unexpected err: {err}");
+        assert!(err.contains("SRC_TIMEOUT") || err.contains("interrupted"), "unexpected err: {err}");
 
         let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let base = repo_root.join("examples/sources/demo-offline");

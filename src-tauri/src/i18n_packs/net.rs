@@ -29,12 +29,12 @@ fn canonical_asset_url(filename: &str) -> Result<Url, String> {
         || filename.contains('\\')
         || filename.contains("..")
     {
-        return Err("语言包资源名无效".into());
+        return Err(crate::i18n_err::key("error.i18nInvalidAssetUrl"));
     }
     Url::parse(&format!(
         "https://github.com/{REPO}/releases/download/{RELEASE_TAG}/{filename}"
     ))
-    .map_err(|_| "语言包下载地址构造失败".to_string())
+    .map_err(|_| crate::i18n_err::key("error.i18nInvalidAssetUrl"))
 }
 
 async fn get_direct_once(
@@ -73,13 +73,13 @@ async fn get_direct_github(url: &Url, timeout: Duration) -> Result<reqwest::Resp
             return Ok(response);
         }
         if hop == MAX_REDIRECTS {
-            return Err("重定向次数超过限制".into());
+            return Err(crate::i18n_err::key("error.downloadRedirectLimit"));
         }
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
-            .ok_or("重定向缺少有效 Location")?;
+            .ok_or_else(|| crate::i18n_err::key("error.downloadRedirectMissingLocation"))?;
         let next = crate::network_policy::redirect_target(&target, location)?;
         if next.scheme() != "https"
             || next.port().is_some()
@@ -89,11 +89,11 @@ async fn get_direct_github(url: &Url, timeout: Duration) -> Result<reqwest::Resp
                 Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
             )
         {
-            return Err("仅允许跳转到官方 GitHub 资源地址".into());
+            return Err(crate::i18n_err::key("error.downloadOfficialRedirectOnly"));
         }
         target = next;
     }
-    Err("重定向次数超过限制".into())
+    Err(crate::i18n_err::key("error.downloadRedirectLimit"))
 }
 
 async fn get_mirror_with_doh(url: &str, timeout: Duration) -> Result<reqwest::Response, String> {
@@ -182,11 +182,11 @@ where
     }
     let content_len = resp.content_length().filter(|&n| n > 0);
     if content_len.is_some_and(|n| n > max_bytes as u64) {
-        return Err("响应体积超出安全限制".into());
+        return Err(crate::i18n_err::key("error.i18nResponseTooLarge"));
     }
     let total = expected_total.filter(|&n| n > 0).or(content_len);
     if total.is_some_and(|n| n > max_bytes as u64) {
-        return Err("响应体积超出安全限制".into());
+        return Err(crate::i18n_err::key("error.i18nResponseTooLarge"));
     }
     let initial_cap = total
         .map(|n| usize::try_from(n).unwrap_or(max_bytes).min(max_bytes))
@@ -197,13 +197,13 @@ where
     loop {
         let next = tokio::time::timeout(Duration::from_secs(15), resp.chunk())
             .await
-            .map_err(|_| "下载读取超时".to_string())?
+            .map_err(|_| crate::i18n_err::key("error.downloadReadTimeout"))?
             .map_err(|e| crate::net::err_text(&e))?;
         let Some(chunk) = next else {
             break;
         };
         if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("响应体积超出安全限制".into());
+            return Err(crate::i18n_err::key("error.i18nResponseTooLarge"));
         }
         buf.extend_from_slice(&chunk);
         if last_emit.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
@@ -230,13 +230,13 @@ async fn fetch_registry_bytes_signed() -> Result<(Vec<u8>, String), String> {
             let (reg_bytes, reg_status) =
                 read_bounded(reg_resp, MAX_REGISTRY_BYTES, None, |_, _| {}).await?;
             if reg_status == 404 {
-                return Err("语言目录尚未发布（HTTP 404）".into());
+                return Err(crate::i18n_err::key("error.i18nRegistryNotPublished"));
             }
             let sig_resp = sig_cand.send(REGISTRY_TIMEOUT).await?;
             let (sig_bytes, sig_status) =
                 read_bounded(sig_resp, MAX_SIG_BYTES, None, |_, _| {}).await?;
             if sig_status == 404 {
-                return Err("缺少语言目录签名文件（HTTP 404）".into());
+                return Err(crate::i18n_err::key("error.i18nRegistrySigMissing"));
             }
             verify::verify_registry_signature(&reg_bytes, &sig_bytes)?;
             Ok(reg_bytes)
@@ -244,10 +244,17 @@ async fn fetch_registry_bytes_signed() -> Result<(Vec<u8>, String), String> {
         .await;
         match attempt {
             Ok(reg_bytes) => return Ok((reg_bytes, label)),
-            Err(err) => errors.push(format!("{label}: {err}")),
+            Err(err) => errors.push(crate::i18n_err::fmt2(
+                "error.remoteSourceAttempt",
+                &label,
+                &err,
+            )),
         }
     }
-    Err(format!("获取语言目录失败（{}）", errors.join("；")))
+    Err(crate::i18n_err::fmt1(
+        "error.i18nRegistryFetchFailed",
+        crate::i18n_err::join(&errors),
+    ))
 }
 
 async fn fetch_registry_bytes_direct() -> Result<Vec<u8>, String> {
@@ -255,7 +262,7 @@ async fn fetch_registry_bytes_direct() -> Result<Vec<u8>, String> {
     let resp = get_direct_github(&reg_url, REGISTRY_TIMEOUT).await?;
     let (bytes, status) = read_bounded(resp, MAX_REGISTRY_BYTES, None, |_, _| {}).await?;
     if status == 404 {
-        return Err("官方语言包通道尚未发布（HTTP 404）".into());
+        return Err(crate::i18n_err::key("error.i18nRegistryNotPublished"));
     }
     Ok(bytes)
 }
@@ -317,7 +324,7 @@ pub(crate) async fn fetch_registry(
                 store::save_cached_registry(&root_for_save, &doc_for_save, verified_signature)
             })
             .await
-            .map_err(|_| "保存语言目录缓存任务异常".to_string())??;
+            .map_err(|_| crate::i18n_err::key("error.i18nStoreSaveFailed"))??;
             if crate::playback_log::enabled() {
                 crate::playback_log::record(
                     "i18n.registry_fetched",
@@ -427,10 +434,18 @@ async fn download_pack_bytes(
             }
             Ok(PackFetchOutcome::NotFound) => {
                 saw_any_404 = true;
-                errors.push(format!("{label}: HTTP 404"));
+                errors.push(crate::i18n_err::fmt2(
+                    "error.remoteSourceAttempt",
+                    &label,
+                    "HTTP 404",
+                ));
             }
             Err(err) => {
-                errors.push(format!("{label}: {err}"));
+                errors.push(crate::i18n_err::fmt2(
+                    "error.remoteSourceAttempt",
+                    &label,
+                    &err,
+                ));
             }
         }
     }
@@ -438,7 +453,10 @@ async fn download_pack_bytes(
     if saw_any_404 {
         return Ok(PackFetchOutcome::NotFound);
     }
-    Err(format!("下载语言包失败（{}）", errors.join("；")))
+    Err(crate::i18n_err::fmt1(
+        "error.i18nPackDownloadFailed",
+        crate::i18n_err::join(&errors),
+    ))
 }
 
 async fn resolve_registry_entry(
@@ -456,7 +474,7 @@ async fn resolve_registry_entry(
             return Ok(found);
         }
     }
-    Err("官方语言目录中未找到该语言包".into())
+    Err(crate::i18n_err::key("error.i18nPackNotInRegistry"))
 }
 
 pub(crate) async fn download_and_install_pack(
@@ -475,13 +493,13 @@ pub(crate) async fn download_and_install_pack(
                 // Asset may have rotated after TTL; force-refresh registry once and retry.
                 let refreshed = resolve_registry_entry(root, &locale, true).await?;
                 if refreshed.asset == entry.asset && refreshed.file_sha256 == entry.file_sha256 {
-                    return Err("语言包文件不存在或已更新，请稍后重试".into());
+                    return Err(crate::i18n_err::key("error.i18nPackUnavailableRetry"));
                 }
                 entry = refreshed;
                 match download_pack_bytes(app, &entry).await? {
                     PackFetchOutcome::Bytes { bytes, source } => (bytes, source),
                     PackFetchOutcome::NotFound => {
-                        return Err("语言包文件不存在或已更新，请稍后重试".into());
+                        return Err(crate::i18n_err::key("error.i18nPackUnavailableRetry"));
                     }
                 }
             }
@@ -495,7 +513,7 @@ pub(crate) async fn download_and_install_pack(
             store::save_pack(&root_buf, &locale_owned, &bytes, &entry_owned)
         })
         .await
-        .map_err(|_| "保存语言包任务异常".to_string())??;
+        .map_err(|_| crate::i18n_err::key("error.i18nStoreSaveFailed"))??;
 
         emit_progress(app, &locale, "ready", size, Some(size), Some(100));
         if crate::playback_log::enabled() {

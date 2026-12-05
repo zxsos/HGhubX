@@ -16,7 +16,7 @@ pub async fn api_popular_authors(
         .await
     {
         Ok(v) => Ok(v),
-        Err(e) if e == "当前视频源未实现该方法：popularAuthors" => Ok(json!({
+        Err(e) if e == "SRC_UNSUPPORTED:popularAuthors" => Ok(json!({
             "items": [],
             "pagination": { "page": page, "pages": 0, "size": size, "total": 0 },
             "supported": false

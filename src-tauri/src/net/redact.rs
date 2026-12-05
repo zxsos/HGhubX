@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 
 pub fn redact_proxy(raw: &str) -> String {
     let Ok(url) = url::Url::parse(raw.trim()) else {
-        return "[已配置，原始值已隐藏]".into();
+        return crate::i18n_err::key("network.proxyConfiguredRedacted");
     };
     let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
-        return "[已配置，原始值已隐藏]".into();
+        return crate::i18n_err::key("network.proxyConfiguredRedacted");
     };
     match url.port() {
         Some(port) => format!("{}://{host}:{port}", url.scheme()),

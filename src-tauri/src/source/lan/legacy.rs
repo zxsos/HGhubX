@@ -131,7 +131,7 @@ pub struct LanPushStatus {
 fn push_page_html(token: &str) -> String {
     format!(
         r#"<!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
@@ -155,24 +155,44 @@ textarea:focus{{border-color:#26c6da}}
 <div class="card">
   <div class="top">
     <h1>HGhubX</h1>
-    <button class="btn-s" type="button" onclick="document.getElementById('f').click()">文件</button>
+    <button id="fb" class="btn-s" type="button" onclick="document.getElementById('f').click()">File</button>
     <input id="f" type="file" accept=".json,.hgsrc,.txt" hidden>
   </div>
-  <textarea id="t" placeholder="链接 / hghubx-src:// 口令 / JSON" autofocus></textarea>
-  <button id="go" class="go" type="button">推送</button>
+  <textarea id="t" placeholder="URL / hghubx-src:// code / JSON" autofocus></textarea>
+  <button id="go" class="go" type="button">Push</button>
   <p id="msg"></p>
 </div>
 <script>
-const tok={token_json},t=document.getElementById('t'),go=document.getElementById('go'),msg=document.getElementById('msg');
+const I={{
+  'zh-CN':{{file:'文件',ph:'链接 / hghubx-src:// 口令 / JSON',go:'推送',ing:'推送中…',ok:'已导入 ',fail:'失败',
+    e:{{'error.lanEmptyContent':'内容为空','error.lanBodyTooLarge':'内容超过 512 KB','error.sourceSizeLimitExceeded':'视频源体积超出限制（最大 512 KB）','error.sourceInputEmpty':'请输入视频源口令、JSON 内容或 HTTPS 链接','error.sourceUnrecognizedFormat':'无法识别的视频源格式','error.sourceShareCodeInvalidBase64':'分享口令编码无效','error.sourceShareCodeDecompressFailed':'分享口令解压失败，请确认复制完整','error.sourceSubscriptionNotSupportedDirect':'这是订阅清单，请在手机/电脑端导入后再同步到电视','SOURCE_IMPORT_HTML_PAGE':'该链接返回的是网页而非视频源文件'}}}},
+  'zh-TW':{{file:'檔案',ph:'連結 / hghubx-src:// 口令 / JSON',go:'推送',ing:'推送中…',ok:'已匯入 ',fail:'失敗',
+    e:{{'error.lanEmptyContent':'內容為空','error.lanBodyTooLarge':'內容超過 512 KB','error.sourceSizeLimitExceeded':'影片來源大小超出限制（最大 512 KB）','error.sourceInputEmpty':'請輸入影片來源口令、JSON 內容或 HTTPS 連結','error.sourceUnrecognizedFormat':'無法識別的影片來源格式','error.sourceShareCodeInvalidBase64':'分享口令編碼無效','error.sourceShareCodeDecompressFailed':'分享口令解壓失敗，請確認複製完整','error.sourceSubscriptionNotSupportedDirect':'這是訂閱清單，請在手機/電腦端匯入後再同步到電視','SOURCE_IMPORT_HTML_PAGE':'該連結回傳的是網頁而非影片來源檔案'}}}},
+  en:{{file:'File',ph:'URL / hghubx-src:// code / JSON',go:'Push',ing:'Pushing…',ok:'Imported ',fail:'Failed',
+    e:{{'error.lanEmptyContent':'Content is empty','error.lanBodyTooLarge':'Payload exceeds 512 KB','error.sourceSizeLimitExceeded':'Source size exceeds limit (max 512 KB)','error.sourceInputEmpty':'Enter a source code, JSON, or HTTPS URL','error.sourceUnrecognizedFormat':'Unrecognized source format','error.sourceShareCodeInvalidBase64':'Invalid share code encoding','error.sourceShareCodeDecompressFailed':'Failed to decompress share code','error.sourceSubscriptionNotSupportedDirect':'Subscription lists cannot be imported directly here; import on mobile/desktop first','SOURCE_IMPORT_HTML_PAGE':'URL returned a web page instead of a source file'}}}}
+}};
+const rl=(navigator.language||'en').toLowerCase(),lg=/^zh-(?:tw|hk|mo|hant)/.test(rl)?'zh-TW':rl.startsWith('zh')?'zh-CN':'en',L=I[lg];
+document.documentElement.lang=lg;
+const tok={token_json},fb=document.getElementById('fb'),t=document.getElementById('t'),go=document.getElementById('go'),msg=document.getElementById('msg');
+fb.textContent=L.file;t.placeholder=L.ph;go.textContent=L.go;
+const hasOwn=Object.prototype.hasOwnProperty;
+function fe(s){{
+  if(!s)return L.fail;
+  if(hasOwn.call(L.e,s))return L.e[s];
+  if(s.startsWith('SOURCE_IMPORT_HTTP:'))return L.fail+' (HTTP '+s.slice(19)+')';
+  if(s.startsWith('@@i18n:')){{try{{const a=JSON.parse(s.slice(7));if(Array.isArray(a)&&typeof a[0]==='string'&&hasOwn.call(L.e,a[0]))return L.e[a[0]];return L.fail+(a&&a[0]?' ('+a[0]+')':'');}}catch(_){{return L.fail;}}}}
+  if(/^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/.test(s))return L.fail+' ('+s+')';
+  return s;
+}}
 document.getElementById('f').onchange=async e=>{{const f=e.target.files[0];if(f)t.value=(await f.text()).trim();e.target.value='';}};
 go.onclick=async()=>{{
   const v=t.value.trim();if(!v)return;
-  go.disabled=true;msg.className='';msg.textContent='推送中…';
+  go.disabled=true;msg.className='';msg.textContent=L.ing;
   try{{
     const r=await fetch('/push?t='+encodeURIComponent(tok),{{method:'POST',headers:{{'Content-Type':'text/plain;charset=utf-8'}},body:v}});
     const d=await r.json();
-    if(d.ok){{msg.className='ok';msg.textContent='已导入 '+d.name+' v'+d.version;t.value='';}}
-    else{{msg.className='err';msg.textContent=d.error||'失败';}}
+    if(d.ok){{msg.className='ok';msg.textContent=L.ok+d.name+' v'+d.version;t.value='';}}
+    else{{msg.className='err';msg.textContent=fe(d.error);}}
   }}catch(e){{msg.className='err';msg.textContent=String(e);}}
   finally{{go.disabled=false;}}
 }};
@@ -283,31 +303,31 @@ fn verify_legacy_token_or_code(
     target: &str,
 ) -> Result<(), (&'static str, &'static str)> {
     if runtime.is_ip_rate_limited(peer_v4) {
-        return Err(("429 Too Many Requests", "配对码错误次数过多，请稍后重试"));
+        return Err(("429 Too Many Requests", "error.lanCodeTooManyAttempts"));
     }
     if let Some(tok) = query_param(target, "t") {
         let Some(active_tok) = runtime.active_pairing_secret("token") else {
-            return Err(("403 Forbidden", "配对已过期，请在电视端打开扫码页"));
+            return Err(("403 Forbidden", "error.lanPairingExpiredOpenQr"));
         };
         if constant_time_str_eq(&tok, &active_tok) {
             return Ok(());
         }
         let _ = runtime.record_ip_attempt(peer_v4);
-        return Err(("403 Forbidden", "配对二维码已失效，请在电视端刷新"));
+        return Err(("403 Forbidden", "error.lanQrInvalidRefresh"));
     }
     if let Some(code) = query_param(target, "code") {
         let Some(active_code) = runtime.active_pairing_secret("code") else {
-            return Err(("403 Forbidden", "配对已过期，请在电视端打开扫码页"));
+            return Err(("403 Forbidden", "error.lanPairingExpiredOpenQr"));
         };
         if constant_time_str_eq(&code, &active_code) {
             return Ok(());
         }
         if !runtime.record_ip_attempt(peer_v4) {
-            return Err(("429 Too Many Requests", "配对码错误次数过多，请稍后重试"));
+            return Err(("429 Too Many Requests", "error.lanCodeTooManyAttempts"));
         }
-        return Err(("403 Forbidden", "配对码错误"));
+        return Err(("403 Forbidden", "error.lanCodeInvalid"));
     }
-    Err(("403 Forbidden", "缺少配对凭证"))
+    Err(("403 Forbidden", "error.lanPairingCredMissing"))
 }
 
 pub(crate) async fn handle_legacy_route(
@@ -339,7 +359,12 @@ pub(crate) async fn handle_legacy_route(
             }
             let raw = String::from_utf8_lossy(body).trim().to_string();
             if raw.is_empty() {
-                write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "内容为空" })).await;
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanEmptyContent") }),
+                )
+                .await;
                 return;
             }
             match import_source_raw(&raw, true).await {
@@ -368,7 +393,7 @@ pub(crate) async fn handle_legacy_route(
                 write_json(
                     stream,
                     "403 Forbidden",
-                    &json!({ "ok": false, "error": "配对已过期，请刷新二维码" }),
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPairingExpiredRescan") }),
                 )
                 .await;
                 return;
@@ -376,7 +401,12 @@ pub(crate) async fn handle_legacy_route(
             let req: TvSyncRequest = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(_) => {
-                    write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "同步请求格式无效" })).await;
+                    write_json(
+                        stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": crate::i18n_err::key("error.lanSyncRequestInvalid") }),
+                    )
+                    .await;
                     return;
                 }
             };
@@ -387,14 +417,19 @@ pub(crate) async fn handle_legacy_route(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             if source_raw.is_none() && req.sync.is_none() {
-                write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "没有可同步的数据" })).await;
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanNoSyncData") }),
+                )
+                .await;
                 return;
             }
             match apply_incoming_legacy_sync(
                 runtime,
                 source_raw,
                 req.sync,
-                req.peer_name.map(|s| clean_device_name(&s, "手机")),
+                req.peer_name.map(|s| clean_device_name(&s, "tv.phone")),
                 false,
             )
             .await
@@ -430,16 +465,26 @@ pub(crate) async fn handle_legacy_route(
             let req: TvPairRequest = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(_) => {
-                    write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "配对请求格式无效" })).await;
+                    write_json(
+                        stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": crate::i18n_err::key("error.lanPairRequestInvalid") }),
+                    )
+                    .await;
                     return;
                 }
             };
             let peer_device_id = req.peer_device_id.trim().to_string();
             if peer_device_id.is_empty() || peer_device_id.len() > 64 {
-                write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "设备标识无效" })).await;
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanDeviceIdInvalid") }),
+                )
+                .await;
                 return;
             }
-            let peer_name = clean_device_name(&req.peer_name, "手机");
+            let peer_name = clean_device_name(&req.peer_name, "tv.phone");
             let source_raw = req
                 .source_raw
                 .as_deref()
@@ -472,7 +517,7 @@ pub(crate) async fn handle_legacy_route(
                     write_json(
                         stream,
                         "500 Internal Server Error",
-                        &json!({ "ok": false, "error": "生成配对密钥失败" }),
+                        &json!({ "ok": false, "error": crate::i18n_err::key("error.lanRandomKeyFailed") }),
                     )
                     .await;
                     return;
@@ -531,7 +576,7 @@ pub(crate) async fn handle_legacy_route(
                 write_json(
                     stream,
                     "401 Unauthorized",
-                    &json!({ "ok": false, "error": "电视已取消配对，请重新扫码配对" }),
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanTvUnpaired") }),
                 )
                 .await;
                 return;
@@ -539,7 +584,12 @@ pub(crate) async fn handle_legacy_route(
             let req: TvPeerSyncRequest = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(_) => {
-                    write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": "同步请求格式无效" })).await;
+                    write_json(
+                        stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": crate::i18n_err::key("error.lanSyncRequestInvalid") }),
+                    )
+                    .await;
                     return;
                 }
             };
@@ -780,20 +830,21 @@ pub fn tv_peer_remove(pair_id: String) -> Result<Vec<PairedPeerSummary>, String>
 fn validate_lan_push_target(raw: &str) -> Result<(Ipv4Addr, u16, String), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return Err("电视端地址无效".into());
+        return Err(crate::i18n_err::key("error.lanTvAddressInvalid"));
     }
-    let parsed = url::Url::parse(trimmed).map_err(|_| "电视端地址格式无效".to_string())?;
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| crate::i18n_err::key("error.lanTvAddressInvalid"))?;
     if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("仅支持电视端局域网 HTTP 推送地址".into());
+        return Err(crate::i18n_err::key("error.lanTvHttpOnly"));
     }
     let ip = match parsed.host() {
         Some(url::Host::Ipv4(addr)) if is_rfc1918_ipv4(addr) => addr,
-        _ => return Err("仅支持局域网私有 IPv4 地址（10.x / 172.16-31.x / 192.168.x）".into()),
+        _ => return Err(crate::i18n_err::key("error.lanPrivateIpv4Only")),
     };
     let port = parsed
         .port()
         .filter(|p| *p >= 1024)
-        .ok_or_else(|| "电视端端口无效（需 >= 1024）".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.lanTvPortInvalid"))?;
     let token = parsed
         .query_pairs()
         .find(|(k, _)| k == "t")
@@ -804,7 +855,7 @@ fn validate_lan_push_target(raw: &str) -> Result<(Ipv4Addr, u16, String), String
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err("缺少有效的电视端配对令牌".into());
+        return Err(crate::i18n_err::key("error.lanPairingTokenInvalid"));
     }
     Ok((ip, port, token))
 }
@@ -868,7 +919,7 @@ async fn perform_pair(
         None
     };
 
-    let clean_name = clean_device_name(&phone_name, "手机");
+    let clean_name = clean_device_name(&phone_name, "tv.phone");
     let store = peer_store_arc();
     let req = TvPairRequest {
         peer_device_id: store.device_id(),
@@ -876,9 +927,10 @@ async fn perform_pair(
         source_raw: source_raw.clone(),
         sync: sync.clone(),
     };
-    let payload = serde_json::to_vec(&req).map_err(|e| format!("序列化配对数据失败：{e}"))?;
+    let payload = serde_json::to_vec(&req)
+        .map_err(|e| crate::i18n_err::fmt1("error.lanSerializeFailed", e))?;
     if payload.len() > MAX_SYNC_BODY_BYTES {
-        return Err("同步数据超过 1 MB 上限".into());
+        return Err(crate::i18n_err::key("error.lanSyncDataTooLarge"));
     }
 
     let (status, body) = post_lan_http_text(
@@ -898,8 +950,8 @@ async fn perform_pair(
                 sync,
                 peer_name: None,
             };
-            let sync_payload =
-                serde_json::to_vec(&sync_req).map_err(|e| format!("序列化同步数据失败：{e}"))?;
+            let sync_payload = serde_json::to_vec(&sync_req)
+                .map_err(|e| crate::i18n_err::fmt1("error.lanSerializeFailed", e))?;
             let (st2, body2) = post_lan_http_text(
                 ip,
                 port,
@@ -947,10 +999,10 @@ async fn perform_pair(
                         .get("error")
                         .and_then(Value::as_str)
                         .map(str::to_string)
-                        .unwrap_or_else(|| format!("电视端导入失败（HTTP {st3}）"));
+                        .unwrap_or_else(|| crate::i18n_err::fmt1("error.lanTvImportHttpFailed", st3));
                     return Err(err_msg);
                 }
-                return Err("电视端版本过旧，请更新 TV 版".into());
+                return Err(crate::i18n_err::key("error.lanTvVersionTooOld"));
             }
             let parsed2: Value = serde_json::from_str(&body2).unwrap_or(Value::Null);
             if st2 < 400 && parsed2.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -974,10 +1026,10 @@ async fn perform_pair(
                 .get("error")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .unwrap_or_else(|| format!("电视端拒绝接收（HTTP {st2}）"));
+                .unwrap_or_else(|| crate::i18n_err::fmt1("error.lanTvRejectedHttp", st2));
             return Err(err_msg);
         }
-        return Err("电视端版本过旧，请更新 TV 版后使用配对码".into());
+        return Err(crate::i18n_err::key("error.lanTvVersionTooOldCode"));
     }
 
     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
@@ -986,7 +1038,7 @@ async fn perform_pair(
             .get("error")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("电视端拒绝配对（HTTP {status}）"));
+            .unwrap_or_else(|| crate::i18n_err::fmt1("error.lanTvPairRejectedHttp", status));
         return Err(err_msg);
     }
 
@@ -1084,16 +1136,16 @@ pub async fn tv_peer_pair_code(
     let ipv4: Ipv4Addr = ip
         .trim()
         .parse()
-        .map_err(|_| "电视 IP 地址无效".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanTvIpInvalid"))?;
     if !is_rfc1918_ipv4(ipv4) {
-        return Err("仅支持局域网私有 IPv4 地址".into());
+        return Err(crate::i18n_err::key("error.lanPrivateIpv4Only"));
     }
     if port < 1024 {
-        return Err("电视端口无效".into());
+        return Err(crate::i18n_err::key("error.lanTvPortInvalid"));
     }
     let clean_code = code.trim();
     if clean_code.len() != 4 || !clean_code.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("请输入 4 位数字配对码".into());
+        return Err(crate::i18n_err::key("error.lanCodeFormatInvalid"));
     }
     perform_pair(
         ipv4,
@@ -1118,7 +1170,7 @@ pub async fn tv_peer_sync(
     let store = peer_store_arc();
     let peer = store
         .get_by_pair_id(&pair_id)
-        .ok_or_else(|| "未找到该已配对的电视，请重新扫码配对".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.lanPairedTvNotFound"))?;
 
     let target_ip_str = ip_override
         .as_deref()
@@ -1127,13 +1179,13 @@ pub async fn tv_peer_sync(
         .unwrap_or(&peer.last_ip);
     let ipv4: Ipv4Addr = target_ip_str
         .parse()
-        .map_err(|_| "电视 IP 地址无效，请确保电视处于开机状态".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanTvIpUnavailable"))?;
     if !is_rfc1918_ipv4(ipv4) {
-        return Err("仅支持局域网私有 IPv4 地址".into());
+        return Err(crate::i18n_err::key("error.lanPrivateIpv4Only"));
     }
     let port = port_override.filter(|p| *p >= 1024).unwrap_or(peer.last_port);
     if port < 1024 {
-        return Err("电视端口无效，请在同网络重试发现电视".into());
+        return Err(crate::i18n_err::key("error.lanTvPortRediscover"));
     }
 
     let (source_raw, source_id, source_version) = if include_source {
@@ -1148,9 +1200,10 @@ pub async fn tv_peer_sync(
         source_version,
         sync,
     };
-    let payload = serde_json::to_vec(&req).map_err(|e| format!("序列化同步数据失败：{e}"))?;
+    let payload = serde_json::to_vec(&req)
+        .map_err(|e| crate::i18n_err::fmt1("error.lanSerializeFailed", e))?;
     if payload.len() > MAX_SYNC_BODY_BYTES {
-        return Err("同步数据超过 1 MB 上限".into());
+        return Err(crate::i18n_err::key("error.lanSyncDataTooLarge"));
     }
 
     let (status, body) = post_lan_http_text(
@@ -1170,14 +1223,14 @@ pub async fn tv_peer_sync(
             .get("error")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| "电视已取消配对，请重新扫码配对".to_string()));
+            .unwrap_or_else(|| crate::i18n_err::key("error.lanTvUnpaired")));
     }
     if status >= 400 || parsed.get("ok").and_then(Value::as_bool) != Some(true) {
         let err_msg = parsed
             .get("error")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("同步失败（HTTP {status}）"));
+            .unwrap_or_else(|| crate::i18n_err::fmt1("error.lanSyncHttpFailed", status));
         return Err(err_msg);
     }
 

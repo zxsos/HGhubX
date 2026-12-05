@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { api, APP_VERSION, type UpdateInfo } from "../shared/api/api";
+import { formatUserError } from "../shared/api/errorFormat";
 import { N_ } from "../shared/i18n";
 
 export type TvUpdatePhase = "connecting" | "downloading" | "verifying" | "ready";
@@ -103,8 +104,7 @@ export function checkTvUpdate(manual = true): Promise<boolean> {
     return true;
   }).catch((e: unknown) => {
     if (snap().status === "checking") {
-      const msg = e instanceof Error ? e.message : String(e);
-      emit({ status: snap().info?.has_update ? "available" : "error", error: msg });
+      emit({ status: snap().info?.has_update ? "available" : "error", error: formatUserError(e, N_("common.failed")) });
     }
     return false;
   }).finally(() => { pendingCheck = null; });
@@ -201,11 +201,10 @@ export async function downloadAndInstallTvUpdate(): Promise<void> {
     });
     installCachedTvUpdate();
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
     emit({
       status: state.info?.has_update ? "available" : "error",
       progress: null,
-      error: msg,
+      error: formatUserError(e, N_("common.failed")),
     });
   }
 }

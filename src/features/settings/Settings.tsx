@@ -2,6 +2,7 @@ import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
+import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigation, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
@@ -29,7 +30,7 @@ import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
-import { formatLocaleOptionSummary, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
+import { formatLocaleOptionSummary, N_, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
@@ -103,7 +104,7 @@ function SettingsOptionPicker({
 }
 
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
-export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "内容偏好" }) {
+export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "content" }) {
   const localeCatalog = useLocaleCatalog();
   const locale = localeCatalog.locale;
   const hapticLevel = useHapticLevel();
@@ -163,7 +164,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagReport, setDiagReport] = useState<string | null>(null);
   const [copyingReport, setCopyingReport] = useState(false);
-  const initialGroup: SettingGroup | undefined = initialSection === "内容偏好" ? "content" : undefined;
+  const initialGroup: SettingGroup | undefined = initialSection === "content" ? "content" : undefined;
   const [openGroups, setOpenGroups] = useState(() => new Set<SettingGroup>(initialGroup ? [initialGroup] : []));
   const [activeGroup, setActiveGroup] = useState<SettingGroup>(initialGroup ?? "general");
   const [searchQuery, setSearchQuery] = useState("");
@@ -789,7 +790,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                             ? tr("settings.cacheLimitSetToUnlimited")
                             : tr("settings.cacheLimitSetTo", formatCacheLimitLabel(mb)), "ok");
                         })
-                        .catch((e) => toast(e instanceof Error ? e.message : tr("settings.failedToSavePleaseRetry"), "info"))
+                        .catch((e) => toast(formatUserError(e, N_("settings.failedToSavePleaseRetry")), "info"))
                         .finally(() => setCacheSavingLimit(false));
                     },
                   }))}
@@ -838,8 +839,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                   toast(tr("settings.diagnosticsFinishedCopyFailedRetryFrom"), "info");
                 }
               } catch (e) {
-                const detail = e instanceof Error ? e.message : typeof e === "string" ? e : tr("settings.pleaseTryAgainLater");
-                toast(tr("settings.networkDiagnosticsFailed", detail), "info");
+                toast(tr("settings.networkDiagnosticsFailed", formatUserError(e, N_("settings.pleaseTryAgainLater"))), "info");
               } finally {
                 setDiagnosing(false);
                 void refreshPlaybackLogStatus();
@@ -857,7 +857,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{tr("settings.playbackDiagnosticLog")}</div>
                 <div className="text-[12px] text-mut">{tr("settings.versionPlatformActiveLineAndPlayback")}</div>
-                {playbackLog.error && <div role="alert" className="text-[12px] text-danger">{playbackLog.error}</div>}
+                {playbackLog.error && <div role="alert" className="text-[12px] text-danger">{trDynamic(playbackLog.error)}</div>}
               </div>
               <Toggle desktop label={tr("settings.playbackDiagnosticLog")} on={playbackLog.enabled} disabled={!playbackLog.ready || playbackLog.pending}
                 onChange={(on) => { void setPlaybackLog(on).then(() => toast(on ? tr("settings.playbackDiagnosticsEnabledPlease") : tr("settings.playbackDiagnosticsDisabledExisting"), "ok")).catch(() => toast(tr("settings.failedToSaveLogSettingPlease"), "info")); }} />
@@ -873,7 +873,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 else if (res.path && !isMobile) toast(tr("settings.diagnosticLogSaved", size, res.path), "ok");
                 else toast(tr("settings.diagnosticLogExported", size), "ok");
               } catch (e) {
-                toast((e as Error).message ? trDynamic((e as Error).message) : tr("settings.failedToExportLog"), "info");
+                toast(formatUserError(e, N_("settings.failedToExportLog")), "info");
               } finally {
                 setExportingLog(false);
                 void refreshPlaybackLogStatus();
@@ -913,7 +913,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                             ? tr("settings.logLimitSetToUnlimited")
                             : tr("settings.logLimitSetTo", formatCacheLimitLabel(mb)), "ok");
                         })
-                        .catch((e) => toast(e instanceof Error && e.message ? trDynamic(e.message) : tr("settings.failedToSavePleaseRetry"), "info"))
+                        .catch((e) => toast(formatUserError(e, N_("settings.failedToSavePleaseRetry")), "info"))
                         .finally(() => setLogSavingLimit(false));
                     },
                   }))}
@@ -1057,7 +1057,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               "ok",
             );
           } catch (error) {
-            setClearError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
+            setClearError(formatUserError(error, N_("settings.clearFailedPleaseRetry")));
           } finally { clearBusy.current = false; setClearing(false); }
         }}
       />
@@ -1089,7 +1089,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               "ok",
             );
           } catch (error) {
-            setClearLogError(error instanceof Error ? error.message : String(error || tr("settings.clearFailedPleaseRetry")));
+            setClearLogError(formatUserError(error, N_("settings.clearFailedPleaseRetry")));
           } finally { clearLogBusy.current = false; setClearingLog(false); }
         }}
       />

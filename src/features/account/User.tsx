@@ -16,7 +16,7 @@ import { Avatar, Empty, PosterGridSkeleton } from "../../shared/ui/ui";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { formatI18nList, tr } from "../../shared/i18n";
 
 /** Keep pagination local to the scrolling page and reject responses from an old account/author. */
 function useUserVideos(enabled: boolean, resetKey: string | number, request: (page: number) => Promise<Paged<VideoCard>>) {
@@ -236,7 +236,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       if (profileResult.status === "fulfilled") setProfile(profileResult.value);
       if (statsResult.status === "fulfilled") setStats(statsResult.value);
       const failures = [profileResult, statsResult].filter(result => result.status === "rejected") as PromiseRejectedResult[];
-      if (failures.length) setInfoError(failures.map(result => result.reason instanceof Error ? result.reason.message : tr("account.failedToLoadProfile")).filter((value, index, all) => all.indexOf(value) === index).join("；"));
+      if (failures.length) setInfoError(formatI18nList(failures.map(result => result.reason instanceof Error ? result.reason.message : tr("account.failedToLoadProfile")).filter((value, index, all) => all.indexOf(value) === index)));
       setInfoLoading(false);
     });
     return () => { alive = false; };

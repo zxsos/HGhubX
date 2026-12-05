@@ -1880,7 +1880,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               )}
               <Button variant="primary" disabled={removingBlocked} onClick={() => {
                 setBlockedPrompt(null);
-                push({ kind: "settings", section: "内容偏好" });
+                push({ kind: "settings", section: "content" });
               }} className="w-full rounded-(--r-ctl) min-h-11 px-4 font-semibold">{tr("common.manageBlockedTags")}</Button>
             </div>
           </div>

@@ -6,7 +6,8 @@ import {
   type TvBidirectionalSyncResult,
   type TvSyncData,
 } from "../api/api";
-import { tr } from "../i18n";
+import { formatUserError } from "../api/errorFormat";
+import { N_, tr, trDynamic } from "../i18n";
 import { parseLanQrTarget } from "../lib/qrDecode";
 import { readLanBgSync, writeLanBgSync } from "../storage/storage";
 import {
@@ -251,7 +252,7 @@ function filterSyncPayload(snapshot: LanSyncPayload, selection?: LanSyncSelectio
 }
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err || "LAN operation failed");
+  return formatUserError(err, N_("common.failed"));
 }
 
 /**
@@ -364,7 +365,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
         allowBackground: info.allowBackground ?? prev?.allowBackground ?? allowBg,
       }));
       if (info.localNetworkError) {
-        setError(info.localNetworkError);
+        setError(trDynamic(info.localNetworkError));
       }
       await pushLocalSnapshot();
       if (!mountedRef.current || lifecycleGenRef.current !== gen) return;
@@ -573,7 +574,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
     } else if (opts?.code) {
       res = await api.tvPeerPairCode(peer.ip, peer.port, opts.code, localName, includeSource, syncData);
     } else {
-      throw new Error("Legacy TV (v1) requires a QR code or 4-digit pairing code");
+      throw new Error(tr("lan.legacyCodePrompt"));
     }
 
     const summary = await legacy?.applyLegacySyncResult?.(res);
@@ -653,7 +654,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
   ): Promise<LanConnectResult> => {
     const target = parseLanQrTarget(rawInput);
     if (!target) {
-      const err = new Error("Invalid LAN address or QR code");
+      const err = new Error(tr("error.lanInvalidAddressOrQr"));
       if (mountedRef.current) setError(err.message);
       throw err;
     }
@@ -799,7 +800,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
     opts?: { overwriteConflicts?: boolean; activateFirstIfNone?: boolean },
   ): Promise<LanSourceTransferReport> => {
     const sid = activeSessionRef.current?.sessionId;
-    if (!sid) throw new Error("No active LAN session");
+    if (!sid) throw new Error(tr("error.lanNotConnected"));
     setBusy(true);
     setError("");
     try {
@@ -819,7 +820,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
     opts?: { overwriteConflicts?: boolean },
   ): Promise<LanSourceTransferReport> => {
     const sid = activeSessionRef.current?.sessionId;
-    if (!sid) throw new Error("No active LAN session");
+    if (!sid) throw new Error(tr("error.lanNotConnected"));
     setBusy(true);
     setError("");
     try {
@@ -842,7 +843,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
 
   const syncSelected = useCallback(async (selection?: LanSyncSelection): Promise<LanSyncStateResult> => {
     const session = activeSessionRef.current;
-    if (!session) throw new Error("No active LAN session");
+    if (!session) throw new Error(tr("error.lanNotConnected"));
     setBusy(true);
     setError("");
     try {

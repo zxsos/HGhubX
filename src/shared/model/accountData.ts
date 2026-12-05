@@ -5,7 +5,7 @@ import type { WatchProgress } from "./store";
 import { autoLineEnabled, pickLine, waitForPendingLinePick } from "../network/autoLine";
 import { STORAGE_KEYS } from "../storage/storage";
 import { clearUserFavoriteSnapshots } from "./favoriteDetailCache";
-import { tr } from "../i18n";
+import { formatI18nList, tr } from "../i18n";
 import { MAX_LAN_HISTORY_ITEMS, mergeSourceLibraryBucket } from "../lan/merge";
 import type { LanSourceLibraryBucket } from "../lan/types";
 
@@ -117,6 +117,7 @@ function sanitize(value: Partial<AccountData> | null | undefined): AccountData {
 const selected = (list: number[], id: number, on: boolean) => on ? [id, ...list.filter(x => x !== id)] : list.filter(x => x !== id);
 const message = (error: unknown) => error instanceof Error ? error.message : tr("shared.accountSyncFailedPleaseRetry");
 const isSourceUnsupported = (error: unknown) => {
+  if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED") return true;
   const msg = typeof error === "string" ? error : message(error);
   return /\bSRC_UNSUPPORTED\b/.test(msg) || /当前视频源未实现该方法/.test(msg);
 };
@@ -492,12 +493,23 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
           } catch (error) {
             if (!isCurrent(generation)) return;
             const errMsg = message(error);
-            if (/账号与本地登录不一致|密码|账号不存在|用户名/.test(errMsg)) {
+            const reasonCode = (error as { reasonCode?: string } | null)?.reasonCode ?? "";
+            if (
+              reasonCode === "error.sessionAccountMismatch" ||
+              reasonCode === "shared.accountReturnedByCurrentLineDoes" ||
+              /账号与本地登录不一致|密码|账号不存在|用户名|invalid password|wrong password|account not found|invalid username/i.test(errMsg)
+            ) {
               clearCredential();
               reloginPermanentFailure = true;
               authRejectedMsg.current = tr("shared.automaticReLoginFailedPleaseSign");
               reloginError = authRejectedMsg.current;
-            } else if (/不适用|缺少账号或线路|登录期间线路已变化/.test(errMsg)) {
+            } else if (
+              reasonCode === "error.sessionLineMismatch" ||
+              reasonCode === "error.accountReloginMissingScope" ||
+              reasonCode === "error.accountLoginLineChanged" ||
+              reasonCode === "error.accountRegisterLineChanged" ||
+              /不适用|缺少账号或线路|登录期间线路已变化|注册期间线路已变化/.test(errMsg)
+            ) {
               reloginPermanentFailure = true;
               authRejectedMsg.current = tr("shared.automaticReLoginFailedPleaseSign");
               reloginError = authRejectedMsg.current;
@@ -564,9 +576,10 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       if (current !== state.current!.data || storageError.current) persist(current, true);
       if (storageError.current) errors.push(storageError.current);
       const uniqueErrors = [...new Set(errors.filter(Boolean))];
-      state.current!.sync = { busy: false, error: uniqueErrors.join("；"), authError, lastSynced: uniqueErrors.length ? s.sync.lastSynced : Date.now(), favoritesKnown };
+      const joinedErrors = formatI18nList(uniqueErrors);
+      state.current!.sync = { busy: false, error: joinedErrors, authError, lastSynced: uniqueErrors.length ? s.sync.lastSynced : Date.now(), favoritesKnown };
       render();
-      if (uniqueErrors.length) throw new Error(uniqueErrors.join("；"));
+      if (uniqueErrors.length) throw new Error(joinedErrors);
     })();
     synchronizing.current = { generation, promise: run };
     try { await run; } finally {
