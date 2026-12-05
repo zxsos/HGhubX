@@ -84,7 +84,7 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
 4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
    - `frontend`：Node 22、pnpm 12、版本字段检查（同时校验标准版与 TV 版）、i18n 源键与官方包检查（`check-i18n.mjs`，官方包缺词仅作非阻断告警）、语言包静态安全与覆盖率检查（`check-i18n-packs.mjs --no-summary`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`，覆盖 `i18n/`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
    - `rust`：Linux 系统依赖、`cargo fmt -- --check -l`（普通日志提示模式，不发 PR `::warning::` 注解，避免在独立格式化与预算重算 PR 前误阻断历史紧凑排版文件）、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
-   - `smoke`：安装 Chromium，运行 `pnpm test:smoke`（含 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等离线浏览器常驻回归）。
+   - `smoke`：安装 Chromium，以 `matrix.shard`（`1/3`、`2/3`、`3/3`，`fail-fast: false`）并行轮转运行 `pnpm test:smoke --shard "${{ matrix.shard }}"`（覆盖 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等全部离线浏览器常驻回归；本地无参 `pnpm test:smoke` 仍运行全量）。
    - `playback`：优先使用运行器的 FFmpeg 和浏览器；需要安装 FFmpeg 时沿用维护者指定的清华源
      `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`，失败不自动换源。单次工作流并行执行 `core` 与 `extended`
      （覆盖 `seek,legacy,lifecycle,gesture,fullscreen-identity,proxy,portrait-fit,ambient,post-flicker,episode-toast,balance-volume,ios-native,recovery,review`）；
