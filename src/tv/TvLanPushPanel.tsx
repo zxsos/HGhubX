@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type InstalledSourceSummary, type LanPushSession, type TvSyncEnvelope } from "../shared/api/api";
-import { N_, tr } from "../shared/i18n";
+import { formatUserError } from "../shared/api/errorFormat";
+import { N_, tr, trDynamic } from "../shared/i18n";
 import QrCode from "../shared/ui/QrCode";
 
 /** Legacy v1 TV phone-sync i18n keys retained until deprecated pack entries are pruned. */
@@ -50,7 +51,7 @@ export default function TvLanPushPanel({
 
     void api.sourceLanPushStart()
       .then((s) => { if (alive) { setSession(s); setStartError(""); } })
-      .catch((e) => { if (alive) setStartError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("tv.failedToStartLanService")); });
+      .catch((e) => { if (alive) setStartError(formatUserError(e, N_("tv.failedToStartLanService"))); });
 
     const onSyncApplied = (ev: Event) => {
       if (!alive) return;
@@ -67,7 +68,7 @@ export default function TvLanPushPanel({
         typeof env.sync.autoLine === "boolean",
       );
       setSynced({
-        peer: env.peerName || tr("tv.phone"),
+        peer: env.peerName ? trDynamic(env.peerName) : tr("tv.phone"),
         hasSource: Boolean(env.source),
         hasLib,
         hasPrefs,

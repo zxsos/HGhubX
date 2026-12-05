@@ -33,6 +33,7 @@ const PROBE_REASON_KEYS: readonly MessageKey[] = [
   N_("source.streamTooLarge"),
   N_("source.streamUnreachable"),
   N_("source.crossOriginRedirect"),
+  N_("source.probeStreamCrossOrigin"),
 ];
 
 const PROBE_REASON_BY_ZH = new Map<string, MessageKey>(

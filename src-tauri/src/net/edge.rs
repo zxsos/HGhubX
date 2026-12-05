@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
-const ERR_RESPONSE_TOO_LARGE: &str = "媒体文件超出大小上限";
+const ERR_RESPONSE_TOO_LARGE: &str = "media response exceeds size limit";
 
 pub(super) fn retryable_error(error: &str) -> bool {
     if error == "401" || error == ERR_RESPONSE_TOO_LARGE {
@@ -64,7 +64,7 @@ pub(crate) fn edge_redirect_target(
     guest_get: bool,
 ) -> Result<url::Url, String> {
     if !guest_get || !matches!(status, 301..=303) {
-        return Err("重定向已拒绝".into());
+        return Err("NET_REDIRECT_DENIED".into());
     }
     network_policy::redirect_target(current, location)
 }
@@ -106,7 +106,7 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
         async move {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining < Duration::from_secs(2) {
-                return Err("请求超时".to_string());
+                return Err("NET_TIMEOUT".to_string());
             }
             let attempt_timeout = remaining.min(Duration::from_secs(11));
             let using_public_dns = public_dns.load(Ordering::Relaxed);
@@ -155,7 +155,7 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
                     Ok::<(), String>(())
                 })
                 .await
-                .map_err(|_| "请求超时".to_string())??;
+                .map_err(|_| "NET_TIMEOUT".to_string())??;
                 Ok((final_url, ctype, bytes))
             }
             .await;

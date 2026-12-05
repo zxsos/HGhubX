@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime } from "../shared/api/api";
-import { formatSourceImportError } from "../shared/api/errorFormat";
-import { N_, tr, useLocale } from "../shared/i18n";
+import { formatSourceImportError, formatUserError } from "../shared/api/errorFormat";
+import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
 import type { LanHandoffPayload } from "../shared/lan/types";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack } from "../shared/lib/back";
@@ -273,7 +273,7 @@ export default function TvApp(){
       window.dispatchEvent(new Event("hg:source-changed"));
       refreshSourceState();
     }catch(e){
-      setDemoErr(e instanceof Error?e.message:String(e));
+      setDemoErr(formatUserError(e,N_("common.failed")));
     }finally{
       setDemoBusy(false);
     }
@@ -287,7 +287,7 @@ export default function TvApp(){
       window.dispatchEvent(new Event("hg:source-changed"));
       refreshSourceState();
     }catch(e){
-      setDemoErr(e instanceof Error?e.message:String(e));
+      setDemoErr(formatUserError(e,N_("common.failed")));
     }finally{
       setDemoBusy(false);
     }
@@ -394,14 +394,14 @@ export default function TvApp(){
           clearIncomingHandoff();
         }catch(e){
           pendingHandoffRef.current=null;
-          setHandoffErr(e instanceof Error?e.message:String(e));
+          setHandoffErr(formatUserError(e,N_("common.failed")));
         }finally{
           setHandoffBusy(false);
         }
       };
       return <TvModal
         id="tv-lan-handoff-incoming"
-        title={tr("lan.handoffReceived",incomingHandoff.fromName)}
+        title={tr("lan.handoffReceived",trDynamic(incomingHandoff.fromName))}
         compact
         onClose={()=>{if(!handoffBusy){setHandoffErr("");clearIncomingHandoff();}}}
       >

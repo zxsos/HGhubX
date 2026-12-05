@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api, isMobile, type ProxyMode, type ProxyProbe, type ProxyState } from "../../shared/api/api";
+import { classifyApiError } from "../../shared/api/errorFormat";
 import { useToast } from "../../shared/model/store";
 import { IChevR, IEye, IEyeOff, ILink } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
-import { tr, N_, type MessageKey } from "../../shared/i18n";
+import { tr, trDynamic, N_, type MessageKey } from "../../shared/i18n";
 
 const MODES: ProxyMode[] = ["system", "custom", "off"];
 const LABELS: Record<ProxyMode, MessageKey> = { system: N_("network.system"), custom: N_("common.custom"), off: N_("common.direct") };
@@ -13,7 +14,7 @@ const message = (error: unknown, fallback: string) => error instanceof Error ? e
 function summary(state: ProxyState | null, failed: boolean): string {
   if (!state) return failed ? tr("network.failedToReadOpenToRetry") : tr("network.loading");
   if (state.mode === "off") return isMobile ? tr("network.directIgnoresSystemProxy") : tr("network.directIgnoresSystemProxyAndEnvironment");
-  if (state.effective) return `${tr(LABELS[state.mode])} · ${state.effective}`;
+  if (state.effective) return `${tr(LABELS[state.mode])} · ${trDynamic(state.effective)}`;
   return state.mode === "custom" ? tr("network.customProxy") : state.system_proxy || state.env_proxy ? tr("network.systemProxyDetected") : tr("network.systemNoProxyDetected");
 }
 
@@ -161,7 +162,7 @@ export function ProxySettingsOverlay({
       {mode !== "custom" && <p className="text-[13px] text-mut leading-relaxed">{mode === "system" ? (isMobile ? tr("network.usesSystemProxy") : tr("network.usesSystemProxyAndEnvironmentVariables")) : (isMobile ? tr("network.connectsDirectlyIgnoringSystemProxy") : tr("network.connectsDirectlyIgnoringSystemProxyAnd"))}</p>}
       {error && <p id="proxy-form-error" role="alert" className="text-[13px] text-danger break-words">{error}</p>}
       <div role="status" aria-live="polite" className={`text-[13px] break-words ${probe && !probe.ok ? "text-danger" : "text-mut"}`}>
-        {busy === "test" ? tr("network.testingCurrentDraft") : probe ? probe.ok ? tr("network.availableMs", probe.ms) : tr("network.connectionFailed", probe.error || (probe.status ? `HTTP ${probe.status}` : tr("network.pleaseCheckTheAddressAndNetwork"))) : tr("network.testingOnlyProbesTheCurrentDraft")}
+        {busy === "test" ? tr("network.testingCurrentDraft") : probe ? probe.ok ? tr("network.availableMs", probe.ms) : tr("network.connectionFailed", probe.error ? classifyApiError(probe.error).message : (probe.status ? `HTTP ${probe.status}` : tr("network.pleaseCheckTheAddressAndNetwork"))) : tr("network.testingOnlyProbesTheCurrentDraft")}
       </div>
       <div className="flex gap-3">
         <Button variant="secondary" disabled={disabled} onClick={() => { void run("test"); }} className={`${isMobile ? "min-h-12" : "min-h-10"} flex-1 px-3`}>{busy === "test" ? tr("network.testing") : tr("network.testConnection")}</Button>

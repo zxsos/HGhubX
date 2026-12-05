@@ -77,10 +77,10 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
     const CHUNK_DIGITS: usize = 10;
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Base58 输入为空".into());
+        return Err(crate::i18n_err::key("error.subscriptionBase58Empty"));
     }
     if trimmed.len() > MAX_PACKAGE_JSON_BYTES * 2 {
-        return Err("订阅内容超出大小上限".into());
+        return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
     }
     let mut table = [255u8; 128];
     for (idx, &ch) in BASE58_ALPHABET.iter().enumerate() {
@@ -95,7 +95,7 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     if leading_zeros > MAX_PACKAGE_JSON_BYTES {
-        return Err("订阅解码内容超出上限（最大 512 KB）".into());
+        return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
     }
     // Fold up to 10 Base58 digits per pass into little-endian base-2^64 limbs (58^10 < 2^59,
     // so limb * mult + carry < 2^123 < u128::MAX) to avoid O(N²) front-insertions.
@@ -116,7 +116,7 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
         if let Some(&top) = limbs.last() {
             let byte_len = (limbs.len() - 1) * 8 + (8 - (top.leading_zeros() as usize / 8));
             if byte_len + leading_zeros > MAX_PACKAGE_JSON_BYTES {
-                return Err("订阅解码内容超出上限（最大 512 KB）".into());
+                return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
             }
         }
         Ok(())
@@ -126,11 +126,11 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         if b >= 128 {
-            return Err("非有效 Base58 字符".into());
+            return Err(crate::i18n_err::key("error.subscriptionBase58InvalidChar"));
         }
         let digit = table[b as usize];
         if digit == 255 {
-            return Err("非有效 Base58 字符".into());
+            return Err(crate::i18n_err::key("error.subscriptionBase58InvalidChar"));
         }
         chunk_val = chunk_val * 58 + digit as u128;
         chunk_mult *= 58;
@@ -389,17 +389,15 @@ pub(crate) fn parse_subscription(
 
     if items.is_empty() {
         if format == "tvbox_maccms" && skipped_unsupported > 0 && skipped_http == 0 {
-            return Err(
-                "该配置仅包含 TVBox JAR/扩展爬虫源（不支持跨平台沙箱），仅支持标准苹果 CMS（MacCMS）JSON 接口"
-                    .into(),
-            );
+            return Err(crate::i18n_err::key("error.subscriptionTvboxJarOnly"));
         }
         if skipped_http > 0 {
-            return Err(format!(
-                "订阅清单中没有可用的 HTTPS 站点（已跳过 {skipped_http} 个非 HTTPS 站点）"
+            return Err(crate::i18n_err::fmt1(
+                "error.subscriptionNoHttpsSites",
+                skipped_http,
             ));
         }
-        return Err("订阅清单中没有可导入的苹果 CMS（MacCMS）站点".into());
+        return Err(crate::i18n_err::key("error.subscriptionNoMaccmsSites"));
     }
 
     Ok(Some(SubscriptionPreview {
@@ -581,28 +579,41 @@ fn classify_probe_stream(list: &[Value]) -> ProbeStreamCandidate {
     }
 }
 
-// Note: the reason literals returned by `short_probe_error` and `probe_maccms_site`
-// are mapped as i18n dictionary keys in `src/features/settings/SubscriptionPicker.tsx`; keep them in sync.
-fn short_probe_error(err: &str, prefix: &str) -> String {
-    if err.contains("重定向目标不在") {
-        return format!("{prefix}跨域跳转");
+// Note: the semantic keys returned by `short_probe_error` and `probe_maccms_site`
+// are decoded by `trDynamic` in `src/features/settings/SubscriptionPicker.tsx`.
+fn short_probe_error(err: &str, stream: bool) -> String {
+    let pick = |api_key: &str, stream_key: &str| {
+        crate::i18n_err::key(if stream { stream_key } else { api_key })
+    };
+    if err.contains("NET_REDIRECT_CROSS_ORIGIN") || err.contains("重定向目标不在") {
+        return pick("source.crossOriginRedirect", "source.probeStreamCrossOrigin");
     }
-    if err.contains("重定向次数超出上限")
+    if err.contains("NET_REDIRECT_LIMIT")
+        || err.contains("NET_REDIRECT_MISSING_LOCATION")
+        || err.contains("NET_REDIRECT_INVALID")
+        || err.contains("NET_REDIRECT_ABORTED")
+        || err.contains("NET_REDIRECT_DENIED")
+        || err.contains("SEC_POLICY_HTTPS_DOWNGRADE")
+        || err.contains("重定向次数超出上限")
         || err.contains("重定向缺少")
         || err.contains("重定向地址无效")
         || err.contains("禁止 HTTPS 降级重定向")
     {
-        return format!("{prefix}不可达");
+        return pick("source.unreachable", "source.streamUnreachable");
     }
     let lower = err.to_ascii_lowercase();
-    if err.contains("超时") || lower.contains("timeout") || lower.contains("timed out") {
-        format!("{prefix}超时")
-    } else if err.contains("DNS") || lower.contains("dns") {
-        format!("{prefix}DNS 失败")
-    } else if err.contains("响应体超出上限") {
-        format!("{prefix}响应过大")
+    if err.contains("NET_TIMEOUT")
+        || err.contains("超时")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+    {
+        pick("source.timeout", "source.streamTimeout")
+    } else if err.contains("NET_DNS") || err.contains("DNS") || lower.contains("dns") {
+        pick("source.dnsFailed", "source.streamDnsFailed")
+    } else if err.contains("SRC_PARSE_BODY_LIMIT") || err.contains("响应体超出上限") {
+        pick("source.responseTooLarge", "source.streamTooLarge")
     } else {
-        format!("{prefix}不可达")
+        pick("source.unreachable", "source.streamUnreachable")
     }
 }
 
@@ -619,8 +630,8 @@ pub(crate) async fn probe_maccms_site(id: String, api: &str) -> SubscriptionProb
     };
     let parsed = match crate::network_policy::parse_target(api.trim()) {
         Ok(u) if u.scheme() == "https" => u,
-        Ok(_) => return fail("仅支持 HTTPS".into()),
-        Err(_) => return fail("地址无效".into()),
+        Ok(_) => return fail(crate::i18n_err::key("source.httpsOnly")),
+        Err(_) => return fail(crate::i18n_err::key("source.invalidUrl")),
     };
     let origin = parsed.origin().ascii_serialization();
     let detail_url = append_query(api.trim(), "ac=detail&pg=1");
@@ -638,7 +649,7 @@ pub(crate) async fn probe_maccms_site(id: String, api: &str) -> SubscriptionProb
     .await
     {
         Ok(r) => r,
-        Err(e) => return fail(short_probe_error(&e, "")),
+        Err(e) => return fail(short_probe_error(&e, false)),
     };
     let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
     if !(200..300).contains(&status) {
@@ -647,13 +658,13 @@ pub(crate) async fn probe_maccms_site(id: String, api: &str) -> SubscriptionProb
     let text = resp.get("text").and_then(Value::as_str).unwrap_or("");
     let json_val: Value = match serde_json::from_str(text.trim_start_matches('\u{feff}').trim()) {
         Ok(v) => v,
-        Err(_) => return fail("返回格式无效".into()),
+        Err(_) => return fail(crate::i18n_err::key("source.invalidResponse")),
     };
     let Some(list) = json_val.get("list").and_then(Value::as_array) else {
-        return fail("返回格式无效".into());
+        return fail(crate::i18n_err::key("source.invalidResponse"));
     };
     if list.is_empty() {
-        return fail("暂无片源".into());
+        return fail(crate::i18n_err::key("source.noStreams"));
     }
 
     let mut media_headers = HashMap::new();
@@ -672,45 +683,45 @@ pub(crate) async fn probe_maccms_site(id: String, api: &str) -> SubscriptionProb
             .await
             {
                 Ok(r) => r,
-                Err(e) => return fail(short_probe_error(&e, "片源")),
+                Err(e) => return fail(short_probe_error(&e, true)),
             };
             let mstatus = mresp.get("status").and_then(Value::as_u64).unwrap_or(0);
             if mstatus == 403 || mstatus == 451 {
-                return fail(format!("片源受限 ({mstatus})"));
+                return fail(crate::i18n_err::fmt1("source.streamRestricted", mstatus));
             }
             if !(200..300).contains(&mstatus) {
-                return fail(format!("片源异常 ({mstatus})"));
+                return fail(crate::i18n_err::fmt1("source.streamError", mstatus));
             }
             let body = mresp.get("text").and_then(Value::as_str).unwrap_or("");
             if !body.contains("#EXTM3U") && !body.contains("#EXT-X-") {
-                return fail("清单格式无效".into());
+                return fail(crate::i18n_err::key("source.invalidManifest"));
             }
         }
         ProbeStreamCandidate::HttpsMp4(stream_url) => {
             let head = host_http_request("HEAD", &stream_url, &media_headers, None, None, 16 * 1024, 4).await;
             let mstatus = match head {
                 Ok(r) => r.get("status").and_then(Value::as_u64).unwrap_or(0),
-                Err(e) => return fail(short_probe_error(&e, "片源")),
+                Err(e) => return fail(short_probe_error(&e, true)),
             };
             let final_status = if mstatus == 405 {
                 let mut range_headers = media_headers;
                 range_headers.insert("Range".into(), "bytes=0-63".into());
                 match host_http_request("GET", &stream_url, &range_headers, None, None, 16 * 1024, 4).await {
                     Ok(r) => r.get("status").and_then(Value::as_u64).unwrap_or(0),
-                    Err(e) => return fail(short_probe_error(&e, "片源")),
+                    Err(e) => return fail(short_probe_error(&e, true)),
                 }
             } else {
                 mstatus
             };
             if final_status == 403 || final_status == 451 {
-                return fail(format!("片源受限 ({final_status})"));
+                return fail(crate::i18n_err::fmt1("source.streamRestricted", final_status));
             }
             if !(200..300).contains(&final_status) {
-                return fail(format!("片源异常 ({final_status})"));
+                return fail(crate::i18n_err::fmt1("source.streamError", final_status));
             }
         }
-        ProbeStreamCandidate::InsecureOnly => return fail("片源非 HTTPS".into()),
-        ProbeStreamCandidate::None => return fail("无直链片源".into()),
+        ProbeStreamCandidate::InsecureOnly => return fail(crate::i18n_err::key("source.streamNotHttps")),
+        ProbeStreamCandidate::None => return fail(crate::i18n_err::key("source.noDirectStream")),
     }
 
     SubscriptionProbeResult {
@@ -756,18 +767,18 @@ function fetchJson(params, timeoutMs) {
     timeoutMs: timeoutMs || 10000,
   });
   if (!res || !res.ok) {
-    throw new Error("接口请求失败（HTTP " + (res ? res.status : 0) + "）");
+    throw new Error("HTTP " + (res ? res.status : 0));
   }
   const clean = String(res.text || "").replace(/^\uFEFF/, "").trim();
-  if (!clean) throw new Error("接口返回空响应");
+  if (!clean) throw new Error("SRC_PARSE: empty response");
   if (clean.charAt(0) === "<") {
-    throw new Error("接口返回网页而非 JSON（可能触发风控或站点异常）");
+    throw new Error("SRC_PARSE: html instead of json");
   }
   let parsed;
   try {
     parsed = JSON.parse(clean);
   } catch (e) {
-    throw new Error("接口返回内容不是有效 JSON");
+    throw new Error("SRC_PARSE: invalid json");
   }
   if (
     parsed &&
@@ -779,7 +790,7 @@ function fetchJson(params, timeoutMs) {
     !Array.isArray(parsed.class)
   ) {
     const msg = String(parsed.msg || "").trim();
-    throw new Error(msg || ("接口返回错误码：" + parsed.code));
+    throw new Error(msg || ('@@i18n:["error.maccmsApiError",' + JSON.stringify(String(parsed.code)) + ']'));
   }
   return parsed;
 }
@@ -844,7 +855,7 @@ function parseEpisodes(v) {
   }
   return best.map((item, idx) => ({
     ep_num: idx + 1,
-    title: item.label || "第 " + (idx + 1) + " 集",
+    title: item.label || "",
     duration: 0,
     status: 1,
     url: item.url,
@@ -877,7 +888,7 @@ function mapVideoCard(v) {
     /完结|全\d|HD|BD|TC|正片|1080|4K/i.test(remarks);
   return {
     id,
-    title: String(v.vod_name || "").trim() || ("视频 " + id),
+    title: String(v.vod_name || "").trim() || ("#" + id),
     cover: normalizeUrl(v.vod_pic),
     description: stripHtml(v.vod_blurb || v.vod_content),
     tags: buildTags(v),
@@ -984,7 +995,7 @@ module.exports = {
     const data = fetchJson({ ac: "detail", ids: id });
     const rawList = Array.isArray(data && data.list) ? data.list : [];
     const v = rawList[0];
-    if (!v) throw new Error("未找到该视频详情");
+    if (!v) throw new Error("error.maccmsVideoNotFound");
     const card = mapVideoCard(v);
     const eps = parseEpisodes(v);
     writeEpCache(card.id, card.title, eps);
@@ -1013,24 +1024,24 @@ module.exports = {
         id: String(id),
         ep: epNum,
         duration: 0,
-        title: (cached.title ? cached.title + " · " : "") + hit.title,
+        title: cached.title && hit.title ? cached.title + " · " + hit.title : (cached.title || hit.title || ("EP " + epNum)),
         video_url: hit.url,
       };
     }
     const data = fetchJson({ ac: "detail", ids: id });
     const rawList = Array.isArray(data && data.list) ? data.list : [];
     const v = rawList[0];
-    if (!v) throw new Error("未找到播放地址");
+    if (!v) throw new Error("error.maccmsPlayUrlNotFound");
     const title = String(v.vod_name || "").trim();
     const eps = parseEpisodes(v);
     writeEpCache(Number(v.vod_id) || Number(id), title, eps);
     const chosen = eps[epNum - 1] || eps[0];
-    if (!chosen || !chosen.url) throw new Error("当前视频暂无可用直链播放地址");
+    if (!chosen || !chosen.url) throw new Error("error.maccmsNoDirectPlayUrl");
     return {
       id: String(id),
       ep: epNum,
       duration: 0,
-      title: (title ? title + " · " : "") + chosen.title,
+      title: title && chosen.title ? title + " · " + chosen.title : (title || chosen.title || ("EP " + epNum)),
       video_url: chosen.url,
     };
   },
@@ -1038,9 +1049,10 @@ module.exports = {
 "##;
 
 pub(crate) fn render_maccms_adapter_code(api_url: &str, origin: &str) -> Result<String, String> {
-    let api_lit = serde_json::to_string(api_url).map_err(|e| format!("序列化接口地址失败：{e}"))?;
-    let origin_lit =
-        serde_json::to_string(origin).map_err(|e| format!("序列化来源地址失败：{e}"))?;
+    let api_lit = serde_json::to_string(api_url)
+        .map_err(|e| crate::i18n_err::fmt1("error.subscriptionSerializeFailed", e))?;
+    let origin_lit = serde_json::to_string(origin)
+        .map_err(|e| crate::i18n_err::fmt1("error.subscriptionSerializeFailed", e))?;
     Ok(format!(
         "// Generic MacCMS v10 JSON adapter\nconst API_URL = {api_lit};\nconst API_ORIGIN = {origin_lit};\n{MACCMS_ADAPTER_BODY_JS}"
     ))
@@ -1052,12 +1064,15 @@ pub(crate) fn build_maccms_package(
 ) -> Result<SourcePackage, String> {
     let parsed = crate::network_policy::parse_target(site.api.trim())?;
     if parsed.scheme() != "https" {
-        return Err(format!("站点必须使用 https:// 地址：{}", site.api));
+        return Err(crate::i18n_err::fmt1(
+            "error.subscriptionSiteHttpsOnly",
+            &site.api,
+        ));
     }
     let canonical = canonical_api_url(&parsed);
     let host = parsed
         .host_str()
-        .ok_or_else(|| "站点缺少主机名".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.subscriptionSiteMissingHost"))?;
     let origin = parsed.origin().ascii_serialization();
     let mut used = HashSet::new();
     let id = match site.id.as_deref().map(str::trim).filter(|s| is_safe_id(s)) {
@@ -1206,7 +1221,7 @@ mod tests {
         })
         .to_string();
         let err = parse_subscription(&jar_only, &HashSet::new()).unwrap_err();
-        assert!(err.contains("JAR"), "unexpected error: {err}");
+        assert_eq!(err, "error.subscriptionTvboxJarOnly");
 
         let mixed = json!({
             "sites": [
@@ -1338,14 +1353,30 @@ mod tests {
     #[test]
     fn short_probe_error_prioritizes_redirect_whitelist_and_loop_errors() {
         assert_eq!(
-            short_probe_error("重定向目标不在 manifest.network 白名单内：https://dns.timeout.example", ""),
-            "跨域跳转"
+            short_probe_error("NET_REDIRECT_CROSS_ORIGIN:dns.timeout.example", false),
+            "source.crossOriginRedirect"
         );
-        assert_eq!(short_probe_error("重定向次数超出上限", ""), "不可达");
-        assert_eq!(short_probe_error("重定向次数超出上限", "片源"), "片源不可达");
-        assert_eq!(short_probe_error("响应体超出上限（1024 KB）", ""), "响应过大");
-        assert_eq!(short_probe_error("响应体超出上限（256 KB）", "片源"), "片源响应过大");
-        assert_eq!(short_probe_error("请求超时", ""), "超时");
-        assert_eq!(short_probe_error("DNS 解析失败", ""), "DNS 失败");
+        assert_eq!(
+            short_probe_error("NET_REDIRECT_CROSS_ORIGIN:cdn.example", true),
+            "source.probeStreamCrossOrigin"
+        );
+        assert_eq!(
+            short_probe_error("NET_REDIRECT_LIMIT", false),
+            "source.unreachable"
+        );
+        assert_eq!(
+            short_probe_error("NET_REDIRECT_LIMIT", true),
+            "source.streamUnreachable"
+        );
+        assert_eq!(
+            short_probe_error("SRC_PARSE_BODY_LIMIT:1024", false),
+            "source.responseTooLarge"
+        );
+        assert_eq!(
+            short_probe_error("SRC_PARSE_BODY_LIMIT:256", true),
+            "source.streamTooLarge"
+        );
+        assert_eq!(short_probe_error("NET_TIMEOUT", false), "source.timeout");
+        assert_eq!(short_probe_error("NET_DNS_FAILED", false), "source.dnsFailed");
     }
 }

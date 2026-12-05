@@ -28,7 +28,7 @@ pub async fn i18n_list_installed(
     let root = store::resolve_root(&app)?;
     tokio::task::spawn_blocking(move || store::list_installed(&root))
         .await
-        .map_err(|_| "读取已安装语言包失败".to_string())?
+        .map_err(|_| crate::i18n_err::key("error.i18nReadInstalledFailed"))?
 }
 
 #[tauri::command]
@@ -39,7 +39,7 @@ pub async fn i18n_read_pack(
     let root = store::resolve_root(&app)?;
     tokio::task::spawn_blocking(move || store::read_pack(&root, &locale))
         .await
-        .map_err(|_| "读取语言包失败".to_string())?
+        .map_err(|_| crate::i18n_err::key("i18n.loadFailed"))?
 }
 
 #[tauri::command]
@@ -50,5 +50,5 @@ pub async fn i18n_remove_pack(
     let root = store::resolve_root(&app)?;
     tokio::task::spawn_blocking(move || store::remove_pack(&root, &locale))
         .await
-        .map_err(|_| "卸载语言包失败".to_string())?
+        .map_err(|_| crate::i18n_err::key("error.i18nRemoveFailed"))?
 }

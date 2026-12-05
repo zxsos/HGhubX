@@ -140,8 +140,8 @@ async fn terminal_errors_do_not_retry_but_transient_failures_can_recover() {
         "HTTP 404 Not Found: <html>nginx</html>",
         "HTTP 403 Forbidden",
         "401",
-        "禁止访问内网",
-        "重定向次数超过限制",
+        "SEC_POLICY_PRIVATE_ADDR",
+        "NET_REDIRECT_LIMIT",
     ] {
         let calls = AtomicUsize::new(0);
         assert!(with_retry(true, || async {
@@ -152,7 +152,7 @@ async fn terminal_errors_do_not_retry_but_transient_failures_can_recover() {
         .is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1, "{error}");
     }
-    for error in ["HTTP 503 Service Unavailable", "请求超时"] {
+    for error in ["HTTP 503 Service Unavailable", "NET_TIMEOUT"] {
         let calls = AtomicUsize::new(0);
         let value = with_retry(true, || {
             let attempt = calls.fetch_add(1, Ordering::SeqCst);
@@ -236,7 +236,7 @@ fn proxy_credentials_and_query_are_redacted() {
         "socks5://[::1]:1080"
     );
     for raw in ["alice:secret@127.0.0.1:7897", "file:///secret/path?token=1", "mailto:alice@example.com", "not a url secret", ""] {
-        assert_eq!(redact_proxy(raw), "[已配置，原始值已隐藏]");
+        assert_eq!(redact_proxy(raw), "network.proxyConfiguredRedacted");
     }
 }
 
@@ -327,5 +327,5 @@ async fn private_get_is_rejected_before_network() {
     )
     .await
     .unwrap_err();
-    assert!(err.contains("禁止访问"));
+    assert_eq!(err, "SEC_POLICY_PRIVATE_ADDR");
 }

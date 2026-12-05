@@ -408,7 +408,8 @@ pub(crate) fn detect_lan_ipv4() -> String {
 }
 
 pub(crate) fn encode_v2_beacon(packet: &LanBeaconPacket) -> Result<Vec<u8>, String> {
-    let json = serde_json::to_vec(packet).map_err(|_| "编码局域网广播包失败".to_string())?;
+    let json = serde_json::to_vec(packet)
+        .map_err(|_| crate::i18n_err::key("error.lanBeaconEncodeFailed"))?;
     let mut out = Vec::with_capacity(DISCOVERY_V2_PREFIX.len() + json.len());
     out.extend_from_slice(DISCOVERY_V2_PREFIX);
     out.extend_from_slice(&json);
@@ -443,7 +444,12 @@ pub(crate) fn bind_udp_discovery_socket(preferred_port: u16) -> Result<TokioUdpS
             return Ok(sock);
         }
     }
-    try_bind(0).map_err(|e| format!("绑定局域网发现端口失败：{}", crate::net::redact_error_proxy_auth(&e.to_string())))
+    try_bind(0).map_err(|e| {
+        crate::i18n_err::fmt1(
+            "error.lanDiscoverFailed",
+            crate::net::redact_error_proxy_auth(&e.to_string()),
+        )
+    })
 }
 
 /// Checks whether a socket error indicates OS local-network permission denial (Apple macOS 15+ / iOS).
@@ -453,11 +459,11 @@ pub(crate) fn classify_local_network_error(err: &std::io::Error) -> Option<Strin
         || matches!(raw, Some(1 | 13 | 65)); // EPERM(1), EACCES(13), EHOSTUNREACH(65 on Darwin)
     if denied {
         #[cfg(target_os = "macos")]
-        return Some("系统已阻止本地网络访问，请在「系统设置 → 隐私与安全性 → 本地网络」中允许 HGhubX".into());
+        return Some(crate::i18n_err::key("error.lanLocalNetworkDeniedMac"));
         #[cfg(target_os = "ios")]
-        return Some("系统已阻止本地网络访问，请在「设置 → 隐私与安全性 → 本地网络」中允许 HGhubX".into());
+        return Some(crate::i18n_err::key("error.lanLocalNetworkDeniedIos"));
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        return Some("本地网络访问受限，请检查系统防火墙或局域网权限".into());
+        return Some(crate::i18n_err::key("error.lanLocalNetworkDeniedOther"));
     }
     None
 }

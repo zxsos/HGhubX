@@ -3,13 +3,13 @@ import {
   api, isMobile,
   type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
-import { formatSourceImportError } from "../../shared/api/errorFormat";
+import { formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import ProjectFeedbackButton from "../../shared/ui/ProjectFeedbackButton";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { ILink, IScan, ISettings, Logo } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { formatI18nList, formatNamedError, N_, tr } from "../../shared/i18n";
 import { pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson } from "../../shared/lib/demoSource";
 
@@ -78,7 +78,11 @@ export default function SourceOnboarding({
       if (!res.imported.length) {
         // 全部失败：留在订阅清单并展示失败原因，便于调整勾选后重试。
         setError(res.failed.length > 0
-          ? tr("app.sitesFailedToImport", res.failed.length, res.failed.map((f) => `${f.name}（${f.error}）`).join("；"))
+          ? tr(
+              "app.sitesFailedToImport",
+              res.failed.length,
+              formatI18nList(res.failed.map((f) => formatNamedError(f.name, formatSourceImportError(f.error).message))),
+            )
           : tr("common.failed"));
         return;
       }
@@ -92,7 +96,7 @@ export default function SourceOnboarding({
       );
       notify();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
+      setError(formatUserError(e, N_("common.failed")));
     } finally {
       setBusy(false);
     }
@@ -137,7 +141,7 @@ export default function SourceOnboarding({
       toast(tr("source.enabled", name), "ok");
       notify();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatUserError(e, N_("common.failed")));
     } finally {
       setBusy(false);
     }
@@ -153,7 +157,7 @@ export default function SourceOnboarding({
       toast(tr("source.offlineDemoSourceEnabled"), "ok");
       notify();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
+      setError(formatUserError(e, N_("common.failed")));
     } finally {
       setBusy(false);
     }

@@ -379,7 +379,7 @@ fn current_debug_file_limit() -> Option<u64> {
 fn format_utc(at: OffsetDateTime) -> Result<String, String> {
     at.to_offset(UtcOffset::UTC)
         .format(&Rfc3339)
-        .map_err(|_| "日志时间格式错误".to_string())
+        .map_err(|_| crate::i18n_err::key("error.logTimestampFormatInvalid"))
 }
 
 pub(crate) fn utc_timestamp() -> Result<String, String> {
@@ -408,8 +408,8 @@ pub(crate) fn read_tail_window(
     path: &Path,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, u64, bool), String> {
-    let mut file = File::open(path).map_err(|_| "无法读取日志")?;
-    let total = file.metadata().map_err(|_| "无法读取日志")?.len();
+    let mut file = File::open(path).map_err(|_| "error.logReadFailed")?;
+    let total = file.metadata().map_err(|_| "error.logReadFailed")?.len();
     if max_bytes == 0 || total == 0 {
         return Ok((Vec::new(), total, total > 0));
     }
@@ -417,12 +417,12 @@ pub(crate) fn read_tail_window(
     let truncated = total > take as u64;
     if truncated {
         file.seek(SeekFrom::End(-(take as i64)))
-            .map_err(|_| "无法读取日志")?;
+            .map_err(|_| "error.logReadFailed")?;
     }
     let mut buf = Vec::with_capacity(take);
     file.take(take as u64)
         .read_to_end(&mut buf)
-        .map_err(|_| "无法读取日志")?;
+        .map_err(|_| "error.logReadFailed")?;
     if truncated {
         // Drop any partial leading line cut in half by the seek offset.
         if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
@@ -436,10 +436,10 @@ pub(crate) fn read_tail_window(
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("log.trim.tmp");
-    fs::write(&tmp, bytes).map_err(|_| "无法裁剪日志文件")?;
+    fs::write(&tmp, bytes).map_err(|_| "error.logTrimFailed")?;
     fs::rename(&tmp, path).map_err(|_| {
         let _ = fs::remove_file(&tmp);
-        "无法保存裁剪后的日志文件".to_string()
+        "error.logSaveTrimmedFailed".to_string()
     })
 }
 
@@ -471,13 +471,13 @@ pub(crate) fn trim_rotated_pair(
 
         if prev_slice.is_empty() {
             if prev_path.exists() {
-                fs::remove_file(&prev_path).map_err(|_| "无法清理旧日志")?;
+                fs::remove_file(&prev_path).map_err(|_| "error.logClearOldFailed")?;
             }
         } else {
             write_atomic(&prev_path, prev_slice)?;
         }
         if curr_slice.is_empty() {
-            fs::remove_file(&curr_path).map_err(|_| "无法裁剪日志文件")?;
+            fs::remove_file(&curr_path).map_err(|_| "error.logTrimFailed")?;
         } else {
             write_atomic(&curr_path, curr_slice)?;
         }
@@ -489,7 +489,7 @@ pub(crate) fn trim_rotated_pair(
         let start = newline_aligned_tail_start(&buf, limit);
         let slice = &buf[start..];
         if slice.is_empty() {
-            fs::remove_file(&prev_path).map_err(|_| "无法清理旧日志")?;
+            fs::remove_file(&prev_path).map_err(|_| "error.logClearOldFailed")?;
         } else {
             write_atomic(&prev_path, slice)?;
         }
@@ -521,7 +521,7 @@ fn bound_record(record: &str, max_bytes: usize) -> String {
 
 fn append_debug_with_limit(dir: &Path, message: &str, limit: Option<u64>) -> Result<(), String> {
     let _writer = lock_debug_writer();
-    fs::create_dir_all(dir).map_err(|_| "无法创建日志目录")?;
+    fs::create_dir_all(dir).map_err(|_| "error.logCreateDirFailed")?;
     let at = utc_timestamp()?;
     let prefix = format!("[{at}] [pid={}] ", std::process::id());
     let mut record = String::new();
@@ -542,10 +542,10 @@ fn append_debug_with_limit(dir: &Path, message: &str, limit: Option<u64>) -> Res
         if current_len > 0 && current_len.saturating_add(record.len() as u64) > max_bytes {
             let previous = dir.join("debug.previous.log");
             if previous.exists() {
-                fs::remove_file(&previous).map_err(|_| "无法轮转调试日志")?;
+                fs::remove_file(&previous).map_err(|_| "error.debugLogRotateFailed")?;
             }
             if path.exists() {
-                fs::rename(&path, previous).map_err(|_| "无法轮转调试日志")?;
+                fs::rename(&path, previous).map_err(|_| "error.debugLogRotateFailed")?;
             }
         }
         bound_record(&record, usize::try_from(max_bytes).unwrap_or(usize::MAX))
@@ -558,7 +558,7 @@ fn append_debug_with_limit(dir: &Path, message: &str, limit: Option<u64>) -> Res
         .append(true)
         .open(path)
         .and_then(|mut f| f.write_all(to_write.as_bytes()))
-        .map_err(|_| "无法写入调试日志".to_string())
+        .map_err(|_| "error.debugLogWriteFailed".to_string())
 }
 
 pub(crate) fn append_debug(dir: &Path, message: &str) -> Result<(), String> {
@@ -577,7 +577,7 @@ pub(crate) fn clear_debug_files(dir: &Path) -> Result<u64, String> {
         let path = dir.join(name);
         if path.exists() {
             let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            fs::remove_file(&path).map_err(|_| "无法清理调试日志")?;
+            fs::remove_file(&path).map_err(|_| "error.debugLogClearFailed")?;
             freed = freed.saturating_add(len);
         }
     }

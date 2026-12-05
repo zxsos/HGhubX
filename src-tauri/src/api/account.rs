@@ -12,7 +12,7 @@ fn normalize_account(value: Value, origin: &str) -> Result<Value, String> {
         if let Some(field) = source.get(key) { user[key] = field.clone(); }
     }
     if !user.get("id").and_then(Value::as_i64).is_some_and(|id| id > 0) {
-        return Err("账号资料响应无效，请重新登录".into());
+        return Err("error.accountProfileInvalid".into());
     }
     let interactions = value.get("interactions").or_else(|| user.get("interactions")).cloned();
     if let Some(ref interactions) = interactions { user["interactions"] = interactions.clone(); }
@@ -22,8 +22,8 @@ fn normalize_account(value: Value, origin: &str) -> Result<Value, String> {
 }
 
 fn normalize_account_history(value: Value) -> Result<Value, String> {
-    let items = value.get("items").and_then(Value::as_array).ok_or("观看历史响应无效")?;
-    let pagination = value.get("pagination").filter(|v| v.is_object()).ok_or("观看历史分页信息无效")?;
+    let items = value.get("items").and_then(Value::as_array).ok_or("error.accountHistoryInvalid")?;
+    let pagination = value.get("pagination").filter(|v| v.is_object()).ok_or("error.accountHistoryPaginationInvalid")?;
     let items: Vec<Value> = items.iter().filter_map(|item| {
         if item.get("target_type").and_then(Value::as_str) != Some("video") { return None; }
         let id = item.get("id")?.as_i64()?;
@@ -34,7 +34,7 @@ fn normalize_account_history(value: Value) -> Result<Value, String> {
             "updated_at": item.get("updated_at").and_then(Value::as_str).unwrap_or("")}))
     }).collect();
     for field in ["page", "pages", "size", "total"] {
-        if pagination.get(field).and_then(Value::as_u64).is_none() { return Err("观看历史分页信息无效".into()); }
+        if pagination.get(field).and_then(Value::as_u64).is_none() { return Err("error.accountHistoryPaginationInvalid".into()); }
     }
     Ok(json!({"items": items, "pagination": pagination}))
 }
@@ -58,14 +58,14 @@ pub async fn api_login(
             crate::session::verify_relogin_origins(saved, expected).await?;
             (session.origin, session.revision)
         }
-        _ => return Err("自动重新登录缺少账号或线路信息".into()),
+        _ => return Err("error.accountReloginMissingScope".into()),
     };
     let payload = crate::source::auth::build_active_auth_payload("login", &username, &password, None, fields, challenges)?;
     let data = crate::source::invoke_active("login", payload, None, Some(origin.clone())).await?;
     if base() != origin {
-        return Err("登录期间线路已变化，请重新登录".into());
+        return Err("error.accountLoginLineChanged".into());
     }
-    let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "登录返回缺少 token".to_string())?.to_string();
+    let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "error.accountLoginMissingToken".to_string())?.to_string();
     let account = normalize_account(data, &origin)?;
     state.session.commit_login(revision, &origin, expected_user_id, token, account["user"].clone())?;
     Ok(account)
@@ -84,14 +84,14 @@ pub async fn api_register(
     let revision = state.session.revision();
     let payload = crate::source::auth::build_active_auth_payload("register", &username, &password, Some(&email), fields, challenges)?;
     let data = crate::source::invoke_active("register", payload, None, Some(origin.clone())).await?;
-    let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "注册返回缺少 token".to_string())?.to_string();
+    let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "error.accountRegisterMissingToken".to_string())?.to_string();
     let account = normalize_account(data, &origin)?;
     let user = account["user"].clone();
     if base() != origin {
-        return Err("注册期间线路已变化，请重新登录".into());
+        return Err("error.accountRegisterLineChanged".into());
     }
     if !state.session.set_if_revision(revision, &origin, token, user) {
-        return Err("注册期间账号状态已变化，请重试".into());
+        return Err("error.accountRegisterStateChanged".into());
     }
     Ok(account)
 }
@@ -107,7 +107,7 @@ pub async fn api_logout(state: State<'_, Api>, expected_user_id: Option<i64>, ex
     )
     .await;
     if !state.session.clear_if_current(&session) {
-        return Err("账号已变化，请重试".into());
+        return Err("error.accountStateChanged".into());
     }
     Ok(json!({ "ok": true }))
 }
@@ -124,10 +124,10 @@ pub async fn api_me(state: State<'_, Api>, expected_user_id: Option<i64>, expect
     .await?;
     let account = normalize_account(me, &session.origin)?;
     if base() != session.origin {
-        return Err("读取账号期间线路已变化".into());
+        return Err("error.accountReadLineChanged".into());
     }
     if !state.session.update_user_if_current(&session, account["user"].clone()) {
-        return Err("读取账号期间登录状态已变化".into());
+        return Err("error.accountReadSessionChanged".into());
     }
     Ok(account)
 }
@@ -147,7 +147,7 @@ pub async fn api_account_history(state: State<'_, Api>, expected_user_id: i64, e
 
 #[tauri::command]
 pub async fn api_account_history_record(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, video_id: i64, ep: u32) -> Result<Value, String> {
-    if video_id <= 0 || ep == 0 { return Err("观看记录参数无效".into()); }
+    if video_id <= 0 || ep == 0 { return Err("error.accountHistoryParamsInvalid".into()); }
     state
         .account_source_call(
             "accountHistoryRecord",
@@ -160,7 +160,7 @@ pub async fn api_account_history_record(state: State<'_, Api>, expected_user_id:
 
 #[tauri::command]
 pub async fn api_account_history_delete(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, ids: Vec<i64>) -> Result<Value, String> {
-    if ids.is_empty() || ids.len() > 200 || ids.iter().any(|id| *id <= 0) { return Err("观看记录参数无效".into()); }
+    if ids.is_empty() || ids.len() > 200 || ids.iter().any(|id| *id <= 0) { return Err("error.accountHistoryParamsInvalid".into()); }
     state
         .account_source_call(
             "accountHistoryDelete",

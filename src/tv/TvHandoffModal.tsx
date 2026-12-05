@@ -93,7 +93,7 @@ export default function TvHandoffModal({ payload, onClose, onSent }: TvHandoffMo
         setError(tr("common.failed"));
         return;
       }
-      onSent?.(peer.name, res.sourceInstalled);
+      onSent?.(trDynamic(peer.name), res.sourceInstalled);
       onClose();
     } catch (e) {
       setError(cleanError(e));
@@ -165,7 +165,7 @@ export default function TvHandoffModal({ payload, onClose, onSent }: TvHandoffMo
                       <DeviceGlyph kind={peer.kind} />
                     </span>
                     <span className="tv-lan-peer-copy">
-                      <strong>{peer.name}</strong>
+                      <strong>{trDynamic(peer.name)}</strong>
                       <small>{[deviceKindLabel(peer.kind), peer.ip].filter(Boolean).join(" · ")}</small>
                     </span>
                   </span>

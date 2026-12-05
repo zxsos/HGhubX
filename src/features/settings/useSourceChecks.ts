@@ -39,7 +39,7 @@ function readChecks() {
       const reason = typeof entry.reason === "string" && entry.reason.trim().length > 0 && entry.reason.length <= 200
         ? entry.reason.trim()
         : undefined;
-      const reasonCode = typeof entry.reasonCode === "string" && entry.reasonCode.trim().length > 0 && entry.reasonCode.length <= 40
+      const reasonCode = typeof entry.reasonCode === "string" && entry.reasonCode.trim().length > 0 && entry.reasonCode.length <= 96
         ? entry.reasonCode.trim()
         : undefined;
       checks.set(id, { version: entry.version, installedAt: entry.installedAt, checkedAt: entry.checkedAt,

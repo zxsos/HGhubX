@@ -1,14 +1,17 @@
 import type { Detail, PlayInfo, Post } from "../../shared/api/types";
 import { tr } from "../../shared/i18n";
-import type { TvContent } from "../model";
+import { needsLibraryMetadata, type TvContent } from "../model";
 
 export type TvPart = { id: string; label: string; duration?: number };
 export type TvStreams = { main: string; hevc?: string };
 
 export function detailContent(base: TvContent, value: Detail | Post): TvContent {
   const coverFallbacks = value.cover_fallbacks?.length ? value.cover_fallbacks : base.coverFallbacks;
+  const incomingTitle = typeof value.title === "string" ? value.title.trim() : "";
+  const missingBase = needsLibraryMetadata(base);
+  const title = incomingTitle || (missingBase ? "" : base.title);
   return {
-    kind: base.kind, id: base.id, title: value.title || base.title, metadataState: "ready",
+    kind: base.kind, id: base.id, title, metadataState: incomingTitle ? "ready" : (missingBase ? "missing" : "ready"),
     cover: value.cover || base.cover, ...(coverFallbacks?.length ? { coverFallbacks } : {}),
     tags: Array.isArray(value.tags) ? value.tags : [],
     description: base.kind === "video" ? (value as Detail).description : (value as Post).desc,

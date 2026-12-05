@@ -522,7 +522,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           </div>
         </Sheet>
       )}
-      <TagBlockMenu open={tagMenu && active} tags={currentPost?.tags || []} onClose={() => setTagMenu(false)} onSettings={() => push({ kind: "settings", section: "内容偏好" })} />
+      <TagBlockMenu open={tagMenu && active} tags={currentPost?.tags || []} onClose={() => setTagMenu(false)} onSettings={() => push({ kind: "settings", section: "content" })} />
       {handoffOpen && activeSource && currentPost && (
         <Suspense fallback={null}>
           <LanHandoffModal

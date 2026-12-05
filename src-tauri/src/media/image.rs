@@ -104,17 +104,17 @@ async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::Reque
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
-    let _permit = IMG_FETCH_SEM.acquire().await.map_err(|_| "图片请求通道已关闭".to_string())?;
+    let _permit = IMG_FETCH_SEM.acquire().await.map_err(|_| "image fetch semaphore closed".to_string())?;
     let (_, bytes) = fetch_bytes(url).await?;
-    let plain = if bytes.is_empty() { return Err("封面内容为空".into()); } else if image_kind(&bytes).is_some() {
+    let plain = if bytes.is_empty() { return Err("empty cover image body".into()); } else if image_kind(&bytes).is_some() {
         bytes
     } else if let Some((key, iv)) = crate::source::active_image_decrypt() {
         tokio::task::spawn_blocking(move || aes_cbc_decrypt(bytes, &key, &iv).map(strip_padding))
-            .await.ok().flatten().ok_or_else(|| "封面解密失败".to_string())?
+            .await.ok().flatten().ok_or_else(|| "cover image decryption failed".to_string())?
     } else {
-        return Err("封面格式无效（当前视频源未声明加密封面参数）".into());
+        return Err("invalid cover image format (active source declares no imageDecrypt config)".into());
     };
-    let kind = image_kind(&plain).ok_or_else(|| "封面格式无效".to_string())?.to_string();
+    let kind = image_kind(&plain).ok_or_else(|| "invalid cover image format".to_string())?.to_string();
     let arc = Arc::new(plain);
     let mut cache = super::lock(&IMG_CACHE);
     // 清缓存或切换配置代次后，旧下载可完成当前显示，但不再把结果写回新一代缓存。

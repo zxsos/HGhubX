@@ -67,10 +67,10 @@ fn is_valid_bcp47(tag: &str) -> bool {
 
 pub(crate) fn validate_locale(raw: &str) -> Result<String, String> {
     if raw != raw.trim() || !is_valid_bcp47(raw) {
-        return Err("无效的语言标识".into());
+        return Err(crate::i18n_err::key("error.i18nInvalidLocale"));
     }
     if raw.eq_ignore_ascii_case("zh-cn") {
-        return Err("简体中文为内置基准语言，无需下载或移除".into());
+        return Err(crate::i18n_err::key("error.i18nBuiltinBaseLocale"));
     }
     Ok(raw.to_string())
 }
@@ -92,7 +92,7 @@ pub(crate) fn validate_sha256_hex(raw: &str) -> Result<String, String> {
     if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(trimmed.to_ascii_lowercase())
     } else {
-        Err("语言包校验摘要格式无效".into())
+        Err(crate::i18n_err::key("error.i18nInvalidDigest"))
     }
 }
 
@@ -117,7 +117,7 @@ fn is_valid_semantic_key(key: &str) -> bool {
 
 pub(crate) fn validate_asset_name(asset: &str, locale: &str, sha256: &str) -> Result<(), String> {
     if sha256.len() < 8 {
-        return Err("语言包校验摘要无效".into());
+        return Err(crate::i18n_err::key("error.i18nInvalidDigest"));
     }
     let expected = format!("{locale}.v2.{}.json", &sha256[..8]);
     if asset != expected
@@ -125,7 +125,7 @@ pub(crate) fn validate_asset_name(asset: &str, locale: &str, sha256: &str) -> Re
         || asset.contains('\\')
         || asset.contains("..")
     {
-        return Err("语言包资产文件名不受信任".into());
+        return Err(crate::i18n_err::key("error.i18nUntrustedAssetName"));
     }
     Ok(())
 }
@@ -136,34 +136,34 @@ pub(crate) fn validate_pack_bytes(
     expected_sha256: Option<&str>,
 ) -> Result<(ParsedPack, String), String> {
     if bytes.is_empty() || bytes.len() > MAX_PACK_BYTES {
-        return Err("语言包体积超出安全限制".into());
+        return Err(crate::i18n_err::key("error.i18nPackSizeExceeded"));
     }
     if bytes.starts_with(b"\xEF\xBB\xBF") {
-        return Err("语言包不得包含 UTF-8 BOM".into());
+        return Err(crate::i18n_err::key("error.i18nPackHasBom"));
     }
     let actual_sha = verify::sha256_hex(bytes);
     if let Some(expected) = expected_sha256 {
         let normalized = validate_sha256_hex(expected)?;
         if actual_sha != normalized {
-            return Err("语言包完整性校验失败（SHA-256 不匹配）".into());
+            return Err(crate::i18n_err::key("error.i18nPackShaMismatch"));
         }
     }
-    let pack: ParsedPack =
-        serde_json::from_slice(bytes).map_err(|_| "语言包 JSON 格式无效".to_string())?;
+    let pack: ParsedPack = serde_json::from_slice(bytes)
+        .map_err(|_| crate::i18n_err::key("error.i18nPackInvalidJson"))?;
     if pack.schema_version != PACK_SCHEMA_VERSION {
-        return Err("不支持的语言包格式版本".into());
+        return Err(crate::i18n_err::key("error.i18nPackUnsupportedVersion"));
     }
     if pack.locale != expected_locale {
-        return Err("语言包标识与请求语言不一致".into());
+        return Err(crate::i18n_err::key("error.i18nPackLocaleMismatch"));
     }
     if pack.dir != "ltr" {
-        return Err("当前版本暂不支持该文字排版方向".into());
+        return Err(crate::i18n_err::key("error.i18nPackUnsupportedDir"));
     }
     if !validate_semver(&pack.pack_version) {
-        return Err("语言包版本号格式无效".into());
+        return Err(crate::i18n_err::key("error.i18nPackInvalidVersion"));
     }
     if !is_valid_bcp47(&pack.html_lang) {
-        return Err("语言包 htmlLang 格式无效".into());
+        return Err(crate::i18n_err::fmt1("error.i18nPackInvalidField", "htmlLang"));
     }
     for (label, value) in [
         ("name", pack.name.as_str()),
@@ -172,7 +172,7 @@ pub(crate) fn validate_pack_bytes(
     ] {
         let trimmed = value.trim();
         if trimmed.is_empty() || trimmed.len() > 80 || has_unsafe_control_or_bidi(value) {
-            return Err(format!("语言包元数据字段 {label} 无效"));
+            return Err(crate::i18n_err::fmt1("error.i18nPackInvalidField", label));
         }
     }
     if pack
@@ -180,17 +180,17 @@ pub(crate) fn validate_pack_bytes(
         .keys()
         .any(|k| !is_valid_semantic_key(k))
     {
-        return Err("语言包包含无效的语义键名".into());
+        return Err(crate::i18n_err::key("error.i18nPackInvalidKeys"));
     }
     Ok((pack, actual_sha))
 }
 
 pub(crate) fn validate_registry_doc(doc: &mut RegistryDocument) -> Result<(), String> {
     if doc.schema_version != REGISTRY_SCHEMA_VERSION {
-        return Err("不支持的语言目录版本".into());
+        return Err(crate::i18n_err::key("error.i18nRegistryUnsupportedVersion"));
     }
     if doc.revision == 0 {
-        return Err("语言目录修订号无效".into());
+        return Err(crate::i18n_err::key("error.i18nRegistryInvalidFormat"));
     }
     doc.source_keys_sha256 = validate_sha256_hex(&doc.source_keys_sha256)?;
     let mut seen = HashSet::with_capacity(doc.packs.len());
@@ -198,7 +198,7 @@ pub(crate) fn validate_registry_doc(doc: &mut RegistryDocument) -> Result<(), St
         let locale = validate_locale(&entry.locale)?;
         let lower = locale.to_ascii_lowercase();
         if !seen.insert(lower) {
-            return Err("语言目录包含重复语言项".into());
+            return Err(crate::i18n_err::key("error.i18nRegistryDuplicateLocale"));
         }
         let sha = validate_sha256_hex(&entry.file_sha256)?;
         validate_asset_name(&entry.asset, &locale, &sha)?;
@@ -209,12 +209,12 @@ pub(crate) fn validate_registry_doc(doc: &mut RegistryDocument) -> Result<(), St
             || entry.size_bytes > MAX_PACK_BYTES as u64
             || !matches!(entry.tier.as_str(), "official" | "community")
         {
-            return Err("语言目录条目字段无效".into());
+            return Err(crate::i18n_err::key("error.i18nRegistryInvalidEntry"));
         }
         for value in [&entry.name, &entry.native_name, &entry.author] {
             let trimmed = value.trim();
             if trimmed.is_empty() || trimmed.len() > 80 || has_unsafe_control_or_bidi(value) {
-                return Err("语言目录条目元数据无效".into());
+                return Err(crate::i18n_err::key("error.i18nRegistryInvalidEntry"));
             }
         }
         entry.file_sha256 = sha;
@@ -225,13 +225,13 @@ pub(crate) fn validate_registry_doc(doc: &mut RegistryDocument) -> Result<(), St
 
 pub(crate) fn validate_registry_bytes(bytes: &[u8]) -> Result<RegistryDocument, String> {
     if bytes.is_empty() || bytes.len() > MAX_REGISTRY_BYTES {
-        return Err("语言目录体积超出安全限制".into());
+        return Err(crate::i18n_err::key("error.i18nRegistrySizeExceeded"));
     }
     if bytes.starts_with(b"\xEF\xBB\xBF") {
-        return Err("语言目录格式无效".into());
+        return Err(crate::i18n_err::key("error.i18nRegistryInvalidFormat"));
     }
-    let mut doc: RegistryDocument =
-        serde_json::from_slice(bytes).map_err(|_| "语言目录 JSON 格式无效".to_string())?;
+    let mut doc: RegistryDocument = serde_json::from_slice(bytes)
+        .map_err(|_| crate::i18n_err::key("error.i18nRegistryInvalidFormat"))?;
     validate_registry_doc(&mut doc)?;
     Ok(doc)
 }

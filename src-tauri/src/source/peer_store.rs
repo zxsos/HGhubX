@@ -170,7 +170,7 @@ pub(crate) fn random_b64url(num_bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; num_bytes];
     SystemRandom::new()
         .fill(&mut buf)
-        .map_err(|_| "生成随机密钥失败".to_string())?;
+        .map_err(|_| crate::i18n_err::key("error.lanRandomKeyFailed"))?;
     Ok(B64_URL.encode(&buf))
 }
 
@@ -235,7 +235,7 @@ fn save_file(path: &Path, state: &PeerState) -> Result<(), String> {
         allow_background_sync: state.allow_background_sync,
         peers: state.peers.clone(),
     })
-    .map_err(|e| format!("序列化配对设备失败：{e}"))?;
+    .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e))?;
 
     #[cfg(unix)]
     {
@@ -246,10 +246,10 @@ fn save_file(path: &Path, state: &PeerState) -> Result<(), String> {
             .truncate(true)
             .mode(0o600)
             .open(&tmp)
-            .map_err(|e| format!("保存配对设备失败：{e}"))?;
+            .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e))?;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         f.write_all(&body)
-            .map_err(|e| format!("保存配对设备失败：{e}"))?;
+            .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e))?;
         let _ = f.sync_all();
     }
     #[cfg(not(unix))]
@@ -259,14 +259,14 @@ fn save_file(path: &Path, state: &PeerState) -> Result<(), String> {
             .create(true)
             .truncate(true)
             .open(&tmp)
-            .map_err(|e| format!("保存配对设备失败：{e}"))?;
+            .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e))?;
         f.write_all(&body)
-            .map_err(|e| format!("保存配对设备失败：{e}"))?;
+            .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e))?;
     }
 
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("保存配对设备失败：{e}")
+        crate::i18n_err::fmt1("error.lanPeerSaveFailed", e)
     })?;
     Ok(())
 }

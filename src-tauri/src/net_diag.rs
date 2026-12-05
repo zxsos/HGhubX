@@ -101,7 +101,7 @@ async fn tcp_probe(addr: Option<SocketAddr>, timeout: Duration) -> Value {
             "mode": "direct_socket",
             "proxy_bypassed": true,
             "skipped": true,
-            "reason": "没有可用的解析结果",
+            "reason": "diag.tcpSkippedNoDns",
         });
     };
     let started = Instant::now();
@@ -132,7 +132,7 @@ async fn tcp_probe(addr: Option<SocketAddr>, timeout: Duration) -> Value {
             "ok": false,
             "timeout": true,
             "ms": timeout.as_millis() as u64,
-            "error": "连接超时（SYN 无响应）",
+            "error": "diag.tcpSynTimeout",
         }),
     }
 }
@@ -165,17 +165,17 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
             .get("redirected_origin")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("其他域名");
+            .unwrap_or("diag.otherDomain");
         let summary = match status {
-            Some(code) => format!("当前线路跳转到外部域名（{dest}，HTTP {code}），视频源请求会被拦截"),
-            None => format!("当前线路跳转到外部域名（{dest}），视频源请求会被拦截"),
+            Some(code) => crate::i18n_err::fmt2("diag.summaryCrossOriginRedirectStatus", dest, code),
+            None => crate::i18n_err::fmt1("diag.summaryCrossOriginRedirect", dest),
         };
         return (
             "cross_origin_redirect",
             summary,
             vec![
-                "该视频源域名可能已失效、更换新域名或被劫持跳转".into(),
-                "请切换线路、更新或更换其他可用视频源".into(),
+                crate::i18n_err::key("diag.adviceCrossOriginExpired"),
+                crate::i18n_err::key("diag.adviceCrossOriginSwitch"),
             ],
         );
     }
@@ -185,41 +185,37 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
         if dns_err.is_some() {
             return (
                 "dns_false_alarm",
-                format!("DNS 探测异常，但应用 HTTP 请求已成功（HTTP {code}）"),
+                crate::i18n_err::fmt1("diag.summaryDnsFalseAlarm", code),
                 vec![],
             );
         }
         if fake {
             return (
                 "ok_proxy",
-                format!("DNS 由代理/TUN 接管，应用 HTTP 请求正常（HTTP {code}）"),
+                crate::i18n_err::fmt1("diag.summaryFakeIpOk", code),
                 vec![],
             );
         }
         if proxy_configured || tcp_ok == Some(false) {
-            let direct_note = if tcp_ok == Some(false) {
-                "；独立直连 TCP 探测失败，不影响这次成功的请求"
+            let summary = if tcp_ok == Some(false) {
+                crate::i18n_err::fmt1("diag.summaryHttpOkDirectTcpFailed", code)
             } else {
-                ""
+                crate::i18n_err::fmt1("diag.summaryHttpOk", code)
             };
-            return (
-                "ok_proxy",
-                format!("应用 HTTP 请求已成功（HTTP {code}{direct_note}）"),
-                vec![],
-            );
+            return ("ok_proxy", summary, vec![]);
         }
         if kinds.iter().any(|kind| {
             matches!(kind.as_str(), Some("loopback" | "unspecified" | "private"))
         }) {
             return (
                 "dns_hijack",
-                format!("DNS 返回了非公网地址，但应用 HTTP 请求已成功（HTTP {code}）"),
-                vec!["检查本机 DNS、VPN/TUN 和代理设置是否符合预期".into()],
+                crate::i18n_err::fmt1("diag.summaryDnsNonPublicHttpOk", code),
+                vec![crate::i18n_err::key("diag.adviceCheckLocalDnsVpnProxy")],
             );
         }
         return (
             "ok",
-            format!("连通正常（HTTP {code}），线路可用"),
+            crate::i18n_err::fmt1("diag.summaryOk", code),
             vec![],
         );
     }
@@ -228,8 +224,8 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
     if let Some(code) = status {
         return (
             "http_status",
-            format!("应用 HTTP 请求收到服务端状态码 {code}"),
-            vec!["确认账号或内容权限；若持续出现，请稍后重试".into()],
+            crate::i18n_err::fmt1("diag.summaryHttpStatus", code),
+            vec![crate::i18n_err::key("diag.adviceCheckAccountOrRetry")],
         );
     }
 
@@ -238,36 +234,36 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
         if proxy_configured {
             return (
                 "proxy_fail",
-                format!("代理请求失败，且本机 DNS 探测也失败：{e}。无法仅凭这两项确定上游故障位置"),
+                crate::i18n_err::fmt1("diag.summaryProxyAndDnsFail", e),
                 vec![
-                    "确认本机代理服务正在运行，并检查当前代理节点".into(),
-                    "连接代理后重试，或换网络对照".into(),
+                    crate::i18n_err::key("diag.adviceCheckLocalProxyService"),
+                    crate::i18n_err::key("diag.adviceConnectProxyOrSwitchNetwork"),
                 ],
             );
         }
         return (
             "dns_fail",
-            format!("域名解析失败：{e}"),
+            crate::i18n_err::fmt1("diag.summaryDnsFail", e),
             vec![
-                "关掉代理 / 加速器 / VPN 的 TUN 模式后重试（最常见的元凶）".into(),
-                "换网络对比：Wi-Fi 与流量互切".into(),
-                "安卓「私有 DNS」改为自动，或填 223.5.5.5 / 1.1.1.1".into(),
+                crate::i18n_err::key("diag.adviceDisableTunMode"),
+                crate::i18n_err::key("diag.adviceCompareWifiCellular"),
+                crate::i18n_err::key("diag.adviceAndroidPrivateDns"),
             ],
         );
     }
     if fake && http_err.is_empty() {
         return (
             "fake_ip",
-            format!(
-                "解析到 fake-ip（{}），DNS 流量被代理/TUN 接管；代理一断开这个地址不可路由",
+            crate::i18n_err::fmt1(
+                "diag.summaryFakeIp",
                 suspicious
                     .first()
                     .and_then(|v| v.as_str())
-                    .unwrap_or("198.18.x.x")
+                    .unwrap_or("198.18.x.x"),
             ),
             vec![
-                "关掉 Clash / Surge 等代理的 TUN（增强）模式，或直接退出代理".into(),
-                "若必须用代理，请保证代理常驻且节点稳定后再开 App".into(),
+                crate::i18n_err::key("diag.adviceDisableProxyTun"),
+                crate::i18n_err::key("diag.adviceKeepProxyStable"),
             ],
         );
     }
@@ -278,10 +274,10 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
     {
         return (
             "dns_hijack",
-            "解析结果落在回环 / 内网 / 保留地址，DNS 被劫持或线路被污染".into(),
+            crate::i18n_err::key("diag.summaryDnsHijack"),
             vec![
-                "换一个 DNS（223.5.5.5、1.1.1.1）后重启 App".into(),
-                "关闭省电模式或系统的「网络加速」类功能".into(),
+                crate::i18n_err::key("diag.adviceChangeDnsRestart"),
+                crate::i18n_err::key("diag.adviceDisablePowerSaverNetworkBoost"),
             ],
         );
     }
@@ -290,25 +286,21 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
         let plaintext_on_tls =
             lower.contains("invalidcontenttype") || lower.contains("corrupt message");
         if proxy_configured {
-            let direct_note = if tcp_ok == Some(false) {
-                "; 独立直连 TCP 探测也失败，但它绕过了应用 HTTP 代理"
-            } else {
-                ""
-            };
-            let suffix = if plaintext_on_tls {
-                "；TLS 握手收到明文响应（常见于本机代理协议误填 https://）"
-            } else {
-                ""
+            let summary_key = match (tcp_ok == Some(false), plaintext_on_tls) {
+                (false, false) => "diag.summaryProxyHttpFail",
+                (true, false) => "diag.summaryProxyHttpFailTcpFailed",
+                (false, true) => "diag.summaryProxyHttpFailPlaintextTls",
+                (true, true) => "diag.summaryProxyHttpFailTcpFailedPlaintextTls",
             };
             let mut advice = Vec::new();
             if plaintext_on_tls {
-                advice.push("检查系统代理或自定义代理协议：本机 HTTP 代理通常应填 http://127.0.0.1:端口，勿填 https://".into());
+                advice.push(crate::i18n_err::key("diag.adviceProxyPlaintextTls"));
             }
-            advice.push("确认本机代理服务正在运行，并检查当前代理节点".into());
-            advice.push("关闭代理的 HTTPS 解密功能后重试，或切换代理节点".into());
+            advice.push(crate::i18n_err::key("diag.adviceCheckLocalProxyService"));
+            advice.push(crate::i18n_err::key("diag.adviceDisableProxyHttpsDecrypt"));
             return (
                 "proxy_fail",
-                format!("应用 HTTP 请求经已配置代理失败：{http_err}{direct_note}{suffix}"),
+                crate::i18n_err::fmt1(summary_key, http_err),
                 advice,
             );
         }
@@ -326,38 +318,38 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
                 "http_fail"
             },
             if certificate {
-                format!("TLS 证书校验失败：{http_err}")
+                crate::i18n_err::fmt1("diag.summaryTlsCertFail", http_err)
             } else if plaintext_on_tls {
-                format!("HTTPS 请求收到非 TLS 明文响应（InvalidContentType）：{http_err}；常见于 DNS 污染、运营商/校园网明文劫持，或代理协议误配 https://")
+                crate::i18n_err::fmt1("diag.summaryPlaintextOnTls", http_err)
             } else if handshake {
-                format!("HTTP TLS 握手失败：{http_err}；可能发生在代理、目标站点或中间网络，不能仅凭握手错误判定中间人拦截")
+                crate::i18n_err::fmt1("diag.summaryTlsHandshakeFail", http_err)
             } else if tcp_ok == Some(false) {
-                format!("应用 HTTP 请求失败：{http_err}；独立直连 TCP 探测也失败，需要对照网络和代理路径继续定位")
+                crate::i18n_err::fmt1("diag.summaryHttpAndTcpFail", http_err)
             } else {
-                format!("HTTP 请求失败：{http_err}")
+                crate::i18n_err::fmt1("diag.summaryHttpFail", http_err)
             },
             if certificate {
                 vec![
-                    "检查代理的 HTTPS 解密设置和系统时间".into(),
-                    "换一个网络或代理节点对照".into(),
+                    crate::i18n_err::key("diag.adviceCheckHttpsDecryptAndClock"),
+                    crate::i18n_err::key("diag.adviceCompareNetworkOrProxyNode"),
                 ]
             } else if plaintext_on_tls {
                 vec![
-                    "若开启了本地代理，确认系统/环境变量中未把 http:// 误设为 https://".into(),
-                    "更换 DNS（如 223.5.5.5 / 1.1.1.1）、开启代理，或切换 Wi-Fi/蜂窝网络对照".into(),
+                    crate::i18n_err::key("diag.advicePlaintextTlsLocalProxy"),
+                    crate::i18n_err::key("diag.adviceSwitchDnsProxyOrNetwork"),
                 ]
             } else if handshake {
                 vec![
-                    "确认系统代理或 VPN/TUN 正常，并尝试更换代理节点".into(),
-                    "换网络重试，区分目标站、代理和中间网络故障".into(),
+                    crate::i18n_err::key("diag.adviceCheckSystemProxyOrVpn"),
+                    crate::i18n_err::key("diag.adviceRetryOtherNetworkToIsolate"),
                 ]
             } else if tcp_ok == Some(false) {
                 vec![
-                    "检查路由器、VPN/TUN 和防火墙，再换网络对照".into(),
-                    "不要仅凭直连 TCP 超时判断运营商阻断".into(),
+                    crate::i18n_err::key("diag.adviceCheckRouterVpnFirewall"),
+                    crate::i18n_err::key("diag.adviceDoNotBlameIspOnTcpTimeout"),
                 ]
             } else {
-                vec!["稍后重试，或检查当前网络和代理设置".into()]
+                vec![crate::i18n_err::key("diag.adviceRetryOrCheckNetworkProxy")]
             },
         );
     }
@@ -366,20 +358,22 @@ fn verdict(dns: &Value, tcp: &Value, http: &Value) -> (&'static str, String, Vec
         return (
             if timeout { "tcp_timeout" } else { "tcp_refused" },
             if timeout {
-                "DNS 正常，但独立直连 TCP socket 探测超时；这不能单独证明运营商或防火墙阻断".to_string()
+                crate::i18n_err::key("diag.summaryDirectTcpTimeout")
             } else {
-                format!(
-                    "DNS 正常，但独立直连 TCP socket 探测失败：{}",
-                    tcp.get("error").and_then(|v| v.as_str()).unwrap_or("未知原因")
+                crate::i18n_err::fmt1(
+                    "diag.summaryDirectTcpFail",
+                    tcp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("diag.unknownReason"),
                 )
             },
             vec![
-                "检查默认路由、VPN/TUN 和防火墙设置".into(),
-                "换网络对照；TCP 探测不经过应用层 HTTP 代理".into(),
+                crate::i18n_err::key("diag.adviceCheckDefaultRouteVpnFirewall"),
+                crate::i18n_err::key("diag.adviceCompareNetworkTcpDirect"),
             ],
         );
     }
-    ("unknown", "信息不足：HTTP 请求和 TCP 探测均未给出可归类结果".into(), vec![])
+    ("unknown", crate::i18n_err::key("diag.summaryUnknown"), vec![])
 }
 
 /// Editable URL is returned only to the settings form; effective is always redacted.
@@ -416,7 +410,7 @@ pub async fn test_proxy(mode: &str, url: &str) -> Value {
     };
     let origin = base();
     if origin.is_empty() {
-        return json!({"ok": false, "ms": 0, "error": "尚未导入视频源，请先导入源后再测试代理连通性"});
+        return json!({"ok": false, "ms": 0, "error": "error.proxyTestNoSource"});
     }
     let started = Instant::now();
     let result = tokio::time::timeout(
@@ -427,7 +421,7 @@ pub async fn test_proxy(mode: &str, url: &str) -> Value {
     let mut value = match result {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => json!({"ok": false, "error": error}),
-        Err(_) => json!({"ok": false, "error": "代理连通性测试超时（8 秒）"}),
+        Err(_) => json!({"ok": false, "error": "error.proxyTestTimeout8s"}),
     };
     value["ms"] = json!(started.elapsed().as_millis() as u64);
     value
@@ -449,7 +443,11 @@ async fn probe_proxy_origin(
         } else {
             Vec::new()
         };
-        let client = build_client(next.host_str().ok_or("目标缺少主机名")?, &addresses, &route)?;
+        let client = build_client(
+            next.host_str().ok_or("error.targetMissingHost")?,
+            &addresses,
+            &route,
+        )?;
         let response = client
             .get(next.clone())
             .header("Accept", "*/*")
@@ -459,15 +457,15 @@ async fn probe_proxy_origin(
         let status = response.status().as_u16();
         if response.status().is_redirection() {
             if hop == 5 {
-                return Err("重定向次数超过限制".into());
+                return Err(crate::i18n_err::key("error.netDiagRedirectLimit"));
             }
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
-                .ok_or("重定向缺少有效 Location")?;
+                .ok_or("error.netDiagRedirectMissingLocation")?;
             if !matches!(status, 301..=303) {
-                return Err("重定向已拒绝".into());
+                return Err(crate::i18n_err::key("error.netDiagRedirectDenied"));
             }
             next = network_policy::redirect_target_with_mode(&next, location, strict)?;
             continue;
@@ -475,10 +473,10 @@ async fn probe_proxy_origin(
         return Ok(if (200..400).contains(&status) {
             json!({"ok": true, "status": status, "via": route.label()})
         } else {
-            json!({"ok": false, "status": status, "via": route.label(), "error": "目标返回错误状态码"})
+            json!({"ok": false, "status": status, "via": route.label(), "error": "error.proxyTestTargetStatus"})
         });
     }
-    Err("重定向次数超过限制".into())
+    Err(crate::i18n_err::key("error.netDiagRedirectLimit"))
 }
 
 fn proxy_probe_error(error: reqwest::Error) -> String {
@@ -486,16 +484,16 @@ fn proxy_probe_error(error: reqwest::Error) -> String {
     // Report the useful category without copying a credential-bearing address.
     let chain = crate::net::err_text(&error);
     if chain.contains("InvalidContentType") || chain.contains("corrupt message") {
-        return "代理或目标 TLS 握手收到明文响应（若本机代理填了 https:// 请改为 http://）".into();
+        return crate::i18n_err::key("error.proxyTestPlaintextOnTls");
     }
     if error.is_timeout() {
-        "代理连通性测试超时"
+        "error.proxyTestTimeout"
     } else if error.is_connect() {
-        "代理或目标连接失败，请检查地址、认证信息和网络"
+        "error.proxyTestConnectFailed"
     } else if error.is_body() || error.is_decode() {
-        "代理连通性响应读取失败"
+        "error.proxyTestReadFailed"
     } else {
-        "代理连通性测试请求失败"
+        "error.proxyTestRequestFailed"
     }
     .into()
 }
@@ -505,7 +503,7 @@ fn diag_env_json() -> Value {
         "HTTP_PROXY": std::env::var("HTTP_PROXY").ok().map(|p| redact_proxy(&p)),
         "HTTPS_PROXY": std::env::var("HTTPS_PROXY").ok().map(|p| redact_proxy(&p)),
         "ALL_PROXY": std::env::var("ALL_PROXY").ok().map(|p| redact_proxy(&p)),
-        "NO_PROXY": std::env::var("NO_PROXY").ok().map(|_| "[已配置，列表已隐藏]"),
+        "NO_PROXY": std::env::var("NO_PROXY").ok().map(|_| "diag.noProxyRedacted"),
         "HGHUBX_PROXY": proxy_override().map(|p| redact_proxy(&p)),
         "GNOME_PROXY": gnome_proxy().map(|p| redact_proxy(&p)),
         "system_proxy": system_proxy_enabled(),
@@ -556,7 +554,7 @@ where
                 }));
             }
             if hop == 5 {
-                return Err("重定向次数超过限制".into());
+                return Err(crate::i18n_err::key("error.netDiagRedirectLimit"));
             }
             let location = response
                 .headers()
@@ -564,7 +562,7 @@ where
                 .and_then(|h| h.to_str().ok())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "重定向缺少有效 Location".to_string())?;
+                .ok_or_else(|| crate::i18n_err::key("error.netDiagRedirectMissingLocation"))?;
             let redirected = network_policy::redirect_target_with_mode(&target, location, strict)?;
             let next_origin = redirected.origin().ascii_serialization();
             if !next_origin.is_empty() && !is_allowed_diag_origin(&next_origin, cur, allowed_origins) {
@@ -578,10 +576,10 @@ where
             }
             next = redirected;
         }
-        Err("重定向次数超过限制".into())
+        Err(crate::i18n_err::key("error.netDiagRedirectLimit"))
     })
     .await
-    .unwrap_or_else(|_| Err("请求超时".to_string()));
+    .unwrap_or_else(|_| Err(crate::i18n_err::key("error.netDiagTimeout")));
     match outcome {
         Ok(report) => report,
         Err(e) => json!({
@@ -604,13 +602,13 @@ pub async fn diagnose() -> Value {
             .unwrap_or_else(|_| diag_env_json());
         return json!({
             "verdict": "no_source",
-            "summary": "尚未导入视频源，请先导入视频源后再做网络诊断",
-            "advice": ["在「设置 → 视频源」或启动引导页导入视频源后，再重新执行网络诊断"],
+            "summary": "diag.summaryNoSource",
+            "advice": ["diag.adviceImportSourceFirst"],
             "base": "",
             "host": "",
-            "dns": { "skipped": true, "reason": "尚未导入视频源" },
-            "tcp": { "skipped": true, "reason": "尚未导入视频源" },
-            "http": { "skipped": true, "reason": "尚未导入视频源", "proxy_configured": false },
+            "dns": { "skipped": true, "reason": "error.sourceNotImported" },
+            "tcp": { "skipped": true, "reason": "error.sourceNotImported" },
+            "http": { "skipped": true, "reason": "error.sourceNotImported", "proxy_configured": false },
             "env": env,
             "runtime": diag_runtime_json(),
         });
@@ -625,7 +623,7 @@ pub async fn diagnose() -> Value {
     let dns_started = Instant::now();
     let mut first_addr: Option<SocketAddr> = None;
     let dns = if host.is_empty() {
-        json!({ "error": "当前线路没有主机名" })
+        json!({ "error": "diag.dnsMissingHost" })
     } else {
         match tokio::time::timeout(
             Duration::from_secs(6),
@@ -640,12 +638,12 @@ pub async fn diagnose() -> Value {
                 dns_report(&addrs, ms)
             }
             Ok(Err(e)) => json!({
-                "error": "DNS 解析失败",
+                "error": "diag.dnsFailed",
                 "detail": e.to_string(),
                 "ms": dns_started.elapsed().as_millis() as u64,
             }),
             Err(_) => json!({
-                "error": "DNS 解析超时",
+                "error": "diag.dnsTimeout",
                 "timeout": true,
                 "ms": 6000,
             }),
@@ -732,7 +730,7 @@ mod tests {
             .unwrap();
         assert_eq!(denied["ok"], false);
         assert_eq!(denied["status"], 403);
-        assert_eq!(denied["error"], "目标返回错误状态码");
+        assert_eq!(denied["error"], "error.proxyTestTargetStatus");
 
         let redirected = probe_proxy_origin("http://unresolved.fixture.invalid", &config, false)
             .await
@@ -818,14 +816,14 @@ mod tests {
             "family": "IPv6",
             "ok": false,
             "timeout": true,
-            "error": "连接超时（SYN 无响应）",
+            "error": "diag.tcpSynTimeout",
         });
         let http = json!({ "status": 200, "proxy_configured": true });
 
         let (code, summary, advice) = verdict(&dns, &tcp, &http);
         assert_eq!(code, "ok_proxy");
-        assert!(summary.contains("HTTP 200"));
-        assert!(summary.contains("独立直连 TCP 探测失败"));
+        assert!(summary.contains("diag.summaryHttpOkDirectTcpFailed"));
+        assert!(summary.contains("200"));
         assert!(advice.is_empty());
     }
 
@@ -842,7 +840,7 @@ mod tests {
             "family": "IPv6",
             "ok": false,
             "timeout": true,
-            "error": "连接超时（SYN 无响应）",
+            "error": "diag.tcpSynTimeout",
         });
         let http = json!({
             "proxy_configured": true,
@@ -852,10 +850,9 @@ mod tests {
 
         let (code, summary, advice) = verdict(&dns, &tcp, &http);
         assert_eq!(code, "proxy_fail");
-        assert!(summary.contains("应用 HTTP 请求经已配置代理失败"));
-        assert!(summary.contains("绕过了应用 HTTP 代理"));
-        assert!(!summary.contains("运营商"));
-        assert!(advice.iter().any(|item| item.contains("代理节点")));
+        assert!(summary.contains("diag.summaryProxyHttpFailTcpFailed"));
+        assert!(!summary.contains("diag.summaryPlaintextOnTls"));
+        assert!(advice.iter().any(|item| item == "diag.adviceCheckLocalProxyService"));
     }
 
     #[test]
@@ -874,8 +871,8 @@ mod tests {
 
         let (code, summary, _) = verdict(&dns, &tcp, &http);
         assert_eq!(code, "http_fail");
-        assert!(summary.contains("独立直连 TCP 探测也失败"));
-        assert!(!summary.contains("运营商"));
+        assert!(summary.contains("diag.summaryHttpAndTcpFail"));
+        assert!(!summary.contains("diag.summaryDirectTcpTimeout"));
     }
 
     #[test]
@@ -1023,7 +1020,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(missing["error"], "重定向缺少有效 Location");
+        assert_eq!(missing["error"], "error.netDiagRedirectMissingLocation");
         assert_eq!(missing["kind"], "redirect_error");
 
         let limited = diag_http_probe_with(
@@ -1043,7 +1040,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(limited["error"], "重定向次数超过限制");
+        assert_eq!(limited["error"], "error.netDiagRedirectLimit");
         assert_eq!(limited["kind"], "redirect_error");
         serving.join().unwrap();
     }

@@ -17,6 +17,7 @@ import {
   BUILTIN_METAS,
   BUILTIN_META_MAP,
   DEFAULT_LOCALE,
+  N_,
   buildInstalledList,
   collectKnownLocaleLabels,
   compareByEnglishName,
@@ -51,6 +52,7 @@ export {
   BUILTIN_LOCALES,
   BUILTIN_METAS,
   DEFAULT_LOCALE,
+  N_,
   compareByEnglishName,
   filterDownloadablePacks,
   formatLocaleOptionSummary,
@@ -132,7 +134,7 @@ function persistLocale(locale: Locale): void {
   }
 }
 
-function extractErrorMessage(err: unknown, fallback: string): string {
+function extractErrorMessage(err: unknown, fallbackKey: MessageKey): string {
   const raw = (
     typeof err === "string"
       ? err
@@ -140,7 +142,7 @@ function extractErrorMessage(err: unknown, fallback: string): string {
         ? err.message
         : ""
   ).trim();
-  return raw || fallback;
+  return raw ? trDynamic(raw) : tr(fallbackKey);
 }
 
 function setDownloadTask(locale: string, task: DownloadTaskState | null): void {
@@ -275,19 +277,67 @@ export function tr<K extends MessageKey>(key: K, ...params: Param[]): string {
 /** 语义 Key 翻译简写别名（与 `tr` 完全等价）。 */
 export const t = tr;
 
-/**
- * 动态运行期文案翻译（仅用于 Rust 错误文本、动态渠道名等无法在编译期确定为 `MessageKey` 的边界）。
- * 优先按 `MessageKey` 查找，再按简体中文基准文案反查并翻译；未收录则原样返回。
- */
-export function trDynamic(value: string, ...params: Param[]): string {
+const I18N_ENVELOPE_PREFIX = "@@i18n:";
+const I18N_JOIN_PREFIX = "@@i18n_join:";
+const MAX_DYNAMIC_DEPTH = 6;
+
+function trDynamicInner(value: string, params: Param[], depth: number): string {
+  if (!value) return value;
+  if (depth < MAX_DYNAMIC_DEPTH) {
+    if (value.startsWith(I18N_JOIN_PREFIX)) {
+      try {
+        const parsed: unknown = JSON.parse(value.slice(I18N_JOIN_PREFIX.length));
+        if (Array.isArray(parsed)) {
+          return formatI18nList(
+            parsed.map((item) =>
+              typeof item === "string" ? trDynamicInner(item, [], depth + 1) : String(item ?? ""),
+            ),
+          );
+        }
+      } catch {
+        /* malformed envelope: fall through safely */
+      }
+    } else if (value.startsWith(I18N_ENVELOPE_PREFIX)) {
+      try {
+        const parsed: unknown = JSON.parse(value.slice(I18N_ENVELOPE_PREFIX.length));
+        if (Array.isArray(parsed) && parsed.length >= 1 && typeof parsed[0] === "string") {
+          const [key, ...rawArgs] = parsed as [string, ...unknown[]];
+          const translatedArgs: Param[] = rawArgs.map((arg) =>
+            typeof arg === "string" ? trDynamicInner(arg, [], depth + 1) : (arg as Param),
+          );
+          if (isMessageKey(key)) return tr(key, ...translatedArgs);
+          const mappedKey = findKeyByBaseText(key);
+          if (mappedKey) return tr(mappedKey, ...translatedArgs);
+          return fill(key, translatedArgs);
+        }
+      } catch {
+        /* malformed envelope: fall through safely */
+      }
+    }
+  }
   if (isMessageKey(value)) return tr(value, ...params);
   const mappedKey = findKeyByBaseText(value);
   if (mappedKey) return tr(mappedKey, ...params);
   return fill(value, params);
 }
 
-/** 只标记、不翻译：用于模块级常量。使用处必须再用 `tr()` 显示，语言切换后才会更新。 */
-export const N_ = <K extends MessageKey>(key: K): K => key;
+/**
+ * 动态运行期文案翻译（仅用于 Rust 错误文本、动态渠道名等无法在编译期确定为 `MessageKey` 的边界）。
+ * 支持递归解码 `@@i18n_join:[...]` 与 `@@i18n:[key, ...args]` 协议信封，其次按 `MessageKey` 与简体中文基准文案反查并翻译；未收录则原样返回。
+ */
+export function trDynamic(value: string, ...params: Param[]): string {
+  return trDynamicInner(value, params, 0);
+}
+
+/** 使用当前语言的列表分隔符拼接多项文案（中文 `；`，英文 `; `）。 */
+export function formatI18nList(items: readonly string[]): string {
+  return items.filter(Boolean).join(tr("common.listSeparator"));
+}
+
+/** 使用当前语言括号格式拼接「名称（错误详情）」。 */
+export function formatNamedError(name: string, err: string): string {
+  return tr("error.namedItem", name, err);
+}
 
 export function getLocale(): Locale {
   return current;
@@ -465,9 +515,9 @@ export async function initLocale(locale?: Locale): Promise<void> {
   }
 }
 
-/** 切换到内置语言（简/繁/英）或已安装的社区语言包；未安装或读取失败时保持当前语言并抛出中文错误。 */
+/** 切换到内置语言（简/繁/英）或已安装的社区语言包；未安装或读取失败时保持当前语言并抛出当前语言错误。 */
 export async function setLocale(locale: Locale): Promise<void> {
-  if (!isLocale(locale)) throw new Error("无效的语言标识");
+  if (!isLocale(locale)) throw new Error(tr("i18n.invalidLocale"));
   ensureProgressListener();
 
   if (locale === BUILTIN_LOCALE) {
@@ -495,7 +545,7 @@ export async function setLocale(locale: Locale): Promise<void> {
       try {
         dict = await loadBuiltinDictionary(locale);
       } catch (err) {
-        throw new Error(extractErrorMessage(err, "语言包加载失败"));
+        throw new Error(extractErrorMessage(err, N_("i18n.loadFailed")));
       }
     }
     if (gen !== switchGeneration) return;
@@ -521,7 +571,7 @@ export async function setLocale(locale: Locale): Promise<void> {
   try {
     loaded = await api.i18nReadPack(locale);
   } catch (err) {
-    throw new Error(extractErrorMessage(err, "未安装该语言包，请先下载"));
+    throw new Error(extractErrorMessage(err, N_("i18n.packNotInstalled")));
   }
   if (gen !== switchGeneration) return;
 
@@ -566,7 +616,7 @@ export async function refreshLocaleRegistry(force = false): Promise<I18nRegistry
     } catch (err) {
       if (reqId !== registryRequestId) return null;
       registryStatus = "error";
-      registryError = extractErrorMessage(err, "获取语言列表失败");
+      registryError = extractErrorMessage(err, N_("i18n.failedToLoadLanguages"));
       emit();
       return null;
     }
@@ -623,7 +673,7 @@ async function runDownloadAndApply(
           percent: null,
           downloaded: prev?.downloaded ?? 0,
           total: prev?.total ?? null,
-          error: extractErrorMessage(err, "语言包下载失败"),
+          error: extractErrorMessage(err, N_("i18n.downloadFailed")),
         });
       }
       emit();
@@ -678,7 +728,7 @@ async function runDownloadAndApply(
           percent: null,
           downloaded: summary.sizeBytes,
           total: summary.sizeBytes,
-          error: extractErrorMessage(err, "语言包加载失败"),
+          error: extractErrorMessage(err, N_("i18n.loadFailed")),
         });
       }
       emit();
@@ -701,7 +751,7 @@ export async function downloadAndApplyLocale(locale: string): Promise<boolean> {
 /** 移除已安装的社区语言包（拒绝移除内置语言）；若移除的是当前语言则自动切回简体中文。 */
 export async function removeLocalePack(locale: string): Promise<void> {
   if (!isLocale(locale) || isBuiltinLocale(locale)) {
-    throw new Error("内置语言无法移除");
+    throw new Error(tr("i18n.cannotRemoveBuiltin"));
   }
   const remaining = await api.i18nRemovePack(locale);
   installed = buildInstalledList(Array.isArray(remaining) ? remaining : [], registry);

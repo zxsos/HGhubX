@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, fmtTime, isMobile } from "../../shared/api/api";
-import { tr } from "../../shared/i18n";
+import { formatUserError } from "../../shared/api/errorFormat";
+import { N_, tr, trDynamic } from "../../shared/i18n";
 import type {
   LanDeviceKind,
   LanDiscoveredPeer,
@@ -117,7 +118,7 @@ export default function LanHandoffModal({
       );
       setPeers(merged);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || tr("common.failed")));
+      setError(formatUserError(err, N_("common.failed")));
     } finally {
       setLoading(false);
     }
@@ -144,14 +145,15 @@ export default function LanHandoffModal({
         port: peer.port || null,
         payload,
       });
+      const peerName = trDynamic(peer.name);
       if (res.sourceInstalled) {
-        toast(tr("lan.handoffSent", peer.name), "ok");
+        toast(tr("lan.handoffSent", peerName), "ok");
       } else {
-        toast(`${tr("lan.handoffSent", peer.name)} · ${tr("lan.handoffSourceMissing")}`, "info");
+        toast(`${tr("lan.handoffSent", peerName)} · ${tr("lan.handoffSourceMissing")}`, "info");
       }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || tr("common.failed")));
+      setError(formatUserError(err, N_("common.failed")));
     } finally {
       setSendingKey(null);
     }
@@ -237,7 +239,7 @@ export default function LanHandoffModal({
                       <LanDeviceKindIcon kind={peer.kind} size={18} />
                     </span>
                     <span className="lan-list-copy">
-                      <span className="lan-list-name">{peer.name}</span>
+                      <span className="lan-list-name">{trDynamic(peer.name)}</span>
                       <span className="lan-list-sub">
                         <span className={`lan-dot${peer.online ? " is-online" : ""}`} aria-hidden="true" />
                         {" "}
@@ -313,7 +315,7 @@ export function LanHandoffBanner({
     <div
       className={`lan-handoff-banner-host${isMobile ? "" : " is-desktop"}`}
       role="dialog"
-      aria-label={tr("lan.handoffReceived", handoff.fromName)}
+      aria-label={tr("lan.handoffReceived", trDynamic(handoff.fromName))}
     >
       <div className="lan-handoff-banner a-rise">
         <div className="lan-handoff-banner-head">
@@ -321,7 +323,7 @@ export function LanHandoffBanner({
             <LanHandoffIcon size={18} />
           </span>
           <div className="lan-handoff-banner-title">
-            {tr("lan.handoffReceived", handoff.fromName)}
+            {tr("lan.handoffReceived", trDynamic(handoff.fromName))}
           </div>
           <Button
             type="button"

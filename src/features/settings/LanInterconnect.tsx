@@ -6,7 +6,8 @@ import {
   type TvBidirectionalSyncResult,
   type TvSyncData,
 } from "../../shared/api/api";
-import { tr } from "../../shared/i18n";
+import { formatUserError } from "../../shared/api/errorFormat";
+import { N_, tr, trDynamic } from "../../shared/i18n";
 import { copyText } from "../../shared/lib/clipboard";
 import { decodeQrFromFile } from "../../shared/lib/qrDecode";
 import {
@@ -308,7 +309,7 @@ export default function LanInterconnect({
     const pulled = merged.addedFavs + merged.addedPostFavs + merged.updatedHistory;
     const title = res.legacySourceOnly
       ? tr("tvSync.sourceConfiguredOlderTvDoesntSupport")
-      : tr("tvSync.syncedWith", res.tvName);
+      : tr("tvSync.syncedWith", trDynamic(res.tvName));
     const msg = pulled > 0 ? `${title} · ${tr("tvSync.pulled", pulled)}` : title;
     toast(msg, res.legacySourceOnly ? "info" : "ok");
     return msg;
@@ -400,7 +401,7 @@ export default function LanInterconnect({
       await lan.updateConfig({ deviceName: name });
       return true;
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err || tr("common.failed")), "info");
+      toast(formatUserError(err, N_("common.failed")), "info");
       return false;
     } finally {
       setSavingConfig(false);
@@ -416,7 +417,7 @@ export default function LanInterconnect({
         new CustomEvent("hg:lan-bg-config-changed", { detail: { allowBackground: updated.allowBackground } }),
       );
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err || tr("common.failed")), "info");
+      toast(formatUserError(err, N_("common.failed")), "info");
     } finally {
       setSavingConfig(false);
     }
@@ -506,8 +507,8 @@ export default function LanInterconnect({
   const allowBackground = lan.config?.allowBackground ?? lan.sessionInfo?.allowBackground ?? false;
   const selfIp = lan.sessionInfo?.ip || "";
   const selfStatus = selfIp ? `${tr("lan.statusOnline")} · ${selfIp}` : tr("lan.statusOnline");
-  const localNetworkError = lan.sessionInfo?.localNetworkError || "";
-  const visibleError = lan.error && lan.error !== localNetworkError ? lan.error : "";
+  const localNetworkError = trDynamic(lan.sessionInfo?.localNetworkError || "");
+  const visibleError = lan.error && lan.error !== localNetworkError ? trDynamic(lan.error) : "";
   const showIsolationHint = !localNetworkError && discoveryStale && nothingFound;
   const menuConnected = menuPeer ? isConnected(menuPeer) : false;
 
@@ -672,7 +673,7 @@ export default function LanInterconnect({
               onClose={() => void lan.cancelConnect()}
             />
             <div className="lan-sas-body">
-              <div className="text-[14px] font-semibold text-on">{lan.outgoingSas.peerName}</div>
+              <div className="text-[14px] font-semibold text-on">{trDynamic(lan.outgoingSas.peerName)}</div>
               <div className="lan-sas-label">{tr("lan.verifyCode")}</div>
               <div className="lan-sas-code">{formatSasCode(lan.outgoingSas.sas)}</div>
               <div className="lan-sas-hint">{tr("lan.verifyCodeHint")}</div>
@@ -691,14 +692,14 @@ export default function LanInterconnect({
       <Modal
         open={open && lan.incomingRequest !== null}
         onClose={() => { if (!respondingIncoming) void handleRespondIncoming(false); }}
-        label={lan.incomingRequest ? tr("lan.incomingRequestTitle", lan.incomingRequest.fromName) : tr("lan.title")}
+        label={lan.incomingRequest ? tr("lan.incomingRequestTitle", trDynamic(lan.incomingRequest.fromName)) : tr("lan.title")}
         width={420}
         dismissible={!respondingIncoming}
       >
         {lan.incomingRequest && (
           <>
             <DialogHeader
-              title={tr("lan.incomingRequestTitle", lan.incomingRequest.fromName)}
+              title={tr("lan.incomingRequestTitle", trDynamic(lan.incomingRequest.fromName))}
               onClose={() => void handleRespondIncoming(false)}
               closeDisabled={respondingIncoming}
             />
@@ -745,12 +746,12 @@ export default function LanInterconnect({
       <Modal
         open={open && legacyPinPeer !== null}
         onClose={() => setLegacyPinPeer(null)}
-        label={legacyPinPeer?.name || tr("lan.legacyTv")}
+        label={legacyPinPeer?.name ? trDynamic(legacyPinPeer.name) : tr("lan.legacyTv")}
         width={400}
       >
         {legacyPinPeer && (
           <>
-            <DialogHeader title={legacyPinPeer.name} onClose={() => setLegacyPinPeer(null)} />
+            <DialogHeader title={trDynamic(legacyPinPeer.name)} onClose={() => setLegacyPinPeer(null)} />
             <form
               className="lan-sas-body"
               onSubmit={(e) => {
@@ -790,7 +791,7 @@ export default function LanInterconnect({
         open={open && unpairTarget !== null}
         onClose={() => { if (!unpairBusy) setUnpairTarget(null); }}
         title={tr("lan.unpair")}
-        body={unpairTarget ? tr("lan.unpairConfirm", unpairTarget.name) : ""}
+        body={unpairTarget ? tr("lan.unpairConfirm", trDynamic(unpairTarget.name)) : ""}
         confirmLabel={tr("lan.unpair")}
         danger
         busy={unpairBusy}
@@ -802,7 +803,7 @@ export default function LanInterconnect({
             setUnpairTarget(null);
             toast(tr("tv.unpaired"), "info");
           } catch (err) {
-            toast(err instanceof Error ? err.message : String(err || tr("common.failed")), "info");
+            toast(formatUserError(err, N_("common.failed")), "info");
           } finally {
             setUnpairBusy(false);
           }

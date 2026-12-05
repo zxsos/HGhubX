@@ -127,7 +127,7 @@ async fn send_host_attempt(
         .await
         .map_err(|e| (e, true))?;
     let req_method = reqwest::Method::from_bytes(method_upper.as_bytes())
-        .map_err(|_| ("无效的 HTTP 方法".to_string(), true))?;
+        .map_err(|_| ("SRC_RUNTIME: invalid HTTP method".to_string(), true))?;
     let mut req = client.request(req_method, pinned_url).timeout(timeout);
     for (k, v) in headers {
         if !is_forbidden_header(k) {
@@ -166,7 +166,7 @@ fn parse_fetch_response_type(value: Option<&Value>) -> Result<bool, String> {
         None | Some(Value::Null) => Ok(false),
         Some(Value::String(s)) if s == "text" => Ok(false),
         Some(Value::String(s)) if s == "base64" => Ok(true),
-        _ => Err("fetch responseType 仅支持 text 或 base64".into()),
+        _ => Err("SRC_RUNTIME: fetch responseType only supports text or base64".into()),
     }
 }
 
@@ -196,7 +196,7 @@ async fn decode_host_http_response(
     let mut bytes = Vec::with_capacity(initial_cap);
     while let Some(chunk) = resp.chunk().await.map_err(|e| crate::net::err_text(&e))? {
         if bytes.len() + chunk.len() > max_response_bytes {
-            return Err(format!("响应体超出上限（{} KB）", max_response_bytes / 1024));
+            return Err(format!("SRC_PARSE_BODY_LIMIT:{}", max_response_bytes / 1024));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -233,23 +233,23 @@ async fn host_http_request_raw(
 ) -> Result<HostHttpResponse, String> {
     let method_upper = method.trim().to_ascii_uppercase();
     if !matches!(method_upper.as_str(), "GET" | "POST" | "HEAD" | "PUT" | "DELETE") {
-        return Err(format!("不支持的 HTTP 方法：{method_upper}"));
+        return Err(format!("SRC_RUNTIME: unsupported HTTP method: {method_upper}"));
     }
     if let Some(b) = body {
         if b.len() > MAX_REQUEST_BODY_BYTES {
-            return Err("请求体超出上限（256 KB）".into());
+            return Err("SRC_RUNTIME: request body exceeds 256 KB limit".into());
         }
     }
 
     let mut current = crate::network_policy::parse_target(raw_url)?;
     if current.scheme() != "https" && crate::network_policy::strict_security() {
-        return Err("严格模式下仅允许 https:// 请求".into());
+        return Err("SEC_POLICY_HTTPS_ONLY".into());
     }
     if let Some(origins) = allowed_origins {
         if !origin_allowed(&current, origins) {
             return Err(format!(
-                "目标域名未在视频源 manifest.network 白名单内：{}",
-                origin_string(&current)
+                "SEC_POLICY_ALLOWLIST:{}",
+                current.host_str().unwrap_or("")
             ));
         }
     }
@@ -260,10 +260,10 @@ async fn host_http_request_raw(
     for hop in 0..=MAX_REDIRECTS {
         let host = current
             .host_str()
-            .ok_or_else(|| "URL 缺少主机名".to_string())?
+            .ok_or_else(|| "SRC_RUNTIME: URL missing host".to_string())?
             .to_string();
         if current.scheme() != "https" && strict {
-            return Err("严格模式下仅允许 https:// 请求".into());
+            return Err("SEC_POLICY_HTTPS_ONLY".into());
         }
         let proxy_active = crate::net::proxy_active(&current);
         let use_public_dns = !proxy_active && crate::net::prefers_public_dns(&host);
@@ -313,7 +313,10 @@ async fn host_http_request_raw(
                             if retry_public {
                                 crate::net::mark_public_dns(&host, false);
                             }
-                            if retry_public && retry_err.contains("备用 DNS") {
+                            if retry_public
+                                && (retry_err.contains("NET_DNS_DOH")
+                                    || retry_err.contains("备用 DNS"))
+                            {
                                 return Err(first_err);
                             }
                             return Err(retry_err);
@@ -327,19 +330,19 @@ async fn host_http_request_raw(
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
-                return Err("重定向次数超出上限".into());
+                return Err("NET_REDIRECT_LIMIT".into());
             }
             let loc = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| "重定向缺少 Location 头".to_string())?;
+                .ok_or_else(|| "NET_REDIRECT_MISSING_LOCATION".to_string())?;
             let next = crate::network_policy::redirect_target(&current, loc)?;
             if let Some(origins) = allowed_origins {
                 if !origin_allowed(&next, origins) {
                     return Err(format!(
-                        "重定向目标不在 manifest.network 白名单内：{}",
-                        origin_string(&next)
+                        "NET_REDIRECT_CROSS_ORIGIN:{}",
+                        next.host_str().unwrap_or("")
                     ));
                 }
             }
@@ -349,7 +352,7 @@ async fn host_http_request_raw(
 
         return decode_host_http_response(resp, current.into(), max_response_bytes, as_base64).await;
     }
-    Err("重定向异常终止".into())
+    Err("NET_REDIRECT_ABORTED".into())
 }
 
 /// Strictly validated HTTP fetch shared by `host.fetch` and `source_import` / `source_check_update`.
@@ -464,10 +467,10 @@ fn run_html_query_js<'js>(
     selector: &str,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if html.len() > MAX_HTML_BYTES {
-        return host_error_obj(ctx, "HTML 文本超出解析上限（2 MB）".into());
+        return host_error_obj(ctx, "SRC_PARSE_HTML_LIMIT".into());
     }
     if selector.trim().is_empty() || selector.len() > 256 {
-        return host_error_obj(ctx, "CSS 选择器无效".into());
+        return host_error_obj(ctx, "SRC_RUNTIME: invalid CSS selector".into());
     }
     let mut cache_guard = cache.borrow_mut();
     let doc = cache_guard.get_or_parse(html);
@@ -500,7 +503,7 @@ fn make_fetch_fn<'js>(
         move |ctx: Ctx<'js>, req_json: String| -> rquickjs::Result<rquickjs::Value<'js>> {
             let parsed: Value = match serde_json::from_str(&req_json) {
                 Ok(v) => v,
-                Err(e) => return host_error_obj(&ctx, format!("fetch 参数无效：{e}")),
+                Err(e) => return host_error_obj(&ctx, format!("SRC_RUNTIME: invalid fetch options: {e}")),
             };
             let url = parsed.get("url").and_then(Value::as_str).unwrap_or("");
             let method = parsed.get("method").and_then(Value::as_str).unwrap_or("GET");
@@ -536,7 +539,7 @@ fn make_fetch_fn<'js>(
                         request,
                     )
                     .await
-                    .map_err(|_| "请求超时".to_string())?;
+                    .map_err(|_| "NET_TIMEOUT".to_string())?;
                 }
                 request.await
             });
@@ -596,7 +599,7 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
     let op = req
         .get("op")
         .and_then(Value::as_str)
-        .ok_or_else(|| "crypto 缺少 op".to_string())?;
+        .ok_or_else(|| "SRC_RUNTIME: crypto missing op".to_string())?;
     let rng = SystemRandom::new();
     match op {
         "sha256Hex" => {
@@ -616,7 +619,8 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
                 .unwrap_or(16)
                 .clamp(1, 256) as usize;
             let mut buf = vec![0u8; len];
-            rng.fill(&mut buf).map_err(|_| "生成随机字节失败")?;
+            rng.fill(&mut buf)
+                .map_err(|_| "SRC_RUNTIME: failed to generate random bytes")?;
             Ok(json!({
                 "b64": B64_STD.encode(&buf),
                 "b64url": B64_URL.encode(&buf),
@@ -634,19 +638,19 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
             let bytes = B64_STD
                 .decode(raw.as_bytes())
                 .or_else(|_| B64_URL.decode(raw.as_bytes()))
-                .map_err(|_| "Base64 解码失败")?;
+                .map_err(|_| "SRC_RUNTIME: base64 decode failed")?;
             Ok(json!({ "text": String::from_utf8_lossy(&bytes) }))
         }
         "ecdhP256Create" => {
             let mut v = vault.borrow_mut();
             if v.keys.len() >= MAX_EPHEMERAL_KEYS {
-                return Err("单次执行临时密钥数量超出上限".into());
+                return Err("SRC_RUNTIME: ephemeral key limit exceeded".into());
             }
             let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-                .map_err(|_| "生成 ECDH P-256 密钥失败")?;
+                .map_err(|_| "SRC_RUNTIME: failed to generate ECDH P-256 key")?;
             let pub_key = priv_key
                 .compute_public_key()
-                .map_err(|_| "导出 ECDH 公钥失败")?;
+                .map_err(|_| "SRC_RUNTIME: failed to export ECDH public key")?;
             let handle = v.next_id;
             v.next_id += 1;
             v.keys.insert(handle, priv_key);
@@ -660,38 +664,38 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
             let handle = req
                 .get("handle")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "缺少 handle".to_string())?;
+                .ok_or_else(|| "SRC_RUNTIME: missing handle".to_string())?;
             let peer_raw = req
                 .get("peerPubB64Url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "缺少 peerPubB64Url".to_string())?;
+                .ok_or_else(|| "SRC_RUNTIME: missing peerPubB64Url".to_string())?;
             let salt_raw = req
                 .get("saltB64Url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "缺少 saltB64Url".to_string())?;
+                .ok_or_else(|| "SRC_RUNTIME: missing saltB64Url".to_string())?;
             let infos: Vec<String> = req
                 .get("infos")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "缺少 infos 数组".to_string())?
+                .ok_or_else(|| "SRC_RUNTIME: missing infos array".to_string())?
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect();
             if infos.is_empty() || infos.len() > 8 {
-                return Err("infos 数量无效（1..=8）".into());
+                return Err("SRC_RUNTIME: invalid infos length (expected 1..=8)".into());
             }
             let priv_key = vault
                 .borrow_mut()
                 .keys
                 .remove(&handle)
-                .ok_or_else(|| "ECDH handle 无效或已消费".to_string())?;
+                .ok_or_else(|| "SRC_RUNTIME: invalid or consumed ECDH handle".to_string())?;
             let peer_bytes = B64_URL
                 .decode(peer_raw.as_bytes())
                 .or_else(|_| B64_STD.decode(peer_raw.as_bytes()))
-                .map_err(|_| "对端公钥编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid peer public key encoding")?;
             let salt_bytes = B64_URL
                 .decode(salt_raw.as_bytes())
                 .or_else(|_| B64_STD.decode(salt_raw.as_bytes()))
-                .map_err(|_| "盐值编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid salt encoding")?;
             let peer = UnparsedPublicKey::new(&ECDH_P256, &peer_bytes);
             let derived = agreement::agree_ephemeral(priv_key, &peer, |shared| {
                 let prk = hkdf::Salt::new(HKDF_SHA256, &salt_bytes).extract(shared);
@@ -700,28 +704,31 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
                     let slices = [info.as_bytes()];
                     let okm = prk
                         .expand(&slices, KeyLen(32))
-                        .map_err(|_| "HKDF expand 失败")?;
+                        .map_err(|_| "SRC_RUNTIME: HKDF expand failed")?;
                     let mut raw = [0u8; 32];
-                    okm.fill(&mut raw).map_err(|_| "HKDF 读取密钥失败")?;
+                    okm.fill(&mut raw)
+                        .map_err(|_| "SRC_RUNTIME: HKDF key read failed")?;
                     out.push(B64_STD.encode(raw));
                 }
                 Ok::<Vec<String>, String>(out)
             })
-            .map_err(|_| "ECDH 协商失败")??;
+            .map_err(|_| "SRC_RUNTIME: ECDH agreement failed")??;
             Ok(json!({ "keysB64": derived }))
         }
         "aes256GcmEncrypt" => {
             let key_bytes = B64_STD
                 .decode(req.get("keyB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "AES 密钥编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid AES key encoding")?;
             let nonce_bytes = B64_STD
                 .decode(req.get("nonceB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "Nonce 编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid nonce encoding")?;
             let nonce_arr: [u8; 12] = nonce_bytes
                 .try_into()
-                .map_err(|_| "AES-GCM Nonce 必须为 12 字节")?;
+                .map_err(|_| "SRC_RUNTIME: AES-GCM nonce must be 12 bytes")?;
             let mut buf = if let Some(b64) = req.get("plaintextB64").and_then(Value::as_str) {
-                B64_STD.decode(b64.as_bytes()).map_err(|_| "明文 Base64 无效")?
+                B64_STD
+                    .decode(b64.as_bytes())
+                    .map_err(|_| "SRC_RUNTIME: invalid plaintext base64")?
             } else {
                 req.get("plaintextUtf8")
                     .and_then(Value::as_str)
@@ -730,14 +737,15 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
                     .to_vec()
             };
             let aad = req.get("aadUtf8").and_then(Value::as_str).unwrap_or("");
-            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes).map_err(|_| "AES-256 密钥长度无效")?;
+            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+                .map_err(|_| "SRC_RUNTIME: invalid AES-256 key length")?;
             let key = LessSafeKey::new(unbound);
             key.seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce_arr),
                 Aad::from(aad.as_bytes()),
                 &mut buf,
             )
-            .map_err(|_| "AES-256-GCM 加密失败")?;
+            .map_err(|_| "SRC_RUNTIME: AES-256-GCM encryption failed")?;
             Ok(json!({
                 "ciphertextB64": B64_STD.encode(&buf),
                 "ciphertextB64Url": B64_URL.encode(&buf),
@@ -746,22 +754,25 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
         "aes256GcmDecrypt" => {
             let key_bytes = B64_STD
                 .decode(req.get("keyB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "AES 密钥编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid AES key encoding")?;
             let nonce_bytes = B64_STD
                 .decode(req.get("nonceB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "Nonce 编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid nonce encoding")?;
             let nonce_arr: [u8; 12] = nonce_bytes
                 .try_into()
-                .map_err(|_| "AES-GCM Nonce 必须为 12 字节")?;
+                .map_err(|_| "SRC_RUNTIME: AES-GCM nonce must be 12 bytes")?;
             let mut buf = if let Some(b64u) = req.get("ciphertextB64Url").and_then(Value::as_str) {
-                B64_URL.decode(b64u.as_bytes()).map_err(|_| "密文 Base64URL 无效")?
+                B64_URL
+                    .decode(b64u.as_bytes())
+                    .map_err(|_| "SRC_RUNTIME: invalid ciphertext base64url")?
             } else {
                 B64_STD
                     .decode(req.get("ciphertextB64").and_then(Value::as_str).unwrap_or(""))
-                    .map_err(|_| "密文 Base64 无效")?
+                    .map_err(|_| "SRC_RUNTIME: invalid ciphertext base64")?
             };
             let aad = req.get("aadUtf8").and_then(Value::as_str).unwrap_or("");
-            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes).map_err(|_| "AES-256 密钥长度无效")?;
+            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+                .map_err(|_| "SRC_RUNTIME: invalid AES-256 key length")?;
             let key = LessSafeKey::new(unbound);
             let plain = key
                 .open_in_place(
@@ -769,7 +780,7 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
                     Aad::from(aad.as_bytes()),
                     &mut buf,
                 )
-                .map_err(|_| "AES-256-GCM 解密校验失败")?;
+                .map_err(|_| "SRC_RUNTIME: AES-256-GCM decryption failed")?;
             Ok(json!({
                 "plaintextB64": B64_STD.encode(&*plain),
                 "plaintextUtf8": String::from_utf8_lossy(plain),
@@ -778,9 +789,11 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
         "hmacSha256" => {
             let key_bytes = B64_STD
                 .decode(req.get("keyB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "HMAC 密钥编码无效")?;
+                .map_err(|_| "SRC_RUNTIME: invalid HMAC key encoding")?;
             let data = if let Some(b64) = req.get("dataB64").and_then(Value::as_str) {
-                B64_STD.decode(b64.as_bytes()).map_err(|_| "HMAC 数据编码无效")?
+                B64_STD
+                    .decode(b64.as_bytes())
+                    .map_err(|_| "SRC_RUNTIME: invalid HMAC data encoding")?
             } else {
                 req.get("dataUtf8")
                     .and_then(Value::as_str)
@@ -797,7 +810,7 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
             }
             Ok(json!({ "b64": B64_STD.encode(tag.as_ref()), "hex": hex }))
         }
-        other => Err(format!("不支持的 crypto 操作：{other}")),
+        other => Err(format!("SRC_RUNTIME: unsupported crypto op: {other}")),
     }
 }
 
@@ -855,7 +868,7 @@ const INVOKE_SCRIPT_JS: &str = r#"
 (function() {
   const src = globalThis.__SOURCE__;
   if (!src || typeof src !== "object") {
-    throw new Error("视频源未导出有效对象（module.exports）");
+    throw new Error("SRC_RUNTIME: source did not export module.exports");
   }
   const method = globalThis.__CALL_METHOD__;
   let fn = src[method];
@@ -902,7 +915,7 @@ const INVOKE_SCRIPT_JS: &str = r#"
     const name = err && typeof err === "object" && "name" in err && err.name && err.name !== "Error"
       ? String(err.name) + ": "
       : "";
-    globalThis.__CALL_RESULT__ = JSON.stringify({ __sourceError: (name + trimmed).trim() || "未知脚本异常" });
+    globalThis.__CALL_RESULT__ = JSON.stringify({ __sourceError: (name + trimmed).trim() || "unknown script error" });
   }
 })();
 "#;
@@ -977,11 +990,12 @@ async fn invoke_source_in_scope(
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
     let method_owned = method.to_string();
-    let input_json = serde_json::to_string(&input).map_err(|e| format!("序列化输入失败：{e}"))?;
+    let input_json = serde_json::to_string(&input)
+        .map_err(|e| format!("SRC_RUNTIME: failed to serialize input: {e}"))?;
     let fallback_owned = match fallback {
         Some((fb_method, fb_input)) => {
             let fb_json = serde_json::to_string(&fb_input)
-                .map_err(|e| format!("序列化回退输入失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to serialize fallback input: {e}"))?;
             Some((fb_method.to_string(), fb_json))
         }
         None => None,
@@ -990,17 +1004,19 @@ async fn invoke_source_in_scope(
     let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
     let _permit = tokio::time::timeout(Duration::from_secs(timeout), QUICKJS_SEM.acquire())
         .await
-        .map_err(|_| "视频源脚本执行超时，已强制中止".to_string())?
-        .map_err(|_| "视频源沙箱并发信号量已关闭".to_string())?;
+        .map_err(|_| "SRC_TIMEOUT".to_string())?
+        .map_err(|_| "SRC_RUNTIME: sandbox semaphore closed".to_string())?;
 
     tokio::task::spawn_blocking(move || {
-        let rt = Runtime::new().map_err(|e| format!("初始化 QuickJS 运行时失败：{e}"))?;
+        let rt = Runtime::new()
+            .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS runtime: {e}"))?;
         rt.set_memory_limit(MAX_MEMORY_BYTES);
         rt.set_max_stack_size(MAX_STACK_BYTES);
         let deadline = Instant::now() + Duration::from_secs(timeout);
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
 
-        let ctx = Context::full(&rt).map_err(|e| format!("初始化 QuickJS 上下文失败：{e}"))?;
+        let ctx = Context::full(&rt)
+            .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS context: {e}"))?;
         let mut allowed_origins = pkg.manifest.network.origins.clone();
         allowed_origins.extend(pkg.manifest.network.publish_origins.clone());
         let check_only = line_context.is_none();
@@ -1060,13 +1076,14 @@ async fn invoke_source_in_scope(
 
         ctx.with(|ctx| -> Result<Value, String> {
             let globals = ctx.globals();
-            let bridge = Object::new(ctx.clone()).map_err(|e| format!("创建桥接对象失败：{e}"))?;
+            let bridge = Object::new(ctx.clone())
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host bridge: {e}"))?;
             bridge
                 .set("infoJson", info_json)
-                .map_err(|e| format!("写入 infoJson 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to set infoJson: {e}"))?;
             bridge
                 .set("authToken", auth_token.unwrap_or_default())
-                .map_err(|e| format!("写入 authToken 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to set authToken: {e}"))?;
 
             let fetch_fn = make_fetch_fn(
                 ctx.clone(),
@@ -1075,32 +1092,35 @@ async fn invoke_source_in_scope(
                 check_only,
                 deadline,
             )
-            .map_err(|e| format!("注册 host.fetch 失败：{e}"))?;
+            .map_err(|e| format!("SRC_RUNTIME: failed to create host.fetch: {e}"))?;
             bridge
                 .set("fetch", fetch_fn)
-                .map_err(|e| format!("绑定 host.fetch 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind host.fetch: {e}"))?;
 
             let html_fn = make_html_fn(ctx.clone(), Rc::clone(&html_cache))
-                .map_err(|e| format!("注册 host.htmlQuery 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host.htmlQuery: {e}"))?;
             bridge
                 .set("htmlQuery", html_fn)
-                .map_err(|e| format!("绑定 host.htmlQuery 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind host.htmlQuery: {e}"))?;
 
             let crypto_ref = Rc::clone(&crypto_vault);
             let crypto_fn = Function::new(ctx.clone(), move |op_json: String| -> String {
                 let parsed: Value = match serde_json::from_str(&op_json) {
                     Ok(v) => v,
-                    Err(e) => return json!({ "__hostError": format!("crypto 参数无效：{e}") }).to_string(),
+                    Err(e) => {
+                        return json!({ "__hostError": format!("SRC_RUNTIME: invalid crypto arguments: {e}") })
+                            .to_string()
+                    }
                 };
                 match run_crypto_op(&crypto_ref, &parsed) {
                     Ok(v) => v.to_string(),
                     Err(e) => json!({ "__hostError": e }).to_string(),
                 }
             })
-            .map_err(|e| format!("注册 host.crypto 失败：{e}"))?;
+            .map_err(|e| format!("SRC_RUNTIME: failed to create host.crypto: {e}"))?;
             bridge
                 .set("crypto", crypto_fn)
-                .map_err(|e| format!("绑定 host.crypto 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind host.crypto: {e}"))?;
 
             let st_get_store = Arc::clone(&store);
             let st_get_id = source_id.clone();
@@ -1108,10 +1128,10 @@ async fn invoke_source_in_scope(
                 let val = st_get_store.kv_get(&st_get_id, &key);
                 json!({ "value": val }).to_string()
             })
-            .map_err(|e| format!("注册 host.storage.get 失败：{e}"))?;
+            .map_err(|e| format!("SRC_RUNTIME: failed to create host.storage.get: {e}"))?;
             bridge
                 .set("storageGet", storage_get)
-                .map_err(|e| format!("绑定 storageGet 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind storageGet: {e}"))?;
 
             let st_set_store = Arc::clone(&store);
             let st_set_id = source_id.clone();
@@ -1124,27 +1144,27 @@ async fn invoke_source_in_scope(
                     }
                 },
             )
-            .map_err(|e| format!("注册 host.storage.set 失败：{e}"))?;
+            .map_err(|e| format!("SRC_RUNTIME: failed to create host.storage.set: {e}"))?;
             bridge
                 .set("storageSet", storage_set)
-                .map_err(|e| format!("绑定 storageSet 失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind storageSet: {e}"))?;
 
             globals
                 .set("__HOST_BRIDGE__", bridge)
-                .map_err(|e| format!("注入宿主桥接失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to inject host bridge: {e}"))?;
 
             eval_cached_module(&ctx, "host_shim.js", HOST_SHIM_JS, &HOST_SHIM_BC)
                 .catch(&ctx)
-                .map_err(|e| format!("初始化宿主桥接脚本失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to initialize host shim: {e}"))?;
 
             // Load source.js inside a CommonJS-like module wrapper, reusing cached QuickJS bytecode
             // per `(source_id, version, code_sha256)` while always executing inside this fresh Context.
             let map_load_err = |e: CaughtError<'_>| -> String {
                 let msg = e.to_string();
                 if msg.contains("interrupted") {
-                    "视频源脚本执行超时，已强制中止".to_string()
+                    "SRC_TIMEOUT".to_string()
                 } else {
-                    format!("加载视频源脚本失败：{e}")
+                    format!("SRC_RUNTIME: failed to load source script: {e}")
                 }
             };
             let module = if let Some(ref bc) = cached_bc {
@@ -1173,17 +1193,17 @@ async fn invoke_source_in_scope(
 
             globals
                 .set("__CALL_METHOD__", method_owned)
-                .map_err(|e| format!("写入方法名失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to set call method: {e}"))?;
             globals
                 .set("__CALL_INPUT__", input_json)
-                .map_err(|e| format!("写入方法参数失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to set call input: {e}"))?;
             if let Some((fb_method, fb_input_json)) = fallback_owned {
                 globals
                     .set("__CALL_FALLBACK_METHOD__", fb_method)
-                    .map_err(|e| format!("写入回退方法名失败：{e}"))?;
+                    .map_err(|e| format!("SRC_RUNTIME: failed to set fallback method: {e}"))?;
                 globals
                     .set("__CALL_FALLBACK_INPUT__", fb_input_json)
-                    .map_err(|e| format!("写入回退方法参数失败：{e}"))?;
+                    .map_err(|e| format!("SRC_RUNTIME: failed to set fallback input: {e}"))?;
             }
 
             eval_cached_module(&ctx, "invoke.js", INVOKE_SCRIPT_JS, &INVOKE_SCRIPT_BC)
@@ -1191,19 +1211,23 @@ async fn invoke_source_in_scope(
                 .map_err(|e| {
                     let msg = e.to_string();
                     if msg.contains("interrupted") {
-                        "视频源脚本执行超时，已强制中止".to_string()
+                        "SRC_TIMEOUT".to_string()
                     } else {
                         let first_line = msg.lines().next().unwrap_or(&msg).trim();
-                        format!("视频源执行失败：{first_line}")
+                        if first_line.starts_with("SRC_RUNTIME:") {
+                            first_line.to_string()
+                        } else {
+                            format!("SRC_RUNTIME: {first_line}")
+                        }
                     }
                 })?;
 
             let result_json: String = globals
                 .get("__CALL_RESULT__")
-                .map_err(|e| format!("读取视频源返回值失败：{e}"))?;
+                .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
 
             let parsed: Value = serde_json::from_str(&result_json)
-                .map_err(|e| format!("视频源返回 JSON 无效：{e}"))?;
+                .map_err(|e| format!("SRC_PARSE_JSON:{e}"))?;
             if parsed.get("__authError").and_then(Value::as_u64) == Some(401) {
                 return Err("401".to_string());
             }
@@ -1214,11 +1238,17 @@ async fn invoke_source_in_scope(
                 return Err(host_err.to_string());
             }
             if let Some(source_err) = parsed.get("__sourceError").and_then(Value::as_str) {
-                return Err(format!("视频源执行失败：{source_err}"));
+                if source_err.starts_with("SRC_PARSE")
+                    || source_err.starts_with("error.maccms")
+                    || source_err.starts_with("@@i18n:[\"error.maccms")
+                {
+                    return Err(source_err.to_string());
+                }
+                return Err(format!("SRC_RUNTIME: {source_err}"));
             }
             if parsed.get("__unsupported").and_then(Value::as_bool) == Some(true) {
                 return Err(format!(
-                    "当前视频源未实现该方法：{}",
+                    "SRC_UNSUPPORTED:{}",
                     parsed.get("method").and_then(Value::as_str).unwrap_or("unknown")
                 ));
             }
@@ -1226,7 +1256,7 @@ async fn invoke_source_in_scope(
         })
     })
     .await
-    .map_err(|e| format!("视频源沙箱线程异常：{e}"))?
+    .map_err(|e| format!("SRC_RUNTIME: sandbox thread failed: {e}"))?
 }
 
 #[cfg(test)]

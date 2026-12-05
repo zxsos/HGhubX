@@ -61,12 +61,12 @@ impl Api {
         let session = self
             .session
             .snapshot(&origin)
-            .ok_or_else(|| "请先登录".to_string())?;
+            .ok_or_else(|| "shared.pleaseSignInFirst".to_string())?;
         if expected_origin.is_some_and(|value| value != origin)
             || expected_user_id
                 .is_some_and(|value| session.user.get("id").and_then(Value::as_i64) != Some(value))
         {
-            return Err("账号或线路已变化，请重试".into());
+            return Err("error.accountOrLineChanged".into());
         }
         Ok(session)
     }
@@ -87,7 +87,7 @@ impl Api {
         )
         .await?;
         if base() != session.origin || !self.session.is_current(&session) {
-            return Err("账号或线路已变化，请重试".into());
+            return Err("error.accountOrLineChanged".into());
         }
         Ok(result)
     }

@@ -444,10 +444,11 @@ pub(crate) fn present_share_sheet(
     use std::ffi::CString;
 
     let path_str = path.to_string_lossy().into_owned();
-    let c_path = CString::new(path_str).map_err(|_| "导出路径包含非法字符".to_string())?;
+    let c_path = CString::new(path_str)
+        .map_err(|_| crate::i18n_err::key("error.exportPathInvalidChars"))?;
     let window = app
         .get_webview_window("main")
-        .ok_or_else(|| "主窗口不可用".to_string())?;
+        .ok_or_else(|| crate::i18n_err::key("error.mainWindowUnavailable"))?;
     window
         .with_webview(move |platform| unsafe {
             let Some(view) = platform.inner().cast::<UIView>().as_ref() else {

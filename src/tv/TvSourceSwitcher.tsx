@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type SourceStateSnapshot } from "../shared/api/api";
-import { tr } from "../shared/i18n";
+import { formatUserError } from "../shared/api/errorFormat";
+import { N_, tr } from "../shared/i18n";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
 import { useTvActions, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
@@ -32,7 +33,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
         if (showError) setError("");
       } catch (e) {
         if (alive && showError) {
-          setError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("common.loadFailed"));
+          setError(formatUserError(e, N_("common.loadFailed")));
         }
       } finally {
         if (alive && showError) setLoading(false);
@@ -66,7 +67,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
       refreshSourceState();
       onClose();
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : typeof e === "string" && e ? e : tr("network.switchFailed"));
+      setError(formatUserError(e, N_("network.switchFailed")));
     } finally {
       setBusyId("");
     }

@@ -168,7 +168,7 @@ function legacyObject(raw: unknown): LegacyData {
   return raw as LegacyData;
 }
 function legacyContent(kind: "video" | "post", id: number): TvContent {
-  return { kind, id, title: kind === "video" ? `影片 ${id}` : `视频 ${id}`, cover: "", tags: [], hot: 0, metadataState: "missing" };
+  return { kind, id, title: "", cover: "", tags: [], hot: 0, metadataState: "missing" };
 }
 
 function collectLegacy(identity?: PendingMigrationIdentity | null): TvLibraryEntry[] {

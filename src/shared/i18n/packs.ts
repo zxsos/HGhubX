@@ -23,6 +23,9 @@ export function isMessageKey(value: string): value is MessageKey {
   return Object.prototype.hasOwnProperty.call(BASE_MESSAGES, value);
 }
 
+/** 只标记、不翻译：用于模块级常量或底层抛错。使用处必须再用 `tr()`/`trDynamic()` 显示，语言切换后才会更新。 */
+export const N_ = <K extends MessageKey>(key: K): K => key;
+
 /** Lazily map a known Simplified Chinese runtime string (e.g. Rust error text) to its semantic MessageKey. */
 export function findKeyByBaseText(text: string): MessageKey | null {
   if (!reverseBaseMap) {
@@ -168,7 +171,7 @@ function loadTvClassicI18nPack(locale: BuiltinLocale): Promise<BuiltinPackJsonMo
       ? __HGHUBX_TV_I18N_SCRIPTS__[locale]
       : undefined;
   if (!relPath || typeof document === "undefined") {
-    return Promise.reject(new Error("语言包加载失败"));
+    return Promise.reject(new Error(N_("i18n.loadFailed")));
   }
   const base = import.meta.env.BASE_URL || "/";
   const src = `${base.endsWith("/") ? base : `${base}/`}${relPath.replace(/^\/+/, "")}`;
@@ -182,12 +185,12 @@ function loadTvClassicI18nPack(locale: BuiltinLocale): Promise<BuiltinPackJsonMo
         resolve({ messages: loaded });
       } else {
         script.remove();
-        reject(new Error("语言包加载失败"));
+        reject(new Error(N_("i18n.loadFailed")));
       }
     };
     script.onerror = () => {
       script.remove();
-      reject(new Error("语言包加载失败"));
+      reject(new Error(N_("i18n.loadFailed")));
     };
     document.head.appendChild(script);
   });
@@ -229,7 +232,7 @@ export async function loadBuiltinDictionary(locale: BuiltinLocale): Promise<Dict
     .then((mod) => {
       const raw = mod?.messages ?? mod?.default?.messages;
       const dict = toNullProtoDict(raw);
-      if (!dict) throw new Error("语言包加载失败");
+      if (!dict) throw new Error(N_("i18n.loadFailed"));
       builtinDictCache.set(locale, dict);
       return dict;
     })
