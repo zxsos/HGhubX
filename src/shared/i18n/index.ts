@@ -11,18 +11,26 @@ import { readStorage, STORAGE_KEYS } from "../storage/storage";
 import { hasAcceptedAgreement } from "../storage/usageAgreement";
 import {
   BUILTIN_LOCALE,
+  BUILTIN_LOCALES,
   BUILTIN_META,
+  BUILTIN_METAS,
+  BUILTIN_META_MAP,
   DEFAULT_LOCALE,
   buildInstalledList,
   collectKnownLocaleLabels,
   computeRecommendedLocale,
   enrichInstalledList,
+  filterDownloadablePacks,
+  getCachedBuiltinDictionary,
+  isBuiltinLocale,
   isLocale,
+  loadBuiltinDictionary,
   metaFromInstalledPack,
   metaFromLoadedPack,
   pickFamilyFallbackCode,
   resolveLocaleMeta,
   toNullProtoDict,
+  type BuiltinLocale,
   type Dictionary,
   type DownloadTaskState,
   type Locale,
@@ -32,8 +40,13 @@ import {
 
 export {
   BUILTIN_LOCALE,
+  BUILTIN_LOCALES,
+  BUILTIN_METAS,
   DEFAULT_LOCALE,
+  filterDownloadablePacks,
+  isBuiltinLocale,
   isLocale,
+  type BuiltinLocale,
   type DownloadTaskState,
   type Locale,
   type LocaleCatalogState,
@@ -48,7 +61,7 @@ let current: Locale = DEFAULT_LOCALE;
 let activeMeta: LocaleMeta = BUILTIN_META;
 let dictionary: Dictionary | null = null;
 let familyFallback: Dictionary | null = null;
-let installed: LocaleMeta[] = [BUILTIN_META];
+let installed: LocaleMeta[] = [...BUILTIN_METAS];
 let registry: I18nRegistrySnapshot | null = null;
 let registryStatus: LocaleCatalogState["registryStatus"] = "idle";
 let registryError: string | null = null;
@@ -56,7 +69,7 @@ let lastRegistrySuccessAt = 0;
 let downloads: Record<string, DownloadTaskState> = {};
 let missingSavedLocale: string | null = null;
 let autoRecovering = false;
-let recommendedLocale: string | null = null;
+let recommendedLocale: string | null = computeRecommendedLocale(installed, registry, current);
 
 /** Monotonic switch generation (Invariant 2): stale async loads/downloads never overwrite newer user switches. */
 let switchGeneration = 0;
@@ -87,7 +100,7 @@ function makeCatalogSnapshot(): LocaleCatalogState {
 let catalogSnapshot: LocaleCatalogState = makeCatalogSnapshot();
 
 function emit(): void {
-  recommendedLocale = computeRecommendedLocale(installed, registry);
+  recommendedLocale = computeRecommendedLocale(installed, registry, current);
   catalogSnapshot = makeCatalogSnapshot();
   listeners.forEach((listener) => listener());
 }
@@ -179,6 +192,9 @@ async function loadFamilyFallback(locale: Locale, list: readonly LocaleMeta[]): 
   const fallbackCode = pickFamilyFallbackCode(locale, list);
   if (!fallbackCode) return null;
   try {
+    if (isBuiltinLocale(fallbackCode)) {
+      return await loadBuiltinDictionary(fallbackCode);
+    }
     const pack = await api.i18nReadPack(fallbackCode);
     return toNullProtoDict(pack.messages);
   } catch {
@@ -312,8 +328,8 @@ async function applyLoadedPack(
 }
 
 /**
- * 启动时调用：同步设置文档语言、刷新本地已安装语言包并应用已保存语言。
- * 升级用户若已保存非简体语言但本地尚未安装该语言包：
+ * 启动时调用：同步设置文档语言、刷新本地已安装社区语言包并应用已保存语言。
+ * `zh-CN`、`zh-TW`、`en` 全部内置，离线即时生效；仅当已保存非内置社区语言且本地缺包时：
  * - 先以简体中文无阻塞渲染且保留 `hghubx_locale`；
  * - 仅在已签署使用协议时静默后台恢复一次，未签署协议时不发任何网络请求。
  */
@@ -335,9 +351,6 @@ export async function initLocale(locale?: Locale): Promise<void> {
       await applyLoadedPack(previewPack, gen, false);
       return;
     }
-  } else {
-    await refreshInstalledFromHost();
-    if (gen !== switchGeneration) return;
   }
 
   const target = locale !== undefined ? locale : readStoredLocale();
@@ -350,7 +363,46 @@ export async function initLocale(locale?: Locale): Promise<void> {
     autoRecovering = false;
     applyDocument();
     emit();
+    if (!previewLocale) {
+      await refreshInstalledFromHost();
+      if (gen === switchGeneration) emit();
+    }
     return;
+  }
+
+  if (isBuiltinLocale(target)) {
+    try {
+      const [dict] = await Promise.all([
+        loadBuiltinDictionary(target),
+        previewLocale ? Promise.resolve(installed) : refreshInstalledFromHost(),
+      ]);
+      if (gen !== switchGeneration) return;
+      current = target;
+      activeMeta = BUILTIN_META_MAP[target];
+      dictionary = dict;
+      familyFallback = null;
+      missingSavedLocale = null;
+      autoRecovering = false;
+      applyDocument();
+      emit();
+      return;
+    } catch {
+      if (gen !== switchGeneration) return;
+      current = BUILTIN_LOCALE;
+      activeMeta = BUILTIN_META;
+      dictionary = null;
+      familyFallback = null;
+      missingSavedLocale = null;
+      autoRecovering = false;
+      applyDocument();
+      emit();
+      return;
+    }
+  }
+
+  if (!previewLocale) {
+    await refreshInstalledFromHost();
+    if (gen !== switchGeneration) return;
   }
 
   let loaded: I18nLoadedPack | null = null;
@@ -366,7 +418,7 @@ export async function initLocale(locale?: Locale): Promise<void> {
     return;
   }
 
-  // Saved non-zh-CN locale is not installed locally yet: render zh-CN non-blockingly
+  // Saved non-built-in community locale is not installed locally yet: render zh-CN non-blockingly
   // without erasing hghubx_locale.
   current = BUILTIN_LOCALE;
   activeMeta = BUILTIN_META;
@@ -386,7 +438,7 @@ export async function initLocale(locale?: Locale): Promise<void> {
   }
 }
 
-/** 切换到内置简体或已安装的本地语言包；未安装或读取失败时保持当前语言并抛出中文错误。 */
+/** 切换到内置语言（简/繁/英）或已安装的社区语言包；未安装或读取失败时保持当前语言并抛出中文错误。 */
 export async function setLocale(locale: Locale): Promise<void> {
   if (!isLocale(locale)) throw new Error("无效的语言标识");
   ensureProgressListener();
@@ -397,6 +449,33 @@ export async function setLocale(locale: Locale): Promise<void> {
     current = BUILTIN_LOCALE;
     activeMeta = BUILTIN_META;
     dictionary = null;
+    familyFallback = null;
+    missingSavedLocale = null;
+    autoRecovering = false;
+    applyDocument();
+    emit();
+    return;
+  }
+
+  if (isBuiltinLocale(locale)) {
+    if (locale === current && dictionary !== null && !missingSavedLocale) {
+      persistLocale(locale);
+      return;
+    }
+    const gen = ++switchGeneration;
+    let dict = getCachedBuiltinDictionary(locale);
+    if (!dict) {
+      try {
+        dict = await loadBuiltinDictionary(locale);
+      } catch (err) {
+        throw new Error(extractErrorMessage(err, "语言包加载失败"));
+      }
+    }
+    if (gen !== switchGeneration) return;
+    persistLocale(locale);
+    current = locale;
+    activeMeta = BUILTIN_META_MAP[locale];
+    dictionary = dict;
     familyFallback = null;
     missingSavedLocale = null;
     autoRecovering = false;
@@ -452,7 +531,7 @@ export async function refreshLocaleRegistry(force = false): Promise<I18nRegistry
       registryError = null;
       lastRegistrySuccessAt = Date.now();
       installed = enrichInstalledList(installed, snap);
-      if (current !== BUILTIN_LOCALE) {
+      if (!isBuiltinLocale(current)) {
         activeMeta = resolveLocaleMeta(current, installed, snap);
       }
       emit();
@@ -478,8 +557,8 @@ async function runDownloadAndApply(
 ): Promise<boolean> {
   ensureProgressListener();
   if (!isLocale(locale)) return false;
-  if (locale === BUILTIN_LOCALE) {
-    await setLocale(BUILTIN_LOCALE);
+  if (isBuiltinLocale(locale)) {
+    await setLocale(locale);
     return true;
   }
 
@@ -592,10 +671,10 @@ export async function downloadAndApplyLocale(locale: string): Promise<boolean> {
   return runDownloadAndApply(locale);
 }
 
-/** 移除已安装的语言包（拒绝移除内置简体中文）；若移除的是当前语言则自动切回简体中文。 */
+/** 移除已安装的社区语言包（拒绝移除内置语言）；若移除的是当前语言则自动切回简体中文。 */
 export async function removeLocalePack(locale: string): Promise<void> {
-  if (!isLocale(locale) || locale === BUILTIN_LOCALE) {
-    throw new Error("简体中文为内置基准语言，无法移除");
+  if (!isLocale(locale) || isBuiltinLocale(locale)) {
+    throw new Error("内置语言无法移除");
   }
   const remaining = await api.i18nRemovePack(locale);
   installed = buildInstalledList(Array.isArray(remaining) ? remaining : [], registry);
@@ -617,7 +696,7 @@ export async function removeLocalePack(locale: string): Promise<void> {
     return;
   }
 
-  if (current !== BUILTIN_LOCALE) {
+  if (!isBuiltinLocale(current)) {
     const gen = switchGeneration;
     const nextFallback = await loadFamilyFallback(current, installed);
     if (gen === switchGeneration) familyFallback = nextFallback;

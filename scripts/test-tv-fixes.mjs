@@ -107,6 +107,9 @@ function installOverrides(opts = {}) {
       state.log = { ...state.log, usedBytes: 0 };
       return { freedBytes, remainingBytes: 0, status: { ...state.log } };
     }
+    if (typeof command === "string" && command.startsWith("i18n_")) {
+      window.__tvFixture.calls.push({ command, args });
+    }
     return origInvoke(command, args);
   };
 }
@@ -403,20 +406,27 @@ try {
     console.log("PASS tv-fix 6/7 settings-log-limit-and-cleanup");
   }
 
-  // 7. TV downloadable locale packs (zh-CN -> download en -> persist -> download zh-TW -> remove -> zh-CN) + canonical IDs preserved
+  // 7. TV built-in locale switch (zh-CN -> en -> persist -> zh-TW -> zh-CN, zero download) + canonical IDs preserved
   {
     const { context, page } = await openTv();
     assert.equal(await page.evaluate(() => document.documentElement.lang), "zh-CN");
     await page.locator('[data-tv-region="home-推荐"] .tv-card').first().waitFor();
     await activate(page, "nav-settings");
     await activate(page, "settings-语言");
-    // Built-in zh-CN cannot be removed
-    assert.equal(await page.locator('[data-tv-focus="locale-rm-zh-CN"]').count(), 0);
-    // Download & apply English in 1 click
+    // Built-in zh-CN, zh-TW, and en cannot be removed
+    for (const code of ["zh-CN", "zh-TW", "en"]) {
+      assert.equal(await page.locator(`[data-tv-focus="locale-rm-${code}"]`).count(), 0);
+    }
+    // Instant offline switch to English in 1 click (zero download/read IPC)
     await activate(page, "locale-en");
     await page.waitForFunction(() => document.documentElement.lang === "en");
     await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
     await page.getByRole("heading", { name: "Language", exact: true }).waitFor();
+    assert.equal(
+      await page.evaluate(() => window.__tvFixture.calls.filter((c) => c.command === "i18n_download_pack" || c.command === "i18n_read_pack").length),
+      0,
+      "Built-in TV en switch must not call i18n_download_pack or i18n_read_pack",
+    );
     // Canonical settings-* focus IDs stay invariant in English
     assert.equal(await page.locator('[data-tv-focus="settings-启动密码"]').count(), 1);
     assert.equal(await page.locator('[data-tv-focus="settings-视频源"]').count(), 1);
@@ -426,23 +436,27 @@ try {
     await page.getByRole("heading", { name: "Recommended", exact: true }).waitFor();
     assert.equal(await page.locator('[data-tv-region="home-推荐"]').count(), 1, "Canonical home-推荐 region must stay invariant in English");
 
-    // Reload and verify English persists from installed pack
+    // Reload and verify English persists offline from built-in chunk
     await page.reload();
     await page.locator('[data-tv-focus="nav-home"]').waitFor();
     await page.waitForFunction(() => document.documentElement.lang === "en");
     await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
-    // Download & apply zh-TW, remove en, then switch back to zh-CN
+    // Instant switch to zh-TW, verify en still has no remove button, then switch back to zh-CN
     await activate(page, "nav-settings");
     await activate(page, "settings-语言");
     await activate(page, "locale-zh-TW");
     await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
     await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
-    await activate(page, "locale-rm-en");
-    await page.waitForFunction(() => !document.querySelector('[data-tv-focus="locale-rm-en"]'));
+    assert.equal(await page.locator('[data-tv-focus="locale-rm-en"]').count(), 0);
     await activate(page, "locale-zh-CN");
     await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
     await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
+    assert.equal(
+      await page.evaluate(() => window.__tvFixture.calls.filter((c) => c.command === "i18n_download_pack" || c.command === "i18n_read_pack").length),
+      0,
+      "Built-in TV zh-TW/zh-CN switches must not call i18n_download_pack or i18n_read_pack",
+    );
     await context.close();
     console.log("PASS tv-fix 7/7 tv-locale-switch-and-canonical-ids");
   }

@@ -10,8 +10,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
-  BUILTIN_LOCALE,
   downloadAndApplyLocale,
+  filterDownloadablePacks,
+  getLocaleMeta,
+  isBuiltinLocale,
   refreshLocaleRegistry,
   setLocale,
   tr,
@@ -19,7 +21,7 @@ import {
   type DownloadTaskState,
   type LocaleMeta,
 } from "../i18n";
-import type { I18nRegistryPack } from "../api/api";
+import { formatPackSize } from "../i18n/packs";
 import { registerOverlayBack } from "../lib/back";
 import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
 import {
@@ -99,23 +101,6 @@ function IDownload({ size = 15, className = "" }: { size?: number; className?: s
       <path d="M5 19.5h14" />
     </svg>
   );
-}
-
-function formatPackSize(bytes?: number): string {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${Math.round(kb)} KB`;
-  return `${(kb / 1024).toFixed(1)} MB`;
-}
-
-function fallbackLocaleLabel(code: string, registryPacks?: I18nRegistryPack[]): string {
-  const fromReg = registryPacks?.find((p) => p.locale === code);
-  if (fromReg?.nativeName) return fromReg.nativeName;
-  if (code === "zh-TW") return "繁體中文";
-  if (code === "en") return "English";
-  if (code === BUILTIN_LOCALE) return "简体中文";
-  return code;
 }
 
 function isDownloadActive(task?: DownloadTaskState): boolean {
@@ -263,8 +248,7 @@ export default function QuickLanguageBar({
   );
 
   const downloadable = useMemo(() => {
-    const raw = catalog.registry?.packs ?? [];
-    const list = raw.filter((pack) => pack.locale !== BUILTIN_LOCALE && !installedSet.has(pack.locale));
+    const list = filterDownloadablePacks(catalog.registry, catalog.installed);
     const rec = catalog.recommendedLocale;
     return [...list].sort((a, b) => {
       const aRec = rec && a.locale === rec ? 0 : 1;
@@ -275,14 +259,14 @@ export default function QuickLanguageBar({
       if (aOfficial !== bOfficial) return aOfficial - bOfficial;
       return a.locale.localeCompare(b.locale);
     });
-  }, [catalog.registry, installedSet, catalog.recommendedLocale]);
+  }, [catalog.registry, catalog.installed, catalog.recommendedLocale]);
 
   const activeCoverage = catalog.activeMeta.coverage;
   const showPillCoverage =
     typeof activeCoverage === "number" && Number.isFinite(activeCoverage) && activeCoverage < 100;
   const showRestoreCue = Boolean(
     catalog.missingSavedLocale &&
-      catalog.missingSavedLocale !== BUILTIN_LOCALE &&
+      !isBuiltinLocale(catalog.missingSavedLocale) &&
       !installedSet.has(catalog.missingSavedLocale),
   );
 
@@ -344,7 +328,7 @@ export default function QuickLanguageBar({
   const missingCode = showRestoreCue ? catalog.missingSavedLocale! : null;
   const missingTask = missingCode ? catalog.downloads[missingCode] : undefined;
   const missingBusy = Boolean(catalog.autoRecovering || isDownloadActive(missingTask));
-  const missingLabel = missingCode ? fallbackLocaleLabel(missingCode, catalog.registry?.packs) : "";
+  const missingLabel = missingCode ? getLocaleMeta(missingCode).label : "";
 
   const rootClass = [
     "qlb-root",
@@ -483,7 +467,6 @@ export default function QuickLanguageBar({
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
                       <span>{meta.label}</span>
-                      {meta.builtin && <span className="qlb-badge qlb-badge-builtin">{tr("内置")}</span>}
                       {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("推荐")}</span>}
                     </span>
                     {meta.englishName && meta.englishName !== meta.label && (
@@ -504,7 +487,7 @@ export default function QuickLanguageBar({
             })}
 
             <div className="qlb-group-head is-second">
-              <span>{tr("可下载语言")}</span>
+              <span>{tr("更多官方语言包")}</span>
               <span className="qlb-group-tools">
                 {catalog.registry && <span className="qlb-count">{downloadable.length}</span>}
                 <button
@@ -544,9 +527,9 @@ export default function QuickLanguageBar({
               </div>
             )}
 
-            {catalog.registry && downloadable.length === 0 && (
+            {catalog.registry && catalog.registryStatus !== "error" && downloadable.length === 0 && (
               <div className="qlb-state-row" role="status">
-                <span>{tr("已安装全部可用语言")}</span>
+                <span>{tr("暂无更多可下载语言包")}</span>
               </div>
             )}
 

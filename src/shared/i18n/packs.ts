@@ -7,7 +7,9 @@ import type {
 
 export const DEFAULT_LOCALE = "zh-CN";
 export const BUILTIN_LOCALE = "zh-CN";
+export const BUILTIN_LOCALES = ["zh-CN", "zh-TW", "en"] as const;
 
+export type BuiltinLocale = (typeof BUILTIN_LOCALES)[number];
 export type Locale = string;
 
 export type LocaleMeta = {
@@ -58,8 +60,7 @@ export const BUILTIN_META: LocaleMeta = {
   tier: "official",
 };
 
-/** Offline metadata fallback for official packs (e.g. upgraded users before registry loads). */
-const FALLBACK_META: Readonly<Record<string, LocaleMeta>> = {
+export const BUILTIN_META_MAP: Readonly<Record<BuiltinLocale, LocaleMeta>> = {
   "zh-CN": BUILTIN_META,
   "zh-TW": {
     code: "zh-TW",
@@ -67,7 +68,8 @@ const FALLBACK_META: Readonly<Record<string, LocaleMeta>> = {
     englishName: "Traditional Chinese",
     htmlLang: "zh-Hant",
     dir: "ltr",
-    builtin: false,
+    builtin: true,
+    coverage: 100,
     tier: "official",
   },
   en: {
@@ -76,10 +78,63 @@ const FALLBACK_META: Readonly<Record<string, LocaleMeta>> = {
     englishName: "English",
     htmlLang: "en",
     dir: "ltr",
-    builtin: false,
+    builtin: true,
+    coverage: 100,
     tier: "official",
   },
 };
+
+export const BUILTIN_METAS: readonly LocaleMeta[] = BUILTIN_LOCALES.map(
+  (code) => BUILTIN_META_MAP[code],
+);
+
+export function isBuiltinLocale(value: unknown): value is BuiltinLocale {
+  return value === "zh-CN" || value === "zh-TW" || value === "en";
+}
+
+type BuiltinPackJsonModule = {
+  messages?: Record<string, string>;
+  default?: { messages?: Record<string, string> };
+};
+
+/**
+ * Lazy code-split dynamic JSON imports referencing `i18n/packs/{zh-TW,en}.json` directly
+ * as the single source of truth (zero file duplication, minimal cold-start bundle).
+ */
+const BUILTIN_PACK_LOADERS: Partial<Record<BuiltinLocale, () => Promise<BuiltinPackJsonModule>>> = {
+  "zh-TW": () => import("../../../i18n/packs/zh-TW.json") as Promise<BuiltinPackJsonModule>,
+  en: () => import("../../../i18n/packs/en.json") as Promise<BuiltinPackJsonModule>,
+};
+
+const builtinDictCache = new Map<BuiltinLocale, Dictionary>();
+const builtinDictPending = new Map<BuiltinLocale, Promise<Dictionary>>();
+
+export function getCachedBuiltinDictionary(locale: BuiltinLocale): Dictionary | null {
+  return builtinDictCache.get(locale) ?? null;
+}
+
+export async function loadBuiltinDictionary(locale: BuiltinLocale): Promise<Dictionary | null> {
+  if (locale === BUILTIN_LOCALE) return null;
+  const cached = builtinDictCache.get(locale);
+  if (cached) return cached;
+  const pending = builtinDictPending.get(locale);
+  if (pending) return pending;
+  const loader = BUILTIN_PACK_LOADERS[locale];
+  if (!loader) return null;
+  const task = loader()
+    .then((mod) => {
+      const raw = mod?.messages ?? mod?.default?.messages;
+      const dict = toNullProtoDict(raw);
+      if (!dict) throw new Error("语言包加载失败");
+      builtinDictCache.set(locale, dict);
+      return dict;
+    })
+    .finally(() => {
+      builtinDictPending.delete(locale);
+    });
+  builtinDictPending.set(locale, task);
+  return task;
+}
 
 const BCP47_RE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?$/;
 
@@ -141,18 +196,19 @@ export function metaFromLoadedPack(
 ): LocaleMeta {
   const existing = installed.find((m) => m.code === pack.locale);
   const reg = registry?.packs.find((p) => p.locale === pack.locale);
+  const builtin = isBuiltinLocale(pack.locale);
   return {
     code: pack.locale,
     label: pack.nativeName || existing?.label || reg?.nativeName || pack.locale,
     englishName: pack.name || existing?.englishName || reg?.name || pack.locale,
     htmlLang: isLocale(pack.htmlLang) ? pack.htmlLang : (existing?.htmlLang || reg?.htmlLang || pack.locale),
     dir: "ltr",
-    builtin: false,
+    builtin,
     packVersion: pack.packVersion,
     author: pack.author,
-    coverage: existing?.coverage ?? reg?.coverage,
-    sizeBytes: existing?.sizeBytes ?? reg?.sizeBytes,
-    tier: existing?.tier ?? reg?.tier,
+    coverage: builtin ? 100 : (existing?.coverage ?? reg?.coverage),
+    sizeBytes: builtin ? undefined : (existing?.sizeBytes ?? reg?.sizeBytes),
+    tier: builtin ? "official" : (existing?.tier ?? reg?.tier),
   };
 }
 
@@ -164,8 +220,8 @@ export function buildInstalledList(
   if (registry?.packs) {
     for (const p of registry.packs) regByLocale.set(p.locale, p);
   }
-  const seen = new Set<string>([BUILTIN_LOCALE]);
-  const list: LocaleMeta[] = [BUILTIN_META];
+  const seen = new Set<string>(BUILTIN_LOCALES);
+  const list: LocaleMeta[] = [...BUILTIN_METAS];
   for (const item of rawInstalled) {
     if (!item || !isLocale(item.locale) || seen.has(item.locale)) continue;
     seen.add(item.locale);
@@ -178,11 +234,14 @@ export function enrichInstalledList(
   installed: readonly LocaleMeta[],
   registry: I18nRegistrySnapshot | null,
 ): LocaleMeta[] {
-  if (!registry?.packs?.length) return installed.length ? [...installed] : [BUILTIN_META];
+  if (!installed.length) return [...BUILTIN_METAS];
   const regByLocale = new Map<string, I18nRegistryPack>();
-  for (const p of registry.packs) regByLocale.set(p.locale, p);
+  if (registry?.packs) {
+    for (const p of registry.packs) regByLocale.set(p.locale, p);
+  }
   return installed.map((item) => {
-    if (item.builtin) return BUILTIN_META;
+    if (isBuiltinLocale(item.code)) return BUILTIN_META_MAP[item.code];
+    if (item.builtin) return item;
     const reg = regByLocale.get(item.code);
     if (!reg) return item;
     return {
@@ -193,18 +252,28 @@ export function enrichInstalledList(
   });
 }
 
+/** Remote official/community packs that are neither built-in nor already installed. */
+export function filterDownloadablePacks(
+  registry: I18nRegistrySnapshot | null,
+  installed: readonly LocaleMeta[],
+): I18nRegistryPack[] {
+  if (!registry?.packs?.length) return [];
+  const installedCodes = new Set(installed.map((item) => item.code));
+  return registry.packs.filter(
+    (pack) => !isBuiltinLocale(pack.locale) && !installedCodes.has(pack.locale),
+  );
+}
+
 export function resolveLocaleMeta(
   code: Locale,
   installed: readonly LocaleMeta[],
   registry: I18nRegistrySnapshot | null,
 ): LocaleMeta {
-  if (code === BUILTIN_LOCALE) return BUILTIN_META;
+  if (isBuiltinLocale(code)) return BUILTIN_META_MAP[code];
   const fromInstalled = installed.find((m) => m.code === code);
   if (fromInstalled) return fromInstalled;
   const fromRegistry = registry?.packs.find((p) => p.locale === code);
   if (fromRegistry) return metaFromRegistryPack(fromRegistry);
-  const fromFallback = FALLBACK_META[code];
-  if (fromFallback) return fromFallback;
   return {
     code,
     label: code,
@@ -217,11 +286,11 @@ export function resolveLocaleMeta(
 
 /** Pick the best same-language-family installed fallback (e.g. zh-HK -> zh-TW, en-GB -> en). */
 export function pickFamilyFallbackCode(locale: Locale, installed: readonly LocaleMeta[]): string | null {
-  if (locale === BUILTIN_LOCALE) return null;
+  if (isBuiltinLocale(locale)) return null;
   const primary = locale.split("-")[0]?.toLowerCase();
   if (!primary) return null;
   const candidates = installed.filter(
-    (m) => !m.builtin && m.code !== locale && m.code.split("-")[0]?.toLowerCase() === primary,
+    (m) => m.code !== BUILTIN_LOCALE && m.code !== locale && m.code.split("-")[0]?.toLowerCase() === primary,
   );
   if (!candidates.length) return null;
   candidates.sort((a, b) => {
@@ -262,12 +331,13 @@ function isTraditionalChineseTag(normalized: string): boolean {
 }
 
 /**
- * Match `navigator.languages` / `navigator.language` against installed & registry packs
- * (excluding built-in `zh-CN`) for passive UI recommendation only. Never auto-switches.
+ * Match `navigator.languages` / `navigator.language` against installed & registry locales
+ * (excluding the currently active locale) for passive UI recommendation only. Never auto-switches.
  */
 export function computeRecommendedLocale(
   installed: readonly LocaleMeta[],
   registry: I18nRegistrySnapshot | null,
+  activeLocale: Locale = DEFAULT_LOCALE,
 ): string | null {
   if (typeof navigator === "undefined") return null;
   const rawLangs = Array.isArray(navigator.languages) && navigator.languages.length > 0
@@ -279,13 +349,11 @@ export function computeRecommendedLocale(
 
   const candidateMap = new Map<string, { code: string; htmlLang: string }>();
   for (const m of installed) {
-    if (!m.builtin && m.code !== BUILTIN_LOCALE) {
-      candidateMap.set(m.code, { code: m.code, htmlLang: m.htmlLang });
-    }
+    candidateMap.set(m.code, { code: m.code, htmlLang: m.htmlLang });
   }
   if (registry?.packs) {
     for (const p of registry.packs) {
-      if (p.locale !== BUILTIN_LOCALE && !candidateMap.has(p.locale)) {
+      if (!candidateMap.has(p.locale)) {
         candidateMap.set(p.locale, { code: p.locale, htmlLang: p.htmlLang });
       }
     }
@@ -297,34 +365,41 @@ export function computeRecommendedLocale(
     if (typeof raw !== "string") continue;
     const tag = raw.trim().replace(/_/g, "-").toLowerCase();
     if (!tag) continue;
-    // User's preferred language is already built-in Simplified Chinese: do not recommend another pack.
-    if (isSimplifiedChineseTag(tag)) return null;
 
-    // 1. Exact code or htmlLang match.
-    const exact = candidates.find(
-      (c) => c.code.toLowerCase() === tag || c.htmlLang.toLowerCase() === tag,
-    );
-    if (exact) return exact.code;
+    let matchedCode: string | null = null;
 
-    // 2. Traditional Chinese variants (zh-HK / zh-MO / zh-Hant-*) match zh-TW / zh-Hant.
-    if (isTraditionalChineseTag(tag)) {
-      const hant = candidates.find(
-        (c) => c.code === "zh-TW" || c.htmlLang.toLowerCase().startsWith("zh-hant"),
+    if (isSimplifiedChineseTag(tag)) {
+      if (candidateMap.has(BUILTIN_LOCALE)) matchedCode = BUILTIN_LOCALE;
+    } else {
+      // 1. Exact code or htmlLang match.
+      const exact = candidates.find(
+        (c) => c.code.toLowerCase() === tag || c.htmlLang.toLowerCase() === tag,
       );
-      if (hant) return hant.code;
-      continue;
+      if (exact) {
+        matchedCode = exact.code;
+      } else if (isTraditionalChineseTag(tag)) {
+        // 2. Traditional Chinese variants (zh-HK / zh-MO / zh-Hant-*) match zh-TW / zh-Hant.
+        const hant = candidates.find(
+          (c) => c.code === "zh-TW" || c.htmlLang.toLowerCase().startsWith("zh-hant"),
+        );
+        if (hant) matchedCode = hant.code;
+      } else {
+        // 3. Primary language subtag match (e.g. en-US -> en, ja-JP -> ja, th-TH -> th).
+        const primary = tag.split("-")[0];
+        if (primary && primary !== "zh") {
+          const byPrimary = candidates.find(
+            (c) =>
+              c.code.toLowerCase() === primary ||
+              c.code.split("-")[0]?.toLowerCase() === primary ||
+              c.htmlLang.split("-")[0]?.toLowerCase() === primary,
+          );
+          if (byPrimary) matchedCode = byPrimary.code;
+        }
+      }
     }
 
-    // 3. Primary language subtag match (e.g. en-US -> en, ja-JP -> ja, th-TH -> th).
-    const primary = tag.split("-")[0];
-    if (primary && primary !== "zh") {
-      const byPrimary = candidates.find(
-        (c) =>
-          c.code.toLowerCase() === primary ||
-          c.code.split("-")[0]?.toLowerCase() === primary ||
-          c.htmlLang.split("-")[0]?.toLowerCase() === primary,
-      );
-      if (byPrimary) return byPrimary.code;
+    if (matchedCode) {
+      return matchedCode === activeLocale ? null : matchedCode;
     }
   }
   return null;
@@ -339,7 +414,7 @@ export function collectKnownLocaleLabels(
     const s = value?.trim();
     if (s) seen.add(s);
   };
-  for (const meta of Object.values(FALLBACK_META)) {
+  for (const meta of BUILTIN_METAS) {
     add(meta.label);
     add(meta.englishName);
   }

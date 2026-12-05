@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Real Settings + App downloadable i18n pack regression in Chromium (mocked Tauri IPC, no upstream network):
-//   1. Default locale is zh-CN (ignores navigator.language); fresh install starts with built-in zh-CN only.
-//   2. Expanding General Settings lazily fetches official packs; downloading 繁體中文 / English updates UI
-//      immediately, updates <html lang>, persists hghubx_locale & installed packs, and survives reload.
-//   3. Removing an active pack switches cleanly back to built-in 简体中文; switching installed packs works offline.
+// Real Settings + App i18n regression in Chromium (mocked Tauri IPC, no upstream network):
+//   1. Default locale is zh-CN (ignores navigator.language); zh-CN, zh-TW, and en are ALL built-in.
+//   2. Dedicated Language Settings section (#settings-title-language) switches zh-CN / zh-TW / en
+//      instantly offline with zero downloads and zero remove buttons, persists hghubx_locale across reload.
+//   3. Downloadable official community packs (e.g. ja) download, apply, persist, and remove cleanly back to zh-CN.
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -34,12 +34,60 @@ try {
     external.push(route.request().url());
     return route.abort();
   });
-  await context.addInitScript(installFixture, { theme: "dark", titles: ["示例剧一"] });
+  await context.addInitScript(installFixture, {
+    theme: "dark",
+    titles: ["示例剧一"],
+    i18nExtraPacks: [
+      {
+        locale: "ja",
+        name: "Japanese",
+        nativeName: "日本語",
+        htmlLang: "ja",
+        dir: "ltr",
+        tier: "community",
+        packVersion: "1.0.0",
+        author: "@community",
+        translatedKeys: 1200,
+        totalKeys: 1500,
+        coverage: 80,
+        sizeBytes: 52000,
+        fileSha256: "c".repeat(64),
+        asset: "ja.cccccccc.json",
+      },
+    ],
+  });
   await context.addInitScript(() => {
     localStorage.setItem("hghubx_usage_agreement", JSON.stringify({
       version: "2026-11-15-v1", accepted: true, acceptedAt: "2026-11-15T00:00:00.000Z",
     }));
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= { unregisterListener() {} };
+    window.__I18N_FIXTURE__ = {
+      packPayloads: {
+        ja: {
+          schemaVersion: "hghubx-i18n-pack/v1",
+          locale: "ja",
+          name: "Japanese",
+          nativeName: "日本語",
+          htmlLang: "ja",
+          dir: "ltr",
+          packVersion: "1.0.0",
+          author: "@community",
+          messages: {
+            "设置": "設定（日本語）",
+            "语言": "言語",
+          },
+        },
+      },
+    };
+    const calls = [];
+    window.__I18N_IPC_CALLS__ = calls;
+    const origInvoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+    window.__TAURI_INTERNALS__.invoke = (command, args = {}) => {
+      if (typeof command === "string" && command.startsWith("i18n_")) {
+        calls.push({ command, locale: args?.locale ?? null });
+      }
+      return origInvoke(command, args);
+    };
   });
 
   const page = await context.newPage();
@@ -51,64 +99,85 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.lang), "zh-CN");
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), null);
 
-  // Switch languages within the same General section across reloads.
+  // Open Settings -> dedicated Language section (#settings-title-language)
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
-  const generalBtn = page.locator("#settings-title-general");
-  if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
+  const langBtn = page.locator("#settings-title-language");
+  await langBtn.waitFor();
+  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
 
-  // 2. Download & switch to 繁體中文 (starts as downloadable, becomes installed + active)
-  const zhTwBtn = page.locator('[data-locale="zh-TW"]');
-  await zhTwBtn.waitFor();
-  assert.equal(await zhTwBtn.getAttribute("data-locale-state"), "downloadable");
-  await zhTwBtn.click();
+  // 2. All 3 built-ins (zh-CN, zh-TW, en) appear immediately with zero Remove buttons and are excluded from Downloadable
+  for (const code of ["zh-CN", "zh-TW", "en"]) {
+    const btn = page.locator(`[data-locale="${code}"][data-locale-state="builtin"]`);
+    await btn.waitFor();
+    assert.equal(await page.locator(`[data-locale-remove="${code}"]`).count(), 0);
+    assert.equal(await page.locator(`[data-locale="${code}"][data-locale-state="downloadable"]`).count(), 0);
+  }
+
+  // 3. Instant offline switch to 繁體中文 (zero download / read IPC calls)
+  await page.locator('[data-locale="zh-TW"][data-locale-state="builtin"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
   await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-TW");
-  await page.locator('[data-locale="zh-TW"][data-locale-state="installed"]').waitFor();
+  const ipcAfterZhTw = await page.evaluate(() => window.__I18N_IPC_CALLS__);
+  assert.equal(
+    ipcAfterZhTw.filter((c) => c.command === "i18n_download_pack" || c.command === "i18n_read_pack").length,
+    0,
+    "Built-in zh-TW switch must not invoke i18n_download_pack or i18n_read_pack",
+  );
 
-  // Reload and verify 繁體中文 persists from installed pack
+  // Reload and verify 繁體中文 persists offline
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".hg-launch").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
   await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
   await page.getByRole("button", { name: "設定", exact: true }).click();
   await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
-  if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
+  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
 
-  // 3. Download & switch to English
-  const enBtn = page.locator('[data-locale="en"]');
-  await enBtn.waitFor();
-  assert.equal(await enBtn.getAttribute("data-locale-state"), "downloadable");
-  await enBtn.click();
+  // 4. Instant offline switch to English
+  await page.locator('[data-locale="en"][data-locale-state="builtin"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "en");
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "en");
+  const ipcAfterEn = await page.evaluate(() => window.__I18N_IPC_CALLS__);
+  assert.equal(
+    ipcAfterEn.filter((c) => c.command === "i18n_download_pack" || c.command === "i18n_read_pack").length,
+    0,
+    "Built-in en switch must not invoke i18n_download_pack or i18n_read_pack",
+  );
 
-  // Reload and verify English persists
+  // Reload and verify English persists offline
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".hg-launch").waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
   await page.waitForFunction(() => document.documentElement.lang === "en");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  if ((await generalBtn.getAttribute("aria-expanded")) !== "true") await generalBtn.click();
+  if ((await langBtn.getAttribute("aria-expanded")) !== "true") await langBtn.click();
 
-  // 4. Built-in zh-CN cannot be removed; removing active English pack switches back to zh-CN
-  assert.equal(await page.locator('[data-locale-remove="zh-CN"]').count(), 0);
-  await page.locator('[data-locale-remove="en"]').click();
+  // 5. Community pack (ja) still downloads, applies, and removes cleanly back to zh-CN
+  const jaBtn = page.locator('[data-locale="ja"][data-locale-state="downloadable"]');
+  await jaBtn.waitFor();
+  await jaBtn.click();
+  await page.waitForFunction(() => document.documentElement.lang === "ja");
+  await page.getByRole("heading", { name: "設定（日本語）", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "ja");
+  await page.locator('[data-locale="ja"][data-locale-state="installed"]').waitFor();
+
+  await page.locator('[data-locale-remove="ja"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-CN");
 
-  // 5. Already-installed zh-TW switches directly and back to zh-CN
-  await page.locator('[data-locale="zh-TW"][data-locale-state="installed"]').click();
+  // 6. Instant built-in zh-TW -> zh-CN switch works offline
+  await page.locator('[data-locale="zh-TW"][data-locale-state="builtin"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-Hant");
-  await page.locator('[data-locale="zh-CN"]').click();
+  await page.locator('[data-locale="zh-CN"][data-locale-state="builtin"]').click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-CN");
   assert.equal(external.length, 0, `Unexpected external requests: ${external.join(", ")}`);
 
-  console.log("PASS: i18n defaults to zh-CN, downloads/switches/removes official packs in Settings, and persists across reload");
+  console.log("PASS: i18n defaults to zh-CN, switches built-in zh-CN/zh-TW/en instantly offline, and downloads/removes community packs cleanly");
   await context.close();
 } finally {
   if (browser) await browser.close();
