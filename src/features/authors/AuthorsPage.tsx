@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
+import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IHeart, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
@@ -22,9 +23,12 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [searching, setSearching] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+  const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
+  useEffect(() => { setFilterQuery(""); }, [cacheKey]);
 
   const accept = useCallback((directory: AuthorDirectory) => {
     setSupported(directory.supported);
@@ -86,6 +90,20 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
 
   const openAuthor = (author: AuthorItem) => push({ kind: "user", id: author.id, name: author.name });
   const isFollowing = (id: number) => follows.includes(id);
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const filterTokens = useMemo(
+    () => (normalizedFilter ? normalizedFilter.split(/\s+/).filter(Boolean) : []),
+    [normalizedFilter],
+  );
+  const filterActive = filterTokens.length > 0;
+  const filteredAuthors = useMemo(() => {
+    if (!authors) return [];
+    if (!filterActive) return authors;
+    return authors.filter((author) => {
+      const haystack = `${author.name} ${author.id}`.toLowerCase();
+      return filterTokens.every((token) => haystack.includes(token));
+    });
+  }, [authors, filterActive, filterTokens]);
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -106,7 +124,20 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       </div>
     </div>
     <div ref={scrollRef} className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
-      {canAuthors && supported && authors?.length ? <Surface data-followed-board aria-label={tr("已关注作者")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
+      {canAuthors && supported && authors?.length ? (
+        <div className="mb-3.5">
+          <LocalSearchInput
+            ref={filterInputRef}
+            value={filterQuery}
+            onChange={setFilterQuery}
+            placeholder={tr("筛选作者…")}
+            ariaLabel={tr("筛选作者")}
+            clearLabel={tr("清空筛选")}
+            data-authors-filter=""
+          />
+        </div>
+      ) : null}
+      {canAuthors && supported && authors?.length && !filterActive ? <Surface data-followed-board aria-label={tr("已关注作者")} className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise">
         <div className="flex items-baseline justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IHeart size={15} className="text-primary" />{tr("已关注作者")}</h2>
           <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("共 {0} 位", follows.length)}</span>
@@ -124,16 +155,27 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       ) : error && !authors ? (
         <Empty icon={<IUserF size={26} />} title={tr("作者加载失败")} sub={error} action={tr("重试")} onAction={() => void load(true)} />
       ) : authors?.length ? (
-        <Surface data-author-list className="rounded-[22px] bg-s1 p-4 a-rise">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-[14.5px] font-bold text-on">{tr("全部作者")}</h2>
-            <span className="text-[12px] text-dim tabular-nums" data-author-total={total}>{tr("{0} 位", total)}</span>
-          </div>
-          <div className={`mt-3 flex flex-wrap gap-2 ${wide ? "max-w-4xl" : ""}`}>
-            {authors.map(author => <AuthorChip key={author.id} author={author} followed={isFollowing(author.id)} busy={busyId === author.id}
-              onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
-          </div>
-        </Surface>
+        filterActive && filteredAuthors.length === 0 ? (
+          <Empty
+            icon={<IUserF size={26} />}
+            title={tr("未找到匹配的作者")}
+            action={tr("清空筛选")}
+            onAction={() => { setFilterQuery(""); filterInputRef.current?.focus(); }}
+          />
+        ) : (
+          <Surface data-author-list className="rounded-[22px] bg-s1 p-4 a-rise">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-[14.5px] font-bold text-on">{tr("全部作者")}</h2>
+              <span className="text-[12px] text-dim tabular-nums" data-author-total={total}>
+                {filterActive ? tr("{0} / {1} 位", filteredAuthors.length, authors.length) : tr("{0} 位", total)}
+              </span>
+            </div>
+            <div className={`mt-3 flex flex-wrap gap-2 ${wide ? "max-w-4xl" : ""}`}>
+              {filteredAuthors.map(author => <AuthorChip key={author.id} author={author} followed={isFollowing(author.id)} busy={busyId === author.id}
+                onOpen={() => openAuthor(author)} onToggleFollow={toggleFollow} />)}
+            </div>
+          </Surface>
+        )
       ) : (
         <Empty icon={<IUserF size={26} />} title={tr("暂无作者")} />
       )}

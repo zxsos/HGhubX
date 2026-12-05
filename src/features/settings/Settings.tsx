@@ -1,9 +1,10 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
-import { Modal, Toggle } from "../../shared/ui/ui";
+import { Empty, Modal, Toggle } from "../../shared/ui/ui";
+import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import LinePicker from "./LinePicker";
 import ProxySettings from "./ProxySettings";
@@ -29,20 +30,10 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
-import { LOCALE_OPTIONS, N_, setLocale, tr, useLocale, type Locale } from "../../shared/i18n";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { LOCALE_OPTIONS, setLocale, tr, useLocale, type Locale } from "../../shared/i18n";
+import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
-const SETTING_GROUP_TITLES = {
-  general: N_("通用"),
-  playback: N_("播放"),
-  controls: N_("播放控件"),
-  content: N_("内容偏好"),
-  sources: N_("视频源与连接"),
-  storage: N_("存储与缓存"),
-  diagnostics: N_("诊断与日志"),
-  about: N_("更新与关于"),
-} as const;
-type SettingGroup = keyof typeof SETTING_GROUP_TITLES;
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
@@ -90,10 +81,21 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   const [copyingReport, setCopyingReport] = useState(false);
   const initialGroup: SettingGroup | undefined = initialSection === "内容偏好" ? "content" : undefined;
   const [openGroups, setOpenGroups] = useState(() => new Set<SettingGroup>(initialGroup ? [initialGroup] : []));
+  const [activeGroup, setActiveGroup] = useState<SettingGroup>(initialGroup ?? "general");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<SettingGroup>());
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const railJumpUntil = useRef(0);
+  const normalizedSearch = searchQuery.trim();
+  const searchActive = normalizedSearch.length > 0;
+  useEffect(() => {
+    setSearchCollapsed(new Set());
+  }, [normalizedSearch]);
   useEffect(() => {
     if (!initialGroup) return;
+    setActiveGroup(initialGroup);
     const frame = requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialGroup}`);
       target?.scrollIntoView({ block: "start", behavior: "instant" });
@@ -101,17 +103,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
     });
     return () => cancelAnimationFrame(frame);
   }, [initialGroup]);
-  const section = (group: SettingGroup, icon: ReactNode, summary: string | undefined, children: ReactNode) => <SettingsSection
-    key={group} group={group} title={SETTING_GROUP_TITLES[group]} icon={icon} summary={summary}
-    open={openGroups.has(group)} onToggle={() => {
-      const opening = !openGroups.has(group);
-      if (opening && group === "diagnostics") void refreshPlaybackLogStatus();
-      setOpenGroups(previous => {
-        const next = new Set(previous);
-        if (next.has(group)) next.delete(group); else next.add(group);
-        return next;
-      });
-    }}>{children}</SettingsSection>;
 
   useEffect(() => { void initPlaybackLog(); }, []);
 
@@ -177,26 +168,164 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
   const diagSummary = playbackLog.ready && playbackLog.usedBytes > 0
     ? `${playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志")} · ${formatLogSize(playbackLog.usedBytes)}`
     : (playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志"));
+  const aboutSummary = appUpdate?.has_update ? tr("发现新版本 v{0}", appUpdate.latest) : `v${APP_VERSION}`;
+  const generalSummary = `${themeSummary} · ${localeSummary}`;
+  const controlsSummary = hiddenPlaybackButtons.length > 0 ? tr("已隐藏 {0} 个", hiddenPlaybackButtons.length) : tr("全部显示");
+
+  const hasPictureEnhance = isPictureEnhanceSupported();
+  const hasAmbientGlow = isAmbientGlowSupported();
+  const hasBalanceVolume = isBalanceVolumeSupported();
+  const visibleGroups = useMemo(
+    () => matchSettingGroups(
+      normalizedSearch,
+      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume },
+      {
+        general: generalSummary,
+        playback: playbackSummary,
+        controls: controlsSummary,
+        content: contentSummary,
+        sources: sourceSummary,
+        storage: dataSummary,
+        diagnostics: diagSummary,
+        about: aboutSummary,
+      },
+    ),
+    // locale triggers recomputation when switching language
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume,
+      generalSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, dataSummary, diagSummary, aboutSummary,
+    ],
+  );
+  const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
+  useEffect(() => {
+    if (searchActive && visibleGroupSet.has("diagnostics")) void refreshPlaybackLogStatus();
+  }, [searchActive, visibleGroupSet]);
+
+  const wideDesktop = wide && !isMobile;
+  const showRail = wideDesktop && !searchActive;
+  const groupIcons: Record<SettingGroup, ReactNode> = {
+    general: <ISpark size={16} />,
+    playback: <IFilm size={16} />,
+    controls: <ISettings size={16} />,
+    content: <IFilter size={16} />,
+    sources: <IGlobe size={16} />,
+    storage: <IBroom size={16} />,
+    diagnostics: <IFileText size={16} />,
+    about: <IInfo size={16} />,
+  };
+
+  const jumpToGroup = (group: SettingGroup) => {
+    setActiveGroup(group);
+    if (group === "diagnostics") void refreshPlaybackLogStatus();
+    setOpenGroups((previous) => (previous.has(group) ? previous : new Set(previous).add(group)));
+    railJumpUntil.current = Date.now() + 450;
+    requestAnimationFrame(() => {
+      const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
+      const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      target?.scrollIntoView({ block: "start", behavior: reduced ? "instant" : "smooth" });
+    });
+  };
+
+  const handleScroll = (scroller: HTMLDivElement) => {
+    setScrolled(scroller.scrollTop > 4);
+    if (!showRail || Date.now() < railJumpUntil.current) return;
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    let current: SettingGroup = visibleGroups[0] ?? "general";
+    if (scroller.scrollTop > 4) {
+      for (const group of visibleGroups) {
+        const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
+        if (el && el.getBoundingClientRect().top - scrollerTop <= 64) current = group;
+      }
+    }
+    setActiveGroup((previous) => (previous === current ? previous : current));
+  };
+
+  const section = (group: SettingGroup, summary: string | undefined, children: ReactNode) => {
+    if (searchActive && !visibleGroupSet.has(group)) return null;
+    const isOpen = searchActive ? !searchCollapsed.has(group) : openGroups.has(group);
+    return <SettingsSection
+      key={group} group={group} title={SETTING_GROUP_TITLES[group]} icon={groupIcons[group]} summary={summary}
+      open={isOpen} onToggle={() => {
+        const opening = !isOpen;
+        if (opening && group === "diagnostics") void refreshPlaybackLogStatus();
+        if (searchActive) {
+          setSearchCollapsed((previous) => {
+            const next = new Set(previous);
+            if (next.has(group)) next.delete(group); else next.add(group);
+            return next;
+          });
+        } else {
+          if (opening) setActiveGroup(group);
+          setOpenGroups((previous) => {
+            const next = new Set(previous);
+            if (next.has(group)) next.delete(group); else next.add(group);
+            return next;
+          });
+        }
+      }}>{children}</SettingsSection>;
+  };
+
+  const columnClass = wideDesktop ? "ios-settings-column is-wide-rail" : "ios-settings-column";
 
   return (
     <div className="ios-page ios-settings-page absolute inset-0 bg-bg flex flex-col">
       {showBack ? (
         <div data-settings-header className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
-          <div className="ios-subpage-bar ios-settings-column">
+          <div className={`ios-subpage-bar ${columnClass}`}>
             <Button onClick={onBack} aria-label={tr("返回")} className="ios-nav-btn"><IBack size={20} /></Button>
             <h1 className="text-[17px] font-bold text-on">{tr("设置")}</h1>
           </div>
         </div>
       ) : (
         <div data-settings-header className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
-          <div className="ios-settings-column">
+          <div className={columnClass}>
             <h1 className="ios-page-title text-on">{tr("设置")}</h1>
           </div>
         </div>
       )}
-      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
-        <div ref={contentRef} className="ios-settings-column ios-settings-content">
-          {section("general", <ISpark size={16} />, `${themeSummary} · ${localeSummary}`, <>
+      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={(e) => handleScroll(e.currentTarget)}>
+        <div ref={contentRef} className={`${columnClass} ios-settings-content`}>
+          <div className="ios-settings-search">
+            <LocalSearchInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder={tr("搜索设置…")}
+              ariaLabel={tr("搜索设置")}
+              clearLabel={tr("清空搜索")}
+              data-settings-search=""
+            />
+          </div>
+          <div className={`ios-settings-layout ${showRail ? "has-rail" : ""}`}>
+            {showRail && (
+              <nav aria-label={tr("设置分组")} data-settings-rail="" className="ios-settings-rail">
+                {visibleGroups.map((group) => (
+                  <Button
+                    key={group}
+                    type="button"
+                    data-settings-rail-item={group}
+                    aria-current={activeGroup === group ? "location" : undefined}
+                    onClick={() => jumpToGroup(group)}
+                    className="ios-settings-rail-item"
+                  >
+                    <span className="shrink-0 flex items-center" aria-hidden="true">{groupIcons[group]}</span>
+                    <span className="ios-settings-rail-label">{tr(SETTING_GROUP_TITLES[group])}</span>
+                    {group === "about" && appUpdate?.has_update && <span aria-hidden="true" className="ios-settings-rail-dot" />}
+                  </Button>
+                ))}
+              </nav>
+            )}
+            <div className="ios-settings-sections">
+              {searchActive && visibleGroups.length === 0 ? (
+                <Empty
+                  icon={<ISearch size={24} />}
+                  title={tr("未找到匹配的设置项")}
+                  action={tr("清空搜索")}
+                  onAction={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}
+                />
+              ) : <>
+          {section("general", generalSummary, <>
             <div className="ios-appearance-row items-center">
               <span className="ios-setting-icon">{themePreference === "system" ? <IRefresh size={16} /> : theme === "dark" ? <IMoon size={16} /> : <ISun size={16} />}</span>
               <div className="flex-1">
@@ -266,7 +395,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             </div>
           </>)}
 
-          {section("playback", <IFilm size={16} />, playbackSummary, <>
+          {section("playback", playbackSummary, <>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVolMute size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -311,11 +440,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             <IdleControlsSetting />
           </>)}
 
-          {isMobile && section("controls", <ISettings size={16} />, hiddenPlaybackButtons.length > 0 ? tr("已隐藏 {0} 个", hiddenPlaybackButtons.length) : tr("全部显示"), <PlaybackControlSettings />)}
+          {isMobile && section("controls", controlsSummary, <PlaybackControlSettings />)}
 
-          {section("content", <IFilter size={16} />, contentSummary, <ContentPreferencesSettings />)}
+          {section("content", contentSummary, <ContentPreferencesSettings />)}
 
-          {section("sources", <IGlobe size={16} />, sourceSummary, <>
+          {section("sources", sourceSummary, <>
             <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -382,7 +511,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             </div>
           </>)}
 
-          {section("storage", <IBroom size={16} />, dataSummary, <>
+          {section("storage", dataSummary, <>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeart size={16} /></span>
               <div className="flex-1">
@@ -436,7 +565,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
             </Button>
           </>)}
 
-          {section("diagnostics", <IFileText size={16} />, diagSummary, <>
+          {section("diagnostics", diagSummary, <>
             {/* 打不开时先点这里：把 DNS / 代理 / HTTP 结果复制给维护者 */}
             <Button disabled={diagnosing} onClick={async () => {
               setDiagnosing(true);
@@ -559,7 +688,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               {playbackLog.path}
             </SettingsDisclosure>}
           </>)}
-          {section("about", <IInfo size={16} />, appUpdate?.has_update ? tr("发现新版本 v{0}", appUpdate.latest) : `v${APP_VERSION}`, <>
+          {section("about", aboutSummary, <>
             <AppUpdateSettings available={appUpdate} />
             <Button onClick={() => setAbout(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IInfo size={16} /></span>
@@ -578,6 +707,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack: () 
               <IChevR size={15} className="text-mut" />
             </Button>
           </>)}
+              </>}
+            </div>
+          </div>
 
           {isMobile && <div className="text-center text-[12px] text-dim mt-5">{tr("HGhubX {0} · {1} 客户端", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
         </div>

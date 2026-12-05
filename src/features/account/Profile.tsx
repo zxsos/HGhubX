@@ -15,12 +15,13 @@ import {
 } from "../../shared/model/favoriteDetailCache";
 import { useHistory, useStore, type WatchProgress } from "../../shared/model/store";
 import { Avatar, Empty, Img, Modal } from "../../shared/ui/ui";
+import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { MediaCard } from "../../shared/ui/cards";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
-import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
+import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
@@ -124,10 +125,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const [logoutError, setLogoutError] = useState("");
   const logoutPending = useRef(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [managing, setManaging] = useState(false);
+  const [localQuery, setLocalQuery] = useState("");
+  const localSearchRef = useRef<HTMLInputElement>(null);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState("");
   const removalPending = useRef(false);
+  const [clearHistoryOpen, setClearHistoryOpen] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [clearHistoryError, setClearHistoryError] = useState("");
+  const clearHistoryPending = useRef(false);
   const tabIndex = tab === "fav" ? 0 : 1;
   const tabSwipe = useTabSwipe<HTMLDivElement>({
     rootRef: scrollRef,
@@ -137,7 +145,9 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       const next = index === 0 ? "fav" : "history";
       if (next === tab) return;
       setTab(next);
+      setManaging(false);
       setSelectedIds([]);
+      setLocalQuery("");
     },
   });
   const [blockedPrompt, setBlockedPrompt] = useState<{
@@ -299,7 +309,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   const showingPosts = capabilities.posts && tab === "fav" && favKind === "post";
   const refreshFavorites = tab === "fav" && !showingPosts;
-  const selectionMode = selectedIds.length > 0;
+  const selectionMode = managing || selectedIds.length > 0;
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -541,17 +551,47 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     favFilter !== "all" ? `${activeFavoriteFilterLabel} ${activeFavoriteFilterCount}` : "",
     favSeriesFilter !== "all" ? `${activeSeriesFilterLabel} ${activeSeriesFilterCount}` : "",
   ].filter(Boolean).join(" · ");
-  const ids = tab === "history" ? history.map((h) => h.id) : showingPosts ? postFavs : filteredFavIds;
-  const visibleIds = ids.slice(0, limits[limitKey]);
-  const hasMore = visibleIds.length < ids.length;
+  const baseIds = useMemo(
+    () => (tab === "history" ? history.map((h) => h.id) : showingPosts ? postFavs : filteredFavIds),
+    [tab, history, showingPosts, postFavs, filteredFavIds],
+  );
+  const baseVisibleIds = baseIds.slice(0, limits[limitKey]);
+  const normalizedLocalQuery = localQuery.trim().toLowerCase();
+  const localQueryTokens = useMemo(
+    () => (normalizedLocalQuery ? normalizedLocalQuery.split(/\s+/).filter(Boolean) : []),
+    [normalizedLocalQuery],
+  );
+  const hasLocalQuery = localQueryTokens.length > 0;
+  const ids = useMemo(() => {
+    if (!hasLocalQuery) return baseIds;
+    return baseIds.filter((id) => {
+      if (showingPosts) {
+        const post = viewPostCache[id];
+        if (!post) return false;
+        const haystack = [post.title, post.author?.name, ...(post.tags ?? [])].filter(Boolean).join("\n").toLowerCase();
+        return localQueryTokens.every((token) => haystack.includes(token));
+      }
+      const detail = viewVideoCache[id];
+      if (!detail) return false;
+      const haystack = [detail.title, detail.author?.name, ...(detail.tags ?? [])].filter(Boolean).join("\n").toLowerCase();
+      return localQueryTokens.every((token) => haystack.includes(token));
+    });
+  }, [hasLocalQuery, baseIds, showingPosts, viewPostCache, viewVideoCache, localQueryTokens]);
+  const unhydratedCount = useMemo(
+    () => baseIds.reduce((count, id) => count + ((showingPosts ? viewPostCache[id] : viewVideoCache[id]) ? 0 : 1), 0),
+    [baseIds, showingPosts, viewPostCache, viewVideoCache],
+  );
+  const visibleIds = hasLocalQuery ? ids : ids.slice(0, limits[limitKey]);
+  const hasMore = !hasLocalQuery && visibleIds.length < ids.length;
   const videoCards = !showingPosts ? visibleIds.map(id => viewVideoCache[id]).filter((card): card is Detail => !!card) : [];
   const postCards = showingPosts ? visibleIds.map(id => viewPostCache[id]).filter((card): card is Post => !!card) : [];
   const cardsCount = showingPosts ? postCards.length : videoCards.length;
   const failed = failedIds.filter(id => visibleIds.includes(id));
   // Filter pills show live category counts, so every favorite detail is needed
-  // even before the user selects a filter.
+  // even before the user selects a filter. Local text filtering never triggers
+  // additional network hydration beyond baseVisibleIds/favs.
   const filterNeedsAllDetails = refreshFavorites;
-  const hydrateIds = filterNeedsAllDetails ? favs : visibleIds;
+  const hydrateIds = filterNeedsAllDetails ? favs : baseVisibleIds;
   const hydrateKey = hydrateIds.join(",");
   const filteringHydrating = filterNeedsAllDetails && loading
     && favs.some(id => !viewVideoCache[id] && !failedIds.includes(id));
@@ -559,8 +599,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const filterEmpty = filterNeedsAllDetails && (favFilter !== "all" || favSeriesFilter !== "all")
     && favs.length > 0 && !loading && !filterFailedIds.length && filteredFavIds.length === 0;
   const favoriteStateUnknown = tab === "fav" && !!user && !accountSync.favoritesKnown && favs.length === 0 && postFavs.length === 0;
+  const favoritesStillUnknown = tab === "fav" && !!user && !accountSync.favoritesKnown;
   const favoriteSyncFailed = favoriteStateUnknown && !accountSync.busy;
   const syncingFavorites = favoriteStateUnknown && !favoriteSyncFailed;
+  const localFilterEmpty = hasLocalQuery && baseIds.length > 0 && ids.length === 0;
+  const hasActiveFavItems = showingPosts ? postFavs.length > 0 : favs.length > 0;
   /** 观看记录里这条的进度（我的收藏与观看历史共享） */
   const progressOf = (id: number) => historyById.get(id);
   /* 最近一条未看完的观看记录，仅读取本地快照/内存缓存，不额外发网络请求。 */
@@ -608,7 +651,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     // not revalidate every favorite. Pull-to-refresh clears this set explicitly.
     if (!active || !sourceReady) return;
     let alive = true;
-    const targetIds = filterNeedsAllDetails ? favs : visibleIds;
+    const targetIds = filterNeedsAllDetails ? favs : baseVisibleIds;
     const missing = showingPosts
       ? targetIds.filter(id => !postCacheRef.current[id])
       : targetIds.filter(id => !videoCacheRef.current[id] || (refreshFavorites && !refreshedFavorites.current.has(id)));
@@ -694,6 +737,19 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const beginSelection = (id: number) => {
     setSelectedIds(current => current.includes(id) ? current : [...current, id]);
   };
+  const exitSelectionMode = () => {
+    setManaging(false);
+    setSelectedIds([]);
+    setRemoveError("");
+  };
+  const toggleManaging = () => {
+    if (selectionMode) {
+      exitSelectionMode();
+    } else {
+      setFilterMenuOpen(false);
+      setManaging(true);
+    }
+  };
   /* Re-tapping the active Profile tab restores the default favorites landing. */
   useEffect(() => {
     const reset = () => {
@@ -702,9 +758,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       setFavFilter("all");
       setFavSeriesFilter("all");
       setFilterMenuOpen(false);
+      setManaging(false);
       setSelectedIds([]);
+      setLocalQuery("");
       setRemoveOpen(false);
       setRemoveError("");
+      setClearHistoryOpen(false);
+      setClearHistoryError("");
       setFailedIds([]);
       scrollRef.current?.scrollTo({ top: 0 });
     };
@@ -746,6 +806,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         }
       }
       if (current()) {
+        setManaging(false);
         setSelectedIds([]);
         setRemoveOpen(false);
         toast(tab === "history" ? tr("已删除 {0} 条观看历史", targets.length) : tr("已取消收藏 {0} 项", targets.length), "info");
@@ -755,6 +816,30 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     } finally {
       removalPending.current = false;
       if (current()) setRemoving(false);
+    }
+  };
+  const confirmClearHistory = async () => {
+    if (clearHistoryPending.current || !history.length) return;
+    const generation = accountGeneration();
+    const revision = actionRevision.current;
+    const current = () => mounted.current && accountGeneration() === generation && actionRevision.current === revision;
+    clearHistoryPending.current = true;
+    setClearingHistory(true);
+    setClearHistoryError("");
+    try {
+      await clearHistory();
+      if (current()) {
+        setClearHistoryOpen(false);
+        setManaging(false);
+        setSelectedIds([]);
+        setLocalQuery("");
+        toast(tr("已清空观看历史"), "info");
+      }
+    } catch (error) {
+      if (current()) setClearHistoryError(error instanceof Error ? error.message : tr("清空失败，请重试"));
+    } finally {
+      clearHistoryPending.current = false;
+      if (current()) setClearingHistory(false);
     }
   };
 
@@ -925,25 +1010,25 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         {/* 我的内容 */}
         <SegmentedControl className="mt-4 shrink-0" aria-label={tr("我的内容")} activeIndex={tabIndex}>
           {([["fav", tr("我的收藏")], ["history", tr("观看历史")]] as const).map(([k, l]) => (
-            <Button aria-pressed={tab === k} key={k} onClick={() => { setTab(k); setSelectedIds([]); }}>{l}</Button>
+            <Button aria-pressed={tab === k} key={k} onClick={() => { setTab(k); setManaging(false); setSelectedIds([]); setLocalQuery(""); }}>{l}</Button>
           ))}
         </SegmentedControl>
 
         {tab === "fav" && !favoriteStateUnknown && (favs.length > 0 || (capabilities.posts && (postFavs.length > 0 || favKind === "post"))) && (
           <div className="mt-2.5 shrink-0 flex items-center gap-2" role="group" aria-label={tr("收藏内容类型")}>
-            <div className="flex items-center gap-2">
-              <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setSelectedIds([]); }} className="ios-filter-pill gap-1.5">
+            <div className="flex items-center gap-2 shrink-0">
+              <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
                 <span>{tr("视频")}</span>
                 <span data-favorite-short-total className="text-[12px] opacity-80 tabular-nums">{favoriteFilterData.seriesCounts.all}</span>
               </Button>
               {capabilities.posts && (
-                <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setFavFilter("all"); setFavSeriesFilter("all"); setSelectedIds([]); }} className="ios-filter-pill gap-1.5">
+                <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setFavFilter("all"); setFavSeriesFilter("all"); setManaging(false); setSelectedIds([]); setLocalQuery(""); }} className="ios-filter-pill gap-1.5">
                   <span>{tr("帖子")}</span>
                   {postFavs.length > 0 && <span className="text-[12px] opacity-80 tabular-nums">{postFavs.length}</span>}
                 </Button>
               )}
             </div>
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ml-auto flex items-center gap-1.5 shrink-0">
               {favKind === "video" && favs.length > 0 && (
                 <div ref={filterMenuRef} className="relative" role="group" aria-label={tr("收藏筛选")}>
                 <Button ref={filterButtonRef} data-favorite-filter-trigger
@@ -1022,18 +1107,79 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 )}
               </div>
               )}
+              {hasActiveFavItems && (
+                <Button
+                  data-library-manage=""
+                  aria-pressed={selectionMode}
+                  onClick={toggleManaging}
+                  className="ios-filter-pill is-toolbar-action shrink-0"
+                >
+                  {selectionMode ? tr("完成") : tr("管理")}
+                </Button>
+              )}
             </div>
           </div>
+        )}
+        {tab === "fav" && !favoriteStateUnknown && hasActiveFavItems && (
+          <div className="mt-2.5 shrink-0">
+            <LocalSearchInput
+              ref={localSearchRef}
+              value={localQuery}
+              onChange={setLocalQuery}
+              placeholder={tr("筛选已加载条目…")}
+              ariaLabel={tr("筛选已加载条目")}
+              clearLabel={tr("清空筛选")}
+              data-library-search=""
+            />
+          </div>
+        )}
+        {tab === "history" && history.length > 0 && (
+          <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("观看历史操作")}>
+            <LocalSearchInput
+              ref={localSearchRef}
+              value={localQuery}
+              onChange={setLocalQuery}
+              placeholder={tr("筛选已加载条目…")}
+              ariaLabel={tr("筛选已加载条目")}
+              clearLabel={tr("清空筛选")}
+              className="flex-1 min-w-[180px]"
+              data-library-search=""
+            />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                data-library-manage=""
+                aria-pressed={selectionMode}
+                onClick={toggleManaging}
+                className="ios-filter-pill is-toolbar-action shrink-0"
+              >
+                {selectionMode ? tr("完成") : tr("管理")}
+              </Button>
+              <Button
+                data-history-clear=""
+                onClick={() => { setClearHistoryError(""); setClearHistoryOpen(true); }}
+                className="ios-filter-pill is-toolbar-action shrink-0"
+              >
+                {tr("清空")}
+              </Button>
+            </div>
+          </div>
+        )}
+        {hasLocalQuery && (favoritesStillUnknown || unhydratedCount > 0) && (
+          <span role="status" data-library-filter-note="" className="mt-1.5 shrink-0 block text-[12px] text-mut">
+            {favoritesStillUnknown
+              ? tr("收藏尚未同步完成，仅筛选已加载条目")
+              : tr("仅筛选已加载条目（尚有 {0} 项未加载）", unhydratedCount)}
+          </span>
         )}
         {filteringHydrating && (
           <span role="status" className="mt-1 shrink-0 block text-[12px] text-mut">{tr("正在加载收藏内容…")}</span>
         )}
 
         {selectionMode && <div role="region" aria-label={tr("批量管理")} className="sticky top-0 z-20 -mx-1 mt-2 shrink-0 flex items-center gap-2 bg-bg/95 px-1 py-2 text-[13px] backdrop-blur">
-          <span className="font-semibold text-on">{tr("已选 {0} 项", selectedIds.length)}</span>
-          <Button disabled={allSelected} className="ml-auto px-2 text-primary disabled:opacity-40" onClick={selectAll}>{tr("全选")}</Button>
-          <Button className="px-2 text-primary" onClick={() => { setSelectedIds([]); setRemoveError(""); }}>{tr("取消")}</Button>
-          <Button variant="danger" className="rounded-(--r-ctl) px-3" onClick={() => { setRemoveError(""); setRemoveOpen(true); }}>{tr("移除")}</Button>
+          <span className="font-semibold text-on tabular-nums">{tr("已选 {0} 项", selectedIds.length)}</span>
+          <Button disabled={allSelected || !ids.length} className="ml-auto min-h-11 px-2 text-primary disabled:opacity-40" onClick={selectAll}>{tr("全选")}</Button>
+          <Button className="min-h-11 px-2 text-primary" onClick={exitSelectionMode}>{tr("取消")}</Button>
+          <Button variant="danger" disabled={!selectedIds.length} className="min-h-11 rounded-(--r-ctl) px-3.5" onClick={() => { setRemoveError(""); setRemoveOpen(true); }}>{tr("移除")}</Button>
         </div>}
 
         <div ref={favRefreshRegionRef} data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || syncingFavorites}>
@@ -1053,7 +1199,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               onAction={() => { if (accountSync.authError) setLoginOpen(true); else void syncAccount({ manual: true }).catch(() => {}); }} />
           ) : syncingFavorites ? (
             <FavoriteSyncState wide={wide} />
-          ) : loading && !cardsCount ? (
+          ) : loading && !cardsCount && !localFilterEmpty ? (
             <div className="flex justify-center py-8"><Loader className="w-7 h-7 spinner" /></div>
           ) : showingPosts && postCards.length ? (
             <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
@@ -1109,6 +1255,18 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   }} />;
               })}
             </div>
+          ) : localFilterEmpty ? (
+            <Empty
+              icon={<ISearch size={24} />}
+              title={tr("未找到匹配的条目")}
+              sub={favoritesStillUnknown
+                ? tr("收藏尚未同步完成，仅在已加载条目中查找。")
+                : unhydratedCount > 0
+                  ? tr("仅在已加载条目中查找，尚有 {0} 项未加载。", unhydratedCount)
+                  : tr("换个关键词试试，或清空筛选查看全部内容。")}
+              action={tr("清空筛选")}
+              onAction={() => { setLocalQuery(""); localSearchRef.current?.focus(); }}
+            />
           ) : filterFailedIds.length ? (
             <Empty icon={<IStar size={24} />} title={tr("收藏加载失败")}
               sub={tr("部分收藏未能加载，筛选结果可能不完整。")} action={tr("重试")} onAction={() => setReload(n => n + 1)} />
@@ -1118,7 +1276,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 : favFilter === "watched" ? tr("没有已看完的收藏")
                   : favSeriesFilter === "finished" ? tr("没有已完结的收藏") : tr("没有连载中的收藏")}
               sub={tr("当前筛选条件下没有收藏。")}
-              action={tr("查看全部收藏")} onAction={() => { setFavFilter("all"); setFavSeriesFilter("all"); }} />
+              action={tr("查看全部收藏")} onAction={() => { setFavFilter("all"); setFavSeriesFilter("all"); setLocalQuery(""); }} />
           ) : failed.length ? (
             <Empty icon={tab === "fav" ? <IStar size={24} /> : <IClock size={24} />}
               title={tab === "fav" ? tr("收藏加载失败") : tr("观看记录加载失败")}
@@ -1153,7 +1311,23 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         {isMobile && <div className="shrink-0 text-center text-[12px] text-dim mt-5">{tr("HGhubX {0} · {1} 客户端", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
         </div>
       </div>
-      <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && !removeOpen && !logoutOpen && !scanOpen && !blockedPrompt} />
+      <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && !removeOpen && !clearHistoryOpen && !logoutOpen && !scanOpen && !blockedPrompt} />
+      <Modal open={clearHistoryOpen} onClose={() => { if (!clearHistoryPending.current) setClearHistoryOpen(false); }} label={tr("清空观看历史")}>
+        <div className="p-5">
+          <h2 className="text-[18px] font-bold">{tr("清空观看历史")}</h2>
+          <p className="mt-2 text-[14px] text-mut">
+            {tr("确认清空全部 {0} 条观看历史？收藏不会受影响。", history.length)}
+            {user ? tr("当前账号的云端数据与本机缓存都会更新。") : tr("此操作只会修改本机记录。")}
+          </p>
+          {clearHistoryError && <p role="alert" className="mt-3 text-[13px] text-danger">{clearHistoryError}</p>}
+          <div className="mt-4 flex gap-3">
+            <Button variant="secondary" disabled={clearingHistory} onClick={() => setClearHistoryOpen(false)} className="flex-1 min-h-11">{tr("取消")}</Button>
+            <Button variant="danger" disabled={clearingHistory} aria-busy={clearingHistory} onClick={() => void confirmClearHistory()} className="flex-1 min-h-11 rounded-(--r-ctl) px-3">
+              {clearingHistory ? tr("清空中…") : tr("确认清空")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
       <Modal open={removeOpen} onClose={() => { if (!removalPending.current) setRemoveOpen(false); }} label={tr("批量移除")}>
         <div className="p-5">
           <h2 className="text-[18px] font-bold">{tab === "history" ? tr("删除所选观看历史") : tr("取消收藏所选内容")}</h2>

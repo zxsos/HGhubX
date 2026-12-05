@@ -273,6 +273,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 
 `scripts/test-ui-feedback.mjs` 的同一组几何断言覆盖 320/390px 竖屏、667px 横屏
 （模拟左右非对称安全区）、768/1024px 平板及 1280px 桌面视口。Chromium 模拟不等同于原生设备验收。
+标准版设置页（[`Settings.tsx`](../../src/features/settings/Settings.tsx)、[`settingsSearch.ts`](../../src/features/settings/settingsSearch.ts) 与共享本地输入框 [`LocalSearchInput.tsx`](../../src/shared/ui/LocalSearchInput.tsx)）顶部提供多语言即时搜索（按本地化分组名、设置项标签与状态摘要匹配，自动展开命中分组并在无匹配时展示清空入口）；宽屏桌面端在未输入搜索词时于设置列左侧显示吸顶分组跳转栏（`.ios-settings-rail`，点击直达并展开 `#settings-<group>`，随滚动同步当前分组），移动端与窄屏维持单列布局。
 
 ### 跨平台错误边界、运行期诊断与 TV 壳契约
 

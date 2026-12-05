@@ -28,6 +28,9 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
   }, []);
 
   useEffect(() => () => cancelHold(), [cancelHold]);
+  useEffect(() => {
+    if (items.length === 0) setEditing(false);
+  }, [items.length]);
 
   useEffect(() => {
     if (!editing) return;
@@ -87,15 +90,15 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
     <section ref={sectionRef} role="region" aria-label={tr("搜索历史")} className={className}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IHistory size={15} className="text-primary" />{tr("搜索历史")}</h2>
-        {editing ? (
-          <div className="ios-history-actions">
-            <Button onClick={clearAll} className="ios-history-action">{tr("清空")}</Button>
-            <span aria-hidden="true" className="ios-history-separator">|</span>
-            <Button onClick={() => setEditing(false)} className="ios-history-action ios-history-done">{tr("完成")}</Button>
-          </div>
-        ) : (
-          <Button onClick={clearAll} className="ios-history-action -mr-2">{tr("清空")}</Button>
-        )}
+        <div className="ios-history-actions">
+          <Button onClick={clearAll} className="ios-history-action">{tr("清空")}</Button>
+          <span aria-hidden="true" className="ios-history-separator">|</span>
+          {editing ? (
+            <Button onClick={() => setEditing(false)} aria-pressed={true} data-history-manage="" className="ios-history-action ios-history-done">{tr("完成")}</Button>
+          ) : (
+            <Button onClick={() => setEditing(true)} aria-pressed={false} data-history-manage="" className="ios-history-action">{tr("管理")}</Button>
+          )}
+        </div>
       </div>
       <div className="flex flex-wrap gap-2 mt-2.5">
         {items.map((term) => (
