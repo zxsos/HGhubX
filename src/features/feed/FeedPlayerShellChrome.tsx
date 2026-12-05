@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type CSSProperties, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { fmtTime } from "../../shared/api/api";
 import type { Episode, Post, VideoCard } from "../../shared/api/types";
 import { useStore, type PageInput, type Toast } from "../../shared/model/store";
 import { openLinePicker } from "../../shared/model/quickOverlays";
@@ -16,6 +15,7 @@ import type { FeedPanel } from "./useFeedViewport";
 import { PlaybackSettingsPanel } from "./PlaybackSettingsPanel";
 import { PanelSwipeArea } from "./PanelSwipeArea";
 import { DuoSeatedDeck, type SeatedTab } from "./DuoSeatedDeck";
+import { ScrubTimePill, type ScrubPreviewStore } from "./scrubPreviewStore";
 import type { MobileGestureCue } from "./mobileHold";
 import MobileGestureFeedback from "./MobileGestureFeedback";
 import {
@@ -93,8 +93,10 @@ type Props = {
   panel: FeedPanel;
   setPanel: Dispatch<SetStateAction<FeedPanel>>;
   onSeatedDetailChange?: (open: boolean) => void;
-  scrub: { pct: number; target: number } | null;
-  barPct: number | null;
+  scrubbing?: boolean;
+  scrubPreview?: ScrubPreviewStore;
+  scrub?: { pct: number; target: number } | null;
+  barPct?: number | null;
   onBarDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onBarMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onBarUp: (e: ReactPointerEvent<HTMLDivElement>, cancelled?: boolean) => void;
@@ -122,7 +124,7 @@ export function FeedPlayerShellChrome({
   muted, setMuted, volume, setVolume, swipeEp, setSwipeEp, preferHevc, setPreferHevc, hasHevc = false, hasQuality = true, onScrubbingChange, portraitFit, setPortraitFit,
   playKey, curId, curEp, kind, meta, liked = false, collected = false, likePending = false, collectPending = false, onLike, onFav, likeCount, collectCount, episodes, related,
   follows, followPending, post, articleHtml, panel, setPanel, onSeatedDetailChange,
-  scrub, barPct, onBarDown, onBarMove, onBarUp,
+  scrubbing: isScrubbing, scrubPreview, scrub = null, barPct = null, onBarDown, onBarMove, onBarUp,
   pickEp, desktopNext, onNext, lockControls, landscapeVideo = false, enterFs, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast, topTools,
 }: Omit<Props, "clean">) {
@@ -203,8 +205,8 @@ export function FeedPlayerShellChrome({
       : "calc(var(--sat, 0px) + 6px)";
   const fsHeaderRightPad = 24 + (hasQuality ? 50 : 0) + (!isHidden("mute") ? 42 : 0) + (hasMedia && !isHidden("lockControls") ? 42 : 0) + 36;
   const fsHeaderRightPadNarrow = 20 + (hasQuality ? 40 : 0) + (!isHidden("mute") ? 36 : 0) + (hasMedia && !isHidden("lockControls") ? 36 : 0) + 32;
-  const activePct = barPct ?? (scrub ? scrub.pct / 100 : null);
-  const scrubbing = activePct !== null;
+  const legacyPct = barPct ?? (scrub ? scrub.pct / 100 : null);
+  const scrubbing = isScrubbing ?? legacyPct !== null;
   const detailBody = (onClose?: () => void) => (
     <VideoDetailsPanel meta={liveMeta} videoId={curId} episodeCount={episodes.length}
       related={capabilities.detail.related ? related : []} following={follows.includes(meta.authorId)} followPending={followPending}
@@ -324,28 +326,22 @@ export function FeedPlayerShellChrome({
                 boxShadow: scrubbing ? "0 2px 12px rgba(0,0,0,.5)" : "none",
                 transition: "height .16s cubic-bezier(.2,0,0,1), background-color .16s ease, box-shadow .16s ease",
               }}>
-              <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} className="h-full rounded-full bg-white"
+              <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} className="h-full rounded-full bg-white"
                 style={{
                   boxShadow: scrubbing ? "0 0 12px rgba(255,255,255,.55)" : "none",
-                  transition: scrubbing ? "none" : "width .25s linear",
+                  transition: scrubbing ? "none" : "transform .25s linear",
                 }} />
             </div>
-            <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} position
+            <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} position
               className="absolute top-1/2 rounded-full bg-white pointer-events-none"
               style={{
                 width: scrubbing ? 15 : 9,
                 height: scrubbing ? 15 : 9,
                 transform: "translate(-50%, -50%)",
                 boxShadow: scrubbing ? "0 0 0 4px rgba(255,255,255,.26), 0 2px 8px rgba(0,0,0,.6)" : "0 0 8px rgba(0,0,0,.55)",
-                transition: scrubbing ? "width .14s ease, height .14s ease, box-shadow .14s ease" : "left .25s linear, width .14s ease, height .14s ease, box-shadow .14s ease",
+                transition: "width .14s ease, height .14s ease, box-shadow .14s ease",
               }} />
-            {scrubbing && activePct !== null && (
-              <div className="absolute left-1/2 -translate-x-1/2 -top-9 px-3 py-1 rounded-full hg-chip-strong backdrop-blur-md text-[13px] font-bold tabular-nums whitespace-nowrap pointer-events-none elev-2"
-                style={{ boxShadow: "0 4px 16px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.14)" }}>
-                <span className="text-white">{fmtTime(activePct * (duration || 0))}</span>
-                <span className="hg-ink-4 font-medium"> / {fmtTime(duration)}</span>
-              </div>
-            )}
+            {scrubbing && <ScrubTimePill previewStore={scrubPreview} fallbackPct={legacyPct} duration={duration} />}
           </div>
         </div>
       )}
@@ -491,7 +487,7 @@ export function FeedPlayerShellChrome({
               paused={paused} duration={duration} effRate={effRate}
               setRate={setRate} onUnlockSpeed={onUnlockSpeed}
               muted={muted} setMuted={setMuted} onOpenMore={() => setPanel("more")}
-              activePct={activePct} scrubbing={scrubbing}
+              scrubPreview={scrubPreview} activePct={legacyPct} scrubbing={scrubbing}
               onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
               canEpisodes={kind === "video" && capabilities.detail.episodes}
               canComments={capabilities.detail.comments}

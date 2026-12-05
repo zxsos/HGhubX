@@ -1,8 +1,10 @@
 import { Button, Input } from "../../shared/ui/ios/controls";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { fmtTime, isMobile } from "../../shared/api/api";
+import type { EnhanceStrength } from "../../shared/model/store";
 import { BufferingIndicator } from "./BufferingIndicator";
+import { createPlaybackClock, type PlaybackClock } from "./playbackClock";
 import { useSeekInput } from "./useSeekInput";
 import PlaybackLock from "./PlaybackLock";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
@@ -15,6 +17,7 @@ import { tr } from "../../shared/i18n";
 
 type Props = {
   src: string;              // 原始 m3u8 地址
+  preferDirect?: boolean;
   scopeKey?: string | number;
   poster?: string;          // 已处理好的封面地址（本地协议）
   autoPlay?: boolean;
@@ -23,6 +26,7 @@ type Props = {
   volume?: number;
   loop?: boolean;
   ambientGlow?: boolean;
+  pictureEnhancement?: { enabled: boolean; strength?: EnhanceStrength };
   onEnded?: () => void;
   onPlaying?: () => void;
   onTogglePlay?: (playing: boolean) => void;
@@ -33,8 +37,46 @@ type Props = {
   diagnosticContext?: Record<string, unknown>;
 };
 
+/** Isolated 4 Hz playback clock & seekbar subscriber so Player/VideoSurface never re-render on timeupdate. */
+function InlineSeekRow({
+  clock, duration, enabled, resetKey, onInteraction, onSeek, onScrubbingChange,
+}: {
+  clock: PlaybackClock;
+  duration: number;
+  enabled: boolean;
+  resetKey: string;
+  onInteraction: (phase: string, input: string, target: number, pointerTarget?: number) => void;
+  onSeek: (target: number, input: string) => void;
+  onScrubbingChange: (scrubbing: boolean) => void;
+}) {
+  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  const seek = useSeekInput({ time: clockTime, duration, enabled, resetKey, onInteraction, onSeek });
+  const pct = duration > 0 ? (seek.time / duration) * 100 : 0;
+
+  useEffect(() => {
+    onScrubbingChange(seek.scrubbing);
+    return () => onScrubbingChange(false);
+  }, [seek.scrubbing, onScrubbingChange]);
+
+  return (
+    <div className="post-player-seek-row">
+      <div className="post-player-seek-wrap">
+        {seek.scrubbing && (
+          <span className="post-player-seek-pill" style={{ left: `${Math.max(10, Math.min(90, pct))}%` }}>
+            <strong>{fmtTime(seek.time)}</strong><span> / {fmtTime(duration)}</span>
+          </span>
+        )}
+        <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps}
+          className="hg-range" style={{ ...seek.inputProps.style, "--fill": `${pct}%` } as React.CSSProperties} />
+      </div>
+      <span className="post-player-time">{fmtTime(seek.time)} / {fmtTime(duration)}</span>
+    </div>
+  );
+}
+
 export default function Player({
-  src, scopeKey, poster, autoPlay, active = true, muted = false, volume = 1, loop = false, ambientGlow = false, balanceVolume = false, onEnded, onPlaying,
+  src, preferDirect = false, scopeKey, poster, autoPlay, active = true, muted = false, volume = 1, loop = false,
+  ambientGlow = false, pictureEnhancement, balanceVolume = false, onEnded, onPlaying,
   onTogglePlay, onToggleMute, controls = true, className = "", diagnosticContext = {},
 }: Props) {
   const surfaceRef = useRef<VideoHandle>(null);
@@ -55,7 +97,7 @@ export default function Player({
   const [showWaiting, setShowWaiting] = useState(false);
   const waitingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearWaitingTimer = () => { if (waitingTimer.current) { clearTimeout(waitingTimer.current); waitingTimer.current = null; } };
-  const enterWaiting = (delayed: boolean) => {
+  const enterWaiting = useCallback((delayed: boolean) => {
     clearWaitingTimer();
     if (delayed) {
       waitingTimer.current = setTimeout(() => { waitingTimer.current = null; setShowWaiting(true); }, 300);
@@ -63,13 +105,14 @@ export default function Player({
       setShowWaiting(true);
     }
     setWaiting(true);
-  };
-  const leaveWaiting = () => { clearWaitingTimer(); setShowWaiting(false); setWaiting(false); };
+  }, []);
+  const leaveWaiting = useCallback(() => { clearWaitingTimer(); setShowWaiting(false); setWaiting(false); }, []);
   useEffect(() => clearWaitingTimer, []);
-  const [time, setTime] = useState(0);
+  const playbackClock = useMemo(() => createPlaybackClock(), []);
   const [duration, setDuration] = useState(0);
+  const [scrubbing, setScrubbing] = useState(false);
   const [controlsHidden, setControlsHidden] = useState(false);
-  useEffect(() => { setTime(0); setDuration(0); setControlsHidden(false); }, [src]);
+  useEffect(() => { playbackClock.publish(0); setDuration(0); setControlsHidden(false); }, [src, playbackClock]);
   const [rate, setRate] = useState(1);
   const [errMsg, setErrMsg] = useState<string>("");
   const [controlsLocked, setControlsLocked] = useState(false);
@@ -77,21 +120,20 @@ export default function Player({
     if (!playing || waiting || errMsg || !active || controlsLocked) setControlsHidden(false);
   }, [playing, waiting, errMsg, active, controlsLocked]);
 
-  const seek = useSeekInput({
-    time, duration, enabled: active && !controlsLocked, resetKey: src,
-    onInteraction: (phase, input, target, pointerTarget) =>
-      surfaceRef.current?.trace(`seek.input.${phase}`, { input, target, pointer_target: pointerTarget }),
-    onSeek: (rawTarget, input) => {
-      const handle = surfaceRef.current;
-      const video = videoRef.current;
-      if (!handle || !video || !handle.isActive()) return;
-      const dur = video.duration && Number.isFinite(video.duration) ? video.duration : 0;
-      const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, rawTarget)) : Math.max(0, rawTarget);
-      if (Math.abs(video.currentTime - target) > 0.01) enterWaiting(false);
-      handle.seek(target, `legacy_${input}`);
-      setTime(video.currentTime);
-    },
-  });
+  const handleSeekInteraction = useCallback((phase: string, input: string, target: number, pointerTarget?: number) => {
+    surfaceRef.current?.trace(`seek.input.${phase}`, { input, target, pointer_target: pointerTarget });
+  }, []);
+
+  const handleSeekCommit = useCallback((rawTarget: number, input: string) => {
+    const handle = surfaceRef.current;
+    const video = videoRef.current;
+    if (!handle || !video || !handle.isActive()) return;
+    const dur = video.duration && Number.isFinite(video.duration) ? video.duration : 0;
+    const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, rawTarget)) : Math.max(0, rawTarget);
+    if (Math.abs(video.currentTime - target) > 0.01) enterWaiting(false);
+    handle.seek(target, `legacy_${input}`);
+    playbackClock.publish(video.currentTime);
+  }, [enterWaiting, playbackClock]);
 
   const toggle = () => surfaceRef.current?.toggle();
 
@@ -132,7 +174,7 @@ export default function Player({
         const dur = curDur > 0 ? curDur : (video?.duration && Number.isFinite(video.duration) ? video.duration : 0);
         const next = Math.max(0, dur > 0 ? Math.min(dur - 0.15, curTime + delta) : curTime + delta);
         surfaceRef.current?.seek(next, "keyboard_shortcut");
-        setTime(next);
+        playbackClock.publish(next);
         return;
       }
       if (e.repeat) return;
@@ -167,7 +209,7 @@ export default function Player({
         case "r":
           e.preventDefault();
           surfaceRef.current?.seek(0, "keyboard_replay");
-          setTime(0);
+          playbackClock.publish(0);
           surfaceRef.current?.play("keyboard_replay");
           break;
         default:
@@ -176,10 +218,9 @@ export default function Player({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, controlsLocked, wrapRef]);
+  }, [active, controlsLocked, wrapRef, playbackClock]);
 
-  const pct = duration > 0 ? (seek.time / duration) * 100 : 0;
-  const hideInlineControls = isMobile && controls && controlsHidden && playing && !waiting && !errMsg && !seek.scrubbing && !controlsLocked;
+  const hideInlineControls = isMobile && controls && controlsHidden && playing && !waiting && !errMsg && !scrubbing && !controlsLocked;
   const onSurfaceClick = () => {
     if (isMobile && controls && playing) {
       setControlsHidden((hidden) => !hidden);
@@ -187,16 +228,21 @@ export default function Player({
     }
     toggle();
   };
+  const surfaceDiagnosticContext = useMemo(
+    () => ({ view: "post_detail", ...diagnosticContext }),
+    [diagnosticContext],
+  );
 
   return (
     <div ref={slotRef} className={`post-player-slot ${className}`}>
       {createPortal(<div ref={wrapRef} className="post-player relative bg-black overflow-hidden"
-        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={seek.scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}>
+        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}>
         <div className="absolute inset-0" inert={controlsLocked}>
           <VideoSurface
             ref={surfaceRef}
             videoElementRef={videoRef}
             src={src}
+            preferDirect={preferDirect}
             poster={poster}
             autoPlay={!!autoPlay}
             active={active}
@@ -206,10 +252,11 @@ export default function Player({
             rate={rate}
             loop={loop}
             ambientGlow={ambientGlow}
+            pictureEnhancement={pictureEnhancement}
             balanceVolume={balanceVolume}
-            diagnosticContext={{ view: "post_detail", ...diagnosticContext }}
+            diagnosticContext={surfaceDiagnosticContext}
             onClick={onSurfaceClick}
-            onTime={setTime}
+            onTime={playbackClock.publish}
             onDuration={setDuration}
             onPlay={() => { setPlaying(true); onTogglePlay?.(true); }}
             onPlaying={() => { setPlaying(true); leaveWaiting(); setErrMsg(""); onPlaying?.(); }}
@@ -249,18 +296,15 @@ export default function Player({
           {controls && !controlsLocked && (
             <div className="player-inline-controls" role="group" aria-label={tr("feed.playbackControls")}
               inert={hideInlineControls || undefined} aria-hidden={hideInlineControls || undefined}>
-              <div className="post-player-seek-row">
-                <div className="post-player-seek-wrap">
-                  {seek.scrubbing && (
-                    <span className="post-player-seek-pill" style={{ left: `${Math.max(10, Math.min(90, pct))}%` }}>
-                      <strong>{fmtTime(seek.time)}</strong><span> / {fmtTime(duration)}</span>
-                    </span>
-                  )}
-                  <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps}
-                    className="hg-range" style={{ ...seek.inputProps.style, "--fill": `${pct}%` } as React.CSSProperties} />
-                </div>
-                <span className="post-player-time">{fmtTime(seek.time)} / {fmtTime(duration)}</span>
-              </div>
+              <InlineSeekRow
+                clock={playbackClock}
+                duration={duration}
+                enabled={active && !controlsLocked}
+                resetKey={src}
+                onInteraction={handleSeekInteraction}
+                onSeek={handleSeekCommit}
+                onScrubbingChange={setScrubbing}
+              />
               <div className="post-player-actions">
                 <Button onClick={toggle} aria-label={playing ? tr("common.pause") : tr("settings.group.playback")} className="pressable">
                   {playing ? <IPauseF size={16} /> : <IPlayF size={16} />}

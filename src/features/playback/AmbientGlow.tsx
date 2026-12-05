@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { isLinuxWebKit, isMobile } from "../../shared/api/api";
 import "../../styles/ambient-glow.css";
 
@@ -8,7 +8,21 @@ import "../../styles/ambient-glow.css";
 const MOBILE_GLOW = isMobile;
 const SAMPLE_WIDTH = MOBILE_GLOW ? 8 : 32;
 const SAMPLE_HEIGHT = MOBILE_GLOW ? 5 : 18;
+const FALLBACK_BLURLESS_WIDTH = 12;
+const FALLBACK_BLURLESS_HEIGHT = 7;
 const SAMPLE_INTERVAL_MS = MOBILE_GLOW ? 250 : 140;
+
+// Pre-blur inside the tiny 32x18 2D canvas on desktop so the compositor never runs a
+// viewport-scale 44px CSS blur at 7 Hz across 2K/4K/Retina displays.
+const DESKTOP_CANVAS_STYLE: CSSProperties = {
+  top: 0,
+  left: 0,
+  width: "100%",
+  height: "100%",
+  filter: "none",
+  transform: "none",
+  opacity: 0.45,
+};
 
 /**
  * Linux WebKitGTK + GStreamer hardware decode (DMABUF / External OES) fails to map
@@ -41,11 +55,27 @@ export default function AmbientGlow({ videoRef, active }: {
     const context = canvas.getContext("2d", { alpha: false });
     if (!context) return;
 
+    const useCanvasPreblur = !MOBILE_GLOW && "filter" in context;
+    const drawWidth = MOBILE_GLOW ? SAMPLE_WIDTH : (useCanvasPreblur ? SAMPLE_WIDTH : FALLBACK_BLURLESS_WIDTH);
+    const drawHeight = MOBILE_GLOW ? SAMPLE_HEIGHT : (useCanvasPreblur ? SAMPLE_HEIGHT : FALLBACK_BLURLESS_HEIGHT);
+    if (canvas.width !== drawWidth) canvas.width = drawWidth;
+    if (canvas.height !== drawHeight) canvas.height = drawHeight;
+    if (useCanvasPreblur) {
+      context.filter = "blur(2px) saturate(1.2) brightness(0.78)";
+    }
+
     let disposed = false;
     let frameHandle = 0;
     let fallbackTimer = 0;
     let lastDraw = 0;
     let rendered = 0;
+
+    const stopFallback = () => {
+      if (fallbackTimer) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = 0;
+      }
+    };
 
     const draw = (force = false) => {
       if (disposed || document.hidden || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
@@ -54,41 +84,73 @@ export default function AmbientGlow({ videoRef, active }: {
       if (!force && now - lastDraw < SAMPLE_INTERVAL_MS) return;
       lastDraw = now;
       try {
-        context.drawImage(video, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+        if (useCanvasPreblur) {
+          // Overscan slightly so the 2px blur kernel never pulls dark edges into the 32x18 buffer.
+          context.drawImage(video, -2, -2, drawWidth + 4, drawHeight + 4);
+        } else {
+          context.drawImage(video, 0, 0, drawWidth, drawHeight);
+        }
         rendered += 1;
-        canvas.dataset.frames = String(rendered);
+        if (rendered === 1) canvas.dataset.frames = "1";
       } catch {
         // A tainted source cannot be sampled; keep the player usable without the glow.
         disposed = true;
+        stopFallback();
+      }
+    };
+
+    const hasRvfc = typeof video.requestVideoFrameCallback === "function";
+    const syncFallback = () => {
+      if (disposed || hasRvfc) return;
+      if (document.hidden || video.paused || video.ended) {
+        stopFallback();
+      } else if (!fallbackTimer) {
+        fallbackTimer = window.setInterval(() => draw(), SAMPLE_INTERVAL_MS);
       }
     };
 
     const schedule = () => {
       if (disposed) return;
-      if (video.requestVideoFrameCallback) {
-        frameHandle = video.requestVideoFrameCallback(() => {
+      if (hasRvfc) {
+        frameHandle = video.requestVideoFrameCallback!(() => {
           draw();
           schedule();
         });
         return;
       }
-      fallbackTimer = window.setInterval(() => draw(), SAMPLE_INTERVAL_MS);
+      syncFallback();
     };
 
-    const drawNow = () => draw(true);
+    const drawNow = () => {
+      draw(true);
+      syncFallback();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) draw(true);
+      syncFallback();
+    };
+
     video.addEventListener("loadeddata", drawNow);
+    video.addEventListener("play", syncFallback);
     video.addEventListener("playing", drawNow);
+    video.addEventListener("pause", syncFallback);
+    video.addEventListener("ended", syncFallback);
     video.addEventListener("seeked", drawNow);
+    document.addEventListener("visibilitychange", onVisibility);
     draw(true);
     schedule();
 
     return () => {
       disposed = true;
       if (frameHandle && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
-      if (fallbackTimer) window.clearInterval(fallbackTimer);
+      stopFallback();
       video.removeEventListener("loadeddata", drawNow);
+      video.removeEventListener("play", syncFallback);
       video.removeEventListener("playing", drawNow);
+      video.removeEventListener("pause", syncFallback);
+      video.removeEventListener("ended", syncFallback);
       video.removeEventListener("seeked", drawNow);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [active, supported, videoRef]);
 
@@ -96,7 +158,13 @@ export default function AmbientGlow({ videoRef, active }: {
 
   return (
     <div className={`hg-ambient-glow${MOBILE_GLOW ? " is-mobile" : ""}`} data-ambient-glow="on" aria-hidden="true">
-      <canvas ref={canvasRef} width={SAMPLE_WIDTH} height={SAMPLE_HEIGHT} className="hg-ambient-glow-canvas" />
+      <canvas
+        ref={canvasRef}
+        width={SAMPLE_WIDTH}
+        height={SAMPLE_HEIGHT}
+        className="hg-ambient-glow-canvas"
+        style={MOBILE_GLOW ? undefined : DESKTOP_CANVAS_STYLE}
+      />
     </div>
   );
 }

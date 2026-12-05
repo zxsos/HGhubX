@@ -446,46 +446,68 @@ export function usePlayerDiagnostics(
     };
     const events = ["loadstart", "loadedmetadata", "loadeddata", "play", "pause", "playing", "waiting", "stalled", "seeking", "seeked", "ended", "error", "emptied", "abort", "ratechange", "volumechange", "canplay"];
     events.forEach(event => v.addEventListener(event, onEvent));
-    const stateChange = () => { if (playbackLogEnabled()) emit("player.snapshot"); else pending.current = null; };
+    const stateChange = () => {
+      if (playbackLogEnabled()) {
+        emit("player.snapshot");
+        startHeartbeat();
+      } else {
+        pending.current = null;
+        stopHeartbeat();
+      }
+    };
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    const stopHeartbeat = () => {
+      if (heartbeat !== null) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      resetVideoFrames();
+    };
+    const startHeartbeat = () => {
+      if (heartbeat !== null) return;
+      heartbeat = setInterval(() => {
+        const logging = playbackLogEnabled();
+        const sample = sampleVideoFrames && logging && current.current.active && !document.hidden && !v.paused && !v.ended;
+        if (!sample) resetVideoFrames();
+        if (!logging) {
+          stopHeartbeat();
+          return;
+        }
+        if (sample && sampledFrame == null) {
+          // Keep only one pending sample even if video frames stop arriving.
+          sampledFrame = v.requestVideoFrameCallback?.((at, metadata) => {
+            sampledFrame = undefined;
+            lastVideoFrame = { at, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
+          });
+        }
+        const p = pending.current;
+        if (p && performance.now() - p.start > 8000 && timeoutReported !== p.id) {
+          timeoutReported = p.id;
+          emit("seek.timeout", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start) });
+        }
+        const now = performance.now();
+        if (now - lastHeartbeat < 5000) return;
+        lastHeartbeat = now;
+        const quality = sample ? v.getVideoPlaybackQuality?.() : undefined;
+        const decoded = sample ? (v as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount : undefined;
+        emit("player.heartbeat", sample ? {
+          frame_callback_supported: typeof v.requestVideoFrameCallback === "function",
+          frame_media_time: lastVideoFrame ? round(lastVideoFrame.mediaTime) : null,
+          frame_presented_count: lastVideoFrame?.presentedFrames ?? null,
+          frame_age_ms: lastVideoFrame ? Math.round(now - lastVideoFrame.at) : null,
+          total_video_frames: quality?.totalVideoFrames ?? null,
+          dropped_video_frames: quality?.droppedVideoFrames ?? null,
+          webkit_decoded_frames: decoded ?? null,
+        } : undefined);
+      }, 1000);
+    };
     const unsubscribe = subscribe(stateChange);
-    const heartbeat = setInterval(() => {
-      const logging = playbackLogEnabled();
-      const sample = sampleVideoFrames && logging && current.current.active && !document.hidden && !v.paused && !v.ended;
-      if (!sample) resetVideoFrames();
-      if (!logging) return;
-      if (sample && sampledFrame == null) {
-        // Keep only one pending sample even if video frames stop arriving.
-        sampledFrame = v.requestVideoFrameCallback?.((at, metadata) => {
-          sampledFrame = undefined;
-          lastVideoFrame = { at, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
-        });
-      }
-      const p = pending.current;
-      if (p && performance.now() - p.start > 8000 && timeoutReported !== p.id) {
-        timeoutReported = p.id;
-        emit("seek.timeout", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start) });
-      }
-      const now = performance.now();
-      if (now - lastHeartbeat < 5000) return;
-      lastHeartbeat = now;
-      const quality = sample ? v.getVideoPlaybackQuality?.() : undefined;
-      const decoded = sample ? (v as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount : undefined;
-      emit("player.heartbeat", sample ? {
-        frame_callback_supported: typeof v.requestVideoFrameCallback === "function",
-        frame_media_time: lastVideoFrame ? round(lastVideoFrame.mediaTime) : null,
-        frame_presented_count: lastVideoFrame?.presentedFrames ?? null,
-        frame_age_ms: lastVideoFrame ? Math.round(now - lastVideoFrame.at) : null,
-        total_video_frames: quality?.totalVideoFrames ?? null,
-        dropped_video_frames: quality?.droppedVideoFrames ?? null,
-        webkit_decoded_frames: decoded ?? null,
-      } : undefined);
-    }, 1000);
+    if (playbackLogEnabled()) startHeartbeat();
     emit("player.mount");
     return () => {
       emit("player.unmount");
       events.forEach(event => v.removeEventListener(event, onEvent));
-      clearInterval(heartbeat); unsubscribe();
-      resetVideoFrames();
+      stopHeartbeat(); unsubscribe();
       if (frame != null) v.cancelVideoFrameCallback?.(frame);
     };
   }, [sampleVideoFrames]);

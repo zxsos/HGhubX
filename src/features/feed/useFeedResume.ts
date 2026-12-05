@@ -9,6 +9,7 @@ import { getHistorySnapshot, hasHistoryStore } from "../../shared/model/accountD
 import { resolveResumeTarget } from "../../shared/model/favoriteProgress";
 import type { WatchProgress } from "../../shared/model/store";
 import type { PlaybackClock, VideoHandle } from "../playback";
+import { addBoundedSet, MAX_RESUME_CACHE, setBoundedNumericRecord } from "./feedCache";
 import type { FeedPanel } from "./useFeedViewport";
 
 export type AutoResumePlan = {
@@ -35,7 +36,7 @@ export function computeAutoResumePlan(
   return { ep, resumeTime, toastMessage };
 }
 
-type ResumeTarget = { key: string; t: number; scope: string };
+type ResumeTarget = { key: string; t: number; scope: string; dur?: number };
 type PendingResumeToast = { key: string; msg: string };
 
 type EpisodeRefs = {
@@ -102,16 +103,18 @@ export function useFeedEpisodeState(
     setEpState((prev) => {
       const base = prev.scope === scope ? prev.map : {};
       const next = typeof updater === "function" ? updater(base) : updater;
+      let bounded = next;
       for (const [rawId, ep] of Object.entries(next)) {
         const id = Number(rawId);
         if (Number.isSafeInteger(id) && ep > 0 && base[id] !== ep) {
-          stateRefs.manualEp.add(`${scope}:${id}`);
-          stateRefs.resolvedItems.add(`${scope}:${id}`);
+          addBoundedSet(stateRefs.manualEp, `${scope}:${id}`);
+          addBoundedSet(stateRefs.resolvedItems, `${scope}:${id}`);
           if (stateRefs.resume?.key.startsWith(`${id}:`)) stateRefs.resume = null;
           if (stateRefs.pendingToast?.key.startsWith(`${scope}:${id}:`)) stateRefs.pendingToast = null;
+          bounded = setBoundedNumericRecord(bounded, id, ep, MAX_RESUME_CACHE);
         }
       }
-      return { scope, map: next };
+      return { scope, map: bounded };
     });
   }, []);
 
@@ -178,8 +181,9 @@ export function useFeedResume({
     && !refs.current.resolvedItems.has(itemKey)
     && episodeState.epMap[curId] === undefined;
   const currentHistory = hasHistoryStore() ? getHistorySnapshot() : history;
+  const currentHistoryRow = curId !== undefined ? currentHistory.find((row) => row.id === curId) : undefined;
   const autoPlan = canAutoResume
-    ? computeAutoResumePlan(currentHistory.find((row) => row.id === curId), detail)
+    ? computeAutoResumePlan(currentHistoryRow, detail)
     : null;
 
   /* Synchronously derive curEp & epMap so requestPlay never fires Ep 1 when Ep N exists. */
@@ -193,27 +197,36 @@ export function useFeedResume({
     [episodeState.epMap, curId, autoPlan],
   );
   const playKey = `${accountScope}:${curId}:${curEp}`;
+  const pendingResume = refs.current.resume;
+  const matchingPendingResume = pendingResume && pendingResume.scope === accountScope
+    && pendingResume.key === `${curId}:${curEp}` && pendingResume.t > 1
+    ? pendingResume : null;
+  const initialStart = matchingPendingResume
+    ? { key: playKey, time: matchingPendingResume.t, duration: matchingPendingResume.dur ?? currentHistoryRow?.dur }
+    : (autoPlan && autoPlan.resumeTime > 1
+      ? { key: playKey, time: autoPlan.resumeTime, duration: currentHistoryRow?.dur }
+      : null);
 
   useLayoutEffect(() => {
     if (!active || !allowed || kind !== "video" || curId === undefined || !autoPlan) return;
     const key = `${accountScope}:${curId}`;
     if (refs.current.manualEp.has(key) || refs.current.resolvedItems.has(key)) return;
-    refs.current.resolvedItems.add(key);
+    addBoundedSet(refs.current.resolvedItems, key);
     if (autoPlan.ep > 1) {
       setEpState((prev) => {
         const base = prev.scope === accountScope ? prev.map : {};
         if (base[curId] === autoPlan.ep) return prev.scope === accountScope ? prev : { scope: accountScope, map: base };
-        return { scope: accountScope, map: { ...base, [curId]: autoPlan.ep } };
+        return { scope: accountScope, map: setBoundedNumericRecord(base, curId, autoPlan.ep, MAX_RESUME_CACHE) };
       });
     }
     if (autoPlan.resumeTime > 1) {
-      refs.current.resume = { key: `${curId}:${autoPlan.ep}`, t: autoPlan.resumeTime, scope: accountScope };
+      refs.current.resume = { key: `${curId}:${autoPlan.ep}`, t: autoPlan.resumeTime, scope: accountScope, dur: currentHistoryRow?.dur };
     }
     const toastKey = `${accountScope}:${curId}:${autoPlan.ep}`;
     if (!refs.current.toasted.has(toastKey)) {
       refs.current.pendingToast = { key: toastKey, msg: autoPlan.toastMessage };
     }
-  }, [active, allowed, kind, curId, accountScope, autoPlan, refs, setEpState]);
+  }, [active, allowed, kind, curId, accountScope, autoPlan, currentHistoryRow?.dur, refs, setEpState]);
 
   useEffect(() => {
     lastSaveRef.current = Date.now();
@@ -252,7 +265,7 @@ export function useFeedResume({
     if (duration > 0 && now - lastSaveRef.current > 5000) {
       lastSaveRef.current = now;
       if (kind === "video" && active && !wouldClobberEpisode(curId, curEp)) {
-        refs.current.resolvedItems.add(`${accountScope}:${curId}`);
+        addBoundedSet(refs.current.resolvedItems, `${accountScope}:${curId}`);
         addHistory(curId, curEp, t, duration);
       }
     }
@@ -269,11 +282,21 @@ export function useFeedResume({
     const r = refs.current.resume;
     if (r && r.scope === accountScope && r.key === `${curId}:${curEp}`) {
       refs.current.resume = null;
+      const el = videoRef.current?.el();
       if (r.t > 1 && (!d || r.t < d - 3)) {
+        const clamped = d > 0 ? Math.min(d - 0.15, r.t) : r.t;
         lastSaveRef.current = Date.now();
-        liveRef.current = { id: curId, ep: curEp, dur: d, t: r.t, permissionKey, accountScope };
-        videoRef.current?.seek(r.t, "history_resume");
-        playbackClock.publish(r.t);
+        if (el && Math.abs(el.currentTime - clamped) <= 0.75) {
+          liveRef.current = { id: curId, ep: curEp, dur: d, t: el.currentTime, permissionKey, accountScope };
+          playbackClock.publish(el.currentTime);
+        } else {
+          liveRef.current = { id: curId, ep: curEp, dur: d, t: r.t, permissionKey, accountScope };
+          videoRef.current?.seek(r.t, "history_resume");
+          playbackClock.publish(r.t);
+        }
+      } else if (d > 0 && r.t >= d - 3 && el && el.currentTime > 3) {
+        videoRef.current?.seek(0, "history_resume_fallback");
+        playbackClock.publish(0);
       }
     }
   };
@@ -297,16 +320,22 @@ export function useFeedResume({
   const pickEp = (ep: number) => {
     if (curId === undefined) return;
     const scope = refs.current.accountScope;
-    refs.current.manualEp.add(`${scope}:${curId}`);
-    refs.current.resolvedItems.add(`${scope}:${curId}`);
+    addBoundedSet(refs.current.manualEp, `${scope}:${curId}`);
+    addBoundedSet(refs.current.resolvedItems, `${scope}:${curId}`);
     if (refs.current.resume?.key.startsWith(`${curId}:`)) refs.current.resume = null;
     if (refs.current.pendingToast?.key.startsWith(`${scope}:${curId}:`)) refs.current.pendingToast = null;
     setEpState((prev) => {
       const base = prev.scope === scope ? prev.map : {};
-      return { scope, map: { ...base, [curId]: ep } };
+      return { scope, map: setBoundedNumericRecord(base, curId, ep, MAX_RESUME_CACHE) };
     });
     setPanel(null);
   };
+
+  const hasHistoryFor = useCallback((id: number | undefined): boolean => {
+    if (kind !== "video" || id === undefined) return false;
+    if (episodeState.epMap[id] !== undefined) return true;
+    return readLiveHistory().some((row) => row.id === id);
+  }, [kind, episodeState.epMap]);
 
   const resolvePrefetchEp = useCallback((id: number | undefined, itemDetail?: Detail): number => {
     if (kind !== "video" || id === undefined) return 1;
@@ -319,11 +348,13 @@ export function useFeedResume({
     curEp,
     epMap,
     playKey,
+    initialStart,
     isCurrentPlayback,
     recordPlayStart,
     onTimeTick,
     onDurationTick,
     pickEp,
+    hasHistoryFor,
     resolvePrefetchEp,
   };
 }
@@ -351,7 +382,7 @@ export function useFeedResumeToast(
     if (!pending || pending.key !== key) return;
     refs.current.pendingToast = null;
     if (refs.current.toasted.has(key)) return;
-    refs.current.toasted.add(key);
+    addBoundedSet(refs.current.toasted, key);
     showEpisodeToast(pending.msg);
   }, [active, allowed, kind, curId, curEp, accountScope, playUrl, err, showEpisodeToast, refs]);
 }

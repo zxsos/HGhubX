@@ -2,7 +2,7 @@ export { default as Player } from "./Player";
 export { default as PlayerControls } from "./PlayerControls";
 export { default as PlaybackLock, playbackLockRightInset } from "./PlaybackLock";
 export { PlaybackProgress, PlaybackTime } from "./PlaybackProgress";
-export { default as VideoSurface } from "./VideoSurface";
+export { default as VideoSurface, preloadHls } from "./VideoSurface";
 export type { VideoHandle } from "./VideoSurface";
 
 export { createHlsRecovery } from "./hlsRecovery";

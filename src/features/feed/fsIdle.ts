@@ -32,11 +32,15 @@ export function useFsIdle(
   const phase = enabled ? timedPhase : "visible";
   const options = useRef({ enabled, delaySecs });
   options.current = { enabled, delaySecs };
+  const phaseRef = useRef<IdlePhase>(phase);
+  phaseRef.current = phase;
+  const lastPointerArmRef = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const consumeSurfaceClick = useRef(false);
 
   const stop = useCallback(() => window.clearTimeout(timer.current), []);
   const arm = useCallback(() => {
+    lastPointerArmRef.current = performance.now();
     stop();
     setTimedPhase("visible");
     const canFade = () => {
@@ -54,6 +58,12 @@ export function useFsIdle(
     }, options.current.delaySecs * 1000);
   }, [isDesktop, rootRef, stop]);
   const wake = useCallback(() => { setIdle(false); arm(); }, [arm]);
+  const onPointerMove = useCallback(() => {
+    if (!isDesktop) return;
+    const now = performance.now();
+    if (phaseRef.current === "visible" && now - lastPointerArmRef.current < 200) return;
+    arm();
+  }, [isDesktop, arm]);
 
   useEffect(() => {
     arm();
@@ -64,7 +74,7 @@ export function useFsIdle(
   const activity: DOMAttributes<HTMLDivElement> = {
     onFocusCapture: arm,
     onBlurCapture: arm,
-    onPointerMove: isDesktop ? arm : undefined,
+    onPointerMove: isDesktop ? onPointerMove : undefined,
     onWheelCapture: arm,
     onPointerDownCapture(event) {
       const surface = event.target instanceof Element && !!event.target.closest("[data-playback-surface]");

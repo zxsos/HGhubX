@@ -13,7 +13,16 @@ import { resolveFullscreenEpisodeSwipe } from "./fullscreenEpisodeSwipe";
 import { resolveIosDuoLayout, useIosDuoLayout, type IosDuoLayout } from "../../shared/lib/iosDuo";
 import { tr } from "../../shared/i18n";
 
-export type PinchState = { d0: number; mx0: number; my0: number; s0: number; x0: number; y0: number };
+export type PinchState = {
+  d0: number;
+  mx0: number;
+  my0: number;
+  s0: number;
+  x0: number;
+  y0: number;
+  rect?: { left: number; top: number; width: number; height: number };
+  rotation?: 0 | 90;
+};
 export type FeedPanel = "episodes" | "comments" | "article" | "detail" | "more" | null;
 
 type DesktopStep = { kind: "episode"; ep: number } | { kind: "video" } | { kind: "blocked"; message: string };
@@ -717,7 +726,7 @@ export function useFeedViewport({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [boxRef, active, fs, fullscreen, vpLandscape, duo.pose, index, suppressScroll, syncViewportIfChanged]);
+  }, [boxRef, active, fs, fullscreen, vpLandscape, duo.pose, suppressScroll, syncViewportIfChanged]);
 
   useEffect(() => {
     mountedRef.current = true;

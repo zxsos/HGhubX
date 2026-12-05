@@ -551,6 +551,7 @@ function outputSize(video: HTMLVideoElement, fit: Fit, variant: SuperResolutionV
 
 export default function SuperResolutionCanvas({ videoRef, fit = "contain", active = true, enabled: enabledProp, variant: variantProp, forceScale: forceScaleProp, detailGain: detailGainProp, portraitContrast: portraitContrastProp, deblock: deblockProp, grain: grainProp, faceMask: faceMaskProp }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const loseTargetRef = useRef<{ canvas: HTMLCanvasElement; gl: WebGL2RenderingContext; ext: WEBGL_lose_context } | null>(null);
   const [failed, setFailed] = useState(false);
   const enabled = enabledProp ?? superResolutionRequested();
   const variant = variantProp ?? superResolutionVariant();
@@ -606,6 +607,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     let width = 0;
     let height = 0;
     let frames = 0;
+    let needErrorCheck = true;
     let sizeDirty = true;
     let measuredSize: ReturnType<typeof outputSize> = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -657,8 +659,22 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       stop();
     };
 
+    const releaseLostContextIfDetached = () => {
+      const target = loseTargetRef.current;
+      if (!target) return;
+      queueMicrotask(() => {
+        if (!target.canvas.isConnected && !target.gl.isContextLost()) {
+          if (loseTargetRef.current === target) loseTargetRef.current = null;
+          target.ext.loseContext();
+        }
+      });
+    };
+
     const stop = () => {
-      if (disposed) return;
+      if (disposed) {
+        releaseLostContextIfDetached();
+        return;
+      }
       disposed = true;
       if (frameHandle && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
       if (fallbackTimer) window.clearInterval(fallbackTimer);
@@ -682,7 +698,15 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         if (detailUpscaler) detailUpscaler.dispose();
         if (vertexArray) gl.deleteVertexArray(vertexArray);
         if (vertexBuffer) gl.deleteBuffer(vertexBuffer);
+        if (!gl.isContextLost()) {
+          const ext = gl.getExtension("WEBGL_lose_context");
+          if (ext) loseTargetRef.current = { canvas, gl, ext };
+        }
+        gl = null;
       }
+      canvas.width = 0;
+      canvas.height = 0;
+      releaseLostContextIfDetached();
       video.removeEventListener("loadeddata", drawOnce);
       video.removeEventListener("playing", drawOnce);
       video.removeEventListener("seeking", invalidateFrame);
@@ -739,6 +763,10 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       if (!useDetail && detailUpscaler) {
         detailUpscaler.dispose();
         detailUpscaler = null;
+        if (detailScaledTexture) {
+          gl.deleteTexture(detailScaledTexture);
+          detailScaledTexture = null;
+        }
       }
       const mediaTime = pendingMediaTime;
       pendingMediaTime = null;
@@ -780,12 +808,15 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       if (!gl) return;
       width = nextWidth;
       height = nextHeight;
+      needErrorCheck = true;
       canvas.width = width;
       canvas.height = height;
       if (intermediate) gl.deleteTexture(intermediate);
       intermediate = createTexture(gl, width, height);
-      if (detailScaledTexture) gl.deleteTexture(detailScaledTexture);
-      detailScaledTexture = createTexture(gl, width, height, detailScaledFormat);
+      if (detailScaledTexture) {
+        gl.deleteTexture(detailScaledTexture);
+        detailScaledTexture = null;
+      }
       if (!framebuffer) framebuffer = gl.createFramebuffer();
       if (!framebuffer) throw new Error("Unable to create framebuffer");
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -794,6 +825,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         throw new Error("Incomplete framebuffer");
       }
       if (useDetail) {
+        detailScaledTexture = createTexture(gl, width, height, detailScaledFormat);
         if (!detailFramebuffer) detailFramebuffer = gl.createFramebuffer();
         if (!detailFramebuffer) throw new Error("Unable to create detail resample framebuffer");
         gl.bindFramebuffer(gl.FRAMEBUFFER, detailFramebuffer);
@@ -870,6 +902,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
           videoTexWidth = vw;
           videoTexHeight = vh;
+          needErrorCheck = true;
         }
       } catch {
         setFailed(true);
@@ -949,23 +982,26 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         if (reportDiagnostics || frames === 0) canvas.dataset.detailPasses = String(detailUpscaler.passCount);
       } else {
         if (!programRcas) return;
-        gl.viewport(0, 0, width, height);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-        gl.useProgram(programEasu);
-        gl.bindVertexArray(vertexArray);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, videoTexture);
-        gl.uniform1i(easuSourceLoc, 0);
-        gl.uniform2f(easuInputLoc, vw, vh);
-        gl.uniform2f(easuOutputLoc, width, height);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const isCas = variant === "cas";
+        if (!isCas) {
+          gl.viewport(0, 0, width, height);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+          gl.useProgram(programEasu);
+          gl.bindVertexArray(vertexArray);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, videoTexture);
+          gl.uniform1i(easuSourceLoc, 0);
+          gl.uniform2f(easuInputLoc, vw, vh);
+          gl.uniform2f(easuOutputLoc, width, height);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, width, height);
         gl.useProgram(programRcas);
         gl.bindVertexArray(vertexArray);
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, intermediate);
+        gl.bindTexture(gl.TEXTURE_2D, isCas ? videoTexture : intermediate);
         gl.uniform1i(rcasSourceLoc, 0);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, videoTexture);
@@ -973,14 +1009,17 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         gl.uniform2f(rcasOutputLoc, width, height);
         gl.uniform1f(rcasSharpLoc, 0.0);
         gl.uniform1f(rcasLimitLoc, 0.1875);
-        gl.uniform1f(rcasStrengthLoc, variant === "cas" ? 0.90 : 1.0);
-        gl.uniform1f(rcasModeLoc, variant === "cas" ? 1.0 : 0.0);
+        gl.uniform1f(rcasStrengthLoc, isCas ? 0.90 : 1.0);
+        gl.uniform1f(rcasModeLoc, isCas ? 1.0 : 0.0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (reportDiagnostics) canvas.dataset.detailPasses = "0";
       }
 
-      if (gl.getError() !== gl.NO_ERROR) {
-        throw new Error("Unable to draw enhanced frame");
+      if (needErrorCheck) {
+        needErrorCheck = false;
+        if (gl.getError() !== gl.NO_ERROR) {
+          throw new Error("Unable to draw enhanced frame");
+        }
       }
       // Keep at most one enhanced frame in flight so slow rendering leaves room for native video.
       renderFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1113,6 +1152,17 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
 
     return stop;
   }, [active, enabled, failed, fit, forceScale, videoRef, variant]);
+
+  useEffect(() => () => {
+    const target = loseTargetRef.current;
+    if (!target) return;
+    queueMicrotask(() => {
+      if (!target.canvas.isConnected && !target.gl.isContextLost()) {
+        if (loseTargetRef.current === target) loseTargetRef.current = null;
+        target.ext.loseContext();
+      }
+    });
+  }, []);
 
   if (!enabled) return null;
 

@@ -161,15 +161,16 @@ function createRenderer(canvas: HTMLCanvasElement) {
   let width = 0;
   let height = 0;
   return {
-    draw(video: HTMLVideoElement, power: EnhanceStrength, validateUpload = false) {
+    draw(video: HTMLVideoElement, power: EnhanceStrength, targetW: number, targetH: number, validateUpload = false) {
       const w = video.videoWidth;
       const h = video.videoHeight;
-      const resized = width !== w || height !== h;
-      if (resized) {
-        const scale = Math.min(1.5, Math.sqrt(PIXEL_BUDGET / (w * h)));
-        canvas.width = Math.round(w * scale);
-        canvas.height = Math.round(h * scale);
-        gl.viewport(0, 0, canvas.width, canvas.height);
+      const sourceResized = width !== w || height !== h;
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        gl.viewport(0, 0, targetW, targetH);
+      }
+      if (sourceResized) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         gl.uniform2f(texel, 1 / w, 1 / h);
         width = w;
@@ -177,7 +178,7 @@ function createRenderer(canvas: HTMLCanvasElement) {
       } else {
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
       }
-      if ((resized || validateUpload) && gl.getError() !== gl.NO_ERROR) {
+      if ((sourceResized || validateUpload) && gl.getError() !== gl.NO_ERROR) {
         throw new Error("Picture enhancement texture unavailable");
       }
       gl.uniform1f(strength, STRENGTH[power]);
@@ -201,8 +202,8 @@ type Props = {
 
 export default function PictureEnhancementCanvas({ videoRef, fit, strength, session, onStatus }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const options = useRef({ strength, onStatus });
-  options.current = { strength, onStatus };
+  const options = useRef({ fit, strength, onStatus });
+  options.current = { fit, strength, onStatus };
 
   useEffect(() => {
     const video = videoRef.current;
@@ -244,9 +245,36 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     let lastSubmissionVideoTime = 0;
     let lastRate = Math.max(0.25, video.playbackRate || 1);
 
-    const isZeroSized = () => {
+    let zeroSized = false;
+    let displayWidth = 0;
+    let displayHeight = 0;
+    const measureLayout = () => {
       const host = canvas.parentElement;
-      return video.clientWidth <= 0 || video.clientHeight <= 0 || (host ? host.clientWidth <= 0 || host.clientHeight <= 0 : false);
+      const vw = video.clientWidth;
+      const vh = video.clientHeight;
+      const hw = host ? host.clientWidth : vw;
+      const hh = host ? host.clientHeight : vh;
+      zeroSized = vw <= 0 || vh <= 0 || hw <= 0 || hh <= 0;
+      displayWidth = Math.max(0, vw);
+      displayHeight = Math.max(0, vh);
+    };
+    measureLayout();
+    const isZeroSized = () => zeroSized;
+    const targetCanvasSize = (w: number, h: number) => {
+      const budgetScale = Math.sqrt(PIXEL_BUDGET / (w * h));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      let displayPhysicalScale = 1.5;
+      if (displayWidth > 0 && displayHeight > 0) {
+        const ratio = options.current.fit === "cover"
+          ? Math.max(displayWidth / w, displayHeight / h)
+          : Math.min(displayWidth / w, displayHeight / h);
+        displayPhysicalScale = ratio * dpr;
+      }
+      const scale = Math.min(1.5, Math.max(1, displayPhysicalScale), budgetScale);
+      return {
+        width: Math.max(1, Math.round(w * scale)),
+        height: Math.max(1, Math.round(h * scale)),
+      };
     };
     const canRun = () =>
       !stopped && !document.hidden && !video.paused && !video.ended && !video.seeking
@@ -375,7 +403,8 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
           return;
         }
         pendingPausedDraw = false;
-        renderer.draw(video, options.current.strength);
+        const target = targetCanvasSize(video.videoWidth, video.videoHeight);
+        renderer.draw(video, options.current.strength, target.width, target.height);
         const now = performance.now();
         pendingAt = now;
         suspended = true;
@@ -455,7 +484,8 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
             bypass("graphics-unavailable");
             return;
           }
-          renderer.draw(video, options.current.strength);
+          const target = targetCanvasSize(video.videoWidth, video.videoHeight);
+          renderer.draw(video, options.current.strength, target.width, target.height);
           pendingAt = performance.now();
           lastSubmissionTime = pendingAt;
           lastSubmissionVideoTime = video.currentTime;
@@ -492,7 +522,8 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         bypass("resolution-budget");
         return;
       }
-      renderer?.draw(video, options.current.strength, firstProbeFrame);
+      const target = targetCanvasSize(video.videoWidth, video.videoHeight);
+      renderer?.draw(video, options.current.strength, target.width, target.height, firstProbeFrame);
       pendingAt = now;
       lastSubmissionTime = now;
       lastSubmissionVideoTime = video.currentTime;
@@ -518,20 +549,21 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         suspendPending();
         return;
       }
-      try {
-        if (!settlePending()) {
-          // GPU completion still in flight; evaluate timeout below.
-        }
-      } catch {
-        bypass("graphics-error");
-        return;
-      }
       const rate = Math.max(0.25, video.playbackRate || 1);
       const effectiveFrameMs = frameMs || (1000 / 30 / rate);
       const limit = warming ? WARM_UP_LIMIT_MS : Math.max(90, 3 * effectiveFrameMs);
       const staleLimit = Math.max(180, 4 * effectiveFrameMs);
       const now = performance.now();
       if (suspended && !resumedAt) resumedAt = now;
+      const pendingElapsed = pendingAt !== null ? now - (suspended ? resumedAt : pendingAt) : 0;
+      if (pendingAt !== null && pendingElapsed > limit * 0.8) {
+        try {
+          settlePending();
+        } catch {
+          bypass("graphics-error");
+          return;
+        }
+      }
       if (pendingAt !== null && now - (suspended ? resumedAt : pendingAt) > limit) {
         staleTicks = 0;
         bypass("missing-frame-completion");
@@ -613,6 +645,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       syncTimers();
     };
     const onVideoResize = () => {
+      measureLayout();
       if (!video.videoWidth || !video.videoHeight) {
         resetToProbing();
         stopTimers();
@@ -634,6 +667,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     };
     resizeObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
+          measureLayout();
           if (isZeroSized()) {
             stopTimers();
             suspendPending();

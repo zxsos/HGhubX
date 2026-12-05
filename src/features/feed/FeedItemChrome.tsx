@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
 import { Button } from "../../shared/ui/ios/controls";
-import { fmt, fmtTime } from "../../shared/api/api";
+import { fmt } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
 import { useStore, type Toast } from "../../shared/model/store";
 import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
@@ -10,6 +10,7 @@ import {
   IHeart, IHeartF, IList, ILockF, IMore, IPlayF, IStar, IStarF, IVertSwap, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { CurrentVideoTags } from "./CurrentVideoTags";
+import { ScrubTimePill, type ScrubPreviewStore } from "./scrubPreviewStore";
 import { useTagHint } from "./useTagHint";
 import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
@@ -65,9 +66,11 @@ type Props = {
   onTogglePlay: () => void;
   waiting: boolean;
   err: string;
-  scrub: { pct: number; target: number } | null;
+  scrubbing?: boolean;
+  scrubPreview?: ScrubPreviewStore;
+  scrub?: { pct: number; target: number } | null;
+  barPct?: number | null;
   barRef: MutableRefObject<HTMLDivElement | null>;
-  barPct: number | null;
   playbackClock: PlaybackClock;
   onBack?: () => void;
   enterFs: (landscape: boolean) => void;
@@ -98,7 +101,7 @@ export default function FeedItemChrome({
   curEp, duration, meta, post, desktopScrubbing = false,
   landscapeVideo, capsuleOn, zoom, setZoom,
   liked, collected, likePending, collectPending, heartBurst, likeCount, collectCount,
-  paused, onTogglePlay, waiting, err, scrub, barRef, barPct, playbackClock,
+  paused, onTogglePlay, waiting, err, scrubbing: isScrubbing, scrubPreview, scrub = null, barPct = null, barRef, playbackClock,
   onBack, enterFs, stepDir, canStep, onLike, onFav, setPanel, openTag, openTagMenu, onOpenAuthor,
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
   onBarDown, onBarMove, onBarUp, onRetryStream, topTools,
@@ -122,8 +125,8 @@ export default function FeedItemChrome({
   const showEpisodeControl = kind !== "video" || !capabilities.detail.episodes || !isHidden("episodePicker");
   const showPlaybackDock = showEpisodeControl || !isHidden("mute") ||
     (swipeEnabled && capabilities.detail.episodes && !isHidden("swipeEpisode")) || !isHidden("fullscreen");
-  const activePct = barPct ?? (scrub ? scrub.pct / 100 : null);
-  const scrubbing = isActive && activePct !== null;
+  const legacyPct = barPct ?? (scrub ? scrub.pct / 100 : null);
+  const scrubbing = isActive && (isScrubbing ?? legacyPct !== null);
 
   return (
     <>
@@ -354,29 +357,23 @@ export default function FeedItemChrome({
                   boxShadow: scrubbing ? "0 2px 10px rgba(0,0,0,.48)" : "0 1px 4px rgba(0,0,0,.45)",
                   transition: "height .16s cubic-bezier(.2,0,0,1), background-color .16s ease, box-shadow .16s ease",
                 }}>
-                <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} className="h-full rounded-full"
+                <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} className="h-full rounded-full"
                   style={{
                     background: scrubbing ? "#fff" : "rgba(255,255,255,.72)",
                     boxShadow: scrubbing ? "0 0 10px rgba(255,255,255,.55)" : "none",
-                    transition: scrubbing ? "none" : "width .25s linear, background-color .16s ease",
+                    transition: scrubbing ? "none" : "transform .25s linear, background-color .16s ease",
                   }} />
               </div>
-              <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} position
+              <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} position
                 className="absolute top-1/2 rounded-full bg-white pointer-events-none"
                 style={{
                   width: scrubbing ? 14 : 7,
                   height: scrubbing ? 14 : 7,
                   transform: "translate(-50%, -50%)",
                   boxShadow: scrubbing ? "0 0 0 4px rgba(255,255,255,.24), 0 2px 8px rgba(0,0,0,.6)" : "0 0 8px rgba(0,0,0,.55)",
-                  transition: scrubbing ? "width .14s ease, height .14s ease, box-shadow .14s ease" : "left .25s linear, width .14s ease, height .14s ease, box-shadow .14s ease",
+                  transition: "width .14s ease, height .14s ease, box-shadow .14s ease",
                 }} />
-              {scrubbing && activePct !== null && (
-                <div className="absolute left-1/2 -translate-x-1/2 -top-9 px-3 py-1 rounded-full hg-chip-strong backdrop-blur-md text-[13px] font-bold tabular-nums whitespace-nowrap pointer-events-none elev-2"
-                  style={{ boxShadow: "0 4px 16px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.14)" }}>
-                  <span className="text-white">{fmtTime(activePct * (duration || 0))}</span>
-                  <span className="hg-ink-4 font-medium"> / {fmtTime(duration)}</span>
-                </div>
-              )}
+              {scrubbing && <ScrubTimePill previewStore={scrubPreview} fallbackPct={legacyPct} duration={duration} />}
             </div>}
             {!clean && showPlaybackDock && <div className={mode === "home" && kind === "video" ? "mobile-playback-dock mobile-playback-dock-home" : "mobile-playback-dock"}>
               {showEpisodeControl && (kind === "video" && capabilities.detail.episodes ? <Button aria-label={episodes.length ? tr("feed.episodesTotal", episodes.length) : tr("common.episodes")} onClick={() => setPanel("episodes")} className="mobile-playback-episodes">

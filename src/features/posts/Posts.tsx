@@ -8,7 +8,7 @@ import { ACTION_TOAST_SLOT, useStore } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Empty, Img, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
-import { Player } from "../playback";
+import { Player, preloadHls } from "../playback";
 import { IBack, IClose, IComment, IFireF, IFlame, IHeart, IHeartF, IPlayF, ISearch, IStar, IStarF } from "../../shared/ui/icons";
 import { handleArticleClick, parseInternalVideoId, sanitizeHtml } from "../../shared/lib/html";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
@@ -165,9 +165,17 @@ const isHtml = (s: string) => /<(p|div|br|img|h[1-6]|ul|ol|li|blockquote|span|st
 /* ================= 帖子详情（网页式浏览） ================= */
 export function PostDetail({ id, onBack, active = true }: { id: number; onBack: () => void; active?: boolean }) {
   const {
-    toast, strictSecurity, muted, setMuted, volume, ambientGlow, balanceVolume, push, lineEpoch, accountScope,
-    isLiked, isFav, setLiked, setCollected, actionPending, activeSource, capabilities,
+    toast, strictSecurity, muted, setMuted, volume, ambientGlow, balanceVolume, enhanceMode, enhanceStrength,
+    push, lineEpoch, accountScope, isLiked, isFav, setLiked, setCollected, actionPending, activeSource, capabilities,
   } = useStore();
+  const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls);
+  const pictureEnhancement = useMemo(
+    () => ({ enabled: enhanceMode === "detail", strength: enhanceStrength }),
+    [enhanceMode, enhanceStrength],
+  );
+  useEffect(() => {
+    if (active && !preferDirect) preloadHls();
+  }, [active, preferDirect]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [post, setPost] = useState<(Post & { content?: string; video_url?: string }) | null>(null);
@@ -202,8 +210,21 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const [reload, setReload] = useState(0);
   const [mediaRetry, setMediaRetry] = useState(0);
   const [mediaError, setMediaError] = useState("");
-  const [readProgress, setReadProgress] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const progressBarRef = useRef<HTMLDivElement>(null);
+  const progressFillRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef(0);
+  const resetReadProgress = () => {
+    if (scrollRafRef.current) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = 0;
+    }
+    if (progressFillRef.current) progressFillRef.current.style.transform = "scaleX(0)";
+    if (progressBarRef.current) progressBarRef.current.setAttribute("aria-valuenow", "0");
+  };
+  useEffect(() => () => {
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+  }, []);
   const commentsSectionRef = useRef<HTMLElement>(null);
   const modalCommentsOpen = isMobile && commentsOpen;
   useEffect(() => {
@@ -242,7 +263,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     const reset = shownKeyRef.current !== `${key}:${reload}`;
     shownKeyRef.current = `${key}:${reload}`;
     if (reset) {
-      setReadProgress(0);
+      resetReadProgress();
       scrollRef.current?.scrollTo(0, 0);
       setPost(null);
       setLoadedId(null);
@@ -311,11 +332,18 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
         </div>
       </div>
 
-      <div role="progressbar" aria-label={tr("posts.readingProgress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={readProgress} className="h-[2px] shrink-0 bg-transparent overflow-hidden"><div className="h-full bg-primary transition-[width] duration-100" style={{ width: `${readProgress}%` }} /></div>
-      <div ref={scrollRef} data-post-scroll className={`flex-1 scroll-y pb-8 ${isMobile ? "!px-0" : "pt-4"}`} onScroll={event => {
-        const el = event.currentTarget;
-        const range = el.scrollHeight - el.clientHeight;
-        setReadProgress(range > 0 ? Math.round(el.scrollTop / range * 100) : 100);
+      <div ref={progressBarRef} role="progressbar" aria-label={tr("posts.readingProgress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={0} className="h-[2px] shrink-0 bg-transparent overflow-hidden"><div ref={progressFillRef} className="h-full w-full bg-primary" style={{ transformOrigin: "left center", transform: "scaleX(0)" }} /></div>
+      <div ref={scrollRef} data-post-scroll className={`flex-1 scroll-y pb-8 ${isMobile ? "!px-0" : "pt-4"}`} onScroll={() => {
+        if (scrollRafRef.current) return;
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = 0;
+          const el = scrollRef.current;
+          if (!el) return;
+          const range = el.scrollHeight - el.clientHeight;
+          const frac = range > 0 ? Math.max(0, Math.min(1, el.scrollTop / range)) : 1;
+          if (progressFillRef.current) progressFillRef.current.style.transform = `scaleX(${frac})`;
+          if (progressBarRef.current) progressBarRef.current.setAttribute("aria-valuenow", String(Math.round(frac * 100)));
+        });
       }}>
         {err ? (
           <Empty icon={<IFireF size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => setReload(n => n + 1)} />
@@ -325,8 +353,8 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           <>
             <div data-post-media className={`relative w-full bg-black mx-auto ${isMobile ? "" : "rounded-[20px] overflow-hidden"}`} style={{ height: isMobile ? "min(48vh, 420px)" : "min(56vh, 560px)" }}>
               {play && src ? (
-                <Player src={src} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} controls muted={muted} volume={isMobile ? 1 : volume}
-                  ambientGlow={ambientGlow} balanceVolume={balanceVolume}
+                <Player src={src} preferDirect={preferDirect} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} controls muted={muted} volume={isMobile ? 1 : volume}
+                  ambientGlow={ambientGlow} pictureEnhancement={pictureEnhancement} balanceVolume={balanceVolume}
                   onToggleMute={() => setMuted((m) => !m)} diagnosticContext={{ video_id: id, active: active && !tagMenu && !modalCommentsOpen }} className="w-full h-full"
                   onEnded={() => {
                     /* 多段帖子视频：播完自动接下一段；末段保留播放器以便回拖或重看 */

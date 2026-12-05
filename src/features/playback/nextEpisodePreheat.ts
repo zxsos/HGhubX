@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { LOCAL } from "../../shared/api/api";
-import { useStore } from "../../shared/model/store";
 import { playbackSource } from "./mediaTransport";
 import type { PlaybackClock } from "./playbackClock";
 
@@ -29,22 +28,68 @@ function extractQuotedUri(line: string): string | null {
   return match?.[1]?.trim() || null;
 }
 
+type StreamVariant = { url: string; width: number; height: number; bandwidth: number };
+
+function pickViewportVariant(variants: StreamVariant[], viewport?: { width: number; height: number }): string | undefined {
+  if (!variants.length) return undefined;
+  if (variants.length === 1) return variants[0].url;
+  const withRes = variants.filter((v) => v.width > 0 && v.height > 0);
+  if (withRes.length > 0) {
+    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const vw = viewport?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
+    const vh = viewport?.height ?? (typeof window !== "undefined" ? window.innerHeight : 720);
+    const maxW = vw * dpr * 1.05;
+    const maxH = vh * dpr * 1.05;
+    const fitting = withRes.filter((v) => v.width <= maxW && v.height <= maxH);
+    const pool = fitting.length > 0 ? fitting : withRes;
+    pool.sort((a, b) => {
+      const areaDiff = a.width * a.height - b.width * b.height;
+      if (areaDiff !== 0) return fitting.length > 0 ? -areaDiff : areaDiff;
+      return fitting.length > 0 ? b.bandwidth - a.bandwidth : a.bandwidth - b.bandwidth;
+    });
+    return pool[0].url;
+  }
+  const withBw = variants.filter((v) => v.bandwidth > 0);
+  if (withBw.length > 0) {
+    withBw.sort((a, b) => a.bandwidth - b.bandwidth);
+    return withBw[0].url;
+  }
+  return variants[0].url;
+}
+
 export function extractHlsPreheatTargets(
   playlistText: string,
   localOrigin: string = LOCAL,
+  viewport?: { width: number; height: number },
 ): { variantUrl?: string; assetUrls: string[] } {
   const lines = playlistText.replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length || !lines[0].startsWith("#EXTM3U")) return { assetUrls: [] };
 
-  let sawStreamInf = false;
+  let pendingInf: { width: number; height: number; bandwidth: number } | null = null;
+  let sawAnyStreamInf = false;
+  const variants: StreamVariant[] = [];
   for (const line of lines) {
     if (line.startsWith("#EXT-X-STREAM-INF:")) {
-      sawStreamInf = true;
+      sawAnyStreamInf = true;
+      const res = /\bRESOLUTION=(\d+)x(\d+)/i.exec(line);
+      const bw = /\bBANDWIDTH=(\d+)/i.exec(line);
+      pendingInf = {
+        width: res ? Number(res[1]) : 0,
+        height: res ? Number(res[2]) : 0,
+        bandwidth: bw ? Number(bw[1]) : 0,
+      };
       continue;
     }
-    if (sawStreamInf && !line.startsWith("#")) {
-      return isAllowedLocalMediaUrl(line, localOrigin) ? { variantUrl: line, assetUrls: [] } : { assetUrls: [] };
+    if (pendingInf && !line.startsWith("#")) {
+      if (isAllowedLocalMediaUrl(line, localOrigin)) {
+        variants.push({ url: line, ...pendingInf });
+      }
+      pendingInf = null;
     }
+  }
+  if (sawAnyStreamInf) {
+    const picked = pickViewportVariant(variants, viewport);
+    return picked ? { variantUrl: picked, assetUrls: [] } : { assetUrls: [] };
   }
 
   const assets: string[] = [];
@@ -134,7 +179,7 @@ export function rememberAttemptedKey(set: Set<string>, key: string): boolean {
   return true;
 }
 
-const NEXT_FEED_PREHEAT_AFTER_SECONDS = 3;
+const NEXT_FEED_PREHEAT_AFTER_SECONDS = 1;
 
 export function useNextEpisodePreheat(opts: {
   enabled: boolean;
@@ -142,16 +187,15 @@ export function useNextEpisodePreheat(opts: {
   duration: number;
   nextUrl: string;
   scopeKey: string;
+  preferDirect?: boolean;
   nextFeedEnabled?: boolean;
   nextFeedUrl?: string;
   nextFeedScopeKey?: string;
 }) {
   const {
-    enabled, clock, duration, nextUrl, scopeKey,
+    enabled, clock, duration, nextUrl, scopeKey, preferDirect = false,
     nextFeedEnabled = false, nextFeedUrl = "", nextFeedScopeKey = "",
   } = opts;
-  const store = useStore();
-  const preferDirect = Boolean(store?.capabilities?.playback.mp4 && !store?.capabilities?.playback.hls);
   const attemptedRef = useRef(new Set<string>());
   const flightRef = useRef<{ key: string; controller: AbortController } | null>(null);
 

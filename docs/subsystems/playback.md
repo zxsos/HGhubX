@@ -53,13 +53,12 @@
 
 1. Feed 与 TV `PlayerPage`（[`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx)）通过 `api.play(id, ep)` 取得 `streams.main`、旧字段 `video_url`，或仅存在 HEVC 时的
    `streams.hevc`/`video_url_hevc` 回退；`preferHevc`（TV 端为 `quality === "hevc"`）且存在 `streams.hevc` 时优先 HEVC，当 HEVC 播放报错且存在不同的 `streams.main` 时自动回退到默认线路并将偏好持久化为非 HEVC，避免不支持 HEVC 解码的设备卡在报错页（#286）。`playbackSource` 根据流类型把地址包裹到本地协议：外链路径为 `.mp4`／`.m4v`／`.webm`／`.mov`／`.ogv`，或非 `.m3u8`/`.m3u` 且活动源仅声明 `mp4`（`mp4 && !hls`）时，转成 `${LOCAL}/seg?u=...` 直通原生 `<video>`；其余走 `${LOCAL}/hls?u=...`；已经是 `/hls`、`/seg` 的本地地址不会被重复包裹。
-2. `VideoSurface` 先同步探测 MSE/MMS 与编解码支持（`canUseHlsJs()`）且非直通 `/seg` 时按需动态 `import("hls.js")`（模块级缓存，加载后再校验 `Hls.isSupported()`，不支持则回退原生 `<video>`），使 MP4、iOS 原生 HLS 与 Linux GStreamer 路径不解析 `hls.js`；
+2. `VideoSurface` 与 `nextEpisodePreheat.ts` 不再直接导入 `store.tsx`（画质增强、跳过片头片尾、直通 `/seg` 等偏好改由 `Feed`/`Player`/`TV PlayerPage` 通过可选 props 传入，避免 TV 构建误拉标准版全局 store）。`VideoSurface` 另导出 `preloadHls()`，在 `Feed` 与 `PostDetail` 活跃挂载且非直通 `/seg` 时与首帧播放接口并行预加载 `hls.js`；先同步探测 MSE/MMS 与编解码支持（`canUseHlsJs()`）且非直通 `/seg` 时按需动态 `import("hls.js")`（模块级缓存，加载后再校验 `Hls.isSupported()`，不支持则回退原生 `<video>`），使 MP4、iOS 原生 HLS 与 Linux GStreamer 路径不解析 `hls.js`；
    原生路径由 `connectNativeMedia` 在写入 `video.src` 前设置 `crossOrigin="anonymous"`，`<video>` 在非 `isLinuxWebKit` 环境默认带 `crossOrigin="anonymous"`，让 `/seg` MP4 与 iOS `media_http_origin` 具备同源级 CORS 采样权限，避免 WebGL `texImage2D` 触发 `SecurityError`。iOS 原生传输调用 `media_http_origin`，把能力前缀拼到
    `127.0.0.1` 的 `/hls`/`/seg` 路由；Linux 的 `LOCAL` 固定为
    `http://127.0.0.1:17650`，由 GStreamer 直接取 HLS（`isLinuxWebKit` 省略 `crossOrigin`）。
-3. hls.js 使用 `autoStartLoad: false`，在 `MANIFEST_PARSED` 后按
-   `startPosition`/`resume` 调 `startLoad`。`FRAG_BUFFERED` 清空恢复计数和错误；
-   `ERROR` 只把 fatal network/media 交给 `createHlsRecovery`；后端媒体下载受 22 秒总墙钟上限约束（严格低于 Android wry 30 秒自定义协议通道超时），上游返回终止型 `403`/`404`/`410`/`451` 或超时（映射为 `504`）时，本地代理（`media/mod.rs`）原样透传状态码；其中 `403`/`451` 与清单 `504` 超时由 `createHlsRecovery` 立即快速失败并通过 `hlsErrorMessage` 给出地区/网络限制提示，`404`/`410` 仍按有上限 4 次恢复并在最终失败后提示资源失效。
+3. hls.js 使用 `autoStartLoad: false`、`lowLatencyMode: false` 与 `fragLoadingMaxRetry: 3`（TV 低内存设备 `VITE_APP_EDITION === "tv"` 且 `deviceMemory <= 2` 另收敛 `maxBufferSize: 20_000_000`、`maxBufferLength: 12`、`maxMaxBufferLength: 20`、`backBufferLength: 6`）。起播前按 `proxyRecovery.resume() > initialStartTime（按 playKey 隔离的历史续播） > skipIntroSecs` 优先级直接确定 `startPosition`，在 `MANIFEST_PARSED` 立即调用 `startLoad(startPosition)`（绝不等待 `LEVEL_LOADED` 以避免多码率主清单死锁），跳过首片重复拉取；若 `LEVEL_LOADED` 或 `loadedmetadata` 发现总时长过短或目标距片尾不足 3 秒再回退至 `0`。`FRAG_BUFFERED` 清空恢复计数和错误；
+   `ERROR` 只把 fatal network/media 交给 `createHlsRecovery`；后端媒体下载受 22 秒总墙钟上限约束（严格低于 Android wry 30 秒自定义协议通道超时），上游返回终止型 `403`/`404`/`410`/`451` 或超时（映射为 `504`）时，本地代理（`media/mod.rs`）原样透传状态码；其中 `403`/`451` 与清单 `504` 超时由 `createHlsRecovery` 立即快速失败并通过 `hlsErrorMessage` 给出地区/网络限制提示，`404`/`410` 仍按有上限 4 次恢复并在最终失败后提示资源失效。同视频切到未缓存集数时 `Feed` 保持 `<VideoSurface>` 挂载并以封面叠加过渡，不重复销毁 `<video>` 与增强上下文。
 4. `usePlaybackActivity` 在页面失活或应用切至后台（`document.hidden`）时同步暂停并 `stopLoad()`
    （处于画中画 `pictureInPictureElement` 时保持播放，退出画中画且页面仍失活/后台时再暂停），
    并驱动 `hlsRecovery.activityChanged()` 取消后台重试计时；后台挂起不读取已被系统原生暂停的
@@ -67,20 +66,18 @@
    显式暂停意图）；`play()` 的 Promise 返回后会再次检查页面是否仍激活且处于前台。被页面栈覆盖的底层播放页（经
    [`src/shared/model/pageVisibility.ts`](../../src/shared/model/pageVisibility.ts) 的 `PageCoveredContext` 感知，
    且未处于画中画时），`VideoSurface` 通过 `useProxyPlaybackRecovery.stash()` 暂存当前进度、倍速与播放/暂停意图后
-   销毁 `hls.js` 并清空 `<video>` 源以释放硬件解码器，返回顶层时按暂存状态自动续播或保持暂停；非活跃态同时卸载
-   `AmbientGlow` 与移动端 `blur-3xl` 氛围模糊层（微光开启或 Android 端不再渲染被遮盖的 `blur-3xl`）。在 Linux 桌面 WebKitGTK 宿主（`isLinuxWebKit`，即 `isLinux && !/Chrome|Chromium|Edg\//i.test(ua)`）上，`isAmbientGlowSupported()` 返回 `false`：跳过 `AmbientGlow` 渲染与 2D Canvas `drawImage(video)` 采样、`<video>` 保持 `bg-black` 并在设置页隐藏「微光效果」入口，避免 WebKitGTK + GStreamer（DMABUF / External OES 硬件解码）在首帧纹理回读时卡死渲染进程（#291）。全移动端（`isMobile`：Android、iOS、非 PC HarmonyOS）的 `AmbientGlow` 统一采用 `8×5` 画布按 250ms 采样并依靠 GPU 双线性放大替代全屏 `filter: blur(44px)`（`.hg-ambient-glow.is-mobile`），降低移动端合成器填充率并避免 Skia/WebKit 合成瓦片闪烁与错层（#240）；在 Android 与 HarmonyOS WebView（`:is(.plat-android, .plat-harmony)`）上，播放页覆盖控件与 `ToastHost` 另关闭压在硬件 `<video>` 上的 `backdrop-filter` 改用半透明深色底，未缩放时不套 `translate3d`，仅活跃 `<section>` 渲染 `FeedItemChrome` 且仅缩放态挂载还原胶囊。
+   销毁 `hls.js` 并清空 `<video>` 源以释放硬件解码器，返回顶层时按暂存状态自动续播或保持暂停；非活跃态或 `fit === "cover"` 完全遮挡画布时卸载
+   `AmbientGlow` 与移动端 `blur-3xl` 氛围模糊层（微光开启或 Android 端不再渲染被遮盖的 `blur-3xl`）。在 Linux 桌面 WebKitGTK 宿主（`isLinuxWebKit`，即 `isLinux && !/Chrome|Chromium|Edg\//i.test(ua)`）上，`isAmbientGlowSupported()` 返回 `false`：跳过 `AmbientGlow` 渲染与 2D Canvas `drawImage(video)` 采样、`<video>` 保持 `bg-black` 并在设置页隐藏「微光效果」入口，避免 WebKitGTK + GStreamer（DMABUF / External OES 硬件解码）在首帧纹理回读时卡死渲染进程（#291）。桌面端 `AmbientGlow` 在 `32×18` 2D 画布内完成预模糊（无 `ctx.filter` 时降级 `12×7` 双线性放大）并关闭全视口 CSS `filter: blur(44px)`，仅首帧写入 `dataset.frames = "1"`，无 `rVFC` 时的回退定时器在暂停／结束／隐藏期间自动停表；全移动端（`isMobile`：Android、iOS、非 PC HarmonyOS）的 `AmbientGlow` 统一采用 `8×5` 画布按 250ms 采样并依靠 GPU 双线性放大替代全屏 `filter: blur(44px)`（`.hg-ambient-glow.is-mobile`），降低移动端合成器填充率并避免 Skia/WebKit 合成瓦片闪烁与错层（#240）；在 Android 与 HarmonyOS WebView（`:is(.plat-android, .plat-harmony)`）上，播放页覆盖控件与 `ToastHost` 另关闭压在硬件 `<video>` 上的 `backdrop-filter` 改用半透明深色底，未缩放时不套 `translate3d`，仅活跃 `<section>` 渲染 `FeedItemChrome` 且仅缩放态挂载还原胶囊。
 5. seek 有两种入口：桌面 `useSeekInput`/`PlayerControls`，移动端
-   `useSeekInput`/进度条手势。指针移动只预览，松手提交一次；
+   `useSeekInput`/进度条手势。`useSeekInput` 与移动端手势／进度条均在 `pointerdown` 缓存容器几何并在非活动态早退，避免每帧 `getBoundingClientRect()` 强制回流；移动端横拖与底栏拖动预览写入外部 [`scrubPreviewStore.tsx`](../../src/features/feed/scrubPreviewStore.tsx)（`Feed` 仅持有布尔 `scrubbing`），双指缩放拖动期通过 DOM ref 在 `rAF` 驱动 `transform` 并仅在松手或跨过 `1.05×` 胶囊阈值时提交状态；指针移动只预览，松手提交一次；
    `VideoSurface.seek` 把目标夹到 `duration - 0.15`（避免 iOS 片尾卡死），
    通知 hls `startLoad(target)`，写入 `currentTime`，原本在播放才续播。
-6. 播放时钟是外部 store：`onTime` 只 `publish` 时钟，进度组件
-   `PlaybackProgress`/`PlaybackTime` 用 `useSyncExternalStore` 重绘，避免整个 Feed
-   每 250ms 重渲染。Feed 通过 [`useFeedResume.ts`](../../src/features/feed/useFeedResume.ts)
+6. 播放时钟是外部 store：Feed 与图文内嵌 `Player` 的 `onTime` 均只 `publish` 时钟，桌面 `PlayerControls` 将进度条与时间码拆成独立订阅子组件（避免 15+ 按钮以 4 Hz 重渲染），`PlaybackProgress` 填充条使用 `transform: scaleX(...)`、旋钮经全宽轨道容器 `translate3d(pct%, 0, 0)` 合成推进，避免触发布局重排。Feed 通过 [`useFeedResume.ts`](../../src/features/feed/useFeedResume.ts)
    实现全入口自动续播与进度保护：任一视频激活且本会话未手动选集、未传入显式 `startEp`/`startTime` 时，
    按当前 `accountScope` 查 `store.history` 并经 [`resolveResumeTarget`](../../src/shared/model/favoriteProgress.ts)
    在渲染期同步派生目标集数（`ep > 1` 或 `t > 5` 且尚有余量时）并预置 `resume` 目标，确保在 `requestPlay`
    触发前完成选集，防止默认第 1 集覆盖历史第 N 集进度（仍允许用户在选集面板显式切回第 1 集并记录）；
-   拿到时长后由 `history_resume` seek 优先于 `skipIntroSecs` 生效，播放地址就绪且无报错后按
+   拿到时长后由 `history_resume` seek 优先于 `skipIntroSecs` 生效（若 HLS 已凭 `initialStartTime` 精准预定位则跳过二次 seek），播放地址就绪且无报错后按
    `(accountScope, curId, ep)` 去重在 `playback-hint` 单槽展示一次续播提示；每 5 秒把观看进度通过
    `addHistory` 落盘，卸载时再补一次（待续播 seek 未完成时不覆写旧位置）。「我的」页
    [`Profile.tsx`](../../src/features/account/Profile.tsx) 另基于本地缓存与 `store.history` 渲染最近一条未看完视频的一键「继续观看」入口，不发额外网络请求。
@@ -88,8 +85,8 @@
    `src/time/playing/rate`，增加 revision，在同一 `video` 元素上重建 HLS/原生媒体连接；
    收到 metadata/data 后恢复位置、倍速与播放意图，期间用户显式暂停则保持暂停。
 8. 片尾预热下一集首片（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）：
-   标准版 `Feed` 与 TV 版 `PlayerPage` 在当前集正常播放且剩余时间进入 `min(18s, duration * 0.5)` 窗口后，
-   取已预取的下一集播放地址并经本地路由 `/hls` 拉取清单（主清单最多跟 1 跳首变体），随后经 `Promise.all` 并发拉取首个非 `NONE`
+   标准版 `Feed` 与 TV 版 `PlayerPage` 在当前集正常播放且剩余时间进入 `min(18s, duration * 0.5)` 窗口后（下一部视频在起播 1 秒后预热），
+   按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址并经本地路由 `/hls` 拉取清单（主清单解析 `RESOLUTION`/`BANDWIDTH` 匹配当前视口物理尺寸，而非盲取首个变体），随后经 `Promise.all` 并发拉取首个非 `NONE`
    `#EXT-X-KEY`、`#EXT-X-MAP` 与首个媒体分片，把字节提前写入 Rust 侧 `PL_CACHE` / `KEY_CACHE` / `SEG_CACHE`
    （同 key 在途请求由 `segment.rs` 的 `coalesce` 共享，不额外创建第二个 `<video>` 解码器；同时支持预热下一部视频流 `nextFeedUrl`）。
    仅请求 `${LOCAL}/hls?` 与 `${LOCAL}/seg?` 本地地址，跳过直通 `/seg` 的 MP4；按作用域+代次+URL 去重，
@@ -155,20 +152,20 @@
 - Duo 内屏的右侧面板保持固定内容宽度，开合与视频区域同步（左侧舞台 `.feed-left-stage` 置 `--feed-sar: 0px`，`.feed-mobile-top-tools` 保留在 `inert={controlsLocked}` 之外并贴左侧舞台右上角避开侧栏与折痕）；收起时内容随面板退场，但立即停止接收点按和返回操作。旋转或开启系统「减少动态效果」时不播放侧栏过渡。「更多」中的「播放设置」仍是独立弹层，避开系统安全区与侧栏，书本半折时留在折痕右侧；窄栏中的「画面尺寸」可换行，设置列表可滚动。
 - Duo 原生折痕区域优先于 WebKit 信号。横向折痕启用上屏视频和下屏播控，竖向折痕保留左右布局；画面和控件使用折痕的实际边界。iOS 开启「播放诊断日志」后，前台播放心跳额外记录视频帧提交、解码（若系统提供）与掉帧计数；布局日志记录 Duo 姿态。帧回调只能证明视频帧已提交给合成器，最终画面以真机录屏为准。
 - 标准版与 TV 的「画面增强」共用 [`PictureEnhancementCanvas`](../../src/features/playback/PictureEnhancementCanvas.tsx)，
-  每帧仅执行一次自适应锐化（片元着色器在支持 `GL_FRAGMENT_PRECISION_HIGH` 的设备上使用 `highp float`），低分辨率同时适度放大。启用时先显示原画，根据 `mediaTime` 结合 `playbackRate` 校准并持续平滑源帧间隔 `frameMs`，增强输出持续跟上才显示增强画面并递增 `dataset.frames`。
-  WebGL 2 用同步对象，WebGL 1 用可用的异步查询扩展，每次最多提交一帧。看门狗与渲染回调在超时或预算判定前先 `poll()` GPU 完成信号、在成功完成帧时清零连续超时计数 `late`，并遵守 `!video.ended`；缺少可靠的视频帧回调或 GPU 完成信号、
+  每帧仅执行一次自适应锐化（片元着色器在支持 `GL_FRAGMENT_PRECISION_HIGH` 的设备上使用 `highp float`），放大倍率受视口物理像素（DPR 上限 `2`）与像素预算共同限制（`min(1.5, max(1, displayPhysicalScale), budgetScale)`），零尺寸状态与显示尺寸仅由 `ResizeObserver` 与 `video.resize` 更新而不在每帧读取布局。启用时先显示原画，根据 `mediaTime` 结合 `playbackRate` 校准并持续平滑源帧间隔 `frameMs`，增强输出持续跟上才显示增强画面并递增 `dataset.frames`。
+  WebGL 2 用同步对象，WebGL 1 用可用的异步查询扩展，每次最多提交一帧。看门狗仅在待完成帧接近超时阈值（`> 0.8 * limit`）时才调用 `poll()` 轮询 GPU 完成信号（在超时或预算判定前优先挽救已完成帧）、在成功完成帧时清零连续超时计数 `late`，并遵守 `!video.ended`；缺少可靠的视频帧回调或 GPU 完成信号、
   遇到纹理错误或跟不上播放时，当前播放会话只显示原画并停止增强工作（同时调用 `WEBGL_lose_context.loseContext()` 并归零 `canvas` 尺寸释放上下文与显存）。仅 `emptied`（及视频 `0×0` 尺寸）重置校准到 `probing`；`ratechange` 按倍速比缩放 `frameMs` 保持增强连续，`seeking` 暂隐而在 `seeked`（含暂停态同帧 `rAF` 重绘）立即恢复、`pause`/`waiting`/`ended`/`document.hidden` 或宿主零尺寸期间停止 `setInterval` 与 `rVFC` 定时器并在恢复后重新校准/续接，不再因常规交互触发 2 秒重采样闪烁。
   `VideoSurface` 宿主容器自带内联 `position: relative; isolation: isolate; width: 100%; height: 100%; z-index: 0`（`<video>` `z-index: 1`），TV 版 `src/tv/tv.css` 补充 `.relative`/`.isolate`/`.w-full`/`.h-full` 且 `src/tv/player/player.css` 显式规定 `.tv-player-surface`（1）、`.tv-player-controls`（2）、`.tv-player-loading`/`.tv-player-message`（3）、`.tv-player-notice`（4）、`.tv-player-outro-bar`（5）层级，保证无 Tailwind 的 TV 端不会让增强画布盖住播控界面。
   [`isPictureEnhanceSupported()`](../../src/shared/api/api.ts)（`!isLinuxWebKit`）在 Linux WebKitGTK 上跳过增强渲染并隐藏标准版与 TV 设置页开关（保留既有本地偏好不删）。标准版强度控制锐化幅度，TV 使用标准强度。
-  隐藏 `?sr=` 测试态使用的 [`SuperResolutionCanvas`](../../src/features/playback/SuperResolutionCanvas.tsx) 在默认 `preserveDrawingBuffer: false` 下，当 `checkRender()` 将画布从隐藏切为 `display: block` 时会在同一 `rAF` 合成周期立即重绘，且 `draw()` 仅在画布可见且同帧时跳过暂停重绘。
-  这些变化只影响画面输出，本地播放诊断可记录增强启用、回退及其原因。
+  隐藏 `?sr=` 测试态使用的 [`SuperResolutionCanvas`](../../src/features/playback/SuperResolutionCanvas.tsx) 在默认 `preserveDrawingBuffer: false` 下，当 `checkRender()` 将画布从隐藏切为 `display: block` 时会在同一 `rAF` 合成周期立即重绘，且 `draw()` 仅在画布可见且同帧时跳过暂停重绘；仅在首帧／尺寸变化后检查 `gl.getError()`、`cas` 模式跳过未消费的 EASU 通道、仅在 `useDetail` 时分配 `detailScaledTexture`，`stop()` 清理全部 WebGL 资源并归零画布尺寸，同时仅在 `<canvas>` 实际脱离 DOM（`!canvas.isConnected`）后通过微任务调用 `WEBGL_lose_context.loseContext()`，避免因 `fit`/`active`/`variant` 变更或 StrictMode 重挂载损毁仍在复用的画布上下文。
+  这些变化只影响画面输出，本地播放诊断（[`playbackDiagnostics.ts`](../../src/shared/diagnostics/playbackDiagnostics.ts) 仅在日志开启时运行 1 Hz 心跳定时器）可记录增强启用、回退及其原因。
 - 手动点「全屏」与系统旋转都以已经激活的剧集为锚点，不提交旋转、回弹或尚未落定的列表滑动
   （#350、#337）。进出移动沉浸全屏与桌面窗口全屏都会取消待定切剧；Windows 仍走原生窗口全屏，
   只展示当前条目（#270）。全屏以外，几何和目标条目都稳定的列表滑动仍可切剧。
 - 媒体错误：hls fatal 与原生 `mediaErrorMessage` 均经 `formatErrorWithCode` 输出统一媒体代号
   （`HTTP_403`/`HTTP_451`/`HTTP_404`/`HTTP_410`/`HTTP_504`/`MEDIA_TIMEOUT`/`MEDIA_NET`/`MEDIA_DECODE`/`MEDIA_UNSUPPORTED`/`MEDIA_ERR`），诊断细节写入 `window.__hlsErr` 与日志；
   手动重试走同一个 `useProxyPlaybackRecovery` 路径。
-- 「平衡音量」（`balanceVolume.ts`，`hghubx_app_v1.balanceVolume`，默认 `false`）：在支持 MSE + Web Audio 的桌面端（Windows WebView2、macOS WKWebView、Chromium Linux）与移动端（Android、HarmonyOS）设置页展示入口并应用于 Feed 与图文内嵌 `Player`（排除 iOS 原生 AVPlayer 与 Linux WebKitGTK，且运行期 `setBalanceVolume` 同步按 `isBalanceVolumeSupported()` 兜底标记 `unsupported`）；首次有效手势（`pointerdown`／`click`／`keydown`／`touchend`，在 `AudioContext` 进入 `running` 前保持监听）解锁后挂接输入侧原始 RMS 分析、扣除 `video.volume` 偏移的慢速 AGC 与峰值限幅器；切换音量／静音（`volumechange`）、重新挂接或切源（`loadstart` 重置增益与统计）后等待 180ms 缓冲区稳定再采样；跨源无 CORS 源不挂接 `MediaElementAudioSourceNode`（标记 `unsupported`），页面失活或暂停时停止采样定时器并在无在播元素时挂起 `AudioContext`。
+- 「平衡音量」（`balanceVolume.ts`，`hghubx_app_v1.balanceVolume`，默认 `false`）：在支持 MSE + Web Audio 的桌面端（Windows WebView2、macOS WKWebView、Chromium Linux）与移动端（Android、HarmonyOS）设置页展示入口并应用于 Feed 与图文内嵌 `Player`（排除 iOS 原生 AVPlayer 与 Linux WebKitGTK，且运行期 `setBalanceVolume` 同步按 `isBalanceVolumeSupported()` 兜底标记 `unsupported`）；共享 `AudioContext` 使用 `latencyHint: "playback"` 并按 `(AudioContext, video)` 缓存复用 `MediaElementAudioSourceNode`，首次有效手势（`pointerdown`／`click`／`keydown`／`touchend`，在 `AudioContext` 进入 `running` 前保持监听）解锁后挂接输入侧原始 RMS 分析（100ms 采样周期、保持等效平滑时间常数；`outputAnalyser` 保持挂接但仅在 `getBalanceVolumeMetrics()` 按需读取）、扣除 `video.volume` 偏移的慢速 AGC 与峰值限幅器；关闭时在 200ms 交叉淡出后断开湿声支路（同元素重新开启时重连）；`<VideoSurface>` 卸载时调用 `disposeBalanceVolume(video)`：仅在 `<video>` 实际脱离 DOM（`!video.isConnected`）时销毁链并清除定时器、解绑全部 5 个媒体事件监听与 `.disconnect()` 全部 7 个节点，在 StrictMode 模拟清理期（元素仍在 DOM）保留干声通路不静音；切换音量／静音（`volumechange`）、重新挂接或切源（`loadstart` 重置增益与统计）后等待 180ms 缓冲区稳定再采样；跨源无 CORS 源不挂接 `MediaElementAudioSourceNode`（标记 `unsupported`），页面失活或暂停时停止采样定时器并在无在播元素时挂起 `AudioContext`。
 - 自定义「跳过片头 / 跳过片尾」（仅在设置页 [`SkipIntroOutroSetting.tsx`](../../src/features/settings/SkipIntroOutroSetting.tsx) 与 TV 端 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx) 调整，分别持久化于 `hghubx_app_v1` 与 `hghubx_tv_playback_v1` 的 `skipIntroSecs` / `skipOutroSecs`，范围 `0–600` 秒、默认 `0`）：标准版 `Feed` 通过 `VideoSurface` 的 `skipTiming`（单集/末集 `"intro"`，有下一集 `"both"`）驱动，TV 端由 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 驱动；历史续播、代理/切页恢复或用户手动拖动优先于自动跳过，且仅在总时长至少比跳过区间多 15 秒时触发；无下一集时片尾跳过不提前中断播放（TV 端片尾跳过还需同时开启「作品内自动续集」`autoplayNext`）；到达片尾窗口时先展示 5 秒可取消倒计时提示（支持「取消」或「立即下一集」，TV 端按返回键也可直接取消；暂停、拖动或失活时自动取消倒计时），取消后本集不再重复触发。
 - 「OLED 防烧屏」（[`OledBurnInGuard.tsx`](../../src/shared/ui/OledBurnInGuard.tsx)，默认关闭）：保留静态
   界面位移与待机暗屏；暂停／静止时，标准版在无操作 3 分钟后、TV 版在 2 分钟后开启暗屏遮罩（TV 版文案使用 `tv.pressAnyKeyToWake`）。

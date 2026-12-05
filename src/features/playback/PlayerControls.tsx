@@ -1,5 +1,5 @@
 import { Button, Input } from "../../shared/ui/ios/controls";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
 import { ICheck, ICompress, IExpand, IGlobe, ILockF, INext, IPauseF, IPlayF, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
@@ -58,6 +58,108 @@ type Props = {
 
 const formatClock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
+type PreviewTimeStore = {
+  getSnapshot: () => number | null;
+  subscribe: (listener: () => void) => () => void;
+  set: (next: number | null) => void;
+};
+
+function createPreviewTimeStore(): PreviewTimeStore {
+  let value: number | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => value,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set: (next) => {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+  };
+}
+
+/** Isolated 4 Hz clock + drag subscriber so PlayerControls buttons do not re-render on timeupdate. */
+function DesktopSeekBar({
+  clock, previewStore, duration, buffered, seekEnabled, seekKey, onSeek, onSeekInteraction, onScrubbingChange,
+}: {
+  clock: PlaybackClock;
+  previewStore: PreviewTimeStore;
+  duration: number;
+  buffered: number;
+  seekEnabled: boolean;
+  seekKey?: string;
+  onSeek: (t: number, source?: string) => void;
+  onSeekInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
+  onScrubbingChange?: (scrubbing: boolean) => void;
+}) {
+  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  const seek = useSeekInput({
+    time: clockTime,
+    duration,
+    enabled: seekEnabled,
+    resetKey: seekKey,
+    onInteraction: onSeekInteraction,
+    onSeek: (target, input) => onSeek(target, `desktop_${input}`),
+  });
+  const frac = duration > 0 ? Math.max(0, Math.min(1, seek.time / duration)) : 0;
+  const pct = frac * 100;
+
+  useEffect(() => {
+    previewStore.set(seek.scrubbing ? seek.time : null);
+  }, [previewStore, seek.scrubbing, seek.time]);
+
+  useEffect(() => () => previewStore.set(null), [previewStore]);
+
+  useEffect(() => {
+    onScrubbingChange?.(seek.scrubbing);
+    return () => onScrubbingChange?.(false);
+  }, [seek.scrubbing, onScrubbingChange]);
+
+  return (
+    <div className={`desktop-seek ${seekEnabled ? "is-seekable" : ""} ${seek.scrubbing ? "is-scrubbing" : ""}`}>
+      <div className="desktop-seek-track">
+        <span
+          className="desktop-seek-buffer"
+          style={{ width: "100%", transformOrigin: "left center", transform: `scaleX(${Math.max(0, Math.min(1, buffered))})` }}
+        />
+        <span
+          className="desktop-seek-played"
+          style={{ width: "100%", transformOrigin: "left center", transform: `scaleX(${frac})` }}
+        />
+      </div>
+      {/* Wrap the thumb in a 100%-width track child so % translate tracks width and preserves CSS hover/scrub scale. */}
+      <span style={{ position: "absolute", inset: 0, pointerEvents: "none", transform: `translate3d(${pct}%, 0, 0)` }}>
+        <span className="desktop-seek-thumb" style={{ left: 0 }} />
+      </span>
+      {seek.scrubbing && (
+        <span className="desktop-seek-preview" style={{ left: `${Math.max(6, Math.min(94, pct))}%` }}>
+          <strong>{formatClock(seek.time)}</strong><span> / {formatClock(duration)}</span>
+        </span>
+      )}
+      <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps} />
+    </div>
+  );
+}
+
+function DesktopTimecode({ clock, previewStore, duration }: {
+  clock: PlaybackClock;
+  previewStore: PreviewTimeStore;
+  duration: number;
+}) {
+  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  const previewTime = useSyncExternalStore(previewStore.subscribe, previewStore.getSnapshot, previewStore.getSnapshot);
+  return (
+    <span className="player-timecode">
+      <span>{formatClock(previewTime ?? clockTime)}</span>
+      <span className="player-time-separator">/</span>
+      {formatClock(duration)}
+    </span>
+  );
+}
+
 export default function PlayerControls({
   paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false, hasDock = false, dockInset = 0,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
@@ -66,15 +168,7 @@ export default function PlayerControls({
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
-  const seek = useSeekInput({ time: clockTime, duration, enabled: seekEnabled, resetKey: seekKey, onInteraction: onSeekInteraction,
-    onSeek: (target, input) => onSeek(target, `desktop_${input}`) });
-  const pct = duration ? Math.min(100, (seek.time / duration) * 100) : 0;
-
-  useEffect(() => {
-    onScrubbingChange?.(seek.scrubbing);
-    return () => onScrubbingChange?.(false);
-  }, [seek.scrubbing, onScrubbingChange]);
+  const previewStore = useMemo(() => createPreviewTimeStore(), []);
 
   useEffect(() => {
     if (!speedOpen) return;
@@ -118,19 +212,17 @@ export default function PlayerControls({
         // Native button activation must not also toggle Feed's playback shortcut.
         if ([" ", "Enter"].includes(event.key) && (event.target as HTMLElement).closest("button")) event.stopPropagation();
       }}>
-      <div className={`desktop-seek ${seekEnabled ? "is-seekable" : ""} ${seek.scrubbing ? "is-scrubbing" : ""}`}>
-        <div className="desktop-seek-track">
-          <span className="desktop-seek-buffer" style={{ width: `${Math.min(1, buffered) * 100}%` }} />
-          <span className="desktop-seek-played" style={{ width: `${pct}%` }} />
-        </div>
-        <span className="desktop-seek-thumb" style={{ left: `${pct}%` }} />
-        {seek.scrubbing && (
-          <span className="desktop-seek-preview" style={{ left: `${Math.max(6, Math.min(94, pct))}%` }}>
-            <strong>{formatClock(seek.time)}</strong><span> / {formatClock(duration)}</span>
-          </span>
-        )}
-        <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps} />
-      </div>
+      <DesktopSeekBar
+        clock={clock}
+        previewStore={previewStore}
+        duration={duration}
+        buffered={buffered}
+        seekEnabled={seekEnabled}
+        seekKey={seekKey}
+        onSeek={onSeek}
+        onSeekInteraction={onSeekInteraction}
+        onScrubbingChange={onScrubbingChange}
+      />
 
       <div className="desktop-control-row">
         <Button className="player-control primary-play" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} data-tooltip={paused ? tr("player.playSpace") : tr("player.pauseSpace")} onClick={onToggle}>
@@ -152,7 +244,7 @@ export default function PlayerControls({
             <IVertSwap size={19} strokeWidth={1.7} />
           </Button>
         )}
-        <span className="player-timecode"><span>{formatClock(seek.time)}</span><span className="player-time-separator">/</span>{formatClock(duration)}</span>
+        <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} />
         <div className="player-control-spacer" />
         {onToggleQuality && (
           <Button

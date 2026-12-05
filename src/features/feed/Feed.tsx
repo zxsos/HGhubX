@@ -1,15 +1,15 @@
 import { Button, Image } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { api, cover, isMobile, logLine } from "../../shared/api/api";
-import type { Detail, Episode, PlayInfo, Post, VideoCard } from "../../shared/api/types";
+import type { Detail, Episode, PlayInfo, Post } from "../../shared/api/types";
 import { useStore, useStickyToast } from "../../shared/model/store";
 import { Img, registerRotatedToastHost } from "../../shared/ui/ui";
 import { registerOverlayBack } from "../../shared/lib/back";
-import { PlaybackLock, VideoSurface, createPlaybackClock, type VideoHandle } from "../playback";
+import { PlaybackLock, VideoSurface, createPlaybackClock, preloadHls, type VideoHandle } from "../playback";
 import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
-import { useNextEpisodeUrlPrefetch } from "./useNextEpisodePrefetch";
+import { useNextEpisodeUrlPrefetch, useNextVideoPrefetch } from "./useNextEpisodePrefetch";
+import { computeFeedWindow, useFeedMediaCache } from "./feedCache";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
@@ -69,9 +69,11 @@ export default function Feed({
   if (tagMenu) tagMenuMounted.current = true;
   if (shortcutsOpen) shortcutsMounted.current = true;
   const [tagSelection, setTagSelection] = useState<string[]>([]);
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const [tagErrors, setTagErrors] = useState<Record<string, string>>({});
   const [originEpoch, setOriginEpoch] = useState(0);
+  const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls);
+  useEffect(() => {
+    if (active && !preferDirect) preloadHls();
+  }, [active, preferDirect]);
   const playRequests = useRef(new Map<string, Promise<PlayInfo>>());
   const requestPlay = useCallback((id: number, episode: number) => {
     const key = `${accountScope}:${store.lineEpoch}:${id}:${episode}`;
@@ -86,7 +88,16 @@ export default function Feed({
     return request;
   }, [accountScope, store.lineEpoch]);
 
-  const { details, setDetails, detailsRef, posts, setPosts, requestDetail, effectiveVideoIds } = useFeedDetails({
+  const cacheIdsRef = useRef<number[]>(videoIds);
+  const cacheIndexRef = useRef(startIndex);
+  const activeCacheKeysRef = useRef({ tagKey: "", playKey: "", relatedKey: "" });
+  const {
+    checked, checkedRef, markChecked, tagErrors, tagErrorsRef, setTagError, clearTagError,
+    playUrls, playUrlsRef, setPlayUrls, putPlayUrl, hasPlayUrl, hevcUrls, setHevcUrls, putHevcUrl,
+    relatedByVideo, relatedByVideoRef, putRelated, pinnedIds,
+  } = useFeedMediaCache(cacheIdsRef, cacheIndexRef, activeCacheKeysRef);
+
+  const { details, putDetail, detailsRef, posts, putPost, postsRef, tagsByKey, requestDetail, effectiveVideoIds } = useFeedDetails({
     videoIds, mode, kind, accountScope, lineEpoch: store.lineEpoch, originEpoch, filtering, revision,
     blockReason, checked, tagErrors,
   });
@@ -95,13 +106,12 @@ export default function Feed({
   const boxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<VideoHandle>(null);
   const pinchRef = useRef<PinchState | null>(null);
+  const zoomStageRef = useRef<HTMLDivElement>(null);
+  const surfaceItemKeyRef = useRef("");
 
   const episodeState = useFeedEpisodeState(accountScope, videoIds[startIndex], startEp, startTime);
-  const [playUrls, setPlayUrls] = useState<Record<string, string>>({});
-  const [hevcUrls, setHevcUrls] = useState<Record<string, string>>({});
   const [playingKey, setPlayingKey] = useState("");
   const [proxyRetry, setProxyRetry] = useState(0);
-  const [relatedByVideo, setRelatedByVideo] = useState<Record<string, VideoCard[]>>({});
 
   const playbackClock = useMemo(() => createPlaybackClock(), []);
   const [duration, setDuration] = useState(0);
@@ -131,10 +141,10 @@ export default function Feed({
   const isItemAllowed = useCallback((id: number | undefined) => {
     if (!filtering) return true;
     const key = `${accountScope}:${store.lineEpoch}:${kind}:${id}`;
-    if (!checked[key]) return false;
-    const tags = id !== undefined ? (kind === "post" ? posts[id]?.tags : details[id]?.tags) : undefined;
+    if (!checked[key] && !(key in tagsByKey)) return false;
+    const tags = key in tagsByKey ? tagsByKey[key] : (id !== undefined ? (kind === "post" ? posts[id]?.tags : details[id]?.tags) : undefined);
     return !blockReason(tags);
-  }, [filtering, accountScope, store.lineEpoch, kind, checked, posts, details, blockReason]);
+  }, [filtering, accountScope, store.lineEpoch, kind, checked, tagsByKey, posts, details, blockReason]);
 
   const {
     idsRef, index, renderIndex, fullscreen, vpLandscape, duo, orientTransition, portraitFit, setPortraitFit,
@@ -152,8 +162,8 @@ export default function Feed({
   const detail = details[curId];
   const tagKey = `${accountScope}:${store.lineEpoch}:${kind}:${curId}`;
   const permissionKey = `${tagKey}:${revision}`;
-  const currentTags = kind === "post" ? posts[curId]?.tags : detail?.tags;
-  const tagsReady = !!checked[tagKey];
+  const currentTags = tagKey in tagsByKey ? tagsByKey[tagKey] : (kind === "post" ? posts[curId]?.tags : detail?.tags);
+  const tagsReady = !!checked[tagKey] || tagKey in tagsByKey;
   const blocked = filtering && tagsReady ? blockReason(currentTags) : null;
   const allowed = !filtering || (tagsReady && !blocked);
   const closePanels = useCallback(() => { setPanel(null); setTagMenu(false); setShortcutsOpen(false); }, [setPanel]);
@@ -182,13 +192,18 @@ export default function Feed({
 
   const actionContext = useRef({ accountScope, lineEpoch: store.lineEpoch, id: curId, ep: 1, kind });
   const playGuard = useRef({ allowed, id: curId, permissionKey, playKey: "" });
-  const { curEp, epMap, playKey, isCurrentPlayback, recordPlayStart, onTimeTick, onDurationTick, pickEp, resolvePrefetchEp } = useFeedResume({
+  const { curEp, epMap, playKey, initialStart, isCurrentPlayback, recordPlayStart, onTimeTick, onDurationTick, pickEp, hasHistoryFor, resolvePrefetchEp } = useFeedResume({
     episodeState, kind, active, allowed, accountScope, history: store.history, addHistory,
     curId, detail, initialVideoId: videoIds[startIndex], startEp, permissionKey, duration, setDuration,
     videoRef, playbackClock, playGuard, actionContext, setPanel,
   });
   actionContext.current = { accountScope, lineEpoch: store.lineEpoch, id: curId, ep: curEp, kind };
   playGuard.current = { allowed, id: curId, permissionKey, playKey };
+  cacheIdsRef.current = effectiveVideoIds;
+  cacheIndexRef.current = index;
+  activeCacheKeysRef.current = { tagKey, playKey, relatedKey };
+  const putBoundedDetail = useCallback((id: number, value: Detail) => putDetail(id, value, pinnedIds()), [putDetail, pinnedIds]);
+  const putBoundedPost = useCallback((id: number, value: Post) => putPost(id, value, pinnedIds()), [putPost, pinnedIds]);
 
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -314,17 +329,17 @@ export default function Feed({
   });
 
   const {
-    zoom, setZoom, holdSpeed, lockedRate, cue, unlockSpeed, lockControls,
-    scrub, barRef, barPct, onDown, onMove, onUp, onBarDown, onBarMove, onBarUp,
+    zoom, liveZoomRef, setZoom, holdSpeed, lockedRate, cue, unlockSpeed, lockControls,
+    scrubbing, scrubPreview, barRef, onDown, onMove, onUp, onBarDown, onBarMove, onBarUp,
   } = useFeedTouchGestures({
-    videoRef, pinchRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, rate,
+    videoRef, pinchRef, zoomStageRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, rate,
     rotated, fs, clean, setClean, idle, autoIdle: phase !== "visible", setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap: episodeState.setEpMap,
     episodesLength: episodes.length, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
     holdEnabled: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle",
   });
-  const pauseEpisodeHintVisible = !isDesktop && fs && active && kind === "video" && paused && !err && !scrub && barPct === null && !controlsLocked && episodes.length > 1;
+  const pauseEpisodeHintVisible = !isDesktop && fs && active && kind === "video" && paused && !err && !scrubbing && !controlsLocked && episodes.length > 1;
   useStickyToast(pauseEpisodeHintVisible, tr("feed.ep2", curEp, ` / ${episodes.length}`), "playback-hint", "info");
-  useEffect(() => { setBarScrubbing(barPct !== null || scrub !== null || holdSpeed > 0 || showHoldGuide); }, [barPct, scrub, holdSpeed, showHoldGuide]);
+  useEffect(() => { setBarScrubbing(scrubbing || holdSpeed > 0 || showHoldGuide); }, [scrubbing, holdSpeed, showHoldGuide]);
 
   const effRate = holdSpeed || lockedRate || rate;
   /* The pinch-zoom reset capsule fades in place without unmounting (issue #19). */
@@ -346,40 +361,41 @@ export default function Feed({
     const need = candidates.filter((id): id is number => id !== undefined);
     need.forEach(id => {
       const key = `${accountScope}:${epoch}:${kind}:${id}`;
-      if (checked[key] || tagErrors[key]) return;
+      const hasItem = kind === "post" ? Boolean(postsRef.current[id]) : Boolean(detailsRef.current[id]);
+      if ((checkedRef.current[key] && hasItem) || tagErrorsRef.current[key]) return;
       const request = kind === "post" ? api.post(id) : requestDetail(id);
       request.then(value => {
         if (!mounted.current || actionContext.current.accountScope !== accountScope || actionContext.current.lineEpoch !== epoch) return;
         if (!value) {
-          setTagErrors(previous => ({ ...previous, [key]: tr("feed.tagsUnavailablePleaseRetry") }));
+          setTagError(key, tr("feed.tagsUnavailablePleaseRetry"));
           return;
         }
-        if (kind === "post") setPosts(previous => ({ ...previous, [id]: value as Post }));
-        else setDetails(previous => ({ ...previous, [id]: value as Detail }));
-        setTagErrors(previous => { const next = { ...previous }; delete next[key]; return next; });
-        setChecked(previous => ({ ...previous, [key]: true }));
+        if (kind === "post") putBoundedPost(id, value as Post);
+        else putBoundedDetail(id, value as Detail);
+        clearTagError(key);
+        markChecked(key);
       }).catch(error => {
         if (mounted.current && actionContext.current.accountScope === accountScope && actionContext.current.lineEpoch === epoch) {
-          setTagErrors(previous => ({ ...previous, [key]: error instanceof Error ? error.message : tr("feed.tagsUnavailablePleaseRetry") }));
+          setTagError(key, error instanceof Error ? error.message : tr("feed.tagsUnavailablePleaseRetry"));
         }
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, kind, index, effectiveVideoIds, proxyRetry, store.lineEpoch, accountScope, checked, tagErrors, requestDetail, filtering]);
+  }, [active, kind, index, effectiveVideoIds, proxyRetry, store.lineEpoch, accountScope, requestDetail, filtering]);
 
   /* 相关推荐只在用户打开详情时拉取，避免和首播抢占网络。 */
   useEffect(() => {
-    if (!active || !curId || kind !== "video" || !allowed || !capabilities.detail.related || (panel !== "detail" && !seatedDetail) || relatedByVideo[relatedKey]) return;
+    if (!active || !curId || kind !== "video" || !allowed || !capabilities.detail.related || (panel !== "detail" && !seatedDetail) || relatedByVideoRef.current[relatedKey]) return;
     api.related(curId).then((r) => {
-      if (mounted.current) setRelatedByVideo(previous => ({ ...previous, [relatedKey]: r?.items || [] }));
+      if (mounted.current) putRelated(relatedKey, r?.items || []);
     }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, curId, kind, allowed, panel, seatedDetail, relatedKey, relatedByVideo]);
+  }, [active, curId, kind, allowed, panel, seatedDetail, relatedKey]);
 
   /* 拉播放地址 */
   useEffect(() => {
     if (!active || !curId || !allowed || (!capabilities.playback.hls && !capabilities.playback.mp4)) return;
-    if (playUrls[playKey]) return;
+    if (playUrlsRef.current[playKey]) return;
     let alive = true;
     requestPlay(curId, curEp)
       .then((info) => {
@@ -400,8 +416,8 @@ export default function Feed({
           status: raw.status ?? null, msg: String(raw.msg ?? "") || null,
         });
         if (!streamUrl) throw new Error(tr("feed.noPlaybackStreamAvailable"));
-        setPlayUrls((m) => ({ ...m, [playKey]: streamUrl }));
-        if (hevcStream) setHevcUrls((m) => ({ ...m, [playKey]: hevcStream }));
+        putPlayUrl(playKey, streamUrl);
+        if (hevcStream) putHevcUrl(playKey, hevcStream);
         recordPlayStart(curId, curEp);
       })
       .catch((e) => { if (alive) setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl")); });
@@ -409,61 +425,31 @@ export default function Feed({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, capabilities.playback.hls, capabilities.playback.mp4]);
 
-  /* 当前集起播后先预取下一集播放地址，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
-  const nextEpKey = `${accountScope}:${curId}:${curEp + 1}`;
+  /* 当前集起播后按 episodes 数组顺序预取下一集，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
+  const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
+  const nextEpisodeNum = curEpIndex >= 0 ? episodes[curEpIndex + 1]?.ep_num : undefined;
+  const nextEpKey = nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
   const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
   const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
   const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
   useNextEpisodeUrlPrefetch({
-    active, curId, curEp, episodesLength: episodes.length, kind, allowed, playingKey, playKey,
-    accountScope, permissionKey, hasNextUrl: !!playUrls[nextEpKey], playGuard, requestPlay, setPlayUrls, setHevcUrls,
+    active, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
+    accountScope, permissionKey, hasNextUrl: Boolean(nextEpKey && playUrls[nextEpKey]), playGuard, requestPlay, putPlayUrl, putHevcUrl,
   });
   useNextEpisodePreheat({
-    enabled: preheatReady && curEp < episodes.length, clock: playbackClock, duration,
-    nextUrl: preferHevc && hevcUrls[nextEpKey] ? hevcUrls[nextEpKey] : playUrls[nextEpKey] || "",
-    scopeKey: `${accountScope}:${store.lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${curEp + 1}:${preferHevc ? "h" : "m"}`,
+    enabled: preheatReady && nextEpisodeNum !== undefined, clock: playbackClock, duration, preferDirect,
+    nextUrl: nextEpKey ? (preferHevc && hevcUrls[nextEpKey] ? hevcUrls[nextEpKey] : playUrls[nextEpKey] || "") : "",
+    scopeKey: `${accountScope}:${store.lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${preferHevc ? "h" : "m"}`,
     nextFeedEnabled: preheatReady && Boolean(nextVideoId),
     nextFeedUrl: nextFeedKey ? (preferHevc && hevcUrls[nextFeedKey] ? hevcUrls[nextFeedKey] : playUrls[nextFeedKey] || "") : "",
     nextFeedScopeKey: `${accountScope}:${store.lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${nextFeedEp}:${preferHevc ? "h" : "m"}`,
   });
-
-  /* 当前视频首帧请求完成后，再验证并预取下一部，屏蔽规则始终先于播放地址。 */
-  useEffect(() => {
-    const nextId = nextVideoId;
-    if (!active || !curId || !nextId || kind !== "video" || !allowed || playingKey !== playKey) return;
-    if (detailsRef.current[nextId] && playUrls[nextFeedKey]) return;
-    let alive = true;
-    const currentId = curId;
-    const currentPermission = permissionKey;
-    const stillRelevant = () => alive && mounted.current && playGuard.current.id === currentId
-      && playGuard.current.permissionKey === currentPermission && idsRef.current[index + 1] === nextId;
-    void (async () => {
-      try {
-        const nextDetail = detailsRef.current[nextId] || await requestDetail(nextId);
-        if (!stillRelevant()) return;
-        if (!detailsRef.current[nextId]) {
-          setDetails(previous => ({ ...previous, [nextId]: nextDetail }));
-          setChecked(previous => ({ ...previous, [`${accountScope}:${store.lineEpoch}:${kind}:${nextId}`]: true }));
-        }
-        if (filtering && blockReason(nextDetail.tags)) {
-          if (mode === "home") onBlocked?.(nextId);
-          return;
-        }
-        const targetEp = resolvePrefetchEp(nextId, nextDetail);
-        const nextKey = `${accountScope}:${nextId}:${targetEp}`;
-        if (playUrls[nextKey]) return;
-        const info = await requestPlay(nextId, targetEp);
-        if (!stillRelevant()) return;
-        const hevc = info?.streams?.hevc || info?.video_url_hevc || "";
-        const url = info?.streams?.main || info?.video_url || hevc;
-        if (url) setPlayUrls(previous => ({ ...previous, [nextKey]: url }));
-        if (hevc) setHevcUrls(previous => ({ ...previous, [nextKey]: hevc }));
-      } catch {
-        // The next item resolves normally when selected.
-      }
-    })();
-    return () => { alive = false; };
-  }, [active, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey, nextFeedKey, playUrls[nextFeedKey], permissionKey, accountScope, store.lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, resolvePrefetchEp, idsRef, detailsRef, setDetails]);
+  useNextVideoPrefetch({
+    active, mounted, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey,
+    nextFeedKey, hasNextFeedUrl: Boolean(nextFeedKey && playUrls[nextFeedKey]), permissionKey, accountScope,
+    lineEpoch: store.lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, hasHistoryFor,
+    resolvePrefetchEp, idsRef, detailsRef, playGuard, putDetail: putBoundedDetail, markChecked, putPlayUrl, putHevcUrl, hasPlayUrl,
+  });
 
   /* 切换条目/集数时重置播放状态 */
   useEffect(() => {
@@ -497,6 +483,19 @@ export default function Feed({
     return registerOverlayBack(() => { setPanel(null); return true; });
   }, [active, panel]);
 
+  const pictureEnhancement = useMemo(
+    () => ({ enabled: store.enhanceMode === "detail", strength: store.enhanceStrength }),
+    [store.enhanceMode, store.enhanceStrength],
+  );
+  const srTestOptions = useMemo(() => ({
+    scale: store.srTestScale,
+    detailGain: store.srTestDetailGain,
+    portraitContrast: store.srTestPortraitContrast,
+    deblock: store.srTestDeblock,
+    grain: store.srTestGrain,
+    faceMask: store.srTestFaceMask,
+  }), [store.srTestScale, store.srTestDetailGain, store.srTestPortraitContrast, store.srTestDeblock, store.srTestGrain, store.srTestFaceMask]);
+
   if (curId && mode === "home" && blocked) {
     return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
       <Loader className="w-9 h-9 spinner" label={tr("feed.skippingBlockedItem")} />
@@ -513,7 +512,7 @@ export default function Feed({
     return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
       <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
       <Button onClick={() => {
-        setTagErrors(previous => { const next = { ...previous }; delete next[tagKey]; return next; });
+        clearTagError(tagKey);
         setProxyRetry(value => value + 1);
       }} className="min-h-11 rounded-full bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
     </div>;
@@ -526,6 +525,12 @@ export default function Feed({
       {onBack && <Button onClick={onBack} className="min-h-11 rounded-full bg-white/10 px-5 text-white">{tr("common.back")}</Button>}
     </div>;
   }
+
+  const itemSurfaceKey = `${accountScope}:${store.lineEpoch}:${kind}:${curId}`;
+  if (playUrl) surfaceItemKeyRef.current = itemSurfaceKey;
+  const keepVideoSurface = Boolean(playUrl) || (kind === "video" && surfaceItemKeyRef.current === itemSurfaceKey);
+  const feedWindow = computeFeedWindow(effectiveVideoIds.length, index, renderIndex, fs || fullscreen);
+  const activeZoom = pinchRef.current ? liveZoomRef.current : zoom;
 
   const duoDocked = !isDesktop && !fs && (duo.splitMode === "side-third" || duo.splitMode === "side-half") && !!panel && panel !== "more";
   const duoSeated = !isDesktop && !fs && duo.splitMode === "seated";
@@ -566,7 +571,11 @@ export default function Feed({
         <div ref={boxRef} onScroll={onScroll}
           className={`feed-left-stage absolute inset-y-0 left-0 no-bar ${fs || fullscreen ? "overflow-hidden" : orientTransition !== "idle" ? "overflow-y-scroll overscroll-y-contain" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}
           style={{ right: isDesktop && panel ? "var(--desktop-dock-w, 372px)" : duoDocked ? (duo.hingeGap > 0 ? `calc(${duo.dockWidth} + ${duo.hingeGap}px)` : duo.dockWidth) : 0, bottom: duoSeated ? `calc(100% - ${duo.topStageHeight})` : 0, transition: orientTransition !== "idle" ? "none" : "right var(--duo-dock-motion, .3s cubic-bezier(.2,0,0,1)), bottom .28s cubic-bezier(.22,1,.36,1)" }}>
-          {effectiveVideoIds.map((vid, i) => {
+          {feedWindow.virtualized && feedWindow.start > 0 && (
+            <div aria-hidden="true" style={{ height: `${feedWindow.start * 100}%` }} />
+          )}
+          {effectiveVideoIds.slice(feedWindow.start, feedWindow.end + 1).map((vid, offset) => {
+            const i = feedWindow.start + offset;
             const isActive = i === index;
             const sectionClass = `${(fs || fullscreen) && !isActive ? "hidden" : "relative w-full h-full"} snap-start snap-always overflow-hidden`;
             // Preserve snap geometry while keeping only the active item and its
@@ -574,7 +583,8 @@ export default function Feed({
             if (Math.abs(i - index) > 1 && Math.abs(i - renderIndex) > 1) {
               return <section key={vid} className={sectionClass} aria-hidden="true" />;
             }
-            if (filtering && !isActive && (!checked[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`] || tagErrors[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`] || blockReason(kind === "post" ? posts[vid]?.tags : details[vid]?.tags))) {
+            const itemTagKey = `${accountScope}:${store.lineEpoch}:${kind}:${vid}`;
+            if (filtering && !isActive && ((!checked[itemTagKey] && !(itemTagKey in tagsByKey)) || tagErrors[itemTagKey] || blockReason(itemTagKey in tagsByKey ? tagsByKey[itemTagKey] : (kind === "post" ? posts[vid]?.tags : details[vid]?.tags)))) {
               return <section key={vid} className={sectionClass} aria-hidden="true" />;
             }
             return (
@@ -583,14 +593,19 @@ export default function Feed({
                   <div data-playback-surface="" data-mobile-hold-target={!isDesktop || undefined}
                     className="absolute inset-0" style={{ touchAction: !isDesktop || fs || swipeEp ? "none" : "pan-y" }}
                     onPointerDown={onDown} onPointerMove={onMove} onPointerUp={(e) => onUp(false, e)} onPointerCancel={(e) => onUp(true, e)} onLostPointerCapture={(e) => onUp(true, e)}>
-                    {playUrl ? (
+                    {keepVideoSurface && (
                       /* 老 WebView 不认识 inset 简写；四边写法保证缩放舞台铺满（#138）。 */
-                      <div style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (zoom.s === 1 && zoom.x === 0 && zoom.y === 0) ? undefined : `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.s})`, transformOrigin: "center center", transition: isDesktop || zoom.g ? "none" : "transform .18s ease-out" }}>
-                        <VideoSurface ref={videoRef} src={playUrl} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen} muted={muted} balanceVolume={store.balanceVolume} skipTiming={kind === "video" ? (episodes.some((e) => e.ep_num === curEp + 1) ? "both" : "intro") : undefined}
+                      <div ref={zoomStageRef} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (activeZoom.s === 1 && activeZoom.x === 0 && activeZoom.y === 0) ? undefined : `translate3d(${activeZoom.x}px, ${activeZoom.y}px, 0) scale(${activeZoom.s})`, transformOrigin: "center center", transition: isDesktop || pinchRef.current || zoom.g ? "none" : "transform .18s ease-out" }}>
+                        <VideoSurface ref={videoRef} src={playUrl} preferDirect={preferDirect} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen} muted={muted} balanceVolume={store.balanceVolume}
+                          pictureEnhancement={pictureEnhancement} srTestOptions={srTestOptions} onToast={toast}
+                          skipTiming={kind === "video" ? (nextEpisodeNum !== undefined ? "both" : "intro") : undefined}
+                          skipIntroSecs={store.skipIntroSecs} skipOutroSecs={store.skipOutroSecs}
+                          initialStartTime={initialStart?.time} initialStartKey={initialStart?.key} initialStartDuration={initialStart?.duration}
                           diagnosticContext={{ active: active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen, view: mode, kind, video_id: curId, episode: curEp }}
                           volume={effectiveVolume} rate={effRate}
                           ambientGlow={ambientGlow}
                           measurementKey={measurementKey}
+                          enhancementKey={permissionKey}
                           fit={!isDesktop && landscapeVideo && !fs && !vpLandscape ? portraitFit : "contain"}
                           onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
                           onTime={onTimeTick}
@@ -603,7 +618,7 @@ export default function Feed({
                           onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); } }}
                           onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
                           onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
-                          onEnded={() => { if (!isCurrentPlayback()) return; const next = episodes.find((e) => e.ep_num === curEp + 1); if (next) pickEp(next.ep_num); }}
+                          onEnded={() => { if (!isCurrentPlayback()) return; if (nextEpisodeNum !== undefined) pickEp(nextEpisodeNum); }}
                           onClearError={() => { if (isCurrentPlayback()) setErr(""); }}
                           onError={(m) => {
                             if (!isCurrentPlayback()) return;
@@ -614,9 +629,10 @@ export default function Feed({
                             }
                           }} />
                       </div>
-                    ) : (
-                      <div className="absolute inset-0">
-                        {(!filtering || checked[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`]) &&
+                    )}
+                    {!playUrl && (
+                      <div className="absolute inset-0 pointer-events-none">
+                        {(!filtering || checked[itemTagKey] || itemTagKey in tagsByKey) &&
                           <Img src={details[vid]?.cover || posts[vid]?.cover || ""} fallbacks={details[vid]?.cover_fallbacks || posts[vid]?.cover_fallbacks} eager />}
                         <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                       </div>
@@ -624,7 +640,7 @@ export default function Feed({
                   </div>
                 ) : (
                   <div className="absolute inset-0">
-                    {(!filtering || checked[`${accountScope}:${store.lineEpoch}:${kind}:${vid}`]) &&
+                    {(!filtering || checked[itemTagKey] || itemTagKey in tagsByKey) &&
                       <Img src={details[vid]?.cover || posts[vid]?.cover || ""} fallbacks={details[vid]?.cover_fallbacks || posts[vid]?.cover_fallbacks} eager={Math.abs(i - index) <= 1} />}
                     <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                   </div>
@@ -637,7 +653,7 @@ export default function Feed({
                   landscapeVideo={landscapeVideo} capsuleOn={capsuleOn} zoom={zoom} setZoom={setZoom}
                   liked={liked} collected={collected} likePending={likePending} collectPending={collectPending}
                   heartBurst={heartBurst} likeCount={likeCount} collectCount={collectCount}
-                  paused={paused} onTogglePlay={togglePlayback} waiting={waiting} err={err} scrub={scrub} barRef={barRef} barPct={barPct}
+                  paused={paused} onTogglePlay={togglePlayback} waiting={waiting} err={err} scrubbing={scrubbing} scrubPreview={scrubPreview} barRef={barRef}
                   playbackClock={playbackClock} onBack={onBack} enterFs={enterFs} stepDir={stepDir} canStep={canStep}
                   onLike={onLike} onFav={onFav} setPanel={setPanel} openTag={openTag} openTagMenu={openTagMenu}
                   onOpenAuthor={() => { if (capabilities.catalog.authors && meta.authorId > 0) { closePanels(); store.push({ kind: "user", id: meta.authorId, name: meta.author }); } }}
@@ -655,6 +671,9 @@ export default function Feed({
               </section>
             );
           })}
+          {feedWindow.virtualized && feedWindow.end < effectiveVideoIds.length - 1 && (
+            <div aria-hidden="true" style={{ height: `${(effectiveVideoIds.length - 1 - feedWindow.end) * 100}%` }} />
+          )}
         </div>
 
         <FeedPlayerShellChrome
@@ -668,7 +687,7 @@ export default function Feed({
           kind={kind} meta={meta} liked={liked} collected={collected} likePending={likePending} collectPending={collectPending} onLike={onLike} onFav={onFav} likeCount={likeCount} collectCount={collectCount}
           episodes={episodes} related={related} follows={store.follows} followPending={followPending}
           post={post} articleHtml={articleHtml} panel={panel} setPanel={setPanel} onSeatedDetailChange={setSeatedDetail}
-          scrub={scrub} barPct={barPct} onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
+          scrubbing={scrubbing} scrubPreview={scrubPreview} onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
           pickEp={pickEp} desktopNext={desktopNext} onNext={() => stepDir(1)} lockControls={lockControls} landscapeVideo={landscapeVideo} enterFs={enterFs} toggleFull={toggleFull} exitFs={exitFs}
           onFollow={onFollow} openTag={openTag} openTagMenu={openTagMenu} closePanels={closePanels} pushPage={store.push} toast={toast}
           topTools={fs ? mobileTopTools : undefined}

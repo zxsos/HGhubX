@@ -14,6 +14,8 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   `details`/`posts`、`relatedByVideo`、`actionContext`；视口/手势/动作与界面覆盖层分别位于同目录的
   [`useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts)、
   [`useFeedTouchGestures.ts`](../../src/features/feed/useFeedTouchGestures.ts)、
+  [`scrubPreviewStore.tsx`](../../src/features/feed/scrubPreviewStore.tsx)、
+  [`feedCache.ts`](../../src/features/feed/feedCache.ts)、
   [`useFeedActions.ts`](../../src/features/feed/useFeedActions.ts)、
   [`useFeedKeyboard.ts`](../../src/features/feed/useFeedKeyboard.ts)、
   [`KeyboardShortcutsModal.tsx`](../../src/features/feed/KeyboardShortcutsModal.tsx)、
@@ -70,7 +72,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
    在首页被屏蔽时通过 `onBlocked` 跳过，在上下文播放页则关闭面板。
 7. `requestPlay(id, episode)` 的 key 是
    `` `${accountScope}:${lineEpoch}:${id}:${episode}` ``，最多缓存 12 个 Promise。
-   当前集开始播放后，才预取下一集的地址；下一部视频还要先通过详情/标签检查。
+   当前集开始播放后，按 `episodes[curEpIndex + 1]` 预取下一集的地址；下一部视频在开启标签过滤或存在观看历史时严格先做详情/标签校验，仅在 `!filtering && !hasHistory(nextId)` 时并行拉取详情与首集地址。Feed 实例的局部缓存均设有界淘汰（[`feedCache.ts`](../../src/features/feed/feedCache.ts)：`details`/`playUrls`/`hevcUrls` 上限 64 并优先保留当前与邻近条目，`relatedByVideo`/`posts` 上限 16，`checked`/`tagErrors` 通过同步 ref 读取避免每条标签返回都重跑 effect；[`useFeedDetails.ts`](../../src/features/feed/useFeedDetails.ts) 另按 `${accountScope}:${lineEpoch}:${kind}:${id}` 保留轻量 `tagsByKey` 使重量级 `Detail`/`Post` 淘汰后 `effectiveVideoIds` 不偏移、屏蔽门不松动，且滚回已淘汰条目时自动重拉完整详情／帖子）；当 `effectiveVideoIds.length > 60` 且非全屏时以约 21 条滑窗加百分比高度占位保持 `scrollTop === index * clientHeight` 精确对齐。`useFeedViewport` 的全屏／旋转重锚 effect 不再把普通切剧 `index` 放进依赖，避免常规切剧触发 400ms 滚动抑制。
 8. 评论面板使用 `api.comments` 或 `api.postComments`（仅视频开放评论发送，帖子评论只读，
    不向视频评论接口串写），选集使用当前 `detail.episodes`（超过 50 集时在 `EpisodesPanel` 顶部按 50 集一段渲染区间胶囊并自动定位当前在播集所在段，倒序切换同步翻转段序与段内顺序），
    详情面板显示作者/标签/相关推荐（桌面端标题、简介、评论与图文标题启用 `.select-text` 支持鼠标选中与原生右键菜单，相关推荐与关注列表复用共享 [`HorizontalShelf`](../../src/shared/ui/HorizontalShelf.tsx)）。桌面端停靠 `desktop-dock-panel`（流体宽度 `--desktop-dock-w: clamp(360px, 24vw, 480px)`，顶部按能力提供 `详情`／`选集`／`评论` 分段栏一键切换，选集网格 `.desktop-episode-grid` 随容器在 4/5/6 列自适应），移动端使用
@@ -157,7 +159,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   `api_post_playback`，播放地址解析失败保留旧地址不清空。否则整页回加载态会卸载播放器
   portal，视频从 0 重播（issue #165）。
 - 图文详情（`PostDetail`）与图文面板（[`Panels.tsx`](../../src/features/feed/Panels.tsx) 的 `ArticlePanel`）的正文仅在正文内容或安全模式改变时重新清洗。渲染时均通过 `useMemo` 复用同一个
-  `dangerouslySetInnerHTML` 属性对象；滚动更新「阅读进度」、面板重渲染以及刷新得到同一正文时不替换
+  `dangerouslySetInnerHTML` 属性对象；`PostDetail` 的 2px「阅读进度」条在 `rAF` 内直接以 ref 更新 `transform: scaleX(...)` 与 `aria-valuenow`（滚动期间不触发 `PostDetail`/`Player` 重渲染），刷新得到同一正文时不替换
   图片节点，避免懒加载图片反复消失、重载和撑开布局（issue #165）。
 - 图文正文链接拦截（[`src/shared/lib/html.ts`](../../src/shared/lib/html.ts) 的 `handleArticleClick` / `parseInternalVideoId` / `normalizeInternalVideoUri`、`PostDetail` 与 `ArticlePanel`）：`store.tsx` 启动/切线读取 `boot().base` 后同步 `setSiteOrigin`，点击正文 `<a>` 时仅放行并入栈站内 `feed` 播放页的内部链接（统一格式 `hg://video/{id}`，或匹配当前源声明的 `activeSource.links.videoIdPathPattern` 且命中 `activeSiteOrigin` / `activeSource.origins` 同源校验），其余外链与非规范路径仍交 `api.openUrl` 打开（失败回退剪贴板）。
 - 播放页状态提示（上下划切集、剧集边界、上下划切集开关、屏幕锁定/解锁、双击暂停的当前集提示）统一带 `tag="playback-hint"`（`Feed.tsx`、`FeedPlayerShellChrome.tsx`、`useFeedTouchGestures.ts` 与 `useFeedViewport.ts`）；`store.tsx` 的
