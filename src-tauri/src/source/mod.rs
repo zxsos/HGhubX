@@ -116,6 +116,7 @@ mod tests {
                 media: None,
                 catalog: None,
                 links: None,
+                account: None,
             },
             code: code.into(),
             update_urls: vec![],

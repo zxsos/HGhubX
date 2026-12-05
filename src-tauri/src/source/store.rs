@@ -1,7 +1,8 @@
 //! Atomic on-disk store for installed source packages, rollback versions, and per-source KV state.
 
 use super::manifest::{
-    is_safe_id, semver_gt, SourceCapabilities, SourceCatalogConfig, SourceLinksConfig, SourcePackage,
+    is_safe_id, semver_gt, SourceAccountConfig, SourceCapabilities, SourceCatalogConfig,
+    SourceLinksConfig, SourcePackage,
 };
 use super::verify::SignatureInfo;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub struct InstalledSourceSummary {
     pub catalog: Option<SourceCatalogConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<SourceLinksConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<SourceAccountConfig>,
     pub update_urls: Vec<String>,
     pub signature: SignatureInfo,
     pub installed_at: u64,
@@ -83,6 +86,8 @@ struct StoredRecord {
     catalog: Option<SourceCatalogConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     links: Option<SourceLinksConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<SourceAccountConfig>,
     update_urls: Vec<String>,
     signature: SignatureInfo,
     installed_at: u64,
@@ -223,7 +228,7 @@ impl SourceStore {
         let root = app_data_dir.join("sources");
         let _ = fs::create_dir_all(&root);
         let reg_path = root.join("registry.json");
-        let registry: RegistryFile = fs::read(&reg_path)
+        let mut registry: RegistryFile = fs::read(&reg_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -233,9 +238,12 @@ impl SourceStore {
         let mut packages = HashMap::new();
         let mut kv = HashMap::new();
         let mut kv_loaded = HashSet::new();
-        if let Some(active_id) = registry.active_source_id.as_deref() {
-            if let Some(rec) = registry.records.get(active_id) {
+        if let Some(active_id) = registry.active_source_id.clone() {
+            if let Some(rec) = registry.records.get_mut(&active_id) {
                 if let Some(pkg) = read_package_from_disk(&root, &rec.id, &rec.version) {
+                    if rec.account.is_none() && pkg.manifest.account.is_some() {
+                        rec.account = pkg.manifest.account.clone();
+                    }
                     packages.insert((rec.id.clone(), rec.version.clone()), pkg);
                 }
                 if let Some(map) = read_kv_from_disk(&root, &rec.id) {
@@ -288,6 +296,7 @@ impl SourceStore {
             capabilities: rec.capabilities.clone(),
             catalog: rec.catalog.clone(),
             links: rec.links.clone(),
+            account: rec.account.clone(),
             update_urls: rec.update_urls.clone(),
             signature: rec.signature.clone(),
             installed_at: rec.installed_at,
@@ -411,6 +420,7 @@ impl SourceStore {
             capabilities: pkg.manifest.capabilities.clone(),
             catalog: pkg.manifest.catalog.clone(),
             links: pkg.manifest.links.clone(),
+            account: pkg.manifest.account.clone(),
             update_urls: pkg.update_urls.clone(),
             signature,
             installed_at: unix_secs(),
@@ -428,10 +438,31 @@ impl SourceStore {
     }
 
     pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {
+        let hydrate_ver = if let Some(ref target) = id {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            g.registry
+                .records
+                .get(target)
+                .filter(|rec| rec.account.is_none())
+                .map(|rec| (target.clone(), rec.version.clone()))
+        } else {
+            None
+        };
+        let hydrated_pkg = hydrate_ver
+            .as_ref()
+            .and_then(|(sid, ver)| self.load_or_get_package(sid, ver));
+
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ref target) = id {
-            if !g.registry.records.contains_key(target) {
+            let Some(rec) = g.registry.records.get_mut(target) else {
                 return Err("目标视频源不存在".into());
+            };
+            if rec.account.is_none() {
+                if let Some(pkg) = hydrated_pkg.as_ref() {
+                    if pkg.manifest.account.is_some() {
+                        rec.account = pkg.manifest.account.clone();
+                    }
+                }
             }
         }
         g.registry.active_source_id = id;
@@ -489,6 +520,7 @@ impl SourceStore {
             capabilities: prev_pkg.manifest.capabilities.clone(),
             catalog: prev_pkg.manifest.catalog.clone(),
             links: prev_pkg.manifest.links.clone(),
+            account: prev_pkg.manifest.account.clone(),
             update_urls: prev_pkg.update_urls.clone(),
             signature: rec.signature,
             installed_at: unix_secs(),
@@ -662,5 +694,108 @@ impl SourceStore {
         for id in dirty_ids {
             let _ = flush_one_kv(&self.state, &id);
         }
+    }
+}
+
+#[cfg(test)]
+mod store_account_hydration_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn store_bind_hydrates_missing_account_config_from_disk_package() {
+        let dir = std::env::temp_dir().join(format!(
+            "hghubx-store-account-hydrate-{}-{}",
+            std::process::id(),
+            unix_secs()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let source_id = "com.example.legacy-reg";
+        let pkg_dir = dir
+            .join("sources")
+            .join(source_id)
+            .join("releases")
+            .join("1.0.0");
+        fs::create_dir_all(&pkg_dir).unwrap();
+
+        let pkg_json = json!({
+            "schemaVersion": 1,
+            "manifest": {
+                "schemaVersion": 1,
+                "id": source_id,
+                "name": "旧注册表测试源",
+                "version": "1.0.0",
+                "apiVersion": "1",
+                "runtime": { "kind": "quickjs", "entry": "inline" },
+                "network": { "origins": ["https://example.com"] },
+                "capabilities": {
+                    "search": true,
+                    "detail": { "episodes": true },
+                    "playback": { "hls": true },
+                    "account": true
+                },
+                "account": {
+                    "register": { "enabled": false },
+                    "features": { "favorites": false }
+                }
+            },
+            "code": "module.exports = {};",
+            "updateUrls": []
+        });
+        fs::write(
+            pkg_dir.join("package.json"),
+            serde_json::to_vec_pretty(&pkg_json).unwrap(),
+        )
+        .unwrap();
+
+        // Legacy registry.json written by an older HGhubX version (no `account` field).
+        let legacy_registry = json!({
+            "active_source_id": source_id,
+            "allow_untrusted": true,
+            "records": {
+                source_id: {
+                    "id": source_id,
+                    "name": "旧注册表测试源",
+                    "version": "1.0.0",
+                    "previous_version": null,
+                    "description": "",
+                    "author": "",
+                    "api_version": "1",
+                    "runtime_kind": "quickjs",
+                    "origins": ["https://example.com"],
+                    "capabilities": {
+                        "search": true,
+                        "detail": { "episodes": true },
+                        "playback": { "hls": true },
+                        "account": true
+                    },
+                    "update_urls": [],
+                    "signature": {
+                        "status": "unsigned",
+                        "keyId": "",
+                        "fingerprint": ""
+                    },
+                    "installed_at": 1
+                }
+            }
+        });
+        fs::write(
+            dir.join("sources").join("registry.json"),
+            serde_json::to_vec_pretty(&legacy_registry).unwrap(),
+        )
+        .unwrap();
+
+        let store = SourceStore::new();
+        store.bind(&dir);
+        let snap = store.snapshot();
+        assert_eq!(snap.sources.len(), 1);
+        let hydrated = snap.sources[0]
+            .account
+            .as_ref()
+            .expect("bind() should hydrate missing account config from package.json");
+        assert_eq!(hydrated.register.as_ref().and_then(|r| r.enabled), Some(false));
+        assert_eq!(hydrated.features.as_ref().and_then(|f| f.favorites), Some(false));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

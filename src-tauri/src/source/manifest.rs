@@ -212,6 +212,90 @@ pub struct SourceLinksConfig {
     pub video_id_path_pattern: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthFieldType {
+    Text,
+    Email,
+    Tel,
+    Password,
+    Code,
+    Captcha,
+    Turnstile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAuthField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub field_type: AuthFieldType,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_complete: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAuthFormConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<SourceAuthField>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAccountFeatures {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorites: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAccountConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<SourceAuthFormConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register: Option<SourceAuthFormConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<SourceAccountFeatures>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceManifest {
@@ -235,6 +319,8 @@ pub struct SourceManifest {
     pub catalog: Option<SourceCatalogConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<SourceLinksConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<SourceAccountConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -369,6 +455,259 @@ pub fn is_safe_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_'))
         && id.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric())
         && id.as_bytes().last().is_some_and(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn is_reserved_auth_field_name(name: &str) -> bool {
+    matches!(
+        name,
+        "__proto__"
+            | "prototype"
+            | "constructor"
+            | "fields"
+            | "challenges"
+            | "expectedUserId"
+            | "expectedOrigin"
+            | "credentialOrigin"
+    )
+}
+
+pub fn is_valid_auth_field_name(name: &str) -> bool {
+    (1..=40).contains(&name.len())
+        && !is_reserved_auth_field_name(name)
+        && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn validate_safe_ui_text(raw: &str, field_path: &str, max_chars: usize) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > max_chars
+        || trimmed.contains('<')
+        || trimmed.contains('>')
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{field_path} 无效（不能为空、不超过 {max_chars} 字符且不含 HTML 标签或控制字符）"
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_ascii_token(raw: &str, max_len: usize) -> bool {
+    (1..=max_len).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn is_allowed_auto_complete(raw: &str) -> bool {
+    matches!(
+        raw,
+        "username"
+            | "email"
+            | "tel"
+            | "current-password"
+            | "new-password"
+            | "one-time-code"
+            | "nickname"
+            | "off"
+    )
+}
+
+fn validate_auth_form(
+    form: &SourceAuthFormConfig,
+    mode: &str,
+    allow_disable: bool,
+) -> Result<(), String> {
+    if form.enabled == Some(false) && !allow_disable {
+        return Err(format!("account.{mode}.enabled 不能设为 false"));
+    }
+    if let Some(submit_label) = form.submit_label.as_deref() {
+        validate_safe_ui_text(submit_label, &format!("account.{mode}.submitLabel"), 32)?;
+    }
+    if let Some(notice) = form.notice.as_deref() {
+        validate_safe_ui_text(notice, &format!("account.{mode}.notice"), 200)?;
+    }
+    let Some(fields) = form.fields.as_deref() else {
+        return Ok(());
+    };
+    if form.enabled != Some(false) && fields.is_empty() {
+        return Err(format!("account.{mode}.fields 至少需要 1 个字段"));
+    }
+    if fields.len() > 12 {
+        return Err(format!("account.{mode}.fields 数量超出限制（最多 12 个）"));
+    }
+
+    let mut seen: std::collections::HashMap<&str, AuthFieldType> =
+        std::collections::HashMap::with_capacity(fields.len());
+    let mut code_count = 0usize;
+    let mut captcha_count = 0usize;
+    let mut turnstile_count = 0usize;
+
+    for (idx, f) in fields.iter().enumerate() {
+        let path = format!("account.{mode}.fields[{idx}]");
+        if !is_valid_auth_field_name(&f.name) {
+            return Err(format!(
+                "{path}.name 无效（需为 1~40 位 ASCII 字母开头的标识符且不可使用保留字段名）"
+            ));
+        }
+        if seen.insert(f.name.as_str(), f.field_type).is_some() {
+            return Err(format!("{path}.name 存在重复字段名：{}", f.name));
+        }
+        validate_safe_ui_text(&f.label, &format!("{path}.label"), 40)?;
+        if let Some(ph) = f.placeholder.as_deref() {
+            validate_safe_ui_text(ph, &format!("{path}.placeholder"), 80)?;
+        }
+        if let Some(hint) = f.hint.as_deref() {
+            validate_safe_ui_text(hint, &format!("{path}.hint"), 120)?;
+        }
+        if f.field_type == AuthFieldType::Turnstile {
+            turnstile_count += 1;
+            if f.min_length.is_some() || f.max_length.is_some() || f.auto_complete.is_some() {
+                return Err(format!("{path}（turnstile）不支持 minLength/maxLength/autoComplete"));
+            }
+        } else {
+            if let Some(min) = f.min_length {
+                if min > 256 {
+                    return Err(format!("{path}.minLength 不能超过 256"));
+                }
+            }
+            if let Some(max) = f.max_length {
+                if max > 256 {
+                    return Err(format!("{path}.maxLength 不能超过 256"));
+                }
+            }
+            if let (Some(min), Some(max)) = (f.min_length, f.max_length) {
+                if min > max {
+                    return Err(format!("{path}.minLength 不能大于 maxLength"));
+                }
+            }
+            if let Some(ac) = f.auto_complete.as_deref() {
+                if !is_allowed_auto_complete(ac) {
+                    return Err(format!("{path}.autoComplete 不在允许白名单内"));
+                }
+            }
+        }
+
+        match f.field_type {
+            AuthFieldType::Code => code_count += 1,
+            AuthFieldType::Captcha => captcha_count += 1,
+            _ => {}
+        }
+
+        if f.confirm_of.is_some() && f.field_type != AuthFieldType::Password {
+            return Err(format!("{path}.confirmOf 仅允许用于 password 字段"));
+        }
+        if f.target_field.is_some() && f.field_type != AuthFieldType::Code {
+            return Err(format!("{path}.targetField 仅允许用于 code 字段"));
+        }
+        if f.send_label.is_some() && f.field_type != AuthFieldType::Code {
+            return Err(format!("{path}.sendLabel 仅允许用于 code 字段"));
+        }
+        if f.cooldown_secs.is_some() && f.field_type != AuthFieldType::Code {
+            return Err(format!("{path}.cooldownSecs 仅允许用于 code 字段"));
+        }
+        if f.purpose.is_some()
+            && !matches!(f.field_type, AuthFieldType::Code | AuthFieldType::Captcha)
+        {
+            return Err(format!("{path}.purpose 仅允许用于 code 或 captcha 字段"));
+        }
+        if (f.site_key.is_some() || f.action.is_some())
+            && f.field_type != AuthFieldType::Turnstile
+        {
+            return Err(format!("{path}.siteKey/action 仅允许用于 turnstile 字段"));
+        }
+
+        if let Some(send_label) = f.send_label.as_deref() {
+            validate_safe_ui_text(send_label, &format!("{path}.sendLabel"), 24)?;
+        }
+        if let Some(secs) = f.cooldown_secs {
+            if !(10..=600).contains(&secs) {
+                return Err(format!("{path}.cooldownSecs 需在 10~600 之间"));
+            }
+        }
+        if let Some(purpose) = f.purpose.as_deref() {
+            if !is_valid_ascii_token(purpose, 32) {
+                return Err(format!("{path}.purpose 需为 1~32 位 ASCII 字母/数字/下划线/横杠"));
+            }
+        }
+        if let Some(site_key) = f.site_key.as_deref() {
+            if !(1..=128).contains(&site_key.len())
+                || !site_key.bytes().all(|b| b.is_ascii_graphic() && b != b'<' && b != b'>')
+            {
+                return Err(format!("{path}.siteKey 无效（需为 1~128 位可见 ASCII 字符）"));
+            }
+        }
+        if let Some(action) = f.action.as_deref() {
+            if !is_valid_ascii_token(action, 64) {
+                return Err(format!("{path}.action 需为 1~64 位 ASCII 字母/数字/下划线/横杠"));
+            }
+        }
+    }
+
+    if code_count > 2 {
+        return Err(format!("account.{mode}.fields 中 code 字段最多 2 个"));
+    }
+    if captcha_count > 2 {
+        return Err(format!("account.{mode}.fields 中 captcha 字段最多 2 个"));
+    }
+    if turnstile_count > 1 {
+        return Err(format!("account.{mode}.fields 中 turnstile 字段最多 1 个"));
+    }
+
+    let confirm_map: std::collections::HashMap<&str, &str> = fields
+        .iter()
+        .filter_map(|f| f.confirm_of.as_deref().map(|target| (f.name.as_str(), target)))
+        .collect();
+
+    for (idx, f) in fields.iter().enumerate() {
+        let path = format!("account.{mode}.fields[{idx}]");
+        if f.field_type == AuthFieldType::Code {
+            let Some(target) = f.target_field.as_deref() else {
+                return Err(format!("{path}.targetField 为必填项"));
+            };
+            if target == f.name {
+                return Err(format!("{path}.targetField 不能指向自身"));
+            }
+            match seen.get(target) {
+                Some(AuthFieldType::Text | AuthFieldType::Email | AuthFieldType::Tel) => {}
+                _ => {
+                    return Err(format!(
+                        "{path}.targetField 必须指向同表单内的 text/email/tel 字段"
+                    ));
+                }
+            }
+        }
+        if let Some(target) = f.confirm_of.as_deref() {
+            if target == f.name {
+                return Err(format!("{path}.confirmOf 不能指向自身"));
+            }
+            if seen.get(target) != Some(&AuthFieldType::Password) {
+                return Err(format!("{path}.confirmOf 必须指向同表单内另一 password 字段"));
+            }
+            // Detect cycles in confirmOf chains.
+            let mut cur = target;
+            let mut visited = std::collections::HashSet::from([f.name.as_str()]);
+            while let Some(&next) = confirm_map.get(cur) {
+                if !visited.insert(cur) || next == f.name {
+                    return Err(format!("{path}.confirmOf 存在循环引用"));
+                }
+                cur = next;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub fn validate_account_config(account: &SourceAccountConfig) -> Result<(), String> {
+    if let Some(login) = account.login.as_ref() {
+        validate_auth_form(login, "login", false)?;
+    }
+    if let Some(register) = account.register.as_ref() {
+        validate_auth_form(register, "register", true)?;
+    }
+    Ok(())
 }
 
 fn validate_origin_list(label: &str, list: &[String], max: usize) -> Result<(), String> {
@@ -524,6 +863,9 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
             }
         }
     }
+    if let Some(account) = pkg.manifest.account.as_ref() {
+        validate_account_config(account)?;
+    }
     Ok(())
 }
 
@@ -576,5 +918,150 @@ mod catalog_sort_tests {
                 default: true
             }
         );
+    }
+
+    fn base_account_pkg_json(account: serde_json::Value) -> serde_json::Value {
+        json!({
+            "schemaVersion": 1,
+            "manifest": {
+                "schemaVersion": 1,
+                "id": "com.example.account-test",
+                "name": "账号测试源",
+                "version": "1.0.0",
+                "apiVersion": "1",
+                "runtime": { "kind": "quickjs", "entry": "inline" },
+                "network": { "origins": ["https://example.com"] },
+                "capabilities": {
+                    "search": true,
+                    "detail": { "episodes": true },
+                    "playback": { "hls": true },
+                    "account": true
+                },
+                "account": account
+            },
+            "code": "module.exports = { search() {}, detail() {}, playback() {} };"
+        })
+    }
+
+    #[test]
+    fn account_manifest_accepts_otp_captcha_and_reserved_turnstile() {
+        let raw = base_account_pkg_json(json!({
+            "login": {
+                "fields": [
+                    { "name": "email", "type": "email", "label": "邮箱", "autoComplete": "email" },
+                    { "name": "password", "type": "password", "label": "密码", "minLength": 6, "maxLength": 64, "autoComplete": "current-password" },
+                    { "name": "captcha", "type": "captcha", "label": "图形验证码", "purpose": "login" },
+                    { "name": "cfToken", "type": "turnstile", "label": "安全验证", "required": false, "siteKey": "0x4AAAAAAA_demo", "action": "login" }
+                ],
+                "submitLabel": "立即登录",
+                "notice": "请使用注册邮箱登录"
+            },
+            "register": {
+                "enabled": true,
+                "fields": [
+                    { "name": "email", "type": "email", "label": "邮箱", "autoComplete": "email" },
+                    { "name": "emailCode", "type": "code", "label": "邮箱验证码", "targetField": "email", "purpose": "register", "sendLabel": "发送验证码", "cooldownSecs": 60, "autoComplete": "one-time-code" },
+                    { "name": "password", "type": "password", "label": "密码", "minLength": 8, "autoComplete": "new-password" },
+                    { "name": "confirmPassword", "type": "password", "label": "确认密码", "confirmOf": "password", "autoComplete": "new-password" },
+                    { "name": "inviteCode", "type": "text", "label": "邀请码", "required": false, "maxLength": 32 }
+                ]
+            },
+            "features": {
+                "favorites": false,
+                "history": true,
+                "following": false,
+                "profile": false
+            }
+        }));
+        let pkg: super::SourcePackage = serde_json::from_value(raw).expect("valid account manifest should deserialize");
+        super::validate_package(&pkg).expect("valid account manifest should pass validation");
+        let acc = pkg.manifest.account.as_ref().expect("account config should be present");
+        assert_eq!(acc.features.as_ref().and_then(|f| f.favorites), Some(false));
+        assert_eq!(acc.login.as_ref().and_then(|l| l.fields.as_ref()).map(Vec::len), Some(4));
+        assert_eq!(acc.register.as_ref().and_then(|r| r.fields.as_ref()).map(Vec::len), Some(5));
+    }
+
+    #[test]
+    fn account_manifest_rejects_reserved_names_invalid_refs_and_disabled_login() {
+        let invalid_cases: Vec<(&str, serde_json::Value)> = vec![
+            ("reserved __proto__", json!({
+                "login": { "fields": [{ "name": "__proto__", "type": "text", "label": "坏键" }] }
+            })),
+            ("reserved fields", json!({
+                "login": { "fields": [{ "name": "fields", "type": "text", "label": "坏键" }] }
+            })),
+            ("reserved challenges", json!({
+                "login": { "fields": [{ "name": "challenges", "type": "text", "label": "坏键" }] }
+            })),
+            ("disabled login", json!({
+                "login": { "enabled": false }
+            })),
+            ("code missing targetField", json!({
+                "register": { "fields": [
+                    { "name": "email", "type": "email", "label": "邮箱" },
+                    { "name": "code", "type": "code", "label": "验证码" }
+                ] }
+            })),
+            ("code targeting password", json!({
+                "register": { "fields": [
+                    { "name": "password", "type": "password", "label": "密码" },
+                    { "name": "code", "type": "code", "label": "验证码", "targetField": "password" }
+                ] }
+            })),
+            ("confirmOf self-ref", json!({
+                "register": { "fields": [
+                    { "name": "password", "type": "password", "label": "密码", "confirmOf": "password" }
+                ] }
+            })),
+            ("confirmOf non-password", json!({
+                "register": { "fields": [
+                    { "name": "email", "type": "email", "label": "邮箱" },
+                    { "name": "password", "type": "password", "label": "密码", "confirmOf": "email" }
+                ] }
+            })),
+            ("non-turnstile siteKey", json!({
+                "login": { "fields": [
+                    { "name": "username", "type": "text", "label": "账号", "siteKey": "0x123" }
+                ] }
+            })),
+            ("html tag in label", json!({
+                "login": { "fields": [
+                    { "name": "username", "type": "text", "label": "<script>alert(1)</script>" }
+                ] }
+            })),
+            ("invalid autoComplete", json!({
+                "login": { "fields": [
+                    { "name": "username", "type": "text", "label": "账号", "autoComplete": "cc-number" }
+                ] }
+            })),
+            ("too many fields", json!({
+                "login": {
+                    "fields": (0..13).map(|i| json!({
+                        "name": format!("f{i}"),
+                        "type": "text",
+                        "label": format!("字段{i}")
+                    })).collect::<Vec<_>>()
+                }
+            })),
+            ("empty explicit fields when enabled", json!({
+                "register": { "enabled": true, "fields": [] }
+            })),
+        ];
+
+        for (case, account_json) in invalid_cases {
+            let pkg: super::SourcePackage = serde_json::from_value(base_account_pkg_json(account_json))
+                .unwrap_or_else(|e| panic!("case '{case}' should deserialize: {e}"));
+            assert!(
+                super::validate_package(&pkg).is_err(),
+                "case '{case}' should fail validate_package"
+            );
+        }
+
+        // register.enabled = false with omitted fields MUST be accepted.
+        let disabled_reg: super::SourcePackage = serde_json::from_value(base_account_pkg_json(json!({
+            "register": { "enabled": false }
+        })))
+        .expect("disabled register should deserialize");
+        super::validate_package(&disabled_reg).expect("disabled register without fields should pass");
     }
 }

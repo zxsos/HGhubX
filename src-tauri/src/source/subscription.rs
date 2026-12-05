@@ -1076,6 +1076,7 @@ pub(crate) fn build_maccms_package(
             media: None,
             catalog,
             links: None,
+            account: None,
         },
         code,
         update_urls: vec![],
