@@ -96,6 +96,29 @@ fn set_back_intercept(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 返回宿主原生系统深浅色（仅 HarmonyOS 在 ArkWeb 默认关闭 `darkMode` 时由原生配置提供）。
+#[tauri::command]
+fn system_theme() -> Option<String> {
+    #[cfg(target_env = "ohos")]
+    {
+        ohos_window::system_theme().map(str::to_owned)
+    }
+    #[cfg(not(target_env = "ohos"))]
+    {
+        None
+    }
+}
+
+/// 同步 HarmonyOS 原生状态栏/导航栏图标色与窗口底色，避免深色主题下系统栏图标发黑。
+#[tauri::command]
+async fn set_system_bar_theme(dark: bool) -> Result<(), String> {
+    #[cfg(target_env = "ohos")]
+    ohos_window::set_system_bar_theme(dark).await;
+    #[cfg(not(target_env = "ohos"))]
+    let _ = dark;
+    Ok(())
+}
+
 /// 移动端原生触觉反馈：iOS 走 UIKit FeedbackGenerator，HarmonyOS 走 SensorServiceKit 桥接插件；
 /// Android 仍由 WebView 注入的 `__HG_HAPTIC__` 直接触发，桌面端为空操作。
 #[tauri::command]
@@ -253,6 +276,19 @@ pub fn run() {
             }
             #[cfg(not(target_os = "ios"))]
             let _ = (webview, payload);
+        })
+        .on_window_event(|window, event| {
+            #[cfg(target_env = "ohos")]
+            if let tauri::WindowEvent::ThemeChanged(theme) = event {
+                use tauri::Emitter;
+                let value = match theme {
+                    tauri::Theme::Dark => "dark",
+                    _ => "light",
+                };
+                let _ = window.app_handle().emit("hg:system-theme", value);
+            }
+            #[cfg(not(target_env = "ohos"))]
+            let _ = (window, event);
         })
         .setup(|app| {
             #[cfg(all(desktop, not(target_env = "ohos")))]
@@ -439,6 +475,8 @@ pub fn run() {
             media_http_origin,
             media_stats::media_rx_bytes,
             set_back_intercept,
+            system_theme,
+            set_system_bar_theme,
             trigger_haptic,
             playback_log::playback_log_status,
             playback_log::playback_log_set,

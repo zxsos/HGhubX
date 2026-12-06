@@ -25,11 +25,10 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
   [`src/styles/ios-duo.css`](../../src/styles/ios-duo.css)；原生媒体服务：
   [`src-tauri/src/ios_media_http.rs`](../../src-tauri/src/ios_media_http.rs) 的 `origin()`、
   `start()`、`Endpoint`、`parse_request()`、`app_origin()`、`MAX_CONNECTIONS`。
-- HarmonyOS 窗口与移动方向/沉浸桥接：[`src-tauri/src/ohos_window.rs`](../../src-tauri/src/ohos_window.rs) 的
-  `WindowBridgePlugin`（`hghubx.window`）、`set_orientation()`、`set_immersive()`，由
-  [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs) 注入 `WindowBridgePlugin.ets` 至
-  `entry_mobile` 与 `entry_desktop`；前端统一入口为 [`src/shared/lib/mobileOrientation.ts`](../../src/shared/lib/mobileOrientation.ts) 的
-  `setMobileOrientation()` 与 `setMobileImmersive()`。
+- HarmonyOS 窗口、主题与移动方向/沉浸桥接：[`src-tauri/src/ohos_window.rs`](../../src-tauri/src/ohos_window.rs) 的
+  `WindowBridgePlugin`（`hghubx.window`）、`system_theme()`、`set_orientation()`、`set_immersive()`、`set_system_bar_theme()`，搭配 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 的 `system_theme`、`set_system_bar_theme` 命令与 `on_window_event`（`WindowEvent::ThemeChanged` → `hg:system-theme`），由
+  [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs) 注入 `WindowBridgePlugin.ets` 并修补 `EntryAbility.ets` 的 `setColorMode(COLOR_MODE_NOT_SET)` 与冷启动系统栏图标色至
+  `entry_mobile` 与 `entry_desktop`；前端统一入口为 [`src/shared/lib/mobileOrientation.ts`](../../src/shared/lib/mobileOrientation.ts)（`setMobileOrientation()`/`setMobileImmersive()`）与 [`src/shared/lib/systemTheme.ts`](../../src/shared/lib/systemTheme.ts)（`initSystemTheme()`、`resolveSystemTheme()`、`subscribeSystemTheme()`、`syncNativeSystemBarTheme()`、`claimSystemThemeOwner()`）。
 - macOS 标题栏：[`src-tauri/src/macos_titlebar.rs`](../../src-tauri/src/macos_titlebar.rs) 的
   `TITLEBAR_HEIGHT`、`measure_buttons()`、`centered_y()`、`create_main_window()`；
   Apple 代理匹配：[`src-tauri/src/apple_proxy.rs`](../../src-tauri/src/apple_proxy.rs) 的
@@ -261,6 +260,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 5. 原生触觉反馈：非 PC 鸿蒙手持设备经 [`src/shared/lib/haptics.ts`](../../src/shared/lib/haptics.ts) 调用 `trigger_haptic`（校验类型/强度并将时长夹紧至 `1..=80 ms`、振幅夹紧至 `1..=255`），后端 [`src-tauri/src/ohos_haptic.rs`](../../src-tauri/src/ohos_haptic.rs) 于 `lib.rs` 的 `setup` 登记 `HapticBridgePlugin`（`hghubx.haptic`）并异步调用 ArkTS `vibrate`；[`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs)（兼容在 `src-tauri` 目录或仓库根目录执行）为各 entry 注入独立 `HapticBridgePlugin.ets`、在 `EntryAbility.ets` 登记 `LazyPlugin` 并在 `module.json5` 幂等补齐 `ohos.permission.VIBRATE`，ArkTS 侧经 `@kit.SensorServiceKit` `vibrator.startVibration` 优先播放预置触觉（`haptic.effect.soft`/`sharp`/`hard` + `intensity`），不支持时回退定时振动，无马达或受限时静默返回不抛未捕获异常。
 6. 零桥接局域网互联：[`src-tauri/src/source/lan/`](../../src-tauri/src/source/lan/mod.rs) 仅依赖标准库、`tokio`、`socket2` 与 Unix `libc::getifaddrs`，在 `target_env = "ohos"` 上无需任何 ArkTS 原生桥接即可完整支持三层发现、加密互传、状态同步与跨屏播放接力。
 7. 原生诊断日志分享与另存为：[`src-tauri/src/playback_log.rs`](../../src-tauri/src/playback_log.rs) 在 `target_env = "ohos"` 经 `register_ohos_share(&ohos_app)` 于 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) `setup` 阶段幂等登记 `ShareBridgePlugin`（`hghubx.share`），使 ArkTS `BridgeHost.configurePlugins()` 激活由 [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs) 注入的 `ShareBridgePlugin.ets`；调用 `share-file` 时使用 `BridgeCallOptions::for_user_interaction()` 避免用户在系统分享或 `DocumentViewPicker.save` 另存为弹窗停留超过默认 15 秒触发超时。
+8. 原生系统深浅色与系统栏图标色联动：上游 `@ohos-rs/ability-plugin-webview` 声明 ArkWeb `Web` 组件时未调用 `.darkMode(WebDarkMode.Auto)`，ArkWeb 默认处于 `WebDarkMode.Off`，导致网页内 `matchMedia("(prefers-color-scheme: dark)")` 恒为 `false`。因此 [`scripts/patch-ohos-project.mjs`](../../scripts/patch-ohos-project.mjs) 在 `EntryAbility.onCreate()` 显式幂等调用 `setColorMode(COLOR_MODE_NOT_SET)` 并将冷启动 `setWindowSystemBarProperties` 图标色由 `#FF000000` 调整为 `#FFFFFFFF`（匹配 `#071218` 深色启动遮罩）；[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 与 [`src-tauri/src/ohos_window.rs`](../../src-tauri/src/ohos_window.rs) 暴露 `system_theme`（读取 `OpenHarmonyApp::config().color_mode`）、`set_system_bar_theme` 并在 `on_window_event` 捕获 `WindowEvent::ThemeChanged` 广播 `hg:system-theme`；前端 [`src/shared/lib/systemTheme.ts`](../../src/shared/lib/systemTheme.ts) 在 [`src/main.tsx`](../../src/main.tsx) 启动即初始化（覆盖未签署协议首启与已签署主壳）、切回前台（`visibilitychange`）复核，并由 [`LaunchAnimation.tsx`](../../src/app/startup/LaunchAnimation.tsx) 释放 `data-hg-launching` 与 [`store.tsx`](../../src/shared/model/store.tsx) `applyTheme()` 经 `WindowBridgePlugin` 的 `set-system-bar-theme` 同步状态栏/导航栏图标色（深色 `#FFFFFFFF`、浅色 `#FF000000`）与窗口底色（`#FF121212` / `#FFEEECE7`，API 20+ 同步容器底色），退出沉浸全屏播放时亦按最近主题色恢复系统栏图标色。
 
 ### 共享页面壳几何
 

@@ -11,8 +11,14 @@
  * - `WindowBridgePlugin`（`hghubx.window`）：
  *   1. `set-orientation`：横屏切 `AUTO_ROTATION_LANDSCAPE`，退出横屏先切 `PORTRAIT` 并以单调令牌
  *      在 450ms 后恢复 `AUTO_ROTATION_RESTRICTED`（尊重系统旋转锁）；
- *   2. `set-immersive`：切换主窗口状态栏/导航栏可见性，并尽力同步底部手势条 `navigationIndicator`；
+ *   2. `set-immersive`：切换主窗口状态栏/导航栏可见性，尽力同步底部手势条 `navigationIndicator`，
+ *      并在退出沉浸态时按最近主题色恢复系统栏图标颜色；
+ *   3. `set-system-bar-theme`：随生效深浅色同步状态栏/导航栏图标色（`#FFFFFFFF`/`#FF000000`）与
+ *      窗口底色（`#FF121212`/`#FFEEECE7`，API 20+ 同步容器底色）；
  *      所有窗口操作均 `try/catch` 兜底，兼容 2in1/PC、悬浮窗与分屏模式。
+ * - `EntryAbility.ets` 系统主题初始化：
+ *   1. 在 `onCreate` 显式调用 `setColorMode(COLOR_MODE_NOT_SET)`，确保应用层始终跟随系统深浅色；
+ *   2. 启动阶段系统栏图标色初始化为 `#FFFFFFFF`，匹配 `#071218` 深色启动遮罩，待启动退场后由前端同步真实主题。
  * - `HapticBridgePlugin`（`hghubx.haptic`）：
  *   经 `@kit.SensorServiceKit` 触发系统触觉反馈，并在 `module.json5` 幂等补齐 `ohos.permission.VIBRATE`。
  * - `module.json5` 原生库压缩：
@@ -169,9 +175,11 @@ const WINDOW_PLUGIN_ETS = `import {
   BridgeTypedValue,
 } from '@ohos-rs/ability';
 import window from '@ohos.window';
+import { deviceInfo } from '@kit.BasicServicesKit';
 
 const ORIENTATION_REQUEST_TYPE = 'hghubx.window.OrientationRequest';
 const IMMERSIVE_REQUEST_TYPE = 'hghubx.window.ImmersiveRequest';
+const SYSTEM_BAR_THEME_REQUEST_TYPE = 'hghubx.window.SystemBarThemeRequest';
 const WINDOW_ACK_TYPE = 'hghubx.window.AckResponse';
 
 interface OrientationRequest {
@@ -180,6 +188,10 @@ interface OrientationRequest {
 
 interface ImmersiveRequest {
   enabled: boolean;
+}
+
+interface SystemBarThemeRequest {
+  dark: boolean;
 }
 
 class WindowAckResponse {
@@ -195,6 +207,8 @@ export class WindowBridgePlugin extends AsyncPluginBase {
   readonly requires: BridgeContextRequirement[] = ['ability'];
   private orientationToken: number = 0;
   private immersiveToken: number = 0;
+  private themeToken: number = 0;
+  private lastBarDark: boolean | undefined = undefined;
   private restoreTimer: number | undefined = undefined;
 
   private clearRestoreTimer(): void {
@@ -216,6 +230,37 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     }
   }
 
+  private async applySystemBarColors(win: window.Window, dark: boolean): Promise<boolean> {
+    const contentColor: string = dark ? '#FFFFFFFF' : '#FF000000';
+    const bgColor: string = dark ? '#FF121212' : '#FFEEECE7';
+    let applied: boolean = false;
+    try {
+      await win.setWindowSystemBarProperties({
+        statusBarColor: '#00000000',
+        statusBarContentColor: contentColor,
+        navigationBarColor: '#00000000',
+        navigationBarContentColor: contentColor,
+      });
+      applied = true;
+    } catch (_barErr) {
+      // HarmonyOS PC / floating / split-screen windows may reject system bar updates.
+    }
+    try {
+      await win.setWindowBackgroundColor(bgColor);
+      if (deviceInfo.sdkApiVersion >= 20) {
+        try {
+          await win.setWindowContainerColor(bgColor, bgColor);
+        } catch (_containerErr) {
+          // Expected on non-2in1 devices or older runtimes.
+        }
+      }
+      applied = true;
+    } catch (_bgErr) {
+      // Best-effort window background update.
+    }
+    return applied;
+  }
+
   async invokeAsync(
     action: string,
     payload: BridgeTypedValue,
@@ -224,8 +269,8 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     if (action === 'set-orientation') {
       if (
         payload.typeName !== ORIENTATION_REQUEST_TYPE ||
-        typeof payload.value !== 'object' ||
-        !payload.value
+        payload.value === null ||
+        typeof payload.value !== 'object'
       ) {
         throw new Error(\`hghubx.window.set-orientation requires bridge type \${ORIENTATION_REQUEST_TYPE}\`);
       }
@@ -262,8 +307,8 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     if (action === 'set-immersive') {
       if (
         payload.typeName !== IMMERSIVE_REQUEST_TYPE ||
-        typeof payload.value !== 'object' ||
-        !payload.value
+        payload.value === null ||
+        typeof payload.value !== 'object'
       ) {
         throw new Error(\`hghubx.window.set-immersive requires bridge type \${IMMERSIVE_REQUEST_TYPE}\`);
       }
@@ -288,11 +333,48 @@ export class WindowBridgePlugin extends AsyncPluginBase {
         } catch (_indicatorErr) {
           // Best-effort gesture indicator toggle; safe no-op on 2in1/PC or split-screen.
         }
+        if (!enabled && this.lastBarDark !== undefined && token === this.immersiveToken) {
+          try {
+            const contentColor: string = this.lastBarDark ? '#FFFFFFFF' : '#FF000000';
+            await win.setWindowSystemBarProperties({
+              statusBarColor: '#00000000',
+              statusBarContentColor: contentColor,
+              navigationBarColor: '#00000000',
+              navigationBarContentColor: contentColor,
+            });
+          } catch (_reapplyErr) {
+            // Best-effort restore after leaving immersive playback.
+          }
+        }
       } catch (_err) {
         // HarmonyOS PC / floating / split-screen windows may reject system bar updates with BusinessError.
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
       }
       return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
+    }
+
+    if (action === 'set-system-bar-theme') {
+      if (
+        payload.typeName !== SYSTEM_BAR_THEME_REQUEST_TYPE ||
+        payload.value === null ||
+        typeof payload.value !== 'object'
+      ) {
+        throw new Error(\`hghubx.window.set-system-bar-theme requires bridge type \${SYSTEM_BAR_THEME_REQUEST_TYPE}\`);
+      }
+      const req = payload.value as SystemBarThemeRequest;
+      const dark: boolean = req.dark === true;
+      this.lastBarDark = dark;
+      const token = ++this.themeToken;
+      try {
+        const win = await window.getLastWindow(context.abilityContext);
+        if (token !== this.themeToken) {
+          return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
+        }
+        const applied = await this.applySystemBarColors(win, dark);
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(applied) };
+      } catch (_err) {
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
+      }
     }
 
     throw new Error(\`Unsupported hghubx.window action '\${action}'\`);
@@ -470,6 +552,52 @@ function registerPluginInEntryAbility(entryAbilityPath, className, fileStem) {
   }
 }
 
+function patchEntryAbilityTheme(entryAbilityPath) {
+  let code = fs.readFileSync(entryAbilityPath, "utf8");
+  let changed = false;
+
+  if (!code.includes("ConfigurationConstant")) {
+    const abilityKitImport = "import { AbilityConstant } from '@kit.AbilityKit';";
+    if (!code.includes(abilityKitImport)) {
+      throw new Error(`[patch-ohos-project] ${entryAbilityPath} 缺少预期的 AbilityConstant 导入行`);
+    }
+    code = code.replace(
+      abilityKitImport,
+      "import { AbilityConstant, ConfigurationConstant } from '@kit.AbilityKit';",
+    );
+    changed = true;
+  }
+
+  if (!code.includes("COLOR_MODE_NOT_SET")) {
+    const onCreateSuper = "    super.onCreate(want, launchParam);";
+    if (!code.includes(onCreateSuper)) {
+      throw new Error(`[patch-ohos-project] ${entryAbilityPath} 缺少预期的 super.onCreate 调用行`);
+    }
+    code = code.replace(
+      onCreateSuper,
+      `    try {
+      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    } catch (e) {
+      console.warn('[Tauri] Failed to set follow-system colorMode: ' + JSON.stringify(e));
+    }
+${onCreateSuper}`,
+    );
+    changed = true;
+  }
+
+  const launchBarRe =
+    /(setWindowSystemBarProperties\(\{\s*statusBarColor:\s*'#00000000',\s*statusBarContentColor:\s*')#FF000000(',\s*navigationBarColor:\s*'#00000000',\s*navigationBarContentColor:\s*')#FF000000(')/;
+  if (launchBarRe.test(code)) {
+    code = code.replace(launchBarRe, "$1#FFFFFFFF$2#FFFFFFFF$3");
+    changed = true;
+  }
+
+  if (changed) {
+    fs.writeFileSync(entryAbilityPath, code);
+  }
+  return changed;
+}
+
 function ensureVibratePermission(moduleJson5Path) {
   if (!fs.existsSync(moduleJson5Path)) return false;
   const raw = fs.readFileSync(moduleJson5Path, "utf8");
@@ -518,6 +646,7 @@ function ensureCompressNativeLibs(moduleJson5Path) {
 }
 
 let patchedCount = 0;
+let themePatchCount = 0;
 let permissionCount = 0;
 let compressCount = 0;
 for (const entryDir of ["entry_mobile", "entry_desktop"]) {
@@ -529,6 +658,9 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
   for (const plugin of BRIDGE_PLUGINS) {
     fs.writeFileSync(path.join(abilityDir, plugin.fileName), plugin.source);
     registerPluginInEntryAbility(entryAbilityPath, plugin.className, plugin.fileStem);
+  }
+  if (patchEntryAbilityTheme(entryAbilityPath)) {
+    themePatchCount += 1;
   }
 
   const moduleJson5Path = path.join(mainDir, "module.json5");
@@ -545,5 +677,5 @@ if (patchedCount === 0) {
   throw new Error("[patch-ohos-project] 未找到任何 EntryAbility.ets，无法注入鸿蒙桥接插件");
 }
 console.log(
-  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin（新增 VIBRATE 权限 ${permissionCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
+  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin（系统主题初始化 ${themePatchCount} 处，新增 VIBRATE 权限 ${permissionCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
 );

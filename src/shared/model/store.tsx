@@ -12,6 +12,12 @@ import {
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
+import {
+  claimSystemThemeOwner,
+  resolveSystemTheme,
+  subscribeSystemTheme,
+  syncNativeSystemBarTheme,
+} from "../lib/systemTheme";
 import type { User } from "../api/types";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
 import {
@@ -305,7 +311,7 @@ function readThemePreference(): ThemePreference {
 
 function resolveTheme(preference: ThemePreference): Theme {
   if (preference !== "system") return preference;
-  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return resolveSystemTheme();
 }
 
 function applyTheme(theme: Theme) {
@@ -317,12 +323,13 @@ function applyTheme(theme: Theme) {
   if (meta && !root.hasAttribute("data-hg-launching")) {
     meta.content = theme === "light" ? "#eeece7" : "#121212";
   }
+  syncNativeSystemBarTheme(theme);
 }
 
 let themeTransitionTimer = 0;
 function beginThemeTransition() {
   const root = document.documentElement;
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (root.hasAttribute("data-hg-launching") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   root.style.setProperty("--theme-transition-surface", getComputedStyle(root).getPropertyValue("--p-bg").trim());
   root.classList.add("theme-transitioning");
   window.clearTimeout(themeTransitionTimer);
@@ -922,8 +929,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     prevSourceIdRef.current = nextId;
   }, [sourceState, activeSource?.id]);
 
+  useEffect(() => claimSystemThemeOwner(), []);
+
   useEffect(() => {
-    const media = matchMedia("(prefers-color-scheme: dark)");
     const sync = () => {
       const next = resolveTheme(themePreference);
       if (themeRef.current !== next) beginThemeTransition();
@@ -932,8 +940,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
     sync();
     if (themePreference === "system") {
-      media.addEventListener?.("change", sync);
-      return () => media.removeEventListener?.("change", sync);
+      return subscribeSystemTheme(sync);
     }
   }, [themePreference]);
 

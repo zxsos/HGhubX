@@ -3,6 +3,7 @@ import { platform } from "../../shared/api/api";
 import "../../styles/launch.css";
 import { hasAcceptedAgreement } from "../../shared/storage/usageAgreement";
 import { holdBackForStartup, subscribeNativeBack, type RegisterStartupBack } from "../../shared/lib/back";
+import { syncNativeSystemBarTheme } from "../../shared/lib/systemTheme";
 import { tr } from "../../shared/i18n";
 
 const loadUsageAgreement = () => import("../../shared/ui/UsageAgreement");
@@ -20,13 +21,14 @@ function releaseLaunchSurface() {
   const root = document.documentElement;
   if (!root.hasAttribute("data-hg-launching")) return;
   root.removeAttribute("data-hg-launching");
+  const isTv = root.dataset.appEdition === "tv";
+  const isLight = root.classList.contains("theme-light");
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) {
-    meta.content = root.dataset.appEdition === "tv"
-      ? "#0b0d10"
-      : root.classList.contains("theme-light")
-        ? "#eeece7"
-        : "#121212";
+    meta.content = isTv ? "#0b0d10" : isLight ? "#eeece7" : "#121212";
+  }
+  if (!isTv) {
+    syncNativeSystemBarTheme(isLight ? "light" : "dark");
   }
 }
 

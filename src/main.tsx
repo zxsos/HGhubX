@@ -7,9 +7,11 @@ import { installPlaybackPageEvents } from "./shared/diagnostics/playbackDiagnost
 import { installGlobalErrorListeners, scheduleBootDiagnostics } from "./shared/diagnostics/runtimeDiagnostics";
 import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";
 import { initLocale, useLocale } from "./shared/i18n";
+import { initSystemTheme } from "./shared/lib/systemTheme";
 import ErrorBoundary from "./shared/ui/ErrorBoundary";
 
 void initLocale();
+initSystemTheme();
 
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);
