@@ -1,42 +1,33 @@
-//! Multi-provider anonymous short-link uploader for source share payloads.
+//! Anonymous short-link uploader and part fetcher backed exclusively by `shz.al`.
 //!
-//! Order of preference:
-//! 1. `shz.al` — primary (fastest, shortest link, explicit 24h TTL via `e=1d`).
-//! 2. `pb.nichi.co` — fallback 1 (direct Caddy host, raw text POST).
-//! 3. `bpa.st` — fallback 2 (Pinnwand JSON API, explicit `1day` TTL, `/raw/<slug>`).
-//! 4. `nullpaste.org` — fallback 3 (raw text POST with `NP-Expiry: 1d`).
-//!
-//! Every provider call goes through `host_http_request` with strict origin pinning,
-//! bounded timeout, and strict HTTPS + allowlisted host + safe path validation on
-//! the returned URL. Never logs payload contents or provider deletion tokens.
+//! - Uploads use multipart `POST https://shz.al/` with explicit 24h TTL (`e=1d`).
+//! - Multi-chunk shares upload each chunk sequentially with polite spacing, then upload
+//!   a compressed `bundleVersion: 2` index manifest (`hghubx-bundle://`) referencing
+//!   only validated `https://shz.al/<slug>` links.
+//! - Every HTTP call goes through `host_http_request*` with strict origin pinning,
+//!   bounded timeout/size, and strict HTTPS + `shz.al` host + single-segment path checks.
+//! - Never logs payload contents or `manageUrl` deletion passwords.
 
-use super::manifest::MAX_SHARE_LINK_PAYLOAD_BYTES;
-use super::runtime::host_http_request_with_body_limit;
-use serde_json::{json, Value};
+use super::manifest::{
+    encode_share_bundle_index, MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_LINK_PAYLOAD_BYTES,
+};
+use super::runtime::{host_http_request, host_http_request_with_body_limit};
+use serde_json::Value;
 use std::collections::HashMap;
+use std::time::Duration;
 
-const SHARE_LINK_TIMEOUT_SECS: u64 = 20;
+const SHARE_LINK_HOST: &str = "shz.al";
+const SHARE_LINK_ORIGIN: &str = "https://shz.al";
+const SHARE_LINK_ENDPOINT: &str = "https://shz.al/";
+const SHARE_LINK_UPLOAD_TIMEOUT_SECS: u64 = 45;
+const SHARE_LINK_FETCH_TIMEOUT_SECS: u64 = 30;
+const SHARE_LINK_PART_DELAY_MS: u64 = 350;
 const MAX_SHARE_RESPONSE_BYTES: usize = 16 * 1024;
 const MULTIPART_BOUNDARY_BASE: &str = "----HGhubX.Share.Boundary.v1";
 
-#[derive(Clone, Copy)]
-enum ShareProvider {
-    ShzAl,
-    PbNichi,
-    BpaSt,
-    NullPaste,
-}
-
-const PROVIDERS: [ShareProvider; 4] = [
-    ShareProvider::ShzAl,
-    ShareProvider::PbNichi,
-    ShareProvider::BpaSt,
-    ShareProvider::NullPaste,
-];
-
-enum ProviderFailure {
+enum UploadFailure {
     TooLarge,
-    RateLimited,
+    RateLimited(u64),
     Http(u16),
     InvalidResponse,
     Transport(String),
@@ -51,15 +42,15 @@ fn safe_slug_segment(seg: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn validate_https_host_url(raw: &str, expected_host: &str) -> Result<url::Url, ProviderFailure> {
+fn validate_shz_al_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(ProviderFailure::InvalidResponse);
+        return None;
     }
-    let parsed = url::Url::parse(trimmed).map_err(|_| ProviderFailure::InvalidResponse)?;
+    let parsed = url::Url::parse(trimmed).ok()?;
     let valid_host = parsed
         .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case(expected_host));
+        .is_some_and(|h| h.eq_ignore_ascii_case(SHARE_LINK_HOST));
     if parsed.scheme() != "https"
         || !valid_host
         || parsed.port().is_some()
@@ -68,68 +59,36 @@ fn validate_https_host_url(raw: &str, expected_host: &str) -> Result<url::Url, P
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        return Err(ProviderFailure::InvalidResponse);
+        return None;
     }
-    Ok(parsed)
-}
-
-fn parse_single_segment_link(raw: &str, expected_host: &str) -> Result<String, ProviderFailure> {
-    let parsed = validate_https_host_url(raw, expected_host)?;
     let path = parsed.path().trim_matches('/');
     if !safe_slug_segment(path) {
-        return Err(ProviderFailure::InvalidResponse);
+        return None;
     }
-    Ok(parsed.to_string())
+    Some(format!("{SHARE_LINK_ORIGIN}/{path}"))
 }
 
-fn parse_shz_al_response(text: &str) -> Result<String, ProviderFailure> {
-    let json: Value = serde_json::from_str(text).map_err(|_| ProviderFailure::InvalidResponse)?;
+pub(crate) fn validate_share_part_url(raw: &str) -> Result<String, String> {
+    validate_shz_al_url(raw)
+        .ok_or_else(|| crate::i18n_err::key("error.sourceSharePartUrlInvalid"))
+}
+
+fn parse_shz_al_response(text: &str) -> Result<String, UploadFailure> {
+    let json: Value = serde_json::from_str(text).map_err(|_| UploadFailure::InvalidResponse)?;
     let raw_url = json
         .get("url")
         .and_then(Value::as_str)
-        .ok_or(ProviderFailure::InvalidResponse)?;
-    parse_single_segment_link(raw_url, "shz.al")
+        .ok_or(UploadFailure::InvalidResponse)?;
+    validate_shz_al_url(raw_url).ok_or(UploadFailure::InvalidResponse)
 }
 
-fn parse_pb_nichi_response(text: &str) -> Result<String, ProviderFailure> {
-    parse_single_segment_link(text, "pb.nichi.co")
-}
-
-fn parse_bpa_st_response(text: &str) -> Result<String, ProviderFailure> {
-    let json: Value = serde_json::from_str(text).map_err(|_| ProviderFailure::InvalidResponse)?;
-    let raw_url = json
-        .get("link")
+fn parse_retry_after_secs(resp: &Value) -> u64 {
+    resp.get("headers")
+        .and_then(|h| h.get("retry-after"))
         .and_then(Value::as_str)
-        .ok_or(ProviderFailure::InvalidResponse)?;
-    let parsed = validate_https_host_url(raw_url, "bpa.st")?;
-    let slug = parsed.path().trim_matches('/');
-    if !safe_slug_segment(slug) || slug.eq_ignore_ascii_case("raw") {
-        return Err(ProviderFailure::InvalidResponse);
-    }
-    Ok(format!("https://bpa.st/raw/{slug}"))
-}
-
-fn parse_nullpaste_response(text: &str) -> Result<String, ProviderFailure> {
-    let json: Value = serde_json::from_str(text).map_err(|_| ProviderFailure::InvalidResponse)?;
-    if let Some(raw_url) = json.get("raw_url").and_then(Value::as_str) {
-        let parsed = validate_https_host_url(raw_url, "nullpaste.org")?;
-        let path = parsed.path().trim_matches('/');
-        let rest = path
-            .strip_prefix("raw/")
-            .ok_or(ProviderFailure::InvalidResponse)?;
-        if !safe_slug_segment(rest) {
-            return Err(ProviderFailure::InvalidResponse);
-        }
-        return Ok(parsed.to_string());
-    }
-    let id = json
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or(ProviderFailure::InvalidResponse)?;
-    if !safe_slug_segment(id) {
-        return Err(ProviderFailure::InvalidResponse);
-    }
-    Ok(format!("https://nullpaste.org/raw/{id}"))
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(1, 5))
+        .unwrap_or(2)
 }
 
 fn build_shz_multipart(payload: &str) -> (String, String) {
@@ -144,112 +103,133 @@ fn build_shz_multipart(payload: &str) -> (String, String) {
     (content_type, body)
 }
 
-async fn upload_via(provider: ShareProvider, payload: &str) -> Result<String, ProviderFailure> {
-    let mut headers = HashMap::with_capacity(3);
-    let (endpoint, origin, body_owned): (&str, &str, Option<String>) = match provider {
-        ShareProvider::ShzAl => {
-            let (content_type, body) = build_shz_multipart(payload);
-            headers.insert("Content-Type".to_string(), content_type);
-            headers.insert("Accept".to_string(), "application/json".to_string());
-            ("https://shz.al/", "https://shz.al", Some(body))
-        }
-        ShareProvider::PbNichi => {
-            headers.insert(
-                "Content-Type".to_string(),
-                "text/plain; charset=utf-8".to_string(),
-            );
-            ("https://pb.nichi.co/", "https://pb.nichi.co", None)
-        }
-        ShareProvider::BpaSt => {
-            let body = json!({
-                "expiry": "1day",
-                "files": [{ "lexer": "text", "content": payload }],
-            })
-            .to_string();
-            headers.insert("Content-Type".to_string(), "application/json".to_string());
-            headers.insert("Accept".to_string(), "application/json".to_string());
-            ("https://bpa.st/api/v1/paste", "https://bpa.st", Some(body))
-        }
-        ShareProvider::NullPaste => {
-            headers.insert(
-                "Content-Type".to_string(),
-                "text/plain; charset=utf-8".to_string(),
-            );
-            headers.insert("NP-Expiry".to_string(), "1d".to_string());
-            headers.insert("Accept".to_string(), "application/json".to_string());
-            (
-                "https://nullpaste.org/api/v1/pastes",
-                "https://nullpaste.org",
-                None,
-            )
-        }
-    };
+async fn upload_once(payload: &str) -> Result<String, UploadFailure> {
+    let (content_type, body) = build_shz_multipart(payload);
+    let mut headers = HashMap::with_capacity(2);
+    headers.insert("Content-Type".to_string(), content_type);
+    headers.insert("Accept".to_string(), "application/json".to_string());
 
-    let allowed = [origin.to_string()];
-    let body_ref = body_owned.as_deref().unwrap_or(payload);
+    let allowed = [SHARE_LINK_ORIGIN.to_string()];
     let resp = host_http_request_with_body_limit(
         "POST",
-        endpoint,
+        SHARE_LINK_ENDPOINT,
         &headers,
-        Some(body_ref),
+        Some(&body),
         Some(&allowed),
         MAX_SHARE_LINK_PAYLOAD_BYTES + 4096,
         MAX_SHARE_RESPONSE_BYTES,
-        SHARE_LINK_TIMEOUT_SECS,
+        SHARE_LINK_UPLOAD_TIMEOUT_SECS,
     )
     .await
-    .map_err(ProviderFailure::Transport)?;
+    .map_err(UploadFailure::Transport)?;
 
     let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
     if status == 206 || status == 413 {
-        return Err(ProviderFailure::TooLarge);
+        return Err(UploadFailure::TooLarge);
     }
     if status == 429 {
-        return Err(ProviderFailure::RateLimited);
+        return Err(UploadFailure::RateLimited(parse_retry_after_secs(&resp)));
     }
     if status != 200 && status != 201 {
-        return Err(ProviderFailure::Http(status));
+        return Err(UploadFailure::Http(status));
     }
     let text = resp.get("text").and_then(Value::as_str).unwrap_or("");
-    match provider {
-        ShareProvider::ShzAl => parse_shz_al_response(text),
-        ShareProvider::PbNichi => parse_pb_nichi_response(text),
-        ShareProvider::BpaSt => parse_bpa_st_response(text),
-        ShareProvider::NullPaste => parse_nullpaste_response(text),
-    }
+    parse_shz_al_response(text)
 }
 
-fn failure_to_user_error(failure: ProviderFailure) -> String {
+fn failure_to_user_error(failure: UploadFailure) -> String {
     match failure {
-        ProviderFailure::TooLarge => crate::i18n_err::key("error.sourceSharePayloadTooLarge"),
-        ProviderFailure::RateLimited => crate::i18n_err::key("error.sourceShareRateLimited"),
-        ProviderFailure::Http(status) => {
-            crate::i18n_err::fmt1("error.sourceShareUploadHttp", status)
-        }
-        ProviderFailure::InvalidResponse => {
-            crate::i18n_err::key("error.sourceShareInvalidResponse")
-        }
-        ProviderFailure::Transport(err) => err,
+        UploadFailure::TooLarge => crate::i18n_err::key("error.sourceSharePayloadTooLarge"),
+        UploadFailure::RateLimited(_) => crate::i18n_err::key("error.sourceShareRateLimited"),
+        UploadFailure::Http(status) => crate::i18n_err::fmt1("error.sourceShareUploadHttp", status),
+        UploadFailure::InvalidResponse => crate::i18n_err::key("error.sourceShareInvalidResponse"),
+        UploadFailure::Transport(err) => err,
     }
 }
 
 pub(crate) async fn upload_share_link(payload: &str) -> Result<String, String> {
-    let mut failures = Vec::with_capacity(PROVIDERS.len());
-    for provider in PROVIDERS {
-        match upload_via(provider, payload).await {
-            Ok(url) => return Ok(url),
-            Err(failure) => failures.push(failure),
+    match upload_once(payload).await {
+        Ok(url) => Ok(url),
+        Err(UploadFailure::RateLimited(wait_secs)) => {
+            tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+            upload_once(payload).await.map_err(failure_to_user_error)
         }
+        Err(failure) => Err(failure_to_user_error(failure)),
     }
-    if failures.iter().all(|f| matches!(f, ProviderFailure::RateLimited)) {
-        return Err(crate::i18n_err::key("error.sourceShareRateLimited"));
+}
+
+/// Upload one or more pre-packed share chunks to `shz.al`.
+///
+/// - A single chunk uploads directly in 1 request (backward compatible with v1 bundles).
+/// - Multiple chunks upload sequentially with polite spacing and are then wrapped into
+///   one compressed `bundleVersion: 2` index manifest link.
+pub(crate) async fn upload_share_chunks(
+    chunks: &[String],
+    total_sources: usize,
+) -> Result<String, String> {
+    if chunks.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
     }
-    if failures.iter().all(|f| matches!(f, ProviderFailure::TooLarge)) {
-        return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+    if chunks.len() == 1 {
+        return upload_share_link(&chunks[0]).await;
     }
-    let primary = failures
-        .into_iter()
-        .next()
-        .unwrap_or(ProviderFailure::InvalidResponse);
-    Err(failure_to_user_error(primary))
+    let mut part_urls = Vec::with_capacity(chunks.len());
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(SHARE_LINK_PART_DELAY_MS)).await;
+        }
+        let url = upload_share_link(chunk).await?;
+        part_urls.push(url);
+    }
+    let index_payload = encode_share_bundle_index(&part_urls, total_sources)?;
+    tokio::time::sleep(Duration::from_millis(SHARE_LINK_PART_DELAY_MS)).await;
+    upload_share_link(&index_payload).await
+}
+
+/// Fetch one leaf chunk referenced by a `bundleVersion: 2` share index.
+pub(crate) async fn fetch_share_part(
+    url: &str,
+    part_index: usize,
+    total_parts: usize,
+) -> Result<String, String> {
+    let safe_url = validate_share_part_url(url)?;
+    let allowed = [SHARE_LINK_ORIGIN.to_string()];
+    let resp = host_http_request(
+        "GET",
+        &safe_url,
+        &HashMap::new(),
+        None,
+        Some(&allowed),
+        MAX_IMPORT_PAYLOAD_BYTES,
+        SHARE_LINK_FETCH_TIMEOUT_SECS,
+    )
+    .await?;
+    let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return Err(crate::i18n_err::fmt3(
+            "error.sourceSharePartHttp",
+            part_index,
+            total_parts,
+            status,
+        ));
+    }
+    let text = resp.get("text").and_then(Value::as_str).unwrap_or("");
+    let ct = resp
+        .get("headers")
+        .and_then(|h| h.get("content-type"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let head = text.trim_start().as_bytes();
+    let looks_html = ct.starts_with("text/html")
+        || head
+            .get(..14)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"<!doctype html"))
+        || head
+            .get(..5)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"<html"));
+    if looks_html {
+        return Err("SOURCE_IMPORT_HTML_PAGE".into());
+    }
+    Ok(text.to_string())
 }

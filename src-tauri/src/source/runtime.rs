@@ -488,7 +488,7 @@ async fn host_http_request_raw(
     let mut active_method = method_upper;
     let mut active_body = body.map(str::to_owned);
     let mut active_headers = headers.clone();
-    let timeout = Duration::from_secs(timeout_secs.clamp(2, 20));
+    let timeout = Duration::from_secs(timeout_secs.clamp(2, 60));
     for hop in 0..=MAX_REDIRECTS {
         let host = current
             .host_str()
@@ -833,7 +833,7 @@ fn make_fetch_fn<'js>(
             if remaining.is_zero() {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
-            let req_timeout_secs = (timeout_ms / 1000).max(2).min(remaining.as_secs().max(1));
+            let req_timeout_secs = (timeout_ms / 1000).clamp(2, 20).min(remaining.as_secs().max(1));
             let origins = fetch_origins.as_slice();
             let request = host_http_request_raw(
                 method,

@@ -502,6 +502,77 @@ impl SourceStore {
         Ok(Self::summary_of(&rec, active_id.as_deref()))
     }
 
+    /// Install a batch of validated packages, persisting `registry.json` once at the end.
+    pub fn install_many(
+        &self,
+        entries: Vec<(Arc<SourcePackage>, SignatureInfo)>,
+        activate_first: bool,
+    ) -> Result<Vec<(String, Result<InstalledSourceSummary, String>)>, String> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut results: Vec<(String, Result<StoredRecord, String>)> =
+            Vec::with_capacity(entries.len());
+        let mut installed_any = false;
+        let mut activated_id: Option<String> = None;
+
+        for (pkg, signature) in entries {
+            let _ = pkg.code_sha256();
+            let id = pkg.manifest.id.clone();
+            if !is_safe_id(&id) {
+                results.push((id, Err(crate::i18n_err::key("error.sourceInvalidId"))));
+                continue;
+            }
+            if let Err(err) = Self::save_package_file(&g, &pkg) {
+                results.push((id, Err(err)));
+                continue;
+            }
+            let prev_ver = g.registry.records.get(&id).and_then(|old| {
+                if old.version != pkg.manifest.version {
+                    Some(old.version.clone())
+                } else {
+                    old.previous_version.clone()
+                }
+            });
+            let rec = StoredRecord {
+                id: id.clone(),
+                name: pkg.manifest.name.trim().to_string(),
+                version: pkg.manifest.version.clone(),
+                previous_version: prev_ver,
+                description: pkg.manifest.description.clone(),
+                author: pkg.manifest.author.clone(),
+                api_version: pkg.manifest.api_version.clone(),
+                runtime_kind: pkg.manifest.runtime.kind.clone(),
+                origins: pkg.manifest.network.origins.clone(),
+                capabilities: pkg.manifest.capabilities.clone(),
+                catalog: pkg.manifest.catalog.clone(),
+                links: pkg.manifest.links.clone(),
+                account: pkg.manifest.account.clone(),
+                update_urls: pkg.update_urls.clone(),
+                signature,
+                installed_at: unix_secs(),
+            };
+            g.packages.insert((id.clone(), pkg.manifest.version.clone()), pkg);
+            g.registry.records.insert(id.clone(), rec.clone());
+            installed_any = true;
+            if activate_first && activated_id.is_none() {
+                g.registry.active_source_id = Some(id.clone());
+                activated_id = Some(id.clone());
+            }
+            results.push((id, Ok(rec)));
+        }
+
+        if installed_any {
+            Self::save_registry(&g)?;
+        }
+        let active_id = g.registry.active_source_id.clone();
+        Ok(results
+            .into_iter()
+            .map(|(id, outcome)| (id, outcome.map(|rec| Self::summary_of(&rec, active_id.as_deref()))))
+            .collect())
+    }
+
     pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {
         let hydrate_ver = if let Some(ref target) = id {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
