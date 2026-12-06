@@ -362,10 +362,13 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   );
   const isFeedChannel = cate === "__feed__";
   const hasServerSorts = !isFeedChannel && channelSorts.length > 0;
-  // 1.0.5x: the channel pills live in a horizontally scrollable strip, so a
-  // source with many sorts never wraps into two rows or pushes the page down.
   const tabStripRef = useRef<HTMLDivElement>(null);
-  const [tabsOverflow, setTabsOverflow] = useState(false);
+  const tabFadeRafRef = useRef<number | null>(null);
+  const [tabFade, setTabFade] = useState({ left: false, right: false });
+  const channelSortsKey = useMemo(
+    () => channelSorts.map((tab) => `${tab.key}:${tab.name}`).join("\u0000"),
+    [channelSorts],
+  );
   const defaultSort = channelSorts.find((tab) => tab.isDefault)?.key ?? channelSorts[0]?.key ?? "";
   const [searching, setSearching] = useState(false);
   const [serverSort, setServerSort] = useState(defaultSort);
@@ -545,19 +548,60 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     /* eslint-disable-next-line */
   }, [cate, defaultSort, lineEpoch]);
 
+  const syncTabFade = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setTabFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  const scheduleTabFadeSync = useCallback(() => {
+    if (tabFadeRafRef.current !== null) return;
+    tabFadeRafRef.current = window.requestAnimationFrame(() => {
+      tabFadeRafRef.current = null;
+      syncTabFade();
+    });
+  }, [syncTabFade]);
+
+  useEffect(() => () => {
+    if (tabFadeRafRef.current !== null) {
+      window.cancelAnimationFrame(tabFadeRafRef.current);
+      tabFadeRafRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     const el = tabStripRef.current;
     if (!el) return;
-    const update = () => setTabsOverflow(el.scrollWidth > el.clientWidth + 1);
-    update();
-    const observer = new ResizeObserver(update);
+    syncTabFade();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", scheduleTabFadeSync);
+      return () => window.removeEventListener("resize", scheduleTabFadeSync);
+    }
+    const observer = new ResizeObserver(scheduleTabFadeSync);
     observer.observe(el);
     Array.from(el.children).forEach((child) => observer.observe(child));
     return () => observer.disconnect();
-  }, [channelSorts.length]);
+  }, [channelSortsKey, syncTabFade, scheduleTabFadeSync]);
+
+  useEffect(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : 0;
+      if (!delta) return;
+      event.preventDefault();
+      el.scrollLeft += delta;
+      scheduleTabFadeSync();
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [channelSortsKey, scheduleTabFadeSync]);
 
   // Keep the selected pill inside the strip; centre it when the user changes
-  // tabs, but never scroll the page itself.
+  // tabs, without scrolling the outer page.
   useEffect(() => {
     const el = tabStripRef.current;
     if (!el) return;
@@ -565,9 +609,31 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     if (!active) return;
     const strip = el.getBoundingClientRect();
     const pill = active.getBoundingClientRect();
+    const maxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
     const delta = pill.left - strip.left - (el.clientWidth - pill.width) / 2;
-    el.scrollTo({ left: Math.max(0, el.scrollLeft + delta), behavior: "smooth" });
-  }, [serverSort, channelSorts.length]);
+    const nextLeft = Math.min(maxLeft, Math.max(0, el.scrollLeft + delta));
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ left: nextLeft, behavior: reduced ? "auto" : "smooth" });
+    } else {
+      el.scrollLeft = nextLeft;
+    }
+    scheduleTabFadeSync();
+  }, [serverSort, channelSortsKey, scheduleTabFadeSync]);
+
+  const stepTabStrip = (dir: -1 | 1) => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const amount = dir * Math.max(160, Math.round(el.clientWidth * 0.65));
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: amount, behavior: reduced ? "auto" : "smooth" });
+    } else {
+      el.scrollLeft += amount;
+    }
+  };
   const filterPending = displayedFilter !== filterKey(serverSort, metricSort);
   const replacing = refreshing || filterPending;
   useEffect(() => { setEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
@@ -609,12 +675,43 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
         </div>
         {hasServerSorts && (
           <div className="ios-subpage-inner ios-channel-tabs pb-3 flex items-center gap-1.5">
-            <div ref={tabStripRef}
-              className={`ios-channel-tab-strip flex-1 min-w-0${tabsOverflow ? " is-scrollable" : ""}`}>
-              {channelSorts.map((tab) => (
-                <Button aria-pressed={serverSort === tab.key} key={tab.key} onClick={() => changeServerSort(tab.key)}
-                  className="ios-filter-pill shrink-0">{tab.name}</Button>
-              ))}
+            <div className="ios-channel-tab-strip-wrap relative flex-1 min-w-0 flex items-center">
+              <div
+                ref={tabStripRef}
+                onScroll={scheduleTabFadeSync}
+                data-fade-left={tabFade.left ? "true" : undefined}
+                data-fade-right={tabFade.right ? "true" : undefined}
+                className="ios-channel-tab-strip flex-1 min-w-0"
+              >
+                {channelSorts.map((tab) => (
+                  <Button aria-pressed={serverSort === tab.key} key={tab.key} onClick={() => changeServerSort(tab.key)}
+                    className="ios-filter-pill shrink-0">{tab.name}</Button>
+                ))}
+              </div>
+              {!isMobile && (
+                <>
+                  <Button
+                    type="button"
+                    aria-label={tr("category.scrollLeft")}
+                    aria-hidden={!tabFade.left || undefined}
+                    tabIndex={tabFade.left ? 0 : -1}
+                    onClick={() => stepTabStrip(-1)}
+                    className={`ios-icon-button ios-channel-tab-arrow is-prev${tabFade.left ? " is-visible" : ""}`}
+                  >
+                    <IBack size={14} />
+                  </Button>
+                  <Button
+                    type="button"
+                    aria-label={tr("category.scrollRight")}
+                    aria-hidden={!tabFade.right || undefined}
+                    tabIndex={tabFade.right ? 0 : -1}
+                    onClick={() => stepTabStrip(1)}
+                    className={`ios-icon-button ios-channel-tab-arrow is-next${tabFade.right ? " is-visible" : ""}`}
+                  >
+                    <IChevR size={14} />
+                  </Button>
+                </>
+              )}
             </div>
             <VideoSortMenu className="flex-none" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
           </div>
