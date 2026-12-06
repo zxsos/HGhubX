@@ -173,7 +173,7 @@ export class ShareBridgePlugin extends AsyncPluginBase {
 }
 `;
 
-const SOURCE_BROWSER_SHEET_ETS = `import { ComponentContent, promptAction, UIContext } from '@kit.ArkUI';
+const SOURCE_BROWSER_SHEET_ETS = `import { ComponentContent, UIContext } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import window from '@ohos.window';
 
@@ -716,8 +716,8 @@ export async function openSourceBrowserModal(
       isModal: true,
       autoCancel: false,
       maskColor: '#CC000000',
-      onWillDismiss: (dismissAction: promptAction.DismissDialogAction): void => {
-        if (dismissAction.reason === promptAction.DismissReason.PRESS_BACK) {
+      onWillDismiss: (dismissAction: DismissDialogAction): void => {
+        if (dismissAction.reason === DismissReason.PRESS_BACK) {
           if (params.fsExit !== null) {
             try {
               params.fsExit.exitFullScreen();

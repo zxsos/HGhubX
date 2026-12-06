@@ -49,8 +49,7 @@
     "iOS": {
       "frameworks": [
         "AVFoundation",
-        "AVFAudio",
-        "WebKit"
+        "AVFAudio"
       ]
     }
   },
