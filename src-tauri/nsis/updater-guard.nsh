@@ -1,18 +1,6 @@
-; Native MUI2 presentation & updater guard hooks for HGhubX Windows installer.
-; Included near the top of Tauri's built-in installer.nsi before MUI2 pages.
+; Native DWM dark title bar & updater guard hooks for HGhubX Windows installer/uninstaller.
+; Included near the top of src-tauri/nsis/installer.nsi before MUI2 pages.
 
-!define MUI_ABORTWARNING
-!define MUI_UNICON "${__FILEDIR__}\..\icons\icon.ico"
-!define MUI_HEADERIMAGE_RIGHT
-!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
-!define MUI_HEADERIMAGE_UNBITMAP_STRETCH AspectFitHeight
-!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
-!define MUI_WELCOMEPAGE_TITLE_3LINES
-!define MUI_FINISHPAGE_TITLE_3LINES
-!define MUI_WELCOMEPAGE_TITLE "$(hgWelcomeTitle)"
-!define MUI_WELCOMEPAGE_TEXT "$(hgWelcomeText)"
-!define MUI_FINISHPAGE_TITLE "$(hgFinishTitle)"
-!define MUI_FINISHPAGE_TEXT "$(hgFinishText)"
 !define MUI_CUSTOMFUNCTION_GUIINIT HGhubXOnGuiInit
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.HGhubXOnGuiInit
 
