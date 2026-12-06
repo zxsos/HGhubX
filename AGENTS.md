@@ -65,8 +65,8 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
 - `src-tauri/src/source/`：QuickJS 视频源插件沙箱、manifest/capabilities、Ed25519 验签、存储、MacCMS/TVBox 站点订阅解析（`subscription.rs`）、跨平台局域网互联与旧版 TV 双向同步（`lan/`、`peer_store.rs`）；顶层 `src-tauri/src/authors.rs` 承载作者目录命令。
 - `src-tauri/src/ios_layout.rs`、`ios_media_http.rs`、`ios_duo_fold.m`、`apple_proxy.rs`、`linux_http.rs`、`linux_webview.rs`、
   `macos_titlebar.rs`：按 `cfg` 编译的平台壳；Windows/Android/HarmonyOS（`target_env = "ohos"`）的壳逻辑部分在 `lib.rs` 与前端。
-- `src-tauri/src/session.rs`、`cache.rs`、`env.rs`、`proxy.rs`、`logging.rs`、`playback_log.rs`、`network_policy.rs`：
-  当前的 state/安全/代理基础设施；逻辑上归 `state`，物理上尚未收进目录。
+- `src-tauri/src/session.rs`、`cache.rs`、`env.rs`、`proxy.rs`、`logging.rs`、`playback_log.rs`、`network_policy.rs`、`i18n_err.rs`、`i18n_packs/`：
+  当前的 state/安全/代理/多语言包与后端语义键基础设施；逻辑上归 `state`，物理上尚未收进目录。
 - `src-tauri/src/lib.rs`：负责插件、状态、窗口、协议、少量宿主命令（`media_http_origin`、`sync_ios_layout`、`set_back_intercept`）、深链分发和 `generate_handler!` wiring。
 
 依赖方向：`api` 可依赖 `net/lines/source`，`media/platform` 可依赖 `net/source`，`net` 与 `lines` 共享线路状态；`net/media/lines/source` 不依赖
@@ -112,6 +112,26 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
     （及独立 TV 版）区分，不得人为限制在单一系统（如仅 Android、仅 iOS 或仅某一桌面系统）可用；
     仅当存在已核实的系统、WebView 或硬件底层限制时才允许按能力排除特定平台，且必须在对应子系统页
     写明具体限制原因。
+15. **严禁在代码中内嵌用户可见文案，一律走语义键 i18n。** 标准版（`src/`）、TV 版（`src/tv/`）与
+    Rust 后端（`src-tauri/src/`）中所有面向用户的界面文字、提示、弹窗、无障碍标签、诊断与错误文案，
+    均不得硬编码中文/英文自然语言字面量，也不得在业务代码里维护局部翻译表；所有词条统一收口在
+    `i18n/packs/`，以点分英文驼峰语义键（`<namespace>.<camelCaseSlug>`，如 `settings.language.title`、
+    `error.lanConnectTimeout`）引用：
+    - **前端**：渲染与构造文案调用 `src/shared/i18n` 的 `tr("namespace.key", ...params)`（占位符使用
+      `{0}`、`{1}`，受 `MessageKey` 编译期校验）；模块级常量、配置数组与底层 `throw new Error(...)`
+      须用 `N_("namespace.key")` 仅标记语义键，在展示层再经 `tr()`/`trDynamic()` 翻译以支持切语言即时刷新；
+      列表拼接与带名称错误使用 `formatI18nList()`（`common.listSeparator`）与 `formatNamedError()`（`error.namedItem`），
+      禁止硬编码中文顿号/分号/括号拼接；IPC/后端返回的动态串在展示前统一经 `trDynamic()` 或
+      `src/shared/api/errorFormat.ts` 的 `formatUserError()` 解码翻译。
+    - **Rust 后端**：返回给前端展示的错误、诊断与状态文案禁止写裸自然语言句子，统一经
+      `crate::i18n_err`（`src-tauri/src/i18n_err.rs`）构造：无参键用 `i18n_err::key("error.xxx")`、
+      带参用 `i18n_err::fmt1`/`fmt2`/`fmt3("error.xxx", ...)`（生成 `@@i18n:[key, ...args]` 信封）、
+      多项合并用 `i18n_err::join(&items)`（生成 `@@i18n_join:[...]` 信封）；每个后端语义键**必须同步登记到
+      `src/shared/i18n/backendKeys.ts` 的 `BACKEND_I18N_KEYS`**（以 `N_("...")` 静态声明），避免被
+      `check-i18n.mjs` 判为孤儿键或被 `vite.config.ts` 按构建变体裁剪。
+    - **词典维护与门禁**：增删改语义键时同步更新统一基准模板 `i18n/packs/zh-CN.json` 及内置官方包
+      `i18n/packs/zh-TW.json`、`i18n/packs/en.json`（不留未引用孤儿键；非中文社区包缺词运行期自动回退内置英语 `en`，
+      中文变体回退简体中文），并执行 `pnpm check:i18n` 与 `pnpm check:i18n-packs` 核验 1:1 键对齐、占位符与安全护栏。
 
 ## 变更协议
 
