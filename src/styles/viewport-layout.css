@@ -178,7 +178,7 @@
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog {
     max-width: var(--sheet-modal-w, 520px);
-    max-height: min(720px, calc(100dvh - 48px));
+    max-height: min(720px, 100%);
     padding-bottom: 0;
     border-radius: var(--r-lg);
   }
@@ -210,7 +210,7 @@
   html[data-split-mode="side-half"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-split-mode="side-half"] .ios-overlay-modal .ios-dialog {
     max-width: min(440px, calc(50% - var(--duo-hinge-gap, 0px) / 2 - 20px));
-    max-height: min(720px, calc(100dvh - 32px));
+    max-height: min(720px, 100%);
     padding-bottom: 0;
     border-radius: var(--r-lg);
   }

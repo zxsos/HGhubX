@@ -64,7 +64,7 @@
 | `<Sheet variant>` | 承载业务弹层 | `compact` 竖屏（`sheetMode="bottom"`） | `compact` 横屏 / `.fs-landscape` | `medium`（方屏折叠 / 竖屏平板） | `expanded`（宽折叠 / 横屏平板 / 桌面） | `side-half`（书本半折） |
 | --- | --- | --- | --- | --- | --- | --- |
 | `companion` | 未停靠于 `.duo-dock-panel` 时的 Feed「详情 / 选集 / 评论 / 图文」、「更多」（`PlaybackSettingsPanel`）、图文页移动评论、标签长按屏蔽菜单、播放接力（`LanHandoffModal`） | 底部上滑弹层（`72–80dvh`，显示顶部抓手，允许顶拉下滑关闭 `allowPullDownClose=true`） | 右侧全高抽屉（`width: min(380px, 56%)`，隐藏抓手，`allowPullDownClose=false`） | 右侧全高抽屉（`width: min(380px, 56%)`，`height: 100%`，圆角 `28px 0 0 28px`，不遮中心画面） | 右侧全高抽屉（已由 `side-third` 停靠入 `.duo-dock-panel` 的详情/选集/评论除外；`LanHandoffModal` 居中模态） | 停靠折痕右侧半屏抽屉，避开 `--duo-hinge-gap` |
-| `dialog` | 登录（`LoginModal`）、局域网互联及子表（`LanInterconnect` / `LanFallbackSheet` / `LanPeerMenu`）、线路选择（`LinePicker`）、代理设置（`ProxySettings`）、视频源管理/快切/选择（`SourceManager` / `SourceQuickSwitcher` / `SourceSelect`）、应用更新（`UpdateDialog`）、「我的」收藏筛选 | 底部上滑弹层（输入类弹层启用 `avoidNativeKeyboard` 避让软键盘） | 安全区内紧凑底部弹层 | **原地 CSS 升级居中模态框**（隐藏抓手，`max-width: var(--sheet-modal-w, 520px)`，源管理/互联空间 `760px`，`max-height: min(720px, calc(100dvh - 48px))`） | **原地 CSS 升级居中模态框**（与 `Modal` 视觉一致，保持同一 `<Sheet>` 实例不卸载） | 停靠折痕右侧半屏面板，避开 `--duo-hinge-gap` |
+| `dialog` | 登录（`LoginModal`）、局域网互联及子表（`LanInterconnect` / `LanFallbackSheet` / `LanPeerMenu`）、线路选择（`LinePicker`）、代理设置（`ProxySettings`）、视频源管理/快切/选择（`SourceManager` / `SourceQuickSwitcher` / `SourceSelect`）、应用更新（`UpdateDialog`）、「我的」收藏筛选 | 底部上滑弹层（输入类弹层启用 `avoidNativeKeyboard` 避让软键盘） | 安全区内紧凑底部弹层 | **原地 CSS 升级居中模态框**（隐藏抓手，`max-width: var(--sheet-modal-w, 520px)`，源管理/互联空间 `760px`，`max-height: min(720px, 100%)` 严格受 `.ios-overlay` 顶部/底部安全区与软键盘内边距约束） | **原地 CSS 升级居中模态框**（与 `Modal` 视觉一致，保持同一 `<Sheet>` 实例不卸载） | 停靠折痕右侧半屏面板，避开 `--duo-hinge-gap` |
 
 ### 5. 根节点属性与 CSS 变量速查字典
 
