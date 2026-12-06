@@ -976,6 +976,20 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     rootMargin: "300px",
   });
 
+  const videoInitialLoading = (videoLoading && !videos.length) || (!currentVideos && !videoErr);
+  const postInitialLoading = capabilities.posts && ((postLoading && !posts.length) || (!currentPosts && !postErr));
+  const tagHeaderStatus = capabilities.posts
+    ? (!(currentVideos || currentPosts) && (videoInitialLoading || postInitialLoading)
+      ? tr("common.loading")
+      : !(currentVideos || currentPosts)
+        ? tr("common.loadFailed")
+        : tr("discover.videosPosts", currentVideos ? sortedVideos.length : 0, currentPosts ? posts.length : 0))
+    : (videoInitialLoading
+      ? tr("common.loading")
+      : videoErr && !videos.length
+        ? tr("common.loadFailed")
+        : tr("account.loadedTitles", sortedVideos.length, ""));
+
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className="ios-subpage-header shrink-0" style={{ paddingTop: "var(--sat, 0px)" }}>
@@ -984,13 +998,8 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TagIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={name}>{name}</h1>
-            <div role="status" data-tag-loaded-count
-              title={capabilities.posts
-                ? tr("discover.videosPosts", videoTotal, postTotal)
-                : tr("discover.videos", videoTotal)}
-              className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
-              {!currentVideos || (videoLoading && !videos.length) ? tr("common.loading")
-                : tr("account.loadedTitles", videos.length, "")}
+            <div role="status" data-tag-loaded-count className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
+              {tagHeaderStatus}
             </div>
           </div>
           <Button onClick={togglePin} aria-pressed={tagPinned} aria-label={tagPinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")}

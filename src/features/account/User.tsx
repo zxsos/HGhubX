@@ -263,6 +263,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const needsAllWorks = metricSort !== "default" || workStatus !== "all";
   const worksLoading = needsAllWorks ? metricLoading : state.loading;
   const worksError = needsAllWorks ? metricError : state.err;
+  const worksInitialLoading = (worksLoading && !baseWorks.length) || (!allWorksLoaded && state.page === 0 && !worksError);
   const worksTotal = state.total ?? metricItems?.length ?? state.items.length;
   useAutoLoadMore({
     scrollRef: state.scroller,
@@ -323,7 +324,9 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         <div className="flex-1 min-w-0">
           <h1 className="text-[17px] font-bold text-on leading-tight truncate">{profile?.nickname || name || tr("account.userProfile")}</h1>
           <div role="status" data-user-loaded-count className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
-            {worksLoading && !baseWorks.length ? tr("common.loading") : tr("account.loadedTitles", works.length, "")}
+            {worksInitialLoading ? tr("common.loading")
+              : worksError && !baseWorks.length ? tr("common.loadFailed")
+                : tr("account.loadedTitles", works.length, "")}
           </div>
         </div>
         {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
