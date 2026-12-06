@@ -180,6 +180,11 @@ fn try_parse_json_bytes(bytes: &[u8]) -> Option<Value> {
     if !clean.starts_with('{') {
         return None;
     }
+    // Fast-path skip non-subscription JSON objects (e.g. multi-megabyte source bundles) before
+    // building a full `serde_json::Value` AST.
+    if !clean.contains("\"api_site\"") && !clean.contains("\"sites\"") {
+        return None;
+    }
     let val: Value = serde_json::from_str(clean).ok()?;
     is_subscription_json(&val).then_some(val)
 }
@@ -195,6 +200,9 @@ fn decode_subscription_json(raw: &str) -> Option<Value> {
     // 1. Plain JSON
     if let Some(val) = try_parse_json_bytes(trimmed.as_bytes()) {
         return Some(val);
+    }
+    if trimmed.starts_with('{') {
+        return None;
     }
     // 2. Base64 / Base64URL
     let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();

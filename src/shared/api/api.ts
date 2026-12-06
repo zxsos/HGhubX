@@ -344,6 +344,8 @@ export const api = {
     call<InstalledSourceSummary>("source_import", { input, activate }),
   sourceResolveImport: (input: string, activate = false) =>
     call<SourceResolveResult>("source_resolve_import", { input, activate }),
+  sourceResolveFileImport: (id: string, activate = false) =>
+    call<SourceResolveResult>("source_resolve_file_import", { id, activate }),
   sourceImportSubscription: (items: SubscriptionSiteInput[], activateFirst = true) =>
     call<SubscriptionImportOutcome>("source_import_subscription", { items, activateFirst }),
   sourceProbeSubscription: (items: SubscriptionSiteInput[]) =>

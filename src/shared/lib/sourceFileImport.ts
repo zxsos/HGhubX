@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-/** An external JSON/hgsrc source file read by the native shell and waiting for UI import. */
+/** An external JSON/hgsrc source file staged by the native shell and waiting for UI import. */
 export interface PendingSourceFile {
   id: string;
   name: string;
   input: string;
   error: string;
+  hasPayload: boolean;
 }
 
 declare global {
@@ -23,13 +24,25 @@ function normalizePending(value: unknown): PendingSourceFile | null {
   const item = value as Record<string, unknown>;
   if (typeof item.id !== "string" || item.id.length === 0) return null;
   if (typeof item.name !== "string" || typeof item.input !== "string" || typeof item.error !== "string") return null;
-  return { id: item.id, name: item.name, input: item.input, error: item.error };
+  return {
+    id: item.id,
+    name: item.name,
+    input: item.input,
+    error: item.error,
+    hasPayload: Boolean(item.hasPayload),
+  };
 }
 
 function samePending(a: PendingSourceFile | null, b: PendingSourceFile | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.id === b.id && a.name === b.name && a.input === b.input && a.error === b.error;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.error === b.error &&
+    a.hasPayload === b.hasPayload &&
+    a.input === b.input
+  );
 }
 
 function hasAndroidBridge(): boolean {
@@ -52,103 +65,157 @@ function readAndroidPending(): PendingSourceFile | null {
   }
 }
 
+// Single shared subscriber store so multiple hook consumers (e.g. SourceGate and
+// DeepLinkImportPrompt) never duplicate bridge/IPC polls or event listeners.
+let currentPending: PendingSourceFile | null = null;
+let epoch = 0;
+let ackInFlight = 0;
+let refreshQueued = false;
+const ackedIds = new Set<string>();
+const listeners = new Set<(next: PendingSourceFile | null) => void>();
+let pollTimer: number | null = null;
+let attached = false;
+
+function publish(next: PendingSourceFile | null) {
+  if (samePending(currentPending, next)) return;
+  currentPending = next;
+  for (const listener of listeners) {
+    listener(currentPending);
+  }
+}
+
+function refreshShared(force = false) {
+  if (listeners.size === 0) return;
+  // Once a pending file is already in hand, skip redundant periodic polling until it is
+  // acknowledged or a fresh native `hg:source-file` event arrives.
+  if (!force && currentPending !== null) return;
+  if (hasAndroidBridge()) {
+    publish(readAndroidPending());
+    return;
+  }
+  if (!hasTauriRuntime()) return;
+  if (ackInFlight > 0) {
+    refreshQueued = true;
+    return;
+  }
+  const seq = ++epoch;
+  try {
+    void invoke<unknown>("source_peek_file_import")
+      .then((raw) => {
+        if (listeners.size === 0 || seq !== epoch) return;
+        const next = normalizePending(raw);
+        if (next && ackedIds.has(next.id)) return;
+        publish(next);
+      })
+      .catch(() => { /* outside Tauri or during teardown */ });
+  } catch { /* outside Tauri or during teardown */ }
+}
+
+function onSourceFileEvent() {
+  refreshShared(true);
+}
+
+function onFocusOrVisible() {
+  if (typeof document !== "undefined" && document.hidden) return;
+  refreshShared(false);
+}
+
+function attachSharedListeners() {
+  if (attached || typeof window === "undefined") return;
+  attached = true;
+  pollTimer = window.setInterval(() => refreshShared(false), 3000);
+  window.addEventListener("hg:source-file", onSourceFileEvent);
+  window.addEventListener("focus", onFocusOrVisible);
+  document.addEventListener("visibilitychange", onFocusOrVisible);
+}
+
+function detachSharedListeners() {
+  if (!attached || typeof window === "undefined") return;
+  attached = false;
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  window.removeEventListener("hg:source-file", onSourceFileEvent);
+  window.removeEventListener("focus", onFocusOrVisible);
+  document.removeEventListener("visibilitychange", onFocusOrVisible);
+}
+
+function acknowledgeShared(id: string) {
+  if (hasAndroidBridge()) {
+    try { window.__HG_SOURCE_IMPORT__?.ack(id); } catch { /* bridge may disappear during teardown */ }
+    publish(readAndroidPending());
+    return;
+  }
+  if (ackedIds.size >= 64) {
+    const oldest = ackedIds.values().next().value;
+    if (oldest !== undefined) ackedIds.delete(oldest);
+  }
+  ackedIds.add(id);
+  const ackEpoch = ++epoch;
+  // Clear synchronously so callers (e.g. DeepLinkImportPrompt) never re-open the same file
+  // before the async IPC ack settles.
+  if (currentPending?.id === id) {
+    publish(null);
+  }
+
+  if (!hasTauriRuntime()) return;
+  ackInFlight += 1;
+  const finishAck = () => {
+    ackInFlight = Math.max(0, ackInFlight - 1);
+    if (ackInFlight === 0 && refreshQueued && listeners.size > 0) {
+      refreshQueued = false;
+      refreshShared(true);
+    }
+  };
+  try {
+    void invoke<unknown>("source_ack_file_import", { id })
+      .then((raw) => {
+        finishAck();
+        if (listeners.size === 0 || ackEpoch !== epoch) return;
+        const next = normalizePending(raw);
+        if (next && ackedIds.has(next.id)) return;
+        publish(next);
+      })
+      .catch(() => {
+        finishAck();
+      });
+  } catch {
+    finishAck();
+  }
+}
+
 /**
- * Reads the native FIFO without consuming it. The native queue only removes an item after
- * `ack`, so a startup gate, reload, or Activity recreation cannot lose an incoming file.
- * Uses the synchronous `window.__HG_SOURCE_IMPORT__` bridge on Android and falls back to
- * Tauri IPC (`source_peek_file_import` / `source_ack_file_import`) on desktop and iOS.
+ * Reads lightweight metadata from the native FIFO without consuming it. The native queue only
+ * removes an item after `ack`, so a startup gate, reload, or Activity recreation cannot lose an
+ * incoming file. Uses the `window.__HG_SOURCE_IMPORT__` bridge on Android and falls back to Tauri
+ * IPC (`source_peek_file_import` / `source_ack_file_import`) on desktop and iOS.
  */
 export function usePendingSourceFile(): [PendingSourceFile | null, (id: string) => void] {
-  const [pending, setPending] = useState<PendingSourceFile | null>(null);
-  const mountedRef = useRef(true);
-  const epochRef = useRef(0);
-  const ackInFlightRef = useRef(0);
-  const refreshQueuedRef = useRef(false);
-  const ackedIdsRef = useRef<Set<string>>(new Set());
-
-  const refresh = useCallback(() => {
-    if (hasAndroidBridge()) {
-      const next = readAndroidPending();
-      setPending((cur) => (samePending(cur, next) ? cur : next));
-      return;
-    }
-    if (!hasTauriRuntime()) return;
-    if (ackInFlightRef.current > 0) {
-      refreshQueuedRef.current = true;
-      return;
-    }
-    const seq = ++epochRef.current;
-    try {
-      void invoke<unknown>("source_peek_file_import")
-        .then((raw) => {
-          if (!mountedRef.current || seq !== epochRef.current) return;
-          const next = normalizePending(raw);
-          if (next && ackedIdsRef.current.has(next.id)) return;
-          setPending((cur) => (samePending(cur, next) ? cur : next));
-        })
-        .catch(() => { /* outside Tauri or during teardown */ });
-    } catch { /* outside Tauri or during teardown */ }
-  }, []);
+  const [pending, setPending] = useState<PendingSourceFile | null>(() => currentPending);
 
   useEffect(() => {
-    mountedRef.current = true;
-    const onVisible = () => { if (!document.hidden) refresh(); };
-    const poll = window.setInterval(refresh, 3000);
-    window.addEventListener("hg:source-file", refresh);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", onVisible);
-    refresh();
-    return () => {
-      mountedRef.current = false;
-      window.clearInterval(poll);
-      window.removeEventListener("hg:source-file", refresh);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [refresh]);
-
-  const acknowledge = useCallback((id: string) => {
-    if (hasAndroidBridge()) {
-      try { window.__HG_SOURCE_IMPORT__?.ack(id); } catch { /* bridge may disappear during teardown */ }
-      const next = readAndroidPending();
+    const listener = (next: PendingSourceFile | null) => {
       setPending((cur) => (samePending(cur, next) ? cur : next));
-      return;
+    };
+    const wasEmpty = listeners.size === 0;
+    listeners.add(listener);
+    listener(currentPending);
+    if (wasEmpty) {
+      attachSharedListeners();
+      refreshShared(true);
     }
-    if (ackedIdsRef.current.size >= 64) {
-      const oldest = ackedIdsRef.current.values().next().value;
-      if (oldest !== undefined) ackedIdsRef.current.delete(oldest);
-    }
-    ackedIdsRef.current.add(id);
-    const ackEpoch = ++epochRef.current;
-    // Clear synchronously so callers (e.g. DeepLinkImportPrompt) never re-open the same file
-    // before the async IPC ack settles.
-    setPending((cur) => (cur?.id === id ? null : cur));
-
-    if (!hasTauriRuntime()) return;
-    ackInFlightRef.current += 1;
-    const finishAck = () => {
-      ackInFlightRef.current = Math.max(0, ackInFlightRef.current - 1);
-      if (ackInFlightRef.current === 0 && refreshQueuedRef.current && mountedRef.current) {
-        refreshQueuedRef.current = false;
-        refresh();
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        detachSharedListeners();
       }
     };
-    try {
-      void invoke<unknown>("source_ack_file_import", { id })
-        .then((raw) => {
-          finishAck();
-          if (!mountedRef.current || ackEpoch !== epochRef.current) return;
-          const next = normalizePending(raw);
-          if (next && ackedIdsRef.current.has(next.id)) return;
-          setPending((cur) => (samePending(cur, next) ? cur : next));
-        })
-        .catch(() => {
-          finishAck();
-        });
-    } catch {
-      finishAck();
-    }
-  }, [refresh]);
+  }, []);
+
+  const acknowledge = useCallback((id: string) => {
+    acknowledgeShared(id);
+  }, []);
 
   return [pending, acknowledge];
 }

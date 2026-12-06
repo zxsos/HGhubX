@@ -342,32 +342,29 @@ pub async fn source_import(input: String, activate: Option<bool>) -> Result<Inst
     import_source_raw(&input, activate.unwrap_or(false)).await
 }
 
-#[tauri::command]
-pub async fn source_resolve_import(
-    input: String,
-    activate: Option<bool>,
+async fn resolve_import_raw(
+    raw: &str,
+    activate: bool,
 ) -> Result<SourceResolveResult, String> {
-    let raw = resolve_raw_input(&input).await?;
     let installed_ids: HashSet<String> = store_arc()
         .snapshot()
         .sources
         .into_iter()
         .map(|s| s.id)
         .collect();
-    if let Some(preview) = parse_subscription(&raw, &installed_ids)? {
+    if let Some(preview) = parse_subscription(raw, &installed_ids)? {
         return Ok(SourceResolveResult::Subscription { preview });
     }
-    if let Some(bundle_pkgs) = decode_share_bundle(&raw)? {
-        return import_bundle_packages(bundle_pkgs, activate.unwrap_or(false)).await;
+    if let Some(bundle_pkgs) = decode_share_bundle(raw)? {
+        return import_bundle_packages(bundle_pkgs, activate).await;
     }
-    let pkg = Arc::new(decode_package_input(&raw)?);
+    let pkg = Arc::new(decode_package_input(raw)?);
     validate_package(&pkg)?;
     let store = store_arc();
     let sig_info = verify_package(&pkg, store.allow_untrusted())?;
     invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
-    let should_activate = activate.unwrap_or(false);
-    let summary = store.install(pkg, sig_info, should_activate)?;
-    if should_activate {
+    let summary = store.install(pkg, sig_info, activate)?;
+    if activate {
         let _ = store.activate(Some(summary.id.clone()));
         sync_active_source_side_effects();
         return Ok(SourceResolveResult::Imported {
@@ -376,6 +373,25 @@ pub async fn source_resolve_import(
     }
     sync_active_source_side_effects();
     Ok(SourceResolveResult::Imported { summary: Box::new(summary) })
+}
+
+#[tauri::command]
+pub async fn source_resolve_import(
+    input: String,
+    activate: Option<bool>,
+) -> Result<SourceResolveResult, String> {
+    let raw = resolve_raw_input(&input).await?;
+    resolve_import_raw(&raw, activate.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn source_resolve_file_import(
+    app: tauri::AppHandle,
+    id: String,
+    activate: Option<bool>,
+) -> Result<SourceResolveResult, String> {
+    let raw = super::file_import::read_payload_for_import(&app, &id).await?;
+    resolve_import_raw(&raw, activate.unwrap_or(false)).await
 }
 
 #[tauri::command]

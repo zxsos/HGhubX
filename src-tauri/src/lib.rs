@@ -667,6 +667,7 @@ pub fn run() {
             source::commands::source_state,
             source::commands::source_import,
             source::commands::source_resolve_import,
+            source::commands::source_resolve_file_import,
             source::commands::source_import_subscription,
             source::commands::source_probe_subscription,
             source::commands::source_activate,
