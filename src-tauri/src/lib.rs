@@ -340,6 +340,7 @@ pub fn run() {
                 {
                     let _ = ohos_app.register_plugin(ohos_window::WindowBridgePlugin);
                     ohos_haptic::register(&ohos_app);
+                    playback_log::register_ohos_share(&ohos_app);
                     let back_handle = app.handle().clone();
                     ohos_app.on_back_press_intercept(move || {
                         if !OHOS_BACK_INTERCEPT.load(std::sync::atomic::Ordering::Relaxed) {

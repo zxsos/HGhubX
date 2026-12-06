@@ -671,11 +671,16 @@ pub async fn playback_log_reveal_export(
 }
 
 #[cfg(target_env = "ohos")]
+pub(crate) fn register_ohos_share(ohos_app: &openharmony_ability::OpenHarmonyApp) {
+    ohos_share::register(ohos_app);
+}
+
+#[cfg(target_env = "ohos")]
 mod ohos_share {
     use napi_derive_ohos::napi;
     use openharmony_ability::{
         impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
-        BridgePlugin,
+        BridgePlugin, OpenHarmonyApp,
     };
 
     pub struct ShareBridgePlugin;
@@ -686,6 +691,12 @@ mod ohos_share {
         const ID: &'static str = "hghubx.share";
         const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] =
             &[BridgeContextRequirement::Ability];
+    }
+
+    pub fn register(ohos_app: &OpenHarmonyApp) {
+        if matches!(ohos_app.registered_plugin::<ShareBridgePlugin>(), Ok(None)) {
+            let _ = ohos_app.register_plugin(ShareBridgePlugin);
+        }
     }
 
     #[napi(object)]
@@ -726,7 +737,7 @@ mod ohos_share {
                     filename,
                     title,
                 },
-                BridgeCallOptions::default(),
+                BridgeCallOptions::for_user_interaction(),
             )
             .await
             .map_err(|e| e.to_string())
