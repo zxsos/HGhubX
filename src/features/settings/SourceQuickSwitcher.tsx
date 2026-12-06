@@ -94,10 +94,12 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     void load(true);
     window.addEventListener("hg:source-changed", onSourceChanged);
     window.addEventListener("storage", onStorage);
+    window.addEventListener("hg:source-org-changed", refreshOrg);
     return () => {
       loadSeqRef.current += 1;
       window.removeEventListener("hg:source-changed", onSourceChanged);
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("hg:source-org-changed", refreshOrg);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, load]);

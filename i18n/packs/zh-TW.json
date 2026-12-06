@@ -1776,6 +1776,7 @@
     "source.filterBySiteNameOrDomain": "篩選站點名稱或網域",
     "source.filterVideoSources": "篩選影片來源",
     "source.httpsOnly": "僅支援 HTTPS",
+    "source.importIntoGroupHint": "匯入後將自動歸入分組「{0}」",
     "source.importPlaceholder": "貼上影片來源分享連結、JSON 或訂閱網址",
     "source.importSelected": "匯入所選（{0}）",
     "source.inactive": "僅未啟用",

@@ -147,7 +147,7 @@ export default function TvQrSyncModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onSuccess?: () => void;
+  onSuccess?: (importedIds?: string[]) => void;
   /** 扫到订阅清单时交给调用方展示订阅选择器；未提供时提示到「视频源」导入。 */
   onSubscription?: (preview: SubscriptionPreview) => void;
   /** 扫到局域网互联目标（v2 或兼容 v1）时转交统一「局域网互联」处理。 */
@@ -386,7 +386,7 @@ export default function TvQrSyncModal({
           setDoneBanner({ title: msg, badges: [] });
           setStatus("done");
           toast(msg, res.failed.length > 0 ? "info" : "ok");
-          onSuccess?.();
+          onSuccess?.(res.imported.map((s) => s.id));
           window.clearTimeout(autoCloseRef.current);
           autoCloseRef.current = window.setTimeout(() => onClose(), 900);
           return;
@@ -396,7 +396,7 @@ export default function TvQrSyncModal({
         setDoneBanner({ title: tr("common.importedV", summary.name, summary.version), badges: [] });
         setStatus("done");
         toast(tr("common.importedV", summary.name, summary.version), "ok");
-        onSuccess?.();
+        onSuccess?.([summary.id]);
         window.clearTimeout(autoCloseRef.current);
         autoCloseRef.current = window.setTimeout(() => onClose(), 900);
       }

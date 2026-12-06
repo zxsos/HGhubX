@@ -94,6 +94,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const focusedRevisionRef = useRef(-1);
   const labelId = useId();
   const valueId = useId();
   const listboxId = useId();
@@ -167,14 +168,27 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
     );
   }, [close]);
 
+  const revealOptionInList = useCallback((optionEl: HTMLElement | null) => {
+    const list = listRef.current;
+    if (!list || !optionEl) return;
+    const listRect = list.getBoundingClientRect();
+    const optRect = optionEl.getBoundingClientRect();
+    if (optRect.bottom > listRect.bottom) list.scrollTop += optRect.bottom - listRect.bottom;
+    else if (optRect.top < listRect.top) list.scrollTop -= listRect.top - optRect.top;
+  }, []);
+
   useLayoutEffect(() => {
     if (isMobile) return;
     if (!open) {
+      focusedRevisionRef.current = -1;
       setPlacement(previous => (previous.ready ? { ...previous, ready: false } : previous));
       return;
     }
     syncPosition();
-    const onScrollOrResize = () => syncPosition();
+    const onScrollOrResize = (event?: Event) => {
+      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      syncPosition();
+    };
     window.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
     return () => {
@@ -184,10 +198,16 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   }, [open, revision, syncPosition]);
 
   useLayoutEffect(() => {
-    if (isMobile || !open || !activeOptionId) return;
-    const optionEl = document.getElementById(activeOptionId);
-    optionEl?.scrollIntoView({ block: "nearest" });
-  }, [open, activeOptionId]);
+    if (isMobile || !open || !placement.ready) return;
+    if (focusedRevisionRef.current === revision) return;
+    focusedRevisionRef.current = revision;
+    const list = listRef.current;
+    const target = (activeOptionId ? document.getElementById(activeOptionId) : null)
+      ?? list?.querySelector<HTMLButtonElement>('[role="option"]:not(:disabled)')
+      ?? null;
+    revealOptionInList(target);
+    (target ?? list)?.focus({ preventScroll: true });
+  }, [open, placement.ready, revision, activeOptionId, revealOptionInList]);
 
   useEffect(() => {
     if (isMobile || !open) return;
@@ -220,13 +240,6 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
 
   const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
-    if (isMobile) {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        openPicker(true);
-      }
-      return;
-    }
     if (!open) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -234,6 +247,15 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       }
       return;
     }
+    if (!isMobile && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    }
+  };
+
+  const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -241,25 +263,26 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       return;
     }
     if (event.key === "Tab") {
-      close(false);
-      return;
-    }
-    if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (activeValue !== undefined) pick(activeValue);
+      close(true);
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || !enabledOptions.length) return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const items = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? []);
+    if (!items.length) return;
     event.preventDefault();
     setKeyboardNav(true);
-    const currentIndex = enabledOptions.findIndex(option => option.value === activeValue);
-    const last = enabledOptions.length - 1;
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    const last = items.length - 1;
     const nextIndex = event.key === "Home" ? 0
       : event.key === "End" ? last
       : event.key === "ArrowDown" ? Math.min(last, currentIndex + 1)
       : currentIndex < 0 ? last : Math.max(0, currentIndex - 1);
-    const nextOption = enabledOptions[nextIndex];
-    if (nextOption) setFocusedValue(nextOption.value);
+    const nextItem = items[nextIndex];
+    if (nextItem) {
+      revealOptionInList(nextItem);
+      nextItem.focus({ preventScroll: true });
+    }
   };
 
   const mobileBody = (
@@ -298,11 +321,13 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
         aria-haspopup={isMobile ? "dialog" : "listbox"}
         aria-expanded={open}
         aria-controls={!isMobile && open ? listboxId : undefined}
-        aria-activedescendant={!isMobile && open ? activeOptionId : undefined}
         onClick={event => {
+          if (!isMobile && open) {
+            close(true);
+            return;
+          }
           event.currentTarget.focus({ preventScroll: true });
-          if (!isMobile && open) close(false);
-          else openPicker(false);
+          openPicker(false);
         }}
         onKeyDown={onTriggerKeyDown}
       >
@@ -316,6 +341,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
         open && portalHost && createPortal(
           <div
             ref={menuRef}
+            data-overlay-popup=""
             data-side={placement.side}
             className="fixed z-[290] rounded-(--r-md) border border-[var(--ios-edge)] bg-s2 elev-3 overflow-hidden"
             style={menuStyle}
@@ -324,9 +350,11 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
               ref={listRef}
               id={listboxId}
               role="listbox"
+              tabIndex={-1}
               aria-label={label}
               className="source-select-list !p-1.5"
               style={{ maxHeight: placement.maxHeight }}
+              onKeyDown={onListKeyDown}
             >
               {groups.map(group => (
                 <div key={group.label ?? ""} role={group.label ? "group" : "presentation"} aria-label={group.label}>
@@ -342,15 +370,9 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
                         role="option"
                         aria-selected={isSelected}
                         disabled={option.disabled}
-                        tabIndex={-1}
+                        tabIndex={option.value === activeValue ? 0 : -1}
                         className={`source-select-option !min-h-[36px] !py-1.5 !px-2.5 !text-[13.5px] ${isFocused && !isSelected ? "bg-s3 ring-2 ring-inset ring-primary/60" : isFocused ? "ring-2 ring-inset ring-primary/60" : ""}`}
-                        onMouseDown={event => event.preventDefault()}
-                        onMouseEnter={() => {
-                          if (!option.disabled) {
-                            setFocusedValue(option.value);
-                            setKeyboardNav(false);
-                          }
-                        }}
+                        onFocus={() => setFocusedValue(option.value)}
                         onClick={() => pick(option.value)}
                       >
                         <span>{option.label}</span>

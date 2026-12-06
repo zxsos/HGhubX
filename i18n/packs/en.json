@@ -1776,6 +1776,7 @@
     "source.filterBySiteNameOrDomain": "Filter by site name or domain",
     "source.filterVideoSources": "Filter video sources",
     "source.httpsOnly": "HTTPS only",
+    "source.importIntoGroupHint": "Imported sources will be added to group \"{0}\"",
     "source.importPlaceholder": "Paste a source share link, JSON, or subscription URL",
     "source.importSelected": "Import selected ({0})",
     "source.inactive": "Inactive",

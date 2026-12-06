@@ -207,17 +207,22 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
     });
     syncBackground();
     if (topLayer() === layer) focusLayer(layer, true);
+    const inLayerPopup = (node: EventTarget | null) =>
+      node instanceof HTMLElement && layer.element.contains(node) && Boolean(node.closest("[data-overlay-popup]"));
     const onFocus = (event: FocusEvent) => {
       if (topLayer() !== layer) return;
       if (event.target instanceof HTMLElement && panel.contains(event.target)) layer.lastFocus = event.target;
+      else if (inLayerPopup(event.target)) return;
       else focusLayer(layer);
     };
     const onKey = (event: KeyboardEvent) => {
       if (topLayer() !== layer || event.isComposing) return;
       if (event.key === "Escape") {
+        if (layer.element.querySelector("[data-overlay-popup]")) return;
         event.preventDefault(); event.stopImmediatePropagation();
         if (!event.repeat && canDismiss.current) close.current();
       } else if (event.key === "Tab") {
+        if (inLayerPopup(document.activeElement)) return;
         const items = focusable(panel);
         const first = items[0], last = items[items.length - 1];
         if (!first) { event.preventDefault(); panel.focus({ preventScroll: true }); return; }

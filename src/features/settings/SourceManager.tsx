@@ -19,8 +19,9 @@ import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
 import { SourceSelect } from "./SourceSelect";
 import {
-  EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry, readSourceOrganization,
-  SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization, type SourceOrganizationUpdate,
+  assignSourcesToGroup, EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry,
+  readSourceOrganization, SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization,
+  type SourceOrganizationUpdate,
 } from "./sourceOrganization";
 import LanInterconnect from "./LanInterconnect";
 import { useSourceChecks } from "./useSourceChecks";
@@ -200,7 +201,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     };
     refresh();
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    window.addEventListener("hg:source-org-changed", refresh);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("hg:source-org-changed", refresh);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -232,10 +237,23 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     });
   };
 
+  const activeFilter = sourceFilter.startsWith("group-") && !organization.groups.some(group => group.id === sourceFilter)
+    ? "all" : sourceFilter;
+  const selectedGroup = activeFilter.startsWith("group-")
+    ? organization.groups.find(group => group.id === activeFilter) ?? null
+    : null;
+
+  const assignImportedToGroup = (ids: readonly string[], targetGroupId: string | null) => {
+    if (!targetGroupId || !ids.length) return;
+    const err = commitOrganization(prev => assignSourcesToGroup(prev, ids, targetGroupId));
+    if (err) setOrganizationError(err);
+  };
+
   const doImport = async (inputOverride?: string) => {
     const fromOverride = typeof inputOverride === "string";
     const raw = (fromOverride ? inputOverride : draft).trim();
     if (!raw || busy || sourceActionsBusy) return;
+    const targetGroupId = selectedGroup?.id ?? null;
     setBusy(true);
     setError("");
     try {
@@ -256,6 +274,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           setError(failedNote || tr("common.failed"));
           return;
         }
+        assignImportedToGroup(res.imported.map((s) => s.id), targetGroupId);
         if (!fromOverride) setDraft("");
         await load();
         notifySourceChanged();
@@ -268,6 +287,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         );
         return;
       }
+      assignImportedToGroup([res.summary.id], targetGroupId);
       if (!fromOverride) setDraft("");
       await load();
       notifySourceChanged();
@@ -281,6 +301,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
 
   const confirmSubscription = async (items: SubscriptionSiteInput[]) => {
     if (busy || !items.length) return;
+    const targetGroupId = selectedGroup?.id ?? null;
     setBusy(true);
     setError("");
     try {
@@ -297,6 +318,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         setError(failedNote || tr("common.failed"));
         return;
       }
+      assignImportedToGroup(res.imported.map((s) => s.id), targetGroupId);
       setSubscription(null);
       setDraft("");
       await load();
@@ -315,8 +337,6 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     }
   };
 
-  const activeFilter = sourceFilter.startsWith("group-") && !organization.groups.some(group => group.id === sourceFilter)
-    ? "all" : sourceFilter;
   const visibleSources = useMemo(
     () => filterOrganizedSources(state?.sources ?? [], organization, activeFilter, sourceQuery, checks.resultFor),
     [state?.sources, organization, activeFilter, sourceQuery, checks.resultFor],
@@ -623,7 +643,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     if (!embedded || !open || (!openMenu && !organizationView)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
-      if (document.querySelector(".ios-overlay.is-open")) return;
+      if (document.querySelector(".ios-overlay.is-open, [data-overlay-popup]")) return;
       if (panelRootRef.current?.closest("[inert], [hidden]")) return;
       event.preventDefault();
       event.stopPropagation();
@@ -682,8 +702,8 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setOpenMenu({ id, trigger, focusEdge });
   };
 
-  const showFilterSelect = Boolean(state?.sources.length)
-    && (organization.groups.length > 0 || Boolean(sourceQuery.trim()) || activeFilter !== "all");
+  const showFilterSelect = organization.groups.length > 0
+    || (Boolean(state?.sources.length) && (Boolean(sourceQuery.trim()) || activeFilter !== "all"));
   const panelTitle = organizationView?.kind === "groups" ? tr("source.manageGroups") : organizationView?.name ?? tr("nav.sources");
   const closeHeaderPanel = organizationView ? leaveOrganization : onClose;
   const closePanel = !isMobile && openMenu && activeMenuSource ? () => closeMenu(true) : closeHeaderPanel;
@@ -880,6 +900,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         <div className={embedded ? "rounded-(--r-md) bg-s2 border border-[var(--ios-edge)] p-4 space-y-3" : "ios-surface rounded-(--r-md) bg-s2 p-3.5 space-y-2.5"}>
           {subscription ? (
             <>
+              {selectedGroup && (
+                <p className="text-[12px] text-primary font-medium break-words">
+                  {tr("source.importIntoGroupHint", selectedGroup.name)}
+                </p>
+              )}
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
               <Suspense fallback={<div className="flex justify-center py-6"><Loader className="w-5 h-5" /></div>}>
                 <SubscriptionPicker
@@ -902,6 +927,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                   <input ref={fileRef} type="file" accept=".json,.hgsrc,.txt" className="hidden" onChange={(e) => void onFilePick(e.target.files?.[0])} />
                 </div>
               </div>
+              {selectedGroup && (
+                <p className="text-[12px] text-primary font-medium break-words">
+                  {tr("source.importIntoGroupHint", selectedGroup.name)}
+                </p>
+              )}
               <TextArea
                 aria-label={tr("common.importSource")}
                 placeholder={tr("source.importPlaceholder")}
@@ -1370,7 +1400,10 @@ export default function SourceManager({ open, onClose, embedded = false }: {
               setLanTarget(raw);
               setLanOpen(true);
             }}
-            onSuccess={() => { void load(); }}
+            onSuccess={(importedIds) => {
+              if (importedIds?.length) assignImportedToGroup(importedIds, selectedGroup?.id ?? null);
+              void load();
+            }}
             onSubscription={(p) => { setError(""); setSubscription(p); }}
           />
         </Suspense>

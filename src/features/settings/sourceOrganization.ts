@@ -55,6 +55,23 @@ export function updateSourceOrganization(update: SourceOrganizationUpdate): Sour
   localStorage.setItem(STORAGE_KEYS.sourceOrganization, JSON.stringify({
     version: 1, groups: next.groups, entries: Object.fromEntries(next.entries),
   }));
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("hg:source-org-changed"));
+  }
+  return next;
+}
+
+export function assignSourcesToGroup(
+  state: SourceOrganization,
+  ids: readonly string[],
+  groupId: string,
+): SourceOrganization {
+  if (!ids.length || !state.groups.some(group => group.id === groupId)) return state;
+  let next = state;
+  for (const id of ids) {
+    if (!id) continue;
+    next = updateOrganizationEntry(next, id, { groupId });
+  }
   return next;
 }
 
