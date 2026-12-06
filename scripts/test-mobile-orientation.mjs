@@ -29,11 +29,7 @@ function verifyAndroidSplashPatch() {
     mkdirSync(path.join(tmpRoot, "scripts"), { recursive: true });
     cpSync(splashScript, path.join(tmpRoot, "scripts", "patch-android-splash.mjs"));
     const androidHelperDir = path.join(tmpRoot, "src-tauri", "android");
-    mkdirSync(androidHelperDir, { recursive: true });
-    cpSync(
-      path.join(root, "src-tauri", "android", "SourceFileImports.kt"),
-      path.join(androidHelperDir, "SourceFileImports.kt"),
-    );
+    cpSync(path.join(root, "src-tauri", "android"), androidHelperDir, { recursive: true });
     const resValuesDir = path.join(tmpRoot, "src-tauri", "gen", "android", "app", "src", "main", "res", "values");
     const javaDir = path.join(tmpRoot, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", "hghubx", "app");
     mkdirSync(resValuesDir, { recursive: true });
