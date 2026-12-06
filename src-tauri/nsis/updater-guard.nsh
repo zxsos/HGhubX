@@ -1,3 +1,43 @@
+; Native MUI2 presentation & updater guard hooks for HGhubX Windows installer.
+; Included near the top of Tauri's built-in installer.nsi before MUI2 pages.
+
+!define MUI_ABORTWARNING
+!define MUI_UNICON "${__FILEDIR__}\..\icons\icon.ico"
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_HEADERIMAGE_UNBITMAP_STRETCH AspectFitHeight
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_FINISHPAGE_TITLE_3LINES
+!define MUI_WELCOMEPAGE_TITLE "$(hgWelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(hgWelcomeText)"
+!define MUI_FINISHPAGE_TITLE "$(hgFinishTitle)"
+!define MUI_FINISHPAGE_TEXT "$(hgFinishText)"
+!define MUI_CUSTOMFUNCTION_GUIINIT HGhubXOnGuiInit
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.HGhubXOnGuiInit
+
+; Follow the Windows 10/11 system dark theme for the window title bar using built-in dwmapi.
+!macro HGHUBX_APPLY_DWM_THEME
+  ClearErrors
+  ReadRegDWORD $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme"
+  ${IfNot} ${Errors}
+    ${If} $0 = 0
+      System::Call "dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 1, i 4) i .r1"
+      ${If} $1 != 0
+        System::Call "dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 19, *i 1, i 4)"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function HGhubXOnGuiInit
+  !insertmacro HGHUBX_APPLY_DWM_THEME
+FunctionEnd
+
+Function un.HGhubXOnGuiInit
+  !insertmacro HGHUBX_APPLY_DWM_THEME
+FunctionEnd
+
 ; Tauri's passive /UPDATE mode skips its maintenance-page downgrade choice.
 ; Check the actual registered version immediately before it copies any files.
 ; Manual installs and the portable executable continue down their old paths.
@@ -13,7 +53,7 @@ Var HGhubXUpdateOrder
       Pop $HGhubXUpdateOrder
     ${EndIf}
     ${If} $HGhubXUpdateOrder != 1
-      MessageBox MB_ICONSTOP|MB_OK "当前安装版本已变化，请重新打开 HGhubX 后检查更新。" /SD IDOK
+      MessageBox MB_ICONSTOP|MB_OK "$(hgUpdateVersionChanged)" /SD IDOK
       SetErrorLevel 1
       Quit
     ${EndIf}
