@@ -511,6 +511,11 @@ export default defineConfig(({ mode, command }) => {
       target: isTv ? "chrome60" : ["chrome66", "safari14.1"],
       cssTarget: isTv ? "chrome60" : ["chrome66", "safari13"],
       cssCodeSplit: false,
+      // 禁用 Vite 默认的 modulepreload polyfill：iOS/Safari < 17 等不支持原生
+      // <link rel="modulepreload"> 的 WebView 会走 MutationObserver + 无 .catch() 的 fetch()，
+      // 触发生产 CSP connect-src（不含 'self'）拦截并抛出未捕获 TypeError 阻塞冷启动；
+      // 现代引擎保留原生 <link rel="modulepreload">，旧引擎走原生 import()（由 script-src 'self' 放行）。
+      modulePreload: { polyfill: false },
       // legacyCss performs the final minification after compatibility transforms.
       cssMinify: false,
       minify: "esbuild",
