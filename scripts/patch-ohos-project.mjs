@@ -15,6 +15,9 @@
  *      所有窗口操作均 `try/catch` 兜底，兼容 2in1/PC、悬浮窗与分屏模式。
  * - `HapticBridgePlugin`（`hghubx.haptic`）：
  *   经 `@kit.SensorServiceKit` 触发系统触觉反馈，并在 `module.json5` 幂等补齐 `ohos.permission.VIBRATE`。
+ * - `module.json5` 原生库压缩：
+ *   为 `entry_mobile` / `entry_desktop` 统一幂等开启 `"compressNativeLibs": true`，避免 `.so` 以未压缩
+ *   `ZIP_STORED` 形态打入 `.hap` 导致安装包体积翻倍（安装时由系统自动解压，多模块保持一致）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -491,8 +494,32 @@ function ensureVibratePermission(moduleJson5Path) {
   return true;
 }
 
+function ensureCompressNativeLibs(moduleJson5Path) {
+  if (!fs.existsSync(moduleJson5Path)) return false;
+  const raw = fs.readFileSync(moduleJson5Path, "utf8");
+  const existing = /(^[ \t]*(?:["']compressNativeLibs["']|compressNativeLibs)\s*:\s*)(true|false)\b/m.exec(raw);
+  if (existing) {
+    if (existing[2] === "true") return false;
+    const updated = raw.replace(existing[0], `${existing[1]}true`);
+    fs.writeFileSync(moduleJson5Path, updated);
+    return true;
+  }
+  const moduleMatch = /"module"\s*:\s*\{/.exec(raw);
+  if (!moduleMatch) {
+    throw new Error(`[patch-ohos-project] ${moduleJson5Path} 缺少预期的 module 对象`);
+  }
+  const insertAt = moduleMatch.index + moduleMatch[0].length;
+  const after = raw.slice(insertAt);
+  const trimmedAfter = after.replace(/^(?:\s|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)*/, "");
+  const trailingComma = trimmedAfter.startsWith("}") ? "" : ",";
+  const entry = `\n    "compressNativeLibs": true${trailingComma}`;
+  fs.writeFileSync(moduleJson5Path, raw.slice(0, insertAt) + entry + after);
+  return true;
+}
+
 let patchedCount = 0;
 let permissionCount = 0;
+let compressCount = 0;
 for (const entryDir of ["entry_mobile", "entry_desktop"]) {
   const mainDir = path.join(ohosRoot, entryDir, "src", "main");
   const abilityDir = path.join(mainDir, "ets", "entryability");
@@ -504,8 +531,12 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
     registerPluginInEntryAbility(entryAbilityPath, plugin.className, plugin.fileStem);
   }
 
-  if (ensureVibratePermission(path.join(mainDir, "module.json5"))) {
+  const moduleJson5Path = path.join(mainDir, "module.json5");
+  if (ensureVibratePermission(moduleJson5Path)) {
     permissionCount += 1;
+  }
+  if (ensureCompressNativeLibs(moduleJson5Path)) {
+    compressCount += 1;
   }
   patchedCount += 1;
 }
@@ -514,5 +545,5 @@ if (patchedCount === 0) {
   throw new Error("[patch-ohos-project] 未找到任何 EntryAbility.ets，无法注入鸿蒙桥接插件");
 }
 console.log(
-  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin（新增 VIBRATE 权限 ${permissionCount} 处）`,
+  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin（新增 VIBRATE 权限 ${permissionCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
 );
