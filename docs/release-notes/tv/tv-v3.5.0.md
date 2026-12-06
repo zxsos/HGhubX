@@ -18,3 +18,8 @@
 
 ## 致谢
 - 感谢代码贡献者 @zxsos。
+
+## 验证
+- [TV CI #47597115569](https://github.com/zxsos/HGhubX/actions/runs/47597115569)：TV 构建、`test-tv-remote` 与 `test-tv-fixes` 全部通过。
+- [标准版 CI #47597115507](https://github.com/zxsos/HGhubX/actions/runs/47597115507)：共享 Rust 核心、网络媒体与字典校验全部通过。
+- 预检全架构构建 [TV Release #47597130748](https://github.com/zxsos/HGhubX/actions/runs/47597130748) 三 ABI 产物全部通过；已在 Android 实机（`SM_S9110` `arm64.apk`）完成从 `3.4.0` 覆盖升级验证。
