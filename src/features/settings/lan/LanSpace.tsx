@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { tr, trDynamic } from "../../../shared/i18n";
 import type { LanDeviceKind, LanDiscoveredPeer } from "../../../shared/lan/types";
 import { IMore, IRefresh, IScan } from "../../../shared/ui/icons";
@@ -163,6 +163,7 @@ export default function LanSpace(props: LanSpaceProps) {
   } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const glowId = `lan-space-glow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const press = usePressMenu();
 
   useLayoutEffect(() => {
@@ -208,7 +209,7 @@ export default function LanSpace(props: LanSpaceProps) {
         "--lan-node-icon": `${layout.sizes.nodeIcon}px`,
         "--lan-node-width": `${layout.sizes.nodeWidth}px`,
         "--lan-self-icon": `${layout.sizes.selfIcon}px`,
-        "--lan-self-width": `${layout.sizes.selfWidth}px`,
+        "--lan-self-width": `${layout.selfCopyWidth}px`,
       } as CSSProperties}
     >
       <svg
@@ -220,21 +221,20 @@ export default function LanSpace(props: LanSpaceProps) {
         aria-hidden="true"
       >
         <defs>
-          <radialGradient id="lan-space-glow" cx="50%" cy="50%" r="50%">
+          <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
             <stop offset="0%" className="lan-glow-core" />
             <stop offset="100%" className="lan-glow-edge" />
           </radialGradient>
         </defs>
-        <ellipse
+        <circle
           cx={layout.cx}
           cy={layout.cy}
-          rx={layout.inner.rx * 0.82}
-          ry={layout.inner.ry * 0.82}
-          fill="url(#lan-space-glow)"
+          r={Math.round(layout.outerR * 0.88)}
+          fill={`url(#${glowId})`}
           className="lan-glow"
         />
-        <ellipse className="lan-orbit is-outer" cx={layout.cx} cy={layout.cy} rx={layout.outer.rx} ry={layout.outer.ry} />
-        <ellipse className="lan-orbit is-inner" cx={layout.cx} cy={layout.cy} rx={layout.inner.rx} ry={layout.inner.ry} />
+        <circle className="lan-orbit is-outer" cx={layout.cx} cy={layout.cy} r={layout.outerR} />
+        <circle className="lan-orbit is-inner" cx={layout.cx} cy={layout.cy} r={layout.innerR} />
         {layout.nodes.map((node) => {
           const peer = byKey.get(node.key);
           if (!peer || !isConnected(peer)) return null;
@@ -259,10 +259,10 @@ export default function LanSpace(props: LanSpaceProps) {
 
       <div
         className="lan-self"
-        style={{ left: layout.cx - layout.sizes.selfWidth / 2, top: layout.cy - layout.sizes.selfIcon / 2 }}
+        style={{ left: layout.cx - layout.selfCopyWidth / 2, top: layout.cy - layout.sizes.selfIcon / 2 }}
       >
         <span className="lan-self-orb" aria-hidden="true">
-          <LanDeviceKindIcon kind={selfKind} size={layout.sizes.selfIcon > 60 ? 26 : 23} />
+          <LanDeviceKindIcon kind={selfKind} size={layout.sizes.selfIcon >= 58 ? 25 : 22} />
         </span>
         {selfIdentity}
       </div>
@@ -350,7 +350,7 @@ export default function LanSpace(props: LanSpaceProps) {
           disabled={refreshing}
           aria-label={tr("lan.refresh")}
           title={tr("lan.refresh")}
-          className="ios-icon-button lan-space-refresh"
+          className={`ios-icon-button lan-space-refresh${refreshing ? " is-spinning" : ""}`}
         >
           <IRefresh size={15} />
         </Button>

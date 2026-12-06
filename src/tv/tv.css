@@ -1346,7 +1346,7 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
   gap: .6rem;
 }
 
-/* Space stage: this device at the centre, nearby devices on one arc */
+/* Space stage: this device at the centre, nearby devices on true circular radar rings */
 .tv-lan-space {
   flex: 1 1 auto;
   display: flex;
@@ -1356,20 +1356,25 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
   border-radius: var(--tv-radius-lg);
   border: 1px solid rgba(255, 255, 255, .07);
   background-color: #111418;
-  background-image: radial-gradient(ellipse 46% 52% at 50% 60%, rgba(96, 205, 255, .11), rgba(96, 205, 255, 0));
+  background-image: radial-gradient(circle at 50% 50%, rgba(96, 205, 255, .11), rgba(96, 205, 255, 0) 60%);
   overflow: hidden;
 }
 .tv-lan-stage {
   position: relative;
   flex: 1 1 auto;
-  min-height: 12.2rem;
+  min-height: 14.8rem;
+}
+.tv-lan-space.is-empty .tv-lan-stage {
+  min-height: 13rem;
 }
 .tv-lan-orbits {
   position: absolute;
   top: 0;
   left: 0;
+  display: block;
   width: 100%;
   height: 100%;
+  pointer-events: none;
 }
 .tv-lan-orbit {
   fill: none;
@@ -1394,12 +1399,10 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
   0%, 100% { opacity: .5; }
   50% { opacity: 1; }
 }
-.tv-lan-stage .tv-lan-space-empty {
-  position: absolute;
-  top: 16%;
-  left: 10%;
-  right: 10%;
+.tv-lan-space > .tv-lan-space-empty {
+  flex-shrink: 0;
   margin: 0;
+  padding: 0 1.2rem .15rem;
   text-align: center;
   font-size: .74rem;
   line-height: 1.5;
@@ -1437,6 +1440,7 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
   margin: 0;
   padding: 0;
   min-height: 0;
+  max-width: 5.6rem;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1450,11 +1454,13 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
 .tv-lan-space.is-dense .tv-lan-node {
   position: relative;
   flex-shrink: 0;
+  max-width: 7.2rem;
   transform: none;
 }
 .tv-lan-self {
   left: 0;
   top: 0;
+  max-width: 7.4rem;
   transform: translate(-50%, -1.7rem);
   -webkit-transform-origin: 50% 1.7rem;
   transform-origin: 50% 1.7rem;
@@ -1483,6 +1489,7 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
 
 .tv-lan-orb {
   position: relative;
+  flex-shrink: 0;
   width: 2.8rem;
   height: 2.8rem;
   border-radius: 50%;
@@ -1544,6 +1551,7 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
 .tv-lan-node:focus .tv-lan-orb-dot { border-color: var(--tv-focus-bg); }
 
 .tv-lan-node-name {
+  max-width: 100%;
   margin-top: .32rem;
   padding: 0 .3rem;
   border-radius: .35rem;
@@ -1551,6 +1559,8 @@ html[data-app-edition="tv"] .hg-agreement-footer::before {
   font-weight: 600;
   line-height: 1.3;
   color: #e3e7eb;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tv-lan-node-sub {
   margin-top: .04rem;
@@ -2189,7 +2199,7 @@ html[data-oled-guard="on"] .tv-player-controls {
   button:active {
     transform: none;
   }
-  .tv-lan-space.is-empty .tv-lan-orbits { animation: none; }
+  .tv-lan-space.is-empty .tv-lan-orbits { animation: none !important; }
   .tv-lan-node,
   .tv-lan-self,
   .tv-lan-orb { transition: none !important; }

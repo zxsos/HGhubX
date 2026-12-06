@@ -1,15 +1,18 @@
-import type { CSSProperties } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { tr, trDynamic } from "../../shared/i18n";
 import type { LanDeviceKind, LanDiscoveredPeer } from "../../shared/lan/types";
 
-/** Peers that fit on the arc; more than this falls back to one scrolling row. */
+/** Peers that fit on the circular radar arc; more than this falls back to one scrolling row. */
 const ARC_MAX = 4;
-/** Arc geometry in stage percentages (the SVG uses the same coordinate box). */
-const CX = 50;
-const CY = 67;
-const RX = 40;
-const RY = 51;
-const ORBIT_INNER = 0.62;
+
+// Upper-semicircle angle presets (degrees, -90 = straight up) ordered strictly left-to-right
+// so D-pad Left/Right sweeps in visual order and Down always reaches this device at the centre.
+const ARC_ANGLES: Record<number, number[]> = {
+  1: [-90],
+  2: [-140, -40],
+  3: [-156, -90, -24],
+  4: [-172, -118, -62, -8],
+};
 
 export function deviceKindLabel(kind: LanDeviceKind): string {
   if (kind === "phone") return tr("lan.devicePhone");
@@ -45,16 +48,56 @@ export function DeviceGlyph({ kind }: { kind: LanDeviceKind }) {
   );
 }
 
-function arcPoint(t: number, scale = 1): { x: number; y: number } {
-  const x = CX + RX * scale * t;
-  const y = CY - RY * scale * Math.sqrt(Math.max(0, 1 - t * t));
-  return { x, y };
-}
+type StageMetrics = { w: number; h: number; rem: number };
 
-function arcSpread(count: number): number[] {
-  if (count <= 1) return [0];
-  const span = count === 2 ? 0.46 : count === 3 ? 0.78 : 0.86;
-  return Array.from({ length: count }, (_, i) => -span + (2 * span * i) / (count - 1));
+function computeTvCircleLayout(m: StageMetrics, peerCount: number, empty: boolean, dense: boolean) {
+  const { w, h, rem } = m;
+  const selfOrbR = 1.7 * rem;
+  const nodeOrbR = 1.4 * rem;
+  const nodeHalfW = 2.8 * rem;
+  const cx = Math.round(w / 2);
+
+  if (empty) {
+    const cy = Math.round(h * 0.48);
+    const maxRVert = Math.min(cy - Math.ceil(0.45 * rem), h - cy - Math.ceil(0.45 * rem));
+    const maxRHoriz = Math.floor(w / 2 - 0.8 * rem);
+    const outerR = Math.max(
+      Math.round(selfOrbR * 1.75),
+      Math.min(maxRVert, maxRHoriz, Math.round(5.8 * rem)),
+    );
+    const innerR = Math.round(outerR * 0.62);
+    return { cx, cy, outerR, innerR, selfOrbR, nodeOrbR, points: [] as { x: number; y: number }[] };
+  }
+
+  const cy = Math.round(h * 0.53);
+  const topClear = Math.ceil(nodeOrbR + 0.35 * rem);
+  const maxRTop = cy - topClear;
+  const maxRBottom = h - cy - Math.ceil(0.45 * rem);
+  const maxRHoriz = Math.floor(w / 2 - nodeHalfW - 0.35 * rem);
+  const outerR = Math.max(
+    Math.round(selfOrbR * 2.0),
+    Math.min(maxRTop, maxRBottom, maxRHoriz, Math.round(6.1 * rem)),
+  );
+  const innerR = Math.round(outerR * 0.62);
+
+  if (dense || peerCount === 0) {
+    return { cx, cy, outerR, innerR, selfOrbR, nodeOrbR, points: [] as { x: number; y: number }[] };
+  }
+
+  const angles = ARC_ANGLES[peerCount] ?? ARC_ANGLES[4];
+  const minX = Math.ceil(nodeHalfW + 0.3 * rem);
+  const maxX = Math.floor(w - nodeHalfW - 0.3 * rem);
+  const points = angles.map((deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const rawX = cx + outerR * Math.cos(rad);
+    const rawY = cy + outerR * Math.sin(rad);
+    return {
+      x: Math.round(Math.min(maxX, Math.max(minX, rawX))),
+      y: Math.round(Math.max(topClear, rawY)),
+    };
+  });
+
+  return { cx, cy, outerR, innerR, selfOrbR, nodeOrbR, points };
 }
 
 type Props = {
@@ -69,11 +112,66 @@ type Props = {
 };
 
 export default function LanSpace({ peers, offline, selfName, selfIp, isConnected, onPeer, onSelf, busy }: Props) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [metrics, setMetrics] = useState<StageMetrics>({ w: 600, h: 356, rem: 24 });
+
   const dense = peers.length > ARC_MAX;
-  const spread = dense ? [] : arcSpread(peers.length);
   const empty = peers.length === 0;
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const w = Math.floor(el.clientWidth);
+    const h = Math.floor(el.clientHeight);
+    const rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 24;
+    if (w > 0 && h > 0) {
+      setMetrics((prev) => (prev.w === w && prev.h === h && Math.abs(prev.rem - rem) < 0.1 ? prev : { w, h, rem }));
+    }
+  });
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      const rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 24;
+      if (w > 0 && h > 0) {
+        setMetrics((prev) => (prev.w === w && prev.h === h && Math.abs(prev.rem - rem) < 0.1 ? prev : { w, h, rem }));
+      }
+    };
+    window.addEventListener("resize", measure);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro.disconnect();
+    };
+  }, []);
+
+  const geom = computeTvCircleLayout(metrics, peers.length, empty, dense);
   const connectedIndex = dense ? -1 : peers.findIndex(isConnected);
-  const connectedPoint = connectedIndex >= 0 ? arcPoint(spread[connectedIndex]) : null;
+  const connectedPoint = connectedIndex >= 0 ? geom.points[connectedIndex] ?? null : null;
+
+  let linkCoords: { x1: number; y1: number; x2: number; y2: number } | null = null;
+  if (connectedPoint) {
+    const dx = connectedPoint.x - geom.cx;
+    const dy = connectedPoint.y - geom.cy;
+    const len = Math.hypot(dx, dy) || 1;
+    const from = geom.selfOrbR + 6;
+    const to = len - geom.nodeOrbR - 6;
+    if (to > from) {
+      linkCoords = {
+        x1: Math.round(geom.cx + (dx / len) * from),
+        y1: Math.round(geom.cy + (dy / len) * from),
+        x2: Math.round(geom.cx + (dx / len) * to),
+        y2: Math.round(geom.cy + (dy / len) * to),
+      };
+    }
+  }
 
   const nodeStatus = (peer: LanDiscoveredPeer, connected: boolean) => {
     if (connected) return { text: tr("lan.statusConnected"), tone: "is-connected" };
@@ -84,23 +182,27 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
 
   return (
     <div className={`tv-lan-space${empty ? " is-empty" : ""}${dense ? " is-dense" : ""}`}>
-      <div className="tv-lan-stage">
-        <svg className="tv-lan-orbits" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-          <ellipse className="tv-lan-orbit is-outer" cx={CX} cy={CY} rx={RX} ry={RY} vectorEffect="non-scaling-stroke" />
-          <ellipse className="tv-lan-orbit is-inner" cx={CX} cy={CY} rx={RX * ORBIT_INNER} ry={RY * ORBIT_INNER} vectorEffect="non-scaling-stroke" />
-          {connectedPoint && (
+      <div ref={stageRef} className="tv-lan-stage">
+        <svg
+          className="tv-lan-orbits"
+          width={metrics.w}
+          height={metrics.h}
+          viewBox={`0 0 ${metrics.w} ${metrics.h}`}
+          aria-hidden="true"
+          focusable="false"
+        >
+          <circle className="tv-lan-orbit is-outer" cx={geom.cx} cy={geom.cy} r={geom.outerR} />
+          <circle className="tv-lan-orbit is-inner" cx={geom.cx} cy={geom.cy} r={geom.innerR} />
+          {linkCoords && (
             <line
               className="tv-lan-link"
-              x1={connectedPoint.x}
-              y1={connectedPoint.y}
-              x2={CX}
-              y2={CY}
-              vectorEffect="non-scaling-stroke"
+              x1={linkCoords.x1}
+              y1={linkCoords.y1}
+              x2={linkCoords.x2}
+              y2={linkCoords.y2}
             />
           )}
         </svg>
-
-        {empty && <p className="tv-lan-space-empty" role="status">{tr("lan.emptyHint")}</p>}
 
         {!empty && (
           <div
@@ -113,8 +215,8 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
               const key = peerStableKey(peer);
               const connected = isConnected(peer);
               const status = nodeStatus(peer, connected);
-              const point = dense ? null : arcPoint(spread[idx]);
-              const style: CSSProperties | undefined = point ? { left: `${point.x}%`, top: `${point.y}%` } : undefined;
+              const point = dense ? null : geom.points[idx];
+              const style: CSSProperties | undefined = point ? { left: `${point.x}px`, top: `${point.y}px` } : undefined;
               return (
                 <button
                   key={key}
@@ -141,7 +243,7 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
           </div>
         )}
 
-        <div className="tv-lan-self-anchor" style={{ left: `${CX}%`, top: `${CY}%` }} data-tv-region="lan-self">
+        <div className="tv-lan-self-anchor" style={{ left: `${geom.cx}px`, top: `${geom.cy}px` }} data-tv-region="lan-self">
           <button
             type="button"
             className="tv-lan-self"
@@ -162,6 +264,8 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
           </button>
         </div>
       </div>
+
+      {empty && <p className="tv-lan-space-empty" role="status">{tr("lan.emptyHint")}</p>}
 
       {offline.length > 0 && (
         <div className="tv-lan-offline">
