@@ -255,7 +255,10 @@ fn is_playlist_mime(ctype: Option<&str>) -> bool {
 }
 
 fn infer_mime(url: &str, ctype: Option<&str>) -> String {
-    if let Some(value) = ctype.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(value) = ctype
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && HeaderValue::from_str(s).is_ok())
+    {
         return value.to_string();
     }
     let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
@@ -366,14 +369,16 @@ fn is_retryable_error(error: &str) -> bool {
     )
 }
 
-async fn send_range_attempt(
+async fn send_upstream_attempt(
+    method: reqwest::Method,
     raw: &str,
-    range_header: &str,
+    range_header: Option<&str>,
     referer: Option<&str>,
     public_dns: bool,
-    timeout: Duration,
+    timeouts: (Duration, Duration),
 ) -> Result<reqwest::Response, RangeError> {
-    let inner = tokio::time::timeout(timeout, async {
+    let (connect_timeout, body_timeout) = timeouts;
+    let inner = tokio::time::timeout(connect_timeout, async {
         let mut next = network_policy::parse_target(raw).map_err(RangeError::Fatal)?;
         for hop in 0..=5 {
             let (target, http) = client_for_dns(next.as_str(), public_dns)
@@ -386,10 +391,12 @@ async fn send_range_attempt(
                     }
                 })?;
             let mut request = http
-                .get(target.clone())
-                .timeout(timeout)
-                .header(reqwest::header::RANGE, range_header)
+                .request(method.clone(), target.clone())
+                .timeout(body_timeout)
                 .header(reqwest::header::ACCEPT_ENCODING, "identity");
+            if let Some(range) = range_header {
+                request = request.header(reqwest::header::RANGE, range);
+            }
             if let Some(value) = referer {
                 request = request.header(reqwest::header::REFERER, value);
             }
@@ -421,6 +428,24 @@ async fn send_range_attempt(
         Ok(result) => result,
         Err(_) => Err(RangeError::Retryable("NET_TIMEOUT".into())),
     }
+}
+
+async fn send_range_attempt(
+    raw: &str,
+    range_header: &str,
+    referer: Option<&str>,
+    public_dns: bool,
+    timeout: Duration,
+) -> Result<reqwest::Response, RangeError> {
+    send_upstream_attempt(
+        reqwest::Method::GET,
+        raw,
+        Some(range_header),
+        referer,
+        public_dns,
+        (timeout, timeout),
+    )
+    .await
 }
 
 async fn fetch_range_once(
@@ -766,5 +791,692 @@ pub(crate) async fn serve_segment(
             MediaBody::Owned(e.into_bytes()),
             "no-store",
         ),
+    }
+}
+
+/* ───────────── Loopback direct-media streaming passthrough (Linux / iOS) ───────────── */
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+const STREAM_BODY_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+const MAX_UNBOUNDED_STREAM_BYTES: u64 = 512 * 1024 * 1024;
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+pub(crate) struct StreamedSegment {
+    pub(crate) status: StatusCode,
+    pub(crate) mime: String,
+    pub(crate) content_length: Option<u64>,
+    pub(crate) content_range: Option<String>,
+    pub(crate) accept_ranges: bool,
+    first_chunk: Vec<u8>,
+    upstream: Option<reqwest::Response>,
+    resource: Option<String>,
+    started: Option<Instant>,
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+pub(crate) enum StreamDecision {
+    FallbackToBuffered,
+    Buffered(Response<MediaBody>),
+    Stream(StreamedSegment),
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+enum StreamOpenOutcome {
+    Stream(StreamedSegment),
+    FallbackToBuffered,
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn parse_stream_range(raw: &str) -> Option<UpstreamRange> {
+    let spec = raw.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (first, last) = spec.split_once('-')?;
+    if first.is_empty() {
+        let suffix = parse_u64_digits(last)?;
+        if suffix == 0 {
+            return None;
+        }
+        return Some(UpstreamRange {
+            header: format!("bytes=-{suffix}"),
+            starts_at_zero: false,
+        });
+    }
+    let start = parse_u64_digits(first)?;
+    if last.is_empty() {
+        return Some(UpstreamRange {
+            header: format!("bytes={start}-"),
+            starts_at_zero: start == 0,
+        });
+    }
+    let end = parse_u64_digits(last)?;
+    if end < start {
+        return None;
+    }
+    Some(UpstreamRange {
+        header: format!("bytes={start}-{end}"),
+        starts_at_zero: start == 0,
+    })
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn header_content_length(resp: &reqwest::Response) -> Option<u64> {
+    resp.headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| parse_u64_digits(v.trim()))
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn upstream_accepts_ranges(resp: &reqwest::Response) -> bool {
+    !resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+async fn read_first_chunk(
+    resp: &mut reqwest::Response,
+    deadline: Instant,
+) -> Result<Vec<u8>, RangeError> {
+    loop {
+        let budget = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_secs(2));
+        let next = tokio::time::timeout(budget, resp.chunk())
+            .await
+            .map_err(|_| RangeError::Retryable("NET_TIMEOUT".into()))?
+            .map_err(|e| {
+                let text = err_text(&e);
+                if is_retryable_error(&text) {
+                    RangeError::Retryable(text)
+                } else {
+                    RangeError::Fatal(text)
+                }
+            })?;
+        match next {
+            Some(chunk) if chunk.is_empty() => continue,
+            Some(chunk) => return Ok(chunk.to_vec()),
+            None => return Ok(Vec::new()),
+        }
+    }
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+async fn open_stream_once(
+    url: &str,
+    req_range: Option<&UpstreamRange>,
+    head: bool,
+    attempt: u32,
+    public_dns: bool,
+    deadline: Instant,
+) -> Result<StreamOpenOutcome, RangeError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining < Duration::from_secs(2) {
+        return Err(RangeError::Retryable("NET_TIMEOUT".into()));
+    }
+    let attempt_timeout = remaining.min(Duration::from_secs(11));
+    let method = if head {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+    let body_timeout = if head {
+        attempt_timeout
+    } else {
+        STREAM_BODY_TIMEOUT
+    };
+    let range_header = req_range.map(|r| r.header.as_str());
+    let base_origin = base();
+    let initial_target = url::Url::parse(url).ok();
+    let referer = crate::media_referer::initial_referer(&base_origin, initial_target.as_ref());
+    let mut resp = send_upstream_attempt(
+        method.clone(),
+        url,
+        range_header,
+        referer.as_deref(),
+        public_dns,
+        (attempt_timeout, body_timeout),
+    )
+    .await?;
+    if crate::media_referer::can_retry_without_referer(
+        &base_origin,
+        Some(resp.url()),
+        referer.is_some(),
+        resp.status().as_u16(),
+    ) {
+        if crate::playback_log::enabled() {
+            crate::playback_log::record(
+                "network.referer_fallback",
+                json!({"resource": crate::playback_log::resource_id(url), "attempt": attempt}),
+            );
+        }
+        let retry_remaining = deadline.saturating_duration_since(Instant::now());
+        if retry_remaining >= Duration::from_secs(2) {
+            let retry_timeout = retry_remaining.min(Duration::from_secs(11));
+            let retry_body = if head {
+                retry_timeout
+            } else {
+                STREAM_BODY_TIMEOUT
+            };
+            let retry_resp = send_upstream_attempt(
+                method,
+                url,
+                range_header,
+                None,
+                public_dns,
+                (retry_timeout, retry_body),
+            )
+            .await?;
+            if retry_resp.status().is_success() {
+                crate::media_referer::remember_no_referer(&base_origin, initial_target.as_ref());
+                crate::media_referer::remember_no_referer(&base_origin, Some(retry_resp.url()));
+            }
+            resp = retry_resp;
+        }
+    } else if referer.is_none() && resp.status().as_u16() == 403 {
+        crate::media_referer::forget_no_referer(&base_origin, initial_target.as_ref());
+        crate::media_referer::forget_no_referer(&base_origin, Some(resp.url()));
+    }
+
+    let status = resp.status().as_u16();
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    if head {
+        if status == 200 {
+            if is_playlist_mime(ctype.as_deref()) {
+                return Ok(StreamOpenOutcome::FallbackToBuffered);
+            }
+            return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+                status: StatusCode::OK,
+                mime: infer_mime(url, ctype.as_deref()),
+                content_length: header_content_length(&resp),
+                content_range: None,
+                accept_ranges: upstream_accepts_ranges(&resp),
+                first_chunk: Vec::new(),
+                upstream: None,
+                resource: None,
+                started: None,
+            }));
+        }
+        if matches!(status, 400 | 403 | 405 | 501) {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        }
+    }
+
+    if status == 416 {
+        let cr = sanitize_unsatisfiable_range(
+            resp.headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+        );
+        return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+            status: StatusCode::RANGE_NOT_SATISFIABLE,
+            mime: "text/plain".into(),
+            content_length: Some(0),
+            content_range: Some(cr),
+            accept_ranges: true,
+            first_chunk: Vec::new(),
+            upstream: None,
+            resource: None,
+            started: None,
+        }));
+    }
+
+    if status == 206 {
+        if is_playlist_mime(ctype.as_deref()) {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        }
+        let Some(content_range) = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+        else {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        };
+        let Some(expected_len) = parse_content_range_len(&content_range) else {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        };
+        let first_chunk = read_first_chunk(&mut resp, deadline).await?;
+        if req_range.is_some_and(|r| r.starts_at_zero) && looks_like_playlist_prefix(&first_chunk) {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        }
+        if first_chunk.len() as u64 > expected_len {
+            return Err(RangeError::Retryable("upstream range response exceeded content-range".into()));
+        }
+        crate::media_stats::record_rx(first_chunk.len() as u64);
+        return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+            status: StatusCode::PARTIAL_CONTENT,
+            mime: infer_mime(url, ctype.as_deref()),
+            content_length: Some(expected_len),
+            content_range: Some(content_range),
+            accept_ranges: true,
+            first_chunk,
+            upstream: Some(resp),
+            resource: None,
+            started: None,
+        }));
+    }
+
+    if status == 200 {
+        if is_playlist_mime(ctype.as_deref()) || req_range.is_some() {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        }
+        let content_length = header_content_length(&resp).or_else(|| resp.content_length());
+        let accept_ranges = upstream_accepts_ranges(&resp);
+        let first_chunk = read_first_chunk(&mut resp, deadline).await?;
+        if looks_like_playlist_prefix(&first_chunk) {
+            return Ok(StreamOpenOutcome::FallbackToBuffered);
+        }
+        crate::media_stats::record_rx(first_chunk.len() as u64);
+        return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+            status: StatusCode::OK,
+            mime: infer_mime(url, ctype.as_deref()),
+            content_length,
+            content_range: None,
+            accept_ranges,
+            first_chunk,
+            upstream: Some(resp),
+            resource: None,
+            started: None,
+        }));
+    }
+
+    let msg = format!("HTTP {}", resp.status());
+    if is_retryable_status(status) {
+        Err(RangeError::Retryable(msg))
+    } else {
+        Err(RangeError::Fatal(msg))
+    }
+}
+
+/// Open an uncached direct-media `/seg` upstream stream for loopback HTTP servers
+/// (`linux_http`, `ios_media_http`) without buffering entire MP4 files in memory.
+/// Cached assets, HLS playlists, tracked HLS segments, and preheat requests fall back
+/// to the standard buffered/cached `media::handle_body` pipeline untouched.
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+pub(crate) async fn open_stream_segment(
+    query: &str,
+    range: Option<&str>,
+    head: bool,
+) -> StreamDecision {
+    let target = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("u="))
+        .map(|raw| percent_encoding::percent_decode_str(raw).decode_utf8_lossy().into_owned())
+        .unwrap_or_default();
+    if target.is_empty() || query.split('&').any(|kv| kv == "preheat=1") {
+        return StreamDecision::FallbackToBuffered;
+    }
+    if get_cached_segment(&target).is_some()
+        || looks_like_playlist_url(&target)
+        || crate::media_prefetch::is_tracked_segment(&target)
+    {
+        return StreamDecision::FallbackToBuffered;
+    }
+
+    let req_range = if head {
+        None
+    } else {
+        range.and_then(parse_stream_range)
+    };
+    let started = crate::playback_log::enabled().then(Instant::now);
+    let resource = started.map(|_| crate::playback_log::resource_id(&target));
+
+    let parsed = url::Url::parse(&target).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .unwrap_or("")
+        .to_string();
+    let public_dns = AtomicBool::new(prefers_public_dns(&host));
+    let deadline = Instant::now() + Duration::from_secs(WALL_DEADLINE_SECS);
+
+    let mut last_err = String::from("network error");
+    for attempt in 0u32..3 {
+        let using_public_dns = public_dns.load(Ordering::Relaxed);
+        match open_stream_once(
+            &target,
+            req_range.as_ref(),
+            head,
+            attempt + 1,
+            using_public_dns,
+            deadline,
+        )
+        .await
+        {
+            Ok(StreamOpenOutcome::Stream(mut seg)) => {
+                if using_public_dns {
+                    mark_public_dns(&host, true);
+                }
+                if let Some(res_id) = resource.as_deref().filter(|_| crate::playback_log::enabled()) {
+                    crate::playback_log::record(
+                        "proxy.begin",
+                        json!({"route": "segment_or_key", "resource": res_id, "streamed": true}),
+                    );
+                }
+                seg.resource = resource;
+                seg.started = started;
+                return StreamDecision::Stream(seg);
+            }
+            Ok(StreamOpenOutcome::FallbackToBuffered) => {
+                if using_public_dns {
+                    mark_public_dns(&host, true);
+                }
+                return StreamDecision::FallbackToBuffered;
+            }
+            Err(err) => {
+                let text = err.text().to_string();
+                if using_public_dns {
+                    mark_public_dns(&host, false);
+                } else if parsed
+                    .as_ref()
+                    .is_some_and(|t| crate::media_dns::eligible(t, &text))
+                {
+                    public_dns.store(true, Ordering::Relaxed);
+                }
+                if crate::playback_log::enabled() {
+                    crate::playback_log::record(
+                        "media_range.attempt_failed",
+                        json!({
+                            "resource": crate::playback_log::resource_id(&target),
+                            "attempt": attempt + 1,
+                            "error_kind": crate::playback_log::error_kind(&text),
+                        }),
+                    );
+                }
+                last_err = text;
+                if matches!(err, RangeError::Fatal(_)) {
+                    break;
+                }
+                heal_client(&last_err);
+                if attempt + 1 < 3 {
+                    tokio::time::sleep(Duration::from_millis(350 * (attempt as u64 + 1))).await;
+                }
+            }
+        }
+    }
+
+    let status = proxy_err_status(&last_err);
+    if let Some((started, res_id)) = started
+        .zip(resource)
+        .filter(|_| crate::playback_log::enabled())
+    {
+        crate::playback_log::record(
+            "proxy.begin",
+            json!({"route": "segment_or_key", "resource": res_id, "streamed": true}),
+        );
+        crate::playback_log::record(
+            "proxy.end",
+            json!({
+                "route": "segment_or_key",
+                "resource": res_id,
+                "status": status,
+                "bytes": last_err.len(),
+                "content_type": "text/plain",
+                "content_range": null,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "streamed": true,
+            }),
+        );
+    }
+    StreamDecision::Buffered(respond_body(
+        status,
+        "text/plain",
+        MediaBody::Owned(last_err.into_bytes()),
+        "no-store",
+    ))
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn is_client_disconnect(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn record_stream_end(segment: &StreamedSegment, bytes: u64) {
+    if let Some((started, res_id)) = segment
+        .started
+        .zip(segment.resource.as_deref())
+        .filter(|_| crate::playback_log::enabled())
+    {
+        crate::playback_log::record(
+            "proxy.end",
+            json!({
+                "route": "segment_or_key",
+                "resource": res_id,
+                "status": segment.status.as_u16(),
+                "bytes": bytes,
+                "content_type": segment.mime,
+                "content_range": segment.content_range,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "streamed": true,
+            }),
+        );
+    }
+}
+
+/// Write an HTTP/1.1 response header block and stream body chunks directly to a loopback
+/// `TcpStream`. Returns `Ok(true)` only when the stream completed with exact framing and
+/// the connection may safely stay open for HTTP/1.1 keep-alive.
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+pub(crate) async fn pump_stream_segment(
+    stream: &mut tokio::net::TcpStream,
+    head_bytes: &[u8],
+    mut segment: StreamedSegment,
+    head: bool,
+    keep_alive: bool,
+) -> std::io::Result<bool> {
+    use tokio::io::AsyncWriteExt as _;
+
+    match tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(head_bytes)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) if is_client_disconnect(&err) => {
+            record_stream_end(&segment, 0);
+            return Ok(false);
+        }
+        Ok(Err(err)) => {
+            record_stream_end(&segment, 0);
+            return Err(err);
+        }
+        Err(_) => {
+            record_stream_end(&segment, 0);
+            let _ = stream.shutdown().await;
+            return Ok(false);
+        }
+    }
+
+    let no_body = head
+        || segment.status == StatusCode::NO_CONTENT
+        || segment.status == StatusCode::RANGE_NOT_SATISFIABLE;
+    if no_body {
+        record_stream_end(&segment, 0);
+        if keep_alive {
+            stream.flush().await?;
+            return Ok(true);
+        }
+        let _ = stream.shutdown().await;
+        return Ok(false);
+    }
+
+    let expected = segment.content_length;
+    let mut written: u64 = 0;
+    let mut truncated = false;
+    let mut errored = false;
+
+    if !segment.first_chunk.is_empty() {
+        let mut slice = segment.first_chunk.as_slice();
+        if let Some(limit) = expected.filter(|&limit| slice.len() as u64 > limit) {
+            slice = &slice[..limit as usize];
+            truncated = true;
+        }
+        match tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(slice)).await {
+            Ok(Ok(())) => written = written.saturating_add(slice.len() as u64),
+            Ok(Err(err)) if is_client_disconnect(&err) => {
+                record_stream_end(&segment, written);
+                return Ok(false);
+            }
+            Ok(Err(err)) => {
+                record_stream_end(&segment, written);
+                return Err(err);
+            }
+            Err(_) => {
+                record_stream_end(&segment, written);
+                let _ = stream.shutdown().await;
+                return Ok(false);
+            }
+        }
+    }
+
+    if let Some(mut upstream) = (!truncated && expected.is_none_or(|limit| written < limit))
+        .then(|| segment.upstream.take())
+        .flatten()
+    {
+        loop {
+            let next = match tokio::time::timeout(STREAM_CHUNK_TIMEOUT, upstream.chunk()).await {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(_)) | Err(_) => {
+                    errored = true;
+                    break;
+                }
+            };
+            let Some(chunk) = next else {
+                break;
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            crate::media_stats::record_rx(chunk.len() as u64);
+            let mut slice = chunk.as_ref();
+            if let Some(limit) = expected {
+                let rem = limit.saturating_sub(written);
+                if rem == 0 {
+                    truncated = true;
+                    break;
+                }
+                if slice.len() as u64 > rem {
+                    slice = &slice[..rem as usize];
+                    truncated = true;
+                }
+            } else if written.saturating_add(slice.len() as u64) > MAX_UNBOUNDED_STREAM_BYTES {
+                truncated = true;
+                break;
+            }
+            match tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(slice)).await {
+                Ok(Ok(())) => {
+                    written = written.saturating_add(slice.len() as u64);
+                    if truncated || expected.is_some_and(|limit| written >= limit) {
+                        break;
+                    }
+                }
+                Ok(Err(err)) if is_client_disconnect(&err) => {
+                    record_stream_end(&segment, written);
+                    return Ok(false);
+                }
+                Ok(Err(err)) => {
+                    record_stream_end(&segment, written);
+                    return Err(err);
+                }
+                Err(_) => {
+                    record_stream_end(&segment, written);
+                    let _ = stream.shutdown().await;
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
+    record_stream_end(&segment, written);
+    let complete = expected.is_none_or(|limit| written == limit);
+    let can_keep_alive = keep_alive && expected.is_some() && complete && !errored && !truncated;
+    if can_keep_alive {
+        stream.flush().await?;
+        Ok(true)
+    } else {
+        let _ = stream.shutdown().await;
+        Ok(false)
     }
 }

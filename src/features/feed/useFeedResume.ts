@@ -158,6 +158,7 @@ export function useFeedResume({
 
   /* 观看进度：onTime 里节流写回 store，卸载时再兜一次 */
   const liveRef = useRef({ id: 0, ep: 1, dur: 0, t: 0, permissionKey: "", accountScope: "" });
+  const playDurationRef = useRef<{ key: string; dur: number }>({ key: "", dur: 0 });
   const historyWriter = useRef(addHistory);
   const lastSaveRef = useRef(0);
   const progressScope = useRef(accountScope);
@@ -168,6 +169,7 @@ export function useFeedResume({
     refs.current.resume = null;
     refs.current.pendingToast = null;
     lastSaveRef.current = 0;
+    playDurationRef.current = { key: "", dur: 0 };
     liveRef.current = { id: 0, ep: 1, dur: 0, t: 0, permissionKey: "", accountScope };
     setEpState((prev) => (prev.scope === accountScope ? prev : { scope: accountScope, map: {} }));
   }, [accountScope, refs, setEpState]);
@@ -245,8 +247,24 @@ export function useFeedResume({
   const isCurrentPlayback = () => playGuard.current.allowed && playGuard.current.id === curId
     && playGuard.current.permissionKey === permissionKey && playGuard.current.playKey === playKey;
 
-  const recordPlayStart = (id: number, ep: number) => {
-    if (kind !== "video" || wouldClobberEpisode(id, ep)) return;
+  const resolveFallbackDuration = (): number => {
+    if (kind !== "video" || curId === undefined) return 0;
+    const fromPlay = playDurationRef.current.key === playKey ? playDurationRef.current.dur : 0;
+    if (fromPlay > 0) return fromPlay;
+    const epDur = detail?.episodes?.find((item) => item.ep_num === curEp)?.duration ?? 0;
+    if (Number.isFinite(epDur) && epDur > 0) return epDur;
+    if ((detail?.episodes?.length ?? 0) <= 1 && detail?.duration && Number.isFinite(detail.duration) && detail.duration > 0) {
+      return detail.duration;
+    }
+    return 0;
+  };
+
+  const recordPlayStart = (id: number, ep: number, metaDuration?: number) => {
+    if (kind !== "video") return;
+    if (metaDuration && Number.isFinite(metaDuration) && metaDuration > 0) {
+      playDurationRef.current = { key: `${accountScope}:${id}:${ep}`, dur: metaDuration };
+    }
+    if (wouldClobberEpisode(id, ep)) return;
     addHistory(id, ep);
   };
 
@@ -254,19 +272,27 @@ export function useFeedResume({
     if (!isCurrentPlayback() || curId === undefined) return;
     // Keep the writer from this observation; a later clear must invalidate old cleanup data.
     if (active) historyWriter.current = addHistory;
+    let effectiveDur = duration;
+    if (effectiveDur <= 0) {
+      const fallback = resolveFallbackDuration();
+      if (fallback > 0) {
+        effectiveDur = fallback;
+        setDuration(fallback);
+      }
+    }
     const pendingResume = refs.current.resume;
     if (pendingResume && pendingResume.scope === accountScope && pendingResume.key === `${curId}:${curEp}`) {
       playbackClock.publish(t);
       return;
     }
-    liveRef.current = { id: curId, ep: curEp, dur: duration, t, permissionKey, accountScope };
+    liveRef.current = { id: curId, ep: curEp, dur: effectiveDur, t, permissionKey, accountScope };
     playbackClock.publish(t);
     const now = Date.now();
-    if (duration > 0 && now - lastSaveRef.current > 5000) {
+    if (effectiveDur > 0 && now - lastSaveRef.current > 5000) {
       lastSaveRef.current = now;
       if (kind === "video" && active && !wouldClobberEpisode(curId, curEp)) {
         addBoundedSet(refs.current.resolvedItems, `${accountScope}:${curId}`);
-        addHistory(curId, curEp, t, duration);
+        addHistory(curId, curEp, t, effectiveDur);
       }
     }
   };
@@ -274,27 +300,33 @@ export function useFeedResume({
   /* 拿到时长后再续播（history_resume 优先于 skipIntroSecs），且不跳到片尾 */
   const onDurationTick = (d: number) => {
     if (!isCurrentPlayback() || curId === undefined) return;
-    setDuration(d);
+    const el = videoRef.current?.el();
+    const fallback = resolveFallbackDuration();
+    const mediaDur = Number.isFinite(d) && d > 0 ? d : 0;
+    // If native GStreamer reports 0 at loadedmetadata or lags duration behind currentTime,
+    // use source/episode metadata duration until the real container duration catches up.
+    const lagging = mediaDur > 0 && fallback > mediaDur && el != null && mediaDur < el.currentTime - 0.5;
+    const resolved = mediaDur > 0 && !lagging ? mediaDur : fallback;
+    setDuration(resolved);
     const keepT = historyWriter.current === addHistory && liveRef.current.id === curId
       && liveRef.current.ep === curEp && liveRef.current.accountScope === accountScope
       ? liveRef.current.t : 0;
-    liveRef.current = { id: curId, ep: curEp, dur: d, t: keepT, permissionKey, accountScope };
+    liveRef.current = { id: curId, ep: curEp, dur: resolved, t: keepT, permissionKey, accountScope };
     const r = refs.current.resume;
     if (r && r.scope === accountScope && r.key === `${curId}:${curEp}`) {
       refs.current.resume = null;
-      const el = videoRef.current?.el();
-      if (r.t > 1 && (!d || r.t < d - 3)) {
-        const clamped = d > 0 ? Math.min(d - 0.15, r.t) : r.t;
+      if (r.t > 1 && (!resolved || r.t < resolved - 3)) {
+        const clamped = resolved > 0 ? Math.min(resolved - 0.15, r.t) : r.t;
         lastSaveRef.current = Date.now();
         if (el && Math.abs(el.currentTime - clamped) <= 0.75) {
-          liveRef.current = { id: curId, ep: curEp, dur: d, t: el.currentTime, permissionKey, accountScope };
+          liveRef.current = { id: curId, ep: curEp, dur: resolved, t: el.currentTime, permissionKey, accountScope };
           playbackClock.publish(el.currentTime);
         } else {
-          liveRef.current = { id: curId, ep: curEp, dur: d, t: r.t, permissionKey, accountScope };
+          liveRef.current = { id: curId, ep: curEp, dur: resolved, t: r.t, permissionKey, accountScope };
           videoRef.current?.seek(r.t, "history_resume");
           playbackClock.publish(r.t);
         }
-      } else if (d > 0 && r.t >= d - 3 && el && el.currentTime > 3) {
+      } else if (resolved > 0 && r.t >= resolved - 3 && el && el.currentTime > 3) {
         videoRef.current?.seek(0, "history_resume_fallback");
         playbackClock.publish(0);
       }

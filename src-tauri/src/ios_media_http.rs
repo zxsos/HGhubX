@@ -266,6 +266,65 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
             }
         };
         let keep_alive = request.keep_alive && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
+        if matches!(handler, Handler::Media) && request.path == "/seg" {
+            match crate::media_range::open_stream_segment(
+                &request.query,
+                request.range.as_deref(),
+                request.head,
+            )
+            .await
+            {
+                crate::media_range::StreamDecision::Stream(segment) => {
+                    let effective_keep_alive = keep_alive
+                        && (request.head
+                            || segment.content_length.is_some()
+                            || segment.status == StatusCode::NO_CONTENT);
+                    let head_text = format_stream_head(
+                        &segment,
+                        request.origin.as_deref(),
+                        effective_keep_alive,
+                    );
+                    let keep = crate::media_range::pump_stream_segment(
+                        &mut stream,
+                        head_text.as_bytes(),
+                        segment,
+                        request.head,
+                        effective_keep_alive,
+                    )
+                    .await?;
+                    if !keep {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                crate::media_range::StreamDecision::Buffered(response) => {
+                    let write_res = tokio::time::timeout(
+                        REQUEST_TIMEOUT,
+                        write_response(
+                            &mut stream,
+                            request.head,
+                            request.origin.as_deref(),
+                            response,
+                            keep_alive,
+                        ),
+                    )
+                    .await;
+                    match write_res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => return Err(err),
+                        Err(_) => {
+                            let _ = stream.shutdown().await;
+                            return Ok(());
+                        }
+                    }
+                    if !keep_alive {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                crate::media_range::StreamDecision::FallbackToBuffered => {}
+            }
+        }
         let write_res = tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = handler.response(&request, &endpoint.origin).await;
             write_response(&mut stream, request.head, request.origin.as_deref(), response, keep_alive).await
@@ -284,6 +343,47 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
         }
     }
     stream.shutdown().await
+}
+
+fn format_stream_head(
+    segment: &crate::media_range::StreamedSegment,
+    origin: Option<&str>,
+    keep_alive: bool,
+) -> String {
+    use std::fmt::Write as _;
+
+    let no_body = segment.status == StatusCode::NO_CONTENT;
+    let mut headers = String::with_capacity(320);
+    let _ = write!(
+        headers,
+        "HTTP/1.1 {} {}\r\n",
+        segment.status.as_u16(),
+        segment.status.canonical_reason().unwrap_or("Response")
+    );
+    if let Some(len) = (!no_body).then_some(segment.content_length).flatten() {
+        let _ = write!(headers, "Content-Length: {len}\r\n");
+    }
+    if keep_alive {
+        headers.push_str("Connection: keep-alive\r\nKeep-Alive: timeout=20\r\nCache-Control: no-store\r\n");
+    } else {
+        headers.push_str("Connection: close\r\nCache-Control: no-store\r\n");
+    }
+    let _ = write!(headers, "content-type: {}\r\n", segment.mime);
+    headers.push_str("access-control-expose-headers: Content-Length, Content-Type, Accept-Ranges, Content-Range\r\n");
+    headers.push_str("x-content-type-options: nosniff\r\n");
+    if segment.accept_ranges {
+        headers.push_str("accept-ranges: bytes\r\n");
+    }
+    if let Some(ref cr) = segment.content_range {
+        let _ = write!(headers, "content-range: {cr}\r\n");
+    }
+    if let Some(origin) = origin {
+        headers.push_str("Access-Control-Allow-Origin: ");
+        headers.push_str(origin);
+        headers.push_str("\r\nVary: Origin\r\n");
+    }
+    headers.push_str("\r\n");
+    headers
 }
 
 async fn write_response(

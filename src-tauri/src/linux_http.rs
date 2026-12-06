@@ -244,7 +244,36 @@ async fn serve(mut stream: TcpStream) -> std::io::Result<()> {
                 conn_keep_alive && !conn_close
             };
 
-        let response = crate::media::handle_body(path, query, ORIGIN, range).await;
+        let response = if path == "/seg" {
+            match crate::media_range::open_stream_segment(query, range, method == "HEAD").await {
+                crate::media_range::StreamDecision::Stream(segment) => {
+                    let is_head = method == "HEAD";
+                    let effective_keep_alive = keep_alive
+                        && (is_head
+                            || segment.content_length.is_some()
+                            || segment.status == tauri::http::StatusCode::NO_CONTENT);
+                    let head_text = format_stream_head(&segment, effective_keep_alive);
+                    let keep = crate::media_range::pump_stream_segment(
+                        &mut stream,
+                        head_text.as_bytes(),
+                        segment,
+                        is_head,
+                        effective_keep_alive,
+                    )
+                    .await?;
+                    if !keep {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                crate::media_range::StreamDecision::Buffered(resp) => resp,
+                crate::media_range::StreamDecision::FallbackToBuffered => {
+                    crate::media::handle_body(path, query, ORIGIN, range).await
+                }
+            }
+        } else {
+            crate::media::handle_body(path, query, ORIGIN, range).await
+        };
         let (parts, body) = response.into_parts();
         match tokio::time::timeout(
             IO_TIMEOUT,
@@ -268,6 +297,42 @@ async fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     }
     let _ = stream.shutdown().await;
     Ok(())
+}
+
+fn format_stream_head(
+    segment: &crate::media_range::StreamedSegment,
+    keep_alive: bool,
+) -> String {
+    use std::fmt::Write as _;
+
+    let no_body = segment.status == tauri::http::StatusCode::NO_CONTENT;
+    let mut head = String::with_capacity(320);
+    let _ = write!(
+        head,
+        "HTTP/1.1 {} {}\r\n",
+        segment.status.as_u16(),
+        segment.status.canonical_reason().unwrap_or("OK")
+    );
+    if let Some(len) = (!no_body).then_some(segment.content_length).flatten() {
+        let _ = write!(head, "Content-Length: {len}\r\n");
+    }
+    let _ = write!(head, "content-type: {}\r\n", segment.mime);
+    head.push_str("access-control-expose-headers: Content-Length, Content-Type, Accept-Ranges, Content-Range\r\n");
+    head.push_str("x-content-type-options: nosniff\r\n");
+    head.push_str("cache-control: no-store\r\n");
+    if segment.accept_ranges {
+        head.push_str("accept-ranges: bytes\r\n");
+    }
+    if let Some(ref cr) = segment.content_range {
+        let _ = write!(head, "content-range: {cr}\r\n");
+    }
+    head.push_str("Access-Control-Allow-Origin: *\r\n");
+    if keep_alive {
+        head.push_str("Connection: keep-alive\r\nKeep-Alive: timeout=20\r\n\r\n");
+    } else {
+        head.push_str("Connection: close\r\n\r\n");
+    }
+    head
 }
 
 fn format_response_head(

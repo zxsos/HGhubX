@@ -193,6 +193,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const reportedSizeRef = useRef({ key: "", w: 0, h: 0 });
+  const reportedDurationRef = useRef(0);
   const measurementRef = useRef({ key: measurementKey, onSize });
   measurementRef.current = { key: measurementKey, onSize };
   const [ready, setReady] = useState(false);
@@ -303,8 +304,9 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     seek: (t: number, source = "handle") => {
       const v = videoRef.current;
       if (!v || !Number.isFinite(t)) return;
-      // iOS 上直接赋到 duration 会卡在 ended 态，夹到结尾前 0.15s
-      const dur = v.duration && Number.isFinite(v.duration) ? v.duration : 0;
+      // iOS 上直接赋到 duration 会卡在 ended 态，夹到结尾前 0.15s；若引擎暂报滞后于 currentTime 的伪时长则不误截断正向跳转
+      const rawDur = v.duration && Number.isFinite(v.duration) ? v.duration : 0;
+      const dur = rawDur > 0 && rawDur >= v.currentTime - 0.5 ? rawDur : 0;
       const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, t)) : Math.max(0, t);
       if (dur > 0 && target <= dur - 0.3) nearEndFiredRef.current = false;
       // Explicit seeks (history resume or manual scrub) take priority over automatic intro skip;
@@ -355,6 +357,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     attachedSource.current = null;
     setReady(false);
     reportedSizeRef.current = { key: "", w: 0, h: 0 };
+    reportedDurationRef.current = 0;
     nearEndFiredRef.current = false;
     introHandledSrcRef.current = "";
     outroHandledSrcRef.current = "";
@@ -635,6 +638,20 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     return () => window.clearTimeout(timer);
   }, [outroCountdown, active]);
 
+  const reportDuration = (v: HTMLVideoElement | null, emitZero = false) => {
+    if (!v || v !== videoRef.current || attachedSource.current !== latestSource.current) return;
+    const raw = v.duration;
+    const d = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    if (d <= 0) {
+      if (emitZero && reportedDurationRef.current === 0) onDuration?.(0);
+      return;
+    }
+    if (reportedDurationRef.current > 0 && Math.abs(d - reportedDurationRef.current) < 0.25) return;
+    reportedDurationRef.current = d;
+    onDuration?.(d);
+    maybeSkipIntro(v);
+  };
+
   const showAmbientGlow = ambientGlow && fit !== "cover" && isAmbientGlowSupported();
   const outroPortalHost = outroCountdown !== null && outroCountdown > 0 && active
     ? (hostRef.current?.closest(".player-root") as HTMLElement | null)
@@ -671,12 +688,14 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           const v = e.target as HTMLVideoElement;
           setReady(true);
           reapply(v);
+          reportDuration(v);
           maybeSkipIntro(v);
           reportSize(v);
         }}
         onTimeUpdate={(e) => {
           const v = e.target as HTMLVideoElement;
           reportSize(v);
+          reportDuration(v);
           onTime?.(v.currentTime);
           const d = v.duration;
           const { intro, outro, mode } = skipPrefsRef.current;
@@ -685,7 +704,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
             && !(typeof document !== "undefined" && document.hidden)
             && !isNativePipActive()
             && d && Number.isFinite(d) && d > intro + outro + 15
-            && v.currentTime >= d - outro
+            && v.currentTime >= d - outro && v.currentTime <= d + 0.5
             && outroHandledSrcRef.current !== latestSource.current
             && !nearEndFiredRef.current
           ) {
@@ -693,8 +712,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
             setOutroCountdown(OUTRO_COUNTDOWN_SECS);
             return;
           }
-          // iOS 有时不触发 ended：靠近片尾自己补一次，保证自动连播（暂停态拖动不触发切集）
-          if (!v.paused && activity.isActive() && d && Number.isFinite(d) && v.currentTime > d - 0.3 && !nearEndFiredRef.current) {
+          // iOS 有时不触发 ended：靠近片尾自己补一次，保证自动连播（暂停态拖动不触发切集；排除滞后于 currentTime 的伪时长）
+          if (!v.paused && activity.isActive() && d && Number.isFinite(d) && v.currentTime > d - 0.3 && v.currentTime <= d + 0.5 && !nearEndFiredRef.current) {
             nearEndFiredRef.current = true;
             onEnded?.();
           }
@@ -702,16 +721,20 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onLoadedMetadata={(e) => {
           const v = e.target as HTMLVideoElement;
           reapply(v);
-          onDuration?.(v.duration || 0);
+          reportDuration(v, true);
           maybeSkipIntro(v);
           reportSize(v);
         }}
+        onDurationChange={(e) => reportDuration(e.target as HTMLVideoElement)}
+        onCanPlay={(e) => reportDuration(e.target as HTMLVideoElement)}
         onPlay={() => { if (activity.isActive()) { onPlay?.(); onPlaying?.(); } }}
         onPause={() => { setOutroCountdown(null); onPause?.(); }}
         onWaiting={() => onWaiting?.()}
         onSeeked={() => { setOutroCountdown(null); onSeeked?.(); }}
         onPlaying={(e) => {
-          reportSize(e.target as HTMLVideoElement);
+          const v = e.target as HTMLVideoElement;
+          reportDuration(v);
+          reportSize(v);
           if (activity.isActive()) onPlaying?.();
         }}
         onEnded={() => { if (activity.isActive()) onEnded?.(); }}

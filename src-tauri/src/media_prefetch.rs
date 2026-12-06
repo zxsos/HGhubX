@@ -201,6 +201,20 @@ pub(crate) fn on_segment_access(url: &str) {
     schedule_urls(next_urls, epoch);
 }
 
+/// Return whether `url` belongs to an active HLS playlist indexed by lookahead prefetch.
+/// Tracked HLS segments stay on the cached/coalesced path instead of direct streaming.
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+pub(crate) fn is_tracked_segment(url: &str) -> bool {
+    INDEX
+        .lock()
+        .map(|idx| idx.by_segment.contains_key(url))
+        .unwrap_or(false)
+}
+
 /// Discard tracked playlists and cancel queued background prefetches on cache clear.
 pub(crate) fn clear() {
     EPOCH.fetch_add(1, Ordering::AcqRel);

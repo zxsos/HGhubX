@@ -141,7 +141,8 @@ export default function Player({
     const handle = surfaceRef.current;
     const video = videoRef.current;
     if (!handle || !video || !handle.isActive()) return;
-    const dur = video.duration && Number.isFinite(video.duration) ? video.duration : 0;
+    const rawDur = video.duration && Number.isFinite(video.duration) ? video.duration : 0;
+    const dur = rawDur > 0 && rawDur >= video.currentTime - 0.5 ? rawDur : 0;
     const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, rawTarget)) : Math.max(0, rawTarget);
     if (Math.abs(video.currentTime - target) > 0.01) enterWaiting(false);
     handle.seek(target, `legacy_${input}`);

@@ -48,11 +48,11 @@
   [`segment.rs`](../../src-tauri/src/media/segment.rs) 的 `load_segment()`、`load_segment_raw()`；
   [`response.rs`](../../src-tauri/src/media/response.rs) 的 `respond()`、`apply_byte_range()`、
   `segment_response()`；
-  直通媒体分段透传与零拷贝缓存切片：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `MediaBody`、`respond_body()`、`serve_cached_body()`、`serve_segment()`；
+  直通媒体分段透传、回环流式转发与零拷贝缓存切片：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `MediaBody`、`respond_body()`、`serve_cached_body()`、`serve_segment()`、`open_stream_segment()`、`pump_stream_segment()`；
   内存缓存 O(1) LRU 淘汰：[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的 `LruCache`（双向链表槽位数组）；
   跨源媒体 Referer 回退：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
   HLS 并发预读：[`src-tauri/src/media_prefetch.rs`](../../src-tauri/src/media_prefetch.rs) 的
-  `on_playlist()`、`on_segment_access()`、`clear()`。
+  `on_playlist()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`。
 - 诊断、脱敏与错误层：[`src-tauri/src/net_diag.rs`](../../src-tauri/src/net_diag.rs) 的
   `diagnose()`、`proxy_state()`、`test_proxy()`；
   [`src-tauri/src/net/redact.rs`](../../src-tauri/src/net/redact.rs) 的
@@ -122,7 +122,7 @@
    `Content-Range` 与响应体长度一致后直接返回 `206 Partial Content`（越界返回 `416`，
    不把大 MP4 整包缓冲进内存）；若响应类型为 `mpegurl` 或首字节命中 `#EXTM3U`/BOM 前缀（含 `0-1` 探测），
    立即回退 `load_segment()` 完整拉取并改写清单；若上游忽略 `Range` 返回 `200 OK`（限 64 MiB），
-   再由 `apply_byte_range()` 按请求切片。命中缓存的 `/seg` 与 `/img` 统一经 `serve_cached_body()` 返回 `MediaBody::Shared`：仅按请求字节区间切片（不先整块克隆 1–4 MiB 缓存），Linux 异步 `linux_http.rs` 与 iOS `ios_media_http.rs` 均采用 `tokio::net::TcpListener`、上限 64 的等待式并发信号量与 20 秒空闲超时 HTTP/1.1 keep-alive（逐请求重校验 Host/Origin/capability/路由、拒绝 `Transfer-Encoding` 与非零 `Content-Length`、始终仅发送一份权威 `Content-Length` 与 CORS 头），直接经 `handle_body()` 零拷贝写出回环套接字（`HEAD` 与 `204` 不写出响应体且 `204` 省略 `Content-Length`）。`apply_byte_range()` 与 `serve_cached_body()` 只处理单段 `bytes=`，支持 `start-end`、
+   再由 `apply_byte_range()` 按请求切片。在持有真实回环 TCP 套接字的 Linux `linux_http.rs` 与 iOS `ios_media_http.rs`（`Handler::Media`）上，未命中缓存、非 `preheat=1`、非 `.m3u8`/`.m3u` 且非 `media_prefetch::is_tracked_segment()` 已追踪 HLS 分片的 `/seg` 请求优先经 `media_range::open_stream_segment()` 与 `pump_stream_segment()` 直接按块流式转发（支持无 `Range` 的 `200`、不截断单段 `Range` 的 `206` 与上游 `HEAD`，沿用同一套严格目标校验/DNS 固定/5 跳手动重定向/DoH 与 `media_referer` 回退，首块嗅探 `#EXTM3U`/BOM 命中清单则退回 `handle_body()` 改写，播放器跳转断开时立即释放上游连接且仅在完整匹配 `Content-Length` 时保持 HTTP/1.1 keep-alive），消除大 MP4 首次无 `Range` 请求整包阻塞进内存导致的起播卡顿与超时。命中缓存的 `/seg` 与 `/img` 统一经 `serve_cached_body()` 返回 `MediaBody::Shared`：仅按请求字节区间切片（不先整块克隆 1–4 MiB 缓存），Linux 异步 `linux_http.rs` 与 iOS `ios_media_http.rs` 均采用 `tokio::net::TcpListener`、上限 64 的等待式并发信号量与 20 秒空闲超时 HTTP/1.1 keep-alive（逐请求重校验 Host/Origin/capability/路由、拒绝 `Transfer-Encoding` 与非零 `Content-Length`、始终仅发送一份权威 `Content-Length` 与 CORS 头），直接经 `handle_body()` 零拷贝写出回环套接字（`HEAD` 与 `204` 不写出响应体且 `204` 省略 `Content-Length`）。`apply_byte_range()` 与 `serve_cached_body()` 只处理单段 `bytes=`，支持 `start-end`、
    `start-`、`-suffix`；无效/多段范围退回完整 200，越界返回 416。m3u8 永远完整返回，避免原生播放器的
    0-1 字节探测把 `#EXTM3U` 截掉。
 8. `diagnose()` 用与真实请求相同的路径做 DNS → TCP → HTTP 探测，读取 Windows 注册表、

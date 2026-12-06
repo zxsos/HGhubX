@@ -418,7 +418,7 @@ export default function Feed({
         if (!streamUrl) throw new Error(tr("feed.noPlaybackStreamAvailable"));
         putPlayUrl(playKey, streamUrl);
         if (hevcStream) putHevcUrl(playKey, hevcStream);
-        recordPlayStart(curId, curEp);
+        recordPlayStart(curId, curEp, info?.duration);
       })
       .catch((e) => { if (alive) setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl")); });
       return () => { alive = false; };
