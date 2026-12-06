@@ -20,6 +20,7 @@ import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { CommentsPanel } from "../feed/Panels";
 import { formatPostTime, postCommentCount, postHot } from "./postData";
 import { tr } from "../../shared/i18n";
+import { isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { LanHandoffIcon } from "../settings/LanHandoffModal";
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
@@ -448,7 +449,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                         </Button>
                       );
                     })()}
-                    {activeSource && (
+                    {activeSource && !isDemoOfflineSource(activeSource) && (
                       <Button
                         type="button"
                         onClick={() => setHandoffOpen(true)}
@@ -523,7 +524,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
         </Sheet>
       )}
       <TagBlockMenu open={tagMenu && active} tags={currentPost?.tags || []} onClose={() => setTagMenu(false)} onSettings={() => push({ kind: "settings", section: "content" })} />
-      {handoffOpen && activeSource && currentPost && (
+      {handoffOpen && activeSource && !isDemoOfflineSource(activeSource) && currentPost && (
         <Suspense fallback={null}>
           <LanHandoffModal
             open={handoffOpen && active}

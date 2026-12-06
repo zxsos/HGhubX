@@ -16,7 +16,7 @@ import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
 import "../../styles/video-details.css";
 import { tr } from "../../shared/i18n";
-import { hasPlaybackCapability } from "../../shared/lib/demoSource";
+import { hasPlaybackCapability, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { LanHandoffIcon } from "../settings/LanHandoffModal";
 
@@ -301,7 +301,7 @@ export default function FeedItemChrome({
             <div className="mt-2 flex flex-wrap gap-2">
               <Button aria-label={tr("feed.videoDetails")} data-tooltip={`${tr("feed.details")} D`} onClick={() => setPanel("detail")} className="desktop-detail-chip min-h-11 px-4 rounded-full hg-chip text-[12px] inline-flex items-center gap-1">{tr("feed.detailsAndTags")}<IChevR size={13} />
               </Button>
-              {activeSource && (
+              {activeSource && !isDemoOfflineSource(activeSource) && (
                 <Button
                   type="button"
                   aria-label={tr("lan.handoffTitle")}

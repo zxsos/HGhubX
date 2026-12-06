@@ -35,7 +35,7 @@ export function TagBlockMenu({ open, tags, initialSelected, onClose, onSettings 
   const capacity = Math.max(0, MAX_BLOCKED_TAGS - preferences.blockedTags.length);
   const validSelected = selected.filter(tag => !isTagBlocked(tag) && tag.trim().length <= MAX_TAG_LENGTH).slice(0, capacity);
   const visibleOptions = expanded ? options : options.slice(0, 4);
-  const content = <div className="content-tag-menu" data-expanded={expanded}>
+  const content = <div className="content-tag-menu" data-sheet-body="" data-expanded={expanded}>
     <DialogHeader
       title={tr("posts.notInterested")}
       onClose={onClose}

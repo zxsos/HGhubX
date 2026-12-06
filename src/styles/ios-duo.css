@@ -369,7 +369,7 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
   --ios-edge: rgb(255 255 255 / .14);
   --ios-highlight: rgb(255 255 255 / .14);
   --ios-glass: #242424;
-  --ios-glass-solid: #242424;
+  --ios-glass-solid: var(--p-bg);
   --ios-selected: #f4f1eb;
   --glass-bg: rgb(36 35 33 / .76);
   --glass-bg-strong: rgb(38 37 35 / .92);
@@ -516,17 +516,7 @@ html[data-ios-duo-pose] .playback-settings-overlay .playback-settings-header {
   padding-top: 14px;
 }
 html[data-ios-duo-pose] .playback-settings-overlay .playback-settings-list {
-  padding-bottom: 16px;
-}
-html[data-ios-duo-pose] .playback-settings-overlay .playback-setting-row:has(.playback-setting-size) {
-  flex-wrap: wrap;
-}
-html[data-ios-duo-pose] .playback-settings-overlay .playback-setting-row:has(.playback-setting-size) > .flex-1 {
-  flex-basis: 72px;
-}
-html[data-ios-duo-pose] .playback-settings-overlay .playback-setting-size {
-  width: min(152px, 100%);
-  margin-left: auto;
+  padding-bottom: 14px;
 }
 
 @media (prefers-reduced-motion: reduce) {

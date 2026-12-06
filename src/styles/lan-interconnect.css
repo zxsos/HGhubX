@@ -43,6 +43,15 @@
   }
 }
 
+@supports not (container-type: inline-size) {
+  @media (min-width: 980px) {
+    .lan-layout.has-dock {
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+      gap: 14px;
+    }
+  }
+}
+
 /* ——— Space surface ——— */
 .lan-space {
   position: relative;
@@ -988,7 +997,8 @@
 }
 
 /* ——— "Can't find a device?" sheet ——— */
-.lan-fallback {
+.lan-fallback,
+.lan-fallback[data-sheet-body] {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1003,7 +1013,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 6px 18px max(20px, var(--native-sab, 0px), env(safe-area-inset-bottom, 0px));
+  padding: 6px 18px 20px;
 }
 
 .lan-fallback-qr {
@@ -1073,7 +1083,7 @@
 
 .lan-fallback-actions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
   gap: 8px;
 }
 
@@ -1131,11 +1141,23 @@
 }
 
 /* ——— Per-device menu ——— */
+.lan-peer-menu,
+.lan-peer-menu[data-sheet-body] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(72dvh, 480px);
+}
+
 .lan-peer-menu-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 18px max(20px, var(--native-sab, 0px), env(safe-area-inset-bottom, 0px));
+  padding: 14px 18px 20px;
 }
 
 .lan-peer-menu-meta {
@@ -1225,7 +1247,8 @@
 }
 
 /* ——— Play Handoff picker ——— */
-.lan-handoff-picker {
+.lan-handoff-picker,
+.lan-handoff-picker[data-sheet-body] {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1371,35 +1394,5 @@
   .lan-handoff-banner-actions > .ios-button {
     min-height: 44px;
   }
-}
-
-/* Mobile PlaybackSettingsPanel handoff footer */
-.lan-handoff-sheet-wrap {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  max-height: 100%;
-  flex: 1 1 auto;
-}
-
-.lan-handoff-sheet-wrap > .playback-settings-sheet {
-  flex: 1 1 auto;
-  min-height: 0;
-  height: auto;
-}
-
-.lan-handoff-sheet-footer {
-  flex: 0 0 auto;
-  padding: 8px 16px max(14px, var(--native-sab, 0px), env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--ios-edge);
-  background: var(--p-s1);
-}
-
-.lan-handoff-sheet-footer > .ios-button {
-  width: 100%;
-  min-height: 44px;
-  gap: 8px;
-  font-size: 13.5px;
-  font-weight: 600;
 }
 }

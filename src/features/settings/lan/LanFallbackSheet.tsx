@@ -43,7 +43,7 @@ export default function LanFallbackSheet({
   };
 
   const content = (
-    <div className="lan-fallback">
+    <div className="lan-fallback" data-sheet-body="">
       <DialogHeader title={tr("lan.cannotFindDevice")} onClose={onClose} />
       <div className="lan-fallback-body">
         {sessionInfo?.qrUrl && (

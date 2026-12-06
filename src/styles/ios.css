@@ -17,7 +17,7 @@
   --p-glow:rgb(240 109 95 / .2); --p-hover:rgb(255 255 255 / .07); --p-tint:rgb(240 109 95 / .16);
   --p-shadow:0 16px 48px rgb(0 0 0 / .22);
   --ios-edge:rgb(255 255 255 / .14); --ios-highlight:rgb(255 255 255 / .14);
-  --ios-glass:#242424; --ios-glass-solid:#242424; --ios-selected:#f4f1eb; --ios-scrim:rgb(0 0 0 / .55);
+  --ios-glass:#242424; --ios-glass-solid:var(--p-bg); --ios-selected:#f4f1eb; --ios-scrim:rgb(0 0 0 / .55);
   --ios-shadow:0 14px 36px rgb(0 0 0 / .32),0 2px 0 rgb(255 255 255 / .07) inset;
   --ios-page-inset:18px;
   --ios-page-inset:clamp(18px,2.5vw,32px);
@@ -49,7 +49,7 @@ html.theme-light {
   --p-success:#1d5e36; --p-danger:#a82c26; --p-on-danger:#fff; --p-glow:rgb(240 109 95 / .18);
   --p-hover:rgb(25 25 25 / .06); --p-tint:rgb(240 109 95 / .14); --p-shadow:0 18px 42px rgb(36 32 28 / .10);
   --ios-edge:rgb(60 56 48 / .14); --ios-highlight:rgb(255 255 255 / .92);
-  --ios-glass:rgb(248 247 243 / .78); --ios-glass-solid:#f7f6f1; --ios-selected:rgb(255 255 255 / .78); --ios-scrim:rgb(28 27 24 / .30);
+  --ios-glass:rgb(248 247 243 / .78); --ios-glass-solid:var(--p-bg); --ios-selected:rgb(255 255 255 / .78); --ios-scrim:rgb(28 27 24 / .30);
   --ios-shadow:0 12px 32px rgb(39 35 30 / .12),0 2px 0 rgb(255 255 255 / .85) inset;
   --control-shadow:0 2px 6px rgb(40 36 28 / .08),inset 0 1px 0 rgb(255 255 255 / .80);
   --surface-shadow:0 8px 24px rgb(40 36 28 / .07),inset 0 1px 0 rgb(255 255 255 / .72);
@@ -541,8 +541,17 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
   backdrop-filter:blur(var(--glass-blur)) saturate(145%);
   box-shadow:0 20px 48px rgb(0 0 0 / .17),inset 0 1px 0 rgb(255 255 255 / .38),inset 0 -1px 0 rgb(0 0 0 / .08);
 }
+.ios-overlay.feed-panel-overlay,
+.ios-overlay.playback-settings-overlay {
+  --ios-dialog-bg:rgb(25 25 25 / .94);
+}
+html.theme-light .ios-overlay.feed-panel-overlay,
+html.theme-light .ios-overlay.playback-settings-overlay {
+  --ios-scrim:rgb(18 17 15 / .48);
+  --ios-dialog-bg:rgb(238 236 231 / .96);
+}
 .ios-dialog {
-  background:var(--glass-bg-strong);
+  background:var(--ios-dialog-bg,var(--glass-bg-strong));
   border-color:var(--ios-edge);
 }
 .ios-mobile-nav .hg-glass[data-dragging=true] {
@@ -655,9 +664,11 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
 }
 
 .ios-dialog { overflow:auto; }
+[data-sheet-body] { min-height:0; max-height:100%; }
 .ios-dialog:has(>[data-sheet-body]),
 .ios-dialog.ios-dialog-sheet-scroll { overflow:hidden; }
-.ios-dialog>[data-sheet-body] { min-height:0; max-height:100%; }
+.ios-overlay-sheet .ios-dialog:has(>[data-sheet-body]),
+.ios-overlay-sheet .ios-dialog.ios-dialog-sheet-scroll { padding-bottom:0; }
 .ios-mobile-nav .hg-drop { z-index:0; will-change:transform; transition:transform .28s var(--motion-glide); }
 .ios-mobile-nav .hg-drop.is-dragging { transition:none; }
 .ios-mobile-nav .hg-drop>.ios-liquid-fill { position:relative; overflow:hidden; border-radius:inherit; }
@@ -928,6 +939,8 @@ html.theme-transitioning::after {
 html.theme-transitioning .ios-mobile-nav .hg-glass,
 html.theme-transitioning .ios-dialog,
 html.theme-transitioning .ios-toast-host>div { -webkit-backdrop-filter:none; backdrop-filter:none; }
+html.theme-transitioning .ios-dialog { background:var(--ios-glass-solid); }
+html.theme-transitioning .ios-toast-host>div { background:var(--p-s1); }
 
 /* Warm-tinted liquid-glass floating mobile navigation (compositor-only, zero mask-composite/reflow). */
 .ios-mobile-nav .hg-glass {
@@ -1017,24 +1030,29 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 .ios-toast-host.plat-linux>div {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
-  background:var(--ios-glass-solid);
+  background:var(--p-s1);
   border-color:var(--ios-edge);
 }
 /* Android/HarmonyOS WebView and Linux WebKitGTK: drop costly overlay backdrop readbacks in favor of solid elevated surfaces. */
 :is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
-.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
+.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog {
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  background:var(--ios-glass-solid);
+  border-color:var(--ios-edge);
+}
 :is(.plat-android,.plat-harmony,.plat-linux) .ios-filter-menu,
 :is(.plat-android,.plat-harmony,.plat-linux) .ios-sort-menu,
 .ios-sort-menu:is(.plat-android,.plat-harmony,.plat-linux) {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
-  background:var(--ios-glass-solid);
+  background:var(--p-s2);
   border-color:var(--ios-edge);
 }
 .plat-linux .ios-shelf-arrow.ios-icon-button {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
-  background:var(--ios-glass-solid);
+  background:var(--p-s1);
 }
 
 /* Compact mobile chrome on short landscape screens so switching tabs in landscape never crushes content or clips controls. */
@@ -1065,9 +1083,10 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 /* Keep accessibility fallbacks last so the glass layer cannot override them.
    Nav rules use !important: the liquid-glass theme/over-video/platform selectors are more specific. */
 @media(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
-  .ios-dialog,.ios-toast-host>div,
+  .ios-dialog { background:var(--ios-glass-solid); -webkit-backdrop-filter:none; backdrop-filter:none; }
+  .ios-toast-host>div,
   .ios-setting-group,.ios-account-card,.ios-rank-row,.ios-surface {
-    background:var(--ios-glass-solid); -webkit-backdrop-filter:none; backdrop-filter:none;
+    background:var(--p-s1); -webkit-backdrop-filter:none; backdrop-filter:none;
   }
   .ios-poster-badge,.ios-poster-play { background:#252529; -webkit-backdrop-filter:none; backdrop-filter:none; }
   .ios-poster-badge.is-update { background:#0369a1; }
@@ -1080,8 +1099,9 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   .ios-mobile-nav .ios-mobile-nav-item[data-preview=true] { color:var(--motion-on-ink)!important; text-shadow:none; }
 }
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-  .ios-mobile-nav .hg-glass,.ios-dialog,.ios-toast-host>div,
-  .ios-setting-group,.ios-account-card,.ios-rank-row,.ios-surface { background:var(--ios-glass-solid); }
+  .ios-mobile-nav .hg-glass,.ios-dialog { background:var(--ios-glass-solid); }
+  .ios-toast-host>div,
+  .ios-setting-group,.ios-account-card,.ios-rank-row,.ios-surface { background:var(--p-s1); }
 }
 @media(prefers-reduced-motion:reduce) {
   .ios-mobile-nav .hg-drop>.ios-liquid-fill::after,.ios-mobile-nav .ios-mobile-nav-item[aria-current=page] { animation:none!important; }

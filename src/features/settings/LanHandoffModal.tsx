@@ -197,7 +197,7 @@ export default function LanHandoffModal({
 
   const metaLine = payload ? formatHandoffMeta(payload) : "";
   const content = (
-    <div className="lan-handoff-picker">
+    <div className="lan-handoff-picker" data-sheet-body="">
       <DialogHeader
         title={tr("lan.handoffTitle")}
         onClose={onClose}
@@ -297,7 +297,7 @@ export default function LanHandoffModal({
 
   if (isMobile) {
     return (
-      <Sheet open={open} onClose={onClose} label={tr("lan.handoffTitle")}>
+      <Sheet open={open} onClose={onClose} label={tr("lan.handoffTitle")} z="feed-panel-overlay">
         {content}
       </Sheet>
     );

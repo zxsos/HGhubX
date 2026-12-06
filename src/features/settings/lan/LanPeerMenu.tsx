@@ -30,7 +30,7 @@ export default function LanPeerMenu({
     peer && !connected && peer.paired && peer.ip && peer.port >= 1024 && onConnect,
   );
   const content = peer ? (
-    <div className="lan-peer-menu">
+    <div className="lan-peer-menu" data-sheet-body="">
       <DialogHeader
         title={trDynamic(peer.name)}
         onClose={onClose}
