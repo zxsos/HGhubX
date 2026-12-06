@@ -2,7 +2,7 @@
 
 use super::manifest::{
     decode_package_input, decode_share_bundle, encode_share_bundle, encode_share_code,
-    validate_package, SourcePackage, MAX_PACKAGE_JSON_BYTES, MAX_SHARE_BUNDLE_SOURCES,
+    validate_package, SourcePackage, MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_BUNDLE_SOURCES,
     MAX_SHARE_LINK_PAYLOAD_BYTES, SHARE_BUNDLE_PREFIX, SHARE_CODE_PREFIX,
 };
 use super::runtime::{host_http_request, invoke_source, invoke_source_for_check};
@@ -118,8 +118,8 @@ async fn resolve_raw_input(input: &str) -> Result<String, String> {
                 &HashMap::new(),
                 None,
                 None,
-                MAX_PACKAGE_JSON_BYTES * 2,
-                15,
+                MAX_IMPORT_PAYLOAD_BYTES,
+                20,
             )
             .await
             {

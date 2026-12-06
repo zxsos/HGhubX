@@ -7,8 +7,8 @@
 use super::manifest::{
     is_safe_id, validate_package, CatalogCapabilities, CatalogChannel, DetailCapabilities,
     PlaybackCapabilities, SourceCapabilities, SourceCatalogConfig, SourceManifest, SourceNetwork,
-    SourcePackage, SourceRuntime, CURRENT_SCHEMA_VERSION, MAX_PACKAGE_JSON_BYTES,
-    SUPPORTED_API_VERSION,
+    SourcePackage, SourceRuntime, CURRENT_SCHEMA_VERSION, MAX_IMPORT_PAYLOAD_BYTES,
+    MAX_PACKAGE_JSON_BYTES, SUPPORTED_API_VERSION,
 };
 use super::runtime::host_http_request;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
@@ -172,7 +172,7 @@ fn is_subscription_json(val: &Value) -> bool {
 }
 
 fn try_parse_json_bytes(bytes: &[u8]) -> Option<Value> {
-    if bytes.len() > MAX_PACKAGE_JSON_BYTES {
+    if bytes.len() > MAX_IMPORT_PAYLOAD_BYTES {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
@@ -198,7 +198,7 @@ fn decode_subscription_json(raw: &str) -> Option<Value> {
     }
     // 2. Base64 / Base64URL
     let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.len() >= 16 && compact.len() <= MAX_PACKAGE_JSON_BYTES * 2 {
+    if compact.len() >= 16 && compact.len() <= MAX_IMPORT_PAYLOAD_BYTES * 2 {
         for decoded in [
             B64_STD.decode(compact.as_bytes()).ok(),
             B64_URL.decode(compact.trim_end_matches('=').as_bytes()).ok(),
@@ -210,10 +210,12 @@ fn decode_subscription_json(raw: &str) -> Option<Value> {
                 return Some(val);
             }
         }
-        // 3. Base58 (e.g. MoonTV / LunaTV `format=2`)
-        if let Ok(decoded) = decode_base58(&compact) {
-            if let Some(val) = try_parse_json_bytes(&decoded) {
-                return Some(val);
+        // 3. Base58 (e.g. MoonTV / LunaTV `format=2`; capped at MAX_PACKAGE_JSON_BYTES to avoid O(N²) stalls)
+        if compact.len() <= MAX_PACKAGE_JSON_BYTES * 2 {
+            if let Ok(decoded) = decode_base58(&compact) {
+                if let Some(val) = try_parse_json_bytes(&decoded) {
+                    return Some(val);
+                }
             }
         }
     }

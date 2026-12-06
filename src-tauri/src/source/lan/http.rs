@@ -35,7 +35,7 @@ use tokio::sync::watch;
 
 pub(crate) const MAX_HEADER_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_SYNC_BODY_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const MAX_V2_BODY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_V2_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub(crate) const MAX_CONNECT_BODY_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_CLIENT_RESP_BYTES: usize = MAX_V2_BODY_BYTES + 4096;
 pub(crate) const CONN_TIMEOUT: Duration = Duration::from_secs(12);

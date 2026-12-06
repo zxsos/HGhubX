@@ -24,7 +24,7 @@ import org.json.JSONObject
  * source onboarding page or an Activity recreation does not lose the file.
  */
 object SourceFileImports {
-  private const val MAX_BYTES = 2 * 1024 * 1024
+  private const val MAX_BYTES = 20 * 1024 * 1024
   private const val MAX_PENDING = 8
   private const val DISPLAY_NAME_LIMIT = 120
   private const val HANDLED_EXTRA = "com.hghubx.app.sourceFileHandled"
@@ -151,7 +151,9 @@ object SourceFileImports {
     } catch (_: CharacterCodingException) {
       return Message(id, name, "", "read_failed", key)
     }
-    if (text.startsWith("hghubx-src://")) return Message(id, name, text, "", key)
+    if (text.startsWith("hghubx-src://") || text.startsWith("hghubx-bundle://")) {
+      return Message(id, name, text, "", key)
+    }
     if (!text.startsWith("{")) return Message(id, name, "", "invalid_json", key)
     return try {
       JSONObject(text)

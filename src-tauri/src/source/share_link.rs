@@ -10,11 +10,12 @@
 //! bounded timeout, and strict HTTPS + allowlisted host + safe path validation on
 //! the returned URL. Never logs payload contents or provider deletion tokens.
 
-use super::runtime::host_http_request;
+use super::manifest::MAX_SHARE_LINK_PAYLOAD_BYTES;
+use super::runtime::host_http_request_with_body_limit;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const SHARE_LINK_TIMEOUT_SECS: u64 = 10;
+const SHARE_LINK_TIMEOUT_SECS: u64 = 20;
 const MAX_SHARE_RESPONSE_BYTES: usize = 16 * 1024;
 const MULTIPART_BOUNDARY_BASE: &str = "----HGhubX.Share.Boundary.v1";
 
@@ -186,12 +187,13 @@ async fn upload_via(provider: ShareProvider, payload: &str) -> Result<String, Pr
 
     let allowed = [origin.to_string()];
     let body_ref = body_owned.as_deref().unwrap_or(payload);
-    let resp = host_http_request(
+    let resp = host_http_request_with_body_limit(
         "POST",
         endpoint,
         &headers,
         Some(body_ref),
         Some(&allowed),
+        MAX_SHARE_LINK_PAYLOAD_BYTES + 4096,
         MAX_SHARE_RESPONSE_BYTES,
         SHARE_LINK_TIMEOUT_SECS,
     )

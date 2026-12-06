@@ -14,9 +14,10 @@ pub const SHARE_BUNDLE_VERSION: u32 = 1;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const SUPPORTED_API_VERSION: &str = "1";
 pub const MAX_SHARE_CODE_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_SHARE_LINK_PAYLOAD_BYTES: usize = 256 * 1024;
+pub const MAX_IMPORT_PAYLOAD_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_SHARE_LINK_PAYLOAD_BYTES: usize = MAX_IMPORT_PAYLOAD_BYTES;
 pub const MAX_SHARE_BUNDLE_SOURCES: usize = 64;
-pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = MAX_IMPORT_PAYLOAD_BYTES;
 pub const MAX_PACKAGE_JSON_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CODE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ORIGINS: usize = 16;
@@ -503,8 +504,8 @@ fn validate_share_bundle(bundle: SourceShareBundle) -> Result<Vec<SourcePackage>
 pub fn decode_share_bundle(raw: &str) -> Result<Option<Vec<SourcePackage>>, String> {
     let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if let Some(rest) = trimmed.strip_prefix(SHARE_BUNDLE_PREFIX) {
-        if trimmed.len() > MAX_SHARE_CODE_BYTES * 2 {
-            return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
+        if trimmed.len() > MAX_IMPORT_PAYLOAD_BYTES {
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
         }
         let compact: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
         let gz = B64_URL
@@ -517,7 +518,7 @@ pub fn decode_share_bundle(raw: &str) -> Result<Option<Vec<SourcePackage>>, Stri
             .read_to_end(&mut out)
             .map_err(|_| crate::i18n_err::key("error.sourceShareCodeDecompressFailed"))?;
         if out.len() > MAX_SHARE_BUNDLE_JSON_BYTES {
-            return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
         }
         let bundle = serde_json::from_slice::<SourceShareBundle>(&out)
             .map_err(|e| crate::i18n_err::fmt1("error.sourceShareCodeInvalidContent", e))?;

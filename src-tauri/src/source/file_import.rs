@@ -2,10 +2,10 @@
 //! delivered by the OS file manager, Finder, Explorer, drag-and-drop, or iOS share/open flow.
 //!
 //! Matches Android's `SourceFileImports.kt` contract:
-//! - Max 2 MiB (`MAX_PACKAGE_JSON_BYTES`), max 8 queued items, deduplicated by canonical path.
+//! - Max 20 MiB (`MAX_IMPORT_PAYLOAD_BYTES`), max 8 queued items, deduplicated by canonical path.
 //! - Rejects CLI flags, non-`.json`/`.hgsrc` extensions, pseudo-filesystems (`/proc/`, `/sys/`,
 //!   `/dev/`), and non-regular files (directories/FIFOs/sockets/devices) before and after open.
-//! - Strips leading UTF-8 BOM, validates `hghubx-src://` or top-level JSON object `{...}`,
+//! - Strips leading UTF-8 BOM, validates `hghubx-src://` / `hghubx-bundle://` or top-level JSON object `{...}`,
 //!   and maps failures to `too_large` / `empty` / `invalid_json` / `read_failed`.
 //! - Never logs raw paths or file contents; exposes only a bounded basename to the frontend.
 
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
-const MAX_BYTES: usize = super::manifest::MAX_PACKAGE_JSON_BYTES;
+const MAX_BYTES: usize = super::manifest::MAX_IMPORT_PAYLOAD_BYTES;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 const MAX_PENDING: usize = 8;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
