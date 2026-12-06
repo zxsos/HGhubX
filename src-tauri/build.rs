@@ -16,6 +16,7 @@ fn main() {
             .flag("-fobjc-arc")
             .compile("hghubx_ios_media_session");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=AVFAudio");
     }
     tauri_build::build()
 }

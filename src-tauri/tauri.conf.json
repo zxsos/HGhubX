@@ -45,6 +45,12 @@
     "android": {
       "minSdkVersion": 24,
       "versionCode": 3005004
+    },
+    "iOS": {
+      "frameworks": [
+        "AVFoundation",
+        "AVFAudio"
+      ]
     }
   },
   "plugins": {
