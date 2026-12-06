@@ -74,6 +74,18 @@ const DYNAMIC_COLOR_PROPS = [
   "--dyn-nav-item-active",
   "--dyn-nav-glow",
   "--dyn-dialog-bg",
+  "--dyn-video-nav-bg",
+  "--dyn-video-nav-bg-solid",
+  "--dyn-video-nav-border",
+  "--dyn-video-nav-drop-bg",
+  "--dyn-video-nav-drop-border",
+  "--dyn-video-nav-item",
+  "--dyn-video-nav-item-active",
+  "--dyn-video-nav-glow",
+  "--dyn-video-accent",
+  "--dyn-video-accent-soft",
+  "--dyn-video-accent-glow",
+  "--dyn-video-accent-ring",
 ] as const;
 
 type DynamicColorProp = (typeof DYNAMIC_COLOR_PROPS)[number];
@@ -247,6 +259,27 @@ export function computeDynamicColorTokens(
   const n2_700 = pickTone(neutral2, "700", n1_700);
   const n2_800 = pickTone(neutral2, "800", n1_800);
 
+  const videoBg = mixRgb(n1_900, a1_900, 0.14);
+  const videoSurface = mixRgb(mixRgb(n1_900, n1_800, 0.42), a1_800, 0.16);
+  const videoOn = ensureContrast(n1_50, videoSurface, 10.5, true);
+  const videoAccent = ensureContrast(a1_200, videoSurface, 6.2, true);
+  const videoPc = mixRgb(a1_700, videoBg, 0.14);
+  const videoOnPc = ensureContrast(a1_100, videoPc, 7.0, true);
+  const videoVars = {
+    "--dyn-video-nav-bg": rgba(videoSurface, 0.78),
+    "--dyn-video-nav-bg-solid": rgba(videoSurface, 0.90),
+    "--dyn-video-nav-border": rgba(videoAccent, 0.28),
+    "--dyn-video-nav-drop-bg": rgba(videoPc, 0.90),
+    "--dyn-video-nav-drop-border": rgba(videoAccent, 0.38),
+    "--dyn-video-nav-item": rgba(videoOn, 0.74),
+    "--dyn-video-nav-item-active": toHex(videoOnPc),
+    "--dyn-video-nav-glow": rgba(videoAccent, 0.26),
+    "--dyn-video-accent": toHex(videoAccent),
+    "--dyn-video-accent-soft": rgba(videoAccent, 0.86),
+    "--dyn-video-accent-glow": rgba(videoAccent, 0.50),
+    "--dyn-video-accent-ring": rgba(videoAccent, 0.28),
+  };
+
   if (theme === "dark") {
     const canvas = mixRgb(mixRgb(n1_1000, n1_900, 0.56), a1_900, 0.08);
     const bg = mixRgb(n1_900, a1_900, 0.10);
@@ -307,6 +340,7 @@ export function computeDynamicColorTokens(
       "--dyn-nav-item-active": toHex(onPc),
       "--dyn-nav-glow": rgba(primary, 0.22),
       "--dyn-dialog-bg": rgba(bg, 0.95),
+      ...videoVars,
     };
     return { vars, themeColor: toHex(canvas) };
   }
@@ -371,6 +405,7 @@ export function computeDynamicColorTokens(
     "--dyn-nav-item-active": toHex(onPc),
     "--dyn-nav-glow": rgba(primary, 0.16),
     "--dyn-dialog-bg": rgba(bg, 0.96),
+    ...videoVars,
   };
   return { vars, themeColor: toHex(bg) };
 }
@@ -409,10 +444,10 @@ function pullPaletteFromNative(): void {
     acceptPalettePayload(win.__HG_DYNAMIC_COLOR__);
     if (currentPalette) return;
   }
-  const getter = win.__HG_ANDROID__?.getDynamicColorPalette;
-  if (typeof getter === "function") {
+  const bridge = win.__HG_ANDROID__;
+  if (typeof bridge?.getDynamicColorPalette === "function") {
     try {
-      const raw = getter();
+      const raw = bridge.getDynamicColorPalette();
       acceptPalettePayload(raw);
     } catch { /* ignore */ }
   }
@@ -485,10 +520,10 @@ export function initDynamicColor(): void {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       const win = window as DynamicColorWindow;
-      const getter = win.__HG_ANDROID__?.getDynamicColorPalette;
-      if (typeof getter === "function") {
+      const bridge = win.__HG_ANDROID__;
+      if (typeof bridge?.getDynamicColorPalette === "function") {
         try {
-          acceptPalettePayload(getter());
+          acceptPalettePayload(bridge.getDynamicColorPalette());
         } catch { /* ignore */ }
       }
     });

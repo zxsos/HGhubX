@@ -1026,7 +1026,7 @@ html.theme-light .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-ite
 html.theme-light .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-item[data-preview=true] { color:var(--p-primary); }
 html.theme-light .ios-mobile-nav:not([data-over-video=true]) .hg-glass[data-dragging=true] .ios-mobile-nav-item[aria-current=page]:not([data-preview=true]) { color:rgb(37 36 31 / .68); }
 
-/* Material You dynamic color: tint non-video floating nav with Monet container tones; keep over-video HUD dark. */
+/* Material You dynamic color: tint floating nav (light/dark off-video and always-dark over-video) and player accents with Monet tones. */
 html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .hg-glass {
   background:var(--dyn-nav-bg,var(--glass-bg));
   border:1px solid var(--ios-edge);
@@ -1049,19 +1049,20 @@ html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-i
 html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .hg-glass[data-dragging=true] .ios-mobile-nav-item[aria-current=page]:not([data-preview=true]) {
   color:var(--dyn-nav-item,var(--p-mut));
 }
+html.theme-dynamic .hg-player-ui .spinner,
 html.theme-dynamic .feed-left-stage .spinner,
 html.theme-dynamic .post-player .spinner,
 html.theme-dynamic [data-post-media] .spinner {
   border-color:rgba(255,255,255,.22);
-  border-top-color:#fff;
+  border-top-color:var(--dyn-video-accent,#fff);
 }
 html.theme-dynamic .feed-left-stage input[type="range"].hg-range::-webkit-slider-runnable-track,
 html.theme-dynamic .post-player input[type="range"].hg-range::-webkit-slider-runnable-track {
-  background:linear-gradient(to right,#fff var(--fill,0%),rgba(255,255,255,.26) var(--fill,0%));
+  background:linear-gradient(to right,var(--dyn-video-accent,#fff) var(--fill,0%),rgba(255,255,255,.26) var(--fill,0%));
 }
 html.theme-dynamic .feed-left-stage input[type="range"].hg-range::-webkit-slider-thumb,
 html.theme-dynamic .post-player input[type="range"].hg-range::-webkit-slider-thumb {
-  background:#fff;
+  background:var(--dyn-video-accent,#fff);
   box-shadow:0 1px 4px rgba(0,0,0,.55);
 }
 
@@ -1090,6 +1091,34 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 }
 :is(.plat-android,.plat-harmony) .ios-mobile-nav[data-over-video=true] .hg-glass {
   background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
+}
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .hg-glass {
+  background:var(--dyn-video-nav-bg,var(--glass-bg));
+  border-color:var(--dyn-video-nav-border,var(--ios-edge));
+  box-shadow:0 8px 20px rgb(0 0 0 / .28),inset 0 1px 0 rgb(255 255 255 / .16);
+}
+html.theme-dynamic :is(.plat-android,.plat-harmony) .ios-mobile-nav[data-over-video=true] .hg-glass {
+  background:var(--dyn-video-nav-bg-solid,var(--dyn-video-nav-bg,var(--glass-bg)));
+  border-color:var(--dyn-video-nav-border,var(--ios-edge));
+  box-shadow:0 8px 20px rgb(0 0 0 / .28),inset 0 1px 0 rgb(255 255 255 / .16);
+}
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .ios-nav-glow {
+  background:radial-gradient(closest-side,var(--dyn-video-nav-glow,var(--p-glow)) 0%,transparent 100%);
+}
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .hg-drop>.ios-liquid-fill {
+  background:var(--dyn-video-nav-drop-bg,var(--p-pc));
+  border:1px solid var(--dyn-video-nav-drop-border,var(--ios-edge));
+  box-shadow:0 4px 12px rgba(0,0,0,.22),inset 0 1px 0 rgb(255 255 255 / .18);
+}
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .ios-mobile-nav-item {
+  color:var(--dyn-video-nav-item,var(--p-mut));
+}
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .ios-mobile-nav-item[aria-current=page],
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .ios-mobile-nav-item[data-preview=true] {
+  color:var(--dyn-video-nav-item-active,var(--p-on-pc));
+}
+html.theme-dynamic .ios-mobile-nav[data-over-video=true] .hg-glass[data-dragging=true] .ios-mobile-nav-item[aria-current=page]:not([data-preview=true]) {
+  color:var(--dyn-video-nav-item,var(--p-mut));
 }
 :is(.plat-android,.plat-harmony,.plat-linux) .ios-toast-host>div,
 .ios-toast-host.plat-android>div,

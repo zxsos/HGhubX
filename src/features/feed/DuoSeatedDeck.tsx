@@ -117,11 +117,11 @@ export function DuoSeatedDeck({
                 style={{ touchAction: "none" }}
                 onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={(e) => onBarUp(e, false)} onPointerCancel={(e) => onBarUp(e, true)} onLostPointerCapture={(e) => onBarUp(e, true)}>
                 <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-white/20 overflow-hidden">
-                  <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} previewStore={scrubPreview} className="h-full rounded-full bg-white" />
+                  <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} previewStore={scrubPreview} className="h-full rounded-full" style={{ background: "var(--dyn-video-accent, #fff)" }} />
                 </div>
                 <PlaybackProgress clock={playbackClock} duration={duration} preview={activePct} previewStore={scrubPreview} position
-                  className="absolute top-1/2 w-3.5 h-3.5 rounded-full bg-white shadow pointer-events-none"
-                  style={{ transform: "translate(-50%, -50%)" }} />
+                  className="absolute top-1/2 w-3.5 h-3.5 rounded-full shadow pointer-events-none"
+                  style={{ background: "var(--dyn-video-accent, #fff)", transform: "translate(-50%, -50%)" }} />
               </div>
               <span>{fmtTime(duration)}</span>
             </div>
