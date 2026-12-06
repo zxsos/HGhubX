@@ -175,6 +175,9 @@ pub(crate) struct NativeMediaSessionPayload {
     pub(crate) can_prev: bool,
     pub(crate) can_next: bool,
     pub(crate) background_play: bool,
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) muted: bool,
     pub(crate) artwork_key: String,
     pub(crate) artwork_base64: Option<String>,
 }
@@ -189,7 +192,7 @@ async fn sync_native_media_session(
     #[cfg(target_os = "ios")]
     {
         let _ = &app;
-        ios_media_session::sync(state.playing, state.background_play);
+        ios_media_session::sync(state.playing, state.background_play, state.muted);
         Ok(())
     }
     #[cfg(target_env = "ohos")]

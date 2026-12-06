@@ -162,6 +162,7 @@ export default function Player({
     posterUrl: mediaMeta?.posterUrl ?? poster,
     mediaKey: `${scopeKey ?? ""}:${src}`,
     playing,
+    muted,
     duration,
     playbackRate: rate,
     canPrev: mediaMeta?.canPrev,

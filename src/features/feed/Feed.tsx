@@ -488,6 +488,7 @@ export default function Feed({
     posterUrl,
     mediaKey: `${playKey}:${playUrl ? "1" : "0"}`,
     playing: !paused && !waiting && !err && playingKey === playKey,
+    muted,
     duration,
     playbackRate: effRate,
     canPrev: canStep(-1),

@@ -108,8 +108,8 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
       data-rotated={rotatedHost ? "true" : undefined}
       style={{
         bottom: rotatedHost ? "96px" : isMobile ? `calc(var(--sab, 0px) + ${resolvedBottomOffset}px)` : `${resolvedBottomOffset}px`,
-        paddingLeft: rotatedHost ? undefined : "calc(24px + var(--sal, 0px))",
-        paddingRight: rotatedHost ? undefined : "calc(24px + var(--sar, 0px))",
+        paddingLeft: rotatedHost ? "calc(24px + var(--sat, 0px))" : "calc(24px + var(--sal, 0px))",
+        paddingRight: rotatedHost ? "calc(24px + var(--sab, 0px))" : "calc(24px + var(--sar, 0px))",
       }}>
       {toasts.map((t) =>
         t.line ? (
