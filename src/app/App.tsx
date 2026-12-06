@@ -1387,7 +1387,8 @@ export default function App() {
   useEffect(() => {
     if (lanBgEnabled) {
       lanBgStartedRef.current = true;
-      if (!isLanInterconnectForegroundActive()) {
+      const ensureBgSession = () => {
+        if (isLanInterconnectForegroundActive()) return;
         void pushGlobalLanSnapshot();
         void api.lanSessionStart({
           deviceName: null,
@@ -1397,8 +1398,17 @@ export default function App() {
           discoverable: false,
           allowBackground: true,
         }).catch(() => {});
-      }
-      return undefined;
+      };
+      ensureBgSession();
+      const onVisibility = () => {
+        if (document.visibilityState === "visible") ensureBgSession();
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      window.addEventListener("online", ensureBgSession);
+      return () => {
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("online", ensureBgSession);
+      };
     }
     if (lanBgStartedRef.current) {
       lanBgStartedRef.current = false;

@@ -678,13 +678,27 @@ export function TvProvider({ children }: { children: ReactNode }) {
     const flushIfDirty = () => {
       if (peerDirtyRef.current) pushPeerSnapshotNow();
     };
+    const ensureBgSession = () => {
+      if (!lanBackgroundEnabledRef.current || lanUiActiveRef.current) return;
+      void api.lanSessionStart({
+        deviceName: null,
+        deviceKind: "tv",
+        edition: "tv",
+        appVersion: APP_VERSION,
+        discoverable: false,
+        allowBackground: true,
+      }).catch(() => {});
+    };
     const onVisibility = () => {
       if (document.hidden) flushIfDirty();
+      else ensureBgSession();
     };
     window.addEventListener("pagehide", flushIfDirty);
+    window.addEventListener("online", ensureBgSession);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("pagehide", flushIfDirty);
+      window.removeEventListener("online", ensureBgSession);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [ready, pushPeerSnapshotNow]);

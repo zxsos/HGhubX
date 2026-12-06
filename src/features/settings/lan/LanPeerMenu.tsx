@@ -10,13 +10,25 @@ export type LanPeerMenuProps = {
   connected: boolean;
   busy: boolean;
   onClose: () => void;
+  onConnect?: () => void;
   onDisconnect: () => void;
   onUnpair: () => void;
 };
 
-/** Secondary actions for one device (long-press, right-click or the dock's ⋯): disconnect and unpair. */
-export default function LanPeerMenu({ peer, connected, busy, onClose, onDisconnect, onUnpair }: LanPeerMenuProps) {
+/** Secondary actions for one device (offline paired chip, long-press, right-click or the dock's ⋯): connect, disconnect and unpair. */
+export default function LanPeerMenu({
+  peer,
+  connected,
+  busy,
+  onClose,
+  onConnect,
+  onDisconnect,
+  onUnpair,
+}: LanPeerMenuProps) {
   const open = peer !== null;
+  const canConnect = Boolean(
+    peer && !connected && peer.paired && peer.ip && peer.port >= 1024 && onConnect,
+  );
   const content = peer ? (
     <div className="lan-peer-menu">
       <DialogHeader
@@ -33,9 +45,15 @@ export default function LanPeerMenu({ peer, connected, busy, onClose, onDisconne
           {[
             deviceKindLabel(peer.kind),
             connected ? tr("lan.statusConnected") : peer.paired ? tr("lan.statusPaired") : tr("lan.statusUnpaired"),
+            !connected && peer.ip ? peer.ip : "",
             peer.protocolVersion === 1 ? tr("lan.legacyTv") : "",
           ].filter(Boolean).join(" · ")}
         </p>
+        {canConnect && (
+          <Button type="button" variant="primary" disabled={busy} onClick={onConnect} className="lan-action-btn w-full">
+            {tr("lan.connect")}
+          </Button>
+        )}
         {connected && (
           <Button type="button" variant="secondary" disabled={busy} onClick={onDisconnect} className="lan-action-btn w-full">
             {tr("lan.disconnect")}

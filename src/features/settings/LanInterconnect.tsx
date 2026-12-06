@@ -33,7 +33,7 @@ import { ConfirmDialog, DialogHeader, Modal, Sheet, Toggle } from "../../shared/
 import LanActionDock from "./lan/LanActionDock";
 import LanFallbackSheet from "./lan/LanFallbackSheet";
 import LanPeerMenu from "./lan/LanPeerMenu";
-import LanSpace from "./lan/LanSpace";
+import LanSpace, { lanPeerKey } from "./lan/LanSpace";
 import { deviceKindLabel } from "./LanHandoffModal";
 import SourceCheckbox from "./SourceCheckbox";
 import "../../styles/lan-interconnect.css";
@@ -510,7 +510,12 @@ export default function LanInterconnect({
   const localNetworkError = trDynamic(lan.sessionInfo?.localNetworkError || "");
   const visibleError = lan.error && lan.error !== localNetworkError ? trDynamic(lan.error) : "";
   const showIsolationHint = !localNetworkError && discoveryStale && nothingFound;
-  const menuConnected = menuPeer ? isConnected(menuPeer) : false;
+  const activeMenuPeer = useMemo(() => {
+    if (!menuPeer) return null;
+    const key = lanPeerKey(menuPeer);
+    return lan.peers.find((p) => lanPeerKey(p) === key) ?? menuPeer;
+  }, [menuPeer, lan.peers]);
+  const menuConnected = activeMenuPeer ? isConnected(activeMenuPeer) : false;
 
   const mainBody = (
     <div className={`lan-root${embedded ? " is-embedded" : ""}`}>
@@ -645,16 +650,25 @@ export default function LanInterconnect({
       />
 
       <LanPeerMenu
-        peer={open ? menuPeer : null}
+        peer={open ? activeMenuPeer : null}
         connected={menuConnected}
         busy={lan.busy || unpairBusy}
         onClose={() => setMenuPeer(null)}
+        onConnect={
+          activeMenuPeer && !menuConnected && activeMenuPeer.paired && activeMenuPeer.ip && activeMenuPeer.port >= 1024
+            ? () => {
+              const target = activeMenuPeer;
+              setMenuPeer(null);
+              void handlePeerActivate(target);
+            }
+            : undefined
+        }
         onDisconnect={() => {
           setMenuPeer(null);
           void lan.disconnect();
         }}
         onUnpair={() => {
-          if (menuPeer?.pairId) setUnpairTarget({ pairId: menuPeer.pairId, name: menuPeer.name });
+          if (activeMenuPeer?.pairId) setUnpairTarget({ pairId: activeMenuPeer.pairId, name: activeMenuPeer.name });
           setMenuPeer(null);
         }}
       />

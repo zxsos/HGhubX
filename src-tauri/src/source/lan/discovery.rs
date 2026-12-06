@@ -25,6 +25,10 @@ pub(crate) struct LanInterface {
     pub(crate) broadcast: Ipv4Addr,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LanBeaconPacket {
@@ -41,6 +45,8 @@ pub(crate) struct LanBeaconPacket {
     pub(crate) port: u16,
     #[serde(default)]
     pub(crate) caps: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) background_only: bool,
 }
 
 pub(crate) fn is_rfc1918_ipv4(ip: Ipv4Addr) -> bool {
@@ -422,7 +428,7 @@ pub(crate) fn decode_v2_beacon(buf: &[u8]) -> Option<LanBeaconPacket> {
     if pkt.v != 2 || pkt.device_id.trim().is_empty() || pkt.device_id.len() > 64 {
         return None;
     }
-    if pkt.msg_type != "bye" && pkt.port < 1024 {
+    if pkt.msg_type != "bye" && pkt.msg_type != "probe" && pkt.port < 1024 {
         return None;
     }
     Some(pkt)

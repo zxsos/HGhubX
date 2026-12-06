@@ -423,6 +423,19 @@ impl PeerStore {
             .is_empty()
     }
 
+    pub fn has_peer_device_id(&self, device_id: &str) -> bool {
+        let trimmed = device_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .peers
+            .iter()
+            .any(|p| !p.peer_device_id.is_empty() && p.peer_device_id == trimmed)
+    }
+
     pub fn paired_ids(&self) -> Vec<String> {
         self.inner
             .read()

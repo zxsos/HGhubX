@@ -172,6 +172,7 @@ struct RuntimeConfig {
     app_version: String,
     discoverable: bool,
     legacy_tv_active: bool,
+    loopback_test_mode: bool,
     tcp_port: u16,
     primary_ip: String,
     local_network_error: Option<String>,
@@ -245,6 +246,7 @@ impl LanRuntime {
                 app_version: env!("CARGO_PKG_VERSION").into(),
                 discoverable: false,
                 legacy_tv_active: false,
+                loopback_test_mode: false,
                 tcp_port: 0,
                 primary_ip: String::new(),
                 local_network_error: None,
@@ -290,6 +292,18 @@ impl LanRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .discoverable
+    }
+
+    pub(crate) fn is_background_listening(&self) -> bool {
+        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        !cfg.discoverable && cfg.tcp_port > 0 && self.peer_store.allow_background_sync()
+    }
+
+    fn is_loopback_test_mode(&self) -> bool {
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loopback_test_mode
     }
 
     pub(crate) fn serves_legacy_tv(&self) -> bool {
@@ -538,6 +552,14 @@ impl LanRuntime {
     }
 
     fn build_beacon_bytes(&self, msg_type: &str) -> Result<Vec<u8>, String> {
+        self.build_beacon_bytes_with_bg(msg_type, false)
+    }
+
+    fn build_beacon_bytes_with_bg(
+        &self,
+        msg_type: &str,
+        background_only: bool,
+    ) -> Result<Vec<u8>, String> {
         let ident = self.self_wire_identity();
         let proto = if ident.edition.eq_ignore_ascii_case("tv") {
             vec![2, 1]
@@ -555,6 +577,7 @@ impl LanRuntime {
             proto,
             port: ident.port,
             caps: ident.caps,
+            background_only,
         })
     }
 
@@ -694,7 +717,12 @@ impl LanRuntime {
         {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             let handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-            if cfg.tcp_port > 0 && handles.tcp_stop_tx.is_some() {
+            if cfg.tcp_port > 0
+                && handles
+                    .tcp_stop_tx
+                    .as_ref()
+                    .is_some_and(|tx| !tx.is_closed())
+            {
                 return Ok(cfg.tcp_port);
             }
         }
@@ -764,20 +792,44 @@ impl LanRuntime {
         Ok(port)
     }
 
-    async fn ensure_udp_started(self: &Arc<Self>, skip_udp_for_test: bool) -> Option<String> {
+    async fn ensure_udp_started(
+        self: &Arc<Self>,
+        skip_udp_for_test: bool,
+        active_probe: bool,
+    ) -> Option<String> {
         if skip_udp_for_test {
             return None;
         }
-        {
+        let existing_udp = {
             let handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-            if handles.udp_stop_tx.is_some() {
-                return self
-                    .config
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .local_network_error
-                    .clone();
+            if handles
+                .udp_stop_tx
+                .as_ref()
+                .is_some_and(|tx| !tx.is_closed())
+            {
+                handles.udp_socket.clone()
+            } else {
+                None
             }
+        };
+        if let Some(udp) = existing_udp {
+            if active_probe {
+                if let Ok(probe) = self.build_beacon_bytes("probe") {
+                    let known = self.known_peer_ipv4s();
+                    let err = send_discovery_pulse(&udp, &probe, &known, true).await;
+                    let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+                    cfg.local_network_error = err.clone();
+                    let mut last = self.last_refresh.lock().unwrap_or_else(|e| e.into_inner());
+                    *last = Some(Instant::now());
+                    return err;
+                }
+            }
+            return self
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .local_network_error
+                .clone();
         }
 
         let sock = match bind_udp_discovery_socket(DISCOVERY_UDP_PORT) {
@@ -789,9 +841,13 @@ impl LanRuntime {
             }
         };
 
-        let initial_err = if let Ok(probe) = self.build_beacon_bytes("probe") {
-            let known = self.known_peer_ipv4s();
-            send_discovery_pulse(&sock, &probe, &known, true).await
+        let initial_err = if active_probe {
+            if let Ok(probe) = self.build_beacon_bytes("probe") {
+                let known = self.known_peer_ipv4s();
+                send_discovery_pulse(&sock, &probe, &known, true).await
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -799,7 +855,7 @@ impl LanRuntime {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.local_network_error = initial_err.clone();
         }
-        {
+        if active_probe {
             let mut last = self.last_refresh.lock().unwrap_or_else(|e| e.into_inner());
             *last = Some(Instant::now());
         }
@@ -811,7 +867,7 @@ impl LanRuntime {
             let mut buf = [0u8; 1024];
             let burst_timer = tokio::time::sleep(Duration::from_millis(250));
             tokio::pin!(burst_timer);
-            let mut burst_done = false;
+            let mut burst_done = !active_probe;
             let mut ticker = tokio::time::interval(Duration::from_secs(2));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             // Skip immediate first tick since we already pulsed on start.
@@ -822,9 +878,11 @@ impl LanRuntime {
                     _ = &mut stop_rx => break,
                     _ = &mut burst_timer, if !burst_done => {
                         burst_done = true;
-                        if let Ok(probe) = rt.build_beacon_bytes("probe") {
-                            let known = rt.known_peer_ipv4s();
-                            let _ = send_discovery_pulse(&sock_loop, &probe, &known, true).await;
+                        if rt.is_discoverable() {
+                            if let Ok(probe) = rt.build_beacon_bytes("probe") {
+                                let known = rt.known_peer_ipv4s();
+                                let _ = send_discovery_pulse(&sock_loop, &probe, &known, true).await;
+                            }
                         }
                     }
                     _ = ticker.tick() => {
@@ -856,35 +914,53 @@ impl LanRuntime {
                                 continue;
                             }
                             if beacon.msg_type == "bye" {
+                                // A paired peer transitioning from foreground discoverable to background
+                                // paired-only listening stays reachable; only unpaired peers evict it.
+                                if beacon.background_only
+                                    && rt.peer_store.has_peer_device_id(&beacon.device_id)
+                                {
+                                    continue;
+                                }
                                 if rt.remove_seen_peer(&beacon.device_id) {
                                     rt.emit_peers_changed();
                                 }
                                 continue;
                             }
                             if beacon.msg_type == "hello" || beacon.msg_type == "probe" {
-                                let proto_ver = beacon.proto.iter().copied().max().unwrap_or(2);
-                                let changed = rt.record_seen_peer(SeenPeer {
-                                    device_id: beacon.device_id.clone(),
-                                    name: clean_device_name(&beacon.name, "HGhubX"),
-                                    kind: beacon.kind,
-                                    edition: beacon.edition,
-                                    app_version: beacon.app_version,
-                                    ip: src_v4.to_string(),
-                                    port: beacon.port,
-                                    protocol_version: proto_ver,
-                                    last_seen_at: now_secs(),
-                                    last_seen_instant: Instant::now(),
-                                    caps: if beacon.caps.is_empty() {
-                                        vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
-                                    } else {
-                                        beacon.caps
-                                    },
-                                });
-                                if changed {
-                                    rt.emit_peers_changed();
+                                let sender_paired = rt.peer_store.has_peer_device_id(&beacon.device_id);
+                                if beacon.port >= 1024 {
+                                    let proto_ver = beacon.proto.iter().copied().max().unwrap_or(2);
+                                    let changed = rt.record_seen_peer(SeenPeer {
+                                        device_id: beacon.device_id.clone(),
+                                        name: clean_device_name(&beacon.name, "HGhubX"),
+                                        kind: beacon.kind,
+                                        edition: beacon.edition,
+                                        app_version: beacon.app_version,
+                                        ip: src_v4.to_string(),
+                                        port: beacon.port,
+                                        protocol_version: proto_ver,
+                                        last_seen_at: now_secs(),
+                                        last_seen_instant: Instant::now(),
+                                        caps: if beacon.caps.is_empty() {
+                                            vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
+                                        } else {
+                                            beacon.caps
+                                        },
+                                    });
+                                    if changed {
+                                        rt.emit_peers_changed();
+                                    }
                                 }
-                                if beacon.msg_type == "probe" && rt.is_discoverable() {
-                                    if let Ok(hello) = rt.build_beacon_bytes("hello") {
+                                // Reply `hello` to all probes when discoverable, or strictly to paired
+                                // devices when silently listening in opt-in background mode.
+                                if beacon.msg_type == "probe"
+                                    && (rt.is_discoverable()
+                                        || (rt.is_background_listening() && sender_paired))
+                                {
+                                    if let Ok(hello) = rt.build_beacon_bytes_with_bg(
+                                        "hello",
+                                        !rt.is_discoverable(),
+                                    ) {
                                         let _ = sock_loop.send_to(&hello, src_addr).await;
                                     }
                                 }
@@ -983,6 +1059,19 @@ impl LanRuntime {
             handles.udp_socket = Some(sock);
         }
         initial_err
+    }
+
+    async fn send_background_transition_bye(&self) {
+        let udp = {
+            let handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+            handles.udp_socket.clone()
+        };
+        if let Some(udp) = udp {
+            if let Ok(bye) = self.build_beacon_bytes_with_bg("bye", true) {
+                let known = self.known_peer_ipv4s();
+                send_bye_burst(&udp, &bye, &known).await;
+            }
+        }
     }
 
     async fn stop_udp(&self, send_bye: bool) {
@@ -1089,19 +1178,22 @@ impl LanRuntime {
             cfg.edition = clean_edition.clone();
             cfg.app_version = clean_ver;
             cfg.discoverable = discoverable;
+            cfg.loopback_test_mode = loopback_test_mode;
             cfg.primary_ip = primary_ip.clone();
             if !discoverable {
                 cfg.legacy_tv_active = false;
             }
         }
 
-        let prefer_fixed = clean_edition == "tv";
+        // Prefer a stable LAN port across ALL editions (falls back to OS port 0 if busy)
+        // so paired peers' saved `last_port` stays reachable across restarts even if UDP is blocked.
+        let prefer_fixed = true;
         if discoverable {
             let port = self
                 .ensure_tcp_started(prefer_fixed, loopback_test_mode)
                 .await?;
             let win = self.ensure_pairing_window()?;
-            let local_err = self.ensure_udp_started(loopback_test_mode).await;
+            let local_err = self.ensure_udp_started(loopback_test_mode, true).await;
             let expires_in_sec = win
                 .expires_at
                 .saturating_duration_since(Instant::now())
@@ -1124,8 +1216,7 @@ impl LanRuntime {
             });
         }
 
-        // Non-discoverable mode: stop UDP, clear pairing window and pending incoming prompts.
-        self.stop_udp(false).await;
+        // Non-discoverable mode: clear pairing window and pending incoming prompts.
         self.clear_pairing_window();
         if let Some(p) = self
             .pending_incoming
@@ -1139,9 +1230,15 @@ impl LanRuntime {
         let should_bind_bg =
             effective_bg && (self.peer_store.has_peers() || allow_background == Some(true));
         let port = if should_bind_bg {
-            self.ensure_tcp_started(prefer_fixed, loopback_test_mode)
-                .await?
+            let tcp_port = self
+                .ensure_tcp_started(prefer_fixed, loopback_test_mode)
+                .await?;
+            // Keep a silent passive UDP listener so already-paired peers probing the LAN
+            // (including Play Handoff) can discover our live IP/port without exposing us to strangers.
+            let _ = self.ensure_udp_started(loopback_test_mode, false).await;
+            tcp_port
         } else {
+            self.stop_udp(false).await;
             self.stop_tcp_and_sessions();
             0
         };
@@ -1167,14 +1264,13 @@ impl LanRuntime {
         self: &Arc<Self>,
         keep_background: Option<bool>,
     ) -> Result<(), String> {
-        let was_discoverable = {
+        let (was_discoverable, was_tcp_running) = {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             let prev = cfg.discoverable;
             cfg.discoverable = false;
-            prev
+            (prev, cfg.tcp_port > 0)
         };
 
-        self.stop_udp(was_discoverable).await;
         self.clear_pairing_window();
         if let Some(p) = self
             .pending_incoming
@@ -1186,9 +1282,28 @@ impl LanRuntime {
         }
 
         let keep_bg = keep_background.unwrap_or(false) && self.peer_store.allow_background_sync();
-        if !keep_bg {
-            self.stop_tcp_and_sessions();
+        if keep_bg {
+            if was_discoverable {
+                // Evict from unpaired peers while keeping paired peers online and passive UDP alive.
+                self.send_background_transition_bye().await;
+            }
+            if was_tcp_running && !self.is_loopback_test_mode() {
+                let udp_alive = {
+                    let handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+                    handles
+                        .udp_stop_tx
+                        .as_ref()
+                        .is_some_and(|tx| !tx.is_closed())
+                };
+                if !udp_alive {
+                    let _ = self.ensure_udp_started(false, false).await;
+                }
+            }
+            return Ok(());
         }
+
+        self.stop_udp(was_discoverable || was_tcp_running).await;
+        self.stop_tcp_and_sessions();
         Ok(())
     }
 
@@ -1216,7 +1331,7 @@ impl LanRuntime {
             cfg.primary_ip = ip.clone();
         }
         let port = self.ensure_tcp_started(true, false).await?;
-        let _ = self.ensure_udp_started(false).await;
+        let _ = self.ensure_udp_started(false, true).await;
 
         let (token, code) = if open_pairing {
             let win = self.ensure_pairing_window()?;
@@ -1251,6 +1366,87 @@ impl LanRuntime {
         })
     }
 
+    async fn one_shot_discover_probe(&self) {
+        if self.is_loopback_test_mode() || !self.peer_store.has_peers() {
+            return;
+        }
+        let Ok(sock) = bind_udp_discovery_socket(0) else {
+            return;
+        };
+        let Ok(probe) = self.build_beacon_bytes("probe") else {
+            return;
+        };
+        let known = self.known_peer_ipv4s();
+        let expected_ids: HashSet<String> = self
+            .peer_store
+            .list_lan_summaries()
+            .into_iter()
+            .filter_map(|p| {
+                let id = p.peer_device_id.trim().to_string();
+                (!id.is_empty()).then_some(id)
+            })
+            .collect();
+        let local_id = self.peer_store.device_id();
+        let _ = send_discovery_pulse(&sock, &probe, &known, false).await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(450);
+        let mut buf = [0u8; 1024];
+        let mut replied_ids: HashSet<String> = HashSet::new();
+        let mut any_changed = false;
+
+        loop {
+            let recv = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf)).await;
+            let Ok(Ok((len, src_addr))) = recv else {
+                break;
+            };
+            if !is_allowed_lan_peer_ip(src_addr.ip()) {
+                continue;
+            }
+            let Some(src_v4) = discovery::normalize_peer_ipv4(src_addr.ip()) else {
+                continue;
+            };
+            let Some(beacon) = decode_v2_beacon(&buf[..len]) else {
+                continue;
+            };
+            if beacon.device_id == local_id
+                || beacon.port < 1024
+                || (beacon.msg_type != "hello" && beacon.msg_type != "probe")
+            {
+                continue;
+            }
+            let proto_ver = beacon.proto.iter().copied().max().unwrap_or(2);
+            let changed = self.record_seen_peer(SeenPeer {
+                device_id: beacon.device_id.clone(),
+                name: clean_device_name(&beacon.name, "HGhubX"),
+                kind: beacon.kind,
+                edition: beacon.edition,
+                app_version: beacon.app_version,
+                ip: src_v4.to_string(),
+                port: beacon.port,
+                protocol_version: proto_ver,
+                last_seen_at: now_secs(),
+                last_seen_instant: Instant::now(),
+                caps: if beacon.caps.is_empty() {
+                    vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
+                } else {
+                    beacon.caps
+                },
+            });
+            if changed {
+                any_changed = true;
+            }
+            if expected_ids.contains(&beacon.device_id) {
+                replied_ids.insert(beacon.device_id);
+                if !expected_ids.is_empty() && replied_ids.len() >= expected_ids.len() {
+                    break;
+                }
+            }
+        }
+        if any_changed {
+            self.emit_peers_changed();
+        }
+    }
+
     pub(crate) async fn discover_refresh_internal(
         self: &Arc<Self>,
     ) -> Result<Vec<LanDiscoveredPeer>, String> {
@@ -1265,21 +1461,35 @@ impl LanRuntime {
         };
 
         if should_pulse {
-            let udp_opt = self
-                .handles
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .udp_socket
-                .clone();
+            let udp_opt = {
+                let handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+                if handles
+                    .udp_stop_tx
+                    .as_ref()
+                    .is_some_and(|tx| !tx.is_closed())
+                {
+                    handles.udp_socket.clone()
+                } else {
+                    None
+                }
+            };
             if let Some(udp) = udp_opt {
                 if let Ok(probe) = self.build_beacon_bytes("probe") {
                     let known = self.known_peer_ipv4s();
-                    let err = send_discovery_pulse(&udp, &probe, &known, true).await;
+                    let include_v1 = self.is_discoverable();
+                    let err = send_discovery_pulse(&udp, &probe, &known, include_v1).await;
                     if err.is_some() {
                         let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
                         cfg.local_network_error = err;
                     }
+                    if !self.is_discoverable() {
+                        // Called outside the LAN UI (e.g. Play Handoff picker): wait briefly so
+                        // background-listening paired peers' `hello` replies populate `seen_peers`.
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
                 }
+            } else {
+                self.one_shot_discover_probe().await;
             }
         }
         Ok(self.merged_peer_list())
@@ -2123,13 +2333,32 @@ impl LanRuntime {
             .get_by_pair_id(&pid)
             .ok_or_else(|| crate::i18n_err::key("error.lanPairedPeerNotFound"))?;
 
-        let target_ip = ip
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&peer.last_ip)
-            .to_string();
-        let target_port = port.filter(|p| *p >= 1024).unwrap_or(peer.last_port);
+        let live_seen = {
+            let g = self.seen_peers.lock().unwrap_or_else(|e| e.into_inner());
+            g.get(&peer.peer_device_id)
+                .filter(|s| {
+                    s.last_seen_instant.elapsed() <= Duration::from_secs(PEER_ONLINE_TTL_SECS)
+                        && !s.ip.is_empty()
+                        && s.port >= 1024
+                })
+                .map(|s| (s.ip.clone(), s.port))
+        };
+        let (target_ip, target_port) = if let Some((sip, sp)) = live_seen {
+            (sip, sp)
+        } else {
+            let explicit_ip = ip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let explicit_port = port.filter(|p| *p >= 1024);
+            match (explicit_ip, explicit_port) {
+                (Some(eip), Some(ep)) => (eip, ep),
+                (Some(eip), None) => (eip, peer.last_port),
+                (None, Some(ep)) => (peer.last_ip.clone(), ep),
+                (None, None) => (peer.last_ip.clone(), peer.last_port),
+            }
+        };
         if target_port < 1024 {
             return Err(crate::i18n_err::key("error.lanPeerPortRediscover"));
         }
@@ -2197,7 +2426,7 @@ pub async fn lan_session_stop(
 }
 
 #[tauri::command]
-pub fn lan_session_update_config(
+pub async fn lan_session_update_config(
     device_name: Option<String>,
     allow_background: Option<bool>,
 ) -> Result<LanDeviceConfig, String> {
@@ -2212,6 +2441,7 @@ pub fn lan_session_update_config(
         .peer_store
         .update_config(device_name, allow_background, &edition)?;
     if allow_background == Some(false) && !rt.is_discoverable() {
+        rt.stop_udp(true).await;
         rt.stop_tcp_and_sessions();
     }
     Ok(cfg)

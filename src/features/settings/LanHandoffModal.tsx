@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, fmtTime, isMobile } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { N_, tr, trDynamic } from "../../shared/i18n";
-import type {
-  LanDeviceKind,
-  LanDiscoveredPeer,
-  LanHandoffEvent,
-  LanHandoffPayload,
-  LanPairedPeerSummary,
+import {
+  LAN_EVENTS,
+  type LanDeviceKind,
+  type LanDiscoveredPeer,
+  type LanHandoffEvent,
+  type LanHandoffPayload,
+  type LanPairedPeerSummary,
 } from "../../shared/lan/types";
 import { mergeAndSortLanPeers } from "../../shared/lan/useLanInterconnect";
 import { useStore } from "../../shared/model/store";
@@ -128,9 +130,34 @@ export default function LanHandoffModal({
     if (!open) {
       setSendingKey(null);
       setError("");
-      return;
+      return undefined;
     }
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
     void loadPeers();
+
+    void listen<LanDiscoveredPeer[]>(LAN_EVENTS.peersChanged, (ev) => {
+      if (disposed || !Array.isArray(ev.payload)) return;
+      void api.lanListPeers()
+        .catch(() => [] as LanPairedPeerSummary[])
+        .then((paired) => {
+          if (disposed) return;
+          const merged = mergeAndSortLanPeers(ev.payload, paired).filter(
+            (peer) => peer.paired && peer.pairId && peer.protocolVersion !== 1,
+          );
+          setPeers(merged);
+        });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [open, loadPeers]);
 
   const handleSend = async (peer: LanDiscoveredPeer) => {
