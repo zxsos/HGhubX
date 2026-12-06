@@ -44,6 +44,33 @@ impl_bridge_napi_type!(SystemBarThemeRequest, "hghubx.window.SystemBarThemeReque
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+pub struct SourceBrowserOpenRequest {
+    pub title: String,
+    pub url: String,
+    pub allowed_origins: Vec<String>,
+    pub back_label: String,
+    pub reload_label: String,
+    pub close_label: String,
+}
+
+impl_bridge_napi_type!(
+    SourceBrowserOpenRequest,
+    "hghubx.window.SourceBrowserOpenRequest"
+);
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct SourceBrowserCloseRequest {
+    pub close: bool,
+}
+
+impl_bridge_napi_type!(
+    SourceBrowserCloseRequest,
+    "hghubx.window.SourceBrowserCloseRequest"
+);
+
+#[napi(object)]
+#[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct WindowAckResponse {
     pub ok: bool,
@@ -124,6 +151,66 @@ pub(crate) async fn set_system_bar_theme(dark: bool) {
         .call_async::<WindowBridgePlugin, SystemBarThemeRequest, WindowAckResponse>(
             "set-system-bar-theme",
             SystemBarThemeRequest { dark },
+            BridgeCallOptions::default(),
+        )
+        .await;
+}
+
+pub(crate) async fn open_source_browser(
+    title: String,
+    url: String,
+    allowed_origins: Vec<String>,
+    back_label: String,
+    reload_label: String,
+    close_label: String,
+) -> bool {
+    let ohos_app = {
+        let Ok(guard) = tauri::ohos::APP.lock() else {
+            return false;
+        };
+        guard.clone()
+    };
+    let Some(ohos_app) = ohos_app else {
+        return false;
+    };
+    let Ok(bridge) = ohos_app.bridge() else {
+        return false;
+    };
+    bridge
+        .call_async::<WindowBridgePlugin, SourceBrowserOpenRequest, WindowAckResponse>(
+            "open-source-browser",
+            SourceBrowserOpenRequest {
+                title,
+                url,
+                allowed_origins,
+                back_label,
+                reload_label,
+                close_label,
+            },
+            BridgeCallOptions::default(),
+        )
+        .await
+        .map(|ack| ack.ok)
+        .unwrap_or(false)
+}
+
+pub(crate) async fn close_source_browser() {
+    let ohos_app = {
+        let Ok(guard) = tauri::ohos::APP.lock() else {
+            return;
+        };
+        guard.clone()
+    };
+    let Some(ohos_app) = ohos_app else {
+        return;
+    };
+    let Ok(bridge) = ohos_app.bridge() else {
+        return;
+    };
+    let _ = bridge
+        .call_async::<WindowBridgePlugin, SourceBrowserCloseRequest, WindowAckResponse>(
+            "close-source-browser",
+            SourceBrowserCloseRequest { close: true },
             BridgeCallOptions::default(),
         )
         .await;

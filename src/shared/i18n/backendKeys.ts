@@ -317,6 +317,8 @@ export const BACKEND_I18N_KEYS = [
   N_("error.sessionLineMismatch"),
   N_("error.sessionLoginStateChanged"),
   N_("error.sourceAllUpdateUrlsUnavailable"),
+  N_("error.sourceBrowserNoOrigin"),
+  N_("error.sourceBrowserOpenFailed"),
   N_("error.sourceCatalogEntryInvalid"),
   N_("error.sourceCodeSizeExceeded"),
   N_("error.sourceCompressFailed"),

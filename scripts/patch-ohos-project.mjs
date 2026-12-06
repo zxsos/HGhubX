@@ -173,6 +173,591 @@ export class ShareBridgePlugin extends AsyncPluginBase {
 }
 `;
 
+const SOURCE_BROWSER_SHEET_ETS = `import { ComponentContent, promptAction, UIContext } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
+import window from '@ohos.window';
+
+export interface SourceBrowserOpenPayload {
+  title: string;
+  url: string;
+  allowedOrigins: string[];
+  backLabel: string;
+  reloadLabel: string;
+  closeLabel: string;
+}
+
+class ParsedHttpsTarget {
+  readonly host: string;
+  readonly port: number;
+
+  constructor(host: string, port: number) {
+    this.host = host;
+    this.port = port;
+  }
+}
+
+function stripTrailingDots(raw: string): string {
+  let end: number = raw.length;
+  while (end > 0 && raw.charAt(end - 1) === '.') {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+function parseHttpsTarget(rawUrl: string): ParsedHttpsTarget | null {
+  const trimmed: string = rawUrl.trim();
+  if (trimmed.length < 9 || trimmed.slice(0, 8).toLowerCase() !== 'https://') {
+    return null;
+  }
+  const rest: string = trimmed.slice(8);
+  let authorityEnd: number = rest.length;
+  for (let i: number = 0; i < rest.length; i++) {
+    const ch: string = rest.charAt(i);
+    if (ch === '/' || ch === '?' || ch === '#') {
+      authorityEnd = i;
+      break;
+    }
+  }
+  const authority: string = rest.slice(0, authorityEnd);
+  if (authority.length === 0 || authority.indexOf('@') >= 0) {
+    return null;
+  }
+  if (authority.indexOf('[') >= 0 || authority.indexOf(']') >= 0) {
+    return null;
+  }
+  let hostPart: string = authority;
+  let portNum: number = 443;
+  const colonIdx: number = authority.indexOf(':');
+  if (colonIdx >= 0) {
+    if (authority.indexOf(':', colonIdx + 1) >= 0) {
+      return null;
+    }
+    hostPart = authority.slice(0, colonIdx);
+    const portStr: string = authority.slice(colonIdx + 1);
+    if (portStr.length === 0 || portStr.length > 5) {
+      return null;
+    }
+    for (let i: number = 0; i < portStr.length; i++) {
+      const code: number = portStr.charCodeAt(i);
+      if (code < 48 || code > 57) {
+        return null;
+      }
+    }
+    portNum = Number(portStr);
+    if (portNum < 1 || portNum > 65535) {
+      return null;
+    }
+  }
+  const cleanHost: string = stripTrailingDots(hostPart.toLowerCase());
+  if (cleanHost.length === 0) {
+    return null;
+  }
+  return new ParsedHttpsTarget(cleanHost, portNum);
+}
+
+function isBlockedBrowserHost(host: string): boolean {
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === 'local' ||
+    host.endsWith('.local') ||
+    host === 'internal' ||
+    host.endsWith('.internal') ||
+    host === 'home.arpa' ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  const parts: string[] = host.split('.');
+  if (parts.length === 4) {
+    let allDigits: boolean = true;
+    const octets: number[] = [0, 0, 0, 0];
+    for (let i: number = 0; i < 4; i++) {
+      const part: string = parts[i];
+      if (part.length === 0 || part.length > 3) {
+        allDigits = false;
+        break;
+      }
+      for (let j: number = 0; j < part.length; j++) {
+        const c: number = part.charCodeAt(j);
+        if (c < 48 || c > 57) {
+          allDigits = false;
+          break;
+        }
+      }
+      if (!allDigits) {
+        break;
+      }
+      const val: number = Number(part);
+      if (val < 0 || val > 255) {
+        return true;
+      }
+      octets[i] = val;
+    }
+    if (allDigits) {
+      if (octets[0] === 198 && (octets[1] === 18 || octets[1] === 19)) {
+        return false;
+      }
+      if (octets[0] === 0 || octets[0] === 10 || octets[0] === 127) {
+        return true;
+      }
+      if (octets[0] === 169 && octets[1] === 254) {
+        return true;
+      }
+      if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) {
+        return true;
+      }
+      if (octets[0] === 192 && octets[1] === 168) {
+        return true;
+      }
+      if (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) {
+        return true;
+      }
+      if (octets[0] >= 224) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function matchesAllowedEntry(target: ParsedHttpsTarget, rawEntry: string): boolean {
+  let trimmed: string = rawEntry.trim();
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.slice(0, trimmed.length - 1);
+  }
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const lowerEntry: string = trimmed.toLowerCase();
+  if (lowerEntry.startsWith('https://*.')) {
+    if (target.port !== 443) {
+      return false;
+    }
+    const baseDomain: string = stripTrailingDots(lowerEntry.slice(10));
+    if (baseDomain.length === 0) {
+      return false;
+    }
+    const suffix: string = '.' + baseDomain;
+    if (target.host.length <= suffix.length || !target.host.endsWith(suffix)) {
+      return false;
+    }
+    const sub: string = target.host.slice(0, target.host.length - suffix.length);
+    return sub.length > 0 && !sub.startsWith('.') && !sub.endsWith('.');
+  }
+  const parsedAllowed: ParsedHttpsTarget | null = parseHttpsTarget(trimmed);
+  if (parsedAllowed === null) {
+    return false;
+  }
+  return target.host === parsedAllowed.host && target.port === parsedAllowed.port;
+}
+
+export function isSourceBrowserUrlAllowed(
+  rawUrl: string,
+  allowedOrigins: string[],
+  isMainFrame: boolean,
+): boolean {
+  const trimmed: string = rawUrl.trim();
+  if (trimmed === 'about:blank') {
+    return true;
+  }
+  const parsed: ParsedHttpsTarget | null = parseHttpsTarget(trimmed);
+  if (parsed === null || isBlockedBrowserHost(parsed.host)) {
+    return false;
+  }
+  if (!isMainFrame && parsed.host === 'challenges.cloudflare.com' && parsed.port === 443) {
+    return true;
+  }
+  for (let i: number = 0; i < allowedOrigins.length; i++) {
+    if (matchesAllowedEntry(parsed, allowedOrigins[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+class SourceBrowserDialogParams {
+  readonly title: string;
+  readonly url: string;
+  readonly initialHost: string;
+  readonly allowedOrigins: string[];
+  readonly backLabel: string;
+  readonly reloadLabel: string;
+  readonly closeLabel: string;
+  readonly topInsetPx: number;
+  readonly bottomInsetPx: number;
+  readonly controller: webview.WebviewController;
+  readonly onRequestClose: () => void;
+  fsExit: FullScreenExitHandler | null = null;
+
+  constructor(
+    title: string,
+    url: string,
+    initialHost: string,
+    allowedOrigins: string[],
+    backLabel: string,
+    reloadLabel: string,
+    closeLabel: string,
+    topInsetPx: number,
+    bottomInsetPx: number,
+    controller: webview.WebviewController,
+    onRequestClose: () => void,
+  ) {
+    this.title = title;
+    this.url = url;
+    this.initialHost = initialHost;
+    this.allowedOrigins = allowedOrigins;
+    this.backLabel = backLabel;
+    this.reloadLabel = reloadLabel;
+    this.closeLabel = closeLabel;
+    this.topInsetPx = topInsetPx;
+    this.bottomInsetPx = bottomInsetPx;
+    this.controller = controller;
+    this.onRequestClose = onRequestClose;
+  }
+}
+
+@Component
+struct SourceBrowserModalView {
+  params: SourceBrowserDialogParams = new SourceBrowserDialogParams(
+    '',
+    'about:blank',
+    '',
+    [],
+    'Back',
+    'Reload',
+    'Close',
+    0,
+    0,
+    new webview.WebviewController(),
+    (): void => {},
+  );
+  @State canBack: boolean = false;
+  @State currentHost: string = '';
+  @State progressVal: number = 0;
+  @State showProgress: boolean = false;
+  @State inFullScreen: boolean = false;
+
+  aboutToAppear(): void {
+    this.currentHost = this.params.initialHost;
+  }
+
+  private refreshNavState(): void {
+    try {
+      this.canBack = this.params.controller.accessBackward();
+    } catch (_err) {
+      this.canBack = false;
+    }
+    try {
+      const activeUrl: string = this.params.controller.getUrl();
+      const parsed: ParsedHttpsTarget | null = parseHttpsTarget(activeUrl);
+      if (parsed !== null && parsed.host.length > 0) {
+        this.currentHost = parsed.host;
+      }
+    } catch (_urlErr) {
+      // Ignore transient controller state before first commit.
+    }
+  }
+
+  build(): void {
+    Column() {
+      if (!this.inFullScreen) {
+        Column() {
+          Row() {
+            Text('‹ ' + this.params.backLabel)
+              .fontSize(14)
+              .fontColor('#FFFFFFFF')
+              .opacity(this.canBack ? 1.0 : 0.38)
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .onClick((): void => {
+                try {
+                  if (this.params.controller.accessBackward()) {
+                    this.params.controller.backward();
+                    this.refreshNavState();
+                  }
+                } catch (_err) {
+                  // Safe no-op.
+                }
+              })
+
+            Text(this.params.reloadLabel)
+              .fontSize(14)
+              .fontColor('#FFEBEFF5')
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .onClick((): void => {
+                try {
+                  this.params.controller.refresh();
+                } catch (_err) {
+                  // Safe no-op.
+                }
+              })
+
+            Column({ space: 1 }) {
+              Text(this.params.title)
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFFFF')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.currentHost)
+                .fontSize(11)
+                .fontColor('#FFAEB6C4')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Center)
+            .padding({ left: 8, right: 8 })
+
+            Text(this.params.closeLabel)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFFFF')
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .onClick((): void => {
+                this.params.onRequestClose();
+              })
+          }
+          .width('100%')
+          .height(48)
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 6, right: 6 })
+
+          if (this.showProgress) {
+            Progress({ value: this.progressVal, total: 100, type: ProgressType.Linear })
+              .width('100%')
+              .height(2)
+              .color('#FF3D8FFA')
+              .backgroundColor('#00000000')
+          } else {
+            Row().width('100%').height(2)
+          }
+        }
+        .width('100%')
+        .backgroundColor('#FF171C24')
+        .padding({ top: px2vp(this.params.topInsetPx) })
+      }
+
+      Web({
+        src: this.params.url,
+        controller: this.params.controller,
+        incognitoMode: true,
+      })
+        .width('100%')
+        .layoutWeight(1)
+        .backgroundColor('#FF12141C')
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+        .fileAccess(false)
+        .geolocationAccess(false)
+        .multiWindowAccess(false)
+        .mediaPlayGestureAccess(false)
+        .darkMode(WebDarkMode.Auto)
+        .onLoadIntercept((event): boolean => {
+          if (!event || !event.data) {
+            return false;
+          }
+          const targetUrl: string = event.data.getRequestUrl();
+          const mainFrame: boolean = event.data.isMainFrame();
+          return !isSourceBrowserUrlAllowed(targetUrl, this.params.allowedOrigins, mainFrame);
+        })
+        .onPageEnd((): void => {
+          this.refreshNavState();
+        })
+        .onProgressChange((event): void => {
+          if (!event) {
+            return;
+          }
+          this.progressVal = event.newProgress;
+          this.showProgress = event.newProgress < 99;
+        })
+        .onFullScreenEnter((event): void => {
+          this.inFullScreen = true;
+          if (event && event.handler) {
+            this.params.fsExit = event.handler;
+          }
+        })
+        .onFullScreenExit((): void => {
+          this.inFullScreen = false;
+          this.params.fsExit = null;
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#FF12141C')
+    .padding({ bottom: this.inFullScreen ? 0 : px2vp(this.params.bottomInsetPx) })
+  }
+}
+
+@Builder
+function buildSourceBrowserDialog(params: SourceBrowserDialogParams): void {
+  SourceBrowserModalView({ params: params })
+}
+
+class ActiveSourceBrowserSession {
+  readonly uiContext: UIContext;
+  readonly content: ComponentContent<SourceBrowserDialogParams>;
+  readonly params: SourceBrowserDialogParams;
+  closed: boolean = false;
+
+  constructor(
+    uiContext: UIContext,
+    content: ComponentContent<SourceBrowserDialogParams>,
+    params: SourceBrowserDialogParams,
+  ) {
+    this.uiContext = uiContext;
+    this.content = content;
+    this.params = params;
+  }
+}
+
+let activeSession: ActiveSourceBrowserSession | null = null;
+
+export async function closeSourceBrowserModal(): Promise<void> {
+  const session: ActiveSourceBrowserSession | null = activeSession;
+  activeSession = null;
+  if (session === null || session.closed) {
+    return;
+  }
+  session.closed = true;
+  if (session.params.fsExit !== null) {
+    try {
+      session.params.fsExit.exitFullScreen();
+    } catch (_fsErr) {
+      // Ignore fullscreen exit failure during teardown.
+    }
+    session.params.fsExit = null;
+  }
+  try {
+    session.params.controller.loadUrl('about:blank');
+  } catch (_loadErr) {
+    // Ignore controller teardown errors.
+  }
+  try {
+    await session.uiContext.getPromptAction().closeCustomDialog(session.content);
+  } catch (_closeErr) {
+    // Dialog may already be dismissed.
+  }
+  try {
+    session.content.dispose();
+  } catch (_disposeErr) {
+    // Ignore dispose errors.
+  }
+}
+
+export async function openSourceBrowserModal(
+  win: window.Window,
+  payload: SourceBrowserOpenPayload,
+): Promise<boolean> {
+  const parsed: ParsedHttpsTarget | null = parseHttpsTarget(payload.url);
+  if (
+    parsed === null ||
+    payload.allowedOrigins.length === 0 ||
+    !isSourceBrowserUrlAllowed(payload.url, payload.allowedOrigins, true)
+  ) {
+    return false;
+  }
+
+  await closeSourceBrowserModal();
+
+  let topInsetPx: number = 0;
+  let bottomInsetPx: number = 0;
+  try {
+    const sysAvoid: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+    topInsetPx = sysAvoid.topRect.height;
+    bottomInsetPx = sysAvoid.bottomRect.height;
+  } catch (_avoidErr) {
+    // Best-effort system bar inset read.
+  }
+  try {
+    const navAvoid: window.AvoidArea = win.getWindowAvoidArea(
+      window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+    );
+    if (navAvoid.bottomRect.height > bottomInsetPx) {
+      bottomInsetPx = navAvoid.bottomRect.height;
+    }
+  } catch (_navErr) {
+    // Best-effort gesture bar inset read.
+  }
+
+  try {
+    const uiContext: UIContext = win.getUIContext();
+    const controller: webview.WebviewController = new webview.WebviewController();
+    const params: SourceBrowserDialogParams = new SourceBrowserDialogParams(
+      payload.title,
+      payload.url,
+      parsed.host,
+      payload.allowedOrigins,
+      payload.backLabel.length > 0 ? payload.backLabel : 'Back',
+      payload.reloadLabel.length > 0 ? payload.reloadLabel : 'Reload',
+      payload.closeLabel.length > 0 ? payload.closeLabel : 'Close',
+      topInsetPx,
+      bottomInsetPx,
+      controller,
+      (): void => {
+        closeSourceBrowserModal();
+      },
+    );
+    const content: ComponentContent<SourceBrowserDialogParams> =
+      new ComponentContent<SourceBrowserDialogParams>(
+        uiContext,
+        wrapBuilder(buildSourceBrowserDialog),
+        params,
+      );
+    const session: ActiveSourceBrowserSession = new ActiveSourceBrowserSession(
+      uiContext,
+      content,
+      params,
+    );
+    activeSession = session;
+
+    await uiContext.getPromptAction().openCustomDialog(content, {
+      alignment: DialogAlignment.Center,
+      isModal: true,
+      autoCancel: false,
+      maskColor: '#CC000000',
+      onWillDismiss: (dismissAction: promptAction.DismissDialogAction): void => {
+        if (dismissAction.reason === promptAction.DismissReason.PRESS_BACK) {
+          if (params.fsExit !== null) {
+            try {
+              params.fsExit.exitFullScreen();
+              params.fsExit = null;
+              return;
+            } catch (_fsErr) {
+              params.fsExit = null;
+            }
+          }
+          try {
+            if (controller.accessBackward()) {
+              controller.backward();
+              return;
+            }
+          } catch (_backErr) {
+            // Fall through to close dialog.
+          }
+        }
+        session.closed = true;
+        if (activeSession === session) {
+          activeSession = null;
+        }
+        dismissAction.dismiss();
+        setTimeout((): void => {
+          try {
+            content.dispose();
+          } catch (_err) {
+            // Ignore dispose race.
+          }
+        }, 120);
+      },
+    });
+    return true;
+  } catch (_openErr) {
+    await closeSourceBrowserModal();
+    return false;
+  }
+}
+`;
+
 const WINDOW_PLUGIN_ETS = `import {
   AsyncPluginBase,
   BridgeCallContext,
@@ -181,10 +766,17 @@ const WINDOW_PLUGIN_ETS = `import {
 } from '@ohos-rs/ability';
 import window from '@ohos.window';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import {
+  closeSourceBrowserModal,
+  openSourceBrowserModal,
+  SourceBrowserOpenPayload,
+} from './SourceBrowserSheet';
 
 const ORIENTATION_REQUEST_TYPE = 'hghubx.window.OrientationRequest';
 const IMMERSIVE_REQUEST_TYPE = 'hghubx.window.ImmersiveRequest';
 const SYSTEM_BAR_THEME_REQUEST_TYPE = 'hghubx.window.SystemBarThemeRequest';
+const SOURCE_BROWSER_OPEN_REQUEST_TYPE = 'hghubx.window.SourceBrowserOpenRequest';
+const SOURCE_BROWSER_CLOSE_REQUEST_TYPE = 'hghubx.window.SourceBrowserCloseRequest';
 const WINDOW_ACK_TYPE = 'hghubx.window.AckResponse';
 
 interface OrientationRequest {
@@ -197,6 +789,10 @@ interface ImmersiveRequest {
 
 interface SystemBarThemeRequest {
   dark: boolean;
+}
+
+interface SourceBrowserCloseRequest {
+  close: boolean;
 }
 
 class WindowAckResponse {
@@ -377,6 +973,41 @@ export class WindowBridgePlugin extends AsyncPluginBase {
         }
         const applied = await this.applySystemBarColors(win, dark);
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(applied) };
+      } catch (_err) {
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
+      }
+    }
+
+    if (action === 'open-source-browser') {
+      if (
+        payload.typeName !== SOURCE_BROWSER_OPEN_REQUEST_TYPE ||
+        payload.value === null ||
+        typeof payload.value !== 'object'
+      ) {
+        throw new Error(\`hghubx.window.open-source-browser requires bridge type \${SOURCE_BROWSER_OPEN_REQUEST_TYPE}\`);
+      }
+      const req = payload.value as SourceBrowserOpenPayload;
+      try {
+        const win = await window.getLastWindow(context.abilityContext);
+        const opened: boolean = await openSourceBrowserModal(win, req);
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(opened) };
+      } catch (_err) {
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
+      }
+    }
+
+    if (action === 'close-source-browser') {
+      if (
+        payload.typeName !== SOURCE_BROWSER_CLOSE_REQUEST_TYPE ||
+        payload.value === null ||
+        typeof payload.value !== 'object'
+      ) {
+        throw new Error(\`hghubx.window.close-source-browser requires bridge type \${SOURCE_BROWSER_CLOSE_REQUEST_TYPE}\`);
+      }
+      const _req = payload.value as SourceBrowserCloseRequest;
+      try {
+        await closeSourceBrowserModal();
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
       } catch (_err) {
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
       }
@@ -1466,6 +2097,7 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
     fs.writeFileSync(path.join(abilityDir, plugin.fileName), plugin.source);
     registerPluginInEntryAbility(entryAbilityPath, plugin.className, plugin.fileStem);
   }
+  fs.writeFileSync(path.join(abilityDir, "SourceBrowserSheet.ets"), SOURCE_BROWSER_SHEET_ETS);
   if (patchEntryAbilityTheme(entryAbilityPath)) {
     themePatchCount += 1;
   }

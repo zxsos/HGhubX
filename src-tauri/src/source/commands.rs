@@ -536,8 +536,12 @@ fn sync_active_source_side_effects() {
 }
 
 #[tauri::command]
-pub async fn source_activate(id: Option<String>) -> Result<SourceStateSnapshot, String> {
+pub async fn source_activate(
+    app: tauri::AppHandle,
+    id: Option<String>,
+) -> Result<SourceStateSnapshot, String> {
     let snap = store_arc().activate(id)?;
+    super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     sync_active_source_side_effects();
     Ok(snap)
 }
@@ -550,15 +554,23 @@ pub async fn source_rollback(id: String) -> Result<InstalledSourceSummary, Strin
 }
 
 #[tauri::command]
-pub async fn source_remove(id: String) -> Result<SourceStateSnapshot, String> {
+pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceStateSnapshot, String> {
     let snap = store_arc().remove(&id)?;
+    let still_installed = snap.sources.iter().any(|s| s.id == id);
+    if !still_installed {
+        super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
+    }
     sync_active_source_side_effects();
     Ok(snap)
 }
 
 #[tauri::command]
-pub async fn source_remove_many(ids: Vec<String>) -> Result<SourceStateSnapshot, String> {
+pub async fn source_remove_many(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<SourceStateSnapshot, String> {
     let (snap, _) = store_arc().remove_many(&ids)?;
+    super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     sync_active_source_side_effects();
     Ok(snap)
 }

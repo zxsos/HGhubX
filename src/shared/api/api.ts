@@ -359,6 +359,8 @@ export const api = {
   sourceTest: (id: string, query?: string) =>
     call<SourceTestOutcome>("source_test", { id, query: query ?? null }),
   sourceTakeDeepLink: () => call<string | null>("source_take_deep_link"),
+  sourceOpenBrowser: (sourceId: string, labels: SourceBrowserLabels) =>
+    call<SourceBrowserLaunch>("source_open_browser", { sourceId, labels }),
   sourceLanPushStart: () => call<LanPushSession>("source_lan_push_start"),
   sourceLanPushStop: () => call<void>("source_lan_push_stop"),
   sourceLanPushStatus: () => call<LanPushStatus>("source_lan_push_status"),
@@ -763,6 +765,19 @@ export type SourceStateSnapshot = {
   activeSourceId: string | null;
   allowUntrusted: boolean;
   sources: InstalledSourceSummary[];
+};
+
+export type SourceBrowserLabels = {
+  back: string;
+  reload: string;
+  close: string;
+};
+
+export type SourceBrowserLaunch = {
+  mode: "native" | "android_bridge" | string;
+  url?: string;
+  title?: string;
+  allowedOrigins?: string[];
 };
 
 export type SourceUpdateOutcome = {

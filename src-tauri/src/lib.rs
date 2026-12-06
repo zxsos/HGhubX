@@ -11,6 +11,8 @@ mod ios_layout;
 mod ios_media_http;
 #[cfg(target_os = "ios")]
 mod ios_media_session;
+#[cfg(target_os = "ios")]
+mod ios_source_browser;
 mod lines;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_http;
@@ -329,7 +331,7 @@ pub fn run() {
         .manage(Api::new())
         .on_page_load(|webview, payload| {
             #[cfg(target_os = "ios")]
-            {
+            if webview.label() == "main" {
                 let finished = payload.event() == tauri::webview::PageLoadEvent::Finished;
                 ios_layout::apply(webview, finished);
                 if finished {
@@ -349,6 +351,9 @@ pub fn run() {
             let _ = (webview, payload);
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                source::browser::unregister_window(window.label());
+            }
             #[cfg(target_env = "ohos")]
             if let tauri::WindowEvent::ThemeChanged(theme) = event {
                 use tauri::Emitter;
@@ -358,8 +363,6 @@ pub fn run() {
                 };
                 let _ = window.app_handle().emit("hg:system-theme", value);
             }
-            #[cfg(not(target_env = "ohos"))]
-            let _ = (window, event);
         })
         .setup(|app| {
             #[cfg(all(desktop, not(target_env = "ohos")))]
@@ -468,11 +471,16 @@ pub fn run() {
             tauri::plugin::Builder::<_, ()>::new("navigation-guard")
                 .on_webview_ready(|webview| {
                     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-                    linux_webview::configure(&webview);
+                    if webview.label() == "main" {
+                        linux_webview::configure(&webview);
+                    }
                     #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
                     let _ = webview;
                 })
-                .on_navigation(|_webview, url| {
+                .on_navigation(|webview, url| {
+                    if source::browser::is_source_browser_label(webview.label()) {
+                        return source::browser::allow_webview_navigation(webview.label(), url);
+                    }
                     let host = url.host_str().unwrap_or("");
                     (url.scheme() == "tauri" && host == "localhost")
                         // Android 上自定义协议表现为 http://<scheme>.localhost，WebView 有时把它
@@ -664,6 +672,7 @@ pub fn run() {
             source::commands::source_check_update,
             source::commands::source_test,
             source::commands::source_take_deep_link,
+            source::browser::source_open_browser,
             source::file_import::source_peek_file_import,
             source::file_import::source_ack_file_import,
             source::lan::legacy::source_lan_push_start,

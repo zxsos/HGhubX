@@ -299,6 +299,29 @@ if (existsSync(manifestPath)) {
       fail(manifestPath, "Android 媒体播放服务声明与预期范围不一致");
     }
 
+    const sourceBrowserActivity = [
+      '<activity',
+      '    android:name=".SourceBrowserActivity"',
+      '    android:exported="false"',
+      '    android:process=":source_browser"',
+      '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
+      '    android:theme="@style/Theme.hghubx" />',
+    ];
+    const existingBrowserActivity = matches(
+      updatedManifest,
+      /<activity\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.hghubx\.app\.)SourceBrowserActivity["'][^>]*\/?>/g,
+    );
+    if (existingBrowserActivity.length === 0) {
+      const closing = matches(updatedManifest, /<\/application\s*>/g);
+      if (closing.length !== 1) fail(manifestPath, "无法定位 Android 应用结束标签");
+      const at = closing[0].index;
+      updatedManifest = updatedManifest.slice(0, at) + "    " +
+        sourceBrowserActivity.join("\n        ") + "\n    " + updatedManifest.slice(at);
+    } else if (existingBrowserActivity.length !== 1 ||
+        existingBrowserActivity[0][0].replace(/\s+/g, " ") !== sourceBrowserActivity.join(" ").replace(/\s+/g, " ")) {
+      fail(manifestPath, "Android 独立源站浏览 Activity 声明与预期范围不一致");
+    }
+
     // Standard Android only: enable native Picture-in-Picture and preserve WebView across PiP resizes.
     const mainActivities = matches(
       updatedManifest,
@@ -950,6 +973,22 @@ class MainActivity : TauriActivity() {
         } catch (_: Throwable) {}
       }
     }
+
+    @JavascriptInterface
+    fun openSourceBrowser(payloadJson: String): Boolean {
+      if (isFinishing || isDestroyed) return false
+      val task = FutureTask<Boolean> {
+        if (isFinishing || isDestroyed) false
+        else SourceBrowserActivity.launch(this@MainActivity, payloadJson)
+      }
+      return try {
+        runOnUiThread(task)
+        task.get(2000L, TimeUnit.MILLISECONDS)
+      } catch (_: Throwable) {
+        task.cancel(false)
+        false
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -1274,6 +1313,13 @@ class MainActivity : TauriActivity() {
       readFileSync(generatedPipHelper, "utf8") !== readFileSync(pipHelperSource, "utf8")) {
     copyFileSync(pipHelperSource, generatedPipHelper);
   }
+  const sourceBrowserHelper = join(root, "src-tauri", "android", "SourceBrowserActivity.kt");
+  const generatedSourceBrowser = join(dirname(appActivityPath), "SourceBrowserActivity.kt");
+  if (!existsSync(sourceBrowserHelper)) fail(sourceBrowserHelper, "缺少 Android 独立源站浏览 Activity");
+  if (!existsSync(generatedSourceBrowser) ||
+      readFileSync(generatedSourceBrowser, "utf8") !== readFileSync(sourceBrowserHelper, "utf8")) {
+    copyFileSync(sourceBrowserHelper, generatedSourceBrowser);
+  }
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
     "52a0435284e8cd76196b4e73ab2f8394f041675f7736af31e6c083aae4e72c31",
@@ -1297,6 +1343,7 @@ class MainActivity : TauriActivity() {
     "29a8dc212d4f777dee9a531463a02090fde0a3bf0bcc42fce362da5ade173a67",
     "5ab5238d83a8085d163c803335c8e876916cad45aab939b60a2b386ae4982f70",
     "8f920514e4b88d50b75d8969ad00fad4c05e3da52c53f87d382caa8dd12d174d",
+    "b892008726688bc85f7ff95deffbff9374cb15f61dcd6e60ee1b3c0c8181416e",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

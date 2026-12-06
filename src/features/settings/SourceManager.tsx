@@ -13,6 +13,7 @@ import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, I
 import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
+import { hasBrowsableSourceOrigin, openSourceBrowser } from "../../shared/lib/sourceBrowser";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
@@ -46,6 +47,17 @@ function ITrash({ size = 15 }: { size?: number }) {
       <path d="M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7" />
       <path d="M6.5 7 7.4 19a1.8 1.8 0 0 0 1.8 1.6h5.6a1.8 1.8 0 0 0 1.8-1.6L17.5 7" />
       <path d="M10 11.5v5M14 11.5v5" />
+    </svg>
+  );
+}
+
+function IGlobe({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.5 12h17" />
+      <path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z" />
     </svg>
   );
 }
@@ -723,6 +735,23 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           {actionId === `share:${activeMenuSource.id}` ? tr("source.sharingLink") : tr("source.shareLink")}
         </span>
       </Button>
+      {hasBrowsableSourceOrigin(activeMenuSource.origins) && (
+        <Button
+          role="menuitem"
+          disabled={sourceActionsBusy}
+          className="src-menu-item"
+          onClick={() => {
+            const id = activeMenuSource.id;
+            closeMenu(true);
+            void openSourceBrowser(id).catch((err) => {
+              toast(formatUserError(err), "info");
+            });
+          }}
+        >
+          <span className="src-menu-icon" aria-hidden="true"><IGlobe size={15} /></span>
+          <span className="src-menu-label">{tr("source.openBrowser")}</span>
+        </Button>
+      )}
       {activeMenuSource.updateUrls.length > 0 && (
         <Button
           role="menuitem"
