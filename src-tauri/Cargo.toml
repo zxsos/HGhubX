@@ -125,22 +125,7 @@ rquickjs = { version = "0.14", features = ["bindgen"] }
 
 [profile.release]
 panic = "abort"
-codegen-units = 4
-lto = "thin"
+codegen-units = 1
+lto = true
 opt-level = "z"
 strip = true
-
-[profile.release.package.aes]
-opt-level = 3
-
-[profile.release.package.cipher]
-opt-level = 3
-
-[profile.release.package.flate2]
-opt-level = 3
-
-[profile.release.package.dom_query]
-opt-level = 3
-
-[profile.release.package.rquickjs-sys]
-opt-level = 3
