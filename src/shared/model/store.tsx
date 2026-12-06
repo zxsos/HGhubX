@@ -24,7 +24,7 @@ import {
   syncNativeSystemBarTheme,
 } from "../lib/systemTheme";
 import type { User } from "../api/types";
-import { readBackgroundPlay, readStorage, STORAGE_KEYS, writeBackgroundPlay } from "../storage/storage";
+import { readAutoPip, readBackgroundPlay, readStorage, STORAGE_KEYS, writeAutoPip, writeBackgroundPlay } from "../storage/storage";
 import {
   getHistorySnapshot,
   pickGuestData,
@@ -394,6 +394,7 @@ type Store = {
   hiddenPlaybackButtons: PlaybackButton[]; setHiddenPlaybackButtons: (buttons: PlaybackButton[]) => void;
   oledGuard: boolean; setOledGuard: (on: boolean) => void;
   backgroundPlay: boolean; setBackgroundPlay: (on: boolean) => void;
+  autoPip: boolean; setAutoPip: (on: boolean) => void;
   /** Test-only override for the super-resolution canvas size. */
   srTestScale: SuperResolutionTestScale; setSrTestScale: (scale: SuperResolutionTestScale) => void;
   /** Test-only gain for the FSRCNNX detail composite. */
@@ -523,6 +524,7 @@ export type PreferencesState = Pick<
   | "hiddenPlaybackButtons" | "setHiddenPlaybackButtons"
   | "oledGuard" | "setOledGuard"
   | "backgroundPlay" | "setBackgroundPlay"
+  | "autoPip" | "setAutoPip"
   | "srTestScale" | "setSrTestScale"
   | "srTestDetailGain" | "setSrTestDetailGain"
   | "srTestPortraitContrast" | "setSrTestPortraitContrast"
@@ -673,6 +675,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => resolveTheme(readThemePreference()));
   const dynamicColorState = useDynamicColorState();
   const [backgroundPlay, setBackgroundPlayState] = useState<boolean>(readBackgroundPlay);
+  const [autoPip, setAutoPipState] = useState<boolean>(readAutoPip);
   const themeRef = useRef(theme);
   const [tab, setTabRaw] = useState<Tab>(p.startupTab);
   const [srTestScale, setSrTestScale] = useState<SuperResolutionTestScale>("auto");
@@ -1249,6 +1252,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     writeBackgroundPlay(on);
     setBackgroundPlayState(on);
   }, []);
+  const setAutoPip = useCallback((on: boolean) => {
+    writeAutoPip(on);
+    setAutoPipState(on);
+  }, []);
   const setVolume = useCallback((v: number) => {
     const volume = Math.max(0, Math.min(1, v));
     if (volume > 0) lastVolumeRef.current = volume;
@@ -1319,6 +1326,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     hiddenPlaybackButtons: p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     oledGuard: p.oledGuard, setOledGuard,
     backgroundPlay, setBackgroundPlay,
+    autoPip, setAutoPip,
     srTestScale, setSrTestScale,
     srTestDetailGain, setSrTestDetailGain,
     srTestPortraitContrast, setSrTestPortraitContrast,
@@ -1346,6 +1354,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     p.oledGuard, setOledGuard,
     backgroundPlay, setBackgroundPlay,
+    autoPip, setAutoPip,
     srTestScale, srTestDetailGain, srTestPortraitContrast, srTestDeblock, srTestGrain, srTestFaceMask,
     p.searchHist, addSearch, removeSearch, clearSearchHist,
     strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,

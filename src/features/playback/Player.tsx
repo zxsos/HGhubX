@@ -24,6 +24,7 @@ type Props = {
   autoPlay?: boolean;
   active?: boolean;
   backgroundPlay?: boolean;
+  autoPip?: boolean;
   muted?: boolean;
   volume?: number;
   loop?: boolean;
@@ -87,7 +88,7 @@ function InlineSeekRow({
 }
 
 export default function Player({
-  src, preferDirect = false, scopeKey, poster, autoPlay, active = true, backgroundPlay = false, muted = false, volume = 1, loop = false,
+  src, preferDirect = false, scopeKey, poster, autoPlay, active = true, backgroundPlay = false, autoPip = false, muted = false, volume = 1, loop = false,
   ambientGlow = false, pictureEnhancement, mediaMeta, balanceVolume = false, onEnded, onPlaying,
   onTogglePlay, onToggleMute, controls = true, className = "", diagnosticContext = {},
 }: Props) {
@@ -153,6 +154,7 @@ export default function Player({
     active: active && Boolean(src) && !errMsg,
     getVideo: () => videoRef.current,
     backgroundPlay,
+    autoPip,
     title: mediaMeta?.title || "",
     artist: mediaMeta?.artist || "",
     album: mediaMeta?.album || "",

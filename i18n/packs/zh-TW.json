@@ -1483,6 +1483,8 @@
     "settings.autoLineSelection": "自動選擇線路",
     "settings.autoLineSelectionDisabledChooseA": "已關閉自動選線，可手動選擇播放線路",
     "settings.autoLineSelectionEnabled": "已開啟自動選擇線路",
+    "settings.autoPip": "自動子母畫面",
+    "settings.autoPipDesc": "播放影片時切回桌面自動收合為懸浮小視窗",
     "settings.autoSkipIntroOnStart0s": "開播自動跳過片頭；0 秒為關閉",
     "settings.autoSkipTheFirstSNot": "開播自動跳過前 {0} 秒；續播或短片時不生效",
     "settings.backgroundPlay": "背景播放",

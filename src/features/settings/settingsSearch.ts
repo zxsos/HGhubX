@@ -38,6 +38,7 @@ export type SettingsSearchEnv = {
   hasAmbientGlow: boolean;
   hasBalanceVolume: boolean;
   hasDynamicColor: boolean;
+  hasAutoPip: boolean;
 };
 
 type KeywordSpec = {
@@ -192,6 +193,9 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
     }
     if (env.hasBalanceVolume) {
       parts.push(tr(N_("settings.balanceVolume")));
+    }
+    if (env.hasAutoPip) {
+      parts.push(tr(N_("settings.autoPip")), "PiP");
     }
   }
   if (group === "network" && env.hasLines) {

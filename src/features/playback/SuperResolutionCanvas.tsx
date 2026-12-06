@@ -23,6 +23,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DetailUpscaler } from "./detailUpscaler";
+import { isNativePipActive, subscribeNativePip } from "./nativePip";
 import { superResolutionRequested, superResolutionVariant, type SuperResolutionVariant } from "./superResolutionRequest";
 import type { SuperResolutionTestDeblock, SuperResolutionTestDetailGain, SuperResolutionTestFaceMask, SuperResolutionTestGrain, SuperResolutionTestPortraitContrast, SuperResolutionTestScale } from "../../shared/model/store";
 import "../../styles/super-resolution.css";
@@ -670,6 +671,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       });
     };
 
+    let unsubNativePip: (() => void) | null = null;
     const stop = () => {
       if (disposed) {
         releaseLostContextIfDetached();
@@ -716,10 +718,13 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       video.removeEventListener("resize", onSizeDirty);
       window.removeEventListener("resize", onSizeDirty);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubNativePip?.();
+      unsubNativePip = null;
       canvas.removeEventListener("webglcontextlost", onContextLost);
       hideCanvas();
     };
 
+    const isPausedByHost = () => document.hidden || isNativePipActive();
     const drawOnce = () => {
       if (!video.requestVideoFrameCallback || video.paused) {
         safeDraw(video.currentTime, true);
@@ -745,10 +750,11 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
     };
     const onVisibilityChange = () => {
-      if (document.hidden) {
+      if (isPausedByHost()) {
         stopSchedule();
         invalidateFrame();
       } else {
+        sizeDirty = true;
         drawOnce();
         schedule();
       }
@@ -785,7 +791,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
       const mediaTime = pendingMediaTime;
       pendingMediaTime = null;
-      if (mediaTime === null || document.hidden || video.seeking || !frameMatchesClock(mediaTime)) {
+      if (mediaTime === null || isPausedByHost() || video.seeking || !frameMatchesClock(mediaTime)) {
         if (sizeDirty || video.paused) {
           const delay = Math.max(0, retryAfter - performance.now());
           if (delay > 0) {
@@ -878,7 +884,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     };
 
     const draw = (mediaTime: number, force = false) => {
-      if (disposed || !gl || document.hidden || video.seeking) return;
+      if (disposed || !gl || isPausedByHost() || video.seeking) return;
       if (video.readyState < 2 || !video.videoWidth) {
         invalidateFrame();
         return;
@@ -1057,7 +1063,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     };
 
     const schedule = () => {
-      if (disposed || document.hidden) return;
+      if (disposed || isPausedByHost()) return;
       if (video.requestVideoFrameCallback) {
         if (frameHandle) return;
         frameHandle = video.requestVideoFrameCallback((_, { mediaTime }) => {
@@ -1164,6 +1170,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     video.addEventListener("resize", onSizeDirty);
     window.addEventListener("resize", onSizeDirty);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    unsubNativePip = subscribeNativePip(onVisibilityChange);
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(onSizeDirty);
       resizeObserver.observe(video);

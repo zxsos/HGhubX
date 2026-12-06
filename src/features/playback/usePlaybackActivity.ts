@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type Hls from "hls.js";
 import { isBackgroundSessionActive, registerVideoPlayWanted } from "./mediaSession";
+import { isNativePipActive, subscribeNativePip } from "./nativePip";
 
 /** Keep asynchronous autoplay and error recovery subject to the latest page activity. */
 export function usePlaybackActivity(
@@ -14,10 +15,11 @@ export function usePlaybackActivity(
   },
 ) {
   const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
+  const [nativePip, setNativePip] = useState(isNativePipActive);
   const [bgActive, setBgActive] = useState(
     () => typeof document !== "undefined" && document.hidden && backgroundPlay && active && autoPlay && isBackgroundSessionActive(),
   );
-  const effectiveActive = active && (!docHidden || (backgroundPlay && bgActive));
+  const effectiveActive = active && (!docHidden || nativePip || (backgroundPlay && bgActive));
   const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, trace });
   latest.current = { active: effectiveActive, propActive: active, backgroundPlay, trace };
   const wanted = useRef(autoPlay);
@@ -26,7 +28,11 @@ export function usePlaybackActivity(
   const suspendedByHidden = useRef(false);
   useLayoutEffect(() => { wanted.current = autoPlay; }, [src, autoPlay]);
 
-  const inPip = (v: HTMLVideoElement | null) => typeof document !== "undefined" && !!v && document.pictureInPictureElement === v;
+  const inPip = (v: HTMLVideoElement | null) =>
+    typeof document !== "undefined" && !!v && (
+      document.pictureInPictureElement === v
+      || (isNativePipActive() && latest.current.propActive)
+    );
 
   const suspend = useCallback((source?: string, syncWantedFromElement = true) => {
     const v = videoRef.current;
@@ -91,15 +97,62 @@ export function usePlaybackActivity(
     videoRef.current?.pause();
   }, [videoRef]);
 
+  useEffect(() => subscribeNativePip(({ active: pipActive, dismissed }) => {
+    setNativePip(pipActive);
+    if (pipActive) {
+      if (latest.current.propActive) {
+        latest.current.active = true;
+        previous.current = true;
+      }
+      return;
+    }
+    const v = videoRef.current;
+    if (!dismissed && (typeof document === "undefined" || !document.hidden)) {
+      return;
+    }
+    if (
+      latest.current.backgroundPlay
+      && latest.current.propActive
+      && (wanted.current || (!!v && !v.paused && !v.ended))
+    ) {
+      latest.current.active = true;
+      previous.current = true;
+      setBgActive(true);
+      latest.current.trace("page.background_continue", {
+        play_wanted: wanted.current,
+        source: dismissed ? "native_pip_dismiss" : "native_pip_exit",
+      });
+      return;
+    }
+    const hidden = typeof document !== "undefined" && document.hidden;
+    setBgActive(false);
+    if (hidden) {
+      latest.current.active = false;
+      previous.current = false;
+    }
+    if (dismissed) wanted.current = false;
+    if (v && !inPip(v)) {
+      v.pause();
+      if (hlsRef.current?.levels.length) hlsRef.current.stopLoad();
+      latest.current.trace("page.suspended", {
+        play_wanted: wanted.current,
+        source: dismissed ? "native_pip_dismiss" : "native_pip_exit",
+      });
+    }
+  }), [videoRef, hlsRef]);
+
   useEffect(() => {
     if (typeof document === "undefined") return;
     const onVisibility = () => {
       const hidden = document.hidden;
       if (hidden) {
         const v = videoRef.current;
+        if (inPip(v)) {
+          setDocHidden(true);
+          return;
+        }
         const keepInBackground = latest.current.backgroundPlay
           && latest.current.propActive
-          && !inPip(v)
           && (wanted.current || (!!v && !v.paused && !v.ended));
         if (keepInBackground) {
           latest.current.active = true;

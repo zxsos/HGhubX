@@ -481,6 +481,7 @@ export default function Feed({
     active: active && allowed && (Boolean(playUrl) || (kind === "video" && canPlayMedia && curId !== undefined)) && !err && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen,
     getVideo: () => videoRef.current?.el() ?? null,
     backgroundPlay: store.backgroundPlay,
+    autoPip: store.autoPip,
     title: meta.title && episodes.length > 1 ? `${meta.title}${tr("feed.ep", curEp)}` : meta.title,
     artist: meta.author,
     album: store.activeSource?.name || "",

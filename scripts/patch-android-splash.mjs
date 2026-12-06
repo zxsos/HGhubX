@@ -298,6 +298,44 @@ if (existsSync(manifestPath)) {
         existingService[0][0].replace(/\s+/g, " ") !== mediaService.join(" ").replace(/\s+/g, " ")) {
       fail(manifestPath, "Android 媒体播放服务声明与预期范围不一致");
     }
+
+    // Standard Android only: enable native Picture-in-Picture and preserve WebView across PiP resizes.
+    const mainActivities = matches(
+      updatedManifest,
+      /<activity\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.hghubx\.app\.)MainActivity["'][^>]*>/g,
+    );
+    if (mainActivities.length !== 1) fail(manifestPath, "无法定位 Android MainActivity 声明");
+    const actMatch = mainActivities[0];
+    let nextActTag = actMatch[0];
+    if (/\sandroid:supportsPictureInPicture\s*=\s*["'][^"']*["']/.test(nextActTag)) {
+      nextActTag = nextActTag.replace(
+        /(\sandroid:supportsPictureInPicture\s*=\s*)(["'])[^"']*\2/,
+        '$1"true"',
+      );
+    } else {
+      nextActTag = nextActTag.replace(/(\s*\/?>)$/, ' android:supportsPictureInPicture="true"$1');
+    }
+    const requiredConfigTokens = ["orientation", "screenSize", "smallestScreenSize", "screenLayout"];
+    const cfgMatch = nextActTag.match(/(\sandroid:configChanges\s*=\s*)(["'])([^"']*)\2/);
+    if (cfgMatch) {
+      const tokens = cfgMatch[3].split("|").map((t) => t.trim()).filter(Boolean);
+      const missing = requiredConfigTokens.filter((token) => !tokens.includes(token));
+      if (missing.length > 0) {
+        const merged = [...tokens, ...missing].join("|");
+        nextActTag = nextActTag.replace(cfgMatch[0], `${cfgMatch[1]}"${merged}"`);
+      }
+    } else {
+      nextActTag = nextActTag.replace(
+        /(\s*\/?>)$/,
+        ` android:configChanges="${requiredConfigTokens.join("|")}"$1`,
+      );
+    }
+    if (nextActTag !== actMatch[0]) {
+      updatedManifest =
+        updatedManifest.slice(0, actMatch.index) +
+        nextActTag +
+        updatedManifest.slice(actMatch.index + actMatch[0].length);
+    }
   }
   if (updatedManifest !== manifestRaw) {
     writeFileSync(manifestPath, updatedManifest);
@@ -400,14 +438,24 @@ class MainActivity : TauriActivity() {
   @Volatile private var portraitWaitPending = false
   private var portraitWaiter: OrientationEventListener? = null
   @Volatile private var backgroundPlayActive = false
+  @Volatile private var inNativePip = false
+  private var pipNotifiedActive = false
+  private var pipExitedAwaitingResume = false
+  private var webViewKeptResumedForPip = false
   private val mediaDispatcherToken = Any()
+  private lateinit var pipHelper: PictureInPictureHelper
+
+  private fun currentWebView(): WebView? {
+    return (backWebView?.takeIf { it.isAttachedToWindow }
+      ?: findWebView(window.decorView)).also { if (it != null) backWebView = it }
+  }
 
   private fun dispatchMediaAction(action: String, positionMs: Long?, deltaMs: Long?) {
     runOnUiThread {
       if (isFinishing || isDestroyed) return@runOnUiThread
-      val wv = (backWebView?.takeIf { it.isAttachedToWindow }
-        ?: findWebView(window.decorView)).also { if (it != null) backWebView = it } ?: return@runOnUiThread
-      if (backgroundPlayActive && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+      val wv = currentWebView() ?: return@runOnUiThread
+      val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
+      if ((backgroundPlayActive || inPip) && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
         try { wv.onResume() } catch (_: Throwable) {}
       }
       val detail = JSONObject().put("action", action)
@@ -416,6 +464,29 @@ class MainActivity : TauriActivity() {
       val script = "window.dispatchEvent(new CustomEvent('hg:media-action',{detail:" + detail.toString() + "}));"
       try {
         wv.evaluateJavascript(script, null)
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun dispatchPipEvent(active: Boolean, dismissed: Boolean) {
+    runOnUiThread {
+      if (isFinishing || isDestroyed) return@runOnUiThread
+      val wv = currentWebView() ?: return@runOnUiThread
+      if (active) {
+        webViewKeptResumedForPip = true
+        try { wv.onResume() } catch (_: Throwable) {}
+      }
+      val detail = JSONObject().put("active", active).put("dismissed", dismissed)
+      val script = "(function(){window.__HG_NATIVE_PIP__=" + (if (active) "true" else "false") +
+        ";window.dispatchEvent(new CustomEvent('hg:native-pip',{detail:" + detail.toString() + "}));})();"
+      try {
+        wv.evaluateJavascript(script) {
+          if (dismissed && !active && !inNativePip && !backgroundPlayActive && !isFinishing && !isDestroyed &&
+              !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            webViewKeptResumedForPip = false
+            try { wv.onPause() } catch (_: Throwable) {}
+          }
+        }
       } catch (_: Throwable) {}
     }
   }
@@ -766,11 +837,61 @@ class MainActivity : TauriActivity() {
       if (!active) {
         runOnUiThread {
           if (isFinishing || isDestroyed) return@runOnUiThread
-          if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            val wv = backWebView?.takeIf { it.isAttachedToWindow } ?: findWebView(window.decorView)
+          val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
+          if (!inPip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            val wv = currentWebView()
             try { wv?.onPause() } catch (_: Throwable) {}
           }
         }
+      }
+    }
+
+    @JavascriptInterface
+    fun isPipSupported(): Boolean {
+      return ::pipHelper.isInitialized && pipHelper.isSupported(applicationContext)
+    }
+
+    @JavascriptInterface
+    fun isInPipMode(): Boolean {
+      return inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
+    }
+
+    @JavascriptInterface
+    fun updatePipState(payloadJson: String) {
+      if (isFinishing || isDestroyed) return
+      runOnUiThread {
+        if (isFinishing || isDestroyed || !::pipHelper.isInitialized) return@runOnUiThread
+        pipHelper.updateState(this@MainActivity, currentWebView(), payloadJson)
+      }
+    }
+
+    @JavascriptInterface
+    fun clearPipState() {
+      if (isFinishing || isDestroyed) return
+      runOnUiThread {
+        if (isFinishing || isDestroyed || !::pipHelper.isInitialized) return@runOnUiThread
+        pipHelper.clearState(this@MainActivity)
+      }
+    }
+
+    @JavascriptInterface
+    fun enterPictureInPicture(): Boolean {
+      if (isFinishing || isDestroyed || !::pipHelper.isInitialized || !pipHelper.isSupported(applicationContext)) {
+        return false
+      }
+      if (Looper.myLooper() == Looper.getMainLooper()) {
+        return pipHelper.enterPipNow(this@MainActivity, currentWebView())
+      }
+      val task = FutureTask<Boolean> {
+        if (isFinishing || isDestroyed) false
+        else pipHelper.enterPipNow(this@MainActivity, currentWebView())
+      }
+      return try {
+        runOnUiThread(task)
+        task.get(2000L, TimeUnit.MILLISECONDS)
+      } catch (_: Throwable) {
+        task.cancel(false)
+        false
       }
     }
 
@@ -910,9 +1031,45 @@ class MainActivity : TauriActivity() {
     captureSourceFile(intent)
   }
 
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if (::pipHelper.isInitialized) {
+      pipHelper.onUserLeaveHint(this, currentWebView())
+    }
+  }
+
+  override fun onPictureInPictureModeChanged(
+    isInPictureInPictureMode: Boolean,
+    newConfig: Configuration,
+  ) {
+    super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+    inNativePip = isInPictureInPictureMode
+    if (isInPictureInPictureMode) {
+      pipNotifiedActive = true
+      pipExitedAwaitingResume = false
+      webViewKeptResumedForPip = true
+      try { currentWebView()?.onResume() } catch (_: Throwable) {}
+      dispatchPipEvent(active = true, dismissed = false)
+    } else if (pipNotifiedActive) {
+      pipNotifiedActive = false
+      val dismissed = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+      pipExitedAwaitingResume = !dismissed
+      dispatchPipEvent(active = false, dismissed = dismissed)
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     findViewById<View>(android.R.id.content)?.let { pushDynamicColor(it) }
+    webViewKeptResumedForPip = false
+    pipExitedAwaitingResume = false
+    if (inNativePip && ::pipHelper.isInitialized && !pipHelper.isInPipMode(this)) {
+      inNativePip = false
+      if (pipNotifiedActive) {
+        pipNotifiedActive = false
+        dispatchPipEvent(active = false, dismissed = false)
+      }
+    }
     if (!pendingUpdateInstall) return
     pendingUpdateInstall = false
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
@@ -925,10 +1082,12 @@ class MainActivity : TauriActivity() {
     ++backRequest
     super.onPause()
     // WryActivity.onPause() calls mWebView.onPause(), which suspends WebView media playback.
-    // When opt-in background playback is actively running, resume WebView immediately so audio
-    // continues while document.hidden still pauses GPU canvases.
-    if (backgroundPlayActive && !isFinishing && !isDestroyed) {
-      val wv = backWebView?.takeIf { it.isAttachedToWindow } ?: findWebView(window.decorView)
+    // Keep WebView resumed while in native PiP or when opt-in background playback is active,
+    // so video frames render smoothly in PiP and background audio continues uninterrupted.
+    val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
+    if ((inPip || backgroundPlayActive) && !isFinishing && !isDestroyed) {
+      if (inPip) webViewKeptResumedForPip = true
+      val wv = currentWebView()
       try { wv?.onResume() } catch (_: Throwable) {}
     }
   }
@@ -942,6 +1101,16 @@ class MainActivity : TauriActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
       }
     }
+    if (inNativePip || pipNotifiedActive || pipExitedAwaitingResume) {
+      inNativePip = false
+      pipNotifiedActive = false
+      pipExitedAwaitingResume = false
+      dispatchPipEvent(active = false, dismissed = true)
+    } else if (webViewKeptResumedForPip && !backgroundPlayActive) {
+      webViewKeptResumedForPip = false
+      val wv = currentWebView()
+      try { wv?.onPause() } catch (_: Throwable) {}
+    }
     super.onStop()
   }
 
@@ -950,6 +1119,13 @@ class MainActivity : TauriActivity() {
     portraitWaitPending = false
     stopPortraitWaiter()
     backgroundPlayActive = false
+    inNativePip = false
+    pipNotifiedActive = false
+    pipExitedAwaitingResume = false
+    webViewKeptResumedForPip = false
+    if (::pipHelper.isInitialized) {
+      pipHelper.release(this)
+    }
     MediaPlaybackService.clearActionDispatcher(mediaDispatcherToken)
     if (!isChangingConfigurations) {
       MediaPlaybackService.clear(applicationContext)
@@ -981,6 +1157,10 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
+    pipHelper = PictureInPictureHelper { action ->
+      dispatchMediaAction(action, null, null)
+    }
+    pipHelper.register(this)
     MediaPlaybackService.setActionDispatcher(mediaDispatcherToken) { action, positionMs, deltaMs ->
       dispatchMediaAction(action, positionMs, deltaMs)
     }
@@ -1039,6 +1219,13 @@ class MainActivity : TauriActivity() {
       readFileSync(generatedMediaService, "utf8") !== readFileSync(mediaServiceHelper, "utf8")) {
     copyFileSync(mediaServiceHelper, generatedMediaService);
   }
+  const pipHelperSource = join(root, "src-tauri", "android", "PictureInPictureHelper.kt");
+  const generatedPipHelper = join(dirname(appActivityPath), "PictureInPictureHelper.kt");
+  if (!existsSync(pipHelperSource)) fail(pipHelperSource, "缺少 Android 画中画辅助模块");
+  if (!existsSync(generatedPipHelper) ||
+      readFileSync(generatedPipHelper, "utf8") !== readFileSync(pipHelperSource, "utf8")) {
+    copyFileSync(pipHelperSource, generatedPipHelper);
+  }
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
     "52a0435284e8cd76196b4e73ab2f8394f041675f7736af31e6c083aae4e72c31",
@@ -1058,6 +1245,8 @@ class MainActivity : TauriActivity() {
     "e7be875c652d4bf2d29a29520a6f141895c2d90e48a34779745bb5efae208b41",
     "a387d332893a18d0a82a86fc628c72ce955a8325a2459965595a5458cec5fc88",
     "a807d9dafebf177c202cde69d900c630383d77b4ea49fddf253fa4a3beebc104",
+    "745a80ca0a96a69e55c6bc21140fd932468ec6285119301e3280cea979d1a34e",
+    "29a8dc212d4f777dee9a531463a02090fde0a3bf0bcc42fce362da5ade173a67",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

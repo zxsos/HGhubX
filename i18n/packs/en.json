@@ -1483,6 +1483,8 @@
     "settings.autoLineSelection": "Auto Line Selection",
     "settings.autoLineSelectionDisabledChooseA": "Auto line selection disabled; choose a line manually",
     "settings.autoLineSelectionEnabled": "Auto line selection enabled",
+    "settings.autoPip": "Auto Picture-in-Picture",
+    "settings.autoPipDesc": "Automatically shrink playing video into a floating window when leaving the app",
     "settings.autoSkipIntroOnStart0s": "Auto-skip intro on start; 0s disables",
     "settings.autoSkipTheFirstSNot": "Auto-skip the first {0}s; not applied when resuming or on short videos",
     "settings.backgroundPlay": "Background Playback",

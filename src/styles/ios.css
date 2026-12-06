@@ -1257,3 +1257,114 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   .ios-switch-thumb { background:ButtonText; }
 }
 }
+
+/* Native Android Picture-in-Picture: show only the active video full-bleed with zero UI chrome.
+   Clear containing-block and stacking-context properties on every player ancestor without :has()
+   (Chrome 66+ safe) so position:fixed on [data-hg-pip-target="1"] fills the true PiP viewport. */
+html.native-pip,
+html.native-pip body {
+  background:#000 !important;
+  overflow:hidden !important;
+}
+html.native-pip .ios-page,
+html.native-pip .win-main,
+html.native-pip .win-main > div > div:not(.ios-layer-hidden),
+html.native-pip .player-root,
+html.native-pip .player-surface,
+html.native-pip .fs-immersive,
+html.native-pip .fs-landscape,
+html.native-pip .feed-left-stage,
+html.native-pip .feed-left-stage > section,
+html.native-pip [data-playback-surface],
+html.native-pip [data-playback-surface] > div,
+html.native-pip [data-tab-pane],
+html.native-pip .a-page-in,
+html.native-pip .win-page-in,
+html.native-pip .ios-tab-pane-swiping,
+html.native-pip .post-detail-scroll,
+html.native-pip .post-detail-media,
+html.native-pip .post-player-slot,
+html.native-pip .inline-player-host,
+html.native-pip .post-player,
+html.native-pip .post-player > div {
+  transform:none !important;
+  filter:none !important;
+  -webkit-backdrop-filter:none !important;
+  backdrop-filter:none !important;
+  perspective:none !important;
+  contain:none !important;
+  container-type:normal !important;
+  clip-path:none !important;
+  will-change:auto !important;
+  animation:none !important;
+  transition:none !important;
+  isolation:auto !important;
+  z-index:auto !important;
+}
+html.native-pip .hg-tabbar,
+html.native-pip .ios-mobile-nav,
+html.native-pip .ios-subpage-header,
+html.native-pip .ios-overlay,
+html.native-pip .ios-toast-host,
+html.native-pip .hg-upd-prompt-mobile-wrap,
+html.native-pip .hg-upd-prompt,
+html.native-pip .lan-handoff-banner-host,
+html.native-pip .oled-dim-curtain,
+html.native-pip .qlb-root,
+html.native-pip .qlb-pill-group,
+html.native-pip .feed-mobile-top-tools,
+html.native-pip .mobile-idle-chrome,
+html.native-pip .mobile-feed-bottom-chrome,
+html.native-pip .mobile-video-action-rail,
+html.native-pip .mobile-clean-lock,
+html.native-pip .mobile-fs-header,
+html.native-pip .mobile-fs-controls,
+html.native-pip .mobile-speed-hud,
+html.native-pip .duo-dock-panel,
+html.native-pip .duo-seated-deck,
+html.native-pip .desktop-controls,
+html.native-pip .desktop-feed-bottom-scrim,
+html.native-pip .desktop-video-meta,
+html.native-pip .desktop-social,
+html.native-pip .desktop-browse,
+html.native-pip .desktop-browse-inline,
+html.native-pip .desktop-context-header,
+html.native-pip .desktop-dock-panel,
+html.native-pip .player-inline-controls,
+html.native-pip [data-playback-lock-shield],
+html.native-pip .hg-ambient-glow,
+html.native-pip .hg-super-resolution,
+html.native-pip [role="dialog"],
+html.native-pip [role="alert"],
+html.native-pip [role="status"],
+html.native-pip [role="progressbar"] {
+  display:none !important;
+}
+html.native-pip [data-hg-pip-target="1"] {
+  position:fixed !important;
+  top:0 !important;
+  right:0 !important;
+  bottom:0 !important;
+  left:0 !important;
+  width:100vw !important;
+  height:100vh !important;
+  height:100dvh !important;
+  margin:0 !important;
+  padding:0 !important;
+  z-index:2147483640 !important;
+  background:#000 !important;
+  overflow:hidden !important;
+  border-radius:0 !important;
+  transform:none !important;
+}
+html.native-pip [data-hg-pip-target="1"] > video {
+  position:relative !important;
+  display:block !important;
+  width:100% !important;
+  height:100% !important;
+  object-fit:contain !important;
+  background:#000 !important;
+  border-radius:0 !important;
+  opacity:1 !important;
+  transform:none !important;
+}

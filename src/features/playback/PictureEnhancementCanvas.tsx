@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { EnhanceStrength } from "../../shared/model/store";
+import { isNativePipActive, subscribeNativePip } from "./nativePip";
 import "../../styles/super-resolution.css";
 
 type GL = WebGLRenderingContext | WebGL2RenderingContext;
@@ -223,6 +224,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     let pendingPausedDraw = false;
     let stopped = false;
     let listenersAttached = false;
+    let unsubNativePip: (() => void) | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let pendingAt: number | null = null;
     let enhanced = false;
@@ -276,8 +278,9 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         height: Math.max(1, Math.round(h * scale)),
       };
     };
+    const isPausedByHost = () => document.hidden || isNativePipActive();
     const canRun = () =>
-      !stopped && !document.hidden && !video.paused && !video.ended && !video.seeking
+      !stopped && !isPausedByHost() && !video.paused && !video.ended && !video.seeking
       && video.readyState >= 3 && video.videoWidth > 0 && video.videoHeight > 0 && !isZeroSized();
     const hide = () => {
       if (canvas.style.display !== "none") canvas.style.display = "none";
@@ -355,6 +358,8 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       resizeObserver?.disconnect();
       if (listenersAttached) {
         listenersAttached = false;
+        unsubNativePip?.();
+        unsubNativePip = null;
         canvas.removeEventListener("webglcontextlost", contextLost);
         video.removeEventListener("emptied", onEmptied);
         video.removeEventListener("seeking", onSeeking);
@@ -390,7 +395,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
 
     const drawPausedFrame = () => {
       pausedDrawRaf = 0;
-      if (stopped || !enhanced || !renderer || document.hidden || video.seeking || !video.paused || video.ended || video.readyState < 2 || !video.videoWidth || !video.videoHeight || isZeroSized()) {
+      if (stopped || !enhanced || !renderer || isPausedByHost() || video.seeking || !video.paused || video.ended || video.readyState < 2 || !video.videoWidth || !video.videoHeight || isZeroSized()) {
         return;
       }
       try {
@@ -423,7 +428,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       }
     };
     const schedulePausedDraw = () => {
-      if (!stopped && enhanced && video.paused && !video.ended && !document.hidden && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && !isZeroSized()) {
+      if (!stopped && enhanced && video.paused && !video.ended && !isPausedByHost() && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && !isZeroSized()) {
         if (!pausedDrawRaf) pausedDrawRaf = window.requestAnimationFrame(drawPausedFrame);
       }
     };
@@ -577,7 +582,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     const syncTimers = () => {
       if (!canRun()) {
         stopTimers();
-        if (document.hidden || video.ended || isZeroSized()) stopPausedDraw();
+        if (isPausedByHost() || video.ended || isZeroSized()) stopPausedDraw();
         suspendPending();
         return;
       }
@@ -619,7 +624,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     };
     const onMediaReady = () => {
       syncTimers();
-      if (enhanced && video.paused && !video.ended && !document.hidden && video.readyState >= 2 && (pendingPausedDraw || canvas.style.display !== "block")) {
+      if (enhanced && video.paused && !video.ended && !isPausedByHost() && video.readyState >= 2 && (pendingPausedDraw || canvas.style.display !== "block")) {
         schedulePausedDraw();
       }
     };
@@ -654,14 +659,18 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       syncTimers();
     };
     const onVisibilityChange = () => {
-      if (document.hidden) {
+      if (isPausedByHost()) {
         if (probeAt > 0) {
           probeAt = probeFrame = probeMediaTime = 0;
           completed = late = 0;
         }
         if (!frameMs) rawAt = rawFrame = rawMediaTime = 0;
         previousMediaTime = -1;
+        if (isNativePipActive() && canvas.style.display !== "none") {
+          canvas.style.display = "none";
+        }
         stopTimers();
+        stopPausedDraw();
         suspendPending();
         return;
       }
@@ -700,6 +709,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     video.addEventListener("loadeddata", onMediaReady);
     video.addEventListener("resize", onVideoResize);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    unsubNativePip = subscribeNativePip(onVisibilityChange);
     listenersAttached = true;
     syncTimers();
     return stop;

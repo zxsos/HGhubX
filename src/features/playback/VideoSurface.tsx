@@ -7,6 +7,7 @@ import { connectNativeMedia, playbackSource } from "./mediaTransport";
 import { hlsErrorMessage, mediaErrorMessage } from "./mediaErrors";
 import { mediaHost, mediaResource, observeHls, registerHlsVersion, usePlayerDiagnostics } from "../../shared/diagnostics/playbackDiagnostics";
 import { usePlaybackActivity } from "./usePlaybackActivity";
+import { isNativePipActive, subscribeNativePip } from "./nativePip";
 import { useProxyPlaybackRecovery } from "./useProxyPlaybackRecovery";
 import { createHlsRecovery, type HlsRecovery } from "./hlsRecovery";
 import AmbientGlow, { isAmbientGlowSupported } from "./AmbientGlow";
@@ -198,7 +199,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const [outroCountdown, setOutroCountdown] = useState<number | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const pageCovered = useContext(PageCoveredContext);
-  const [inPip, setInPip] = useState(false);
+  const [inPip, setInPip] = useState(() => isNativePipActive() && active);
   const [idleSuspended, setIdleSuspended] = useState(false);
   useEffect(() => {
     if (active || inPip) { setIdleSuspended(false); return; }
@@ -255,15 +256,17 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const syncPip = () => setInPip(document.pictureInPictureElement === v);
+    const syncPip = () => setInPip(document.pictureInPictureElement === v || (isNativePipActive() && active));
     v.addEventListener("enterpictureinpicture", syncPip);
     v.addEventListener("leavepictureinpicture", syncPip);
+    const unsubNativePip = subscribeNativePip(syncPip);
     syncPip();
     return () => {
       v.removeEventListener("enterpictureinpicture", syncPip);
       v.removeEventListener("leavepictureinpicture", syncPip);
+      unsubNativePip();
     };
-  }, []);
+  }, [active]);
 
   const reportSize = (v: HTMLVideoElement | null) => {
     if (!v || v !== videoRef.current || attachedSource.current !== latestSource.current || v.readyState < 1) return;
@@ -638,7 +641,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     : null;
 
   return (
-    <div ref={hostRef} className="relative isolate h-full w-full" style={{ position: "relative", isolation: "isolate", width: "100%", height: "100%", zIndex: 0 }}>
+    <div ref={hostRef} data-hg-video-surface="1" className="relative isolate h-full w-full" style={{ position: "relative", isolation: "isolate", width: "100%", height: "100%", zIndex: 0 }}>
       {showAmbientGlow && active && <AmbientGlow videoRef={videoRef} active={active} />}
       {PictureEnhancementCanvas && showEnhancement && active && !suspended && (
         <PictureEnhancementCanvas key={effectiveEnhancementKey} videoRef={videoRef} fit={fit} strength={enhanceStrength}
@@ -680,6 +683,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           if (
             mode === "both" && outro > 0 && !v.paused && activity.isActive()
             && !(typeof document !== "undefined" && document.hidden)
+            && !isNativePipActive()
             && d && Number.isFinite(d) && d > intro + outro + 15
             && v.currentTime >= d - outro
             && outroHandledSrcRef.current !== latestSource.current

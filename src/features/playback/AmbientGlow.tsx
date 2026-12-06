@@ -1,5 +1,6 @@
 import { useEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { isLinuxWebKit, isMobile } from "../../shared/api/api";
+import { isNativePipActive, subscribeNativePip } from "./nativePip";
 import "../../styles/ambient-glow.css";
 
 // Mobile WebViews (Android, iOS, non-PC HarmonyOS) skip the full-screen 44px CSS blur pass
@@ -77,8 +78,10 @@ export default function AmbientGlow({ videoRef, active }: {
       }
     };
 
+    const isPausedByHost = () => document.hidden || isNativePipActive();
+
     const draw = (force = false) => {
-      if (disposed || document.hidden || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      if (disposed || isPausedByHost() || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
       if (!force && video.paused && rendered > 0) return;
       const now = performance.now();
       if (!force && now - lastDraw < SAMPLE_INTERVAL_MS) return;
@@ -102,7 +105,7 @@ export default function AmbientGlow({ videoRef, active }: {
     const hasRvfc = typeof video.requestVideoFrameCallback === "function";
     const syncFallback = () => {
       if (disposed || hasRvfc) return;
-      if (document.hidden || video.paused || video.ended) {
+      if (isPausedByHost() || video.paused || video.ended) {
         stopFallback();
       } else if (!fallbackTimer) {
         fallbackTimer = window.setInterval(() => draw(), SAMPLE_INTERVAL_MS);
@@ -110,7 +113,7 @@ export default function AmbientGlow({ videoRef, active }: {
     };
 
     const schedule = () => {
-      if (disposed || document.hidden) return;
+      if (disposed || isPausedByHost()) return;
       if (hasRvfc) {
         if (frameHandle) return;
         frameHandle = video.requestVideoFrameCallback!(() => {
@@ -129,7 +132,7 @@ export default function AmbientGlow({ videoRef, active }: {
       else syncFallback();
     };
     const onVisibility = () => {
-      if (document.hidden) {
+      if (isPausedByHost()) {
         if (frameHandle && video.cancelVideoFrameCallback) {
           video.cancelVideoFrameCallback(frameHandle);
           frameHandle = 0;
@@ -149,11 +152,13 @@ export default function AmbientGlow({ videoRef, active }: {
     video.addEventListener("ended", syncFallback);
     video.addEventListener("seeked", drawNow);
     document.addEventListener("visibilitychange", onVisibility);
+    const unsubPip = subscribeNativePip(onVisibility);
     draw(true);
     schedule();
 
     return () => {
       disposed = true;
+      unsubPip();
       if (frameHandle && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
       stopFallback();
       video.removeEventListener("loadeddata", drawNow);

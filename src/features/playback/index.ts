@@ -15,6 +15,8 @@ export { BufferingIndicator, formatNetSpeed, useMediaSpeed } from "./BufferingIn
 export { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
 export { isBackgroundSessionActive, requestAndroidNotificationPermission, useMediaSession } from "./mediaSession";
 export type { MediaSessionActionType, NativeMediaActionDetail, UseMediaSessionOptions } from "./mediaSession";
+export { enterNativePip, isNativePipActive, isNativePipSupported, isNativePipVideo, subscribeNativePip } from "./nativePip";
+export type { NativePipEventDetail } from "./nativePip";
 export { usePlaybackActivity } from "./usePlaybackActivity";
 export { useProxyPlaybackRecovery } from "./useProxyPlaybackRecovery";
 export { useSeekInput } from "./useSeekInput";

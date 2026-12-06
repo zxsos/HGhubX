@@ -1483,6 +1483,8 @@
     "settings.autoLineSelection": "自动选择线路",
     "settings.autoLineSelectionDisabledChooseA": "已关闭自动选线，可手动选择播放线路",
     "settings.autoLineSelectionEnabled": "已开启自动选择线路",
+    "settings.autoPip": "自动画中画",
+    "settings.autoPipDesc": "播放视频时切到桌面自动收起为悬浮小窗",
     "settings.autoSkipIntroOnStart0s": "开播自动跳过片头；0 秒为关闭",
     "settings.autoSkipTheFirstSNot": "开播自动跳过前 {0} 秒；续播或短片时不生效",
     "settings.backgroundPlay": "后台播放",

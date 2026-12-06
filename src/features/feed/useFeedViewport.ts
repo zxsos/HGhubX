@@ -6,6 +6,7 @@ import {
   preferTauriWindowFullscreen, requestElementFullscreen, setTauriWindowFullscreen,
 } from "../../shared/lib/fullscreen";
 import { useFsOrientation } from "../playback/useFsOrientation";
+import { isNativePipActive, subscribeNativePip } from "../playback/nativePip";
 import type { VideoHandle } from "../playback";
 import type { Detail } from "../../shared/api/types";
 import type { Toast } from "../../shared/model/store";
@@ -256,7 +257,7 @@ export function useFeedViewport({
 
   /* 滚动定位 */
   const onScroll = useCallback(() => {
-    if (!activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current) return;
+    if (!activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current || isNativePipActive()) return;
     const el = boxRef.current;
     if (!el || el.clientHeight <= 0) return;
     const h = el.clientHeight;
@@ -313,7 +314,7 @@ export function useFeedViewport({
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
     const next = Math.max(0, Math.min(effectiveVideoIds.length - 1, index + delta));
-    if (fs || fullscreenRef.current || (typeof document !== "undefined" && document.hidden)) {
+    if (fs || fullscreenRef.current || isNativePipActive() || (typeof document !== "undefined" && document.hidden)) {
       clearGoSettle();
       resolveSwipe(next);
       return;
@@ -661,6 +662,10 @@ export function useFeedViewport({
     let followUpTimer = 0;
     let blockedNarrowLand = false;
     const onViewportChange = (ev?: Event | MediaQueryListEvent) => {
+      if (isNativePipActive()) {
+        suppressScroll(550);
+        return;
+      }
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (w <= 0 || h <= 0) return;
@@ -740,7 +745,23 @@ export function useFeedViewport({
       if (typeof mql.addEventListener === "function") mql.addEventListener("change", onViewportChange);
       else mql.addListener?.(onViewportChange);
     }
+    const unsubNativePip = subscribeNativePip(({ active: pipActive }) => {
+      suppressScroll(550);
+      if (pipActive) return;
+      cancelAnimationFrame(followUpRaf);
+      followUpRaf = requestAnimationFrame(() => {
+        if (isNativePipActive()) return;
+        const box = boxRef.current;
+        if (box && box.clientHeight > 0) {
+          lastBoxHeightRef.current = box.clientHeight;
+          const top = (fsRef.current || fullscreenRef.current) ? 0 : idxRef.current * box.clientHeight;
+          anchoredScroll.current = top;
+          box.scrollTop = top;
+        }
+      });
+    });
     return () => {
+      unsubNativePip();
       onViewportChangeRef.current = null;
       cancelAnimationFrame(followUpRaf);
       window.clearTimeout(followUpTimer);

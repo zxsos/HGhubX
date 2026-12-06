@@ -18,6 +18,7 @@ export const STORAGE_KEYS = {
   lanBgSync: "hghubx_lan_bg_sync_v1",
   dynamicColor: "hghubx_dynamic_color_v1",
   backgroundPlay: "hghubx_bg_play_v1",
+  autoPip: "hghubx_auto_pip_v1",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];
@@ -142,6 +143,24 @@ export function readBackgroundPlay(): boolean {
 export function writeBackgroundPlay(enabled: boolean): void {
   try {
     localStorage.setItem(STORAGE_KEYS.backgroundPlay, enabled ? "1" : "0");
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
+/** 读取自动画中画开关（默认关闭）；存储不可用时安全返回 false。 */
+export function readAutoPip(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.autoPip) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 写入自动画中画开关；存储异常时静默忽略。 */
+export function writeAutoPip(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.autoPip, enabled ? "1" : "0");
   } catch {
     /* 隐私模式或存储受限时保持内存态生效 */
   }

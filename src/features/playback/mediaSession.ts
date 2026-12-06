@@ -3,6 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isHarmony, isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
+import {
+  clearNativePipState,
+  isNativePipActive,
+  registerNativePipDismissHandler,
+  subscribeNativePip,
+  syncNativePipState,
+} from "./nativePip";
 
 export type MediaSessionActionType =
   | "play"
@@ -80,6 +87,7 @@ type OwnerState = {
   canPrev: boolean;
   canNext: boolean;
   backgroundPlay: boolean;
+  autoPip: boolean;
   bgKeepAlive: boolean;
   artwork: CapturedArtwork | null;
   handlers: OwnerHandlers;
@@ -427,6 +435,21 @@ function ensureNativeEventListener(): void {
       const detail = (event as CustomEvent<NativeMediaActionDetail | undefined>).detail;
       if (detail) dispatchActionToActiveOwner(detail);
     });
+    registerNativePipDismissHandler(() => {
+      const owner = activeOwner;
+      if (!owner) {
+        clearNativePipState();
+        return;
+      }
+      const video = owner.handlers.getVideo();
+      const isPlaying = video ? (!video.paused && !video.ended) : Boolean(owner.playing);
+      if (owner.backgroundPlay && isPlaying) {
+        owner.bgKeepAlive = true;
+        publishOwner(owner, true);
+        return;
+      }
+      handleOwnerStop(owner);
+    });
   }
   if (!tauriListenerBound && hasTauriEventBridge()) {
     tauriListenerBound = true;
@@ -653,6 +676,22 @@ function syncNativeSession(owner: OwnerState): void {
   }
 }
 
+function syncOwnerNativePip(owner: OwnerState): void {
+  syncNativePipState({
+    enabled: owner.autoPip,
+    playing: owner.playing,
+    canPrev: owner.canPrev,
+    canNext: owner.canNext,
+    video: owner.handlers.getVideo(),
+    labels: {
+      play: sanitizeText(tr("common.play"), 32),
+      pause: sanitizeText(tr("common.pause"), 32),
+      prev: sanitizeText(tr("feed.previous"), 32),
+      next: sanitizeText(tr("feed.next"), 32),
+    },
+  });
+}
+
 function publishOwner(owner: OwnerState, immediate: boolean): void {
   if (activeOwner?.ownerId !== owner.ownerId) return;
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -660,6 +699,7 @@ function publishOwner(owner: OwnerState, immediate: boolean): void {
   lastPositionSyncAt = now;
   syncWebSession(owner, true);
   syncNativeSession(owner);
+  syncOwnerNativePip(owner);
 }
 
 function releaseMediaSession(ownerId: number): void {
@@ -696,6 +736,7 @@ function releaseMediaSession(ownerId: number): void {
   if (isHarmony && hasTauriInvoke()) {
     queueNativeIpcClear();
   }
+  clearNativePipState();
 }
 
 export type UseMediaSessionOptions = {
@@ -703,6 +744,7 @@ export type UseMediaSessionOptions = {
   active: boolean;
   getVideo: () => HTMLVideoElement | null;
   backgroundPlay: boolean;
+  autoPip?: boolean;
   title: string;
   artist?: string;
   album?: string;
@@ -736,6 +778,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const ownerId = ownerIdRef.current;
 
   const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
+  const [nativePip, setNativePip] = useState(isNativePipActive);
   const [bgKeepAlive, setBgKeepAlive] = useState(false);
   const bgKeepAliveRef = useRef(false);
   const stoppedHiddenRef = useRef(false);
@@ -749,6 +792,24 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const latest = useRef(options);
   latest.current = options;
 
+  // Keep MediaSession ownership aligned across native Android PiP enter/exit/dismiss transitions.
+  useEffect(() => subscribeNativePip(({ active: pipActive, dismissed }) => {
+    setNativePip(pipActive);
+    if (!pipActive && dismissed) {
+      const cur = latest.current;
+      const video = cur.getVideo();
+      const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
+      if (cur.backgroundPlay && cur.active && isPlaying) {
+        bgKeepAliveRef.current = true;
+        setBgKeepAlive(true);
+      } else {
+        stoppedHiddenRef.current = true;
+        bgKeepAliveRef.current = false;
+        setBgKeepAlive(false);
+      }
+    }
+  }), []);
+
   // Track hidden transitions so MediaSession clears when suspended (backgroundPlay OFF)
   // and stays alive when backgroundPlay is ON for an active playback session.
   useEffect(() => {
@@ -758,7 +819,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       if (hidden) {
         const cur = latest.current;
         const video = cur.getVideo();
-        const inPip = !!video && document.pictureInPictureElement === video;
+        const inPip = (!!video && document.pictureInPictureElement === video) || (isNativePipActive() && cur.active);
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
         const recentSystemPause = isIos
           && Boolean(video && video.paused && !video.ended && isVideoPlayWanted(video))
@@ -785,10 +846,14 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
+  }, [ownerId]);
 
   const videoEl = options.getVideo();
-  const inPip = typeof document !== "undefined" && !!videoEl && document.pictureInPictureElement === videoEl;
+  if (options.playing && !docHidden && stoppedHiddenRef.current) {
+    stoppedHiddenRef.current = false;
+  }
+  const inPip = (typeof document !== "undefined" && !!videoEl && document.pictureInPictureElement === videoEl)
+    || (nativePip && options.active);
   const sessionEnabled = options.active
     && !stoppedHiddenRef.current
     && (!docHidden || inPip || (options.backgroundPlay && bgKeepAlive));
@@ -817,6 +882,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       canPrev: Boolean(cur.canPrev && cur.onPrev),
       canNext: Boolean(cur.canNext && cur.onNext),
       backgroundPlay: cur.backgroundPlay,
+      autoPip: Boolean(cur.autoPip),
       bgKeepAlive: bgKeepAliveRef.current,
       artwork: artworkRef.current.mediaKey === cur.mediaKey ? artworkRef.current.art : null,
       handlers: {
@@ -874,6 +940,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     options.canPrev,
     options.canNext,
     options.backgroundPlay,
+    options.autoPip,
+    nativePip,
     bgKeepAlive,
     locale,
   ]);
@@ -948,6 +1016,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     video.addEventListener("durationchange", onImmediate);
     video.addEventListener("loadedmetadata", onImmediate);
     video.addEventListener("loadeddata", onImmediate);
+    video.addEventListener("resize", onImmediate);
     video.addEventListener("timeupdate", onTimeUpdate);
     video.addEventListener("leavepictureinpicture", onPipLeave);
     return () => {
@@ -960,6 +1029,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       video.removeEventListener("durationchange", onImmediate);
       video.removeEventListener("loadedmetadata", onImmediate);
       video.removeEventListener("loadeddata", onImmediate);
+      video.removeEventListener("resize", onImmediate);
       video.removeEventListener("timeupdate", onTimeUpdate);
       video.removeEventListener("leavepictureinpicture", onPipLeave);
     };

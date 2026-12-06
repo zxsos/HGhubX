@@ -25,12 +25,13 @@ import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type Hapt
 import { isAmbientGlowSupported } from "../playback/AmbientGlow";
 import { isBalanceVolumeSupported } from "../playback/balanceVolume";
 import { requestAndroidNotificationPermission } from "../playback/mediaSession";
+import { isNativePipSupported } from "../playback/nativePip";
 import { PictureEnhanceSetting } from "../playback/PictureEnhanceSetting";
 import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, N_, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -114,7 +115,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     dynamicColor, dynamicColorSupported, setDynamicColor,
     muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
-    hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay,
+    hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay, autoPip, setAutoPip,
     strictSecurity, strictSecurityReady, securityPending, setStrictSecurity,
   } = usePreferences();
   const { favs } = useAccount();
@@ -315,9 +316,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
   const generalSummary = [themeSummary, startupTabLabel].filter(Boolean).join(" · ");
   const languageSummary = formatLocaleOptionSummary(localeCatalog.activeMeta);
+  const hasPictureEnhance = isPictureEnhanceSupported();
+  const hasAmbientGlow = isAmbientGlowSupported();
+  const hasBalanceVolume = isBalanceVolumeSupported();
+  const hasAutoPip = isNativePipSupported();
   const playbackSummary = [
     preferHevc && tr("feed.preferHd"),
     backgroundPlay && tr("settings.backgroundPlay"),
+    autoPip && hasAutoPip && tr("settings.autoPip"),
     skipIntroSecs > 0 && tr("settings.introS", skipIntroSecs),
     skipOutroSecs > 0 && tr("settings.outroS", skipOutroSecs),
   ].filter(Boolean).join(" · ");
@@ -343,13 +349,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const aboutSummary = appUpdate?.has_update ? tr("common.newVersionV", appUpdate.latest) : `v${APP_VERSION}`;
   const controlsSummary = hiddenPlaybackButtons.length > 0 ? tr("settings.hidden", hiddenPlaybackButtons.length) : tr("settings.allShown");
 
-  const hasPictureEnhance = isPictureEnhanceSupported();
-  const hasAmbientGlow = isAmbientGlowSupported();
-  const hasBalanceVolume = isBalanceVolumeSupported();
   const visibleGroups = useMemo(
     () => matchSettingGroups(
       normalizedSearch,
-      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasDynamicColor: dynamicColorSupported },
+      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasDynamicColor: dynamicColorSupported, hasAutoPip },
       {
         general: generalSummary,
         language: languageSummary,
@@ -367,7 +370,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     // locale/catalog triggers recomputation when switching language or refreshing pack names
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, dynamicColorSupported,
+      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, dynamicColorSupported, hasAutoPip,
       generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
@@ -668,6 +671,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 label={tr("settings.backgroundPlay")}
               />
             </div>
+            {hasAutoPip && <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IPip size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.autoPip")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.autoPipDesc")}</div>
+              </div>
+              <Toggle desktop on={autoPip} onChange={setAutoPip} label={tr("settings.autoPip")} />
+            </div>}
             {isPictureEnhanceSupported() && <PictureEnhanceSetting />}
             {isAmbientGlowSupported() && <div className="ios-settings-row">
               <span className="ios-setting-icon"><ISun size={16} /></span>
