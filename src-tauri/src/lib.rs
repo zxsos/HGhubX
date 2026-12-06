@@ -194,7 +194,13 @@ async fn sync_native_media_session(
     #[cfg(target_os = "ios")]
     {
         let _ = &app;
-        ios_media_session::sync(state.playing, state.background_play, state.muted);
+        let playing = state.playing;
+        let background_play = state.background_play;
+        let muted = state.muted;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            ios_media_session::sync(playing, background_play, muted);
+        })
+        .await;
         Ok(())
     }
     #[cfg(target_env = "ohos")]

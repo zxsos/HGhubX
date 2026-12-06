@@ -1,12 +1,13 @@
-import { useContext, useEffect, useLayoutEffect, useImperativeHandle, useRef, forwardRef, useState, type MutableRefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useImperativeHandle, useRef, forwardRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import type Hls from "hls.js";
-import { isLinuxWebKit, isMobile, isPictureEnhanceSupported, platform } from "../../shared/api/api";
+import { isIos, isLinuxWebKit, isMobile, isPictureEnhanceSupported, platform } from "../../shared/api/api";
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { connectNativeMedia, playbackSource } from "./mediaTransport";
 import { hlsErrorMessage, mediaErrorMessage } from "./mediaErrors";
 import { mediaHost, mediaResource, observeHls, registerHlsVersion, usePlayerDiagnostics } from "../../shared/diagnostics/playbackDiagnostics";
 import { usePlaybackActivity } from "./usePlaybackActivity";
+import { finishIosUnmute, prepareIosUnmute, syncIosWebAudioSession } from "./mediaSession";
 import { isNativePipActive, subscribeNativePip } from "./nativePip";
 import { useProxyPlaybackRecovery } from "./useProxyPlaybackRecovery";
 import { createHlsRecovery, type HlsRecovery } from "./hlsRecovery";
@@ -178,6 +179,9 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 ) {
   const effectiveVolume = isMobile ? 1 : volume;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const videoElementRefRef = useRef(videoElementRef);
+  videoElementRefRef.current = videoElementRef;
+  const initializedVideoNodeRef = useRef<HTMLVideoElement | null>(null);
   const latestSource = useRef(src); latestSource.current = src;
   const attachedSource = useRef<string | null>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -252,6 +256,100 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   }, [active, querySuperResolution, SuperResolutionCanvas]);
   const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) }, platform === "ios");
   const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace, backgroundPlay });
+  const activityRef = useRef(activity);
+  activityRef.current = activity;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const bindVideoRef = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    if (videoElementRefRef.current) videoElementRefRef.current.current = node;
+    if (node && initializedVideoNodeRef.current !== node) {
+      initializedVideoNodeRef.current = node;
+      node.muted = mutedRef.current;
+    }
+  }, []);
+  const backgroundPlayRef = useRef(backgroundPlay);
+  backgroundPlayRef.current = backgroundPlay;
+  const muteSyncSeqRef = useRef(0);
+  const pendingMutedRef = useRef<boolean | null>(null);
+  const muteGuardUntilRef = useRef(0);
+  const muteGuardRetriesRef = useRef(0);
+  const applyMuted = (nextMuted: boolean) => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (!isIos) {
+      pendingMutedRef.current = null;
+      v.muted = nextMuted;
+      return;
+    }
+    if (pendingMutedRef.current === nextMuted) return;
+    const isSlideActive = activityRef.current.isActive();
+    const hadPending = pendingMutedRef.current !== null;
+    const wasMuted = v.muted;
+    const livePlaying = !v.paused && !v.ended && isSlideActive && activityRef.current.isPlayWanted();
+    if (nextMuted === wasMuted && !hadPending) {
+      if (!nextMuted && livePlaying) syncIosWebAudioSession(false);
+      return;
+    }
+    const seq = ++muteSyncSeqRef.current;
+    const armMuteGuard = () => {
+      if (!livePlaying) return;
+      muteGuardUntilRef.current = (typeof performance !== "undefined" ? performance.now() : Date.now()) + 650;
+      muteGuardRetriesRef.current = 0;
+    };
+    if (nextMuted) {
+      pendingMutedRef.current = null;
+      if (hadPending) finishIosUnmute();
+      armMuteGuard();
+      v.muted = true;
+      if (isSlideActive) syncIosWebAudioSession(true);
+      return;
+    }
+    if (!livePlaying) {
+      pendingMutedRef.current = null;
+      if (hadPending) finishIosUnmute();
+      if (isSlideActive) syncIosWebAudioSession(false);
+      v.muted = false;
+      return;
+    }
+    // iOS unmute while actively playing: switch AVAudioSession from Ambient/Inactive to
+    // exclusive Playback BEFORE clearing video.muted so WebKit.GPU does not collide or pause.
+    pendingMutedRef.current = false;
+    armMuteGuard();
+    void prepareIosUnmute(backgroundPlayRef.current).then(() => {
+      if (muteSyncSeqRef.current !== seq) return;
+      pendingMutedRef.current = null;
+      const cur = videoRef.current;
+      if (!cur || cur !== v) {
+        finishIosUnmute();
+        return;
+      }
+      muteGuardUntilRef.current = (typeof performance !== "undefined" ? performance.now() : Date.now()) + 650;
+      cur.muted = false;
+      finishIosUnmute();
+      if (
+        cur.paused
+        && !cur.ended
+        && activityRef.current.isActive()
+        && activityRef.current.isPlayWanted()
+        && !(typeof document !== "undefined" && document.hidden)
+      ) {
+        trace("ios.unmute_resume", { phase: "post_prepare" });
+        const p = cur.play();
+        if (p && p.catch) p.catch(() => {});
+      }
+    });
+  };
+  const applyMutedRef = useRef(applyMuted);
+  applyMutedRef.current = applyMuted;
+  useEffect(() => () => {
+    muteSyncSeqRef.current += 1;
+    if (pendingMutedRef.current !== null) {
+      pendingMutedRef.current = null;
+      finishIosUnmute();
+    }
+    muteGuardUntilRef.current = 0;
+  }, []);
   const proxyRecovery = useProxyPlaybackRecovery(videoRef, src, activity, trace);
 
   useEffect(() => {
@@ -326,7 +424,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     },
     trace,
     rate: (r: number) => { const v = videoRef.current; if (v) v.playbackRate = r; },
-    mute: (m: boolean) => { const v = videoRef.current; if (v) v.muted = m; },
+    mute: (m: boolean) => applyMutedRef.current(m),
     volume: (vol: number) => { const v = videoRef.current; if (v) v.volume = isMobile ? 1 : vol; },
     isActive: () => activity.isActive(),
     isPlayWanted: () => activity.isPlayWanted(),
@@ -407,8 +505,14 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     const applySettings = () => {
       const v = videoRef.current;
       if (!v) return;
+      muteSyncSeqRef.current += 1;
+      if (pendingMutedRef.current !== null) {
+        pendingMutedRef.current = null;
+        finishIosUnmute();
+      }
+      muteGuardUntilRef.current = 0;
       v.volume = effectiveVolume;
-      v.muted = muted;
+      v.muted = mutedRef.current;
       v.playbackRate = rate;
     };
     applySettings();
@@ -562,13 +666,13 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     if (v) v.setAttribute("webkit-playsinline", "true");
   }, []);
 
-  useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
+  useEffect(() => { applyMutedRef.current(muted); }, [muted]);
   useEffect(() => { if (videoRef.current) videoRef.current.volume = effectiveVolume; }, [effectiveVolume]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate]);
 
   const reapply = (v: HTMLVideoElement) => {
     v.volume = effectiveVolume;
-    v.muted = muted;
+    if (pendingMutedRef.current === null) v.muted = mutedRef.current;
     v.playbackRate = rate;
   };
 
@@ -671,15 +775,11 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           deblock={srTestDeblock} grain={srTestGrain} faceMask={srTestFaceMask} />
       )}
       <video
-        ref={(node) => {
-          videoRef.current = node;
-          if (videoElementRef) videoElementRef.current = node;
-        }}
+        ref={bindVideoRef}
         poster={poster}
         playsInline
         crossOrigin={isLinuxWebKit ? undefined : "anonymous"}
         preload={active ? "auto" : "metadata"}
-        muted={muted}
         loop={loop}
         onClick={onClick}
         className={`relative z-[1] w-full h-full ${showAmbientGlow ? "bg-transparent" : "bg-black"} ${fit === "cover" ? "object-cover" : "object-contain"} ${className}`}
@@ -728,7 +828,33 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onDurationChange={(e) => reportDuration(e.target as HTMLVideoElement)}
         onCanPlay={(e) => reportDuration(e.target as HTMLVideoElement)}
         onPlay={() => { if (activity.isActive()) { onPlay?.(); onPlaying?.(); } }}
-        onPause={() => { setOutroCountdown(null); onPause?.(); }}
+        onPause={(e) => {
+          const v = e.target as HTMLVideoElement;
+          const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+          if (
+            isIos
+            && now <= muteGuardUntilRef.current
+            && muteGuardRetriesRef.current < 2
+            && activityRef.current.isActive()
+            && activityRef.current.isPlayWanted()
+            && !v.ended
+            && !(typeof document !== "undefined" && document.hidden)
+          ) {
+            muteGuardRetriesRef.current += 1;
+            trace("ios.mute_transition_resume", { attempt: muteGuardRetriesRef.current, muted: v.muted });
+            const p = v.play();
+            if (p && p.catch) {
+              p.catch(() => {
+                muteGuardUntilRef.current = 0;
+                setOutroCountdown(null);
+                onPause?.();
+              });
+            }
+            return;
+          }
+          setOutroCountdown(null);
+          onPause?.();
+        }}
         onWaiting={() => onWaiting?.()}
         onSeeked={() => { setOutroCountdown(null); onSeeked?.(); }}
         onPlaying={(e) => {

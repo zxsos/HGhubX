@@ -7,8 +7,7 @@ typedef void (*HGMediaActionCallback)(const char *action);
 
 typedef NS_ENUM(NSInteger, HGAudioMode) {
     HGAudioModeInactive = 0,
-    HGAudioModeAmbient = 1,
-    HGAudioModeExclusivePlayback = 2,
+    HGAudioModeExclusivePlayback = 1,
 };
 
 static NSObject *gMediaLock = nil;
@@ -21,12 +20,14 @@ static BOOL gSessionActive = NO;
 static BOOL gPlaying = NO;
 static BOOL gBackgroundPlay = NO;
 static BOOL gMuted = NO;
+static BOOL gInBackground = NO;
 static BOOL gInterruptedWhilePlaying = NO;
 static HGAudioMode gDesiredAudioMode = HGAudioModeInactive;
 static BOOL gAudioNeedsReassert = NO;
 static HGAudioMode gAppliedAudioMode = HGAudioModeInactive;
 static BOOL gEverInterruptedOthers = NO;
 static CFAbsoluteTime gLastPlayingAt = 0;
+static CFAbsoluteTime gSuppressSelfInterruptionUntil = 0;
 static uint64_t gBgTransitionGen = 0;
 // UIBackgroundTaskInvalid is an extern const on iOS SDKs (not a C compile-time constant);
 // initialize to 0 at file scope and set to UIBackgroundTaskInvalid in hg_ensure_initialized().
@@ -36,6 +37,10 @@ static UIBackgroundTaskIdentifier gBgTaskId = 0;
 // right before UIApplicationDidEnterBackgroundNotification, opt-in background
 // audio still qualifies for a guarded resume (JS also checks explicit play intent).
 static const CFTimeInterval kRecentPlayingWindowSec = 2.0;
+
+// Grace window (seconds) to ignore transient foreground self-interruptions between
+// Host AVAudioSession and WebKit.GPU during an active mute -> unmute transition.
+static const CFTimeInterval kUnmuteSelfInterruptionGraceSec = 0.6;
 
 // Short delay after entering background so WKWebView's own background auto-pause
 // fires first before we ask JS to resume audio-only playback.
@@ -119,34 +124,6 @@ static void hg_park_ambient_category_locked(void) {
     }
 }
 
-static void hg_activate_ambient_session_locked(void) {
-    @try {
-        AVAudioSession *session = [AVAudioSession sharedInstance];
-        if (session == nil) {
-            return;
-        }
-        NSError *err = nil;
-        // Mixable Ambient category for muted video playback so other apps' music,
-        // podcasts, and Dynamic Island Now Playing stay uninterrupted.
-        BOOL catOk = [session setCategory:AVAudioSessionCategoryAmbient
-                                     mode:AVAudioSessionModeDefault
-                                  options:(AVAudioSessionCategoryOptions)0
-                                    error:&err];
-        if (!catOk) {
-            err = nil;
-            catOk = [session setCategory:AVAudioSessionCategoryAmbient error:&err];
-        }
-        if (catOk) {
-            err = nil;
-            if ([session setActive:YES error:&err]) {
-                gAppliedAudioMode = HGAudioModeAmbient;
-            }
-        }
-    } @catch (NSException *exception) {
-        (void)exception;
-    }
-}
-
 static void hg_activate_playback_session_locked(void) {
     @try {
         AVAudioSession *session = [AVAudioSession sharedInstance];
@@ -154,11 +131,11 @@ static void hg_activate_playback_session_locked(void) {
             return;
         }
         NSError *err = nil;
-        // Exclusive playback category (without MixWithOthers) so Control Center,
-        // Lockscreen, and Dynamic Island Now Playing claim this session and
-        // background audio continues cleanly when opted in.
+        // Exclusive playback category with Default mode (matching WebKit AudioSessionIOS)
+        // so Control Center, Lockscreen, and Dynamic Island Now Playing claim this session
+        // and background audio continues cleanly without forcing a MoviePlayback graph reset.
         BOOL catOk = [session setCategory:AVAudioSessionCategoryPlayback
-                                     mode:AVAudioSessionModeMoviePlayback
+                                     mode:AVAudioSessionModeDefault
                                   options:(AVAudioSessionCategoryOptions)0
                                     error:&err];
         if (!catOk) {
@@ -216,10 +193,6 @@ static void hg_apply_desired_audio_session(void) {
             if (gAppliedAudioMode != HGAudioModeExclusivePlayback || needReassert) {
                 hg_activate_playback_session_locked();
             }
-        } else if (wantMode == HGAudioModeAmbient) {
-            if (gAppliedAudioMode != HGAudioModeAmbient || needReassert) {
-                hg_activate_ambient_session_locked();
-            }
         } else if (gAppliedAudioMode != HGAudioModeInactive) {
             hg_deactivate_audio_session_locked();
         }
@@ -248,15 +221,25 @@ static void hg_handle_interruption(NSNotification *note) {
         (AVAudioSessionInterruptionType)[typeNum unsignedIntegerValue];
     if (type == AVAudioSessionInterruptionTypeBegan) {
         BOOL shouldPause = NO;
+        BOOL selfTransition = NO;
         @synchronized(gMediaLock) {
-            gBgTransitionGen += 1;
-            if (gSessionActive && gPlaying && !gMuted) {
-                gInterruptedWhilePlaying = YES;
-                gPlaying = NO;
-                shouldPause = YES;
-            } else {
-                gInterruptedWhilePlaying = NO;
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            selfTransition = !gInBackground
+                && gSuppressSelfInterruptionUntil > 0
+                && now <= gSuppressSelfInterruptionUntil;
+            if (!selfTransition) {
+                gBgTransitionGen += 1;
+                if (gSessionActive && gPlaying && !gMuted) {
+                    gInterruptedWhilePlaying = YES;
+                    gPlaying = NO;
+                    shouldPause = YES;
+                } else {
+                    gInterruptedWhilePlaying = NO;
+                }
             }
+        }
+        if (selfTransition) {
+            return;
         }
         hg_end_background_task();
         if (shouldPause) {
@@ -318,14 +301,26 @@ static void hg_handle_route_change(NSNotification *note) {
 static void hg_handle_media_services_reset(void) {
     BOOL shouldReactivate = NO;
     @synchronized(gMediaLock) {
-        shouldReactivate = gSessionActive && (gPlaying || (gBackgroundPlay && !gMuted));
+        gSuppressSelfInterruptionUntil = 0;
+        shouldReactivate = gSessionActive && !gMuted && (gPlaying || gBackgroundPlay);
         if (shouldReactivate) {
-            gDesiredAudioMode = gMuted ? HGAudioModeAmbient : HGAudioModeExclusivePlayback;
+            gDesiredAudioMode = HGAudioModeExclusivePlayback;
             gAudioNeedsReassert = YES;
+        } else {
+            gDesiredAudioMode = HGAudioModeInactive;
+            gAudioNeedsReassert = NO;
         }
     }
     if (shouldReactivate) {
         hg_schedule_audio_session_sync();
+    } else if (gAudioQueue != nil) {
+        dispatch_async(gAudioQueue, ^{
+            @synchronized(gAudioSessionOpLock) {
+                gAppliedAudioMode = HGAudioModeInactive;
+                gEverInterruptedOthers = NO;
+                hg_park_ambient_category_locked();
+            }
+        });
     }
 }
 
@@ -333,6 +328,8 @@ static void hg_handle_did_enter_background(void) {
     BOOL shouldKeepBgAudio = NO;
     uint64_t gen = 0;
     @synchronized(gMediaLock) {
+        gInBackground = YES;
+        gSuppressSelfInterruptionUntil = 0;
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         BOOL recentlyPlaying =
             gPlaying || (gLastPlayingAt > 0 && (now - gLastPlayingAt) <= kRecentPlayingWindowSec);
@@ -423,9 +420,10 @@ static void hg_handle_did_enter_background(void) {
 static void hg_handle_will_enter_foreground(void) {
     BOOL shouldEnsureActive = NO;
     @synchronized(gMediaLock) {
+        gInBackground = NO;
         gBgTransitionGen += 1;
-        if (gSessionActive && gPlaying) {
-            gDesiredAudioMode = gMuted ? HGAudioModeAmbient : HGAudioModeExclusivePlayback;
+        if (gSessionActive && gPlaying && !gMuted) {
+            gDesiredAudioMode = HGAudioModeExclusivePlayback;
             gAudioNeedsReassert = YES;
             shouldEnsureActive = YES;
         }
@@ -506,10 +504,12 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted) {
     BOOL isPlaying = (playing != 0);
     BOOL isBg = (background_play != 0);
     BOOL isMuted = (muted != 0);
-    BOOL shouldSchedule = NO;
+    BOOL shouldSync = NO;
     BOOL shouldEndBgTask = NO;
 
     @synchronized(gMediaLock) {
+        BOOL wasMuted = gMuted;
+        HGAudioMode prevDesired = gDesiredAudioMode;
         gBackgroundPlay = isBg;
         gPlaying = isPlaying;
         gMuted = isMuted;
@@ -517,27 +517,43 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted) {
             gSessionActive = YES;
             gInterruptedWhilePlaying = NO;
             gLastPlayingAt = CFAbsoluteTimeGetCurrent();
-            gDesiredAudioMode = isMuted ? HGAudioModeAmbient : HGAudioModeExclusivePlayback;
-            gAudioNeedsReassert = YES;
-            shouldSchedule = YES;
+            if (isMuted) {
+                // Muted playback never calls setActive:YES on Ambient; if Host previously
+                // claimed exclusive playback, deactivate and passively park at Ambient.
+                gDesiredAudioMode = HGAudioModeInactive;
+                gSuppressSelfInterruptionUntil = 0;
+            } else {
+                gDesiredAudioMode = HGAudioModeExclusivePlayback;
+                if ((wasMuted || prevDesired != HGAudioModeExclusivePlayback) && !gInBackground) {
+                    gSuppressSelfInterruptionUntil =
+                        CFAbsoluteTimeGetCurrent() + kUnmuteSelfInterruptionGraceSec;
+                }
+            }
+            shouldSync = YES;
             shouldEndBgTask = (gBgTaskId != UIBackgroundTaskInvalid);
         } else if (gSessionActive && isBg && !isMuted) {
             // Keep the audio session active while an opt-in unmuted background session is paused
             // so Lockscreen / Control Center / Dynamic Island play controls can resume cleanly, and
             // preserve gInterruptedWhilePlaying across our own interruption-triggered pause.
             gDesiredAudioMode = HGAudioModeExclusivePlayback;
-        } else if (gSessionActive && isMuted && gDesiredAudioMode == HGAudioModeExclusivePlayback) {
-            gDesiredAudioMode = HGAudioModeAmbient;
-            gAudioNeedsReassert = YES;
-            shouldSchedule = YES;
+        } else if (gSessionActive && isMuted && prevDesired == HGAudioModeExclusivePlayback) {
+            gDesiredAudioMode = HGAudioModeInactive;
+            gSuppressSelfInterruptionUntil = 0;
+            shouldSync = YES;
         }
     }
 
     if (shouldEndBgTask) {
         hg_end_background_task();
     }
-    if (shouldSchedule) {
-        hg_schedule_audio_session_sync();
+    if (shouldSync) {
+        if ([NSThread isMainThread]) {
+            hg_schedule_audio_session_sync();
+        } else if (gAudioQueue != nil) {
+            dispatch_sync(gAudioQueue, ^{
+                hg_apply_desired_audio_session();
+            });
+        }
     }
 }
 
@@ -550,6 +566,7 @@ void hghubx_ios_media_clear(void) {
         gMuted = NO;
         gInterruptedWhilePlaying = NO;
         gLastPlayingAt = 0;
+        gSuppressSelfInterruptionUntil = 0;
         gBgTransitionGen += 1;
         gDesiredAudioMode = HGAudioModeInactive;
         gAudioNeedsReassert = NO;

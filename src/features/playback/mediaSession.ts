@@ -111,8 +111,26 @@ const ARTWORK_IOS_MAX_BASE64_CHARS = 48_000;
 const ARTWORK_CACHE_MAX = 16;
 const POSITION_SYNC_INTERVAL_MS = 1500;
 const IOS_RECENT_PLAYING_WINDOW_MS = 2000;
+const IOS_UNMUTE_SYNC_TIMEOUT_MS = 150;
 const DEFAULT_SEEK_STEP_SECS = 10;
 const JPEG_PREFIX = "data:image/jpeg;base64,";
+
+type WebAudioSessionLike = {
+  type?: string;
+};
+
+/** Align WebKit's own AudioSessionIOS (iOS 16.4+) with mute state so GPUProcess stays in sync with host AVAudioSession. */
+export function syncIosWebAudioSession(muted: boolean): void {
+  if (!isIos || typeof navigator === "undefined") return;
+  const audioSession = (navigator as Navigator & { audioSession?: WebAudioSessionLike }).audioSession;
+  if (!audioSession || typeof audioSession !== "object") return;
+  const target = muted ? "ambient" : "playback";
+  if (audioSession.type !== target) {
+    try {
+      audioSession.type = target;
+    } catch { /* ignore on unsupported WebViews */ }
+  }
+}
 
 let ownerSeq = 0;
 let artworkKeySeq = 0;
@@ -125,6 +143,8 @@ let lastNativeBgActive: boolean | null = null;
 let lastNativeBgBridge: AndroidMediaBridge | undefined;
 let lastIosSyncDigest = "";
 let iosNativeSessionActive = false;
+let iosPendingUnmute = false;
+let iosNativeIpcTail: Promise<void> = Promise.resolve();
 let lastPositionSyncAt = 0;
 let nativeListenerBound = false;
 let tauriListenerBound = false;
@@ -563,6 +583,7 @@ function syncWebSession(owner: OwnerState, syncPosition: boolean): void {
     }
   }
   const suppressIosMuted = isIos && owner.muted;
+  syncIosWebAudioSession(owner.muted);
   try {
     ms.playbackState = suppressIosMuted ? "none" : (owner.playing ? "playing" : "paused");
   } catch { /* ignore */ }
@@ -623,6 +644,69 @@ function syncWebSession(owner: OwnerState, syncPosition: boolean): void {
   }
 }
 
+function enqueueIosNativeIpc(run: () => Promise<unknown>): Promise<void> {
+  const next = iosNativeIpcTail.then(() => {
+    try {
+      return Promise.resolve(run()).then(() => undefined, () => undefined);
+    } catch {
+      return undefined;
+    }
+  });
+  iosNativeIpcTail = next;
+  return next;
+}
+
+/** Clear the pending iOS unmute flag once `video.muted = false` has been applied or cancelled. */
+export function finishIosUnmute(): void {
+  iosPendingUnmute = false;
+}
+
+/**
+ * Pre-activate iOS AVAudioSession as exclusive Playback BEFORE clearing `video.muted`,
+ * so native category/active transitions complete before WebKit.GPU starts unmuted audio.
+ */
+export async function prepareIosUnmute(backgroundPlay: boolean): Promise<void> {
+  if (!isIos) return;
+  iosPendingUnmute = true;
+  syncIosWebAudioSession(false);
+  if (!hasTauriInvoke()) return;
+  const owner = activeOwner;
+  const bg = owner ? owner.backgroundPlay : backgroundPlay;
+  const iosDigest = `1:${bg ? 1 : 0}:0`;
+  let waitTask: Promise<void>;
+  if (iosDigest === lastIosSyncDigest && iosNativeSessionActive) {
+    waitTask = iosNativeIpcTail;
+  } else {
+    lastIosSyncDigest = iosDigest;
+    iosNativeSessionActive = true;
+    const dur = owner ? safeDuration(owner.duration) : 0;
+    const pos = owner ? safePosition(owner.position, dur) : 0;
+    const payload: NativeMediaSessionState = {
+      title: owner?.title || "HGhubX",
+      artist: owner?.artist || "",
+      album: owner?.album || "HGhubX",
+      playing: true,
+      positionMs: Math.round(pos * 1000),
+      durationMs: Math.round(dur * 1000),
+      playbackRate: owner ? safeRate(owner.playbackRate) : 1,
+      canPrev: owner?.canPrev ?? false,
+      canNext: owner?.canNext ?? false,
+      backgroundPlay: bg,
+      muted: false,
+      artworkKey: owner?.artwork?.key ?? "",
+      artworkBase64: undefined,
+    };
+    waitTask = enqueueIosNativeIpc(() => invoke("sync_native_media_session", { state: payload }));
+  }
+  await Promise.race([
+    waitTask,
+    new Promise<void>((resolve) => {
+      if (typeof window !== "undefined") window.setTimeout(resolve, IOS_UNMUTE_SYNC_TIMEOUT_MS);
+      else resolve();
+    }),
+  ]);
+}
+
 function syncNativeSession(owner: OwnerState): void {
   if (isIos && hasTauriInvoke()) {
     // iOS Control Center / Lockscreen / Dynamic Island read metadata, artwork, and position
@@ -634,25 +718,22 @@ function syncNativeSession(owner: OwnerState): void {
       iosNativeSessionActive = true;
       const dur = safeDuration(owner.duration);
       const pos = safePosition(owner.position, dur);
-      try {
-        void invoke("sync_native_media_session", {
-          state: {
-            title: owner.title,
-            artist: owner.artist,
-            album: owner.album,
-            playing: owner.playing,
-            positionMs: Math.round(pos * 1000),
-            durationMs: Math.round(dur * 1000),
-            playbackRate: safeRate(owner.playbackRate),
-            canPrev: owner.canPrev,
-            canNext: owner.canNext,
-            backgroundPlay: owner.backgroundPlay,
-            muted: owner.muted,
-            artworkKey: owner.artwork?.key ?? "",
-            artworkBase64: undefined,
-          },
-        }).catch(() => {});
-      } catch { /* ignore */ }
+      const payload: NativeMediaSessionState = {
+        title: owner.title,
+        artist: owner.artist,
+        album: owner.album,
+        playing: owner.playing,
+        positionMs: Math.round(pos * 1000),
+        durationMs: Math.round(dur * 1000),
+        playbackRate: safeRate(owner.playbackRate),
+        canPrev: owner.canPrev,
+        canNext: owner.canNext,
+        backgroundPlay: owner.backgroundPlay,
+        muted: owner.muted,
+        artworkKey: owner.artwork?.key ?? "",
+        artworkBase64: undefined,
+      };
+      void enqueueIosNativeIpc(() => invoke("sync_native_media_session", { state: payload }));
     }
   }
 
@@ -764,11 +845,11 @@ function releaseMediaSession(ownerId: number): void {
   syncNativeBgActive(false);
   const hadIosSession = iosNativeSessionActive;
   iosNativeSessionActive = false;
+  iosPendingUnmute = false;
   lastIosSyncDigest = "";
+  syncIosWebAudioSession(true);
   if (isIos && hadIosSession && hasTauriInvoke()) {
-    try {
-      void invoke("clear_native_media_session").catch(() => {});
-    } catch { /* ignore */ }
+    void enqueueIosNativeIpc(() => invoke("clear_native_media_session"));
   }
   if (isHarmony && hasTauriInvoke()) {
     queueNativeIpcClear();
@@ -909,7 +990,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const pos = safePosition(video?.currentTime ?? 0, dur);
     const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
     const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
-    const isMuted = video ? Boolean(video.muted || video.volume === 0) : Boolean(cur.muted);
+    const rawMuted = video ? Boolean(video.muted || video.volume === 0) : Boolean(cur.muted);
+    const isMuted = isIos && iosPendingUnmute && !cur.muted && (!video || video.volume > 0) ? false : rawMuted;
     if (isPlaying) {
       recentPlayingAtRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
     } else if (!video || video.ended || !isVideoPlayWanted(video)) {
