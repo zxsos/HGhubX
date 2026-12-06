@@ -313,7 +313,7 @@ export function useFeedViewport({
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
     const next = Math.max(0, Math.min(effectiveVideoIds.length - 1, index + delta));
-    if (fs || fullscreenRef.current) {
+    if (fs || fullscreenRef.current || (typeof document !== "undefined" && document.hidden)) {
       clearGoSettle();
       resolveSwipe(next);
       return;

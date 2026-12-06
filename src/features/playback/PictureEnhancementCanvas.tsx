@@ -655,6 +655,12 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     };
     const onVisibilityChange = () => {
       if (document.hidden) {
+        if (probeAt > 0) {
+          probeAt = probeFrame = probeMediaTime = 0;
+          completed = late = 0;
+        }
+        if (!frameMs) rawAt = rawFrame = rawMediaTime = 0;
+        previousMediaTime = -1;
         stopTimers();
         suspendPending();
         return;

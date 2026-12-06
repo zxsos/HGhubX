@@ -1485,6 +1485,8 @@
     "settings.autoLineSelectionEnabled": "已開啟自動選擇線路",
     "settings.autoSkipIntroOnStart0s": "開播自動跳過片頭；0 秒為關閉",
     "settings.autoSkipTheFirstSNot": "開播自動跳過前 {0} 秒；續播或短片時不生效",
+    "settings.backgroundPlay": "背景播放",
+    "settings.backgroundPlayDesc": "切換到背景或鎖定螢幕後繼續播放音訊，並可透過系統媒體控制操作",
     "settings.balanceVolume": "平衡音量",
     "settings.basicLogsOnly": "僅基礎日誌",
     "settings.blockedTags": "已屏蔽 {0} 個標籤",

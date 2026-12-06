@@ -169,7 +169,7 @@ const isHtml = (s: string) => /<(p|div|br|img|h[1-6]|ul|ol|li|blockquote|span|st
 /* ================= 帖子详情（网页式浏览） ================= */
 export function PostDetail({ id, onBack, active = true }: { id: number; onBack: () => void; active?: boolean }) {
   const {
-    toast, strictSecurity, muted, setMuted, volume, ambientGlow, balanceVolume, enhanceMode, enhanceStrength,
+    toast, strictSecurity, muted, setMuted, volume, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay,
     push, lineEpoch, accountScope, isLiked, isFav, setLiked, setCollected, actionPending, activeSource, capabilities,
   } = useStore();
   const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls);
@@ -356,8 +356,18 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           <>
             <div data-post-media className={`post-detail-media relative w-full bg-black mx-auto ${isMobile ? "is-mobile" : "is-desktop"}`}>
               {play && src ? (
-                <Player src={src} preferDirect={preferDirect} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} controls muted={muted} volume={isMobile ? 1 : volume}
+                <Player src={src} preferDirect={preferDirect} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} backgroundPlay={backgroundPlay} controls muted={muted} volume={isMobile ? 1 : volume}
                   ambientGlow={ambientGlow} pictureEnhancement={pictureEnhancement} balanceVolume={balanceVolume}
+                  mediaMeta={{
+                    title: currentPost.title,
+                    artist: currentPost.author?.name || "",
+                    album: activeSource?.name || "",
+                    posterUrl: cover(currentPost.cover),
+                    canPrev: seg > 0,
+                    canNext: seg < segs.length - 1,
+                    onPrev: seg > 0 ? () => setSeg((s) => Math.max(0, s - 1)) : undefined,
+                    onNext: seg < segs.length - 1 ? () => setSeg((s) => Math.min(segs.length - 1, s + 1)) : undefined,
+                  }}
                   onToggleMute={() => setMuted((m) => !m)} diagnosticContext={{ video_id: id, active: active && !tagMenu && !modalCommentsOpen }} className="w-full h-full"
                   onEnded={() => {
                     /* 多段帖子视频：播完自动接下一段；末段保留播放器以便回拖或重看 */

@@ -24,12 +24,13 @@ import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
 import { isAmbientGlowSupported } from "../playback/AmbientGlow";
 import { isBalanceVolumeSupported } from "../playback/balanceVolume";
+import { requestAndroidNotificationPermission } from "../playback/mediaSession";
 import { PictureEnhanceSetting } from "../playback/PictureEnhanceSetting";
 import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, N_, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -113,7 +114,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     dynamicColor, dynamicColorSupported, setDynamicColor,
     muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
-    hiddenPlaybackButtons, oledGuard, setOledGuard,
+    hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay,
     strictSecurity, strictSecurityReady, securityPending, setStrictSecurity,
   } = usePreferences();
   const { favs } = useAccount();
@@ -316,6 +317,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const languageSummary = formatLocaleOptionSummary(localeCatalog.activeMeta);
   const playbackSummary = [
     preferHevc && tr("feed.preferHd"),
+    backgroundPlay && tr("settings.backgroundPlay"),
     skipIntroSecs > 0 && tr("settings.introS", skipIntroSecs),
     skipOutroSecs > 0 && tr("settings.outroS", skipOutroSecs),
   ].filter(Boolean).join(" · ");
@@ -649,6 +651,22 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <div className="text-[12px] text-mut">{tr("settings.useHevcWhenAvailableAndAutomatically")}</div>
               </div>
               <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("feed.preferHd")} />
+            </div>
+            <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IHeadphones size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.backgroundPlay")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.backgroundPlayDesc")}</div>
+              </div>
+              <Toggle
+                desktop
+                on={backgroundPlay}
+                onChange={(next) => {
+                  setBackgroundPlay(next);
+                  if (next) requestAndroidNotificationPermission();
+                }}
+                label={tr("settings.backgroundPlay")}
+              />
             </div>
             {isPictureEnhanceSupported() && <PictureEnhanceSetting />}
             {isAmbientGlowSupported() && <div className="ios-settings-row">

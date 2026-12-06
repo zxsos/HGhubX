@@ -139,3 +139,10 @@ export const IPalette = S(
     <circle cx="15" cy="7.5" r="1" fill="currentColor" stroke="none" />
   </>,
 );
+export const IHeadphones = S(
+  <>
+    <path d="M3.5 14v-2a8.5 8.5 0 0 1 17 0v2" />
+    <rect x="3.5" y="13.5" width="3.5" height="6" rx="1.5" />
+    <rect x="17" y="13.5" width="3.5" height="6" rx="1.5" />
+  </>,
+);

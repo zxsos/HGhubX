@@ -13,6 +13,8 @@ export { mediaErrorMessage } from "./mediaErrors";
 export { connectNativeMedia, isDirectMediaUrl, playbackSource } from "./mediaTransport";
 export { BufferingIndicator, formatNetSpeed, useMediaSpeed } from "./BufferingIndicator";
 export { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
+export { isBackgroundSessionActive, requestAndroidNotificationPermission, useMediaSession } from "./mediaSession";
+export type { MediaSessionActionType, NativeMediaActionDetail, UseMediaSessionOptions } from "./mediaSession";
 export { usePlaybackActivity } from "./usePlaybackActivity";
 export { useProxyPlaybackRecovery } from "./useProxyPlaybackRecovery";
 export { useSeekInput } from "./useSeekInput";

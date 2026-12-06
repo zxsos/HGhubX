@@ -29,7 +29,8 @@
 - 恢复与时钟：[`hlsRecovery.ts`](../../src/features/playback/hlsRecovery.ts) 的
   `createHlsRecovery`；[`playbackClock.ts`](../../src/features/playback/playbackClock.ts)
   的 `createPlaybackClock`；[`usePlaybackActivity.ts`](../../src/features/playback/usePlaybackActivity.ts)、
-  [`useProxyPlaybackRecovery.ts`](../../src/features/playback/useProxyPlaybackRecovery.ts)。
+  [`useProxyPlaybackRecovery.ts`](../../src/features/playback/useProxyPlaybackRecovery.ts)、
+  [`mediaSession.ts`](../../src/features/playback/mediaSession.ts)（`useMediaSession`、`requestAndroidNotificationPermission`）。
 - 输入与传输：[`useSeekInput.ts`](../../src/features/playback/useSeekInput.ts)、
   [`useInlinePlayerFullscreen.tsx`](../../src/features/playback/useInlinePlayerFullscreen.tsx)、
   [`src/shared/lib/fullscreen.ts`](../../src/shared/lib/fullscreen.ts)、
@@ -60,9 +61,9 @@
    `http://127.0.0.1:17650`，由 GStreamer 直接取 HLS（`isLinuxWebKit` 省略 `crossOrigin`）。
 3. hls.js 使用 `autoStartLoad: false`、`lowLatencyMode: false` 与 `fragLoadingMaxRetry: 3`（TV 低内存设备 `VITE_APP_EDITION === "tv"` 且 `deviceMemory <= 2` 另收敛 `maxBufferSize: 20_000_000`、`maxBufferLength: 12`、`maxMaxBufferLength: 20`、`backBufferLength: 6`）。起播前按 `proxyRecovery.resume() > initialStartTime（按 playKey 隔离的历史续播） > skipIntroSecs` 优先级直接确定 `startPosition`，在 `MANIFEST_PARSED` 立即调用 `startLoad(startPosition)`（绝不等待 `LEVEL_LOADED` 以避免多码率主清单死锁），跳过首片重复拉取；若 `LEVEL_LOADED` 或 `loadedmetadata` 发现总时长过短或目标距片尾不足 3 秒再回退至 `0`。`FRAG_BUFFERED` 清空恢复计数和错误；
    `ERROR` 只把 fatal network/media 交给 `createHlsRecovery`；后端媒体下载受 22 秒总墙钟上限约束（严格低于 Android wry 30 秒自定义协议通道超时），上游返回终止型 `403`/`404`/`410`/`451` 或超时（映射为 `504`）时，本地代理（`media/mod.rs`）原样透传状态码；其中 `403`/`451` 与清单 `504` 超时由 `createHlsRecovery` 立即快速失败并通过 `hlsErrorMessage` 给出地区/网络限制提示，`404`/`410` 仍按有上限 4 次恢复并在最终失败后提示资源失效。同视频切到未缓存集数时 `Feed` 保持 `<VideoSurface>` 挂载并以封面叠加过渡，不重复销毁 `<video>` 与增强上下文。
-4. `usePlaybackActivity` 在页面失活或应用切至后台（`document.hidden`）时同步暂停并 `stopLoad()`
+4. `usePlaybackActivity` 在页面失活或应用切至后台（`document.hidden`）时，于默认关闭「后台播放」（`hghubx_bg_play_v1`，默认 `false`）下同步暂停并 `stopLoad()`
    （处于画中画 `pictureInPictureElement` 时保持播放，退出画中画且页面仍失活/后台时再暂停），
-   并驱动 `hlsRecovery.activityChanged()` 取消后台重试计时；后台挂起不读取已被系统原生暂停的
+   并驱动 `hlsRecovery.activityChanged()` 取消后台重试计时；当用户在「设置 → 播放」显式开启「后台播放」且媒体正在播放时，切至 `document.hidden` 不暂停 `<video>` 也不调用 `hls.stopLoad()`（在应用内被其他页面覆盖时仍照常暂停，画中画除外），同时 `AmbientGlow`、`PictureEnhancementCanvas` 与 `SuperResolutionCanvas` 在 `document.hidden` 期间均继续停表/取消帧回调以节省电量。后台挂起不读取已被系统原生暂停的
    `v.paused` 覆盖 `wanted`，在重新激活或回到前台时按 `wanted` 与 `startPosition` 恢复（保留用户
    显式暂停意图）；`play()` 的 Promise 返回后会再次检查页面是否仍激活且处于前台。被页面栈覆盖的底层播放页（经
    [`src/shared/model/pageVisibility.ts`](../../src/shared/model/pageVisibility.ts) 的 `PageCoveredContext` 感知，
@@ -163,6 +164,7 @@
 - 手动点「全屏」与系统旋转都以已经激活的剧集为锚点，不提交旋转、回弹或尚未落定的列表滑动
   （#350、#337）。进出移动沉浸全屏与桌面窗口全屏都会取消待定切剧；Windows 仍走原生窗口全屏，
   只展示当前条目（#270）。全屏以外，几何和目标条目都稳定的列表滑动仍可切剧。
+- 跨平台系统媒体会话与后台播放控件（[`mediaSession.ts`](../../src/features/playback/mediaSession.ts)）：`Feed` 与图文内嵌 `Player` 统一通过 `useMediaSession` 按单调所有者令牌认领系统媒体会话，防止非活跃或隐藏播放器覆盖当前在播会话。全平台同步标准 Web `navigator.mediaSession`（元数据、播放态、夹紧安全范围的 `setPositionState` 与 `play`/`pause`/`previoustrack`/`nexttrack`/`seekbackward`/`seekforward`/`seekto`/`stop` 动作），Android 标准版同步经 `window.__HG_ANDROID__` 驱动原生 `MediaPlaybackService` 通知栏/锁屏播放卡片并响应 `hg:media-action` 事件（进度更新在播放期按 1.5 秒节流，播停/拖动/切条立即同步）。封面图仅经受限离屏 `<canvas>`（最长边 `<= 256px`、有界 JPEG base64）从已加载本地封面或 `<video>` 帧（排除 Linux WebKitGTK）采样，绝不向原生桥接或日志传递原始上游媒体链接、token 或 Cookie（不变量 10）；停止、卸载或在「后台播放」关闭时切入隐藏态立即清理会话。
 - 媒体错误：hls fatal 与原生 `mediaErrorMessage` 均经 `formatErrorWithCode` 输出统一媒体代号
   （`HTTP_403`/`HTTP_451`/`HTTP_404`/`HTTP_410`/`HTTP_504`/`MEDIA_TIMEOUT`/`MEDIA_NET`/`MEDIA_DECODE`/`MEDIA_UNSUPPORTED`/`MEDIA_ERR`），诊断细节写入 `window.__hlsErr` 与日志；
   手动重试走同一个 `useProxyPlaybackRecovery` 路径。

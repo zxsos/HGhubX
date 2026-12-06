@@ -110,9 +110,11 @@ export default function AmbientGlow({ videoRef, active }: {
     };
 
     const schedule = () => {
-      if (disposed) return;
+      if (disposed || document.hidden) return;
       if (hasRvfc) {
+        if (frameHandle) return;
         frameHandle = video.requestVideoFrameCallback!(() => {
+          frameHandle = 0;
           draw();
           schedule();
         });
@@ -123,11 +125,21 @@ export default function AmbientGlow({ videoRef, active }: {
 
     const drawNow = () => {
       draw(true);
-      syncFallback();
+      if (hasRvfc) schedule();
+      else syncFallback();
     };
     const onVisibility = () => {
-      if (!document.hidden) draw(true);
-      syncFallback();
+      if (document.hidden) {
+        if (frameHandle && video.cancelVideoFrameCallback) {
+          video.cancelVideoFrameCallback(frameHandle);
+          frameHandle = 0;
+        }
+        stopFallback();
+        return;
+      }
+      draw(true);
+      if (hasRvfc) schedule();
+      else syncFallback();
     };
 
     video.addEventListener("loadeddata", drawNow);

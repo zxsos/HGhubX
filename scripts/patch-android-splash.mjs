@@ -256,6 +256,48 @@ if (existsSync(manifestPath)) {
       mkdirSync(updatePathsDir, { recursive: true });
       writeFileSync(updatePaths, updatePathsXml);
     }
+
+    for (const perm of [
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "android.permission.POST_NOTIFICATIONS",
+    ]) {
+      const escaped = perm.replace(/\./g, "\\.");
+      const found = matches(
+        updatedManifest,
+        new RegExp(`<uses-permission\\b[^>]*\\sandroid:name\\s*=\\s*["']${escaped}["'][^>]*>`, "g"),
+      );
+      if (found.length > 1) fail(manifestPath, `重复声明 Android 权限 ${perm}`);
+      if (found.length === 0) {
+        const applications = matches(updatedManifest, /<application\b/g);
+        if (applications.length !== 1) fail(manifestPath, "无法定位 Android 应用声明");
+        const at = applications[0].index;
+        updatedManifest = updatedManifest.slice(0, at) +
+          `<uses-permission android:name="${perm}" />\n    ` +
+          updatedManifest.slice(at);
+      }
+    }
+
+    const mediaService = [
+      '<service',
+      '    android:name=".MediaPlaybackService"',
+      '    android:exported="false"',
+      '    android:foregroundServiceType="mediaPlayback" />',
+    ];
+    const existingService = matches(
+      updatedManifest,
+      /<service\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.hghubx\.app\.)MediaPlaybackService["'][^>]*\/?>/g,
+    );
+    if (existingService.length === 0) {
+      const closing = matches(updatedManifest, /<\/application\s*>/g);
+      if (closing.length !== 1) fail(manifestPath, "无法定位 Android 应用结束标签");
+      const at = closing[0].index;
+      updatedManifest = updatedManifest.slice(0, at) + "    " +
+        mediaService.join("\n        ") + "\n    " + updatedManifest.slice(at);
+    } else if (existingService.length !== 1 ||
+        existingService[0][0].replace(/\s+/g, " ") !== mediaService.join(" ").replace(/\s+/g, " ")) {
+      fail(manifestPath, "Android 媒体播放服务声明与预期范围不一致");
+    }
   }
   if (updatedManifest !== manifestRaw) {
     writeFileSync(manifestPath, updatedManifest);
@@ -301,6 +343,7 @@ class MainActivity : TauriActivity() {
 }`;
   const patchedActivity = `package com.hghubx.app
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -327,6 +370,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -354,6 +399,26 @@ class MainActivity : TauriActivity() {
   @Volatile private var orientationToken = 0L
   @Volatile private var portraitWaitPending = false
   private var portraitWaiter: OrientationEventListener? = null
+  @Volatile private var backgroundPlayActive = false
+  private val mediaDispatcherToken = Any()
+
+  private fun dispatchMediaAction(action: String, positionMs: Long?, deltaMs: Long?) {
+    runOnUiThread {
+      if (isFinishing || isDestroyed) return@runOnUiThread
+      val wv = (backWebView?.takeIf { it.isAttachedToWindow }
+        ?: findWebView(window.decorView)).also { if (it != null) backWebView = it } ?: return@runOnUiThread
+      if (backgroundPlayActive && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+        try { wv.onResume() } catch (_: Throwable) {}
+      }
+      val detail = JSONObject().put("action", action)
+      if (positionMs != null) detail.put("positionMs", positionMs)
+      if (deltaMs != null) detail.put("deltaMs", deltaMs)
+      val script = "window.dispatchEvent(new CustomEvent('hg:media-action',{detail:" + detail.toString() + "}));"
+      try {
+        wv.evaluateJavascript(script, null)
+      } catch (_: Throwable) {}
+    }
+  }
 
   private fun stopPortraitWaiter() {
     portraitWaiter?.disable()
@@ -682,6 +747,54 @@ class MainActivity : TauriActivity() {
         DynamicColorBridge.applySystemBarTheme(window, dark)
       }
     }
+
+    @JavascriptInterface
+    fun updateMediaSession(payloadJson: String) {
+      if (isFinishing || isDestroyed) return
+      MediaPlaybackService.update(applicationContext, payloadJson)
+    }
+
+    @JavascriptInterface
+    fun clearMediaSession() {
+      backgroundPlayActive = false
+      MediaPlaybackService.clear(applicationContext)
+    }
+
+    @JavascriptInterface
+    fun setBackgroundPlayActive(active: Boolean) {
+      backgroundPlayActive = active
+      if (!active) {
+        runOnUiThread {
+          if (isFinishing || isDestroyed) return@runOnUiThread
+          if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            val wv = backWebView?.takeIf { it.isAttachedToWindow } ?: findWebView(window.decorView)
+            try { wv?.onPause() } catch (_: Throwable) {}
+          }
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission() {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+      if (isFinishing || isDestroyed) return
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        try {
+          if (ContextCompat.checkSelfPermission(
+              this@MainActivity,
+              Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+          ) {
+            ActivityCompat.requestPermissions(
+              this@MainActivity,
+              arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+              9102,
+            )
+          }
+        } catch (_: Throwable) {}
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -811,6 +924,13 @@ class MainActivity : TauriActivity() {
     // Ignore an unconsumed result from before leaving this foreground session.
     ++backRequest
     super.onPause()
+    // WryActivity.onPause() calls mWebView.onPause(), which suspends WebView media playback.
+    // When opt-in background playback is actively running, resume WebView immediately so audio
+    // continues while document.hidden still pauses GPU canvases.
+    if (backgroundPlayActive && !isFinishing && !isDestroyed) {
+      val wv = backWebView?.takeIf { it.isAttachedToWindow } ?: findWebView(window.decorView)
+      try { wv?.onResume() } catch (_: Throwable) {}
+    }
   }
 
   override fun onStop() {
@@ -829,6 +949,11 @@ class MainActivity : TauriActivity() {
     ++orientationToken
     portraitWaitPending = false
     stopPortraitWaiter()
+    backgroundPlayActive = false
+    MediaPlaybackService.clearActionDispatcher(mediaDispatcherToken)
+    if (!isChangingConfigurations) {
+      MediaPlaybackService.clear(applicationContext)
+    }
     super.onDestroy()
   }
 
@@ -856,6 +981,9 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
+    MediaPlaybackService.setActionDispatcher(mediaDispatcherToken) { action, positionMs, deltaMs ->
+      dispatchMediaAction(action, positionMs, deltaMs)
+    }
     onBackPressedDispatcher.addCallback(this, activityBackCallback)
     captureDeepLink(intent)
     captureSourceFile(intent)
@@ -904,6 +1032,13 @@ class MainActivity : TauriActivity() {
       readFileSync(generatedDynamicColor, "utf8") !== readFileSync(dynamicColorHelper, "utf8")) {
     copyFileSync(dynamicColorHelper, generatedDynamicColor);
   }
+  const mediaServiceHelper = join(root, "src-tauri", "android", "MediaPlaybackService.kt");
+  const generatedMediaService = join(dirname(appActivityPath), "MediaPlaybackService.kt");
+  if (!existsSync(mediaServiceHelper)) fail(mediaServiceHelper, "缺少 Android 媒体播放前台服务");
+  if (!existsSync(generatedMediaService) ||
+      readFileSync(generatedMediaService, "utf8") !== readFileSync(mediaServiceHelper, "utf8")) {
+    copyFileSync(mediaServiceHelper, generatedMediaService);
+  }
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
     "52a0435284e8cd76196b4e73ab2f8394f041675f7736af31e6c083aae4e72c31",
@@ -922,6 +1057,7 @@ class MainActivity : TauriActivity() {
     "d1f8376833b35d565f5768aa8f04e13937e871cedc90198c74c9e7f5bba10197",
     "e7be875c652d4bf2d29a29520a6f141895c2d90e48a34779745bb5efae208b41",
     "a387d332893a18d0a82a86fc628c72ce955a8325a2459965595a5458cec5fc88",
+    "a807d9dafebf177c202cde69d900c630383d77b4ea49fddf253fa4a3beebc104",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

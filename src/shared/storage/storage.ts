@@ -17,6 +17,7 @@ export const STORAGE_KEYS = {
   localeBarDismissed: "hghubx_locale_bar_dismissed_v1",
   lanBgSync: "hghubx_lan_bg_sync_v1",
   dynamicColor: "hghubx_dynamic_color_v1",
+  backgroundPlay: "hghubx_bg_play_v1",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];
@@ -123,6 +124,24 @@ export function readDynamicColorEnabled(): boolean {
 export function writeDynamicColorEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(STORAGE_KEYS.dynamicColor, enabled ? "1" : "0");
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
+/** 读取后台播放开关（默认关闭）；存储不可用时安全返回 false。 */
+export function readBackgroundPlay(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.backgroundPlay) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 写入后台播放开关；存储异常时静默忽略。 */
+export function writeBackgroundPlay(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.backgroundPlay, enabled ? "1" : "0");
   } catch {
     /* 隐私模式或存储受限时保持内存态生效 */
   }

@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type Hls from "hls.js";
+import { isBackgroundSessionActive } from "./mediaSession";
 
 /** Keep asynchronous autoplay and error recovery subject to the latest page activity. */
 export function usePlaybackActivity(
   videoRef: RefObject<HTMLVideoElement | null>, hlsRef: RefObject<Hls | null>,
-  { active, autoPlay, src, trace }: { active: boolean; autoPlay: boolean; src: string; trace: (event: string, data?: Record<string, unknown>) => void },
+  { active, autoPlay, src, trace, backgroundPlay = false }: {
+    active: boolean;
+    autoPlay: boolean;
+    src: string;
+    trace: (event: string, data?: Record<string, unknown>) => void;
+    backgroundPlay?: boolean;
+  },
 ) {
   const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
-  const effectiveActive = active && !docHidden;
-  const latest = useRef({ active: effectiveActive, propActive: active, trace });
-  latest.current = { active: effectiveActive, propActive: active, trace };
+  const [bgActive, setBgActive] = useState(
+    () => typeof document !== "undefined" && document.hidden && backgroundPlay && active && autoPlay && isBackgroundSessionActive(),
+  );
+  const effectiveActive = active && (!docHidden || (backgroundPlay && bgActive));
+  const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, trace });
+  latest.current = { active: effectiveActive, propActive: active, backgroundPlay, trace };
   const wanted = useRef(autoPlay);
   const mounted = useRef(true);
   const previous = useRef(effectiveActive);
@@ -33,6 +43,20 @@ export function usePlaybackActivity(
   const play = useCallback((source: string, automatic = false) => {
     const v = videoRef.current;
     if (!v) return;
+    // Explicit media-session play may resume an opt-in background session while hidden.
+    if (
+      source === "media_session"
+      && !automatic
+      && mounted.current
+      && latest.current.backgroundPlay
+      && latest.current.propActive
+      && typeof document !== "undefined"
+      && document.hidden
+    ) {
+      latest.current.active = true;
+      previous.current = true;
+      setBgActive(true);
+    }
     if (!mounted.current || (!latest.current.active && !inPip(v)) || (automatic && !wanted.current)) {
       latest.current.trace("play.blocked", { source, inactive: !latest.current.active, play_wanted: wanted.current });
       return;
@@ -72,6 +96,20 @@ export function usePlaybackActivity(
     const onVisibility = () => {
       const hidden = document.hidden;
       if (hidden) {
+        const v = videoRef.current;
+        const keepInBackground = latest.current.backgroundPlay
+          && latest.current.propActive
+          && !inPip(v)
+          && (wanted.current || (!!v && !v.paused && !v.ended));
+        if (keepInBackground) {
+          latest.current.active = true;
+          previous.current = true;
+          setBgActive(true);
+          setDocHidden(true);
+          latest.current.trace("page.background_continue", { play_wanted: wanted.current });
+          return;
+        }
+        setBgActive(false);
         latest.current.active = false;
         if (previous.current) {
           previous.current = false;
@@ -84,6 +122,7 @@ export function usePlaybackActivity(
         return;
       }
       const nextActive = latest.current.propActive;
+      setBgActive(false);
       latest.current.active = nextActive;
       if (suspendedByHidden.current) {
         suspendedByHidden.current = false;
@@ -96,7 +135,7 @@ export function usePlaybackActivity(
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [suspend, resume]);
+  }, [suspend, resume, videoRef]);
 
   useLayoutEffect(() => {
     const v = videoRef.current;

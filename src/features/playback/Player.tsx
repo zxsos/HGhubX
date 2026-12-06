@@ -8,6 +8,7 @@ import { createPlaybackClock, type PlaybackClock } from "./playbackClock";
 import { useSeekInput } from "./useSeekInput";
 import PlaybackLock from "./PlaybackLock";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
+import { useMediaSession } from "./mediaSession";
 import { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
 import { nextQuickRate, stepPlaybackRate } from "./playbackRates";
 import "../../styles/post-player.css";
@@ -22,11 +23,22 @@ type Props = {
   poster?: string;          // 已处理好的封面地址（本地协议）
   autoPlay?: boolean;
   active?: boolean;
+  backgroundPlay?: boolean;
   muted?: boolean;
   volume?: number;
   loop?: boolean;
   ambientGlow?: boolean;
   pictureEnhancement?: { enabled: boolean; strength?: EnhanceStrength };
+  mediaMeta?: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    posterUrl?: string;
+    canPrev?: boolean;
+    canNext?: boolean;
+    onPrev?: () => void;
+    onNext?: () => void;
+  };
   onEnded?: () => void;
   onPlaying?: () => void;
   onTogglePlay?: (playing: boolean) => void;
@@ -75,8 +87,8 @@ function InlineSeekRow({
 }
 
 export default function Player({
-  src, preferDirect = false, scopeKey, poster, autoPlay, active = true, muted = false, volume = 1, loop = false,
-  ambientGlow = false, pictureEnhancement, balanceVolume = false, onEnded, onPlaying,
+  src, preferDirect = false, scopeKey, poster, autoPlay, active = true, backgroundPlay = false, muted = false, volume = 1, loop = false,
+  ambientGlow = false, pictureEnhancement, mediaMeta, balanceVolume = false, onEnded, onPlaying,
   onTogglePlay, onToggleMute, controls = true, className = "", diagnosticContext = {},
 }: Props) {
   const surfaceRef = useRef<VideoHandle>(null);
@@ -136,6 +148,28 @@ export default function Player({
   }, [enterWaiting, playbackClock]);
 
   const toggle = () => surfaceRef.current?.toggle();
+
+  useMediaSession({
+    active: active && Boolean(src) && !errMsg,
+    getVideo: () => videoRef.current,
+    backgroundPlay,
+    title: mediaMeta?.title || "",
+    artist: mediaMeta?.artist || "",
+    album: mediaMeta?.album || "",
+    posterUrl: mediaMeta?.posterUrl ?? poster,
+    mediaKey: `${scopeKey ?? ""}:${src}`,
+    playing,
+    duration,
+    playbackRate: rate,
+    canPrev: mediaMeta?.canPrev,
+    canNext: mediaMeta?.canNext,
+    onPlay: () => surfaceRef.current?.play("media_session"),
+    onPause: () => surfaceRef.current?.pause("media_session"),
+    onToggle: toggle,
+    onPrev: mediaMeta?.onPrev,
+    onNext: mediaMeta?.onNext,
+    onSeekTo: (t) => { surfaceRef.current?.seek(t, "media_session"); playbackClock.publish(t); },
+  });
 
   const retry = () => {
     if (!surfaceRef.current?.isActive()) return;
@@ -246,6 +280,7 @@ export default function Player({
             poster={poster}
             autoPlay={!!autoPlay}
             active={active}
+            backgroundPlay={backgroundPlay}
             fadeIn={false}
             muted={muted}
             volume={volume}

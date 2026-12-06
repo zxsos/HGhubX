@@ -97,7 +97,7 @@ export type VideoHandle = {
   el: () => HTMLVideoElement | null;
   play: (source?: string, automatic?: boolean) => void;
   retry: () => void;
-  pause: () => void;
+  pause: (source?: string) => void;
   toggle: () => void;
   seek: (t: number, source?: string) => void;
   trace: (event: string, data?: Record<string, unknown>) => void;
@@ -114,6 +114,7 @@ type Props = {
   poster?: string;
   autoPlay?: boolean;
   active?: boolean;
+  backgroundPlay?: boolean;
   fadeIn?: boolean;
   videoElementRef?: MutableRefObject<HTMLVideoElement | null>;
   measurementKey?: string;
@@ -165,7 +166,7 @@ type Props = {
 /** 只负责「播」：hls.js + video 元素，控制条由外层渲染。 */
 const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   {
-    src, preferDirect = false, poster, autoPlay = true, active = true, fadeIn = true, videoElementRef,
+    src, preferDirect = false, poster, autoPlay = true, active = true, backgroundPlay = false, fadeIn = true, videoElementRef,
     measurementKey = src, enhancementKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
     volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false,
     skipTiming, skipIntroSecs = 0, skipOutroSecs = 0, initialStartTime, initialStartKey, initialStartDuration,
@@ -248,7 +249,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     return () => { cancelled = true; };
   }, [active, querySuperResolution, SuperResolutionCanvas]);
   const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) }, platform === "ios");
-  const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace });
+  const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace, backgroundPlay });
   const proxyRecovery = useProxyPlaybackRecovery(videoRef, src, activity, trace);
 
   useEffect(() => {
@@ -289,7 +290,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     el: () => videoRef.current,
     play: (source = "handle", automatic = false) => activity.play(source, automatic),
     retry: () => { if (activity.isActive()) proxyRecovery.retry("manual", true); },
-    pause: () => activity.pause(),
+    pause: (source?: string) => activity.pause(source),
     toggle: () => {
       const v = videoRef.current;
       if (!v) return;
@@ -678,6 +679,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           const { intro, outro, mode } = skipPrefsRef.current;
           if (
             mode === "both" && outro > 0 && !v.paused && activity.isActive()
+            && !(typeof document !== "undefined" && document.hidden)
             && d && Number.isFinite(d) && d > intro + outro + 15
             && v.currentTime >= d - outro
             && outroHandledSrcRef.current !== latestSource.current

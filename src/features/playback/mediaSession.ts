@@ -1,0 +1,749 @@
+import { useEffect, useRef, useState } from "react";
+import { isLinuxWebKit, LOCAL } from "../../shared/api/api";
+import { tr, useLocale } from "../../shared/i18n";
+
+export type MediaSessionActionType =
+  | "play"
+  | "pause"
+  | "toggle"
+  | "next"
+  | "prev"
+  | "seekTo"
+  | "seekBy"
+  | "stop"
+  | "duck"
+  | "unduck";
+
+export type NativeMediaActionDetail = {
+  action: MediaSessionActionType;
+  positionMs?: number;
+  deltaMs?: number;
+};
+
+type AndroidMediaBridge = {
+  updateMediaSession?: (payloadJson: string) => void;
+  clearMediaSession?: () => void;
+  setBackgroundPlayActive?: (active: boolean) => void;
+  requestNotificationPermission?: () => void;
+};
+
+type CapturedArtwork = {
+  key: string;
+  dataUrl: string;
+  base64: string;
+  width: number;
+  height: number;
+};
+
+type OwnerHandlers = {
+  getVideo: () => HTMLVideoElement | null;
+  onPlay: () => void;
+  onPause: () => void;
+  onToggle?: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  onSeekTo: (seconds: number) => void;
+  onStop?: () => void;
+};
+
+type OwnerState = {
+  ownerId: number;
+  title: string;
+  artist: string;
+  album: string;
+  playing: boolean;
+  position: number;
+  duration: number;
+  playbackRate: number;
+  canPrev: boolean;
+  canNext: boolean;
+  backgroundPlay: boolean;
+  bgKeepAlive: boolean;
+  artwork: CapturedArtwork | null;
+  handlers: OwnerHandlers;
+};
+
+const ARTWORK_MAX_DIM = 256;
+const ARTWORK_RETRY_DIM = 192;
+const ARTWORK_JPEG_QUALITY = 0.78;
+const ARTWORK_FALLBACK_QUALITY = 0.56;
+// Keep base64 well within Android's 256 KB raw decode budget and lightweight across JNI.
+const ARTWORK_MAX_BASE64_CHARS = 180_000;
+const ARTWORK_CACHE_MAX = 16;
+const POSITION_SYNC_INTERVAL_MS = 1500;
+const DEFAULT_SEEK_STEP_SECS = 10;
+const JPEG_PREFIX = "data:image/jpeg;base64,";
+
+let ownerSeq = 0;
+let artworkKeySeq = 0;
+let activeOwner: OwnerState | null = null;
+let lastWebMetaDigest = "";
+let lastWebHandlersDigest = "";
+let lastNativeArtworkKey = "";
+let lastNativeBgActive: boolean | null = null;
+let lastPositionSyncAt = 0;
+let nativeListenerBound = false;
+
+const artworkCache = new Map<string, CapturedArtwork>();
+const duckedVolumes = new WeakMap<HTMLVideoElement, number>();
+
+function getAndroidBridge(): AndroidMediaBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as Window & { __HG_ANDROID__?: AndroidMediaBridge }).__HG_ANDROID__;
+}
+
+/** Prompt Android 13+ notification permission non-blockingly when background playback is toggled on. */
+export function requestAndroidNotificationPermission(): void {
+  const fn = getAndroidBridge()?.requestNotificationPermission;
+  if (typeof fn !== "function") return;
+  try {
+    fn();
+  } catch {
+    /* Never block UI when permission prompt is unavailable. */
+  }
+}
+
+/** True while the active media session owner is intentionally continuing playback in a hidden page. */
+export function isBackgroundSessionActive(): boolean {
+  return Boolean(activeOwner?.backgroundPlay && activeOwner.bgKeepAlive);
+}
+
+function sanitizeText(raw: string | undefined, maxLen: number): string {
+  if (!raw) return "";
+  return raw.replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+function safeDuration(raw: number): number {
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+function safePosition(raw: number, dur: number): number {
+  if (!Number.isFinite(raw) || raw < 0) return 0;
+  return dur > 0 ? Math.min(dur, raw) : raw;
+}
+
+function safeRate(raw: number): number {
+  return Number.isFinite(raw) && raw > 0 ? Math.min(16, Math.max(0.0625, raw)) : 1;
+}
+
+function isSafeLocalArtworkUrl(url: string): boolean {
+  if (!url) return false;
+  return url.startsWith(`${LOCAL}/img`) || url.startsWith("data:image/") || url.startsWith("blob:");
+}
+
+function putArtworkCache(cacheKey: string, value: CapturedArtwork): void {
+  artworkCache.delete(cacheKey);
+  artworkCache.set(cacheKey, value);
+  while (artworkCache.size > ARTWORK_CACHE_MAX) {
+    const oldest = artworkCache.keys().next().value;
+    if (oldest === undefined) break;
+    artworkCache.delete(oldest);
+  }
+}
+
+function drawBoundedJpeg(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  maxDim: number,
+  quality: number,
+): CapturedArtwork | null {
+  if (typeof document === "undefined" || naturalW <= 0 || naturalH <= 0) return null;
+  const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+  const width = Math.max(1, Math.round(naturalW * scale));
+  const height = Math.max(1, Math.round(naturalH * scale));
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    if (!dataUrl.startsWith(JPEG_PREFIX)) return null;
+    const base64 = dataUrl.slice(JPEG_PREFIX.length);
+    if (!base64 || base64.length > ARTWORK_MAX_BASE64_CHARS) return null;
+    return { key: `art-${++artworkKeySeq}`, dataUrl, base64, width, height };
+  } catch {
+    return null;
+  }
+}
+
+function captureCanvasArtwork(source: CanvasImageSource, naturalW: number, naturalH: number): CapturedArtwork | null {
+  return (
+    drawBoundedJpeg(source, naturalW, naturalH, ARTWORK_MAX_DIM, ARTWORK_JPEG_QUALITY)
+    ?? drawBoundedJpeg(source, naturalW, naturalH, ARTWORK_RETRY_DIM, ARTWORK_FALLBACK_QUALITY)
+  );
+}
+
+function findLoadedDomPoster(posterUrl: string): HTMLImageElement | null {
+  if (typeof document === "undefined" || !posterUrl) return null;
+  const images = document.images;
+  for (let i = 0; i < images.length; i += 1) {
+    const img = images[i];
+    if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) continue;
+    if (img.currentSrc === posterUrl || img.src === posterUrl) return img;
+  }
+  return null;
+}
+
+function capturePosterArtwork(posterUrl: string, signal: { cancelled: boolean }): Promise<CapturedArtwork | null> {
+  if (!posterUrl || !isSafeLocalArtworkUrl(posterUrl)) return Promise.resolve(null);
+  const cached = artworkCache.get(posterUrl);
+  if (cached) {
+    putArtworkCache(posterUrl, cached);
+    return Promise.resolve(cached);
+  }
+  const existing = findLoadedDomPoster(posterUrl);
+  if (existing) {
+    const captured = captureCanvasArtwork(existing, existing.naturalWidth, existing.naturalHeight);
+    if (captured) {
+      putArtworkCache(posterUrl, captured);
+      return Promise.resolve(captured);
+    }
+  }
+  if (typeof Image === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    const finish = (art: CapturedArtwork | null) => {
+      img.onload = null;
+      img.onerror = null;
+      resolve(art);
+    };
+    img.onload = () => {
+      if (signal.cancelled) {
+        finish(null);
+        return;
+      }
+      const captured = captureCanvasArtwork(img, img.naturalWidth, img.naturalHeight);
+      if (captured) putArtworkCache(posterUrl, captured);
+      finish(captured);
+    };
+    img.onerror = () => finish(null);
+    img.src = posterUrl;
+  });
+}
+
+function captureVideoFrameArtwork(video: HTMLVideoElement | null): CapturedArtwork | null {
+  // Never sample <video> into a 2D canvas on Linux WebKitGTK (DMABUF/External OES hang, #291).
+  if (isLinuxWebKit || !video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    return null;
+  }
+  return captureCanvasArtwork(video, video.videoWidth, video.videoHeight);
+}
+
+function restoreDuckedVolume(video: HTMLVideoElement | null): void {
+  if (!video) return;
+  const saved = duckedVolumes.get(video);
+  if (saved === undefined) return;
+  duckedVolumes.delete(video);
+  try {
+    video.volume = Math.max(0, Math.min(1, saved));
+  } catch { /* ignore */ }
+}
+
+function applyDuck(video: HTMLVideoElement | null, ducked: boolean): void {
+  if (!video) return;
+  if (!ducked) {
+    restoreDuckedVolume(video);
+    return;
+  }
+  if (!duckedVolumes.has(video)) {
+    duckedVolumes.set(video, video.volume);
+  }
+  const base = duckedVolumes.get(video) ?? video.volume;
+  try {
+    video.volume = Math.max(0, Math.min(1, base * 0.25));
+  } catch { /* ignore */ }
+}
+
+function setWebActionHandler(action: MediaSessionAction, handler: MediaSessionActionHandler | null): void {
+  if (typeof navigator === "undefined" || !("mediaSession" in navigator) || !navigator.mediaSession) return;
+  try {
+    navigator.mediaSession.setActionHandler(action, handler);
+  } catch {
+    /* Some browsers do not support every MediaSessionAction (e.g. "stop" or "seekto"). */
+  }
+}
+
+function handleOwnerSeekBy(owner: OwnerState, deltaSecs: number): void {
+  if (!Number.isFinite(deltaSecs)) return;
+  const video = owner.handlers.getVideo();
+  const cur = video && Number.isFinite(video.currentTime) ? video.currentTime : owner.position;
+  const dur = safeDuration(video?.duration ?? owner.duration);
+  const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, cur + deltaSecs)) : Math.max(0, cur + deltaSecs);
+  owner.handlers.onSeekTo(target);
+}
+
+function handleOwnerStop(owner: OwnerState): void {
+  const ownerId = owner.ownerId;
+  restoreDuckedVolume(owner.handlers.getVideo());
+  owner.handlers.onPause();
+  owner.handlers.onStop?.();
+  releaseMediaSession(ownerId);
+}
+
+function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
+  const owner = activeOwner;
+  if (!owner || !detail || typeof detail.action !== "string") return;
+  try {
+    switch (detail.action) {
+      case "play":
+        owner.handlers.onPlay();
+        break;
+      case "pause":
+        owner.handlers.onPause();
+        break;
+      case "toggle":
+        if (owner.handlers.onToggle) owner.handlers.onToggle();
+        else if (owner.playing) owner.handlers.onPause();
+        else owner.handlers.onPlay();
+        break;
+      case "next":
+        if (owner.canNext) owner.handlers.onNext?.();
+        break;
+      case "prev":
+        if (owner.canPrev) owner.handlers.onPrev?.();
+        break;
+      case "seekTo":
+        if (typeof detail.positionMs === "number" && Number.isFinite(detail.positionMs) && detail.positionMs >= 0) {
+          owner.handlers.onSeekTo(detail.positionMs / 1000);
+        }
+        break;
+      case "seekBy":
+        if (typeof detail.deltaMs === "number" && Number.isFinite(detail.deltaMs)) {
+          handleOwnerSeekBy(owner, detail.deltaMs / 1000);
+        }
+        break;
+      case "stop":
+        handleOwnerStop(owner);
+        break;
+      case "duck":
+        applyDuck(owner.handlers.getVideo(), true);
+        break;
+      case "unduck":
+        applyDuck(owner.handlers.getVideo(), false);
+        break;
+      default:
+        break;
+    }
+  } catch {
+    /* Isolate external media action failures from playback loop. */
+  }
+}
+
+function ensureNativeEventListener(): void {
+  if (nativeListenerBound || typeof window === "undefined") return;
+  nativeListenerBound = true;
+  window.addEventListener("hg:media-action", (event: Event) => {
+    const detail = (event as CustomEvent<NativeMediaActionDetail | undefined>).detail;
+    if (detail) dispatchActionToActiveOwner(detail);
+  });
+}
+
+function syncNativeBgActive(active: boolean): void {
+  if (lastNativeBgActive === active) return;
+  lastNativeBgActive = active;
+  const fn = getAndroidBridge()?.setBackgroundPlayActive;
+  if (typeof fn !== "function") return;
+  try {
+    fn(active);
+  } catch { /* ignore */ }
+}
+
+function syncWebSession(owner: OwnerState, syncPosition: boolean): void {
+  if (typeof navigator === "undefined" || !("mediaSession" in navigator) || !navigator.mediaSession) return;
+  const ms = navigator.mediaSession;
+  const artKey = owner.artwork?.key ?? "";
+  const metaDigest = `${owner.title}\0${owner.artist}\0${owner.album}\0${artKey}`;
+  if (metaDigest !== lastWebMetaDigest) {
+    lastWebMetaDigest = metaDigest;
+    if (typeof MediaMetadata !== "undefined") {
+      try {
+        ms.metadata = new MediaMetadata({
+          title: owner.title,
+          artist: owner.artist,
+          album: owner.album,
+          artwork: owner.artwork
+            ? [{ src: owner.artwork.dataUrl, sizes: `${owner.artwork.width}x${owner.artwork.height}`, type: "image/jpeg" }]
+            : [],
+        });
+      } catch { /* ignore */ }
+    }
+  }
+  try {
+    ms.playbackState = owner.playing ? "playing" : "paused";
+  } catch { /* ignore */ }
+
+  const handlersDigest = `${owner.canPrev ? 1 : 0}:${owner.canNext ? 1 : 0}`;
+  if (handlersDigest !== lastWebHandlersDigest) {
+    lastWebHandlersDigest = handlersDigest;
+    setWebActionHandler("play", () => activeOwner?.handlers.onPlay());
+    setWebActionHandler("pause", () => activeOwner?.handlers.onPause());
+    setWebActionHandler("previoustrack", owner.canPrev ? () => {
+      if (activeOwner?.canPrev) activeOwner.handlers.onPrev?.();
+    } : null);
+    setWebActionHandler("nexttrack", owner.canNext ? () => {
+      if (activeOwner?.canNext) activeOwner.handlers.onNext?.();
+    } : null);
+    setWebActionHandler("seekbackward", (details) => {
+      if (!activeOwner) return;
+      const offset = typeof details?.seekOffset === "number" && Number.isFinite(details.seekOffset) && details.seekOffset > 0
+        ? details.seekOffset
+        : DEFAULT_SEEK_STEP_SECS;
+      handleOwnerSeekBy(activeOwner, -offset);
+    });
+    setWebActionHandler("seekforward", (details) => {
+      if (!activeOwner) return;
+      const offset = typeof details?.seekOffset === "number" && Number.isFinite(details.seekOffset) && details.seekOffset > 0
+        ? details.seekOffset
+        : DEFAULT_SEEK_STEP_SECS;
+      handleOwnerSeekBy(activeOwner, offset);
+    });
+    setWebActionHandler("seekto", (details) => {
+      if (!activeOwner || typeof details?.seekTime !== "number" || !Number.isFinite(details.seekTime)) return;
+      const dur = safeDuration(activeOwner.handlers.getVideo()?.duration ?? activeOwner.duration);
+      const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, details.seekTime)) : Math.max(0, details.seekTime);
+      activeOwner.handlers.onSeekTo(target);
+    });
+    setWebActionHandler("stop", () => {
+      if (activeOwner) handleOwnerStop(activeOwner);
+    });
+  }
+
+  if (syncPosition && typeof ms.setPositionState === "function") {
+    const dur = safeDuration(owner.duration);
+    if (dur > 0) {
+      try {
+        ms.setPositionState({
+          duration: dur,
+          position: safePosition(owner.position, dur),
+          playbackRate: safeRate(owner.playbackRate),
+        });
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+function syncNativeSession(owner: OwnerState): void {
+  const bridge = getAndroidBridge();
+  const bgActive = owner.backgroundPlay && (owner.playing || owner.bgKeepAlive);
+  syncNativeBgActive(bgActive);
+  if (typeof bridge?.updateMediaSession !== "function") return;
+  const artKey = owner.artwork?.key ?? "";
+  const sendArtwork = Boolean(artKey && artKey !== lastNativeArtworkKey && owner.artwork?.base64);
+  const dur = safeDuration(owner.duration);
+  const pos = safePosition(owner.position, dur);
+  const payload: Record<string, unknown> = {
+    title: owner.title,
+    artist: owner.artist,
+    album: owner.album,
+    playing: owner.playing,
+    positionMs: Math.round(pos * 1000),
+    durationMs: Math.round(dur * 1000),
+    playbackRate: safeRate(owner.playbackRate),
+    canPrev: owner.canPrev,
+    canNext: owner.canNext,
+    backgroundPlay: owner.backgroundPlay,
+    artworkKey: artKey,
+    labels: {
+      channel: sanitizeText(tr("feed.playbackControls"), 64),
+      play: sanitizeText(tr("common.play"), 32),
+      pause: sanitizeText(tr("common.pause"), 32),
+      next: sanitizeText(tr("feed.next"), 32),
+      prev: sanitizeText(tr("feed.previous"), 32),
+    },
+  };
+  if (sendArtwork && owner.artwork) {
+    payload.artworkBase64 = owner.artwork.base64;
+  }
+  try {
+    bridge.updateMediaSession(JSON.stringify(payload));
+    lastNativeArtworkKey = artKey;
+  } catch { /* ignore */ }
+}
+
+function publishOwner(owner: OwnerState, immediate: boolean): void {
+  if (activeOwner?.ownerId !== owner.ownerId) return;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (!immediate && now - lastPositionSyncAt < POSITION_SYNC_INTERVAL_MS) return;
+  lastPositionSyncAt = now;
+  syncWebSession(owner, true);
+  syncNativeSession(owner);
+}
+
+function releaseMediaSession(ownerId: number): void {
+  if (activeOwner?.ownerId !== ownerId) return;
+  restoreDuckedVolume(activeOwner.handlers.getVideo());
+  activeOwner = null;
+  lastWebMetaDigest = "";
+  lastWebHandlersDigest = "";
+  lastNativeArtworkKey = "";
+  lastPositionSyncAt = 0;
+
+  if (typeof navigator !== "undefined" && "mediaSession" in navigator && navigator.mediaSession) {
+    const ms = navigator.mediaSession;
+    try { ms.playbackState = "none"; } catch { /* ignore */ }
+    try { ms.metadata = null; } catch { /* ignore */ }
+    try { ms.setPositionState?.(); } catch { /* ignore */ }
+    const actions: MediaSessionAction[] = [
+      "play", "pause", "previoustrack", "nexttrack", "seekbackward", "seekforward", "seekto", "stop",
+    ];
+    for (const action of actions) setWebActionHandler(action, null);
+  }
+
+  const bridge = getAndroidBridge();
+  try { bridge?.clearMediaSession?.(); } catch { /* ignore */ }
+  syncNativeBgActive(false);
+}
+
+export type UseMediaSessionOptions = {
+  /** True only when this player is active and has playable media. */
+  active: boolean;
+  getVideo: () => HTMLVideoElement | null;
+  backgroundPlay: boolean;
+  title: string;
+  artist?: string;
+  album?: string;
+  posterUrl?: string;
+  /** Changes on item/episode/segment switch to refresh metadata & artwork cleanly. */
+  mediaKey: string;
+  playing?: boolean;
+  duration?: number;
+  playbackRate?: number;
+  canPrev?: boolean;
+  canNext?: boolean;
+  onPlay: () => void;
+  onPause: () => void;
+  onToggle?: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  onSeekTo: (seconds: number) => void;
+  onStop?: () => void;
+};
+
+/**
+ * Bind an active player to standard Web MediaSession and the Android native
+ * `MediaPlaybackService` bridge with strict single-owner token guards.
+ */
+export function useMediaSession(options: UseMediaSessionOptions): void {
+  const locale = useLocale();
+  const ownerIdRef = useRef<number>(0);
+  if (!ownerIdRef.current) ownerIdRef.current = ++ownerSeq;
+  const ownerId = ownerIdRef.current;
+
+  const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
+  const [bgKeepAlive, setBgKeepAlive] = useState(false);
+  const bgKeepAliveRef = useRef(false);
+  const stoppedHiddenRef = useRef(false);
+  const artworkRef = useRef<{ mediaKey: string; art: CapturedArtwork | null; fromPoster: boolean }>({
+    mediaKey: "",
+    art: null,
+    fromPoster: false,
+  });
+
+  const latest = useRef(options);
+  latest.current = options;
+
+  // Track hidden transitions so MediaSession clears when suspended (backgroundPlay OFF)
+  // and stays alive when backgroundPlay is ON for an active playback session.
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const onVisibility = () => {
+      const hidden = document.hidden;
+      if (hidden) {
+        const cur = latest.current;
+        const video = cur.getVideo();
+        const inPip = !!video && document.pictureInPictureElement === video;
+        const isPlaying = Boolean(cur.playing || (video && !video.paused && !video.ended));
+        const keep = cur.active && (inPip || (cur.backgroundPlay && isPlaying));
+        bgKeepAliveRef.current = keep && cur.backgroundPlay;
+        setBgKeepAlive(bgKeepAliveRef.current);
+        if (!keep) releaseMediaSession(ownerId);
+        setDocHidden(true);
+      } else {
+        bgKeepAliveRef.current = false;
+        stoppedHiddenRef.current = false;
+        setBgKeepAlive(false);
+        setDocHidden(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  const videoEl = options.getVideo();
+  const inPip = typeof document !== "undefined" && !!videoEl && document.pictureInPictureElement === videoEl;
+  const sessionEnabled = options.active
+    && !stoppedHiddenRef.current
+    && (!docHidden || inPip || (options.backgroundPlay && bgKeepAlive));
+
+  const buildOwnerState = (): OwnerState => {
+    const cur = latest.current;
+    const video = cur.getVideo();
+    const dur = safeDuration(video?.duration ?? cur.duration ?? 0);
+    const pos = safePosition(video?.currentTime ?? 0, dur);
+    const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
+    const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
+    return {
+      ownerId,
+      title: sanitizeText(cur.title, 200) || "HGhubX",
+      artist: sanitizeText(cur.artist, 120),
+      album: sanitizeText(cur.album, 120) || "HGhubX",
+      playing: isPlaying,
+      position: pos,
+      duration: dur,
+      playbackRate: rate,
+      canPrev: Boolean(cur.canPrev && cur.onPrev),
+      canNext: Boolean(cur.canNext && cur.onNext),
+      backgroundPlay: cur.backgroundPlay,
+      bgKeepAlive: bgKeepAliveRef.current,
+      artwork: artworkRef.current.mediaKey === cur.mediaKey ? artworkRef.current.art : null,
+      handlers: {
+        getVideo: () => latest.current.getVideo(),
+        onPlay: () => latest.current.onPlay(),
+        onPause: () => latest.current.onPause(),
+        onToggle: latest.current.onToggle ? () => latest.current.onToggle?.() : undefined,
+        onPrev: latest.current.onPrev ? () => latest.current.onPrev?.() : undefined,
+        onNext: latest.current.onNext ? () => latest.current.onNext?.() : undefined,
+        onSeekTo: (seconds: number) => latest.current.onSeekTo(seconds),
+        onStop: () => {
+          if (typeof document !== "undefined" && document.hidden) {
+            stoppedHiddenRef.current = true;
+            bgKeepAliveRef.current = false;
+            setBgKeepAlive(false);
+          }
+          latest.current.onStop?.();
+        },
+      },
+    };
+  };
+
+  // Claim ownership and sync metadata/playback state when active or metadata changes.
+  useEffect(() => {
+    if (!sessionEnabled) {
+      releaseMediaSession(ownerId);
+      return;
+    }
+    ensureNativeEventListener();
+    const state = buildOwnerState();
+    const prevOwner = activeOwner;
+    if (prevOwner && prevOwner.ownerId !== ownerId) {
+      restoreDuckedVolume(prevOwner.handlers.getVideo());
+      lastWebMetaDigest = "";
+      lastWebHandlersDigest = "";
+      lastNativeArtworkKey = "";
+    }
+    activeOwner = state;
+    publishOwner(state, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    ownerId,
+    sessionEnabled,
+    options.mediaKey,
+    options.title,
+    options.artist,
+    options.album,
+    options.playing,
+    options.duration,
+    options.playbackRate,
+    options.canPrev,
+    options.canNext,
+    options.backgroundPlay,
+    bgKeepAlive,
+    locale,
+  ]);
+
+  // Capture bounded cover artwork (or video-frame fallback) off-band without leaking URLs.
+  useEffect(() => {
+    if (!sessionEnabled) return undefined;
+    if (artworkRef.current.mediaKey !== options.mediaKey) {
+      artworkRef.current = { mediaKey: options.mediaKey, art: null, fromPoster: false };
+    }
+    const signal = { cancelled: false };
+    const mediaKey = options.mediaKey;
+    void capturePosterArtwork(options.posterUrl || "", signal).then((art) => {
+      if (signal.cancelled || latest.current.mediaKey !== mediaKey) return;
+      if (art) {
+        artworkRef.current = { mediaKey, art, fromPoster: true };
+        if (activeOwner?.ownerId === ownerId) {
+          const next = buildOwnerState();
+          activeOwner = next;
+          publishOwner(next, true);
+        }
+        return;
+      }
+      // Fallback to a bounded frame from the active <video> if poster is unavailable/tainted.
+      if (!artworkRef.current.art) {
+        const frame = captureVideoFrameArtwork(latest.current.getVideo());
+        if (frame) {
+          artworkRef.current = { mediaKey, art: frame, fromPoster: false };
+          if (activeOwner?.ownerId === ownerId) {
+            const next = buildOwnerState();
+            activeOwner = next;
+            publishOwner(next, true);
+          }
+        }
+      }
+    });
+    return () => { signal.cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownerId, sessionEnabled, options.mediaKey, options.posterUrl]);
+
+  // Observe native <video> playback & clock events without forcing React re-renders.
+  useEffect(() => {
+    if (!sessionEnabled) return undefined;
+    const video = options.getVideo();
+    if (!video) return undefined;
+
+    const sync = (immediate: boolean) => {
+      if (activeOwner?.ownerId !== ownerId) return;
+      if (!artworkRef.current.art && artworkRef.current.mediaKey === latest.current.mediaKey) {
+        const frame = captureVideoFrameArtwork(video);
+        if (frame) artworkRef.current = { mediaKey: latest.current.mediaKey, art: frame, fromPoster: false };
+      }
+      const next = buildOwnerState();
+      activeOwner = next;
+      publishOwner(next, immediate);
+    };
+
+    const onImmediate = () => sync(true);
+    const onTimeUpdate = () => sync(false);
+    const onPipLeave = () => {
+      if (typeof document !== "undefined" && document.hidden && !latest.current.backgroundPlay) {
+        releaseMediaSession(ownerId);
+      }
+    };
+
+    video.addEventListener("play", onImmediate);
+    video.addEventListener("playing", onImmediate);
+    video.addEventListener("pause", onImmediate);
+    video.addEventListener("ended", onImmediate);
+    video.addEventListener("seeked", onImmediate);
+    video.addEventListener("ratechange", onImmediate);
+    video.addEventListener("durationchange", onImmediate);
+    video.addEventListener("loadedmetadata", onImmediate);
+    video.addEventListener("loadeddata", onImmediate);
+    video.addEventListener("timeupdate", onTimeUpdate);
+    video.addEventListener("leavepictureinpicture", onPipLeave);
+    return () => {
+      video.removeEventListener("play", onImmediate);
+      video.removeEventListener("playing", onImmediate);
+      video.removeEventListener("pause", onImmediate);
+      video.removeEventListener("ended", onImmediate);
+      video.removeEventListener("seeked", onImmediate);
+      video.removeEventListener("ratechange", onImmediate);
+      video.removeEventListener("durationchange", onImmediate);
+      video.removeEventListener("loadedmetadata", onImmediate);
+      video.removeEventListener("loadeddata", onImmediate);
+      video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("leavepictureinpicture", onPipLeave);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownerId, sessionEnabled, options.mediaKey, videoEl]);
+
+  // Always release ownership cleanly on unmount.
+  useEffect(() => () => releaseMediaSession(ownerId), [ownerId]);
+}

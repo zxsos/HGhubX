@@ -734,9 +734,24 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
       drawOnce();
     };
+    const stopSchedule = () => {
+      if (frameHandle && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(frameHandle);
+        frameHandle = 0;
+      }
+      if (fallbackTimer) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = 0;
+      }
+    };
     const onVisibilityChange = () => {
-      if (document.hidden) invalidateFrame();
-      else drawOnce();
+      if (document.hidden) {
+        stopSchedule();
+        invalidateFrame();
+      } else {
+        drawOnce();
+        schedule();
+      }
     };
 
     const checkRender = (now: number) => {
@@ -1042,15 +1057,19 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     };
 
     const schedule = () => {
-      if (disposed) return;
+      if (disposed || document.hidden) return;
       if (video.requestVideoFrameCallback) {
+        if (frameHandle) return;
         frameHandle = video.requestVideoFrameCallback((_, { mediaTime }) => {
+          frameHandle = 0;
           safeDraw(mediaTime);
           schedule();
         });
         return;
       }
-      fallbackTimer = window.setInterval(() => safeDraw(video.currentTime), 33);
+      if (!fallbackTimer) {
+        fallbackTimer = window.setInterval(() => safeDraw(video.currentTime), 33);
+      }
     };
 
     try {
