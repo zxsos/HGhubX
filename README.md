@@ -15,7 +15,7 @@
 
 跨平台纯壳视频客户端，不内置任何视频源，按需接入第三方插件与站点订阅。
 
-`v3.4.1` · `TV v3.4.0` · `Rust + Tauri 2` · [`PolyForm Noncommercial 1.0.0`](LICENSE)
+`v3.5.0` · `TV v3.5.0` · `Rust + Tauri 2` · [`PolyForm Noncommercial 1.0.0`](LICENSE)
 
 [**前往 Releases 下载**](https://github.com/zxsos/HGhubX/releases) · [全平台安装包](#下载与安装) · [三步上手](#三步开始使用) · [使用须知](#使用须知与免责声明) · [插件与工程](#插件开发与工程入口) · [TG 反馈群](https://t.me/HGhubX)
 
@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 
 ## 下载与安装
 
-官方唯一发布渠道为 [GitHub Releases](https://github.com/zxsos/HGhubX/releases)，分为**标准版**（`v*`，当前 `v3.4.1`）与 **Android TV 独立版**（`tv-v*`，当前 `tv-v3.4.0`）。
+官方唯一发布渠道为 [GitHub Releases](https://github.com/zxsos/HGhubX/releases)，分为**标准版**（`v*`，当前 `v3.5.0`）与 **Android TV 独立版**（`tv-v*`，当前 `tv-v3.5.0`）。
 
 | 平台 | 发布渠道 | 安装包与说明 |
 | --- | --- | --- |
