@@ -38,6 +38,11 @@ const TvQrSyncModal = lazy(() => import("../settings/TvQrSyncModal"));
 const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
 const FILTER_MENU_GAP = 8;
 const FILTER_MENU_MARGIN = 12;
+const PULL_REFRESHING_HEIGHT = 40;
+const PULL_TRIGGER_HEIGHT = 50;
+const PULL_MAX_HEIGHT = 88;
+const PULL_DAMPING_DISTANCE = 100;
+const PULL_SETTLE_MS = 220;
 
 type FilterMenuPlacement = {
   top: number;
@@ -176,9 +181,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   }, [accountScope, lineEpoch]);
   const initialBatch = isMobile ? 12 : 24;
   const [limits, setLimits] = useState({ favVideo: initialBatch, favPost: initialBatch, history: initialBatch });
+  const limitsRef = useRef(limits);
+  limitsRef.current = limits;
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const favRefreshRegionRef = useRef<HTMLDivElement>(null);
+  const pullContentRef = useRef<HTMLDivElement>(null);
   const pullIndicatorRef = useRef<HTMLDivElement>(null);
+  const pullSettleTimerRef = useRef(0);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const [failedIds, setFailedIds] = useState<number[]>([]);
   const [reload, setReload] = useState(0);
@@ -286,7 +296,39 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         setVideoCache((previous) => ({ ...previous, [continueId]: result }));
         saveFavoriteSnapshot(snapshotScopeRef.current, { videos: { [continueId]: result } }, keepSnapshot());
       };
-      if (showingPostsRef.current) {
+      if (tabRef.current === "history") {
+        const targets = historyRef.current.slice(0, limitsRef.current.history).map((row) => row.id);
+        const targetSet = new Set(targets);
+        const failedList: number[] = [];
+        for (let offset = 0; offset < targets.length; offset += 6) {
+          const batch = targets.slice(offset, offset + 6);
+          const results = await Promise.allSettled(batch.map((id) => fetchVideoDetail(id)));
+          if (!current()) return;
+          const loaded: Record<number, Detail> = {};
+          results.forEach((result, index) => {
+            const id = batch[index];
+            if (result.status === "fulfilled" && result.value) {
+              loaded[id] = result.value;
+              videoLoadedAtRef.current.set(id, Date.now());
+            } else if (!viewVideoCacheRef.current[id]) {
+              failedList.push(id);
+            }
+          });
+          if (Object.keys(loaded).length > 0) {
+            setVideoCache((previous) => ({ ...previous, ...loaded }));
+            saveFavoriteSnapshot(snapshotScopeRef.current, { videos: loaded }, keepSnapshot());
+          }
+        }
+        if (continueId !== null && !targetSet.has(continueId)) {
+          await refreshContinueOutsideTargets();
+          flushFavoriteSnapshot();
+          if (!current()) return;
+        } else {
+          flushFavoriteSnapshot();
+        }
+        setFailedIds(failedList);
+        toast(tr("account.watchHistoryRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
+      } else if (showingPostsRef.current) {
         const targets = [...postFavsRef.current];
         const loaded: Record<number, Post> = {};
         const failedList: number[] = [];
@@ -460,11 +502,66 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const refreshFavorites = tab === "fav" && !showingPosts;
   const selectionMode = managing || selectedIds.length > 0;
 
+  const applyPullVisual = useCallback((height: number, animate: boolean) => {
+    window.clearTimeout(pullSettleTimerRef.current);
+    pullSettleTimerRef.current = 0;
+    const clamped = Math.max(0, Math.round(height));
+    const prev = pullDistanceRef.current;
+    pullDistanceRef.current = clamped;
+    const indicator = pullIndicatorRef.current;
+    const content = pullContentRef.current;
+    const reducedMotion = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const shouldAnimate = animate && !reducedMotion && (prev > 0 || clamped > 0);
+    if (indicator) {
+      indicator.style.transition = shouldAnimate
+        ? `height ${PULL_SETTLE_MS}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease`
+        : "none";
+      indicator.style.height = `${clamped}px`;
+      indicator.style.opacity = clamped > 0 ? String(Math.min(1, clamped / 28)) : "0";
+    }
+    if (content) {
+      content.style.transition = shouldAnimate
+        ? `transform ${PULL_SETTLE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+        : "none";
+      if (clamped > 0) {
+        content.style.transform = `translate3d(0, ${clamped}px, 0)`;
+      } else if (shouldAnimate) {
+        content.style.transform = "translate3d(0, 0, 0)";
+        pullSettleTimerRef.current = window.setTimeout(() => {
+          pullSettleTimerRef.current = 0;
+          if (pullDistanceRef.current !== 0) return;
+          const target = pullContentRef.current;
+          if (target) {
+            target.style.transform = "";
+            target.style.transition = "";
+          }
+          if (pullIndicatorRef.current) {
+            pullIndicatorRef.current.style.transition = "";
+          }
+        }, PULL_SETTLE_MS + 20);
+      } else {
+        content.style.transform = "";
+        content.style.transition = "";
+      }
+    }
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(pullSettleTimerRef.current), []);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    if (pullRefreshing && active && !selectionMode) {
+      applyPullVisual(PULL_REFRESHING_HEIGHT, true);
+    } else if (!pullRefreshing && pullDistanceRef.current > 0) {
+      applyPullVisual(0, true);
+    }
+  }, [pullRefreshing, active, selectionMode, applyPullVisual]);
+
   useEffect(() => {
     const scroller = scrollRef.current;
-    const region = favRefreshRegionRef.current;
-    if (!isMobile || !scroller || !region || !active || tab !== "fav" || selectionMode) {
-      pullDistanceRef.current = 0;
+    if (!isMobile || !scroller || !active || selectionMode) {
+      applyPullVisual(0, false);
       setPullStage("idle");
       return;
     }
@@ -482,14 +579,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
     const inRefreshRegion = (target: EventTarget | null) =>
       target instanceof Element
-      && region.contains(target)
-      && !target.closest("input, textarea, select, [role=menu]");
-
-    const syncIndicatorHeight = (height: number) => {
-      pullDistanceRef.current = height;
-      const indicator = pullIndicatorRef.current;
-      if (indicator) indicator.style.height = `${Math.round(height)}px`;
-    };
+      && scroller.contains(target)
+      && !target.closest("input, textarea, select, [role=menu], [role=dialog]");
 
     const setStage = (next: "idle" | "pulling" | "ready") => {
       if (stage === next) return;
@@ -508,45 +599,54 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const unbindTouchMove = () => {
       if (!touchMoveBound) return;
       touchMoveBound = false;
-      region.removeEventListener("touchmove", onTouchMove);
-      region.removeEventListener("touchend", onTouchEnd);
-      region.removeEventListener("touchcancel", onTouchCancel);
+      scroller.removeEventListener("touchmove", onTouchMove);
+      scroller.removeEventListener("touchend", onTouchEnd);
+      scroller.removeEventListener("touchcancel", onTouchCancel);
     };
 
-    const resetGesture = () => {
+    const resetGesture = (animate = false) => {
       tracking = false;
       activePointerId = null;
       currentPull = 0;
       armedHaptic = false;
       unbindWindowPointer();
       unbindTouchMove();
-      syncIndicatorHeight(0);
+      applyPullVisual(0, animate);
       setStage("idle");
     };
 
     const updatePull = (dx: number, dy: number, threshold: number, event: Event) => {
-      if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) {
-        if (currentPull === 0) {
+      if (currentPull === 0) {
+        if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) {
           tracking = false;
           activePointerId = null;
           unbindWindowPointer();
           unbindTouchMove();
+          return;
         }
+      } else if (dy <= 0) {
+        currentPull = 0;
+        armedHaptic = false;
+        applyPullVisual(0, false);
+        setStage("idle");
         return;
       }
       if (scroller.scrollTop > 1) {
-        resetGesture();
+        resetGesture(false);
         return;
       }
-      if (dy > threshold) {
+      if (dy > threshold && (currentPull > 0 || Math.abs(dy) >= Math.abs(dx) * 1.15)) {
         if (event.cancelable) event.preventDefault();
-        currentPull = Math.min(84, (dy - threshold) * 0.48);
-        syncIndicatorHeight(currentPull);
-        setStage(currentPull >= 54 ? "ready" : "pulling");
-        if (currentPull >= 54 && !armedHaptic) {
+        currentPull = Math.min(
+          PULL_MAX_HEIGHT,
+          PULL_MAX_HEIGHT * (1 - Math.exp(-(dy - threshold) / PULL_DAMPING_DISTANCE)),
+        );
+        applyPullVisual(currentPull, false);
+        setStage(currentPull >= PULL_TRIGGER_HEIGHT ? "ready" : "pulling");
+        if (currentPull >= PULL_TRIGGER_HEIGHT && !armedHaptic) {
           armedHaptic = true;
           triggerHaptic("tap");
-        } else if (currentPull < 54) {
+        } else if (currentPull < PULL_TRIGGER_HEIGHT) {
           armedHaptic = false;
         }
       }
@@ -555,15 +655,24 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const finishGesture = (cancelled: boolean) => {
       if (!tracking) return;
       const engaged = currentPull > 0;
-      const shouldRefresh = !cancelled && currentPull >= 54 && !pullRefreshingRef.current;
-      resetGesture();
+      const shouldRefresh = !cancelled && currentPull >= PULL_TRIGGER_HEIGHT && !pullRefreshingRef.current;
+      tracking = false;
+      activePointerId = null;
+      currentPull = 0;
+      armedHaptic = false;
+      unbindWindowPointer();
+      unbindTouchMove();
+      setStage("idle");
       if (engaged) {
         suppressClick = true;
         window.clearTimeout(suppressTimer);
         suppressTimer = window.setTimeout(() => { suppressClick = false; }, 160);
       }
       if (shouldRefresh) {
+        applyPullVisual(PULL_REFRESHING_HEIGHT, true);
         void refreshFavoritesRef.current();
+      } else {
+        applyPullVisual(0, engaged);
       }
     };
 
@@ -576,8 +685,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const onTouchStart = (event: TouchEvent) => {
       clearClickSuppression();
       if (pullRefreshingRef.current || event.touches.length !== 1 || scroller.scrollTop > 1 || !inRefreshRegion(event.target)) {
-        tracking = false;
-        unbindTouchMove();
+        if (currentPull > 0) resetGesture(true);
+        else {
+          tracking = false;
+          unbindTouchMove();
+        }
         return;
       }
       const touch = event.touches[0];
@@ -589,14 +701,18 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       armedHaptic = false;
       if (!touchMoveBound) {
         touchMoveBound = true;
-        region.addEventListener("touchmove", onTouchMove, { passive: false });
-        region.addEventListener("touchend", onTouchEnd, { passive: true });
-        region.addEventListener("touchcancel", onTouchCancel, { passive: true });
+        scroller.addEventListener("touchmove", onTouchMove, { passive: false });
+        scroller.addEventListener("touchend", onTouchEnd, { passive: true });
+        scroller.addEventListener("touchcancel", onTouchCancel, { passive: true });
       }
     };
 
     const onTouchMove = (event: TouchEvent) => {
-      if (!tracking || activePointerId !== null || event.touches.length !== 1) return;
+      if (!tracking || activePointerId !== null) return;
+      if (event.touches.length !== 1) {
+        finishGesture(true);
+        return;
+      }
       const touch = event.touches[0];
       updatePull(touch.clientX - startX, touch.clientY - startY, 8, event);
     };
@@ -652,28 +768,28 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     };
 
     const onInterrupt = () => {
-      if (tracking || currentPull > 0 || stage !== "idle") resetGesture();
+      if (tracking || currentPull > 0 || stage !== "idle") resetGesture(false);
     };
     const onVisibilityChange = () => {
       if (document.visibilityState !== "visible") onInterrupt();
     };
 
-    region.addEventListener("touchstart", onTouchStart, { passive: true });
-    region.addEventListener("pointerdown", onPointerDown);
-    region.addEventListener("click", onClickCapture, true);
+    scroller.addEventListener("touchstart", onTouchStart, { passive: true });
+    scroller.addEventListener("pointerdown", onPointerDown);
+    scroller.addEventListener("click", onClickCapture, true);
     window.addEventListener("blur", onInterrupt);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.clearTimeout(suppressTimer);
       unbindWindowPointer();
       unbindTouchMove();
-      region.removeEventListener("touchstart", onTouchStart);
-      region.removeEventListener("pointerdown", onPointerDown);
-      region.removeEventListener("click", onClickCapture, true);
+      scroller.removeEventListener("touchstart", onTouchStart);
+      scroller.removeEventListener("pointerdown", onPointerDown);
+      scroller.removeEventListener("click", onClickCapture, true);
       window.removeEventListener("blur", onInterrupt);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [active, selectionMode, tab]);
+  }, [active, selectionMode, applyPullVisual]);
   const limitKey = tab === "history" ? "history" : showingPosts ? "favPost" : "favVideo";
   const historyById = useMemo(() => {
     const map = new Map<number, WatchProgress>();
@@ -1299,7 +1415,28 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
         className={`ios-page-body flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
-        <div className="min-h-full flex flex-col">
+        <div className="relative min-h-full flex flex-col">
+        {isMobile && (
+          <div
+            ref={pullIndicatorRef}
+            role={pullRefreshing || pullStage !== "idle" ? "status" : undefined}
+            aria-hidden={!(pullRefreshing || pullStage !== "idle") || undefined}
+            data-favorite-pull-indicator=""
+            className="pointer-events-none absolute inset-x-0 top-0 h-0 opacity-0 flex items-center justify-center gap-2 text-[12px] text-mut overflow-hidden"
+          >
+            {pullRefreshing
+              ? <Loader className="w-4 h-4" />
+              : <IRefresh size={14} className={pullStage === "ready" ? "text-primary rotate-180 transition-transform duration-150" : "transition-transform duration-150"} />}
+            <span>
+              {pullRefreshing
+                ? (tab === "fav" ? tr("account.checkingFavoritesForUpdates") : tr("account.refreshing"))
+                : pullStage === "ready"
+                  ? (tab === "fav" ? tr("account.releaseToCheckUpdates") : tr("account.releaseToRefresh"))
+                  : (tab === "fav" ? tr("account.pullDownToCheckUpdates") : tr("account.pullDownToRefresh"))}
+            </span>
+          </div>
+        )}
+        <div ref={pullContentRef} className="min-h-full flex flex-1 flex-col">
         {/* 资料卡：已登录 / 未登录（桌面宽屏未登录不重复侧边栏大卡，改由页头紧凑展示） */}
         {user ? (
           compactDesktop ? (
@@ -1619,16 +1756,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         </div>}
 
-        <div ref={favRefreshRegionRef} data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || syncingFavorites}>
-          {tab === "fav" && (pullRefreshing || pullStage !== "idle") && (
-            <div ref={pullIndicatorRef} role="status" data-favorite-pull-indicator className="mb-2 flex items-center justify-center gap-2 text-[12px] text-mut overflow-hidden"
-              style={{ height: pullRefreshing ? 38 : Math.round(pullDistanceRef.current) }}>
-              {pullRefreshing
-                ? <Loader className="w-4 h-4" />
-                : <IRefresh size={14} className={pullStage === "ready" ? "text-primary rotate-180 transition-transform" : "transition-transform"} />}
-              <span>{pullRefreshing ? tr("account.checkingFavoritesForUpdates") : pullStage === "ready" ? tr("account.releaseToCheckUpdates") : tr("account.pullDownToCheckUpdates")}</span>
-            </div>
-          )}
+        <div data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || syncingFavorites}>
           {favoriteSyncFailed ? (
             <Empty icon={<IStar size={24} />} title={tr("account.favoriteStatusUnknown")}
               sub={accountSync.authError ? tr("account.sessionExpiredSignInAgainTo") : tr("account.accountSyncIncompleteUnableToConfirm")}
@@ -1747,6 +1875,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         </div>
 
         {isMobile && <div className="shrink-0 text-center text-[12px] text-dim mt-5">{tr("account.hghubxClient", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
+        </div>
         </div>
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && !filterMenuOpen && !removeOpen && !clearHistoryOpen && !logoutOpen && !scanOpen && !blockedPrompt} />
