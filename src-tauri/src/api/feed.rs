@@ -86,13 +86,19 @@ pub async fn api_category(
     size: u32,
     sort: Option<String>,
     json_only: Option<bool>,
+    order: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .source_call(
-            "category",
-            json!({ "cate": cate, "page": page, "size": size, "sort": sort, "jsonOnly": json_only.unwrap_or(false) }),
-        )
-        .await
+    let mut payload = json!({
+        "cate": cate,
+        "page": page,
+        "size": size,
+        "sort": sort,
+        "jsonOnly": json_only.unwrap_or(false),
+    });
+    if let Some(order) = order.filter(|v| !v.is_empty()) {
+        payload["order"] = json!(order);
+    }
+    state.source_call("category", payload).await
 }
 
 #[tauri::command]

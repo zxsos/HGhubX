@@ -238,9 +238,16 @@ export const api = {
     call<Paged<VideoCard>>("api_tag_videos", { tag, page, size, sort }),
   postTag: (tag: string, page = 1, size = 20) =>
     call<Paged<Post>>("api_post_tag", { tag, page, size }),
-  /** sort is a channel sort leaf, or `leaf|order` when a non-default catalog.sorts option is active; the default order is omitted. */
-  category: (cate: string, page = 1, size = 20, sort?: string, jsonOnly = false) =>
-    call<Paged<VideoCard>>("api_category", { cate, page, size, sort: sort ?? null, jsonOnly }),
+  /** `sort` is the channel tab key (`channel.sorts`); `order` is the optional list sort key (`catalog.sorts`). */
+  category: (cate: string, page = 1, size = 20, sort?: string, jsonOnly = false, order?: string) =>
+    call<Paged<VideoCard>>("api_category", {
+      cate,
+      page,
+      size,
+      sort: sort ?? null,
+      jsonOnly,
+      ...(order ? { order } : {}),
+    }),
   originalVideos: (cate: string, page = 1, size = 20, sort?: string, jsonOnly = false) =>
     call<Paged<VideoCard>>("api_original_videos", { cate, page, size, sort: sort ?? null, jsonOnly }),
   rank: (kind: "hot" | "recommend" | "potential") =>

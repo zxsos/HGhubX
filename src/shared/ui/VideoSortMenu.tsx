@@ -46,6 +46,11 @@ export function VideoSortMenu({ value, direction, onChange, className = "", serv
   const label = serverMode ? serverCurrent!.name : videoSortLabel(value, tr);
   const DirectionIcon = direction === "asc" ? ISortAsc : ISortDesc;
 
+  const close = useCallback((focusTrigger = false) => {
+    setOpen(false);
+    if (focusTrigger) buttonRef.current?.focus();
+  }, []);
+
   const selectServerOption = (key: string) => {
     if (key === serverValue) {
       close(true);
@@ -54,11 +59,6 @@ export function VideoSortMenu({ value, direction, onChange, className = "", serv
     onServerChange?.(key);
     close(true);
   };
-
-  const close = useCallback((focusTrigger = false) => {
-    setOpen(false);
-    if (focusTrigger) buttonRef.current?.focus();
-  }, []);
 
   const apply = useCallback((next: VideoSortMetric) => {
     onChange(next, "desc");

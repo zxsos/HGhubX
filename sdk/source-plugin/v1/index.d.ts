@@ -452,7 +452,14 @@ export type SourceMethod<Input, Output> = (input: Input, runtime: SourceHost) =>
 type NoInput = Record<string, never>;
 type ById = { id: SourceId };
 type ByEpisode = ById & { ep: number };
-type CategoryRequest = SourcePageRequest & { cate: string; /** Channel sort leaf, or `leaf|order` when a non-default `catalog.sorts` option is active; the default order is omitted (plain leaf). */ sort?: string | null; jsonOnly?: boolean };
+type CategoryRequest = SourcePageRequest & {
+  cate: string;
+  /** Channel sort/tab key from `channel.sorts`, or `null` when the channel declares no `sorts`. */
+  sort?: string | null;
+  /** Active list sort key from top-level `catalog.sorts` (omitted when undeclared or called from preview/TV). */
+  order?: string | null;
+  jsonOnly?: boolean;
+};
 type WriteResult = JsonValue | void;
 
 /** 赋给 module.exports；在同一进程的不同调用之间不要依赖 JS 全局变量。 */
