@@ -68,7 +68,7 @@
    [`src/shared/model/pageVisibility.ts`](../../src/shared/model/pageVisibility.ts) 的 `PageCoveredContext` 感知，
    且未处于画中画时），`VideoSurface` 通过 `useProxyPlaybackRecovery.stash()` 暂存当前进度、倍速与播放/暂停意图后
    销毁 `hls.js` 并清空 `<video>` 源以释放硬件解码器，返回顶层时按暂存状态自动续播或保持暂停；非活跃态或 `fit === "cover"` 完全遮挡画布时卸载
-   `AmbientGlow`（默认关闭，`ambientGlow: false`）与移动端 `blur-3xl` 氛围模糊层（微光开启或 Android 端不再渲染被遮盖的 `blur-3xl`）。在 Linux 桌面 WebKitGTK 宿主（`isLinuxWebKit`，即 `isLinux && !/Chrome|Chromium|Edg\//i.test(ua)`）上，`isAmbientGlowSupported()` 返回 `false`：跳过 `AmbientGlow` 渲染与 2D Canvas `drawImage(video)` 采样、`<video>` 保持 `bg-black` 并在设置页隐藏「微光效果」入口，避免 WebKitGTK + GStreamer（DMABUF / External OES 硬件解码）在首帧纹理回读时卡死渲染进程（#291）。桌面端 `AmbientGlow` 在 `32×18` 2D 画布内完成预模糊（无 `ctx.filter` 时降级 `12×7` 双线性放大）并关闭全视口 CSS `filter: blur(44px)`，仅首帧写入 `dataset.frames = "1"`，无 `rVFC` 时的回退定时器在暂停/结束/隐藏期间自动停表；全移动端（`isMobile`：Android、iOS、非 PC HarmonyOS）的 `AmbientGlow` 统一采用 `8×5` 画布按 250ms 采样并依靠 GPU 双线性放大替代全屏 `filter: blur(44px)`（`.hg-ambient-glow.is-mobile`），降低移动端合成器填充率并避免 Skia/WebKit 合成瓦片闪烁与错层（#240）；在 Android 与 HarmonyOS WebView（`:is(.plat-android, .plat-harmony)`）上，播放页覆盖控件与 `ToastHost` 另关闭压在硬件 `<video>` 上的 `backdrop-filter` 改用半透明深色底，未缩放时不套 `translate3d`，仅活跃 `<section>` 渲染 `FeedItemChrome` 且仅缩放态挂载还原胶囊。
+   `AmbientGlow`（默认关闭，`ambientGlow: false`），且全移动端 WebView（Android、HarmonyOS、iOS）均不再在 `<video>` 后方叠加全屏 `scale-110 blur-3xl` 封面模糊层以降低合成器与离屏模糊压力（桌面端本就不挂载该层）。在 Linux 桌面 WebKitGTK 宿主（`isLinuxWebKit`，即 `isLinux && !/Chrome|Chromium|Edg\//i.test(ua)`）上，`isAmbientGlowSupported()` 返回 `false`：跳过 `AmbientGlow` 渲染与 2D Canvas `drawImage(video)` 采样、`<video>` 保持 `bg-black` 并在设置页隐藏「微光效果」入口，避免 WebKitGTK + GStreamer（DMABUF / External OES 硬件解码）在首帧纹理回读时卡死渲染进程（#291）。桌面端 `AmbientGlow` 在 `32×18` 2D 画布内完成预模糊（无 `ctx.filter` 时降级 `12×7` 双线性放大）并关闭全视口 CSS `filter: blur(44px)`，仅首帧写入 `dataset.frames = "1"`，无 `rVFC` 时的回退定时器在暂停/结束/隐藏期间自动停表；全移动端（`isMobile`：Android、iOS、非 PC HarmonyOS）的 `AmbientGlow` 统一采用 `8×5` 画布按 250ms 采样并依靠 GPU 双线性放大替代全屏 `filter: blur(44px)`（`.hg-ambient-glow.is-mobile`），降低移动端合成器填充率并避免 Skia/WebKit 合成瓦片闪烁与错层（#240）；在 Android 与 HarmonyOS WebView（`:is(.plat-android, .plat-harmony)`）上，播放页覆盖控件与 `ToastHost` 另关闭压在硬件 `<video>` 上的 `backdrop-filter` 改用半透明深色底，未缩放时不套 `translate3d`，仅活跃 `<section>` 渲染 `FeedItemChrome` 且仅缩放态挂载还原胶囊。
 5. seek 有两种入口：桌面 `useSeekInput`/`PlayerControls`，移动端
    `useSeekInput`/进度条手势。`useSeekInput` 与移动端手势/进度条均在 `pointerdown` 缓存容器几何并在非活动态早退，避免每帧 `getBoundingClientRect()` 强制回流；移动端横拖与底栏拖动预览写入外部 [`scrubPreviewStore.tsx`](../../src/features/feed/scrubPreviewStore.tsx)（`Feed` 仅持有布尔 `scrubbing`），双指缩放拖动期通过 DOM ref 在 `rAF` 驱动 `transform` 并仅在松手或跨过 `1.05×` 胶囊阈值时提交状态；指针移动只预览，松手提交一次；
    `VideoSurface.seek` 把目标夹到 `duration - 0.15`（避免 iOS 片尾卡死），
@@ -86,7 +86,7 @@
    `src/time/playing/rate`，增加 revision，在同一 `video` 元素上重建 HLS/原生媒体连接；
    收到 metadata/data 后恢复位置、倍速与播放意图，期间用户显式暂停则保持暂停。
 8. 片尾预热下一集首片（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）：
-   标准版 `Feed` 与 TV 版 `PlayerPage` 在当前集正常播放且剩余时间进入 `min(18s, duration * 0.5)` 窗口后（下一部视频在起播 1 秒后预热），
+   标准版 `Feed` 与 TV 版 `PlayerPage` 在当前集正常播放且剩余时间进入 `min(18s, duration * 0.5)` 窗口后（下一部视频通常在起播 1 秒后预热；iOS WKWebView 因 `hls.js` 在主线程禁用 Worker 解封装且经 `hg://` 拉流，延后至起播 4 秒以避开首帧快速连滑时的并发预热与取消风暴），
    按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址并经本地路由 `/hls` 拉取清单（主清单解析 `RESOLUTION`/`BANDWIDTH` 匹配当前视口物理尺寸，而非盲取首个变体），随后经 `Promise.all` 并发拉取首个非 `NONE`
    `#EXT-X-KEY`、`#EXT-X-MAP` 与首个媒体分片，把字节提前写入 Rust 侧 `PL_CACHE` / `KEY_CACHE` / `SEG_CACHE`
    （同 key 在途请求由 `segment.rs` 的 `coalesce` 共享，不额外创建第二个 `<video>` 解码器；同时支持预热下一部视频流 `nextFeedUrl`）。

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { LOCAL } from "../../shared/api/api";
+import { LOCAL, platform } from "../../shared/api/api";
 import { playbackSource } from "./mediaTransport";
 import type { PlaybackClock } from "./playbackClock";
 
@@ -179,7 +179,9 @@ export function rememberAttemptedKey(set: Set<string>, key: string): boolean {
   return true;
 }
 
-const NEXT_FEED_PREHEAT_AFTER_SECONDS = 1;
+/* iOS WKWebView 的 hls.js 在主线程解封装且走 hg:// scheme handler；延后下一部视频预热，
+   避免用户刚起播就连续切滑时在首帧窗口叠加并发 hg:// 预热与取消风暴。 */
+const NEXT_FEED_PREHEAT_AFTER_SECONDS = platform === "ios" ? 4 : 1;
 
 export function useNextEpisodePreheat(opts: {
   enabled: boolean;

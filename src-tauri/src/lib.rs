@@ -407,7 +407,11 @@ pub fn run() {
                 })
                 .build(),
         )
-        .register_asynchronous_uri_scheme_protocol("hg", |_app, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("hg", |ctx, request, responder| {
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            let app = ctx.app_handle().clone();
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            let _ = ctx;
             let request_origin = request
                 .headers()
                 .get("Origin")
@@ -467,6 +471,15 @@ pub fn run() {
                     resp.headers_mut()
                         .insert("Access-Control-Allow-Origin", tauri::http::HeaderValue::from_static("*"));
                 }
+                #[cfg(any(target_os = "ios", target_os = "macos"))]
+                {
+                    // WKURLSchemeTask 的回调必须与 WebKit 主线程 stopURLSchemeTask 串行，
+                    // 避免在 Tokio 工作线程直接 respond() 与快速切流取消竞态导致 WKWebView 僵死。
+                    let _ = app.run_on_main_thread(move || {
+                        responder.respond(resp);
+                    });
+                }
+                #[cfg(not(any(target_os = "ios", target_os = "macos")))]
                 responder.respond(resp);
             });
         })

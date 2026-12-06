@@ -1,4 +1,4 @@
-import { Button, Image } from "../../shared/ui/ios/controls";
+import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, cover, isMobile, logLine } from "../../shared/api/api";
@@ -561,12 +561,8 @@ export default function Feed({
       aria-hidden={!active || undefined}
       {...stageProps}>
       <div className="absolute inset-0" inert={controlsLocked}>
-        {/* 氛围背景 */}
-        {active && !isDesktop && !ambientGlow && store.platform !== "android" && store.platform !== "harmony" && posterUrl && (
-          <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
-            <Image src={posterUrl} alt="" className="w-full h-full object-cover" />
-          </div>
-        )}
+        {/* 移动端全系 WebView（Android / HarmonyOS / iOS）均不叠加全屏 blur-3xl 封面背景，
+            避免在视频解码与快速上下切滑期间额外占用 GPU 合成与离屏模糊管线。 */}
 
         <div ref={boxRef} onScroll={onScroll}
           className={`feed-left-stage absolute inset-y-0 left-0 no-bar ${fs || fullscreen ? "overflow-hidden" : orientTransition !== "idle" ? "overflow-y-scroll overscroll-y-contain" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}

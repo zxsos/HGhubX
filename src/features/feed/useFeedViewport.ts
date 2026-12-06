@@ -165,16 +165,25 @@ export function useFeedViewport({
   const fullscreenRef = useRef(fullscreen);
   fullscreenRef.current = fullscreen;
   const swipeTimer = useRef(0);
+  const goSettleTimer = useRef(0);
+  const pendingGoRef = useRef<{ target: number; id: number; el: HTMLDivElement; height: number; deadline: number } | null>(null);
+  const clearGoSettle = useCallback(() => {
+    window.clearTimeout(goSettleTimer.current);
+    goSettleTimer.current = 0;
+    pendingGoRef.current = null;
+  }, []);
   const suppressScroll = useCallback((ms = 450) => {
     window.clearTimeout(swipeTimer.current);
+    clearGoSettle();
     suppressScrollUntilRef.current = Math.max(suppressScrollUntilRef.current, performance.now() + ms);
-  }, []);
+  }, [clearGoSettle]);
   useLayoutEffect(() => {
     const id = effectiveVideoIds[index];
     if (id !== undefined && (position.id !== id || position.index !== index)) {
       setPosition({ id, index });
       setRenderIndex(index);
     }
+    if (fs || fullscreen || !active) clearGoSettle();
     // The scroll container is recreated after the tag gate/one-time prompt.
     // Anchor by content ID before paint, including a nonzero starting position.
     if (boxRef.current) {
@@ -186,7 +195,7 @@ export function useFeedViewport({
         boxRef.current.scrollTop = top;
       }
     }
-  }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen, vpLandscape, duo.pose, orientTransition]);
+  }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen, vpLandscape, duo.pose, orientTransition, clearGoSettle]);
 
   /* 容器高度变化（横竖屏旋转、进出全屏、地址栏/分屏缩放）时立刻按当前 index 重锚 scrollTop，
      防止浏览器在布局重排期间派发的 scroll 事件拿旧 scrollTop / 新 clientHeight 错切视频（#337）。 */
@@ -215,9 +224,35 @@ export function useFeedViewport({
   const resolveSwipe = useCallback((target: number) => {
     const prev = idxRef.current;
     if (target === prev) return;
+    clearGoSettle();
     idxRef.current = target;
     setIndex(target);
-  }, [setIndex]);
+  }, [clearGoSettle, setIndex]);
+
+  /* 若 iOS WKWebView 的 smooth scrollTo 与 snap-mandatory 冲突在中途停住（如停在约 35% 处），
+     原路径因 Math.round(scrollTop / h) === prev 静默返回导致列表永久悬停在半屏；
+     这里在滚动停顿或超时上限后把位置收敛回目标页。 */
+  const scheduleGoSettle = useCallback((delayMs: number) => {
+    window.clearTimeout(goSettleTimer.current);
+    goSettleTimer.current = window.setTimeout(() => {
+      const pending = pendingGoRef.current;
+      pendingGoRef.current = null;
+      goSettleTimer.current = 0;
+      if (!pending || !activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
+        || performance.now() < suppressScrollUntilRef.current) return;
+      const { target, id, el, height } = pending;
+      if (boxRef.current !== el || el.clientHeight <= 0 || Math.abs(el.clientHeight - height) > 1) return;
+      if (idsRef.current[target] !== id) return;
+      const targetTop = target * el.clientHeight;
+      if (Math.abs(el.scrollTop - targetTop) > 1) {
+        anchoredScroll.current = targetTop;
+        el.scrollTop = targetTop;
+      }
+      window.clearTimeout(swipeTimer.current);
+      setRenderIndex(target);
+      resolveSwipe(target);
+    }, Math.max(0, delayMs));
+  }, [boxRef, pinchRef, resolveSwipe]);
 
   /* 滚动定位 */
   const onScroll = useCallback(() => {
@@ -247,6 +282,16 @@ export function useFeedViewport({
       anchoredScroll.current = null;
       if (Math.abs(el.scrollTop - top) <= 1) return;
     }
+    const pending = pendingGoRef.current;
+    if (pending) {
+      if (pending.el !== el || Math.abs(h - pending.height) > 1 || idsRef.current[pending.target] !== pending.id) {
+        clearGoSettle();
+      } else if (Math.abs(el.scrollTop - pending.target * h) <= 1) {
+        clearGoSettle();
+      } else {
+        scheduleGoSettle(Math.min(260, Math.max(0, pending.deadline - performance.now())));
+      }
+    }
     const i = Math.max(0, Math.min(effectiveVideoIds.length - 1, Math.round(el.scrollTop / h)));
     const id = idsRef.current[i];
     if (id === undefined) return;
@@ -263,19 +308,35 @@ export function useFeedViewport({
         || idsRef.current[i] !== id) return;
       resolveSwipe(i);
     }, 150);
-  }, [boxRef, pinchRef, effectiveVideoIds.length, onNearEnd, resolveSwipe, suppressScroll, mode, renderIndex]);
+  }, [boxRef, pinchRef, effectiveVideoIds.length, onNearEnd, resolveSwipe, suppressScroll, clearGoSettle, scheduleGoSettle, mode, renderIndex]);
 
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
     const next = Math.max(0, Math.min(effectiveVideoIds.length - 1, index + delta));
     if (fs || fullscreenRef.current) {
+      clearGoSettle();
       resolveSwipe(next);
       return;
     }
     const el = boxRef.current;
-    if (!el) return;
-    el.scrollTo({ top: next * el.clientHeight, behavior: "smooth" });
-  }, [boxRef, fs, index, effectiveVideoIds.length, resolveSwipe]);
+    if (!el || el.clientHeight <= 0) return;
+    const h = el.clientHeight;
+    if (next === index) {
+      clearGoSettle();
+      const targetTop = index * h;
+      if (Math.abs(el.scrollTop - targetTop) > 1) {
+        anchoredScroll.current = targetTop;
+        el.scrollTop = targetTop;
+      }
+      return;
+    }
+    const targetId = idsRef.current[next];
+    if (targetId === undefined) return;
+    anchoredScroll.current = null;
+    pendingGoRef.current = { target: next, id: targetId, el, height: h, deadline: performance.now() + 900 };
+    el.scrollTo({ top: next * h, behavior: "smooth" });
+    scheduleGoSettle(550);
+  }, [boxRef, fs, index, effectiveVideoIds.length, resolveSwipe, clearGoSettle, scheduleGoSettle]);
 
   const resolveDesktopStep = useCallback((dir: number, inFullscreen: boolean): DesktopStep => {
     // Fullscreen on desktop has always kept a multi-episode video in its series.
@@ -750,10 +811,11 @@ export function useFeedViewport({
       closeFallbackFs();
       window.clearTimeout(orientTimerRef.current);
       window.clearTimeout(swipeTimer.current);
+      clearGoSettle();
       for (const t of keepAliveTimers.current) window.clearTimeout(t);
       keepAliveTimers.current = [];
     };
-  }, [closeFallbackFs]);
+  }, [closeFallbackFs, clearGoSettle]);
 
   return {
     idsRef,

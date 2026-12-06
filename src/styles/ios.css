@@ -1057,6 +1057,13 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   backdrop-filter:none;
   background:var(--p-s1);
 }
+/* iOS WKWebView: disable content-visibility:auto on tall list grids to avoid WebKit scroll/layout stalls. */
+.plat-ios .ios-media-grid > :nth-child(n+7),
+.plat-ios .ios-rank-grid > :nth-child(n+11),
+.plat-ios .grid > .ios-topic-card:nth-child(n+9) {
+  content-visibility:visible;
+  contain-intrinsic-size:auto;
+}
 
 @media (max-width:344px) {
   .ios-mobile-nav { padding-inline:8px; }

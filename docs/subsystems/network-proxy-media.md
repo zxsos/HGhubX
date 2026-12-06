@@ -115,7 +115,7 @@
    预热首个非 `NONE` Key/Map 与前 2 个分片；当播放器通过 `/seg` 请求第 `N` 片时，`media_prefetch::on_segment_access()`
    立即后台并发滑窗预读 `N+1`、`N+2` 两片进入 `KEY_CACHE`/`SEG_CACHE`（调用无递归的 `load_segment_raw()`，复用
    `coalesce` 单飞去重、全局上限 3 路并发，按代次与 `request_scope` 取消过期队列，清缓存时同步清空）。
-   当前端下一集/下一视频预热（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）携带 `&preheat=1` 请求 `/hls` 与 `/seg` 时，仍走完全相同的严格 SSRF/origin/媒体校验并写入 Rust 缓存，但仅索引清单、**不推进 `media_prefetch::EPOCH`**（不中断当前活跃播放的滑窗预读）；预热命中的二进制 `/seg` 资源在入缓存后直接返回空体 `204 No Content`（嵌套子清单仍返回改写后的 `200 OK`），省去 1–4 MiB IPC 拷贝。
+   当前端下一集/下一视频预热（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）携带 `&preheat=1` 请求 `/hls` 与 `/seg` 时，仍走完全相同的严格 SSRF/origin/媒体校验并写入 Rust 缓存，但仅索引清单、**不推进 `media_prefetch::EPOCH`**（不中断当前活跃播放的滑窗预读）；预热命中的二进制 `/seg` 资源在入缓存后直接返回空体 `204 No Content`（嵌套子清单仍返回改写后的 `200 OK`），省去 1–4 MiB IPC 拷贝。在 Apple 平台（`ios`、`macos`）上，[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 中 `hg://` 异步协议处理器在 `tauri::async_runtime::spawn` 完成 `media::handle()` 后通过 `app.run_on_main_thread(...)` 把 `responder.respond(resp)` 派发回主线程执行，确保 `WKURLSchemeTask` 的 `didReceiveResponse`/`didReceiveData`/`didFinish` 回调与 WebKit 主线程 `webView:stopURLSchemeTask:` 严格串行，避免快速切滑取消请求时跨线程竞态导致 WKWebView 僵死。
 7. `/seg` 在 `media_range::serve_segment()` 中先做单次 `get_cached_segment()` 命中检查（命中直接走 `serve_cached_body()`，避免先判缓存再 `load_segment()` 的重复查表与加锁）；未命中且收到无条件单段 `Range`、路径非 `.m3u8`/`.m3u` 时，由
    `try_range()` 沿用同一套严格目标校验、DNS 固定、最多 5 跳手动重定向、
    DoH 回退与 22 秒总时限，向上游透传单次上限 2 MiB 的 `Range`（带 `Accept-Encoding: identity`）并校验

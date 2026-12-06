@@ -768,7 +768,6 @@ fn make_fetch_fn<'js>(
     fetch_origins: Rc<Vec<String>>,
     cookie_origins: Rc<Vec<String>>,
     fetch_handle: tokio::runtime::Handle,
-    check_only: bool,
     deadline: Instant,
 ) -> rquickjs::Result<Function<'js>> {
     Function::new(
@@ -802,6 +801,11 @@ fn make_fetch_fn<'js>(
                 Ok(map) => map,
                 Err(e) => return host_error_obj(&ctx, e),
             };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
+            }
+            let req_timeout_secs = (timeout_ms / 1000).max(2).min(remaining.as_secs().max(1));
             let origins = fetch_origins.as_slice();
             let request = host_http_request_raw(
                 method,
@@ -813,19 +817,14 @@ fn make_fetch_fn<'js>(
                 request_cookies,
                 follow_redirects,
                 MAX_RESPONSE_BYTES,
-                (timeout_ms / 1000).max(2),
+                req_timeout_secs,
                 as_base64,
             );
             let result = fetch_handle.block_on(async {
-                if check_only {
-                    return tokio::time::timeout(
-                        deadline.saturating_duration_since(Instant::now()),
-                        request,
-                    )
-                    .await
-                    .map_err(|_| "NET_TIMEOUT".to_string())?;
+                match tokio::time::timeout(remaining, request).await {
+                    Ok(res) => res,
+                    Err(_) => Err("NET_TIMEOUT".to_string()),
                 }
-                request.await
             });
             match result {
                 Ok(resp) => {
@@ -1338,7 +1337,6 @@ async fn invoke_source_in_scope(
             Vec::new()
         };
         allowed_origins.extend(pkg.manifest.network.publish_origins.clone());
-        let check_only = line_context.is_none();
         let (auth_token, active_line) = match line_context {
             Some((auth_token, base_override)) => {
                 let mirrors = crate::lines::trusted_mirrors_snapshot();
@@ -1415,7 +1413,6 @@ async fn invoke_source_in_scope(
                 Rc::clone(&allowed_rc),
                 Rc::clone(&cookie_rc),
                 handle.clone(),
-                check_only,
                 deadline,
             )
             .map_err(|e| format!("SRC_RUNTIME: failed to create host.fetch: {e}"))?;
