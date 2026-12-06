@@ -15,10 +15,12 @@ body { margin:0; }
   .playback-settings-sheet { max-height:80vh; }
   .shortcuts-modal { max-height:78vh; }
   .lan-fallback { max-height:86vh; }
+  .lan-peer-menu { max-height:72vh; }
   .lan-handoff-picker { max-height:76vh; }
   .lan-handoff-banner-host { width:calc(100vw - 24px); max-width:440px; }
   .content-tag-menu { max-height:55vh; }
   .content-tag-menu[data-expanded=true] { max-height:70vh; }
+  @media(min-height:667px) { .lan-peer-menu { max-height:480px; } }
   @media(min-height:737px) { .lan-handoff-picker { max-height:560px; } }
   @media(min-height:744px) { .shortcuts-modal { max-height:580px; } }
   @media(min-height:775px) { .playback-settings-sheet { max-height:620px; } }
@@ -43,9 +45,11 @@ body { margin:0; }
   .playback-settings-sheet { max-height:80vh; }
   .shortcuts-modal { max-height:78vh; }
   .lan-fallback { max-height:86vh; }
+  .lan-peer-menu { max-height:72vh; }
   .lan-handoff-picker { max-height:76vh; }
   .content-tag-menu { max-height:55vh; }
   .content-tag-menu[data-expanded=true] { max-height:70vh; }
+  @media(min-height:667px) { .lan-peer-menu { max-height:480px; } }
   @media(min-height:737px) { .lan-handoff-picker { max-height:560px; } }
   @media(min-height:744px) { .shortcuts-modal { max-height:580px; } }
   @media(min-height:775px) { .playback-settings-sheet { max-height:620px; } }
@@ -80,6 +84,33 @@ body { margin:0; }
 }
 /* flex gap is absent before Chromium 84; a measured feature flag also covers
    vendor engines whose UA does not match their layout capabilities. */
+html[data-legacy-flex-gap] .hg-agreement-actions,
+html[data-legacy-flex-gap] .content-tags,
+html[data-legacy-flex-gap] .content-tag-options,
+html[data-legacy-flex-gap] .playback-settings-list,
+html[data-legacy-flex-gap] .ios-settings-row,
+html[data-legacy-flex-gap] .playback-setting-row,
+html[data-legacy-flex-gap] .playback-setting-fit-row,
+html[data-legacy-flex-gap] .playback-setting-rate-row,
+html[data-legacy-flex-gap] .playback-rate-pills,
+html[data-legacy-flex-gap] .playback-handoff-btn,
+html[data-legacy-flex-gap] .mobile-playback-dock,
+html[data-legacy-flex-gap] .mobile-fs-controls,
+html[data-legacy-flex-gap] .video-details-overview,
+html[data-legacy-flex-gap] .video-details-author-link,
+html[data-legacy-flex-gap] .lan-scroll-body,
+html[data-legacy-flex-gap] .lan-fallback-body,
+html[data-legacy-flex-gap] .lan-peer-menu-body,
+html[data-legacy-flex-gap] .lan-handoff-picker-body,
+html[data-legacy-flex-gap] .lan-sas-body,
+html[data-legacy-flex-gap] .lan-manual-form,
+html[data-legacy-flex-gap] .lan-list-main,
+html[data-legacy-flex-gap] .lan-row,
+html[data-legacy-flex-gap] .lan-row-main,
+html[data-legacy-flex-gap] .lan-bg-row,
+html[data-legacy-flex-gap] .lan-sas-actions,
+html[data-legacy-flex-gap] .lan-handoff-banner-actions,
+html[data-legacy-flex-gap] .lan-manual-inputs { gap:0 !important; }
 html[data-legacy-flex-gap] .hg-agreement-check input { margin-right:10px; }
 html[data-legacy-flex-gap] .hg-agreement-actions button + button { margin-left:10px; }
 html[data-legacy-flex-gap] .content-tags > *,
