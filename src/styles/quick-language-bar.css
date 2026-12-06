@@ -927,8 +927,18 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   background: var(--tv-focus-bg, #f5f7fa);
   color: var(--tv-focus-fg, #0b0d10);
   border-color: transparent;
-  outline: 0.14rem solid var(--tv-focus-bg, #f5f7fa);
-  outline-offset: 0.14rem;
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: var(--tv-focus-ring, 0 0 0 0.12rem rgba(245, 247, 250, 0.28)), var(--tv-shadow-sm, 0 0.35rem 1rem rgba(0, 0, 0, 0.42));
+}
+
+.qlb-root.is-tv .qlb-trigger:focus-visible,
+.qlb-root.is-tv .qlb-dismiss:focus-visible,
+.qlb-root.is-tv .qlb-item:focus-visible,
+.qlb-root.is-tv .qlb-action-btn:focus-visible,
+.qlb-root.is-tv .qlb-icon-btn:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
 }
 
 .qlb-root.is-tv .qlb-item:focus {

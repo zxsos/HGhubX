@@ -99,7 +99,7 @@
   background: var(--tv-focus-bg);
   color: var(--tv-focus-fg);
   border-color: transparent;
-  box-shadow: var(--tv-shadow-sm);
+  box-shadow: var(--tv-focus-ring), var(--tv-shadow-sm);
 }
 .tv-detail .tv-primary:disabled { background: var(--tv-surface); color: var(--tv-muted); }
 .tv-detail-demo-note { margin: .65rem 0 0; font-size: .9rem; color: var(--tv-muted); }
@@ -293,10 +293,12 @@
   pointer-events: none;
 }
 .tv-player-progress:focus {
-  background: rgba(16, 18, 22, .74);
+  background: rgba(16, 18, 22, .82);
   color: var(--tv-fg);
   transform: none;
-  box-shadow: 0 0 0 .28rem rgba(0, 0, 0, .78);
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: 0 0 0 .14rem var(--tv-focus-bg), 0 0 0 .32rem rgba(0, 0, 0, .78);
 }
 .tv-player-progress[data-seeking="true"] {
   background: rgba(16, 18, 22, .8);
@@ -362,6 +364,10 @@
   min-width: 4.5rem;
   min-height: 2.55rem;
   padding: .45rem .95rem;
+}
+.tv-player-control-row > button:focus,
+.tv-player-outro-bar button:focus {
+  box-shadow: 0 0 0 .12rem rgba(245, 247, 250, .32), 0 0 0 .22rem rgba(0, 0, 0, .58), var(--tv-shadow-md);
 }
 .tv-player-btn-icon {
   width: 1.05rem;
