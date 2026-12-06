@@ -35,7 +35,55 @@ object DynamicColorBridge {
   }
 
   /**
-   * Read the current Monet system tonal palette as JSON.
+   * Read Android 14+ (API 34+) native Material 3 semantic color roles for the requested polarity
+   * (`"dark"` or `"light"`). Resolved by system resource name so the bridge compiles cleanly across
+   * any compileSdk while automatically inheriting system contrast levels and wallpaper styles
+   * (Tonal Spot, Monochrome, Vibrant, Expressive) on API 34+ devices.
+   */
+  private fun readSemanticScheme(context: Context, suffix: String): JSONObject? {
+    if (Build.VERSION.SDK_INT < 34) return null
+    val roles = arrayOf(
+      "primary" to "system_primary_",
+      "onPrimary" to "system_on_primary_",
+      "primaryContainer" to "system_primary_container_",
+      "onPrimaryContainer" to "system_on_primary_container_",
+      "secondary" to "system_secondary_",
+      "onSecondary" to "system_on_secondary_",
+      "secondaryContainer" to "system_secondary_container_",
+      "onSecondaryContainer" to "system_on_secondary_container_",
+      "tertiary" to "system_tertiary_",
+      "onTertiary" to "system_on_tertiary_",
+      "tertiaryContainer" to "system_tertiary_container_",
+      "onTertiaryContainer" to "system_on_tertiary_container_",
+      "surface" to "system_surface_",
+      "surfaceDim" to "system_surface_dim_",
+      "surfaceBright" to "system_surface_bright_",
+      "surfaceContainerLowest" to "system_surface_container_lowest_",
+      "surfaceContainerLow" to "system_surface_container_low_",
+      "surfaceContainer" to "system_surface_container_",
+      "surfaceContainerHigh" to "system_surface_container_high_",
+      "surfaceContainerHighest" to "system_surface_container_highest_",
+      "onSurface" to "system_on_surface_",
+      "onSurfaceVariant" to "system_on_surface_variant_",
+      "outline" to "system_outline_",
+      "outlineVariant" to "system_outline_variant_",
+    )
+    val resources = context.resources
+    val out = JSONObject()
+    for ((key, prefix) in roles) {
+      @Suppress("DiscouragedApi")
+      val resId = resources.getIdentifier(prefix + suffix, "color", "android")
+      if (resId != 0) {
+        try {
+          out.put(key, hexColor(context, resId))
+        } catch (_: Throwable) {}
+      }
+    }
+    return if (out.length() > 0) out else null
+  }
+
+  /**
+   * Read the current Monet system tonal palette (and API 34+ M3 semantic schemes) as JSON.
    * Returns `{"supported":false}` cleanly on Android < 12 (API < 31) or if lookup fails.
    */
   fun readPaletteJson(context: Context): String {
@@ -65,11 +113,28 @@ object DynamicColorBridge {
           "100" to android.R.color.system_accent2_100,
           "200" to android.R.color.system_accent2_200,
           "300" to android.R.color.system_accent2_300,
+          "400" to android.R.color.system_accent2_400,
           "500" to android.R.color.system_accent2_500,
           "600" to android.R.color.system_accent2_600,
           "700" to android.R.color.system_accent2_700,
           "800" to android.R.color.system_accent2_800,
           "900" to android.R.color.system_accent2_900,
+        ),
+      )
+      val accent3 = readTones(
+        context,
+        arrayOf(
+          "10" to android.R.color.system_accent3_10,
+          "50" to android.R.color.system_accent3_50,
+          "100" to android.R.color.system_accent3_100,
+          "200" to android.R.color.system_accent3_200,
+          "300" to android.R.color.system_accent3_300,
+          "400" to android.R.color.system_accent3_400,
+          "500" to android.R.color.system_accent3_500,
+          "600" to android.R.color.system_accent3_600,
+          "700" to android.R.color.system_accent3_700,
+          "800" to android.R.color.system_accent3_800,
+          "900" to android.R.color.system_accent3_900,
         ),
       )
       val neutral1 = readTones(
@@ -101,14 +166,17 @@ object DynamicColorBridge {
           "900" to android.R.color.system_neutral2_900,
         ),
       )
-      JSONObject()
+      val payload = JSONObject()
         .put("supported", true)
         .put("api", Build.VERSION.SDK_INT)
         .put("accent1", accent1)
         .put("accent2", accent2)
+        .put("accent3", accent3)
         .put("neutral1", neutral1)
         .put("neutral2", neutral2)
-        .toString()
+      readSemanticScheme(context, "dark")?.let { payload.put("schemeDark", it) }
+      readSemanticScheme(context, "light")?.let { payload.put("schemeLight", it) }
+      payload.toString()
     } catch (_: Throwable) {
       UNSUPPORTED_JSON
     }

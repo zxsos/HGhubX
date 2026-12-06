@@ -421,6 +421,36 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
   gap: 8px;
 }
 
+html.theme-dynamic .duo-seated-deck {
+  --p-canvas: var(--dyn-video-canvas, #121212);
+  --p-bg: var(--dyn-video-bg, #191919);
+  --p-s1: var(--dyn-video-s1, #242424);
+  --p-s2: var(--dyn-video-s2, #2d2d2d);
+  --p-s3: var(--dyn-video-s3, #373737);
+  --p-s4: var(--dyn-video-s4, #505050);
+  --p-on: var(--dyn-video-on, #f4f1eb);
+  --p-mut: var(--dyn-video-mut, #c2bdb5);
+  --p-dim: var(--dyn-video-dim, #a59f97);
+  --p-primary: var(--dyn-video-accent, #f4f1eb);
+  --p-on-primary: var(--dyn-video-on-accent, #191919);
+  --p-accent: var(--dyn-video-accent, #ff8577);
+  --p-pc: var(--dyn-video-pc, #45302c);
+  --p-on-pc: var(--dyn-video-on-pc, #ffe1da);
+  --p-sec: var(--dyn-video-sec, #302a28);
+  --p-on-sec: var(--dyn-video-on-sec, #ffe1da);
+  --p-hover: var(--dyn-video-hover, rgb(255 255 255 / .07));
+  --p-tint: var(--dyn-video-tint, rgb(240 109 95 / .16));
+  --ios-edge: var(--dyn-video-edge, rgb(255 255 255 / .14));
+  --ios-glass: var(--dyn-video-s1, #242424);
+  --ios-glass-solid: var(--dyn-video-bg, #191919);
+  --ios-selected: var(--dyn-video-accent, #f4f1eb);
+  --glass-bg: var(--dyn-video-nav-bg, rgb(36 35 33 / .76));
+  --glass-bg-strong: var(--dyn-video-nav-bg-solid, rgb(38 37 35 / .92));
+  background: var(--dyn-video-canvas, #0b0d12);
+  color: var(--dyn-video-on, #f8fafc);
+  border-top-color: var(--dyn-video-edge, rgb(255 255 255 / .12));
+}
+
 html.theme-light .duo-seated-deck .article-body {
   color: rgba(240, 242, 246, .88);
 }

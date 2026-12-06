@@ -111,13 +111,13 @@ export function writeLanBgSync(enabled: boolean): void {
   }
 }
 
-/** 读取 Android Material You 动态取色偏好（默认关闭）；存储不可用时安全返回 false。 */
+/** 读取 Android Material You 动态取色偏好（默认开启，仅在支持的设备上生效）；存储不可用时安全返回 true。 */
 export function readDynamicColorEnabled(): boolean {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.dynamicColor);
-    return raw === "1" || raw === "true";
+    return raw !== "0" && raw !== "false";
   } catch {
-    return false;
+    return true;
   }
 }
 

@@ -131,8 +131,8 @@ html.theme-light .ios-switch-track { background:var(--p-s4); border-color:rgb(60
 html.theme-light .ios-switch-thumb { background:linear-gradient(145deg,#fff,#f1efe9); border-color:rgb(60 56 48 / .18); color:var(--p-dim); }
 html.theme-light .ios-switch[data-state=on] .ios-switch-track { background:var(--p-accent); border-color:var(--p-accent); }
 html.theme-light .ios-switch[data-state=on] .ios-switch-thumb { background:#fff; border-color:transparent; color:var(--p-accent); }
-html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-track { background:var(--p-primary); border-color:var(--p-primary); }
-html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-thumb { background:var(--p-on-primary); border-color:transparent; color:var(--p-primary); }
+html.theme-dynamic .ios-switch[data-state=on] .ios-switch-track { background:var(--p-primary); border-color:var(--p-primary); }
+html.theme-dynamic .ios-switch[data-state=on] .ios-switch-thumb { background:var(--p-on-primary); border-color:transparent; color:var(--p-primary); }
 .ios-switch[data-state=on] .is-on { opacity:1; scale:1; }
 .ios-switch[data-state=on] .is-off { opacity:0; scale:.65; }
 .ios-switch.ios-button:not(:disabled):active { opacity:1; }
@@ -172,7 +172,7 @@ html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-thum
 }
 .ios-poster-flag { display:inline-flex; align-items:center; justify-content:center; height:22px; padding:0 6.5px; border:1px solid rgb(255 255 255 / .18); border-radius:999px; background:rgb(24 22 20 / .84); font-size:11px; font-weight:700; line-height:1; white-space:nowrap; box-shadow:0 2px 6px rgb(0 0 0 / .26); }
 .ios-poster-flag.is-original { color:#f5cc66; border-color:rgb(245 204 102 / .34); }
-.ios-poster-flag.is-hot { color:#ff8577; border-color:rgb(255 133 119 / .34); }
+.ios-poster-flag.is-hot { color:var(--dyn-video-tertiary,#ff8577); border-color:var(--dyn-video-tertiary-border,rgb(255 133 119 / .34)); }
 .ios-poster-flag.is-new { color:#8bd3a0; border-color:rgb(139 211 160 / .34); }
 .ios-poster-flag.is-update { background:linear-gradient(135deg,#0284c7,#0ea5e9); border-color:rgb(255 255 255 / .34); color:#fff; }
 .ios-poster-progress { position:absolute; inset:auto 0 0; display:flex; align-items:center; gap:5px; padding:24px 10px 10px; background:linear-gradient(transparent,rgb(0 0 0 / .82)); color:#fff; font-size:12px; line-height:1.2; font-variant-numeric:tabular-nums; }
@@ -552,10 +552,6 @@ html.theme-light .ios-overlay.feed-panel-overlay,
 html.theme-light .ios-overlay.playback-settings-overlay {
   --ios-scrim:rgb(18 17 15 / .48);
   --ios-dialog-bg:rgb(238 236 231 / .96);
-}
-html.theme-dynamic .ios-overlay.feed-panel-overlay,
-html.theme-dynamic .ios-overlay.playback-settings-overlay {
-  --ios-dialog-bg:var(--dyn-dialog-bg,var(--glass-bg-strong));
 }
 .ios-dialog {
   background:var(--ios-dialog-bg,var(--glass-bg-strong));
@@ -1226,10 +1222,10 @@ html.theme-dynamic .ios-mobile-nav[data-over-video=true] .hg-glass[data-dragging
   html.theme-light .ios-switch-track,html.theme-light .ios-switch-thumb { background:Canvas; border-color:ButtonText; color:ButtonText; }
   .ios-switch[data-state=on] .ios-switch-track,
   html.theme-light .ios-switch[data-state=on] .ios-switch-track,
-  html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-track { background:Highlight; border-color:Highlight; }
+  html.theme-dynamic .ios-switch[data-state=on] .ios-switch-track { background:Highlight; border-color:Highlight; }
   .ios-switch[data-state=on] .ios-switch-thumb,
   html.theme-light .ios-switch[data-state=on] .ios-switch-thumb,
-  html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-thumb { background:Canvas; color:ButtonText; border-color:ButtonText; }
+  html.theme-dynamic .ios-switch[data-state=on] .ios-switch-thumb { background:Canvas; color:ButtonText; border-color:ButtonText; }
   .ios-mobile-nav .hg-drop>.ios-liquid-fill,.ios-segmented-indicator { background:Highlight!important; }
   .ios-mobile-nav .ios-mobile-nav-item[aria-current=page],.ios-mobile-nav[data-over-video=true] .ios-mobile-nav-item[aria-current=page],.ios-segmented-items>[aria-pressed=true],.ios-settings-rail-item.ios-button[aria-current=location],.ios-settings-rail-item.ios-button[aria-current=page],.ios-settings-rail-item.ios-button[aria-selected=true] { background:Highlight; color:HighlightText!important; }
 }
