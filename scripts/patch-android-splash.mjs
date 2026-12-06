@@ -442,6 +442,8 @@ class MainActivity : TauriActivity() {
   private var pipNotifiedActive = false
   private var pipExitedAwaitingResume = false
   private var webViewKeptResumedForPip = false
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var bgResumeToken = 0
   private val mediaDispatcherToken = Any()
   private lateinit var pipHelper: PictureInPictureHelper
 
@@ -450,12 +452,39 @@ class MainActivity : TauriActivity() {
       ?: findWebView(window.decorView)).also { if (it != null) backWebView = it }
   }
 
+  private fun moveToBackgroundOrPip() {
+    if (isFinishing || isDestroyed) return
+    val enteredPip = ::pipHelper.isInitialized &&
+      pipHelper.shouldAutoEnterPip() &&
+      pipHelper.enterPipNow(this, currentWebView())
+    if (!enteredPip) {
+      moveTaskToBack(true)
+    }
+  }
+
+  private fun scheduleBackgroundResume() {
+    val token = ++bgResumeToken
+    for (delay in longArrayOf(80L, 260L)) {
+      mainHandler.postDelayed({
+        if (token != bgResumeToken || isFinishing || isDestroyed) return@postDelayed
+        val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
+        if (!backgroundPlayActive || inPip || lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          return@postDelayed
+        }
+        val wv = currentWebView() ?: return@postDelayed
+        try { wv.onResume() } catch (_: Throwable) {}
+        dispatchMediaAction("bg_resume", null, null)
+      }, delay)
+    }
+  }
+
   private fun dispatchMediaAction(action: String, positionMs: Long?, deltaMs: Long?) {
     runOnUiThread {
       if (isFinishing || isDestroyed) return@runOnUiThread
       val wv = currentWebView() ?: return@runOnUiThread
       val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
-      if ((backgroundPlayActive || inPip) && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+      if ((backgroundPlayActive || inPip || action == "play" || action == "toggle") &&
+          !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
         try { wv.onResume() } catch (_: Throwable) {}
       }
       val detail = JSONObject().put("action", action)
@@ -517,7 +546,7 @@ class MainActivity : TauriActivity() {
       fun backgroundIfCurrent() {
         if (request == backRequest && webView === backWebView && !isFinishing && !isDestroyed &&
             lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && hasWindowFocus()) {
-          moveTaskToBack(true)
+          moveToBackgroundOrPip()
         }
       }
 
@@ -677,7 +706,7 @@ class MainActivity : TauriActivity() {
       if (isFinishing || isDestroyed) return false
       runOnUiThread {
         try {
-          if (!isFinishing && !isDestroyed) moveTaskToBack(true)
+          if (!isFinishing && !isDestroyed) moveToBackgroundOrPip()
         } catch (_: Throwable) {}
       }
       return true
@@ -834,12 +863,17 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun setBackgroundPlayActive(active: Boolean) {
       backgroundPlayActive = active
-      if (!active) {
-        runOnUiThread {
-          if (isFinishing || isDestroyed) return@runOnUiThread
-          val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
-          if (!inPip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            val wv = currentWebView()
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
+        if (!backgroundPlayActive) {
+          ++bgResumeToken
+        }
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          val wv = currentWebView()
+          if (backgroundPlayActive) {
+            try { wv?.onResume() } catch (_: Throwable) {}
+          } else if (!inPip) {
             try { wv?.onPause() } catch (_: Throwable) {}
           }
         }
@@ -1060,6 +1094,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    ++bgResumeToken
     findViewById<View>(android.R.id.content)?.let { pushDynamicColor(it) }
     webViewKeptResumedForPip = false
     pipExitedAwaitingResume = false
@@ -1089,6 +1124,9 @@ class MainActivity : TauriActivity() {
       if (inPip) webViewKeptResumedForPip = true
       val wv = currentWebView()
       try { wv?.onResume() } catch (_: Throwable) {}
+      if (!inPip && backgroundPlayActive) {
+        scheduleBackgroundResume()
+      }
     }
   }
 
@@ -1112,10 +1150,15 @@ class MainActivity : TauriActivity() {
       try { wv?.onPause() } catch (_: Throwable) {}
     }
     super.onStop()
+    if (backgroundPlayActive && !inNativePip && !isFinishing && !isDestroyed) {
+      try { currentWebView()?.onResume() } catch (_: Throwable) {}
+      scheduleBackgroundResume()
+    }
   }
 
   override fun onDestroy() {
     ++orientationToken
+    ++bgResumeToken
     portraitWaitPending = false
     stopPortraitWaiter()
     backgroundPlayActive = false
@@ -1247,6 +1290,7 @@ class MainActivity : TauriActivity() {
     "a807d9dafebf177c202cde69d900c630383d77b4ea49fddf253fa4a3beebc104",
     "745a80ca0a96a69e55c6bc21140fd932468ec6285119301e3280cea979d1a34e",
     "29a8dc212d4f777dee9a531463a02090fde0a3bf0bcc42fce362da5ade173a67",
+    "5ab5238d83a8085d163c803335c8e876916cad45aab939b60a2b386ae4982f70",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

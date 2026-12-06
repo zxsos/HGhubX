@@ -258,6 +258,11 @@ class PictureInPictureHelper(
     return Api26Pip.isInPipMode(activity)
   }
 
+  fun shouldAutoEnterPip(): Boolean {
+    val cur = state
+    return !released && cur.enabled && cur.playing
+  }
+
   fun register(activity: Activity) {
     if (released || receiverRegistered || !isSupported(activity)) return
     val filter = IntentFilter().apply {

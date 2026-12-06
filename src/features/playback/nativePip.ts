@@ -120,10 +120,11 @@ function ensureNativePipListener(): void {
 
 /** True only on Android 8+ devices with system Picture-in-Picture support via the native bridge. */
 export function isNativePipSupported(): boolean {
-  const fn = getAndroidPipBridge()?.isPipSupported;
-  if (typeof fn !== "function") return false;
+  const bridge = getAndroidPipBridge();
+  if (typeof bridge?.isPipSupported !== "function") return false;
   try {
-    return Boolean(fn());
+    // Android WebView @JavascriptInterface methods require the bridge object as `this`.
+    return Boolean(bridge.isPipSupported());
   } catch {
     return false;
   }
@@ -136,10 +137,10 @@ export function isNativePipActive(): boolean {
   const win = getPipWindow();
   if (!win) return false;
   if (win.__HG_NATIVE_PIP__ === true) return true;
-  const fn = win.__HG_ANDROID__?.isInPipMode;
-  if (typeof fn === "function") {
+  const bridge = win.__HG_ANDROID__;
+  if (typeof bridge?.isInPipMode === "function") {
     try {
-      if (fn()) return true;
+      if (bridge.isInPipMode()) return true;
     } catch { /* ignore */ }
   }
   return false;
@@ -262,9 +263,9 @@ export function syncNativePipState(input: NativePipSyncInput): void {
 
   const json = JSON.stringify(payload);
   if (json === lastPayloadDigest) return;
-  lastPayloadDigest = json;
   try {
     bridge.updatePipState(json);
+    lastPayloadDigest = json;
   } catch { /* Never interrupt playback when native PiP params cannot be updated. */ }
 }
 
@@ -272,20 +273,20 @@ export function syncNativePipState(input: NativePipSyncInput): void {
 export function clearNativePipState(): void {
   setPipTargetVideo(null);
   lastPayloadDigest = "";
-  const fn = getAndroidPipBridge()?.clearPipState;
-  if (typeof fn !== "function") return;
+  const bridge = getAndroidPipBridge();
+  if (typeof bridge?.clearPipState !== "function") return;
   try {
-    fn();
+    bridge.clearPipState();
   } catch { /* ignore */ }
 }
 
 /** Request immediate transition into native Android Picture-in-Picture when supported. */
 export function enterNativePip(): boolean {
   ensureNativePipListener();
-  const fn = getAndroidPipBridge()?.enterPictureInPicture;
-  if (typeof fn !== "function") return false;
+  const bridge = getAndroidPipBridge();
+  if (typeof bridge?.enterPictureInPicture !== "function") return false;
   try {
-    return Boolean(fn());
+    return Boolean(bridge.enterPictureInPicture());
   } catch {
     return false;
   }

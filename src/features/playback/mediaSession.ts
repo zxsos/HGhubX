@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isHarmony, isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
+import { isAndroid, isHarmony, isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
 import {
   clearNativePipState,
@@ -112,6 +112,7 @@ let lastWebMetaDigest = "";
 let lastWebHandlersDigest = "";
 let lastNativeArtworkKey = "";
 let lastNativeBgActive: boolean | null = null;
+let lastNativeBgBridge: AndroidMediaBridge | undefined;
 let lastIosSyncDigest = "";
 let iosNativeSessionActive = false;
 let lastPositionSyncAt = 0;
@@ -125,7 +126,7 @@ const artworkCache = new Map<string, CapturedArtwork>();
 const duckedVolumes = new WeakMap<HTMLVideoElement, number>();
 const videoPlayWantedGetters = new WeakMap<HTMLVideoElement, () => boolean>();
 
-/** Register a playback-intent reader for a `<video>` element so iOS background audio guards respect explicit pauses. */
+/** Register a playback-intent reader for a `<video>` element so mobile background audio guards respect explicit pauses. */
 export function registerVideoPlayWanted(video: HTMLVideoElement | null, getter: () => boolean): () => void {
   if (!video) return () => {};
   videoPlayWantedGetters.set(video, getter);
@@ -167,10 +168,11 @@ function getAndroidBridge(): AndroidMediaBridge | undefined {
 
 /** Prompt Android 13+ notification permission non-blockingly when background playback is toggled on. */
 export function requestAndroidNotificationPermission(): void {
-  const fn = getAndroidBridge()?.requestNotificationPermission;
-  if (typeof fn !== "function") return;
+  const bridge = getAndroidBridge();
+  if (typeof bridge?.requestNotificationPermission !== "function") return;
   try {
-    fn();
+    // Android WebView @JavascriptInterface methods require the bridge object as `this`.
+    bridge.requestNotificationPermission();
   } catch {
     /* Never block UI when permission prompt is unavailable. */
   }
@@ -400,12 +402,12 @@ function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
         applyDuck(owner.handlers.getVideo(), false);
         break;
       case "bg_resume": {
-        // iOS WKWebView may auto-pause <video> upon backgrounding even with UIBackgroundModes=audio.
+        // iOS WKWebView and Android WebView may auto-pause <video> upon backgrounding/onPause.
         // Only resume when opt-in backgroundPlay is active, the page is hidden, and explicit play intent
         // is still true (never override an explicit user pause).
         const video = owner.handlers.getVideo();
         if (
-          isIos
+          (isIos || isAndroid)
           && owner.backgroundPlay
           && owner.bgKeepAlive
           && typeof document !== "undefined"
@@ -442,7 +444,9 @@ function ensureNativeEventListener(): void {
         return;
       }
       const video = owner.handlers.getVideo();
-      const isPlaying = video ? (!video.paused && !video.ended) : Boolean(owner.playing);
+      const isPlaying = video
+        ? ((!video.paused || (isAndroid && isVideoPlayWanted(video))) && !video.ended)
+        : Boolean(owner.playing);
       if (owner.backgroundPlay && isPlaying) {
         owner.bgKeepAlive = true;
         publishOwner(owner, true);
@@ -509,12 +513,14 @@ function queueNativeIpcClear(): void {
 }
 
 function syncNativeBgActive(active: boolean): void {
-  if (lastNativeBgActive === active) return;
-  lastNativeBgActive = active;
-  const fn = getAndroidBridge()?.setBackgroundPlayActive;
-  if (typeof fn !== "function") return;
+  const bridge = getAndroidBridge();
+  if (typeof bridge?.setBackgroundPlayActive !== "function") return;
+  if (lastNativeBgActive === active && lastNativeBgBridge === bridge) return;
   try {
-    fn(active);
+    // Android WebView @JavascriptInterface methods require the bridge object as `this`.
+    bridge.setBackgroundPlayActive(active);
+    lastNativeBgActive = active;
+    lastNativeBgBridge = bridge;
   } catch { /* ignore */ }
 }
 
@@ -625,7 +631,9 @@ function syncNativeSession(owner: OwnerState): void {
   }
 
   const bridge = getAndroidBridge();
-  const bgActive = owner.backgroundPlay && (owner.playing || owner.bgKeepAlive);
+  const video = owner.handlers.getVideo();
+  const playWanted = Boolean(video && !video.ended && isVideoPlayWanted(video));
+  const bgActive = owner.backgroundPlay && (owner.playing || owner.bgKeepAlive || playWanted);
   syncNativeBgActive(bgActive);
   const hasAndroidBridge = typeof bridge?.updateMediaSession === "function";
   const useHarmonyIpc = !hasAndroidBridge && isHarmony && hasTauriInvoke();
@@ -724,6 +732,8 @@ function releaseMediaSession(ownerId: number): void {
 
   const bridge = getAndroidBridge();
   try { bridge?.clearMediaSession?.(); } catch { /* ignore */ }
+  lastNativeBgActive = null;
+  lastNativeBgBridge = undefined;
   syncNativeBgActive(false);
   const hadIosSession = iosNativeSessionActive;
   iosNativeSessionActive = false;
@@ -798,7 +808,9 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     if (!pipActive && dismissed) {
       const cur = latest.current;
       const video = cur.getVideo();
-      const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
+      const isPlaying = video
+        ? ((!video.paused || (isAndroid && isVideoPlayWanted(video))) && !video.ended)
+        : Boolean(cur.playing);
       if (cur.backgroundPlay && cur.active && isPlaying) {
         bgKeepAliveRef.current = true;
         setBgKeepAlive(true);
@@ -821,7 +833,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         const video = cur.getVideo();
         const inPip = (!!video && document.pictureInPictureElement === video) || (isNativePipActive() && cur.active);
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-        const recentSystemPause = isIos
+        const recentSystemPause = (isIos || isAndroid)
           && Boolean(video && video.paused && !video.ended && isVideoPlayWanted(video))
           && recentPlayingAtRef.current > 0
           && now - recentPlayingAtRef.current <= IOS_RECENT_PLAYING_WINDOW_MS;
@@ -830,6 +842,9 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         bgKeepAliveRef.current = keep && cur.backgroundPlay;
         if (activeOwner?.ownerId === ownerId) {
           activeOwner.bgKeepAlive = bgKeepAliveRef.current;
+        }
+        if (bgKeepAliveRef.current) {
+          syncNativeBgActive(true);
         }
         setBgKeepAlive(bgKeepAliveRef.current);
         if (!keep) releaseMediaSession(ownerId);
