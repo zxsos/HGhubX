@@ -4,6 +4,7 @@
 import { N_ } from "./packs";
 
 export const BACKEND_I18N_KEYS = [
+  N_("app.failedToReadFile"),
   N_("diag.adviceAndroidPrivateDns"),
   N_("diag.adviceChangeDnsRestart"),
   N_("diag.adviceCheckAccountOrRetry"),

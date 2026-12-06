@@ -76,6 +76,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [showImporting, setShowImporting] = useState(false);
   const [error, setError] = useState("");
   const [subscription, setSubscription] = useState<SubscriptionPreview | null>(null);
   const busyRef = useRef(false);
@@ -86,19 +87,22 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
     : file.error === "empty" ? tr("app.theSourceFileIsEmpty")
     : file.error === "invalid_json" ? tr("app.theFileIsNotAValid")
     : tr("app.failedToReadFile");
-  const autoFile = Boolean(file && !readError && input);
+  const canImportFile = Boolean(file && !readError && (file.hasPayload || input));
+  const autoFile = canImportFile;
   const close = useCallback(() => {
     setSubscription(null);
     setError("");
     onClose();
   }, [onClose]);
   const confirmImport = useCallback(async () => {
-    if (busyRef.current || readError || !input) return;
+    if (busyRef.current || readError || (!file?.hasPayload && !input)) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
     try {
-      const res = await api.sourceResolveImport(input, true);
+      const res = file?.hasPayload
+        ? await api.sourceResolveFileImport(file.id, true)
+        : await api.sourceResolveImport(input, true);
       if (res.kind === "subscription") {
         setSubscription(res.preview);
         return;
@@ -138,12 +142,20 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       busyRef.current = false;
       setBusy(false);
     }
-  }, [readError, input, close, toast, onImported]);
+  }, [readError, file, input, close, toast, onImported]);
   useEffect(() => {
     if (!autoFile || autoStartedRef.current) return;
     autoStartedRef.current = true;
     void confirmImport();
   }, [autoFile, confirmImport]);
+  useEffect(() => {
+    if (!autoFile || !busy || subscription || error) {
+      setShowImporting(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setShowImporting(true), 200);
+    return () => window.clearTimeout(timer);
+  }, [autoFile, busy, subscription, error]);
   const confirmSubscription = async (items: SubscriptionSiteInput[]) => {
     if (busyRef.current || !items.length) return;
     busyRef.current = true;
@@ -180,7 +192,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
     }
   };
 
-  if (autoFile && !subscription && !error) return null;
+  if (autoFile && !subscription && !error && !showImporting) return null;
 
   return (
     <Modal open onClose={() => { if (!busy) close(); }} label={tr("common.importSource")} width={subscription ? 480 : 420} dismissible={!busy}>
@@ -213,8 +225,8 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
             <div className="flex gap-2 pt-1">
               <Button disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on pressable">{file ? tr("common.close") : tr("common.cancel")}</Button>
-              {(!file || (!readError && !!input)) && (
-                <Button disabled={busy || !!readError || !input} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
+              {(!file || canImportFile) && (
+                <Button disabled={busy || !!readError || (!canImportFile && !input)} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
                   {busy ? tr("common.importing") : file ? tr("common.retry") : tr("common.import")}
                 </Button>
               )}
