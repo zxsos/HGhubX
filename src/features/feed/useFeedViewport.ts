@@ -168,10 +168,17 @@ export function useFeedViewport({
   const swipeTimer = useRef(0);
   const goSettleTimer = useRef(0);
   const pendingGoRef = useRef<{ target: number; id: number; el: HTMLDivElement; height: number; deadline: number } | null>(null);
+  const scrollAnimRef = useRef<{ raf: number; target: number; id: number; el: HTMLDivElement; height: number } | null>(null);
+  const draggingRef = useRef(false);
   const clearGoSettle = useCallback(() => {
     window.clearTimeout(goSettleTimer.current);
     goSettleTimer.current = 0;
     pendingGoRef.current = null;
+    if (scrollAnimRef.current) {
+      window.cancelAnimationFrame(scrollAnimRef.current.raf);
+      scrollAnimRef.current = null;
+    }
+    draggingRef.current = false;
   }, []);
   const suppressScroll = useCallback((ms = 450) => {
     window.clearTimeout(swipeTimer.current);
@@ -184,7 +191,7 @@ export function useFeedViewport({
       setPosition({ id, index });
       setRenderIndex(index);
     }
-    if (fs || fullscreen || !active) clearGoSettle();
+    clearGoSettle();
     // The scroll container is recreated after the tag gate/one-time prompt.
     // Anchor by content ID before paint, including a nonzero starting position.
     if (boxRef.current) {
@@ -230,9 +237,59 @@ export function useFeedViewport({
     setIndex(target);
   }, [clearGoSettle, setIndex]);
 
-  /* 若 iOS WKWebView 的 smooth scrollTo 与 snap-mandatory 冲突在中途停住（如停在约 35% 处），
-     原路径因 Math.round(scrollTop / h) === prev 静默返回导致列表永久悬停在半屏；
-     这里在滚动停顿或超时上限后把位置收敛回目标页。 */
+  /* 移动端容器改为程序化 overflow-hidden，通过确定性 rAF 动画完成切页与回弹，
+     彻底规避 iOS WKWebView 原生 UIScrollView 与 scroll-snap-mandatory 冲突导致的半屏停顿。 */
+  const animateMobileScroll = useCallback((el: HTMLDivElement, target: number, targetId: number, durationMs?: number) => {
+    window.clearTimeout(swipeTimer.current);
+    clearGoSettle();
+    const h = el.clientHeight;
+    if (h <= 0) return;
+    const targetTop = target * h;
+    const startTop = el.scrollTop;
+    const dist = targetTop - startTop;
+    const finish = () => {
+      scrollAnimRef.current = null;
+      anchoredScroll.current = targetTop;
+      if (Math.abs(el.scrollTop - targetTop) > 0.5) el.scrollTop = targetTop;
+      setRenderIndex(target);
+      if (onNearEnd && mode === "home" && target >= idsRef.current.length - 3) onNearEnd();
+      resolveSwipe(target);
+    };
+    const reduced = typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+    const hidden = typeof document !== "undefined" && document.hidden;
+    if (Math.abs(dist) <= 1 || reduced || hidden || typeof window.requestAnimationFrame !== "function") {
+      finish();
+      return;
+    }
+    const dur = durationMs ?? Math.round(Math.max(140, Math.min(240, (Math.abs(dist) / h) * 200 + 40)));
+    const startTime = performance.now();
+    const anim = { raf: 0, target, id: targetId, el, height: h };
+    scrollAnimRef.current = anim;
+    const step = (now: number) => {
+      if (scrollAnimRef.current !== anim) return;
+      if (!activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
+        || performance.now() < suppressScrollUntilRef.current
+        || boxRef.current !== el || el.clientHeight <= 0 || Math.abs(el.clientHeight - h) > 1
+        || idsRef.current[target] !== targetId) {
+        scrollAnimRef.current = null;
+        return;
+      }
+      const progress = Math.min(1, (now - startTime) / dur);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const nextTop = progress >= 1 ? targetTop : startTop + dist * eased;
+      anchoredScroll.current = nextTop;
+      el.scrollTop = nextTop;
+      if (progress < 1) {
+        anim.raf = window.requestAnimationFrame(step);
+      } else {
+        finish();
+      }
+    };
+    anim.raf = window.requestAnimationFrame(step);
+  }, [boxRef, pinchRef, clearGoSettle, onNearEnd, mode, resolveSwipe]);
+
+  /* 若桌面端或其他引擎的 smooth scrollTo 与 snap-mandatory 冲突在中途停住，
+     在滚动停顿或超时上限后把位置收敛回目标整数页。 */
   const scheduleGoSettle = useCallback((delayMs: number) => {
     window.clearTimeout(goSettleTimer.current);
     goSettleTimer.current = window.setTimeout(() => {
@@ -251,9 +308,10 @@ export function useFeedViewport({
       }
       window.clearTimeout(swipeTimer.current);
       setRenderIndex(target);
+      if (onNearEnd && mode === "home" && target >= idsRef.current.length - 3) onNearEnd();
       resolveSwipe(target);
     }, Math.max(0, delayMs));
-  }, [boxRef, pinchRef, resolveSwipe]);
+  }, [boxRef, pinchRef, onNearEnd, mode, resolveSwipe]);
 
   /* 滚动定位 */
   const onScroll = useCallback(() => {
@@ -278,6 +336,7 @@ export function useFeedViewport({
       return;
     }
     lastBoxHeightRef.current = h;
+    if (scrollAnimRef.current || draggingRef.current) return;
     if (anchoredScroll.current !== null) {
       const top = anchoredScroll.current;
       anchoredScroll.current = null;
@@ -290,7 +349,10 @@ export function useFeedViewport({
       } else if (Math.abs(el.scrollTop - pending.target * h) <= 1) {
         clearGoSettle();
       } else {
+        /* 保持待定切页守卫直到到达目标或超时收敛，避免 150ms swipeTimer 抢跑清掉守卫。 */
+        window.clearTimeout(swipeTimer.current);
         scheduleGoSettle(Math.min(260, Math.max(0, pending.deadline - performance.now())));
+        return;
       }
     }
     const i = Math.max(0, Math.min(effectiveVideoIds.length - 1, Math.round(el.scrollTop / h)));
@@ -303,17 +365,24 @@ export function useFeedViewport({
       // A layout transition can change the geometry before resize/scroll is delivered.
       // A queued scroll may only commit against the same active, stable list.
       if (!activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
+        || scrollAnimRef.current || draggingRef.current
         || performance.now() < suppressScrollUntilRef.current || boxRef.current !== el
         || Math.abs(el.clientHeight - h) > 1
         || Math.max(0, Math.min(idsRef.current.length - 1, Math.round(el.scrollTop / el.clientHeight))) !== i
         || idsRef.current[i] !== id) return;
+      const targetTop = i * el.clientHeight;
+      if (Math.abs(el.scrollTop - targetTop) > 1) {
+        anchoredScroll.current = targetTop;
+        el.scrollTop = targetTop;
+      }
       resolveSwipe(i);
     }, 150);
   }, [boxRef, pinchRef, effectiveVideoIds.length, onNearEnd, resolveSwipe, suppressScroll, clearGoSettle, scheduleGoSettle, mode, renderIndex]);
 
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
-    const next = Math.max(0, Math.min(effectiveVideoIds.length - 1, index + delta));
+    const base = scrollAnimRef.current?.target ?? pendingGoRef.current?.target ?? idxRef.current;
+    const next = Math.max(0, Math.min(effectiveVideoIds.length - 1, base + delta));
     if (fs || fullscreenRef.current || isNativePipActive() || (typeof document !== "undefined" && document.hidden)) {
       clearGoSettle();
       resolveSwipe(next);
@@ -322,22 +391,67 @@ export function useFeedViewport({
     const el = boxRef.current;
     if (!el || el.clientHeight <= 0) return;
     const h = el.clientHeight;
-    if (next === index) {
+    const targetId = idsRef.current[next];
+    if (targetId === undefined) return;
+    if (!isDesktop) {
+      animateMobileScroll(el, next, targetId, next === idxRef.current ? 160 : undefined);
+      return;
+    }
+    if (next === idxRef.current) {
       clearGoSettle();
-      const targetTop = index * h;
+      const targetTop = next * h;
       if (Math.abs(el.scrollTop - targetTop) > 1) {
         anchoredScroll.current = targetTop;
         el.scrollTop = targetTop;
       }
       return;
     }
-    const targetId = idsRef.current[next];
-    if (targetId === undefined) return;
     anchoredScroll.current = null;
     pendingGoRef.current = { target: next, id: targetId, el, height: h, deadline: performance.now() + 900 };
     el.scrollTo({ top: next * h, behavior: "smooth" });
     scheduleGoSettle(550);
-  }, [boxRef, fs, index, effectiveVideoIds.length, resolveSwipe, clearGoSettle, scheduleGoSettle]);
+  }, [boxRef, fs, isDesktop, effectiveVideoIds.length, resolveSwipe, clearGoSettle, animateMobileScroll, scheduleGoSettle]);
+
+  const dragFeed = useCallback((dy: number) => {
+    if (isDesktop || !activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
+      || scrollAnimRef.current || performance.now() < suppressScrollUntilRef.current) return;
+    const el = boxRef.current;
+    if (!el || el.clientHeight <= 0) return;
+    const h = el.clientHeight;
+    const baseIdx = idxRef.current;
+    const maxIdx = Math.max(0, idsRef.current.length - 1);
+    const baseTop = baseIdx * h;
+    if (dy === 0) {
+      draggingRef.current = false;
+      if (Math.abs(el.scrollTop - baseTop) > 0.5) {
+        anchoredScroll.current = baseTop;
+        el.scrollTop = baseTop;
+      }
+      return;
+    }
+    draggingRef.current = true;
+    window.clearTimeout(swipeTimer.current);
+    const clampedOffset = Math.max(-h * 0.92, Math.min(h * 0.92, -dy));
+    const nextTop = Math.max(0, Math.min(maxIdx * h, baseTop + clampedOffset));
+    anchoredScroll.current = nextTop;
+    el.scrollTop = nextTop;
+  }, [boxRef, isDesktop, pinchRef]);
+
+  const settleDrag = useCallback((dir: -1 | 0 | 1) => {
+    draggingRef.current = false;
+    if (dir !== 0) {
+      go(dir);
+      return;
+    }
+    if (isDesktop || !activeRef.current || fsRef.current || fullscreenRef.current) return;
+    const el = boxRef.current;
+    const curIdx = idxRef.current;
+    const curId = idsRef.current[curIdx];
+    if (!el || el.clientHeight <= 0 || curId === undefined) return;
+    if (Math.abs(el.scrollTop - curIdx * el.clientHeight) > 0.5) {
+      animateMobileScroll(el, curIdx, curId, 160);
+    }
+  }, [boxRef, isDesktop, go, animateMobileScroll]);
 
   const resolveDesktopStep = useCallback((dir: number, inFullscreen: boolean): DesktopStep => {
     // Fullscreen on desktop has always kept a multi-episode video in its series.
@@ -393,16 +507,16 @@ export function useFeedViewport({
     go(dir);
   }, [isDesktop, resolveDesktopStep, fs, swipeEp, kind, epMap, curId, totalEpisodes, setEpMap, setPanel, go, toast]);
 
-  /* 桌面端开启「上下划切集」或处于全屏时，拦截播放区滚轮/触控板纵向滚动并转为 stepDir：
-     桌面端 touch-action:none 不影响 wheel 事件，若不拦截会直接驱动 boxRef 原生纵向切剧。 */
+  /* 移动端（overflow-hidden）与桌面端开启「上下划切集」或全屏时，拦截播放区滚轮/触控板纵向滚动并转为 stepDir：
+     桌面端 touch-action:none 不影响 wheel 事件，移动端则兼容外接触控板/鼠标滚轮切剧。 */
   const stepDirRef = useRef(stepDir);
   stepDirRef.current = stepDir;
   const wheelStateRef = useRef({ acc: 0, lastAt: 0, lockedUntil: 0, lockDir: 0 });
   useEffect(() => {
-    if (!isDesktop || !active) return undefined;
+    if (!active) return undefined;
     const el = boxRef.current;
     if (!el) return undefined;
-    const intercept = fullscreen || (swipeEp && kind === "video");
+    const intercept = !isDesktop || fullscreen || (swipeEp && kind === "video");
     if (!intercept) return undefined;
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
@@ -850,6 +964,8 @@ export function useFeedViewport({
     setPortraitFit,
     onScroll,
     go,
+    dragFeed,
+    settleDrag,
     stepDir,
     canStep,
     desktopNext,

@@ -148,7 +148,7 @@ export default function Feed({
 
   const {
     idsRef, index, renderIndex, fullscreen, vpLandscape, duo, orientTransition, portraitFit, setPortraitFit,
-    onScroll, go, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
+    onScroll, go, dragFeed, settleDrag, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
     isItemAllowed, isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
@@ -330,11 +330,11 @@ export default function Feed({
 
   const {
     zoom, liveZoomRef, setZoom, holdSpeed, lockedRate, cue, unlockSpeed, lockControls,
-    scrubbing, scrubPreview, barRef, onDown, onMove, onUp, onBarDown, onBarMove, onBarUp,
+    scrubbing, scrubPreview, barRef, onDown, onMove, onUp, onBarDown, onBarMove, onBarUp, chromeSwipeProps,
   } = useFeedTouchGestures({
     videoRef, pinchRef, zoomStageRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, rate,
     rotated, fs, clean, setClean, idle, autoIdle: phase !== "visible", setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap: episodeState.setEpMap,
-    episodesLength: episodes.length, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
+    episodesLength: episodes.length, go, dragFeed, settleDrag, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
     holdEnabled: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle",
   });
   const pauseEpisodeHintVisible = !isDesktop && fs && active && kind === "video" && paused && !err && !scrubbing && !controlsLocked && episodes.length > 1;
@@ -587,16 +587,16 @@ export default function Feed({
         {/* 移动端全系 WebView（Android / HarmonyOS / iOS）均不叠加全屏 blur-3xl 封面背景，
             避免在视频解码与快速上下切滑期间额外占用 GPU 合成与离屏模糊管线。 */}
 
-        <div ref={boxRef} onScroll={onScroll}
-          className={`feed-left-stage absolute inset-y-0 left-0 no-bar ${fs || fullscreen ? "overflow-hidden" : orientTransition !== "idle" ? "overflow-y-scroll overscroll-y-contain" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}
-          style={{ right: isDesktop && panel ? "var(--desktop-dock-w, 372px)" : duoDocked ? (duo.hingeGap > 0 ? `calc(${duo.dockWidth} + ${duo.hingeGap}px)` : duo.dockWidth) : 0, bottom: duoSeated ? `calc(100% - ${duo.topStageHeight})` : 0, transition: orientTransition !== "idle" ? "none" : "right var(--duo-dock-motion, .3s cubic-bezier(.2,0,0,1)), bottom .28s cubic-bezier(.22,1,.36,1)" }}>
+        <div ref={boxRef} onScroll={onScroll} {...chromeSwipeProps}
+          className={`feed-left-stage absolute inset-y-0 left-0 no-bar ${!isDesktop || fs || fullscreen ? "overflow-hidden" : orientTransition !== "idle" ? "overflow-y-scroll overscroll-y-contain" : "overflow-y-scroll snap-y snap-mandatory overscroll-y-contain"}`}
+          style={{ right: isDesktop && panel ? "var(--desktop-dock-w, 372px)" : duoDocked ? (duo.hingeGap > 0 ? `calc(${duo.dockWidth} + ${duo.hingeGap}px)` : duo.dockWidth) : 0, bottom: duoSeated ? `calc(100% - ${duo.topStageHeight})` : 0, touchAction: isDesktop ? undefined : "pan-x", transition: orientTransition !== "idle" ? "none" : "right var(--duo-dock-motion, .3s cubic-bezier(.2,0,0,1)), bottom .28s cubic-bezier(.22,1,.36,1)" }}>
           {feedWindow.virtualized && feedWindow.start > 0 && (
             <div aria-hidden="true" style={{ height: `${feedWindow.start * 100}%` }} />
           )}
           {effectiveVideoIds.slice(feedWindow.start, feedWindow.end + 1).map((vid, offset) => {
             const i = feedWindow.start + offset;
             const isActive = i === index;
-            const sectionClass = `${(fs || fullscreen) && !isActive ? "hidden" : "relative w-full h-full"} snap-start snap-always overflow-hidden`;
+            const sectionClass = `${(fs || fullscreen) && !isActive ? "hidden" : "relative w-full h-full"} ${isDesktop ? "snap-start snap-always " : ""}overflow-hidden`;
             // Preserve snap geometry while keeping only the active item and its
             // neighbours mounted; distant cards otherwise create many idle controls.
             if (Math.abs(i - index) > 1 && Math.abs(i - renderIndex) > 1) {

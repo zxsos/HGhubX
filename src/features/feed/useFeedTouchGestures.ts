@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
 import type { PlaybackClock, VideoHandle } from "../playback";
 import type { Toast } from "../../shared/model/store";
 import {
@@ -40,6 +40,8 @@ type Args = {
   setEpMap: Dispatch<SetStateAction<Record<number, number>>>;
   episodesLength: number;
   go: (dir: number) => void;
+  dragFeed?: (dy: number) => void;
+  settleDrag?: (dir: -1 | 0 | 1) => void;
   duration: number;
   playUrl: string;
   playKey: string;
@@ -53,7 +55,7 @@ type Args = {
 export function useFeedTouchGestures({
   videoRef, pinchRef, zoomStageRef, playbackClock, isDesktop, active, controlsLocked, setControlsLocked, showHoldGuide, holdEnabled, rate,
   rotated, fs, clean, setClean, idle, autoIdle, setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap,
-  episodesLength, go, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast,
+  episodesLength, go, dragFeed, settleDrag, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast,
 }: Args) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -87,11 +89,16 @@ export function useFeedTouchGestures({
     if (gesture.current?.mode !== "scrub") scrubPreview.set(null);
   };
   const gesture = useRef<{
-    pointerId: number; x: number; y: number; clientX: number; clientY: number; startY: number; t: number; timer: number | null;
+    pointerId: number; x: number; y: number; clientX: number; clientY: number; startY: number; t: number; panAt: number; timer: number | null;
     mode: "idle" | "hold" | "scrub" | "pan"; base: number; width: number; playing: boolean;
-    revealOnly: boolean;
+    revealOnly: boolean; dragged: boolean;
     zone: GestureZone; hold: SpeedHold | null; rect: HoldRect; rotation: HoldRotation;
   } | null>(null);
+  const chromeSwipe = useRef<{
+    pointerId: number; x: number; y: number; t: number; axisAt: number;
+    axis: "none" | "vertical" | "horizontal"; dragged: boolean;
+  } | null>(null);
+  const suppressChromeClickUntil = useRef(0);
   const lastTapRef = useRef<{ timer: number; clean: boolean; idle: boolean; x: number; y: number; clientX: number; clientY: number; zone: GestureZone } | null>(null);
   const clearTap = () => {
     window.clearTimeout(lastTapRef.current?.timer);
@@ -133,7 +140,7 @@ export function useFeedTouchGestures({
     setZoomState({ s: 1, x: 0, y: 0, g: false });
     pinchRef.current = null;
     pointersRef.current.clear();
-  }, [playUrl, pinchRef]);
+  }, [playKey, pinchRef]);
 
   useEffect(() => () => {
     if (zoomRafRef.current) window.cancelAnimationFrame(zoomRafRef.current);
@@ -183,6 +190,61 @@ export function useFeedTouchGestures({
     wake();
   };
 
+  const canSwipeEpisodeInDir = (dy: number) => {
+    if (!swipeEp || kind !== "video") return false;
+    const ep = epMap[curId] || 1;
+    return dy < 0 ? (episodesLength > 1 && ep < episodesLength) : ep > 1;
+  };
+
+  const canScrollFeedForPan = (dy: number) =>
+    !isDesktop && !fs && liveZoomRef.current.s <= 1.05 && !canSwipeEpisodeInDir(dy);
+
+  /* 统一纵滑提交判定：支持常规滑动（>56px）与短距快划（>=28px 且速度 >=0.35px/ms），
+     未达阈值时平滑回弹回当前页，避免在 iOS WKWebView 出现半屏停顿。 */
+  const commitVerticalPan = (dy: number, dx: number, elapsedMs: number, dragged: boolean) => {
+    const absY = Math.abs(dy);
+    const absX = Math.abs(dx);
+    const velocity = absY / Math.max(1, elapsedMs);
+    const committed = absY > absX && (absY > 56 || (absY >= 28 && velocity >= 0.35));
+    if (!committed) {
+      if (dragged) settleDrag?.(0);
+      return false;
+    }
+    const ep = epMap[curId] || 1;
+    const total = episodesLength;
+    if (fs && kind === "video") {
+      const result = resolveFullscreenEpisodeSwipe(ep, total, dy);
+      if (result && "message" in result) {
+        /* Reuse the playback hint slot so repeated boundary swipes replace instead of stack. */
+        episodeToast(result.message, true);
+        return true;
+      }
+      if (result) {
+        const want = result.target;
+        setEpMap((m) => ({ ...m, [curId]: want }));
+        episodeToast(tr("feed.ep2", want, total ? ` / ${total}` : ""));
+        triggerHaptic("tick");
+        return true;
+      }
+    }
+    const dir: -1 | 1 = dy < 0 ? 1 : -1;
+    const want = dir === 1 ? (total > 1 && ep < total ? ep + 1 : 0) : (ep > 1 ? ep - 1 : 0);
+    if (swipeEp && kind === "video" && want) {
+      if (dragged) settleDrag?.(0);
+      setEpMap((m) => ({ ...m, [curId]: want }));
+      episodeToast(tr("feed.ep2", want, total ? ` / ${total}` : ""));
+      triggerHaptic("tick");
+      return true;
+    }
+    if (!fs || swipeEp) {
+      if (settleDrag) settleDrag(dir);
+      else go(dir);
+      return true;
+    }
+    if (dragged) settleDrag?.(0);
+    return false;
+  };
+
   /* —— 左右快进/回退，中间暂停；保持原有拖动、换集与缩放 —— */
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (isDesktop || controlsLocked || !active || showHoldGuide || document.hidden || e.button !== 0) return;
@@ -219,6 +281,7 @@ export function useFeedTouchGestures({
         scrubTarget.current = null;
         if (gesture.current.playing && activeRef.current) videoRef.current?.play();
       }
+      if (gesture.current?.dragged) settleDrag?.(0);
       if (gesture.current?.hold) stopHold();
       gesture.current = null;
       clearTap();
@@ -233,11 +296,11 @@ export function useFeedTouchGestures({
     const zone = getGestureZone(point.x, point.width);
     const pointerId = e.pointerId;
     const g = {
-      pointerId, x: point.x, y: point.y, clientX: e.clientX, clientY: e.clientY, startY: point.y, t: Date.now(), base: videoRef.current?.el()?.currentTime ?? playbackClock.getSnapshot(), width,
+      pointerId, x: point.x, y: point.y, clientX: e.clientX, clientY: e.clientY, startY: point.y, t: Date.now(), panAt: 0, base: videoRef.current?.el()?.currentTime ?? playbackClock.getSnapshot(), width,
       mode: "idle" as const,
       zone, hold: null as SpeedHold | null, rect, rotation,
       playing: videoRef.current?.el()?.paused === false,
-      revealOnly,
+      revealOnly, dragged: false,
       timer: holdEnabled ? window.setTimeout(() => {
         const cur = gesture.current;
         if (!cur || cur.pointerId !== pointerId || cur.mode !== "idle" || document.hidden) return;
@@ -313,14 +376,26 @@ export function useFeedTouchGestures({
         clearTap();
         wake();
         videoRef.current?.pause();
+      } else if (Math.abs(dy) > 14) {
+        if (g.timer) window.clearTimeout(g.timer);
+        g.mode = "pan";
+        g.panAt = Date.now();
+        clearTap();
       } else {
-        if (Math.abs(dy) > 14) {
-          if (g.timer) window.clearTimeout(g.timer);
-          g.mode = "pan";
-          clearTap();
-        }
         return;
       }
+    }
+
+    if (g.mode === "pan") {
+      const panDy = point.y - g.startY;
+      if (canScrollFeedForPan(panDy)) {
+        g.dragged = true;
+        dragFeed?.(panDy);
+      } else if (g.dragged) {
+        g.dragged = false;
+        dragFeed?.(0);
+      }
+      return;
     }
 
     if (g.mode === "scrub") {
@@ -387,38 +462,16 @@ export function useFeedTouchGestures({
       return;
     }
     /* 手机画面由指针手势独占；只有未进入长按的普通纵滑可以在松手时切集或切剧。 */
-    if (!cancelled && e && g.mode === "pan") {
-      const point = getHoldPoint(e.clientX, e.clientY, g.rect, g.rotation);
-      const dy = point.y - g.startY;
-      const dx2 = point.x - g.x;
-      if (Math.abs(dy) > 56 && Math.abs(dy) > Math.abs(dx2)) {
-        const ep = epMap[curId] || 1;
-        const total = episodesLength;
-        if (fs && kind === "video") {
-          const result = resolveFullscreenEpisodeSwipe(ep, total, dy);
-          if (result && "message" in result) {
-            /* Reuse the playback hint slot so repeated boundary swipes replace instead of stack. */
-            episodeToast(result.message, true);
-            return;
-          }
-          if (result) {
-            const want = result.target;
-            setEpMap((m) => ({ ...m, [curId]: want }));
-            episodeToast(tr("feed.ep2", want, total ? ` / ${total}` : ""));
-            triggerHaptic("tick");
-            return;
-          }
-        }
-        const dir = dy < 0 ? 1 : -1;
-        const want = dir === 1 ? (total > 1 && ep < total ? ep + 1 : 0) : (ep > 1 ? ep - 1 : 0);
-        if (swipeEp && kind === "video" && want) {
-          setEpMap((m) => ({ ...m, [curId]: want }));
-          episodeToast(tr("feed.ep2", want, total ? ` / ${total}` : ""));
-          triggerHaptic("tick");
-          return;
-        }
-        if (!fs || swipeEp) { go(dir); return; }
+    if (g.mode === "pan") {
+      if (!cancelled && e) {
+        const point = getHoldPoint(e.clientX, e.clientY, g.rect, g.rotation);
+        const dy = point.y - g.startY;
+        const dx2 = point.x - g.x;
+        commitVerticalPan(dy, dx2, Math.max(1, Date.now() - (g.panAt || g.t)), g.dragged);
+      } else if (g.dragged) {
+        settleDrag?.(0);
       }
+      return;
     }
     if (!cancelled && g.mode === "idle" && Date.now() - g.t < HOLD_DELAY_MS) {
       const first = lastTapRef.current;
@@ -445,9 +498,16 @@ export function useFeedTouchGestures({
     }
   };
 
+  const cancelChromeSwipe = () => {
+    const cur = chromeSwipe.current;
+    chromeSwipe.current = null;
+    if (cur?.dragged) settleDrag?.(0);
+  };
+
   useEffect(() => {
     const cancel = () => {
       onUp(true);
+      cancelChromeSwipe();
       resetBarScrub();
       pointersRef.current.clear();
       pinchRef.current = null;
@@ -472,7 +532,15 @@ export function useFeedTouchGestures({
     };
     // Cancel in-flight touches when their player or geometry becomes stale.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, controlsLocked, showHoldGuide, playKey, playUrl, rotated, fs]);
+  }, [active, controlsLocked, showHoldGuide, playKey, rotated, fs]);
+
+  /* playUrl 解析完成只重置长按/横拖进度，不打断用户正在进行的纵向切滑。 */
+  useEffect(() => {
+    const g = gesture.current;
+    if (!g || (g.mode !== "hold" && g.mode !== "scrub")) return;
+    onUp(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playUrl]);
 
   useEffect(() => {
     if (holdEnabled) return;
@@ -545,6 +613,72 @@ export function useFeedTouchGestures({
     scrubPreview.set(null);
   };
 
+  /* 移动端覆盖控件（标签、作者、集数、暂停钮、侧栏/底栏按钮）起手纵滑透传：
+     点按与横向滚标签保持原行为，一旦锁定纵滑则接管跟手切页并抑制尾随 click。 */
+  const onChromeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    suppressChromeClickUntil.current = 0;
+    if (isDesktop || controlsLocked || !active || showHoldGuide || fs || document.hidden || e.button !== 0 || !e.isPrimary) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || target.closest("[data-playback-surface], [data-seek-bar], input, textarea, [contenteditable='true']")) return;
+    chromeSwipe.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(), axisAt: 0, axis: "none", dragged: false };
+  };
+  const onChromeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const s = chromeSwipe.current;
+    if (!s || s.pointerId !== e.pointerId || s.axis === "horizontal") return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    if (s.axis === "none") {
+      if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) {
+        s.axis = "horizontal";
+        return;
+      }
+      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        s.axis = "vertical";
+        s.axisAt = Date.now();
+        wake();
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      } else {
+        return;
+      }
+    }
+    if (canScrollFeedForPan(dy)) {
+      s.dragged = true;
+      dragFeed?.(dy);
+    } else if (s.dragged) {
+      s.dragged = false;
+      dragFeed?.(0);
+    }
+  };
+  const onChromeUp = (e: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
+    const s = chromeSwipe.current;
+    if (!s || s.pointerId !== e.pointerId) return;
+    chromeSwipe.current = null;
+    if (s.axis !== "vertical") return;
+    suppressChromeClickUntil.current = performance.now() + 400;
+    if (cancelled) {
+      if (s.dragged) settleDrag?.(0);
+      return;
+    }
+    commitVerticalPan(e.clientY - s.y, e.clientX - s.x, Math.max(1, Date.now() - (s.axisAt || s.t)), s.dragged);
+  };
+  const onChromeClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!isDesktop && performance.now() < suppressChromeClickUntil.current) {
+      suppressChromeClickUntil.current = 0;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  const chromeSwipeProps = isDesktop
+    ? {}
+    : {
+        onPointerDown: onChromeDown,
+        onPointerMove: onChromeMove,
+        onPointerUp: (e: ReactPointerEvent<HTMLDivElement>) => onChromeUp(e, false),
+        onPointerCancel: (e: ReactPointerEvent<HTMLDivElement>) => onChromeUp(e, true),
+        onLostPointerCapture: (e: ReactPointerEvent<HTMLDivElement>) => onChromeUp(e, true),
+        onClickCapture: onChromeClickCapture,
+      };
+
   return {
     zoom,
     liveZoomRef,
@@ -560,5 +694,6 @@ export function useFeedTouchGestures({
     onBarDown,
     onBarMove,
     onBarUp,
+    chromeSwipeProps,
   };
 }
