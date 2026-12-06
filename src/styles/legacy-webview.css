@@ -12,17 +12,52 @@ body { margin:0; }
   .ios-mobile-nav .hg-glass { width:100%; max-width:440px; }
   .ios-row-card { width:150px; }
   .video-details-sheet { height:72vh; max-height:680px; }
+  .playback-settings-sheet { max-height:80vh; }
+  .shortcuts-modal { max-height:78vh; }
+  .lan-fallback { max-height:86vh; }
+  .lan-handoff-picker { max-height:76vh; }
+  .lan-handoff-banner-host { width:calc(100vw - 24px); max-width:440px; }
   .content-tag-menu { max-height:55vh; }
   .content-tag-menu[data-expanded=true] { max-height:70vh; }
+  @media(min-height:737px) { .lan-handoff-picker { max-height:560px; } }
+  @media(min-height:744px) { .shortcuts-modal { max-height:580px; } }
+  @media(min-height:775px) { .playback-settings-sheet { max-height:620px; } }
+  @media(min-height:838px) { .lan-fallback { max-height:720px; } }
+  .ios-overlay-sheet.is-landscape-drawer .ios-dialog { width:52%; max-width:380px; }
+  .ios-overlay-sheet.is-landscape-drawer .video-details-sheet,
+  .ios-overlay-sheet.is-landscape-drawer .playback-settings-sheet { height:100%; max-height:none; }
+  @media(max-height:560px),(orientation:landscape) and (max-height:680px) {
+    .video-details-sheet { height:calc(100vh - 72px); max-height:none; }
+    .playback-settings-overlay .ios-dialog,
+    .content-preference-overlay .ios-dialog { width:58vw; max-width:380px; }
+    .playback-settings-sheet,
+    .content-preference-overlay .content-tag-menu,
+    .content-preference-overlay .content-tag-menu[data-expanded=true] { height:100%; max-height:none; }
+  }
   .mobile-hold-guide-heading, .mobile-hold-guide[data-compact=true] .mobile-hold-guide-heading { top:calc(var(--native-sat,0px) + 16px); }
   .mobile-hold-guide-footer, .mobile-hold-guide[data-compact=true] .mobile-hold-guide-footer { bottom:calc(var(--native-sab,0px) + 18px + var(--hold-guide-bottom,0px)); }
   .mobile-hold-guide .mobile-hold-guide-done.ios-button { width:100%; max-width:280px; }
-  .video-details-scroll { padding-bottom:calc(var(--native-sab,0px) + 24px); }
 }
 @supports not (height:100dvh) {
   .video-details-sheet { height:72vh; max-height:680px; }
+  .playback-settings-sheet { max-height:80vh; }
+  .shortcuts-modal { max-height:78vh; }
+  .lan-fallback { max-height:86vh; }
+  .lan-handoff-picker { max-height:76vh; }
   .content-tag-menu { max-height:55vh; }
   .content-tag-menu[data-expanded=true] { max-height:70vh; }
+  @media(min-height:737px) { .lan-handoff-picker { max-height:560px; } }
+  @media(min-height:744px) { .shortcuts-modal { max-height:580px; } }
+  @media(min-height:775px) { .playback-settings-sheet { max-height:620px; } }
+  @media(min-height:838px) { .lan-fallback { max-height:720px; } }
+  .ios-overlay-sheet.is-landscape-drawer .video-details-sheet,
+  .ios-overlay-sheet.is-landscape-drawer .playback-settings-sheet { height:100%; max-height:none; }
+  @media(max-height:560px),(orientation:landscape) and (max-height:680px) {
+    .video-details-sheet { height:calc(100vh - 72px); max-height:none; }
+    .playback-settings-sheet,
+    .content-preference-overlay .content-tag-menu,
+    .content-preference-overlay .content-tag-menu[data-expanded=true] { height:100%; max-height:none; }
+  }
 }
 @supports not (aspect-ratio:1) {
   .hg-launch-mark { width:132px; height:132px; }
@@ -49,3 +84,33 @@ html[data-legacy-flex-gap] .hg-agreement-check input { margin-right:10px; }
 html[data-legacy-flex-gap] .hg-agreement-actions button + button { margin-left:10px; }
 html[data-legacy-flex-gap] .content-tags > *,
 html[data-legacy-flex-gap] .content-tag-options > * { margin-right:8px; margin-bottom:8px; }
+html[data-legacy-flex-gap] .playback-settings-list > * + * { margin-top:10px; }
+html[data-legacy-flex-gap] .ios-settings-row > * + *,
+html[data-legacy-flex-gap] .playback-setting-row > * + *,
+html[data-legacy-flex-gap] .playback-setting-fit-row > * + * { margin-left:10px; }
+html[data-legacy-flex-gap] .playback-setting-rate-row > .playback-setting-rates { margin-left:0; margin-top:8px; }
+@media(max-width:339px) {
+  html[data-legacy-flex-gap] .playback-setting-fit-row > .playback-setting-size { margin-left:0; margin-top:8px; }
+}
+html[data-legacy-flex-gap] .playback-rate-pills > * + * { margin-left:2px; }
+html[data-legacy-flex-gap] .playback-handoff-btn > * + *,
+html[data-legacy-flex-gap] .mobile-playback-dock > * + * { margin-left:8px; }
+html[data-legacy-flex-gap] .mobile-fs-controls > * + * { margin-left:6px; }
+html[data-legacy-flex-gap] .video-details-overview > * + * { margin-left:12px; }
+html[data-legacy-flex-gap] .video-details-author-link > * + * { margin-left:10px; }
+html[data-legacy-flex-gap] .lan-scroll-body > * + *,
+html[data-legacy-flex-gap] .lan-fallback-body > * + *,
+html[data-legacy-flex-gap] .lan-peer-menu-body > * + *,
+html[data-legacy-flex-gap] .lan-handoff-picker-body > * + *,
+html[data-legacy-flex-gap] .lan-sas-body > * + *,
+html[data-legacy-flex-gap] .lan-manual-form > * + * { margin-top:12px; }
+html[data-legacy-flex-gap] .lan-list-main > * + *,
+html[data-legacy-flex-gap] .lan-row > * + *,
+html[data-legacy-flex-gap] .lan-row-main > * + *,
+html[data-legacy-flex-gap] .lan-bg-row > * + *,
+html[data-legacy-flex-gap] .lan-sas-actions > * + *,
+html[data-legacy-flex-gap] .lan-handoff-banner-actions > * + * { margin-left:10px; }
+html[data-legacy-flex-gap] .lan-manual-inputs > * + * { margin-left:8px; }
+@media(max-width:520px) {
+  html[data-legacy-flex-gap] .lan-manual-inputs > * + * { margin-left:0; margin-top:8px; }
+}

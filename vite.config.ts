@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { legacyCss } from "./scripts/legacy-css";
+import { legacyCss, legacyValueFallbacks } from "./scripts/legacy-css";
 
 const host = process.env.TAURI_DEV_HOST;
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -161,35 +161,6 @@ function standardCssLayerPlugin(): Plugin {
   };
 }
 
-/**
- * Mirror `scripts/legacy-css.ts` dynamic value fallbacks (`dvh`/`dvw` and `color-mix()`)
- * for standalone CSS assets emitted outside the main stylesheet bundle.
- */
-const standaloneLegacyFallbacks: PostcssPlugin = {
-  postcssPlugin: "hghubx-standalone-legacy-values",
-  Once(root) {
-    root.walkDecls((declaration) => {
-      if (/dv[hw]\b/.test(declaration.value)) {
-        declaration.cloneBefore({ value: declaration.value.replace(/dv([hw])\b/g, "v$1") });
-      }
-      if (declaration.value.startsWith("color-mix(")) {
-        const first = /^color-mix\(in [\w-]+,\s*(var\(--[\w-]+\)|currentColor)/.exec(declaration.value);
-        const rule = declaration.parent;
-        if (first && rule?.type === "rule") {
-          const support = postcss.atRule({
-            name: "supports",
-            params: "not (color: color-mix(in srgb, red, blue))",
-          });
-          const fallback = postcss.rule({ selector: rule.selector });
-          fallback.append(declaration.clone({ value: first[1] }));
-          support.append(fallback);
-          rule.after(support);
-        }
-      }
-    });
-  },
-};
-
 const stripPadScaffold: PostcssPlugin = {
   postcssPlugin: "hghubx-strip-layer-pad-scaffold",
   Once(root) {
@@ -255,7 +226,7 @@ function iosDuoCssAssetPlugins(): Plugin[] {
         : "";
 
       const result = await postcss([
-        standaloneLegacyFallbacks,
+        legacyValueFallbacks,
         presetEnv({
           browsers: ["Chrome >= 66", "Safari >= 13"],
           stage: 2,
