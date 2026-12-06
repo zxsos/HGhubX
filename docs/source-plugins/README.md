@@ -21,7 +21,7 @@ node scripts/pack-source.mjs my-source --check
 node scripts/pack-source.mjs my-source --out-dir /tmp/hghubx-source-out
 ```
 
-开发自己的源时，先改 `manifest.json` 里的 `id`、`name`、`author` 和 `version`。源 ID 一经使用应保持不变；已有收藏与历史通过它区分不同源。入口 `source.js` 用 `module.exports` 导出同步函数，目录中路径由 `runtime.entry` 指定。插件无法直接使用 Node.js、浏览器的 `fetch` 或文件系统；访问上游应使用 [`host.fetch`](host.md#宿主接口)。
+开发自己的源时，先改 `manifest.json` 里的 `id`、`name`、`author` 和 `version`。源 ID 一经使用应保持不变；已有收藏与历史通过它区分不同源。入口 `source.js` 用 `module.exports` 导出同步或异步函数，目录中路径由 `runtime.entry` 指定。插件无法直接使用 Node.js、浏览器的 `fetch` 或文件系统；访问上游应使用 [`host.fetch`](host.md#宿主接口)。
 
 需要 JavaScript 类型提示时，把 [`index.d.ts`](../../sdk/source-plugin/v1/index.d.ts) 复制成源目录里的 `hghubx-source.d.ts`，编辑 `source.js` 时可写：
 

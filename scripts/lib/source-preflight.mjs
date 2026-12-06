@@ -207,12 +207,55 @@ function validVersion(value) {
     && !value.includes("..") && !/[\\/]/u.test(value);
 }
 
-function urls(value, field, max) {
+const INTERNAL_WEBVIEW_HOSTS = new Set(["tauri.localhost", "hg.localhost", "ipc.localhost"]);
+const RESERVED_LOCAL_SUFFIXES = ["localhost", "local", "internal", "home.arpa"];
+
+function parseWildcardOrigin(raw) {
+  if (/[\p{Cc}\s]/u.test(raw)) return null;
+  if (!/^https:\/\/\*\./i.test(raw)) return null;
+  const rest = raw.slice(10);
+  if (!rest || rest.length > 253 || rest.startsWith(".") || rest.endsWith(".") || /[^\x00-\x7f]/.test(rest)) {
+    return null;
+  }
+  const lower = rest.toLowerCase();
+  const labels = lower.split(".");
+  if (labels.length < 2) return null;
+  for (const label of labels) {
+    if (!label || label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) {
+      return null;
+    }
+  }
+  if (/^[0-9]+$/.test(labels[labels.length - 1])) return null;
+  try {
+    const parsed = new URL(`https://${lower}`);
+    if (parsed.hostname !== lower || /^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  if (INTERNAL_WEBVIEW_HOSTS.has(lower)) return null;
+  if (RESERVED_LOCAL_SUFFIXES.some((suffix) => lower === suffix || lower.endsWith(`.${suffix}`))) {
+    return null;
+  }
+  return lower;
+}
+
+function urls(value, field, max, allowWildcard = false) {
   const entries = list(value, field, max);
   entries.forEach((entry, index) => {
     const path = `${field}[${index}]`;
     const raw = string(entry, path);
     if (/\p{Cc}/u.test(raw)) fail(path, "地址不得包含控制字符");
+    if (allowWildcard && /^https:\/\/\*\./i.test(raw)) {
+      if (!parseWildcardOrigin(raw)) {
+        fail(path, "通配符地址必须为 https://*.<domain>.<tld>（至少两级域名，不含端口、路径或认证信息）");
+      }
+      return;
+    }
+    if (allowWildcard && /^http:\/\/\*\./i.test(raw)) {
+      fail(path, "必须是带主机名且不含认证信息的 HTTPS 地址");
+    }
     let url;
     try {
       url = new URL(raw);
@@ -223,7 +266,12 @@ function urls(value, field, max) {
       fail(path, "必须是带主机名且不含认证信息的 HTTPS 地址");
     }
     const host = url.hostname.replace(/\.+$/u, "").toLowerCase();
-    if (["tauri.localhost", "hg.localhost", "ipc.localhost"].includes(host)) {
+    if (host.includes("*")) {
+      fail(path, allowWildcard
+        ? "通配符地址必须为 https://*.<domain>.<tld>（至少两级域名，不含端口、路径或认证信息）"
+        : "该字段不支持通配符域名");
+    }
+    if (INTERNAL_WEBVIEW_HOSTS.has(host)) {
       fail(path, "不能使用应用内协议主机名");
     }
     // 不做 DNS、IP 路由或重定向探测；这些策略由宿主按当前模式执行。
@@ -344,10 +392,14 @@ export function validateSourcePackage(pkg) {
   }
 
   const network = manifest.network === undefined ? {} : object(manifest.network, "manifest.network");
-  const hasNetwork = ["origins", "mediaOrigins", "publishOrigins"]
-    .map((name) => urls(network[name], `manifest.network.${name}`, 16))
+  const hasNetwork = [
+    ["origins", 64, true],
+    ["mediaOrigins", 64, true],
+    ["publishOrigins", 16, false],
+  ]
+    .map(([name, max, allowWildcard]) => urls(network[name], `manifest.network.${name}`, max, allowWildcard))
     .some(Boolean);
-  urls(pkg.updateUrls, "updateUrls", 8);
+  urls(pkg.updateUrls, "updateUrls", 8, false);
 
   const caps = bools(manifest.capabilities, "manifest.capabilities", ["home", "search", "posts", "account", "lines"]);
   bools(caps.catalog, "manifest.capabilities.catalog", ["categories", "tags", "rankings", "authors"], ["topics"]);

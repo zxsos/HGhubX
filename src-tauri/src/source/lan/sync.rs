@@ -528,6 +528,9 @@ pub(crate) fn is_valid_line_for_source(store: &SourceStore, source_id: &str, raw
         return false;
     };
     pkg.manifest.network.origins.iter().any(|origin| {
+        if crate::source::manifest::is_wildcard_origin(origin) {
+            return false;
+        }
         crate::net::normalize_base(origin)
             .map(|o| o.eq_ignore_ascii_case(&norm_url))
             .unwrap_or_else(|| origin.trim_end_matches('/').eq_ignore_ascii_case(&norm_url))
@@ -712,7 +715,14 @@ pub(crate) async fn import_source_package_local(
         crate::media::clear_caches();
         let origin = store
             .active_package()
-            .and_then(|p| p.manifest.network.origins.first().cloned())
+            .and_then(|p| {
+                p.manifest
+                    .network
+                    .origins
+                    .iter()
+                    .find(|o| !crate::source::manifest::is_wildcard_origin(o))
+                    .cloned()
+            })
             .unwrap_or_default();
         crate::net::sync_base_for_source(&origin, false);
     }

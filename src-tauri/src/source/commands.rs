@@ -727,7 +727,15 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
 pub(crate) fn active_origins() -> Vec<String> {
     store_arc()
         .active_package()
-        .map(|p| p.manifest.network.origins.clone())
+        .map(|p| {
+            p.manifest
+                .network
+                .origins
+                .iter()
+                .filter(|o| !super::manifest::is_wildcard_origin(o))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -810,12 +818,22 @@ pub(crate) fn accepts_persisted_line(
         return false;
     };
     let normalize = |raw: &String| crate::net::normalize_base(raw).unwrap_or_else(|| raw.trim_end_matches('/').to_string());
-    let active_origins: Vec<String> = active.origins.iter().map(normalize).collect();
+    let active_origins: Vec<String> = active
+        .origins
+        .iter()
+        .filter(|o| !super::manifest::is_wildcard_origin(o))
+        .map(normalize)
+        .collect();
     let inactive_origins: Vec<String> = snap
         .sources
         .iter()
         .filter(|s| s.id != active.id)
-        .flat_map(|s| s.origins.iter().map(normalize))
+        .flat_map(|s| {
+            s.origins
+                .iter()
+                .filter(|o| !super::manifest::is_wildcard_origin(o))
+                .map(normalize)
+        })
         .collect();
     persisted_line_matches_source(&PersistedLineMatch {
         base,
@@ -900,6 +918,12 @@ pub(crate) fn normalize_play_info(info: &mut Value) {
         if let Some(hevc) = non_empty_str(obj.get("video_url_hevc")).cloned() {
             obj.insert("video_url".into(), hevc);
         }
+    }
+    if let Some(clean_headers) = obj
+        .remove("headers")
+        .and_then(|raw| crate::media_referer::sanitize_play_headers_json(&raw))
+    {
+        obj.insert("headers".into(), clean_headers);
     }
 }
 

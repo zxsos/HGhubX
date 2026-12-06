@@ -138,12 +138,20 @@ async fn tcp_probe(addr: Option<SocketAddr>, timeout: Duration) -> Value {
 }
 
 fn is_allowed_diag_origin(final_origin: &str, current_base: &str, allowed: &[String]) -> bool {
-    let matches_entry = |entry: &str| {
+    let matches_exact = |entry: &str| {
         url::Url::parse(entry)
             .ok()
             .is_some_and(|u| u.origin().ascii_serialization().eq_ignore_ascii_case(final_origin))
     };
-    matches_entry(current_base) || allowed.iter().any(|entry| matches_entry(entry))
+    if matches_exact(current_base) {
+        return true;
+    }
+    let Ok(final_url) = url::Url::parse(final_origin) else {
+        return false;
+    };
+    allowed
+        .iter()
+        .any(|entry| crate::source::manifest::origin_entry_matches(&final_url, entry))
 }
 
 /// HTTP 探测反映 App 实际请求路径；TCP 探测是独立 socket，不能据此覆盖 HTTP 结果。

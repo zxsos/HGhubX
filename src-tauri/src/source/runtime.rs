@@ -103,12 +103,9 @@ fn origin_string(u: &url::Url) -> String {
 }
 
 fn origin_allowed(target: &url::Url, allowed: &[String]) -> bool {
-    let target_origin = origin_string(target);
-    allowed.iter().any(|entry| {
-        url::Url::parse(entry)
-            .ok()
-            .is_some_and(|u| origin_string(&u).eq_ignore_ascii_case(&target_origin))
-    })
+    allowed
+        .iter()
+        .any(|entry| super::manifest::origin_entry_matches(target, entry))
 }
 
 fn is_forbidden_header(name: &str) -> bool {
@@ -1187,6 +1184,39 @@ const HOST_SHIM_JS: &str = r#"
 
 const INVOKE_SCRIPT_JS: &str = r#"
 (function() {
+  function encodeError(err) {
+    const msg = err && typeof err === "object" && "message" in err
+      ? String(err.message ?? "")
+      : String(err ?? "");
+    const trimmed = msg.trim();
+    const status = err && typeof err === "object" && "status" in err
+      ? Number(err.status)
+      : NaN;
+    if (trimmed === "401" || status === 401 || /^HTTP 401\b/.test(trimmed)) {
+      return JSON.stringify({ __authError: 401 });
+    }
+    if (/^HTTP \d{3}\b/.test(trimmed)) {
+      return JSON.stringify({ __httpError: trimmed });
+    }
+    if (err && typeof err === "object" && err.__isHostError) {
+      return JSON.stringify({ __hostError: trimmed });
+    }
+    if (err && typeof err === "object" && (err.code === "APP_ERROR" || err.userFacing === true) && trimmed) {
+      return JSON.stringify({ __appError: trimmed });
+    }
+    const name = err && typeof err === "object" && "name" in err && err.name && err.name !== "Error"
+      ? String(err.name) + ": "
+      : "";
+    return JSON.stringify({ __sourceError: (name + trimmed).trim() || "unknown script error" });
+  }
+  function encodeValue(val) {
+    try {
+      const json = JSON.stringify(val === undefined ? null : val);
+      return json === undefined ? "null" : json;
+    } catch (err) {
+      return encodeError(err);
+    }
+  }
   const src = globalThis.__SOURCE__;
   if (!src || typeof src !== "object") {
     throw new Error("SRC_RUNTIME: source did not export module.exports");
@@ -1212,38 +1242,39 @@ const INVOKE_SCRIPT_JS: &str = r#"
   const input = JSON.parse(inputJson);
   try {
     const out = fn.call(src, input, globalThis.host);
-    globalThis.__CALL_RESULT__ = JSON.stringify(out === undefined ? null : out);
+    if (out && (typeof out === "object" || typeof out === "function") && typeof out.then === "function") {
+      globalThis.__CALL_PENDING__ = true;
+      globalThis.__CALL_PROMISE__ = Promise.resolve(out).then(
+        function(resolved) {
+          globalThis.__CALL_RESULT__ = encodeValue(resolved);
+          globalThis.__CALL_PENDING__ = false;
+        },
+        function(err) {
+          globalThis.__CALL_RESULT__ = encodeError(err);
+          globalThis.__CALL_PENDING__ = false;
+        }
+      );
+      return;
+    }
+    globalThis.__CALL_RESULT__ = encodeValue(out);
   } catch (err) {
-    const msg = err && typeof err === "object" && "message" in err
-      ? String(err.message ?? "")
-      : String(err ?? "");
-    const trimmed = msg.trim();
-    const status = err && typeof err === "object" && "status" in err
-      ? Number(err.status)
-      : NaN;
-    if (trimmed === "401" || status === 401 || /^HTTP 401\b/.test(trimmed)) {
-      globalThis.__CALL_RESULT__ = JSON.stringify({ __authError: 401 });
-      return;
-    }
-    if (/^HTTP \d{3}\b/.test(trimmed)) {
-      globalThis.__CALL_RESULT__ = JSON.stringify({ __httpError: trimmed });
-      return;
-    }
-    if (err && typeof err === "object" && err.__isHostError) {
-      globalThis.__CALL_RESULT__ = JSON.stringify({ __hostError: trimmed });
-      return;
-    }
-    if (err && typeof err === "object" && (err.code === "APP_ERROR" || err.userFacing === true) && trimmed) {
-      globalThis.__CALL_RESULT__ = JSON.stringify({ __appError: trimmed });
-      return;
-    }
-    const name = err && typeof err === "object" && "name" in err && err.name && err.name !== "Error"
-      ? String(err.name) + ": "
-      : "";
-    globalThis.__CALL_RESULT__ = JSON.stringify({ __sourceError: (name + trimmed).trim() || "unknown script error" });
+    globalThis.__CALL_RESULT__ = encodeError(err);
   }
 })();
 "#;
+
+fn map_runtime_err(msg: String) -> String {
+    if msg.contains("interrupted") {
+        "SRC_TIMEOUT".to_string()
+    } else {
+        let first_line = msg.lines().next().unwrap_or(&msg).trim();
+        if first_line.starts_with("SRC_RUNTIME:") {
+            first_line.to_string()
+        } else {
+            format!("SRC_RUNTIME: {first_line}")
+        }
+    }
+}
 
 fn sanitize_app_error(raw: &str) -> Option<String> {
     let first_line = raw
@@ -1397,7 +1428,8 @@ async fn invoke_source_in_scope(
             pkg.manifest
                 .network
                 .origins
-                .first()
+                .iter()
+                .find(|o| !super::manifest::is_wildcard_origin(o))
                 .cloned()
                 .unwrap_or_default()
         };
@@ -1429,7 +1461,7 @@ async fn invoke_source_in_scope(
             .unwrap_or_else(|e| e.into_inner())
             .get(&bc_key);
 
-        ctx.with(|ctx| -> Result<Value, String> {
+        let initial_result: Option<String> = ctx.with(|ctx| -> Result<Option<String>, String> {
             let globals = ctx.globals();
             let bridge = Object::new(ctx.clone())
                 .map_err(|e| format!("SRC_RUNTIME: failed to create host bridge: {e}"))?;
@@ -1563,58 +1595,97 @@ async fn invoke_source_in_scope(
 
             eval_cached_module(&ctx, "invoke.js", INVOKE_SCRIPT_JS, &INVOKE_SCRIPT_BC)
                 .catch(&ctx)
-                .map_err(|e| {
-                    let msg = e.to_string();
-                    if msg.contains("interrupted") {
-                        "SRC_TIMEOUT".to_string()
-                    } else {
-                        let first_line = msg.lines().next().unwrap_or(&msg).trim();
-                        if first_line.starts_with("SRC_RUNTIME:") {
-                            first_line.to_string()
-                        } else {
-                            format!("SRC_RUNTIME: {first_line}")
+                .map_err(|e| map_runtime_err(e.to_string()))?;
+
+            if let Some(json_str) = globals
+                .get::<_, Option<String>>("__CALL_RESULT__")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?
+            {
+                return Ok(Some(json_str));
+            }
+            if globals
+                .get::<_, Option<bool>>("__CALL_PENDING__")
+                .ok()
+                .flatten()
+                == Some(true)
+            {
+                return Ok(None);
+            }
+            Err("SRC_RUNTIME: failed to read source result".to_string())
+        })?;
+
+        let result_json = match initial_result {
+            Some(json_str) => json_str,
+            None => {
+                loop {
+                    if Instant::now() >= deadline {
+                        return Err("SRC_TIMEOUT".to_string());
+                    }
+                    match rt.execute_pending_job() {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(job_err) => {
+                            let msg = job_err.0.with(|ectx| {
+                                CaughtError::from_error(&ectx, rquickjs::Error::Exception)
+                                    .to_string()
+                            });
+                            return Err(map_runtime_err(msg));
                         }
                     }
-                })?;
-
-            let result_json: String = globals
-                .get("__CALL_RESULT__")
-                .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
-
-            let parsed: Value = serde_json::from_str(&result_json)
-                .map_err(|e| format!("SRC_PARSE_JSON:{e}"))?;
-            if parsed.get("__authError").and_then(Value::as_u64) == Some(401) {
-                return Err("401".to_string());
-            }
-            if let Some(http_err) = parsed.get("__httpError").and_then(Value::as_str) {
-                return Err(http_err.to_string());
-            }
-            if let Some(host_err) = parsed.get("__hostError").and_then(Value::as_str) {
-                return Err(host_err.to_string());
-            }
-            if let Some(app_err) = parsed.get("__appError").and_then(Value::as_str) {
-                if let Some(clean) = sanitize_app_error(app_err) {
-                    return Err(clean);
                 }
-                return Err(format!("SRC_RUNTIME: {app_err}"));
+                ctx.with(|ctx| -> Result<String, String> {
+                    match ctx.globals().get::<_, Option<String>>("__CALL_RESULT__") {
+                        Ok(Some(json_str)) => Ok(json_str),
+                        Ok(None) => {
+                            if Instant::now() >= deadline {
+                                Err("SRC_TIMEOUT".to_string())
+                            } else {
+                                Err("SRC_RUNTIME: async method returned an unresolved Promise"
+                                    .to_string())
+                            }
+                        }
+                        Err(e) => Err(format!("SRC_RUNTIME: failed to read source result: {e}")),
+                    }
+                })?
             }
-            if let Some(source_err) = parsed.get("__sourceError").and_then(Value::as_str) {
-                if source_err.starts_with("SRC_PARSE")
-                    || source_err.starts_with("error.maccms")
-                    || source_err.starts_with("@@i18n:[\"error.maccms")
-                {
-                    return Err(source_err.to_string());
-                }
-                return Err(format!("SRC_RUNTIME: {source_err}"));
+        };
+
+        let parsed: Value = serde_json::from_str(&result_json)
+            .map_err(|e| format!("SRC_PARSE_JSON:{e}"))?;
+        if parsed.get("__authError").and_then(Value::as_u64) == Some(401) {
+            return Err("401".to_string());
+        }
+        if let Some(http_err) = parsed.get("__httpError").and_then(Value::as_str) {
+            return Err(http_err.to_string());
+        }
+        if let Some(host_err) = parsed.get("__hostError").and_then(Value::as_str) {
+            return Err(host_err.to_string());
+        }
+        if let Some(app_err) = parsed.get("__appError").and_then(Value::as_str) {
+            if let Some(clean) = sanitize_app_error(app_err) {
+                return Err(clean);
             }
-            if parsed.get("__unsupported").and_then(Value::as_bool) == Some(true) {
-                return Err(format!(
-                    "SRC_UNSUPPORTED:{}",
-                    parsed.get("method").and_then(Value::as_str).unwrap_or("unknown")
-                ));
+            return Err(format!("SRC_RUNTIME: {app_err}"));
+        }
+        if let Some(source_err) = parsed.get("__sourceError").and_then(Value::as_str) {
+            if source_err.contains("interrupted") && Instant::now() >= deadline {
+                return Err("SRC_TIMEOUT".to_string());
             }
-            Ok(parsed)
-        })
+            if source_err.starts_with("SRC_PARSE")
+                || source_err.starts_with("error.maccms")
+                || source_err.starts_with("@@i18n:[\"error.maccms")
+            {
+                return Err(source_err.to_string());
+            }
+            return Err(format!("SRC_RUNTIME: {source_err}"));
+        }
+        if parsed.get("__unsupported").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "SRC_UNSUPPORTED:{}",
+                parsed.get("method").and_then(Value::as_str).unwrap_or("unknown")
+            ));
+        }
+        Ok(parsed)
     })
     .await
     .map_err(|e| format!("SRC_RUNTIME: sandbox thread failed: {e}"))?

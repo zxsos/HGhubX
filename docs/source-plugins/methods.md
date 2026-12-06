@@ -10,8 +10,7 @@
 
 - 用 `module.exports = { ... }` 暴露方法。宿主以 `fn.call(source, input, host)` 调用：
   第一个参数是表格中的对象，第二个参数与脚本环境中的 `host` 相同，`this` 指向导出对象。
-- 同步返回可 JSON 序列化的结果，不返回 `Promise`、函数或循环引用。宿主不会等待异步方法，
-  未返回值会被转换成 `null`，不能当作有效的列表响应。
+- 返回可 JSON 序列化的结果，支持同步返回或返回 `Promise`（`async` 方法会在同一次调用的超时与内存限额内由宿主驱动微任务队列等待其落定，异常拒绝与同步 `throw` 共用同一套错误映射；永不落定的 `Promise` 会在微任务队列排空后明确报错）。不要返回函数或循环引用；未返回值会被转换成 `null`，不能当作有效的列表响应。
 - `init({})` 可省略，缺省由宿主视为成功。导入和更新会先加载代码并执行它；实现时返回
   `{ ok: true }`，失败用 `throw`，不要在初始化时清空旧数据。其余方法未导出时，宿主报
   「当前视频源未实现该方法」；不要为不支持的操作伪造成功。
@@ -66,9 +65,10 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
   `episodes` 的条目是 `{ ep_num, title, duration, status }`。集号用唯一的正整数并按实际选集
   顺序返回；不要为了填齐缺号伪造不存在的集。时长数值用秒。
 - `PlayInfo` 提供 `id`、`ep`、`title`、`duration`（秒，未知可填 `0`）和 `video_url`，可附
-  `video_url_hevc`。返回 `streams.main` / `streams.hevc` 也可由客户端归一化为相应地址；
+  `video_url_hevc` 与可选 `headers?: { Referer?: string; "User-Agent"?: string }`。返回 `streams.main` / `streams.hevc` 也可由客户端归一化为相应地址；
   只返回 HEVC 时宿主会用它补主地址。旧包的 `ep_num` 仍可读取，新包优先用 `ep`。
   播放地址应直接返回上游 HTTPS 媒体地址（切勿拼接本地协议前缀），并符合 [宿主媒体规则](host.md)；
+  `headers` 仅白名单放行合法 `https://` `Referer`（不含控制字符、认证信息或本机/私网主机）与单行可打印 ASCII `User-Agent`（最多 256 字节），`Cookie`、`Authorization` 与其他任意请求头都会被宿主剥离丢弃；有效头仅缓存在短生命周期有界表中供本流 `/hls`、`/seg` 代理附带，并在切换线路、代理或视频源时清空。
   声明 `capabilities.playback.mp4` 提供 MP4 等直链时，上游建议支持标准 HTTP `Range` 请求以便拖动与分段加载；
   `capabilities.playback.subtitles` 为保留字段，当前客户端暂未消费外挂字幕。
   不要把本机代理地址、凭据或内部请求写入日志。

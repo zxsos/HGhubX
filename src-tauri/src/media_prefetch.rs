@@ -158,6 +158,7 @@ fn schedule_urls(urls: Vec<String>, epoch: u64) {
 /// Background episode/feed preheat (`preheat == true`) only indexes segments
 /// so active playback lookahead is never cancelled.
 pub(crate) fn on_playlist(base_url: &str, text: &str, preheat: bool) {
+    crate::media_referer::propagate_hls_headers(base_url, text);
     let (mut warm, segments) = parse_media_playlist(base_url, text);
     if segments.is_empty() {
         return;

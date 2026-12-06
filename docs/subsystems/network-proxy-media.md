@@ -50,7 +50,7 @@
   `segment_response()`；
   直通媒体分段透传、回环流式转发与零拷贝缓存切片：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `MediaBody`、`respond_body()`、`serve_cached_body()`、`serve_segment()`、`open_stream_segment()`、`pump_stream_segment()`；
   内存缓存 O(1) LRU 淘汰：[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的 `LruCache`（双向链表槽位数组）；
-  跨源媒体 Referer 回退：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
+  跨源媒体 Referer 回退与白名单流请求头缓存：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`resolve_media_headers()`、`sanitize_play_headers()`、`register_play_info_headers()`、`propagate_redirect_headers()`、`propagate_hls_headers()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
   HLS 并发预读：[`src-tauri/src/media_prefetch.rs`](../../src-tauri/src/media_prefetch.rs) 的
   `on_playlist()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`。
 - 诊断、脱敏与错误层：[`src-tauri/src/net_diag.rs`](../../src-tauri/src/net_diag.rs) 的
@@ -103,9 +103,9 @@
    `redirect_target_with_mode()` 拒绝跨协议降级、认证信息和非法目标。
    排查兼容性时，`--no-strict` 会覆盖本次启动读取的安全模式；参数由
    [`network_policy.rs`](../../src-tauri/src/network_policy.rs) 解析，不在设置副标题里展示。
-5. 媒体下载统一走 `fetch_bytes()`：经 `media_referer::get_with_fallback()` 调用 `get_with_dns()` 取字节（在 `Content-Length` 与流式分块读取阶段均强制 64 MiB 上限，超限时立即终止且不重试，防异常大响应导致移动端 OOM），失败时按
+5. 媒体下载统一走 `fetch_bytes()`：经 `media_referer::get_with_fallback()` 调用 `get_with_dns_headers()` 取字节（在 `Content-Length` 与流式分块读取阶段均强制 64 MiB 上限，超限时立即终止且不重试，防异常大响应导致移动端 OOM），失败时按
    `media_dns::eligible()` 判断是否切换公网 DNS。默认随请求发送 `Referer: {base()}/` 以兼容需防盗链校验的站点；
-   当跨源媒体请求带 `Referer` 返回 `403` 时（含经 `/seg` 的 `media_range` 分段透传），在既有总时限内自动去掉 `Referer` 重试一次并记录 `network.referer_fallback`，重试成功则按 `(base_origin, media_host)` 记忆 600 秒（上限 64 项，满时淘汰最早过期项，在 `refresh_client()`、`media::clear_caches()` 或后续免 `Referer` 请求返回 `403` 时失效）。公网 DNS 只对 HTTPS 域名、DNS/timeout/transport
+   当插件 `playback` 返回可选 `PlayInfo.headers` 时，`normalize_play_info()` 与 `api_play` 仅白名单校验并保留合法 `https://` `Referer`（无控制字符、认证信息或本机/私网主机）与单行可打印 ASCII `User-Agent`（≤ 256 字节，丢弃 `Cookie`/`Authorization` 及一切其他头），写入按 URL 与按主机的短生命周期有界缓存（各上限 64 项、600 秒 TTL，随 `media_referer::clear()` 在切线/切源/代理变更时清空），由 `/hls`、`/seg`（含 `media_range` 分段/流式透传）自动附带并在重定向与 HLS 子清单/分片间按主机传播；当该流未声明自定义 `Referer` 且跨源媒体请求带默认 `Referer` 返回 `403` 时（含经 `/seg` 的 `media_range` 分段透传），在既有总时限内自动去掉 `Referer` 重试一次并记录 `network.referer_fallback`，重试成功则按 `(base_origin, media_host)` 记忆 600 秒（上限 64 项，满时淘汰最早过期项，在 `refresh_client()`、`media::clear_caches()` 或后续免 `Referer` 请求返回 `403` 时失效）。公网 DNS 只对 HTTPS 域名、DNS/timeout/transport
    类错误回退；403/404/503 或地址策略拒绝不回退。成功的公网 DNS 路由按 host 记住 300 秒（上限 64 项，满时淘汰最早过期项）。
 6. `media::handle()` / `media::handle_body()` 接受 `/img?u=`、`/hls?u=`、`/seg?u=`（并支持可选 `&preheat=1` 预热标记）；`media/mod.rs`、`media_range.rs`、`media_referer.rs`、`net/edge.rs` 与 `net/client.rs` 的诊断埋点均先经 `playback_log::enabled()` 短路，未开启日志时不分配 JSON 或资源哈希；开启日志时 `playback_log.rs` 复用持久化 `BufWriter<File>` 与跟踪字节偏移，在批次写入（`playback_log_write`）、开关切换、清空、导出与进程退出时刷盘，`playback_log_export_full` 读写在 `spawn_blocking` 中执行。当激活源通过 `manifest.media.imageDecrypt`
    声明解密参数且响应字节不是已知图片魔数时，`/img` 在 `IMG_FETCH_SEM`（上限 6 并发）约束下执行上游拉取并在 `spawn_blocking` 中通过 `chunks_exact_mut(16)` 就地完成 AES-128-CBC 解密并校验图片魔数；

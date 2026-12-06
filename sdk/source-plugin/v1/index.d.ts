@@ -14,8 +14,11 @@ export interface SourceManifest {
   author?: string;
   runtime: { kind: "quickjs"; entry?: string };
   network?: {
+    /** 业务 API 固定线路或受限子域通配符（https://*.example.com，至少两级域名）；最多 64 项。 */
     origins?: string[];
+    /** 媒体/CDN 域名或受限子域通配符（https://*.example.com）；最多 64 项。 */
     mediaOrigins?: string[];
+    /** 镜像发布页精确 HTTPS origin（不支持通配符）；最多 16 项。 */
     publishOrigins?: string[];
   };
   capabilities: SourceCapabilities;
@@ -273,6 +276,12 @@ export interface SourceVideoDetail {
   last_ep_at?: number;
   tracking_episodes?: Record<string, { video_id?: string | number }>;
 }
+export interface SourcePlaybackHeaders {
+  /** 仅接受合法 https:// 地址（无控制字符、认证信息或私网主机），由宿主媒体代理附带。 */
+  Referer?: string;
+  /** 仅接受单行可打印 ASCII（最多 256 字节），由宿主媒体代理附带。 */
+  "User-Agent"?: string;
+}
 export interface SourcePlayback {
   id: SourceId | string;
   ep?: number | string;
@@ -284,6 +293,8 @@ export interface SourcePlayback {
   video_url?: string;
   video_url_hevc?: string;
   streams?: { main?: string; hevc?: string; preview?: string };
+  /** 可选流媒体请求头白名单（仅允许 Referer 与 User-Agent，其余头会被宿主静默丢弃）。 */
+  headers?: SourcePlaybackHeaders;
 }
 
 export interface SourcePost {
@@ -448,7 +459,7 @@ export interface SourceAccountHistory {
   updated_at?: string;
 }
 
-export type SourceMethod<Input, Output> = (input: Input, runtime: SourceHost) => Output;
+export type SourceMethod<Input, Output> = (input: Input, runtime: SourceHost) => Output | Promise<Output>;
 type NoInput = Record<string, never>;
 type ById = { id: SourceId };
 type ByEpisode = ById & { ep: number };

@@ -485,6 +485,17 @@ pub(crate) async fn get_with_dns(
     referer: Option<&str>,
     public_dns: bool,
 ) -> Result<reqwest::Response, String> {
+    get_with_dns_headers(raw, timeout, accept, referer, None, public_dns).await
+}
+
+pub(crate) async fn get_with_dns_headers(
+    raw: &str,
+    timeout: Duration,
+    accept: Option<&str>,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+    public_dns: bool,
+) -> Result<reqwest::Response, String> {
     tokio::time::timeout(timeout, async {
         let policy_error = |phase: &str, error: String| {
             if crate::playback_log::enabled() {
@@ -505,6 +516,9 @@ pub(crate) async fn get_with_dns(
             }
             if let Some(value) = referer {
                 request = request.header("Referer", value);
+            }
+            if let Some(value) = user_agent {
+                request = request.header(reqwest::header::USER_AGENT, value);
             }
             let response = request.send().await.map_err(|e| err_text(&e))?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {

@@ -374,6 +374,7 @@ async fn send_upstream_attempt(
     raw: &str,
     range_header: Option<&str>,
     referer: Option<&str>,
+    user_agent: Option<&str>,
     public_dns: bool,
     timeouts: (Duration, Duration),
 ) -> Result<reqwest::Response, RangeError> {
@@ -399,6 +400,9 @@ async fn send_upstream_attempt(
             }
             if let Some(value) = referer {
                 request = request.header(reqwest::header::REFERER, value);
+            }
+            if let Some(value) = user_agent {
+                request = request.header(reqwest::header::USER_AGENT, value);
             }
             let response = request.send().await.map_err(|e| {
                 let text = err_text(&e);
@@ -434,6 +438,7 @@ async fn send_range_attempt(
     raw: &str,
     range_header: &str,
     referer: Option<&str>,
+    user_agent: Option<&str>,
     public_dns: bool,
     timeout: Duration,
 ) -> Result<reqwest::Response, RangeError> {
@@ -442,6 +447,7 @@ async fn send_range_attempt(
         raw,
         Some(range_header),
         referer,
+        user_agent,
         public_dns,
         (timeout, timeout),
     )
@@ -462,21 +468,25 @@ async fn fetch_range_once(
     let attempt_timeout = remaining.min(Duration::from_secs(11));
     let base_origin = base();
     let initial_target = url::Url::parse(url).ok();
-    let referer = crate::media_referer::initial_referer(&base_origin, initial_target.as_ref());
+    let resolved =
+        crate::media_referer::resolve_media_headers(&base_origin, url, initial_target.as_ref());
     let mut resp = send_range_attempt(
         url,
         &req_range.header,
-        referer.as_deref(),
+        resolved.referer.as_deref(),
+        resolved.user_agent.as_deref(),
         public_dns,
         attempt_timeout,
     )
     .await?;
-    if crate::media_referer::can_retry_without_referer(
-        &base_origin,
-        Some(resp.url()),
-        referer.is_some(),
-        resp.status().as_u16(),
-    ) {
+    if !resolved.custom_referer
+        && crate::media_referer::can_retry_without_referer(
+            &base_origin,
+            Some(resp.url()),
+            resolved.referer.is_some(),
+            resp.status().as_u16(),
+        )
+    {
         if crate::playback_log::enabled() {
             crate::playback_log::record(
                 "network.referer_fallback",
@@ -486,18 +496,29 @@ async fn fetch_range_once(
         let retry_remaining = deadline.saturating_duration_since(Instant::now());
         if retry_remaining >= Duration::from_secs(2) {
             let retry_timeout = retry_remaining.min(Duration::from_secs(11));
-            let retry_resp =
-                send_range_attempt(url, &req_range.header, None, public_dns, retry_timeout).await?;
+            let retry_resp = send_range_attempt(
+                url,
+                &req_range.header,
+                None,
+                resolved.user_agent.as_deref(),
+                public_dns,
+                retry_timeout,
+            )
+            .await?;
             if retry_resp.status().is_success() {
                 crate::media_referer::remember_no_referer(&base_origin, initial_target.as_ref());
                 crate::media_referer::remember_no_referer(&base_origin, Some(retry_resp.url()));
             }
             resp = retry_resp;
         }
-    } else if referer.is_none() && resp.status().as_u16() == 403 {
+    } else if !resolved.custom_referer
+        && resolved.referer.is_none()
+        && resp.status().as_u16() == 403
+    {
         crate::media_referer::forget_no_referer(&base_origin, initial_target.as_ref());
         crate::media_referer::forget_no_referer(&base_origin, Some(resp.url()));
     }
+    crate::media_referer::propagate_redirect_headers(url, initial_target.as_ref(), resp.url());
     let status = resp.status().as_u16();
     let ctype = resp
         .headers()
@@ -985,22 +1006,26 @@ async fn open_stream_once(
     let range_header = req_range.map(|r| r.header.as_str());
     let base_origin = base();
     let initial_target = url::Url::parse(url).ok();
-    let referer = crate::media_referer::initial_referer(&base_origin, initial_target.as_ref());
+    let resolved =
+        crate::media_referer::resolve_media_headers(&base_origin, url, initial_target.as_ref());
     let mut resp = send_upstream_attempt(
         method.clone(),
         url,
         range_header,
-        referer.as_deref(),
+        resolved.referer.as_deref(),
+        resolved.user_agent.as_deref(),
         public_dns,
         (attempt_timeout, body_timeout),
     )
     .await?;
-    if crate::media_referer::can_retry_without_referer(
-        &base_origin,
-        Some(resp.url()),
-        referer.is_some(),
-        resp.status().as_u16(),
-    ) {
+    if !resolved.custom_referer
+        && crate::media_referer::can_retry_without_referer(
+            &base_origin,
+            Some(resp.url()),
+            resolved.referer.is_some(),
+            resp.status().as_u16(),
+        )
+    {
         if crate::playback_log::enabled() {
             crate::playback_log::record(
                 "network.referer_fallback",
@@ -1020,6 +1045,7 @@ async fn open_stream_once(
                 url,
                 range_header,
                 None,
+                resolved.user_agent.as_deref(),
                 public_dns,
                 (retry_timeout, retry_body),
             )
@@ -1030,10 +1056,14 @@ async fn open_stream_once(
             }
             resp = retry_resp;
         }
-    } else if referer.is_none() && resp.status().as_u16() == 403 {
+    } else if !resolved.custom_referer
+        && resolved.referer.is_none()
+        && resp.status().as_u16() == 403
+    {
         crate::media_referer::forget_no_referer(&base_origin, initial_target.as_ref());
         crate::media_referer::forget_no_referer(&base_origin, Some(resp.url()));
     }
+    crate::media_referer::propagate_redirect_headers(url, initial_target.as_ref(), resp.url());
 
     let status = resp.status().as_u16();
     let ctype = resp

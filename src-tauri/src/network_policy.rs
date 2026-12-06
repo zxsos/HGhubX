@@ -146,6 +146,9 @@ pub fn parse_target_with_mode(raw: &str, strict: bool) -> Result<Url, String> {
         Host::Ipv6(ip) if strict => check_ip(ip.into())?,
         Host::Ipv4(_) | Host::Ipv6(_) => {}
         Host::Domain(name) => {
+            if name.contains('*') {
+                return Err(crate::i18n_err::key("error.targetUrlInvalid"));
+            }
             if is_internal_webview_host(name) {
                 return Err("SEC_POLICY_INTERNAL_HOST".into());
             }

@@ -20,7 +20,8 @@ pub const MAX_SHARE_BUNDLE_SOURCES: usize = 64;
 pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = MAX_IMPORT_PAYLOAD_BYTES;
 pub const MAX_PACKAGE_JSON_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CODE_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_ORIGINS: usize = 16;
+pub const MAX_ORIGINS: usize = 64;
+pub const MAX_PUBLISH_ORIGINS: usize = 16;
 pub const MAX_UPDATE_URLS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -908,7 +909,101 @@ pub fn validate_account_config(account: &SourceAccountConfig) -> Result<(), Stri
     Ok(())
 }
 
-fn validate_origin_list(label: &str, list: &[String], max: usize) -> Result<(), String> {
+/// Parses a strict HTTPS wildcard origin pattern (`https://*.example.com`) and returns the
+/// normalized lowercase base domain (`example.com`).
+///
+/// Rejects non-HTTPS schemes, ports, paths, queries, fragments, userinfo, nested wildcards,
+/// single-label TLDs (`https://*.com`), IP literals, internal webview hosts, and local suffixes.
+pub(crate) fn parse_wildcard_origin(raw: &str) -> Option<String> {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let rest = raw
+        .get(..10)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("https://*."))
+        .map(|_| &raw[10..])?;
+    if rest.is_empty()
+        || rest.len() > 253
+        || rest.starts_with('.')
+        || rest.ends_with('.')
+        || !rest.is_ascii()
+    {
+        return None;
+    }
+    let lower = rest.to_ascii_lowercase();
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        let bytes = label.as_bytes();
+        if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+            || !bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            return None;
+        }
+    }
+    if labels
+        .last()
+        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    if lower.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let parsed = url::Url::parse(&format!("https://{lower}")).ok()?;
+    if !matches!(parsed.host(), Some(url::Host::Domain(host)) if host == lower.as_str()) {
+        return None;
+    }
+    if crate::network_policy::is_internal_webview_host(&lower) {
+        return None;
+    }
+    if ["localhost", "local", "internal", "home.arpa"]
+        .iter()
+        .any(|suffix| lower == *suffix || lower.ends_with(&format!(".{suffix}")))
+    {
+        return None;
+    }
+    Some(lower)
+}
+
+pub(crate) fn is_wildcard_origin(raw: &str) -> bool {
+    parse_wildcard_origin(raw).is_some()
+}
+
+pub(crate) fn origin_entry_matches(target: &url::Url, entry: &str) -> bool {
+    if let Some(base_domain) = parse_wildcard_origin(entry) {
+        if target.scheme() != "https" || target.port().is_some() {
+            return false;
+        }
+        let Some(url::Host::Domain(raw_host)) = target.host() else {
+            return false;
+        };
+        let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+        let suffix_len = base_domain.len() + 1;
+        return host.len() > suffix_len
+            && host.ends_with(&base_domain)
+            && host.as_bytes()[host.len() - suffix_len] == b'.'
+            && !host.starts_with('.')
+            && !host[..host.len() - suffix_len].ends_with('.');
+    }
+    let target_origin = target.origin().ascii_serialization();
+    url::Url::parse(entry)
+        .ok()
+        .is_some_and(|u| u.origin().ascii_serialization().eq_ignore_ascii_case(&target_origin))
+}
+
+fn validate_origin_list(
+    label: &str,
+    list: &[String],
+    max: usize,
+    allow_wildcard: bool,
+) -> Result<(), String> {
     if list.len() > max {
         return Err(crate::i18n_err::fmt2(
             "error.sourceFieldCountExceeded",
@@ -917,6 +1012,34 @@ fn validate_origin_list(label: &str, list: &[String], max: usize) -> Result<(), 
         ));
     }
     for raw in list {
+        if allow_wildcard
+            && raw
+                .get(..10)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://*."))
+        {
+            let Some(base) = parse_wildcard_origin(raw) else {
+                return Err(crate::i18n_err::fmt3(
+                    "error.sourceFieldInvalidUrl",
+                    label,
+                    raw,
+                    crate::i18n_err::key("error.targetUrlInvalid"),
+                ));
+            };
+            crate::network_policy::parse_target_with_mode(&format!("https://{base}"), true)
+                .map_err(|e| crate::i18n_err::fmt3("error.sourceFieldInvalidUrl", label, raw, e))?;
+            continue;
+        }
+        if allow_wildcard
+            && raw
+                .get(..9)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://*."))
+        {
+            return Err(crate::i18n_err::fmt2(
+                "error.sourceFieldHttpsOnly",
+                label,
+                raw,
+            ));
+        }
         let parsed = crate::network_policy::parse_target(raw)
             .map_err(|e| crate::i18n_err::fmt3("error.sourceFieldInvalidUrl", label, raw, e))?;
         if parsed.scheme() != "https" {
@@ -981,10 +1104,10 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     if pkg.code.len() > MAX_CODE_BYTES {
         return Err(crate::i18n_err::key("error.sourceCodeSizeExceeded"));
     }
-    validate_origin_list("network.origins", &pkg.manifest.network.origins, MAX_ORIGINS)?;
-    validate_origin_list("network.mediaOrigins", &pkg.manifest.network.media_origins, MAX_ORIGINS)?;
-    validate_origin_list("network.publishOrigins", &pkg.manifest.network.publish_origins, MAX_ORIGINS)?;
-    validate_origin_list("updateUrls", &pkg.update_urls, MAX_UPDATE_URLS)?;
+    validate_origin_list("network.origins", &pkg.manifest.network.origins, MAX_ORIGINS, true)?;
+    validate_origin_list("network.mediaOrigins", &pkg.manifest.network.media_origins, MAX_ORIGINS, true)?;
+    validate_origin_list("network.publishOrigins", &pkg.manifest.network.publish_origins, MAX_PUBLISH_ORIGINS, false)?;
+    validate_origin_list("updateUrls", &pkg.update_urls, MAX_UPDATE_URLS, false)?;
     if let Some(dec) = pkg.manifest.media.as_ref().and_then(|m| m.image_decrypt.as_ref()) {
         parse_image_decrypt_bytes(dec)?;
     }
