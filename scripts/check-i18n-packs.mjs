@@ -369,7 +369,8 @@ export function validatePackBuffer({
   if (isNewPack && coverage < MIN_NEW_PACK_COVERAGE) {
     errors.push(`新语言包覆盖率 ${coverage}%（${translatedKeys}/${totalKeys}）低于最低门槛 ${MIN_NEW_PACK_COVERAGE}%`);
   } else if (missingCount > 0) {
-    warnings.push(`缺失 ${missingCount} 条源文案（当前覆盖率 ${coverage}%，运行期自动回退简体中文）`);
+    const fallbackLabel = data.locale.split("-")[0]?.toLowerCase() === "zh" ? "简体中文" : "英语";
+    warnings.push(`缺失 ${missingCount} 条源文案（当前覆盖率 ${coverage}%，运行期自动回退${fallbackLabel}）`);
   }
 
   // Soft formatting / sort advisory (non-blocking for web-UI contributors).

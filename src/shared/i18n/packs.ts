@@ -7,6 +7,7 @@ import type {
 } from "../api/api";
 
 export const DEFAULT_LOCALE = "zh-CN";
+export const DEFAULT_FALLBACK_LOCALE = "en";
 export const BUILTIN_LOCALE = "zh-CN";
 export const BUILTIN_LOCALES = ["zh-CN", "zh-TW", "en"] as const;
 
@@ -389,6 +390,27 @@ export function resolveLocaleMeta(
     dir: "ltr",
     builtin: false,
   };
+}
+
+export function isChineseLocale(locale: Locale): boolean {
+  return locale.split("-")[0]?.toLowerCase() === "zh";
+}
+
+/**
+ * Pick the default built-in fallback locale for missing translations.
+ * - Chinese variants (`zh-*`) fall back within Chinese (`familyFallback` -> `zh-CN` canonical base).
+ * - `en` and locales whose `familyFallback` is already `en` (e.g. `en-GB`) skip the duplicate layer.
+ * - All other locales (e.g. `th`, `ja`, `ko`, `fr`, `fr-CA`) fall back to built-in `en` before `zh-CN`.
+ */
+export function pickDefaultFallbackCode(
+  locale: Locale,
+  familyFallbackCode: string | null,
+): BuiltinLocale | null {
+  if (isChineseLocale(locale)) return null;
+  if (locale === DEFAULT_FALLBACK_LOCALE || familyFallbackCode === DEFAULT_FALLBACK_LOCALE) {
+    return null;
+  }
+  return DEFAULT_FALLBACK_LOCALE;
 }
 
 /** Pick the best same-language-family installed fallback (e.g. zh-HK -> zh-TW, en-GB -> en). */

@@ -16,6 +16,7 @@ import {
   BUILTIN_META,
   BUILTIN_METAS,
   BUILTIN_META_MAP,
+  DEFAULT_FALLBACK_LOCALE,
   DEFAULT_LOCALE,
   N_,
   buildInstalledList,
@@ -34,6 +35,7 @@ import {
   loadBuiltinDictionary,
   metaFromInstalledPack,
   metaFromLoadedPack,
+  pickDefaultFallbackCode,
   pickFamilyFallbackCode,
   resolveLocaleMeta,
   toNullProtoDict,
@@ -51,6 +53,7 @@ export {
   BUILTIN_LOCALE,
   BUILTIN_LOCALES,
   BUILTIN_METAS,
+  DEFAULT_FALLBACK_LOCALE,
   DEFAULT_LOCALE,
   N_,
   compareByEnglishName,
@@ -76,6 +79,7 @@ let current: Locale = DEFAULT_LOCALE;
 let activeMeta: LocaleMeta = BUILTIN_META;
 let dictionary: Dictionary | null = null;
 let familyFallback: Dictionary | null = null;
+let defaultFallback: Dictionary | null = null;
 let installed: LocaleMeta[] = [...BUILTIN_METAS];
 let registry: I18nRegistrySnapshot | null = null;
 let registryStatus: LocaleCatalogState["registryStatus"] = "idle";
@@ -203,18 +207,30 @@ function ensureProgressListener(): void {
   });
 }
 
-async function loadFamilyFallback(locale: Locale, list: readonly LocaleMeta[]): Promise<Dictionary | null> {
-  const fallbackCode = pickFamilyFallbackCode(locale, list);
-  if (!fallbackCode) return null;
+async function loadFallbackByCode(code: string | null): Promise<Dictionary | null> {
+  if (!code) return null;
   try {
-    if (isBuiltinLocale(fallbackCode)) {
-      return await loadBuiltinDictionary(fallbackCode);
+    if (isBuiltinLocale(code)) {
+      return await loadBuiltinDictionary(code);
     }
-    const pack = await api.i18nReadPack(fallbackCode);
+    const pack = await api.i18nReadPack(code);
     return toNullProtoDict(pack.messages);
   } catch {
     return null;
   }
+}
+
+async function loadFallbacks(
+  locale: Locale,
+  list: readonly LocaleMeta[],
+): Promise<{ family: Dictionary | null; defaultFallback: Dictionary | null }> {
+  const familyCode = pickFamilyFallbackCode(locale, list);
+  const defaultCode = pickDefaultFallbackCode(locale, familyCode);
+  const [family, fallback] = await Promise.all([
+    loadFallbackByCode(familyCode),
+    loadFallbackByCode(defaultCode),
+  ]);
+  return { family, defaultFallback: fallback };
 }
 
 async function loadDevPreviewPack(previewLocale: string): Promise<I18nLoadedPack | null> {
@@ -268,9 +284,14 @@ function fill(text: string, params: Param[]): string {
   });
 }
 
-/** 翻译一条语义 Key 文案；`{0}`、`{1}` 是按顺序传入的参数。未收录的文案依次回退同语族词典与简体中文模板。 */
+/** 翻译一条语义 Key 文案；`{0}`、`{1}` 是按顺序传入的参数。未收录的文案依次回退同语族词典、默认英语词典（中文变体除外）与简体中文基准模板。 */
 export function tr<K extends MessageKey>(key: K, ...params: Param[]): string {
-  const translated = dictionary?.[key] || familyFallback?.[key] || BASE_MESSAGES[key] || key;
+  const translated =
+    dictionary?.[key] ||
+    familyFallback?.[key] ||
+    defaultFallback?.[key] ||
+    BASE_MESSAGES[key] ||
+    key;
   return fill(translated, params);
 }
 
@@ -386,7 +407,7 @@ async function applyLoadedPack(
   gen: number,
   persist: boolean,
 ): Promise<boolean> {
-  const nextFallback = await loadFamilyFallback(loaded.locale, installed);
+  const nextFallbacks = await loadFallbacks(loaded.locale, installed);
   if (gen !== switchGeneration) return false;
   const meta = metaFromLoadedPack(loaded, installed, registry);
   if (!installed.some((m) => m.code === meta.code)) {
@@ -396,7 +417,8 @@ async function applyLoadedPack(
   current = loaded.locale;
   activeMeta = meta;
   dictionary = toNullProtoDict(loaded.messages);
-  familyFallback = nextFallback;
+  familyFallback = nextFallbacks.family;
+  defaultFallback = nextFallbacks.defaultFallback;
   missingSavedLocale = null;
   autoRecovering = false;
   applyDocument();
@@ -436,6 +458,7 @@ export async function initLocale(locale?: Locale): Promise<void> {
     activeMeta = BUILTIN_META;
     dictionary = null;
     familyFallback = null;
+    defaultFallback = null;
     missingSavedLocale = null;
     autoRecovering = false;
     applyDocument();
@@ -458,6 +481,7 @@ export async function initLocale(locale?: Locale): Promise<void> {
       activeMeta = BUILTIN_META_MAP[target];
       dictionary = dict;
       familyFallback = null;
+      defaultFallback = null;
       missingSavedLocale = null;
       autoRecovering = false;
       applyDocument();
@@ -469,6 +493,7 @@ export async function initLocale(locale?: Locale): Promise<void> {
       activeMeta = BUILTIN_META;
       dictionary = null;
       familyFallback = null;
+      defaultFallback = null;
       missingSavedLocale = null;
       autoRecovering = false;
       applyDocument();
@@ -501,6 +526,7 @@ export async function initLocale(locale?: Locale): Promise<void> {
   activeMeta = BUILTIN_META;
   dictionary = null;
   familyFallback = null;
+  defaultFallback = null;
   missingSavedLocale = target;
 
   if (hasAcceptedAgreement()) {
@@ -527,6 +553,7 @@ export async function setLocale(locale: Locale): Promise<void> {
     activeMeta = BUILTIN_META;
     dictionary = null;
     familyFallback = null;
+    defaultFallback = null;
     missingSavedLocale = null;
     autoRecovering = false;
     applyDocument();
@@ -554,6 +581,7 @@ export async function setLocale(locale: Locale): Promise<void> {
     activeMeta = BUILTIN_META_MAP[locale];
     dictionary = dict;
     familyFallback = null;
+    defaultFallback = null;
     missingSavedLocale = null;
     autoRecovering = false;
     applyDocument();
@@ -768,6 +796,7 @@ export async function removeLocalePack(locale: string): Promise<void> {
     activeMeta = BUILTIN_META;
     dictionary = null;
     familyFallback = null;
+    defaultFallback = null;
     applyDocument();
     emit();
     return;
@@ -775,8 +804,11 @@ export async function removeLocalePack(locale: string): Promise<void> {
 
   if (!isBuiltinLocale(current)) {
     const gen = switchGeneration;
-    const nextFallback = await loadFamilyFallback(current, installed);
-    if (gen === switchGeneration) familyFallback = nextFallback;
+    const nextFallbacks = await loadFallbacks(current, installed);
+    if (gen === switchGeneration) {
+      familyFallback = nextFallbacks.family;
+      defaultFallback = nextFallbacks.defaultFallback;
+    }
   }
   emit();
 }

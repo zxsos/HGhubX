@@ -38,7 +38,7 @@ HGhubX uses a **semantic-key reference + unified canonical template** architectu
    - Placeholder sets (`{0}`, `{1}`, …) must match the canonical `zh-CN.json` base string exactly.
    - Do not introduce URLs, domains, HTML/script snippets, or control/BiDi spoofing characters absent from the canonical base string.
    - Strings mentioning `HGhubX` or `PolyForm Noncommercial 1.0.0` must preserve those identifiers verbatim.
-   - New packs require at least `30%` coverage; untranslated keys should simply be omitted (the app falls back to the `zh-CN` template automatically). Unknown keys not present in `zh-CN.json` / `src/` are rejected.
+   - New packs require at least `30%` coverage; untranslated keys should simply be omitted (non-Chinese packs fall back to English automatically; Chinese variants fall back to Simplified Chinese). Unknown keys not present in `zh-CN.json` / `src/` are rejected.
    - `name` must be an ASCII English language name starting with a Latin letter (e.g. `Chinese (Traditional)`, `Japanese`, `Thai`) for cross-language identification and A–Z sorting.
    - `dir` currently accepts `"ltr"` only.
 

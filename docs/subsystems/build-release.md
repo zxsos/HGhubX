@@ -158,7 +158,7 @@ workflow。它不负责产品功能；发布是维护者/CI 的动作，agent �
 ### 官方语言包发布与 Ed25519 签名配置
 
 - **滚动预发布通道（`i18n-packs`）**：[`i18n-packs-publish.yml`](../../.github/workflows/i18n-packs-publish.yml) 在 `environment: i18n-packs-publish` 下维护独立的滚动预发布 GitHub Release `i18n-packs`（`--prerelease --latest=false`，不抢占标准版 `Latest` 徽章，也被 `telegram-release.yml` 非预发布 `v*`/`tv-v*` 守卫排除）。首次创建后永不强推或移动 `i18n-packs` Git tag；每次变更严格**先上传不可变内容寻址包 `<locale>.<sha8>.json`**（与 Git 内 `i18n/packs/<locale>.json` 字节 1:1 一致），再原子覆盖 `registry.json`（及可选 `registry.json.sig`）、`template.json` 与 `SHA256SUMS.txt`；被替换的旧哈希资产保留至少 24 小时后按 TTL 自动清理，客户端遇 404 时会自动强刷一次目录并重试。
-- **官方包缺词门禁策略（发版仅告警）**：[`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs) 校验源码 `tr()`/`N_()` 键提取与官方包 `i18n/packs/{zh-TW,en}.json` 的语法和占位符等价性；官方包缺失词条仅输出非阻断告警提示（发版仅告警），运行期缺失词条自动平滑回退至内置简体中文源键，而占位符失配、重复键、Schema 非法或安全扫描违规仍强制阻断。
+- **官方包缺词门禁策略（发版仅告警）**：[`scripts/check-i18n.mjs`](../../scripts/check-i18n.mjs) 校验源码 `tr()`/`N_()` 键提取与官方包 `i18n/packs/{zh-TW,en}.json` 的语法和占位符等价性；官方包缺失词条仅输出非阻断告警提示（发版仅告警），运行期缺失词条自动平滑回退（非中文语言包默认回退内置英语 `en`，中文变体回退简体中文基准模板），而占位符失配、重复键、Schema 非法或安全扫描违规仍强制阻断。
 - **维护者启用 Ed25519 签名步骤**：
   1. 在本地执行 `node scripts/build-i18n-registry.mjs --keygen` 生成专用 Ed25519 密钥对（默认 `keyId` 为 `k1`，可通过仓库变量 `I18N_PACKS_SIGNING_KEY_ID` 轮换）；
   2. 将输出的公钥元组 `("k1", "<base64url-32-byte-public-key>")` 提交至 [`src-tauri/src/i18n_packs/verify.rs`](../../src-tauri/src/i18n_packs/verify.rs) 的 `TRUSTED_KEYS`；

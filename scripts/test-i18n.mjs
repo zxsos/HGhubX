@@ -159,7 +159,7 @@ try {
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   await ensureLangOpen();
 
-  // 5. Community pack (ja) still downloads, applies, and removes cleanly back to zh-CN
+  // 5. Community pack (ja) downloads, falls back missing keys to English, applies, and removes cleanly back to zh-CN
   const jaBtn = page.locator('[data-locale="ja"][data-locale-state="downloadable"]');
   await jaBtn.waitFor();
   await jaBtn.click();
@@ -169,9 +169,9 @@ try {
   await page.locator('[data-locale="ja"][data-locale-state="installed"]').waitFor();
 
   await page.locator('[data-locale-remove="ja"]').click();
-  const removeDialog = page.getByRole("dialog", { name: "移除语言包" });
+  const removeDialog = page.getByRole("dialog", { name: "Remove Language Pack" });
   await removeDialog.waitFor();
-  await removeDialog.getByRole("button", { name: "移除", exact: true }).click();
+  await removeDialog.getByRole("button", { name: "Remove", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), "zh-CN");
