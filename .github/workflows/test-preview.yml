@@ -469,7 +469,13 @@ jobs:
             esac
           done
           chmod +x src-tauri/target/universal-apple-darwin/release/hghubx
-          pnpm tauri bundle --target universal-apple-darwin
+          tiffutil -cathidpicheck \
+            src-tauri/icons/dmg-background.png \
+            src-tauri/icons/dmg-background@2x.png \
+            -out src-tauri/target/dmg-background.tiff
+          TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri bundle \
+            --target universal-apple-darwin \
+            --config '{"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
       - name: 收集产物
         shell: bash
         run: |
