@@ -16,6 +16,7 @@
 | 上游线路 | [upstream-lines.md](upstream-lines.md) | 源插件线路清单、镜像发现委托、自定义线路、探测与持久化 |
 | 网络、代理与媒体 | [network-proxy-media.md](network-proxy-media.md) | 客户端缓存、系统代理、DNS、重定向、媒体解密与代理 |
 | 平台壳 | [platform-shells.md](platform-shells.md) | iOS、macOS、Linux、Windows、Android、Android TV、HarmonyOS 的 `cfg` 与本地传输 |
+| 视口与多形态布局 | [viewport-layout.md](viewport-layout.md) | 屏幕长宽比分档、尺寸分级、跨端折叠姿态分栏、自适应 `<Sheet>` 与自动全屏守卫 |
 | 存储与偏好 | [storage-and-preferences.md](storage-and-preferences.md) | `hghubx_*`、旧键迁移、账号/会话作用域、清缓存 |
 | 构建与发布 | [build-release.md](build-release.md) | pnpm/Tauri 构建、CI、版本同步、桌面/移动/HarmonyOS/TV 产物、桌面更新签名与测试预览 |
 

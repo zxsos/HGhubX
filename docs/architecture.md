@@ -35,10 +35,10 @@ src/
 │   ├── storage/             存储键迁移、使用协议版本与接受记录
 │   ├── i18n/                界面多语言运行时（语义键 MessageKey + 统一 zh-CN 模板，内置简/繁/英，按需下载社区包）
 │   ├── diagnostics/         播放、布局和网络诊断
-│   ├── lib/                 HTML 处理、剪贴板、返回处理、工具函数
+│   ├── lib/                 HTML 处理、剪贴板、返回处理、视口分档与姿态引擎（viewportLayout.ts / iosDuo.ts）及工具函数
 │   └── ui/                  跨功能控件、卡片、图标、快捷语言浮岛与 iOS 风格基础控件
 ├── index.css                全局样式入口
-└── styles/                  共用及功能样式
+└── styles/                  共用及功能样式（含声明式视口与弹层样式 viewport-layout.css、按需折叠姿态样式 ios-duo.css 与旧内核回退 legacy-webview.css）
 
 i18n/                        仓库顶层统一文案模板与官方/社区语言包目录（单一事实来源）
 ├── README.md                译者语言包贡献指南（简体中文）
@@ -48,7 +48,7 @@ i18n/                        仓库顶层统一文案模板与官方/社区语�
 
 页面与专属组件在同一功能目录，例如设置页与线路选择器放在 `features/settings/`，
 Feed 与评论、选集、详情面板放在 `features/feed/`。跨功能使用的卡片、标签屏蔽菜单和
-使用协议内容放在 `shared/ui/`。全局样式入口 `index.css` 与 `styles/` 保留固定位置和已有导入次序；
+使用协议内容放在 `shared/ui/`。全局样式入口 `index.css`（在 `@layer components` 内依次导入 [`ios.css`](../src/styles/ios.css) 与 [`viewport-layout.css`](../src/styles/viewport-layout.css)）与 `styles/` 保留固定位置和已有导入次序，移动端折叠姿态样式 [`ios-duo.css`](../src/styles/ios-duo.css) 仅在标准版移动端按需加载（见 [视口与多形态布局](subsystems/viewport-layout.md)）；
 `features/settings/`（如 `release-notes.css`、`source-checkbox.css`、`tv-qr-sync.css`）与 `tv/` 下的少量局部样式随组件就近放置。
 
 ## 依赖与复用
