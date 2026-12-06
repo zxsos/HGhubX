@@ -1117,14 +1117,17 @@ class MainActivity : TauriActivity() {
     ++backRequest
     super.onPause()
     // WryActivity.onPause() calls mWebView.onPause(), which suspends WebView media playback.
-    // Keep WebView resumed while in native PiP or when opt-in background playback is active,
-    // so video frames render smoothly in PiP and background audio continues uninterrupted.
+    // Keep WebView resumed while in native PiP, while auto-PiP is armed for a gesture/home
+    // transition (so <video> does not pause and flip setAutoEnterEnabled(false) mid-swipe;
+    // onStop() pauses WebView if the activity leaves without entering PiP), or when opt-in
+    // background playback is active.
     val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
-    if ((inPip || backgroundPlayActive) && !isFinishing && !isDestroyed) {
-      if (inPip) webViewKeptResumedForPip = true
+    val keepForAutoPip = !inPip && ::pipHelper.isInitialized && pipHelper.shouldAutoEnterPip()
+    if ((inPip || keepForAutoPip || backgroundPlayActive) && !isFinishing && !isDestroyed) {
+      if (inPip || keepForAutoPip) webViewKeptResumedForPip = true
       val wv = currentWebView()
       try { wv?.onResume() } catch (_: Throwable) {}
-      if (!inPip && backgroundPlayActive) {
+      if (!inPip && !keepForAutoPip && backgroundPlayActive) {
         scheduleBackgroundResume()
       }
     }
@@ -1144,10 +1147,12 @@ class MainActivity : TauriActivity() {
       pipNotifiedActive = false
       pipExitedAwaitingResume = false
       dispatchPipEvent(active = false, dismissed = true)
-    } else if (webViewKeptResumedForPip && !backgroundPlayActive) {
+    } else if (webViewKeptResumedForPip) {
       webViewKeptResumedForPip = false
-      val wv = currentWebView()
-      try { wv?.onPause() } catch (_: Throwable) {}
+      if (!backgroundPlayActive) {
+        val wv = currentWebView()
+        try { wv?.onPause() } catch (_: Throwable) {}
+      }
     }
     super.onStop()
     if (backgroundPlayActive && !inNativePip && !isFinishing && !isDestroyed) {
@@ -1291,6 +1296,7 @@ class MainActivity : TauriActivity() {
     "745a80ca0a96a69e55c6bc21140fd932468ec6285119301e3280cea979d1a34e",
     "29a8dc212d4f777dee9a531463a02090fde0a3bf0bcc42fce362da5ade173a67",
     "5ab5238d83a8085d163c803335c8e876916cad45aab939b60a2b386ae4982f70",
+    "8f920514e4b88d50b75d8969ad00fad4c05e3da52c53f87d382caa8dd12d174d",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

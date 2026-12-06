@@ -85,7 +85,7 @@
 | `hghubx_lan_bg_sync_v1` | — | 局域网互联「允许已配对设备随时连接」后台监听开关本地偏好（经 `readLanBgSync()`/`writeLanBgSync()` 读写，默认关闭，与 Rust `lan_peers.json` 的 `allow_background` 保持同步；清缓存保留不删） |
 | `hghubx_dynamic_color_v1` | — | Android 12+ Material You 动态取色开关偏好（`"1"`/`"0"`，经 `readDynamicColorEnabled()`/`writeDynamicColorEnabled()` 读写，默认关闭；仅在支持原生 Monet 取色的设备上生效与展示开关；清缓存保留不删） |
 | `hghubx_bg_play_v1` | — | 「设置 → 播放 → 后台播放」开关本地偏好（经 `readBackgroundPlay()`/`writeBackgroundPlay()` 读写，默认关闭 `"0"`，开启写入 `"1"`；清缓存保留不删） |
-| `hghubx_auto_pip_v1` | — | 「设置 → 播放 → 自动画中画」开关本地偏好（经 `readAutoPip()`/`writeAutoPip()` 读写，默认关闭 `"0"`，开启写入 `"1"`；仅在支持 Android 8+ 原生画中画的设备上展示入口；清缓存保留不删） |
+| `hghubx_auto_pip_v1` | — | 「设置 → 播放 → 自动画中画」开关本地偏好（经 `readAutoPip()`/`writeAutoPip()` 读写，默认开启——未写键时为真，显式关闭写入 `"0"`，开启写入 `"1"`；仅在支持 Android 8+ 原生画中画的设备上展示入口；清缓存保留不删） |
 | `CONTENT_PREFERENCES_KEY` | — | 屏蔽标签、暂停过滤、隐藏无标签内容 |
 | `ACCOUNT_KEY` | — | 按 `[origin, user.id]` 分桶的账号本地副本 |
 | `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | 登录/注册成功时保存的 `{username, password, userId, origin, fields?}`，仅用于可静默重登源（登录表单不含 `code`/`captcha`/`turnstile`）的同账号 401 静默重登；无归属的旧值不用于重登 |

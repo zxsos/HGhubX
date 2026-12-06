@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.util.Log
 import android.util.Rational
 import android.webkit.WebView
 import org.json.JSONObject
@@ -190,11 +191,24 @@ class PictureInPictureHelper(
       // On Android 12+ always push params so autoEnterEnabled stays strictly synced.
       // On Android 8-11 update params while already in PiP so RemoteAction icons & ratio refresh live.
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPipMode(activity)) return
+      val wantSourceRect = state.enabled && state.playing
       try {
-        val params = buildParams(activity, webView, state, includeSourceRect = state.enabled && state.playing)
+        val params = buildParams(activity, webView, state, includeSourceRect = wantSourceRect)
         activity.setPictureInPictureParams(params)
-      } catch (_: Throwable) {
+      } catch (firstErr: Throwable) {
+        if (wantSourceRect) {
+          try {
+            val fallback = buildParams(activity, webView, state, includeSourceRect = false)
+            activity.setPictureInPictureParams(fallback)
+            Log.w(LOG_TAG, "setPictureInPictureParams retried without sourceRectHint: ${firstErr.javaClass.simpleName}")
+            return
+          } catch (fallbackErr: Throwable) {
+            Log.w(LOG_TAG, "setPictureInPictureParams failed: ${fallbackErr.javaClass.simpleName} auto=$wantSourceRect")
+            return
+          }
+        }
         // OEM PiP AppOps denial or transitional window state must never crash playback.
+        Log.w(LOG_TAG, "setPictureInPictureParams failed: ${firstErr.javaClass.simpleName} auto=$wantSourceRect")
       }
     }
 
@@ -215,8 +229,16 @@ class PictureInPictureHelper(
       return try {
         val params = buildParams(activity, webView, state, includeSourceRect = true)
         activity.enterPictureInPictureMode(params)
-      } catch (_: Throwable) {
-        false
+      } catch (firstErr: Throwable) {
+        try {
+          val fallback = buildParams(activity, webView, state, includeSourceRect = false)
+          val ok = activity.enterPictureInPictureMode(fallback)
+          Log.w(LOG_TAG, "enterPictureInPictureMode retried without sourceRectHint: ${firstErr.javaClass.simpleName} ok=$ok")
+          ok
+        } catch (fallbackErr: Throwable) {
+          Log.w(LOG_TAG, "enterPictureInPictureMode failed: ${fallbackErr.javaClass.simpleName}")
+          false
+        }
       }
     }
   }
@@ -370,6 +392,8 @@ class PictureInPictureHelper(
   }
 
   companion object {
+    private const val LOG_TAG = "HGhubXPip"
+
     private const val ACTION_PIP_PREV = "com.hghubx.app.action.PIP_PREV"
     private const val ACTION_PIP_TOGGLE = "com.hghubx.app.action.PIP_TOGGLE"
     private const val ACTION_PIP_NEXT = "com.hghubx.app.action.PIP_NEXT"
