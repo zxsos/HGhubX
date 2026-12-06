@@ -15,7 +15,8 @@ use base64::Engine;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::Deserialize;
 
-pub(crate) const TRUSTED_KEYS: &[(&str, &str)] = &[];
+pub(crate) const TRUSTED_KEYS: &[(&str, &str)] =
+    &[("k1", "0xeARZ7suUUgLi5f_1-w2ficj7WZ-yqs_YncEam9Tuk")];
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
