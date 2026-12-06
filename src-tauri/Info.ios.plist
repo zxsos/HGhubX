@@ -22,6 +22,10 @@
   <string>扫描局域网设备二维码以连接并同步数据</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>发现并连接同一局域网内的其他 HGhubX 设备，用于传输视频源、同步记录与跨设备接力</string>
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>audio</string>
+  </array>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

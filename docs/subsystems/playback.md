@@ -43,7 +43,9 @@
   [`balanceVolume.ts`](../../src/features/playback/balanceVolume.ts)、
   [`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)、
   [`useNextEpisodePrefetch.ts`](../../src/features/feed/useNextEpisodePrefetch.ts)。
-- 后端传输：[`src-tauri/src/ios_media_http.rs`](../../src-tauri/src/ios_media_http.rs)、
+- 后端传输与原生音频会话：[`src-tauri/src/ios_media_http.rs`](../../src-tauri/src/ios_media_http.rs)、
+  [`src-tauri/src/ios_media_session.rs`](../../src-tauri/src/ios_media_session.rs)、
+  [`src-tauri/src/ios_media_session.m`](../../src-tauri/src/ios_media_session.m)、
   [`src-tauri/src/linux_http.rs`](../../src-tauri/src/linux_http.rs)、
   [`src-tauri/src/media/mod.rs`](../../src-tauri/src/media/mod.rs)、
   [`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs)、
@@ -164,7 +166,7 @@
 - 手动点「全屏」与系统旋转都以已经激活的剧集为锚点，不提交旋转、回弹或尚未落定的列表滑动
   （#350、#337）。进出移动沉浸全屏与桌面窗口全屏都会取消待定切剧；Windows 仍走原生窗口全屏，
   只展示当前条目（#270）。全屏以外，几何和目标条目都稳定的列表滑动仍可切剧。
-- 跨平台系统媒体会话与后台播放控件（[`mediaSession.ts`](../../src/features/playback/mediaSession.ts)）：`Feed` 与图文内嵌 `Player` 统一通过 `useMediaSession` 按单调所有者令牌认领系统媒体会话，防止非活跃或隐藏播放器覆盖当前在播会话。全平台同步标准 Web `navigator.mediaSession`（元数据、播放态、夹紧安全范围的 `setPositionState` 与 `play`/`pause`/`previoustrack`/`nexttrack`/`seekbackward`/`seekforward`/`seekto`/`stop` 动作），Android 标准版同步经 `window.__HG_ANDROID__` 驱动原生 `MediaPlaybackService` 通知栏/锁屏播放卡片并响应 `hg:media-action` 事件（进度更新在播放期按 1.5 秒节流，播停/拖动/切条立即同步）。封面图仅经受限离屏 `<canvas>`（最长边 `<= 256px`、有界 JPEG base64）从已加载本地封面或 `<video>` 帧（排除 Linux WebKitGTK）采样，绝不向原生桥接或日志传递原始上游媒体链接、token 或 Cookie（不变量 10）；停止、卸载或在「后台播放」关闭时切入隐藏态立即清理会话。
+- 跨平台系统媒体会话与后台播放控件（[`mediaSession.ts`](../../src/features/playback/mediaSession.ts)）：`Feed` 与图文内嵌 `Player` 统一通过 `useMediaSession` 按单调所有者令牌认领系统媒体会话，防止非活跃或隐藏播放器覆盖当前在播会话。全平台同步标准 Web `navigator.mediaSession`（元数据、播放态、夹紧安全范围的 `setPositionState` 与 `play`/`pause`/`previoustrack`/`nexttrack`/`seekbackward`/`seekforward`/`seekto`/`stop` 动作）；Android 标准版同步经 `window.__HG_ANDROID__` 驱动原生 `MediaPlaybackService` 通知栏/锁屏播放卡片并响应 `hg:media-action` DOM 事件（进度更新在播放期按 1.5 秒节流，播停/拖动/切条立即同步）；iOS 通过共享 Tauri 命令 `sync_native_media_session` / `clear_native_media_session` 与 `hg:media-action` Tauri 事件对接原生 [`ios_media_session.m`](../../src-tauri/src/ios_media_session.m)（按 `(playing, backgroundPlay)` 去重同步独占 `AVAudioSessionCategoryPlayback` + `AVAudioSessionModeMoviePlayback`，不经 IPC 重复传封面或进度心跳；配合 `Info.ios.plist` `UIBackgroundModes: audio` 与 Web `MediaSession` 支撑控制中心/锁屏/灵动岛播控、中断暂停与自动续播、拔耳机防外放，以及经 `usePlaybackActivity` 播放意图守卫的后台音频续播）。封面图仅经受限离屏 `<canvas>`（最长边 `<= 256px`、有界 JPEG base64）从已加载本地封面或 `<video>` 帧（排除 Linux WebKitGTK）采样，绝不向原生桥接或日志传递原始上游媒体链接、token 或 Cookie（不变量 10）；停止、卸载或在「后台播放」关闭时切入隐藏态立即清理会话。
 - 媒体错误：hls fatal 与原生 `mediaErrorMessage` 均经 `formatErrorWithCode` 输出统一媒体代号
   （`HTTP_403`/`HTTP_451`/`HTTP_404`/`HTTP_410`/`HTTP_504`/`MEDIA_TIMEOUT`/`MEDIA_NET`/`MEDIA_DECODE`/`MEDIA_UNSUPPORTED`/`MEDIA_ERR`），诊断细节写入 `window.__hlsErr` 与日志；
   手动重试走同一个 `useProxyPlaybackRecovery` 路径。

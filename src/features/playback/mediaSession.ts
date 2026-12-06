@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { isLinuxWebKit, LOCAL } from "../../shared/api/api";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
 
 export type MediaSessionActionType =
@@ -12,7 +14,8 @@ export type MediaSessionActionType =
   | "seekBy"
   | "stop"
   | "duck"
-  | "unduck";
+  | "unduck"
+  | "bg_resume";
 
 export type NativeMediaActionDetail = {
   action: MediaSessionActionType;
@@ -71,6 +74,7 @@ const ARTWORK_FALLBACK_QUALITY = 0.56;
 const ARTWORK_MAX_BASE64_CHARS = 180_000;
 const ARTWORK_CACHE_MAX = 16;
 const POSITION_SYNC_INTERVAL_MS = 1500;
+const IOS_RECENT_PLAYING_WINDOW_MS = 2000;
 const DEFAULT_SEEK_STEP_SECS = 10;
 const JPEG_PREFIX = "data:image/jpeg;base64,";
 
@@ -81,11 +85,44 @@ let lastWebMetaDigest = "";
 let lastWebHandlersDigest = "";
 let lastNativeArtworkKey = "";
 let lastNativeBgActive: boolean | null = null;
+let lastIosSyncDigest = "";
+let iosNativeSessionActive = false;
 let lastPositionSyncAt = 0;
 let nativeListenerBound = false;
+let tauriListenerBound = false;
 
 const artworkCache = new Map<string, CapturedArtwork>();
 const duckedVolumes = new WeakMap<HTMLVideoElement, number>();
+const videoPlayWantedGetters = new WeakMap<HTMLVideoElement, () => boolean>();
+
+function hasTauriInvoke(): boolean {
+  if (typeof window === "undefined") return false;
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__;
+  return typeof internals?.invoke === "function";
+}
+
+function hasTauriEventBridge(): boolean {
+  if (typeof window === "undefined") return false;
+  const internals = (
+    window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown; transformCallback?: unknown } }
+  ).__TAURI_INTERNALS__;
+  return typeof internals?.invoke === "function" && typeof internals?.transformCallback === "function";
+}
+
+/** Register a playback-intent reader for a `<video>` element so iOS background audio guards respect explicit pauses. */
+export function registerVideoPlayWanted(video: HTMLVideoElement | null, getter: () => boolean): () => void {
+  if (!video) return () => {};
+  videoPlayWantedGetters.set(video, getter);
+  return () => {
+    if (videoPlayWantedGetters.get(video) === getter) videoPlayWantedGetters.delete(video);
+  };
+}
+
+function isVideoPlayWanted(video: HTMLVideoElement | null): boolean {
+  if (!video) return false;
+  const getter = videoPlayWantedGetters.get(video);
+  return getter ? Boolean(getter()) : false;
+}
 
 function getAndroidBridge(): AndroidMediaBridge | undefined {
   if (typeof window === "undefined") return undefined;
@@ -326,6 +363,26 @@ function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
       case "unduck":
         applyDuck(owner.handlers.getVideo(), false);
         break;
+      case "bg_resume": {
+        // iOS WKWebView may auto-pause <video> upon backgrounding even with UIBackgroundModes=audio.
+        // Only resume when opt-in backgroundPlay is active, the page is hidden, and explicit play intent
+        // is still true (never override an explicit user pause).
+        const video = owner.handlers.getVideo();
+        if (
+          isIos
+          && owner.backgroundPlay
+          && owner.bgKeepAlive
+          && typeof document !== "undefined"
+          && document.hidden
+          && video
+          && video.paused
+          && !video.ended
+          && isVideoPlayWanted(video)
+        ) {
+          owner.handlers.onPlay();
+        }
+        break;
+      }
       default:
         break;
     }
@@ -335,12 +392,26 @@ function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
 }
 
 function ensureNativeEventListener(): void {
-  if (nativeListenerBound || typeof window === "undefined") return;
-  nativeListenerBound = true;
-  window.addEventListener("hg:media-action", (event: Event) => {
-    const detail = (event as CustomEvent<NativeMediaActionDetail | undefined>).detail;
-    if (detail) dispatchActionToActiveOwner(detail);
-  });
+  if (typeof window === "undefined") return;
+  if (!nativeListenerBound) {
+    nativeListenerBound = true;
+    window.addEventListener("hg:media-action", (event: Event) => {
+      const detail = (event as CustomEvent<NativeMediaActionDetail | undefined>).detail;
+      if (detail) dispatchActionToActiveOwner(detail);
+    });
+  }
+  if (!tauriListenerBound && hasTauriEventBridge()) {
+    tauriListenerBound = true;
+    try {
+      void listen<NativeMediaActionDetail>("hg:media-action", (event) => {
+        if (event.payload) dispatchActionToActiveOwner(event.payload);
+      }).catch(() => {
+        tauriListenerBound = false;
+      });
+    } catch {
+      tauriListenerBound = false;
+    }
+  }
 }
 
 function syncNativeBgActive(active: boolean): void {
@@ -428,6 +499,37 @@ function syncWebSession(owner: OwnerState, syncPosition: boolean): void {
 }
 
 function syncNativeSession(owner: OwnerState): void {
+  if (isIos && hasTauriInvoke()) {
+    // iOS Control Center / Lockscreen / Dynamic Island read metadata, artwork, and position
+    // from Web navigator.mediaSession; only sync (playing, backgroundPlay) transitions to
+    // native AVAudioSession so 1.5s position ticks never spam IPC.
+    const iosDigest = `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}`;
+    if (iosDigest !== lastIosSyncDigest) {
+      lastIosSyncDigest = iosDigest;
+      iosNativeSessionActive = true;
+      const dur = safeDuration(owner.duration);
+      const pos = safePosition(owner.position, dur);
+      try {
+        void invoke("sync_native_media_session", {
+          state: {
+            title: owner.title,
+            artist: owner.artist,
+            album: owner.album,
+            playing: owner.playing,
+            positionMs: Math.round(pos * 1000),
+            durationMs: Math.round(dur * 1000),
+            playbackRate: safeRate(owner.playbackRate),
+            canPrev: owner.canPrev,
+            canNext: owner.canNext,
+            backgroundPlay: owner.backgroundPlay,
+            artworkKey: owner.artwork?.key ?? "",
+            artworkBase64: undefined,
+          },
+        }).catch(() => {});
+      } catch { /* ignore */ }
+    }
+  }
+
   const bridge = getAndroidBridge();
   const bgActive = owner.backgroundPlay && (owner.playing || owner.bgKeepAlive);
   syncNativeBgActive(bgActive);
@@ -497,6 +599,15 @@ function releaseMediaSession(ownerId: number): void {
   const bridge = getAndroidBridge();
   try { bridge?.clearMediaSession?.(); } catch { /* ignore */ }
   syncNativeBgActive(false);
+
+  const hadIosSession = iosNativeSessionActive;
+  iosNativeSessionActive = false;
+  lastIosSyncDigest = "";
+  if (isIos && hadIosSession && hasTauriInvoke()) {
+    try {
+      void invoke("clear_native_media_session").catch(() => {});
+    } catch { /* ignore */ }
+  }
 }
 
 export type UseMediaSessionOptions = {
@@ -525,8 +636,10 @@ export type UseMediaSessionOptions = {
 };
 
 /**
- * Bind an active player to standard Web MediaSession and the Android native
- * `MediaPlaybackService` bridge with strict single-owner token guards.
+ * Bind an active player to standard Web MediaSession and native platform bridges
+ * (Android `MediaPlaybackService` via `__HG_ANDROID__`, iOS `AVAudioSession` via
+ * Tauri `sync_native_media_session` / `clear_native_media_session` & `hg:media-action`)
+ * with strict single-owner token guards.
  */
 export function useMediaSession(options: UseMediaSessionOptions): void {
   const locale = useLocale();
@@ -538,6 +651,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const [bgKeepAlive, setBgKeepAlive] = useState(false);
   const bgKeepAliveRef = useRef(false);
   const stoppedHiddenRef = useRef(false);
+  const recentPlayingAtRef = useRef(0);
   const artworkRef = useRef<{ mediaKey: string; art: CapturedArtwork | null; fromPoster: boolean }>({
     mediaKey: "",
     art: null,
@@ -557,15 +671,26 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         const cur = latest.current;
         const video = cur.getVideo();
         const inPip = !!video && document.pictureInPictureElement === video;
-        const isPlaying = Boolean(cur.playing || (video && !video.paused && !video.ended));
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const recentSystemPause = isIos
+          && Boolean(video && video.paused && !video.ended && isVideoPlayWanted(video))
+          && recentPlayingAtRef.current > 0
+          && now - recentPlayingAtRef.current <= IOS_RECENT_PLAYING_WINDOW_MS;
+        const isPlaying = Boolean(cur.playing || (video && !video.paused && !video.ended) || recentSystemPause);
         const keep = cur.active && (inPip || (cur.backgroundPlay && isPlaying));
         bgKeepAliveRef.current = keep && cur.backgroundPlay;
+        if (activeOwner?.ownerId === ownerId) {
+          activeOwner.bgKeepAlive = bgKeepAliveRef.current;
+        }
         setBgKeepAlive(bgKeepAliveRef.current);
         if (!keep) releaseMediaSession(ownerId);
         setDocHidden(true);
       } else {
         bgKeepAliveRef.current = false;
         stoppedHiddenRef.current = false;
+        if (activeOwner?.ownerId === ownerId) {
+          activeOwner.bgKeepAlive = false;
+        }
         setBgKeepAlive(false);
         setDocHidden(false);
       }
@@ -587,6 +712,11 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const pos = safePosition(video?.currentTime ?? 0, dur);
     const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
     const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
+    if (isPlaying) {
+      recentPlayingAtRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+    } else if (!video || video.ended || !isVideoPlayWanted(video)) {
+      recentPlayingAtRef.current = 0;
+    }
     return {
       ownerId,
       title: sanitizeText(cur.title, 200) || "HGhubX",
@@ -604,12 +734,16 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       handlers: {
         getVideo: () => latest.current.getVideo(),
         onPlay: () => latest.current.onPlay(),
-        onPause: () => latest.current.onPause(),
+        onPause: () => {
+          recentPlayingAtRef.current = 0;
+          latest.current.onPause();
+        },
         onToggle: latest.current.onToggle ? () => latest.current.onToggle?.() : undefined,
         onPrev: latest.current.onPrev ? () => latest.current.onPrev?.() : undefined,
         onNext: latest.current.onNext ? () => latest.current.onNext?.() : undefined,
         onSeekTo: (seconds: number) => latest.current.onSeekTo(seconds),
         onStop: () => {
+          recentPlayingAtRef.current = 0;
           if (typeof document !== "undefined" && document.hidden) {
             stoppedHiddenRef.current = true;
             bgKeepAliveRef.current = false;

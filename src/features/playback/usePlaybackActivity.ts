@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type Hls from "hls.js";
-import { isBackgroundSessionActive } from "./mediaSession";
+import { isBackgroundSessionActive, registerVideoPlayWanted } from "./mediaSession";
 
 /** Keep asynchronous autoplay and error recovery subject to the latest page activity. */
 export function usePlaybackActivity(
@@ -176,11 +176,13 @@ export function usePlaybackActivity(
       if (hlsRef.current?.levels.length) hlsRef.current.stopLoad();
       latest.current.trace("page.suspended", { play_wanted: wanted.current, source: "pip_exit" });
     };
+    const unregisterPlayWanted = registerVideoPlayWanted(v, () => wanted.current);
     v.addEventListener("play", guard);
     v.addEventListener("playing", guard);
     v.addEventListener("leavepictureinpicture", onLeavePip);
     return () => {
       mounted.current = false;
+      unregisterPlayWanted();
       v.removeEventListener("play", guard);
       v.removeEventListener("playing", guard);
       v.removeEventListener("leavepictureinpicture", onLeavePip);

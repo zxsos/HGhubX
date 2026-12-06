@@ -9,6 +9,8 @@ mod i18n_packs;
 mod ios_layout;
 #[cfg(any(target_os = "ios", test))]
 mod ios_media_http;
+#[cfg(target_os = "ios")]
+mod ios_media_session;
 mod lines;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_http;
@@ -154,6 +156,54 @@ async fn trigger_haptic(
     {
         let _ = (&app, kind, level, duration_ms, amplitude);
     }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct NativeMediaSessionPayload {
+    title: String,
+    artist: String,
+    album: String,
+    playing: bool,
+    position_ms: u64,
+    duration_ms: u64,
+    playback_rate: f64,
+    can_prev: bool,
+    can_next: bool,
+    background_play: bool,
+    artwork_key: String,
+    artwork_base64: Option<String>,
+}
+
+/// 同步原生媒体会话与音频会话状态（iOS 驱动 AVAudioSession 与后台音频保活，
+/// 其余平台由各自原生桥接或 Web MediaSession 处理）。
+#[tauri::command]
+async fn sync_native_media_session(
+    app: tauri::AppHandle,
+    state: NativeMediaSessionPayload,
+) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = &app;
+        ios_media_session::sync(state.playing, state.background_play);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (&app, &state);
+    Ok(())
+}
+
+/// 释放原生媒体会话并通知系统恢复其他应用的音频会话焦点。
+#[tauri::command]
+async fn clear_native_media_session(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = &app;
+        ios_media_session::clear();
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = &app;
     Ok(())
 }
 
@@ -360,7 +410,10 @@ pub fn run() {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             linux_http::start();
             #[cfg(target_os = "ios")]
-            ios_layout::bind_file_open_app(app.handle().clone());
+            {
+                ios_layout::bind_file_open_app(app.handle().clone());
+                ios_media_session::bind_app(app.handle().clone());
+            }
             // macOS 主窗口在此创建：先按系统红绿灯尺寸算出居中位置（见 macos_titlebar.rs）
             #[cfg(target_os = "macos")]
             macos_titlebar::create_main_window(app)?;
@@ -491,6 +544,8 @@ pub fn run() {
             system_theme,
             set_system_bar_theme,
             trigger_haptic,
+            sync_native_media_session,
+            clear_native_media_session,
             playback_log::playback_log_status,
             playback_log::playback_log_set,
             playback_log::playback_log_set_limit,
@@ -633,6 +688,8 @@ pub fn run() {
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
+            #[cfg(target_os = "ios")]
+            ios_media_session::clear();
             source::flush_kv();
             playback_log::flush();
         }
