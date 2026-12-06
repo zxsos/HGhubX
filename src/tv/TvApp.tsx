@@ -363,7 +363,7 @@ export default function TvApp(){
       {deepErr&&<p role="alert" style={{color:"#f87171",marginBottom:10}}>{deepErr}</p>}
       <div className="tv-options">
         <button data-tv-focus="dl-cancel" disabled={deepBusy} onClick={()=>{setDeepErr("");clearDeepLink();}}>{tr("common.cancel")}</button>
-        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceImport(deepLink,true).then(()=>{window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
+        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceResolveImport(deepLink,true).then(res=>{if(res.kind==="subscription")throw new Error(tr("error.sourceSubscriptionNotSupportedDirect"));if(res.kind==="bundleImported"&&!res.imported.length)throw new Error(res.failed[0]?formatSourceImportError(res.failed[0].error).message:tr("common.failed"));window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
       </div>
     </TvModal>}
     {incomingHandoff&&(()=>{

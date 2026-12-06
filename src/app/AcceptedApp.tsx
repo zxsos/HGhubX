@@ -103,6 +103,30 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
         setSubscription(res.preview);
         return;
       }
+      if (res.kind === "bundleImported") {
+        const failedNote = res.failed.length > 0
+          ? tr(
+              "app.sitesFailedToImport",
+              res.failed.length,
+              formatI18nList(res.failed.map((f) => formatNamedError(f.name, formatSourceImportError(f.error).message))),
+            )
+          : "";
+        if (!res.imported.length) {
+          setError(failedNote || tr("common.failed"));
+          return;
+        }
+        close();
+        window.dispatchEvent(new CustomEvent("hg:line-changed"));
+        window.dispatchEvent(new CustomEvent("hg:source-changed"));
+        toast(
+          res.failed.length > 0
+            ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
+            : tr("app.importedVideoSources", res.imported.length),
+          res.failed.length > 0 ? "info" : "ok",
+        );
+        onImported();
+        return;
+      }
       close();
       window.dispatchEvent(new CustomEvent("hg:line-changed"));
       window.dispatchEvent(new CustomEvent("hg:source-changed"));

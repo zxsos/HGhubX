@@ -1,7 +1,9 @@
 //! Tauri commands and active-source dispatch helpers.
 
 use super::manifest::{
-    decode_package_input, encode_share_code, validate_package, MAX_PACKAGE_JSON_BYTES,
+    decode_package_input, decode_share_bundle, encode_share_bundle, encode_share_code,
+    validate_package, SourcePackage, MAX_PACKAGE_JSON_BYTES, MAX_SHARE_BUNDLE_SOURCES,
+    MAX_SHARE_LINK_PAYLOAD_BYTES, SHARE_BUNDLE_PREFIX, SHARE_CODE_PREFIX,
 };
 use super::runtime::{host_http_request, invoke_source, invoke_source_for_check};
 use super::store::{InstalledSourceSummary, SourceStateSnapshot};
@@ -84,7 +86,8 @@ fn expand_import_urls(trimmed: &str) -> Option<Vec<String>> {
     }
     // Bare host/path shorthand (e.g. `example.com/source.json`)
     if !trimmed.starts_with('{')
-        && !trimmed.starts_with("hghubx-src://")
+        && !trimmed.starts_with(SHARE_CODE_PREFIX)
+        && !trimmed.starts_with(SHARE_BUNDLE_PREFIX)
         && !trimmed.chars().any(char::is_whitespace)
     {
         if let Some((host, path)) = trimmed.split_once('/') {
@@ -160,6 +163,9 @@ pub(crate) async fn import_source_raw(
     if parse_subscription(&raw, &HashSet::new())?.is_some() {
         return Err(crate::i18n_err::key("error.sourceSubscriptionNotSupportedDirect"));
     }
+    if decode_share_bundle(&raw)?.is_some() {
+        return Err(crate::i18n_err::key("error.sourceBundleNotSupportedDirect"));
+    }
     let pkg = Arc::new(decode_package_input(&raw)?);
     validate_package(&pkg)?;
     let store = store_arc();
@@ -182,10 +188,28 @@ pub async fn source_state() -> Result<SourceStateSnapshot, String> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleImportFailure {
+    pub id: String,
+    pub name: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SourceResolveResult {
-    Imported { summary: Box<InstalledSourceSummary> },
-    Subscription { preview: SubscriptionPreview },
+    Imported {
+        summary: Box<InstalledSourceSummary>,
+    },
+    #[serde(rename_all = "camelCase")]
+    BundleImported {
+        imported: Vec<InstalledSourceSummary>,
+        failed: Vec<BundleImportFailure>,
+        active_source_id: Option<String>,
+    },
+    Subscription {
+        preview: SubscriptionPreview,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,6 +226,115 @@ pub struct SubscriptionImportOutcome {
     pub imported: Vec<InstalledSourceSummary>,
     pub failed: Vec<SubscriptionImportFailure>,
     pub active_source_id: Option<String>,
+}
+
+async fn import_bundle_packages(
+    pkgs: Vec<SourcePackage>,
+    activate_first: bool,
+) -> Result<SourceResolveResult, String> {
+    let mut unique = Vec::with_capacity(pkgs.len());
+    let mut seen = HashSet::with_capacity(pkgs.len());
+    for pkg in pkgs {
+        let id = pkg.manifest.id.trim();
+        if id.is_empty() || seen.insert(id.to_string()) {
+            unique.push(pkg);
+        }
+    }
+    if unique.len() == 1 {
+        let pkg = Arc::new(unique.into_iter().next().expect("checked non-empty"));
+        validate_package(&pkg)?;
+        let store = store_arc();
+        let sig_info = verify_package(&pkg, store.allow_untrusted())?;
+        invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
+        let summary = store.install(pkg, sig_info, activate_first)?;
+        if activate_first {
+            let _ = store.activate(Some(summary.id.clone()));
+            sync_active_source_side_effects();
+            return Ok(SourceResolveResult::Imported {
+                summary: Box::new(InstalledSourceSummary { active: true, ..summary }),
+            });
+        }
+        sync_active_source_side_effects();
+        return Ok(SourceResolveResult::Imported {
+            summary: Box::new(summary),
+        });
+    }
+
+    let store = store_arc();
+    let allow_untrusted = store.allow_untrusted();
+    let sem = Arc::new(Semaphore::new(4));
+    let mut join_set = JoinSet::new();
+    for (idx, pkg) in unique.into_iter().enumerate() {
+        let permit_sem = Arc::clone(&sem);
+        let store_ref = store.clone();
+        join_set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok();
+            let id = pkg.manifest.id.clone();
+            let display = if !pkg.manifest.name.trim().is_empty() {
+                pkg.manifest.name.trim().to_string()
+            } else if !id.trim().is_empty() {
+                id.trim().to_string()
+            } else {
+                format!("#{}", idx + 1)
+            };
+            let pkg = Arc::new(pkg);
+            if let Err(error) = validate_package(&pkg) {
+                return (idx, Err(BundleImportFailure { id, name: display, error }));
+            }
+            let sig_info = match verify_package(&pkg, allow_untrusted) {
+                Ok(s) => s,
+                Err(error) => return (idx, Err(BundleImportFailure { id, name: display, error })),
+            };
+            if let Err(error) =
+                invoke_source(store_ref, Arc::clone(&pkg), "init", json!({}), Some(6)).await
+            {
+                return (idx, Err(BundleImportFailure { id, name: display, error }));
+            }
+            (idx, Ok((pkg, sig_info, display)))
+        });
+    }
+
+    let mut outcomes = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(entry) = res {
+            outcomes.push(entry);
+        }
+    }
+    outcomes.sort_by_key(|(idx, _)| *idx);
+
+    let mut imported = Vec::new();
+    let mut failed = Vec::new();
+    let mut activated_id: Option<String> = None;
+    for (_, outcome) in outcomes {
+        match outcome {
+            Ok((pkg, sig_info, display)) => {
+                let id = pkg.manifest.id.clone();
+                let activate_this = activate_first && activated_id.is_none();
+                match store.install(pkg, sig_info, activate_this) {
+                    Ok(mut summary) => {
+                        if activate_this {
+                            let _ = store.activate(Some(summary.id.clone()));
+                            summary.active = true;
+                            activated_id = Some(summary.id.clone());
+                        }
+                        imported.push(summary);
+                    }
+                    Err(error) => failed.push(BundleImportFailure { id, name: display, error }),
+                }
+            }
+            Err(failure) => failed.push(failure),
+        }
+    }
+
+    if !imported.is_empty() {
+        sync_active_source_side_effects();
+    }
+    let active_source_id = store.snapshot().active_source_id;
+    Ok(SourceResolveResult::BundleImported {
+        imported,
+        failed,
+        active_source_id,
+    })
 }
 
 #[tauri::command]
@@ -223,6 +356,9 @@ pub async fn source_resolve_import(
         .collect();
     if let Some(preview) = parse_subscription(&raw, &installed_ids)? {
         return Ok(SourceResolveResult::Subscription { preview });
+    }
+    if let Some(bundle_pkgs) = decode_share_bundle(&raw)? {
+        return import_bundle_packages(bundle_pkgs, activate.unwrap_or(false)).await;
     }
     let pkg = Arc::new(decode_package_input(&raw)?);
     validate_package(&pkg)?;
@@ -432,12 +568,94 @@ pub async fn source_set_allow_untrusted(allow: bool) -> Result<SourceStateSnapsh
     store_arc().set_allow_untrusted(allow)
 }
 
+const PASTE_RS_ENDPOINT: &str = "https://paste.rs/";
+
+fn parse_paste_rs_link(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(crate::i18n_err::key("error.sourceShareInvalidResponse"));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| crate::i18n_err::key("error.sourceShareInvalidResponse"))?;
+    let valid_host = parsed
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("paste.rs"));
+    let path = parsed.path().trim_matches('/');
+    if parsed.scheme() != "https"
+        || !valid_host
+        || path.is_empty()
+        || path.contains('/')
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(crate::i18n_err::key("error.sourceShareInvalidResponse"));
+    }
+    Ok(parsed.to_string())
+}
+
 #[tauri::command]
-pub async fn source_export_share_code(id: String) -> Result<String, String> {
-    let pkg = store_arc()
-        .get_package(&id)
-        .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
-    encode_share_code(&pkg)
+pub async fn source_create_share_link(ids: Vec<String>) -> Result<String, String> {
+    let mut unique_ids = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::with_capacity(ids.len());
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            unique_ids.push(trimmed.to_string());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
+    }
+    if unique_ids.len() > MAX_SHARE_BUNDLE_SOURCES {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceShareLimitExceeded",
+            MAX_SHARE_BUNDLE_SOURCES,
+        ));
+    }
+    let store = store_arc();
+    let mut pkgs = Vec::with_capacity(unique_ids.len());
+    for id in &unique_ids {
+        let pkg = store
+            .get_package(id)
+            .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
+        pkgs.push(pkg);
+    }
+    let payload = if pkgs.len() == 1 {
+        encode_share_code(&pkgs[0])?
+    } else {
+        let refs: Vec<&SourcePackage> = pkgs.iter().map(Arc::as_ref).collect();
+        encode_share_bundle(&refs)?
+    };
+    if payload.len() > MAX_SHARE_LINK_PAYLOAD_BYTES {
+        return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+    }
+    let mut headers = HashMap::with_capacity(1);
+    headers.insert(
+        "Content-Type".to_string(),
+        "text/plain; charset=utf-8".to_string(),
+    );
+    let resp = host_http_request(
+        "POST",
+        PASTE_RS_ENDPOINT,
+        &headers,
+        Some(&payload),
+        None,
+        4096,
+        15,
+    )
+    .await?;
+    let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
+    if status == 206 {
+        return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+    }
+    if status == 429 {
+        return Err(crate::i18n_err::key("error.sourceShareRateLimited"));
+    }
+    if status != 200 && status != 201 {
+        return Err(crate::i18n_err::fmt1("error.sourceShareUploadHttp", status));
+    }
+    let text = resp.get("text").and_then(Value::as_str).unwrap_or("");
+    parse_paste_rs_link(text)
 }
 
 #[tauri::command]

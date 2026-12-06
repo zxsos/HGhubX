@@ -6,14 +6,14 @@
 
 | 边界 | 代码 |
 | --- | --- |
-| 包格式、版本、验证、分享口令 | [manifest.rs](../../src-tauri/src/source/manifest.rs)、[verify.rs](../../src-tauri/src/source/verify.rs) |
+| 包格式、版本、验证与分享包编解码 | [manifest.rs](../../src-tauri/src/source/manifest.rs)、[verify.rs](../../src-tauri/src/source/verify.rs) |
 | 导入、更新、回滚、检测、激活与深链队列 | [commands.rs](../../src-tauri/src/source/commands.rs)、[store.rs](../../src-tauri/src/source/store.rs)、[deepLink.ts](../../src/shared/lib/deepLink.ts) |
 | MacCMS/TVBox 站点订阅解析、探测与适配 | [subscription.rs](../../src-tauri/src/source/subscription.rs)、[SubscriptionPicker.tsx](../../src/features/settings/SubscriptionPicker.tsx) |
 | 跨平台局域网互联 v2（对称加密传输、多源互传、跨屏接力与旧版 TV 兼容） | [lan/mod.rs](../../src-tauri/src/source/lan/mod.rs)、[lan/discovery.rs](../../src-tauri/src/source/lan/discovery.rs)、[lan/crypto.rs](../../src-tauri/src/source/lan/crypto.rs)、[lan/http.rs](../../src-tauri/src/source/lan/http.rs)、[lan/sync.rs](../../src-tauri/src/source/lan/sync.rs)、[lan/legacy.rs](../../src-tauri/src/source/lan/legacy.rs)、[peer_store.rs](../../src-tauri/src/source/peer_store.rs)、[src/shared/lan/](../../src/shared/lan/useLanInterconnect.ts)、[LanInterconnect.tsx](../../src/features/settings/LanInterconnect.tsx)、[settings/lan/](../../src/features/settings/lan/LanSpace.tsx)、[LanHandoffModal.tsx](../../src/features/settings/LanHandoffModal.tsx)、[TvLanInterconnect.tsx](../../src/tv/TvLanInterconnect.tsx)、[tv/lan/LanSpace.tsx](../../src/tv/lan/LanSpace.tsx)、[TvHandoffModal.tsx](../../src/tv/TvHandoffModal.tsx)、[TvQrSyncModal.tsx](../../src/features/settings/TvQrSyncModal.tsx)、[tvSync.ts](../../src/tv/tvSync.ts) |
 | 跨平台外部源文件接收与自动导入 | [file_import.rs](../../src-tauri/src/source/file_import.rs)、[SourceFileImports.kt](../../src-tauri/android/SourceFileImports.kt)、[ios_file_open.m](../../src-tauri/src/ios_file_open.m)、[sourceFileImport.ts](../../src/shared/lib/sourceFileImport.ts)、[AcceptedApp.tsx](../../src/app/AcceptedApp.tsx) |
 | QuickJS 沙箱调用、网络与持久宿主原语 | [runtime.rs](../../src-tauri/src/source/runtime.rs)、[业务 IPC](../../src-tauri/src/api/)、[authors.rs](../../src-tauri/src/authors.rs) |
 | 插件声明式账号表单、验证码与认证载荷 | [auth.rs](../../src-tauri/src/source/auth.rs)、[authForm.ts](../../src/features/account/authForm.ts)、[AuthFormFields.tsx](../../src/features/account/AuthFormFields.tsx)、[LoginModal.tsx](../../src/features/account/LoginModal.tsx) |
-| 前端接口、管理面板、检测清理、口令导出与首启引导 | [api.ts](../../src/shared/api/api.ts)、[types.ts](../../src/shared/api/types.ts)、[SourceManager.tsx](../../src/features/settings/SourceManager.tsx)、[SourceOnboarding.tsx](../../src/app/startup/SourceOnboarding.tsx)、[useSourceChecks.ts](../../src/features/settings/useSourceChecks.ts)、[sourceOrganization.ts](../../src/features/settings/sourceOrganization.ts)、[TV 设置页](../../src/tv/SettingsPage.tsx) |
+| 前端接口、管理面板、检测清理、短链分享与首启引导 | [api.ts](../../src/shared/api/api.ts)、[types.ts](../../src/shared/api/types.ts)、[SourceManager.tsx](../../src/features/settings/SourceManager.tsx)、[SourceOnboarding.tsx](../../src/app/startup/SourceOnboarding.tsx)、[useSourceChecks.ts](../../src/features/settings/useSourceChecks.ts)、[sourceOrganization.ts](../../src/features/settings/sourceOrganization.ts)、[TV 设置页](../../src/tv/SettingsPage.tsx) |
 | 标准版与 TV 的源自动更新入口 | [sourceAutoUpdate.ts](../../src/shared/model/sourceAutoUpdate.ts)、[store.tsx](../../src/shared/model/store.tsx)、[TvProvider.tsx](../../src/tv/TvProvider.tsx) |
 | 多端快捷切源与原地恢复弹层 | [quickOverlays.ts](../../src/shared/model/quickOverlays.ts)、[ActiveSourcePill.tsx](../../src/shared/ui/ActiveSourcePill.tsx)、[ErrorRecoveryActions.tsx](../../src/shared/ui/ErrorRecoveryActions.tsx)、[useLongPress.ts](../../src/shared/ui/hooks/useLongPress.ts)、[SourceQuickSwitcher.tsx](../../src/features/settings/SourceQuickSwitcher.tsx)、[TvSourceSwitcher.tsx](../../src/tv/TvSourceSwitcher.tsx)、[remote.ts](../../src/tv/remote.ts) |
 | 作者工具、预检与离线样例 | [pack-source.mjs](../../scripts/pack-source.mjs)、[source-preflight.mjs](../../scripts/lib/source-preflight.mjs)、[demoSource.ts](../../src/shared/lib/demoSource.ts)、[demo-offline](../../examples/sources/demo-offline/) |
@@ -22,7 +22,7 @@
 
 命令均注册于 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 的 `generate_handler!`：
 
-- **源管理与订阅（14 个，`commands.rs`）**：`source_state`、`source_import`、`source_resolve_import`、`source_probe_subscription`、`source_import_subscription`、`source_activate`、`source_rollback`、`source_remove`、`source_remove_many`、`source_set_allow_untrusted`（持久化 `allow_untrusted`；当前 `verify.rs` 中 `TRUSTED_KEYS` 为空且不做内置白名单过滤）、`source_export_share_code`、`source_check_update`、`source_test`、`source_take_deep_link`。
+- **源管理与订阅（14 个，`commands.rs`）**：`source_state`、`source_import`、`source_resolve_import`、`source_probe_subscription`、`source_import_subscription`、`source_activate`、`source_rollback`、`source_remove`、`source_remove_many`、`source_set_allow_untrusted`（持久化 `allow_untrusted`；当前 `verify.rs` 中 `TRUSTED_KEYS` 为空且不做内置白名单过滤）、`source_create_share_link`、`source_check_update`、`source_test`、`source_take_deep_link`。
 - **外部源文件导入队列（2 个，`file_import.rs`）**：`source_peek_file_import`、`source_ack_file_import`。
 - **插件账号验证码（2 个，`auth.rs`）**：`api_auth_send_code`、`api_auth_captcha`（同时 `api_login`/`api_register` 复用 `source/auth.rs` 的载荷组装与保留键校验）。
 - **局域网互联 v2（17 个，`lan/mod.rs`）**：`lan_session_start`、`lan_session_stop`、`lan_session_update_config`、`lan_get_config`、`lan_discover_refresh`、`lan_connect`、`lan_connect_cancel`、`lan_respond_request`、`lan_disconnect`、`lan_fetch_peer_catalog`、`lan_push_sources`、`lan_pull_sources`、`lan_sync_state`、`lan_update_local_snapshot`、`lan_send_handoff`、`lan_list_peers`、`lan_unpair_peer`；事件覆盖 8 个 `hg:lan-*`（`hg:lan-peers-changed`、`hg:lan-incoming-request`、`hg:lan-outgoing-sas`、`hg:lan-session-connected`、`hg:lan-session-closed`、`hg:lan-sources-received`、`hg:lan-sync-received`、`hg:lan-handoff`）。
@@ -32,8 +32,8 @@
 ## 运行时路径和失败行为
 
 1. **导入、深链与订阅适配**：
-   - 单源导入接受原始 JSON、`.hgsrc`、`hghubx-src://` 分享口令、`hghubx://import?url=|src=|code=` 深链与远程 URL（裸 `host/path` 自动补 `https://`；关闭严格模式时允许 `http://`）。
-   - `source_resolve_import` 先识别 MoonTV/LunaTV `api_site` 与 TVBox `sites`（`type: 1` 或 `/provide/vod`）订阅清单（支持裸 JSON、Base64、Base64URL、Base58，上限 200 项，仅接受符合网络策略的 HTTPS 接口）；`source_import` 仅接单源包并拒绝订阅。`source_probe_subscription` 以 6 并发核验 `ac=detail` 与可播 HLS（`#EXTM3U`）/MP4 可达性；`source_import_subscription` 以 4 并发拉取叶分类并生成内置 MacCMS v10 QuickJS 源包。
+   - 导入接受原始 JSON、`.hgsrc`、`hghubx-src://`（兼容既有单源压缩载荷）、`hghubx-bundle://`（多源压缩分享包）、`hghubx://import?url=|src=|code=` 深链与远程 URL（裸 `host/path` 自动补 `https://`；关闭严格模式时允许 `http://`）。
+   - `source_resolve_import` 先识别 MoonTV/LunaTV `api_site` 与 TVBox `sites`（`type: 1` 或 `/provide/vod`）订阅清单（支持裸 JSON、Base64、Base64URL、Base58，上限 200 项，仅接受符合网络策略的 HTTPS 接口），再识别多源分享包 `hghubx-bundle://`（最多 64 个源，按 `manifest.id` 去重，4 并发执行包校验/签名/QuickJS `init` 后安装并在 `activate` 为真时激活首个成功源）；`source_import` 仅接单源包并拒绝订阅与多源分享包。`source_probe_subscription` 以 6 并发核验 `ac=detail` 与可播 HLS（`#EXTM3U`）/MP4 可达性；`source_import_subscription` 以 4 并发拉取叶分类并生成内置 MacCMS v10 QuickJS 源包。
 2. **安装、更新与回滚**：
    - 包校验与自签完整性检查通过后调用可选 `init` 再落盘，初始化失败保留旧版。
    - `source_check_update` 与 TV `/peer/sync` 强制同 ID 且三段版本号严格更高（`semver_gt`）；手动覆盖导入允许同版本或旧版本，版本不同时保留 `previous_version` 供 `source_rollback` 回滚。
@@ -53,8 +53,8 @@
    - 视觉和播放只使用客户端媒体路由。源线路与普通媒体地址分离，详见[上游线路](upstream-lines.md)和[网络、代理与媒体](network-proxy-media.md)。
    - 插件 KV 随源 ID 持久化，不随线路切换或同 ID 更新丢弃；移除源会删除对应 KV。用户的本地片库独立，不能用卸载源或清空片库代替 ID 兼容迁移。
    - 成功空列表与方法失败必须分开。浏览器里看到「无结果」不代表请求成功，排查时应核实插件是否把 HTTP 错误吞成空数组。已安装源的 `source_test` 只核对所选列表方法和条目数组，不保证详情或播放可用（区别于订阅导入前的 `source_probe_subscription` 播放探测）。
-6. **口令导出与检测清理**：
-   - 标准版「设置 → 视频源」支持为单条已安装源调用 `source_export_share_code` 复制 `hghubx-src://` 分享口令（仅导出包体，不含插件 KV、凭据与本地整理状态）；自动写入剪贴板失败时切入面板内只读口令视图供重试或手动全选复制。
+6. **短链分享与检测清理**：
+   - 标准版「设置 → 视频源」下线旧剪贴板口令导出，改由单源菜单「分享链接」与批量管理「分享所选（N）」统一调用 `source_create_share_link(ids)`（仅导出包体，不含插件 KV、凭据与本地整理状态；单源编码为 `hghubx-src://`，多源编码为 `hghubx-bundle://`，上限 64 个源且编码后不超过 256 KiB）经 `host_http_request` 上传至 `https://paste.rs/`（拒绝 `206` 截断与非 `paste.rs` 响应，生成约 6 小时后自动失效的短链并复制到剪贴板；自动复制失败时切入面板内只读短链视图供重试或手动复制）。
    - 已安装视频源支持按上次检测状态（「检测未通过」含 `unreachable`/`failed`、「检测通过」仅 `passed`，未检测项不归入任一状态）筛选；在「批量管理」中显示各源最近检测标签并提供「仅未通过」勾选，非批量状态下存在未通过项且已安装至少 2 个源时提供「清理未通过（N）」快捷入口预选未通过项并沿用二次移除确认；批量或单条移除清零当前未通过项后自动退回「全部」筛选。
 7. **跨平台外部源文件接收与直接导入留页**：
    - Android、桌面端（Windows/macOS/Linux）与 iOS 标准版均支持从系统文件管理器、访达、资源管理器「打开方式」、拖拽启动或系统分享面板将外部 `.json`/`.hgsrc` 源包或订阅文件交给 HGhubX 导入（HarmonyOS 受 CI 动态生成 `EntryAbility.ets` 与 `module.json5` 锚点限制，暂不接入系统外部文件 `Want`，仍保留应用内「文件」选源与口令/链接导入）。

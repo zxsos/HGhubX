@@ -374,6 +374,22 @@ export default function TvQrSyncModal({
           onClose();
           return;
         }
+        if (res.kind === "bundleImported") {
+          if (!res.imported.length) {
+            throw new Error(res.failed[0] ? formatSourceImportError(res.failed[0].error).message : tr("common.failed"));
+          }
+          const msg = res.failed.length > 0
+            ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
+            : tr("app.importedVideoSources", res.imported.length);
+          notifySourceChanged();
+          setDoneBanner({ title: msg, badges: [] });
+          setStatus("done");
+          toast(msg, res.failed.length > 0 ? "info" : "ok");
+          onSuccess?.();
+          window.clearTimeout(autoCloseRef.current);
+          autoCloseRef.current = window.setTimeout(() => onClose(), 900);
+          return;
+        }
         const summary = res.summary;
         notifySourceChanged();
         setDoneBanner({ title: tr("common.importedV", summary.name, summary.version), badges: [] });

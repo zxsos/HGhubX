@@ -346,7 +346,7 @@ export const api = {
   sourceRemoveMany: (ids: string[]) => call<SourceStateSnapshot>("source_remove_many", { ids }),
   sourceSetAllowUntrusted: (allow: boolean) =>
     call<SourceStateSnapshot>("source_set_allow_untrusted", { allow }),
-  sourceExportShareCode: (id: string) => call<string>("source_export_share_code", { id }),
+  sourceCreateShareLink: (ids: string[]) => call<string>("source_create_share_link", { ids }),
   sourceCheckUpdate: (id: string) => call<SourceUpdateOutcome>("source_check_update", { id }),
   sourceTest: (id: string, query?: string) =>
     call<SourceTestOutcome>("source_test", { id, query: query ?? null }),
@@ -788,8 +788,20 @@ export type SubscriptionPreview = {
   items: SubscriptionSitePreview[];
 };
 
+export type BundleImportFailure = {
+  id: string;
+  name: string;
+  error: string;
+};
+
 export type SourceResolveResult =
   | { kind: "imported"; summary: InstalledSourceSummary }
+  | {
+      kind: "bundleImported";
+      imported: InstalledSourceSummary[];
+      failed: BundleImportFailure[];
+      activeSourceId: string | null;
+    }
   | { kind: "subscription"; preview: SubscriptionPreview };
 
 export type SubscriptionSiteInput = {

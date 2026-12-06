@@ -186,7 +186,10 @@ fn try_parse_json_bytes(bytes: &[u8]) -> Option<Value> {
 
 fn decode_subscription_json(raw: &str) -> Option<Value> {
     let trimmed = raw.trim_start_matches('\u{feff}').trim();
-    if trimmed.is_empty() || trimmed.starts_with("hghubx-src://") {
+    if trimmed.is_empty()
+        || trimmed.starts_with(super::manifest::SHARE_CODE_PREFIX)
+        || trimmed.starts_with(super::manifest::SHARE_BUNDLE_PREFIX)
+    {
         return None;
     }
     // 1. Plain JSON

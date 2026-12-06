@@ -57,6 +57,28 @@ export default function SourceOnboarding({
         setSubscription(res.preview);
         return;
       }
+      if (res.kind === "bundleImported") {
+        const failedNote = res.failed.length > 0
+          ? tr(
+              "app.sitesFailedToImport",
+              res.failed.length,
+              formatI18nList(res.failed.map((f) => formatNamedError(f.name, formatSourceImportError(f.error).message))),
+            )
+          : "";
+        if (!res.imported.length) {
+          setError(failedNote || tr("common.failed"));
+          return;
+        }
+        if (!fromOverride) setDraft("");
+        toast(
+          res.failed.length > 0
+            ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
+            : tr("app.importedVideoSources", res.imported.length),
+          res.failed.length > 0 ? "info" : "ok",
+        );
+        notify();
+        return;
+      }
       if (!fromOverride) setDraft("");
       toast(tr("common.importedV", res.summary.name, res.summary.version), "ok");
       notify();

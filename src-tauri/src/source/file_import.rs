@@ -344,7 +344,9 @@ fn validate_bytes(bytes: Vec<u8>) -> Result<String, &'static str> {
     if text.is_empty() {
         return Err("empty");
     }
-    if text.starts_with(super::manifest::SHARE_CODE_PREFIX) {
+    if text.starts_with(super::manifest::SHARE_CODE_PREFIX)
+        || text.starts_with(super::manifest::SHARE_BUNDLE_PREFIX)
+    {
         return Ok(text.to_string());
     }
     if !text.starts_with('{') {

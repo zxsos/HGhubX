@@ -583,7 +583,7 @@ pub fn run() {
             source::commands::source_remove,
             source::commands::source_remove_many,
             source::commands::source_set_allow_untrusted,
-            source::commands::source_export_share_code,
+            source::commands::source_create_share_link,
             source::commands::source_check_update,
             source::commands::source_test,
             source::commands::source_take_deep_link,

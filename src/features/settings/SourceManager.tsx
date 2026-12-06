@@ -38,16 +38,6 @@ function IEdit({ size = 15 }: { size?: number }) {
   );
 }
 
-function ICopy({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="9" y="9" width="11" height="11" rx="2.2" />
-      <path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" />
-    </svg>
-  );
-}
-
 function ITrash({ size = 15 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -81,7 +71,7 @@ function notifySourceChanged() {
 type OrganizationView =
   | { kind: "groups" }
   | { kind: "source"; id: string; name: string }
-  | { kind: "share"; id: string; name: string; code: string };
+  | { kind: "share"; name: string; url: string };
 const SOURCE_ACTION = isMobile ? "min-h-11 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium";
 
 export default function SourceManager({ open, onClose, embedded = false }: {
@@ -215,7 +205,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     }
   };
 
-  const showOrganizationView = (view: OrganizationView, trigger: HTMLButtonElement) => {
+  const showOrganizationView = (view: OrganizationView, trigger: HTMLButtonElement | null) => {
     organizationTrigger.current = trigger;
     setOrganizationView(view);
   };
@@ -240,6 +230,30 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       const res = await api.sourceResolveImport(raw, true);
       if (res.kind === "subscription") {
         setSubscription(res.preview);
+        return;
+      }
+      if (res.kind === "bundleImported") {
+        const failedNote = res.failed.length > 0
+          ? tr(
+              "app.sitesFailedToImport",
+              res.failed.length,
+              formatI18nList(res.failed.map((f) => formatNamedError(f.name, formatSourceImportError(f.error).message))),
+            )
+          : "";
+        if (!res.imported.length) {
+          setError(failedNote || tr("common.failed"));
+          return;
+        }
+        if (!fromOverride) setDraft("");
+        await load();
+        notifySourceChanged();
+        if (failedNote) setError(failedNote);
+        toast(
+          res.failed.length > 0
+            ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
+            : tr("app.importedVideoSources", res.imported.length),
+          res.failed.length > 0 ? "info" : "ok",
+        );
         return;
       }
       if (!fromOverride) setDraft("");
@@ -394,38 +408,47 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     }
   };
 
-  const copyShareCode = async (src: InstalledSourceSummary, trigger: HTMLButtonElement) => {
-    if (sourceActionsBusy) return;
-    setActionId(`copy:${src.id}`);
+  const shareSources = async (
+    ids: string[],
+    label: string,
+    key: string,
+    trigger?: HTMLButtonElement,
+    exitBatchAfter = false,
+  ) => {
+    if (!ids.length || sourceActionsBusy) return;
+    setActionId(key);
     setError("");
     try {
-      const code = await api.sourceExportShareCode(src.id);
+      const url = await api.sourceCreateShareLink(ids);
       if (!openRef.current) return;
       try {
-        await copyText(code);
-        if (openRef.current) toast(tr("source.sourceShareCodeCopied"), "ok");
+        await copyText(url);
+        if (!openRef.current) return;
+        if (exitBatchAfter) exitManaging();
+        toast(tr("source.shareLinkCopied"), "ok");
       } catch {
         if (!openRef.current) return;
+        if (exitBatchAfter) exitManaging();
         toast(tr("source.autoCopyFailedPleaseCopyManually"), "info");
-        showOrganizationView({ kind: "share", id: src.id, name: src.name, code }, trigger);
+        showOrganizationView({ kind: "share", name: label, url }, trigger ?? null);
       }
     } catch (e) {
-      if (openRef.current) setError(e instanceof Error ? e.message : String(e || tr("common.copyFailed")));
+      if (openRef.current) setError(formatUserError(e, N_("common.failed")));
     } finally {
       setActionId("");
     }
   };
 
-  const retryCopyShareCode = async (code: string) => {
+  const retryCopyShareLink = async (url: string) => {
     if (sourceActionsBusy) return;
-    setActionId("copy:retry");
+    setActionId("share:retry");
     try {
-      await copyText(code);
+      await copyText(url);
       if (!openRef.current) return;
-      toast(tr("source.sourceShareCodeCopied"), "ok");
+      toast(tr("source.shareLinkCopied"), "ok");
       leaveOrganization();
     } catch {
-      if (openRef.current) toast(tr("source.copyFailedSelectTheShareCode"), "info");
+      if (openRef.current) toast(tr("source.copyFailedSelectTheShareLink"), "info");
     } finally {
       setActionId("");
     }
@@ -688,12 +711,12 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           const trigger = openMenu.trigger;
           const src = activeMenuSource;
           closeMenu(true);
-          void copyShareCode(src, trigger);
+          void shareSources([src.id], src.name, `share:${src.id}`, trigger);
         }}
       >
-        <span className="src-menu-icon" aria-hidden="true"><ICopy size={15} /></span>
+        <span className="src-menu-icon" aria-hidden="true"><ILink size={15} /></span>
         <span className="src-menu-label">
-          {actionId === `copy:${activeMenuSource.id}` ? tr("settings.copying") : tr("source.copyShareCode")}
+          {actionId === `share:${activeMenuSource.id}` ? tr("source.sharingLink") : tr("source.shareLink")}
         </span>
       </Button>
       {activeMenuSource.updateUrls.length > 0 && (
@@ -793,12 +816,12 @@ export default function SourceManager({ open, onClose, embedded = false }: {
             ? <SourceGroupsPanel organization={organization} commit={commitOrganization} />
             : organizationView.kind === "share"
               ? <div className="space-y-3">
-                  <p className="text-[13px] text-mut">{tr("source.autoCopyFailedRetryBelowOr")}</p>
+                  <p className="text-[13px] text-mut">{tr("source.shareLinkExpiresIn6h")}</p>
                   <TextArea
                     readOnly
-                    aria-label={tr("source.sourceShareCode")}
-                    value={organizationView.code}
-                    rows={6}
+                    aria-label={tr("source.shareLinkLabel")}
+                    value={organizationView.url}
+                    rows={2}
                     onFocus={(e) => e.currentTarget.select()}
                     onClick={(e) => e.currentTarget.select()}
                     className="w-full p-2.5 rounded-(--r-sm) bg-s3 text-[12px] text-on font-mono break-all resize-none"
@@ -807,8 +830,8 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                     <Button type="button" variant="secondary" disabled={sourceActionsBusy} onClick={leaveOrganization} className={SOURCE_ACTION}>
                       {tr("common.back")}
                     </Button>
-                    <Button type="button" variant="primary" disabled={sourceActionsBusy} onClick={() => void retryCopyShareCode(organizationView.code)} className={`${SOURCE_ACTION} px-5`}>
-                      {actionId === "copy:retry" ? tr("settings.copying") : tr("source.retryCopy")}
+                    <Button type="button" variant="primary" disabled={sourceActionsBusy} onClick={() => void retryCopyShareLink(organizationView.url)} className={`${SOURCE_ACTION} px-5`}>
+                      {actionId === "share:retry" ? tr("settings.copying") : tr("source.retryCopy")}
                     </Button>
                   </div>
                 </div>
@@ -1001,13 +1024,30 @@ export default function SourceManager({ open, onClose, embedded = false }: {
               >
                 {tr("common.clear")}
               </Button>
-              <Button
-                disabled={sourceActionsBusy || selectedSources.length === 0}
-                onClick={() => setConfirmBatch(true)}
-                className={`${SOURCE_ACTION} ml-auto px-3 bg-danger/15 text-danger`}
-              >
-                {tr("source.removeSelected", selectedSources.length)}
-              </Button>
+              <div className="ml-auto flex items-center gap-2 flex-wrap">
+                <Button
+                  variant="primary"
+                  disabled={sourceActionsBusy || selectedSources.length === 0}
+                  aria-busy={actionId === "share:batch"}
+                  onClick={(event) => void shareSources(
+                    selectedSources.map((s) => s.id),
+                    selectedSources.length === 1 ? selectedSources[0].name : tr("source.shareSelected", selectedSources.length),
+                    "share:batch",
+                    event.currentTarget,
+                    true,
+                  )}
+                  className={`${SOURCE_ACTION} px-3`}
+                >
+                  {actionId === "share:batch" ? tr("source.sharingLink") : tr("source.shareSelected", selectedSources.length)}
+                </Button>
+                <Button
+                  disabled={sourceActionsBusy || selectedSources.length === 0}
+                  onClick={() => setConfirmBatch(true)}
+                  className={`${SOURCE_ACTION} px-3 bg-danger/15 text-danger`}
+                >
+                  {tr("source.removeSelected", selectedSources.length)}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -1028,7 +1068,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
             const entry = organizationEntry(organization, src.id);
             const groupName = organization.groups.find(group => group.id === entry.groupId)?.name;
             const menuOpen = activeMenuSource?.id === src.id;
-            const cardBusy = actionId === `upd:${src.id}` || actionId === `rb:${src.id}` || actionId === `copy:${src.id}` || actionId === `rm:${src.id}`;
+            const cardBusy = actionId === `upd:${src.id}` || actionId === `rb:${src.id}` || actionId === `share:${src.id}` || actionId === `rm:${src.id}`;
             if (managing) {
               return (
                 <label
@@ -1039,7 +1079,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                     checked={checked}
                     disabled={sourceActionsBusy}
                     onChange={() => toggleSelect(src.id)}
-                    tone="danger"
+                    tone="default"
                   />
                   <div className="flex-1 min-w-0">
                     <div className="src-card-title-row">
