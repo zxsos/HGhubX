@@ -322,6 +322,9 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         <span aria-hidden="true" className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IUser size={18} /></span>
         <div className="flex-1 min-w-0">
           <h1 className="text-[17px] font-bold text-on leading-tight truncate">{profile?.nickname || name || tr("account.userProfile")}</h1>
+          <div role="status" data-user-loaded-count className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
+            {worksLoading && !baseWorks.length ? tr("common.loading") : tr("account.loadedTitles", works.length, "")}
+          </div>
         </div>
         {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
       </div>

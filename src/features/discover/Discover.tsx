@@ -984,10 +984,13 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TagIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={name}>{name}</h1>
-            <div role="status" className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
-              {capabilities.posts
-                ? tr("discover.videosPosts", currentVideos ? videoTotal : 0, currentPosts ? postTotal : 0)
-                : tr("discover.videos", currentVideos ? videoTotal : 0)}
+            <div role="status" data-tag-loaded-count
+              title={capabilities.posts
+                ? tr("discover.videosPosts", videoTotal, postTotal)
+                : tr("discover.videos", videoTotal)}
+              className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
+              {!currentVideos || (videoLoading && !videos.length) ? tr("common.loading")
+                : tr("account.loadedTitles", videos.length, "")}
             </div>
           </div>
           <Button onClick={togglePin} aria-pressed={tagPinned} aria-label={tagPinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")}
