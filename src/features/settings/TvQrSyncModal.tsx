@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   api,
@@ -13,6 +13,7 @@ import {
 import { formatSourceImportError } from "../../shared/api/errorFormat";
 import { decodeQrFromFile, decodeQrFromVideo, hasNativeBarcodeDetector, parseLanQrTarget, parseTvLanTarget } from "../../shared/lib/qrDecode";
 import { registerOverlayBack } from "../../shared/lib/back";
+import { retainDarkSystemBarSurface } from "../../shared/lib/systemTheme";
 import { useContentPreferences, mergeContentPreferences } from "../../shared/model/contentPreferences";
 import { useAccount, useHistory, usePreferences, useToast } from "../../shared/model/store";
 import { autoLineEnabled } from "../../shared/network/autoLine";
@@ -667,6 +668,11 @@ export default function TvQrSyncModal({
       onChange={(e) => void onFilePick(e.target.files?.[0])}
     />
   );
+
+  useLayoutEffect(() => {
+    if (!open || view !== "scan") return;
+    return retainDarkSystemBarSurface();
+  }, [open, view]);
 
   if (!open) return null;
 

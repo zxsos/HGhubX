@@ -13,9 +13,19 @@ type AndroidSystemBarBridge = {
 let nativeSystemTheme: ResolvedTheme | null = null;
 let nativeInitialized = false;
 let ownerCount = 0;
+let baseBarTheme: ResolvedTheme | null = null;
 let lastSyncedBarTheme: ResolvedTheme | null = null;
 let lastSyncedAndroidBridge: AndroidSystemBarBridge | undefined;
+const darkSystemBarTokens = new Set<symbol>();
 const listeners = new Set<() => void>();
+
+function resolveDocumentTheme(): ResolvedTheme {
+  if (baseBarTheme !== null) return baseBarTheme;
+  if (typeof document !== "undefined" && document.documentElement.classList.contains("theme-light")) {
+    return "light";
+  }
+  return "dark";
+}
 
 function androidSystemBarBridge(): AndroidSystemBarBridge | undefined {
   if (typeof window === "undefined") return undefined;
@@ -47,28 +57,49 @@ export function resolveSystemTheme(): ResolvedTheme {
 /**
  * 同步原生状态栏/导航栏图标颜色（HarmonyOS 经 `set_system_bar_theme` IPC，Android 经 `__HG_ANDROID__.setSystemBarTheme`）。
  * 启动遮罩（`data-hg-launching`）覆盖期间保持 `#071218` + 白色系统栏图标，
- * 退场后再同步到实际生效主题；连续相同值去重，切回前台时重置去重并复核。
+ * 退场后再同步到实际生效主题；当存在全黑媒体/取景表面持有 `retainDarkSystemBarSurface()` 令牌时，
+ * 浅色模式下仍临时保持白色系统栏图标并在释放后恢复；连续相同值去重，切回前台时重置去重并复核。
  */
 export function syncNativeSystemBarTheme(theme: ResolvedTheme): void {
+  baseBarTheme = theme;
   if ((!isHarmony && !isAndroid) || typeof document === "undefined") return;
   const root = document.documentElement;
   if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
+  const effective: ResolvedTheme = darkSystemBarTokens.size > 0 ? "dark" : theme;
   if (isAndroid) {
     const bridge = androidSystemBarBridge();
     if (typeof bridge?.setSystemBarTheme !== "function") return;
-    if (lastSyncedBarTheme === theme && lastSyncedAndroidBridge === bridge) return;
-    lastSyncedBarTheme = theme;
+    if (lastSyncedBarTheme === effective && lastSyncedAndroidBridge === bridge) return;
+    lastSyncedBarTheme = effective;
     lastSyncedAndroidBridge = bridge;
     try {
-      bridge.setSystemBarTheme(theme === "dark");
+      bridge.setSystemBarTheme(effective === "dark");
     } catch { /* ignore */ }
     return;
   }
-  if (lastSyncedBarTheme === theme) return;
-  lastSyncedBarTheme = theme;
+  if (lastSyncedBarTheme === effective) return;
+  lastSyncedBarTheme = effective;
   try {
-    void invoke("set_system_bar_theme", { dark: theme === "dark" }).catch(() => {});
+    void invoke("set_system_bar_theme", { dark: effective === "dark" }).catch(() => {});
   } catch { /* ignore */ }
+}
+
+/**
+ * 声明当前处于全黑媒体/取景界面（如首页视频流、视频播放栈页、沉浸全屏、全屏扫码），
+ * 在浅色模式下临时保持原生状态栏与导航栏图标为浅色（`dark = true`）；
+ * 返回幂等释放函数，所有持有者释放后自动恢复文档主题对应的图标色。
+ */
+export function retainDarkSystemBarSurface(): () => void {
+  const token = Symbol("dark-system-bar");
+  darkSystemBarTokens.add(token);
+  syncNativeSystemBarTheme(resolveDocumentTheme());
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    darkSystemBarTokens.delete(token);
+    syncNativeSystemBarTheme(resolveDocumentTheme());
+  };
 }
 
 function applyPreStoreTheme(theme: ResolvedTheme): void {

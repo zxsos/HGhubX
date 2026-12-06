@@ -27,6 +27,7 @@ import LanInterconnect, {
 } from "../features/settings/LanInterconnect";
 import { LanHandoffBanner } from "../features/settings/LanHandoffModal";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
+import { retainDarkSystemBarSurface } from "../shared/lib/systemTheme";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import { exitApp } from "../shared/lib/appLifecycle";
@@ -1608,6 +1609,12 @@ export default function App() {
     topStackKind === "post";
   const toastBottomOffset =
     isMobile && tab === "home" && stack.length === 0 && !fs && !clean && !locked ? 148 : 96;
+  const darkSystemBarSurface =
+    isMobile && (fs || (tab === "home" && capabilities.home && stack.length === 0) || topStackKind === "feed");
+  useLayoutEffect(() => {
+    if (!darkSystemBarSurface) return;
+    return retainDarkSystemBarSurface();
+  }, [darkSystemBarSurface]);
   useEffect(() => {
     if (!availableTabs.includes(tab)) setTab(defaultTab);
   }, [availableTabs, tab, defaultTab, setTab]);

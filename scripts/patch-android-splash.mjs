@@ -1222,11 +1222,13 @@ class MainActivity : TauriActivity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+    DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
     val content = findViewById<View>(android.R.id.content) ?: return
     ViewCompat.requestApplyInsets(content)
     pushInsets(content)
     pushDynamicColor(content)
     content.postDelayed({
+      DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
       pushInsets(content)
       pushDynamicColor(content)
     }, 80L)
@@ -1344,6 +1346,8 @@ class MainActivity : TauriActivity() {
     "5ab5238d83a8085d163c803335c8e876916cad45aab939b60a2b386ae4982f70",
     "8f920514e4b88d50b75d8969ad00fad4c05e3da52c53f87d382caa8dd12d174d",
     "b892008726688bc85f7ff95deffbff9374cb15f61dcd6e60ee1b3c0c8181416e",
+    "a59e0a93d10119357e2da4c9ce0db403830feab4a1547ab26b22828124493221",
+    "8338da44e902d394776f29b5d5c47a2f6bd003baa33c70d11411c6556c4e4148",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {
