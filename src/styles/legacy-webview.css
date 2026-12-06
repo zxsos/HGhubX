@@ -60,8 +60,10 @@ body { margin:0; }
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-article-sheet,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .playback-settings-sheet,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .lan-handoff-picker { height:100%; max-height:none; }
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog { width:100%; max-width:520px; max-height:82vh; }
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog.ios-dialog-wide,
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog.ios-dialog-wide,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog.ios-dialog-wide { max-width:760px; }
   html[data-split-mode="side-half"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
@@ -133,11 +135,17 @@ body { margin:0; }
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-article-sheet,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .playback-settings-sheet,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .lan-handoff-picker { height:100%; max-height:none; }
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog { max-height:calc(100vh - 48px); }
+  html[data-split-mode="side-half"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
+  html[data-split-mode="side-half"] .ios-overlay-modal .ios-dialog { max-height:calc(100vh - 32px); }
   @media(min-height:768px) {
+    html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
     html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
-    html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog { max-height:720px; }
+    html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
+    html[data-split-mode="side-half"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
+    html[data-split-mode="side-half"] .ios-overlay-modal .ios-dialog { max-height:720px; }
   }
   .post-detail-media { height:48vh; max-height:420px; }
   .post-detail-media.is-desktop { height:56vh; max-height:560px; }

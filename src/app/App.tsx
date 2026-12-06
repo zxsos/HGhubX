@@ -49,7 +49,7 @@ import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, useLocale } from "../shared/i18n";
 import DemoSourceBanner from "./DemoSourceBanner";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
-import { useIosDuoLayout, useIosDuoRootSync, type DuoBarEdge } from "../shared/lib/iosDuo";
+import { useViewportLayout, useViewportRootSync, type DuoBarEdge } from "../shared/lib/viewportLayout";
 
 // Local chunks load on first visit; visited tabs stay mounted as before.
 // Feed (+ hls.js) is separated from the initial shell so cold start mounts chrome and
@@ -838,8 +838,8 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
   const { activeSource, capabilities, sourceStateStatus } = useSourceState();
-  const duo = useIosDuoLayout(isMobile);
-  useIosDuoRootSync(duo, isMobile);
+  const duo = useViewportLayout(isMobile);
+  useViewportRootSync(duo, isMobile);
   const availableTabs = useAvailableTabs();
   const mainRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
@@ -1187,7 +1187,7 @@ function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSw
   updatePromptSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const duo = useIosDuoLayout(isMobile);
+  const duo = useViewportLayout(isMobile);
   const duoSide = duo.active && duo.barEdge !== "bottom";
   const minTop = "12px";
   const minBottom = platform === "android" ? "24px" : duoSide ? "10px" : "16px";

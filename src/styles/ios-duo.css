@@ -349,6 +349,10 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
 .player-root[data-duo-docked="true"] .mobile-feed-bottom-chrome {
   padding-right: 0;
 }
+.player-root[data-duo-docked="true"] .mobile-video-meta-copy {
+  margin-right: 0;
+  padding-right: calc(var(--feed-sar, var(--sar, 0px)) + 96px);
+}
 .player-root[data-duo-docked="true"] .feed-context-top-bar:not(.has-inline-tools) {
   padding-right: 164px !important;
 }
@@ -512,48 +516,24 @@ html[data-ios-duo-pose="inner-book"] .ios-toast-host {
   max-width: min(360px, 44vw);
 }
 
-/* 「更多」挂载在共享弹层宿主；保留原生状态区、侧栏和折痕的空间。 */
-html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay,
-html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay,
-html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay {
+/* 「更多」底部弹层态保留原生状态区与侧栏避让；右侧抽屉态统一交给 viewport-layout.css 处理。 */
+html[data-sheet-mode="bottom"] .ios-overlay-sheet.playback-settings-overlay:not(.is-landscape-drawer):not(.is-side-drawer) {
   --duo-more-left: var(--overlay-sal);
   --duo-more-right: var(--overlay-sar);
   --duo-more-start: calc(var(--overlay-gap) + var(--duo-more-left));
   --duo-more-end: calc(var(--overlay-gap) + var(--duo-more-right));
   padding: calc(var(--overlay-gap) + var(--overlay-sat)) 0 calc(var(--overlay-gap) + var(--sab));
 }
-html[data-ios-duo-bar-edge="left"] .ios-overlay-sheet.playback-settings-overlay {
+html[data-sheet-mode="bottom"][data-ios-duo-bar-edge="left"] .ios-overlay-sheet.playback-settings-overlay:not(.is-landscape-drawer):not(.is-side-drawer) {
   --duo-more-left: max(68px, var(--overlay-sal));
 }
-html[data-ios-duo-bar-edge="right"] .ios-overlay-sheet.playback-settings-overlay {
+html[data-sheet-mode="bottom"][data-ios-duo-bar-edge="right"] .ios-overlay-sheet.playback-settings-overlay:not(.is-landscape-drawer):not(.is-side-drawer) {
   --duo-more-right: max(68px, var(--overlay-sar));
 }
-/* CSS 兜底旋转 90° 时，视觉侧边对应未旋转容器的上/下边。 */
-html[data-split-mode^="side-"] .fs-landscape .ios-overlay-sheet.playback-settings-overlay,
-html[data-split-mode="seated"] .fs-landscape .ios-overlay-sheet.playback-settings-overlay,
-html[data-ios-duo-pose] .fs-landscape .ios-overlay-sheet.playback-settings-overlay {
-  --duo-more-start: calc(var(--overlay-gap) + var(--overlay-sat));
-  --duo-more-end: calc(var(--overlay-gap) + var(--sab));
-  padding-top: calc(var(--overlay-gap) + var(--duo-more-right));
-  padding-bottom: calc(var(--overlay-gap) + var(--duo-more-left));
-}
-html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay .ios-dialog,
-html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay .ios-dialog,
-html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay .ios-dialog {
+html[data-sheet-mode="bottom"] .ios-overlay-sheet.playback-settings-overlay:not(.is-landscape-drawer):not(.is-side-drawer) .ios-dialog {
   margin-left: var(--duo-more-start);
   margin-right: var(--duo-more-end);
   max-width: min(640px, 100% - var(--duo-more-start) - var(--duo-more-end));
-}
-html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog,
-html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog,
-html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog {
-  width: 380px;
-  margin-left: auto;
-  padding: 0;
-}
-html[data-split-mode="side-half"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer:not(.fs-landscape *) .ios-dialog,
-html[data-ios-duo-pose="inner-book"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer:not(.fs-landscape *) .ios-dialog {
-  max-width: min(100% - var(--duo-more-start) - var(--duo-more-end), var(--duo-panel-w) - var(--duo-more-end));
 }
 html[data-split-mode^="side-"] .playback-settings-overlay .playback-settings-header,
 html[data-split-mode="seated"] .playback-settings-overlay .playback-settings-header,

@@ -60,6 +60,35 @@
              0;
   }
 
+  /* Short-height viewports (<= 560px, including portrait split windows) promote playback settings to side-drawer. */
+  @media (max-height: 560px) {
+    .ios-overlay-sheet.playback-settings-overlay {
+      align-items: stretch;
+      justify-content: flex-end;
+      padding: 0;
+    }
+    .ios-overlay-sheet.playback-settings-overlay .ios-dialog {
+      width: min(380px, 56%);
+      max-width: none;
+      height: 100%;
+      max-height: none;
+      margin: 0 0 0 auto;
+      padding: var(--overlay-sat, 0px) var(--overlay-sar, 0px) var(--native-sab, 0px) 0;
+      padding: max(var(--overlay-sat, 0px), var(--native-sat, 0px), env(safe-area-inset-top, 0px))
+               max(var(--overlay-sar, 0px), var(--native-sar, 0px), env(safe-area-inset-right, 0px))
+               max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px))
+               0;
+      border-radius: 28px 0 0 28px;
+      overflow: hidden;
+    }
+    .ios-overlay-sheet.playback-settings-overlay .ios-sheet-grip {
+      display: none;
+    }
+    .ios-overlay-sheet.playback-settings-overlay.is-open .ios-dialog {
+      animation: hg-sheet-drawer-in .24s cubic-bezier(.2, .8, .2, 1) both;
+    }
+  }
+
   /* Book half-fold (1/2 + 1/2): keep companion drawer strictly right of the central hinge. */
   html[data-split-mode="side-half"] .ios-overlay-sheet[data-sheet-variant="companion"] .ios-dialog {
     width: min(380px, calc(50% - var(--duo-hinge-gap, 0px) / 2 - 8px));
@@ -131,6 +160,7 @@
     --sheet-modal-w: 760px;
   }
 
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"],
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"],
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] {
     align-items: center;
@@ -138,11 +168,13 @@
     --overlay-gap: 24px;
   }
 
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-sheet-grip,
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-sheet-grip,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-sheet-grip {
     display: none;
   }
 
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"] .ios-dialog {
     max-width: var(--sheet-modal-w, 520px);
@@ -151,6 +183,7 @@
     border-radius: var(--r-lg);
   }
 
+  html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"].is-open .ios-dialog,
   html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"].is-open .ios-dialog,
   html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"].is-open .ios-dialog {
     animation: motion-dialog-in .22s cubic-bezier(.2, .8, .2, 1) both;
@@ -389,10 +422,12 @@
   @media (prefers-reduced-motion: reduce) {
     .ios-overlay-sheet.is-side-drawer.is-open .ios-dialog,
     .ios-overlay-sheet.is-landscape-drawer.is-open .ios-dialog,
+    .ios-overlay-sheet.playback-settings-overlay.is-open .ios-dialog,
     html[data-sheet-mode="side-drawer"] .ios-overlay-sheet[data-sheet-variant="companion"].is-open .ios-dialog,
     html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="companion"].is-open .ios-dialog,
     html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="companion"].is-open .ios-dialog,
     html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"].is-open .ios-dialog,
+    html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="dialog"].is-open .ios-dialog,
     html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="dialog"].is-open .ios-dialog,
     html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="dialog"].is-open .ios-dialog {
       animation: none !important;
