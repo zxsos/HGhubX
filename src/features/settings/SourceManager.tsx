@@ -433,7 +433,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         showOrganizationView({ kind: "share", name: label, url }, trigger ?? null);
       }
     } catch (e) {
-      if (openRef.current) setError(formatUserError(e, N_("common.failed")));
+      if (openRef.current) {
+        const msg = formatUserError(e, N_("common.failed"));
+        setError(msg);
+        toast(msg, "info");
+      }
     } finally {
       setActionId("");
     }
@@ -816,7 +820,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
             ? <SourceGroupsPanel organization={organization} commit={commitOrganization} />
             : organizationView.kind === "share"
               ? <div className="space-y-3">
-                  <p className="text-[13px] text-mut">{tr("source.shareLinkExpiresIn6h")}</p>
+                  <p className="text-[13px] text-mut">{tr("source.shareLinkExpiresHint")}</p>
                   <TextArea
                     readOnly
                     aria-label={tr("source.shareLinkLabel")}

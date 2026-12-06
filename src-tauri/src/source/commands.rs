@@ -568,31 +568,6 @@ pub async fn source_set_allow_untrusted(allow: bool) -> Result<SourceStateSnapsh
     store_arc().set_allow_untrusted(allow)
 }
 
-const PASTE_RS_ENDPOINT: &str = "https://paste.rs/";
-
-fn parse_paste_rs_link(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.chars().any(char::is_whitespace) {
-        return Err(crate::i18n_err::key("error.sourceShareInvalidResponse"));
-    }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|_| crate::i18n_err::key("error.sourceShareInvalidResponse"))?;
-    let valid_host = parsed
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("paste.rs"));
-    let path = parsed.path().trim_matches('/');
-    if parsed.scheme() != "https"
-        || !valid_host
-        || path.is_empty()
-        || path.contains('/')
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(crate::i18n_err::key("error.sourceShareInvalidResponse"));
-    }
-    Ok(parsed.to_string())
-}
-
 #[tauri::command]
 pub async fn source_create_share_link(ids: Vec<String>) -> Result<String, String> {
     let mut unique_ids = Vec::with_capacity(ids.len());
@@ -629,33 +604,7 @@ pub async fn source_create_share_link(ids: Vec<String>) -> Result<String, String
     if payload.len() > MAX_SHARE_LINK_PAYLOAD_BYTES {
         return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
     }
-    let mut headers = HashMap::with_capacity(1);
-    headers.insert(
-        "Content-Type".to_string(),
-        "text/plain; charset=utf-8".to_string(),
-    );
-    let resp = host_http_request(
-        "POST",
-        PASTE_RS_ENDPOINT,
-        &headers,
-        Some(&payload),
-        None,
-        4096,
-        15,
-    )
-    .await?;
-    let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
-    if status == 206 {
-        return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
-    }
-    if status == 429 {
-        return Err(crate::i18n_err::key("error.sourceShareRateLimited"));
-    }
-    if status != 200 && status != 201 {
-        return Err(crate::i18n_err::fmt1("error.sourceShareUploadHttp", status));
-    }
-    let text = resp.get("text").and_then(Value::as_str).unwrap_or("");
-    parse_paste_rs_link(text)
+    super::share_link::upload_share_link(&payload).await
 }
 
 #[tauri::command]

@@ -7,6 +7,7 @@ pub(crate) mod lan;
 pub(crate) mod manifest;
 pub(crate) mod peer_store;
 pub(crate) mod runtime;
+pub(crate) mod share_link;
 pub(crate) mod store;
 pub(crate) mod subscription;
 pub(crate) mod verify;

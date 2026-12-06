@@ -447,6 +447,7 @@ async fn host_http_request_raw(
     cookie_origins: &[String],
     initial_cookies: BTreeMap<String, String>,
     follow_redirects: bool,
+    max_request_body_bytes: usize,
     max_response_bytes: usize,
     timeout_secs: u64,
     as_base64: bool,
@@ -456,7 +457,7 @@ async fn host_http_request_raw(
         return Err(format!("SRC_RUNTIME: unsupported HTTP method: {method_upper}"));
     }
     if let Some(b) = body {
-        if b.len() > MAX_REQUEST_BODY_BYTES {
+        if b.len() > max_request_body_bytes {
             return Err("SRC_RUNTIME: request body exceeds 256 KB limit".into());
         }
     }
@@ -643,6 +644,7 @@ pub(crate) async fn host_http_request(
         &[],
         BTreeMap::new(),
         true,
+        MAX_REQUEST_BODY_BYTES + 4096,
         max_response_bytes,
         timeout_secs,
         false,
@@ -816,6 +818,7 @@ fn make_fetch_fn<'js>(
                 cookie_origins.as_slice(),
                 request_cookies,
                 follow_redirects,
+                MAX_REQUEST_BODY_BYTES,
                 MAX_RESPONSE_BYTES,
                 req_timeout_secs,
                 as_base64,
