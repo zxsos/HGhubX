@@ -35,8 +35,6 @@ try {
     isMobile: true,
     hasTouch: true,
   });
-  // The source returns twelve authors per page while the client requests one
-  // hundred: the directory must stitch the page boundary instead of dropping it.
   await context.addInitScript(installFixture, {
     theme: "dark",
     titles: ["示例视频"],
@@ -58,49 +56,68 @@ try {
   await region.getByRole("button", { name: "全部作者 ›" }).click();
   const authorsPage = page.locator(".ios-page").filter({ has: page.getByRole("heading", { name: "作者", exact: true }) });
   const chips = authorsPage.locator("[data-author-id]");
-  const loadMore = authorsPage.getByRole("button", { name: "加载更多", exact: true });
+  const pager = authorsPage.locator("[data-pager]");
 
   await chips.nth(99).waitFor({ timeout: 10000 });
-  assert.equal(await chips.count(), 100, "first batch stops at one hundred authors");
+  assert.equal(await chips.count(), 100, "page one stops at one hundred authors");
   assert.equal(await authorsPage.locator("[data-author-total]").getAttribute("data-author-total"), "260", "header keeps the source total");
-  assert.ok((await authorsPage.innerText()).includes("100 / 260 位"), "footer reports the loaded fraction");
-  assert.equal(await loadMore.count(), 1, "a load-more button is present instead of endless scrolling");
-  await loadMore.scrollIntoViewIfNeeded();
-  await page.waitForTimeout(120);
-  await page.screenshot({ path: join(output, "author-page-100.png"), animations: "disabled" });
+  assert.equal(await pager.getAttribute("data-page"), "1", "pager starts on page one");
+  assert.equal(await pager.getAttribute("data-pages"), "3", "pager reports three UI pages");
+  assert.equal(await authorsPage.getByRole("button", { name: "加载更多", exact: true }).count(), 0, "the old load-more control is gone");
+  assert.equal(await authorsPage.getByText("1,801–1,900 位", { exact: true }).count(), 0, "the page range line is not rendered");
 
-  await loadMore.click();
-  await chips.nth(199).waitFor({ timeout: 10000 });
-  assert.equal(await chips.count(), 200, "second batch reaches two hundred authors");
-  assert.ok((await authorsPage.innerText()).includes("200 / 260 位"), "footer advances to two hundred");
-  const firstTwoHundred = await chipIds(chips);
-  assert.equal(firstTwoHundred[100], "200", "the second batch starts on the tenth site page's fifth author");
-  assert.equal(new Set(firstTwoHundred).size, 200, "no duplicate authors at the page boundary");
-  assert.equal(await page.evaluate(() => window.__AUTHOR_DIRECTORY_CALLS__()), 17,
-    "the second batch reuses the cached eighth author from site page nine");
+  const metrics = await pager.evaluate((node) => {
+    const buttons = node.querySelectorAll("button");
+    const input = node.querySelector(".pager-capsule__input");
+    const total = node.querySelector(".pager-capsule__total");
+    const leftButton = buttons[0].getBoundingClientRect();
+    const rightButton = buttons[1].getBoundingClientRect();
+    const inputBox = input.getBoundingClientRect();
+    const totalBox = total.getBoundingClientRect();
+    return {
+      leftGap: inputBox.left - leftButton.right,
+      rightGap: rightButton.left - totalBox.right,
+      inputSize: getComputedStyle(input).fontSize,
+      totalSize: getComputedStyle(total).fontSize,
+    };
+  });
+  assert.ok(Math.abs(metrics.leftGap - metrics.rightGap) < 0.75,
+    `page group is centered (left ${metrics.leftGap}, right ${metrics.rightGap})`);
+  assert.equal(metrics.inputSize, metrics.totalSize, "page number and total use the same font size");
+  await page.mouse.move(4, 4);
+  await page.screenshot({ path: join(output, "author-page-1.png"), animations: "disabled" });
 
-  await loadMore.click();
-  await chips.nth(259).waitFor({ timeout: 10000 });
-  assert.equal(await chips.count(), 260, "the last batch keeps every remaining author");
-  assert.equal(await loadMore.count(), 0, "the button disappears once the source is exhausted");
-  const allIds = await chipIds(chips);
-  assert.equal(new Set(allIds).size, 260, "all authors are unique");
-  assert.equal(allIds[0], "100", "the first author stays first");
-  assert.equal(allIds[259], "359", "the last author stays last");
-  await page.screenshot({ path: join(output, "author-page-complete.png"), animations: "disabled" });
+  await pager.getByRole("button", { name: "下一页" }).click();
+  await page.waitForFunction(() => document.querySelector("[data-pager]")?.getAttribute("data-page") === "2");
+  await authorsPage.locator('[data-author-id="200"]').waitFor({ timeout: 10000 });
+  assert.equal(await chips.count(), 100, "page two also stops at one hundred authors");
+  const pageTwoIds = await chipIds(chips);
+  assert.equal(pageTwoIds[0], "200", "page two starts on the tenth site page's fifth author");
+  assert.equal(pageTwoIds[99], "299", "page two ends on the correct author");
+  assert.equal(new Set(pageTwoIds).size, 100, "page two has no duplicate authors");
 
+  await pager.locator(".pager-capsule__input").click();
+  await pager.locator(".pager-capsule__input").fill("3");
+  await pager.locator(".pager-capsule__input").press("Enter");
+  await page.waitForFunction(() => document.querySelector("[data-pager]")?.getAttribute("data-page") === "3");
+  await authorsPage.locator('[data-author-id="359"]').waitFor({ timeout: 10000 });
+  assert.equal(await chips.count(), 60, "the last page keeps the remaining sixty authors");
+  assert.equal(await pager.getByRole("button", { name: "下一页" }).isDisabled(), true, "next is disabled on the last page");
   assert.equal(await page.evaluate(() => window.__AUTHOR_DIRECTORY_CALLS__()), 22,
-    "the last batch only requests the remaining site pages");
-  const callsBeforeBack = await page.evaluate(() => window.__AUTHOR_DIRECTORY_CALLS__());
-  await authorsPage.locator(".ios-subpage-bar button").first().click();
-  await region.getByRole("button", { name: "全部作者 ›" }).waitFor({ timeout: 8000 });
-  await region.getByRole("button", { name: "全部作者 ›" }).click();
-  await authorsPage.locator("[data-author-id]").nth(259).waitFor({ timeout: 8000 });
-  assert.equal(await authorsPage.locator("[data-author-id]").count(), 260, "reopening the page restores all cached authors");
-  const callsAfterBack = await page.evaluate(() => window.__AUTHOR_DIRECTORY_CALLS__());
-  assert.equal(callsAfterBack, callsBeforeBack, "reopening does not refetch any source page");
+    "the three pages reuse the source-page boundary cache");
 
-  console.log("PASS: author-directory-paging (14 checks)");
+  await page.mouse.move(4, 4);
+  await page.screenshot({ path: join(output, "author-page-3.png"), animations: "disabled" });
+
+  await pager.locator(".pager-capsule__input").click();
+  await pager.locator(".pager-capsule__input").fill("1");
+  await pager.locator(".pager-capsule__input").press("Enter");
+  await page.waitForFunction(() => document.querySelector("[data-pager]")?.getAttribute("data-page") === "1");
+  await authorsPage.locator('[data-author-id="100"]').waitFor({ timeout: 10000 });
+  assert.equal(await page.evaluate(() => window.__AUTHOR_DIRECTORY_CALLS__()), 22,
+    "jumping back to page one uses the cached source pages");
+
+  console.log("PASS: author-directory-paging (16 checks)");
 } finally {
   await browser?.close();
   await vite?.close();

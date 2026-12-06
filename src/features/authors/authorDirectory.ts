@@ -11,31 +11,40 @@ export type AuthorDirectory = {
   items: AuthorItem[];
   total: number;
   supported: boolean;
-  hasMore: boolean;
+  page: number;
+  pages: number;
+  hasPrev: boolean;
+  hasNext: boolean;
 };
 
 export const MAX_FOLLOWED_AUTHORS = 24;
 
-const STORAGE_KEY = "hghubx_authors_cache_v2";
 const DIRECTORY_PAGE_SIZE = 100;
 const PAGE_CONCURRENCY = 4;
+const STORAGE_KEY = "hghubx_authors_cache_v3";
+const MAX_CACHED_SOURCE_PAGES = 40;
 
 type DirectoryState = {
   key: string;
-  items: AuthorItem[];
-  total: number;
   supported: boolean;
-  shown: number;
-  nextPage: number;
-  pages: number;
-  exhausted: boolean;
-  stream: boolean;
+  total: number;
+  sourcePages: number;
+  sourceSize: number;
   requestSize: number;
+  probed: boolean;
+  cache: Map<number, AuthorItem[]>;
+  inflight: Map<number, Promise<void>>;
+};
+
+type PageResult = {
+  items: AuthorItem[];
+  supported: boolean;
+  pages: number;
+  total: number;
+  size: number;
 };
 
 const states = new Map<string, DirectoryState>();
-const loads = new Map<string, Promise<AuthorDirectory>>();
-const moreLoads = new Map<string, Promise<AuthorDirectory>>();
 const listeners = new Set<(directory: AuthorDirectory, key: string) => void>();
 let lastPublished: { key: string; directory: AuthorDirectory } | null = null;
 
@@ -78,43 +87,6 @@ export const asAuthor = (value: unknown): AuthorItem | null => {
   };
 };
 
-const merge = (items: AuthorItem[], incoming: AuthorItem[]) => {
-  if (!incoming.length) return false;
-  const positions = new Map(items.map((item, index) => [item.id, index]));
-  let changed = false;
-  for (const item of incoming) {
-    const at = positions.get(item.id);
-    if (at === undefined) {
-      positions.set(item.id, items.length);
-      items.push(item);
-      changed = true;
-      continue;
-    }
-    const previous = items[at];
-    if (!previous
-      || (item.followersKnown && !previous.followersKnown)
-      || (item.followersKnown === previous.followersKnown && item.followers > previous.followers)) {
-      items[at] = item;
-      changed = true;
-    }
-  }
-  return changed;
-};
-
-const sortAuthors = (items: AuthorItem[]) => {
-  const known = items.filter(item => item.followersKnown).length;
-  // Without follower data, keep the directory's own order: the API already sorted by followers.
-  if (!known) return items;
-  return items.slice().sort((a, b) => {
-    if (a.followersKnown && b.followersKnown) {
-      return b.followers - a.followers || a.name.localeCompare(b.name, "zh-CN");
-    }
-    if (a.followersKnown) return -1;
-    if (b.followersKnown) return 1;
-    return 0;
-  });
-};
-
 const pageNumber = (value: unknown): number => {
   const number = Number(value);
   return Number.isSafeInteger(number) && number > 0 ? number : 0;
@@ -122,14 +94,6 @@ const pageNumber = (value: unknown): number => {
 
 const pageCount = (pagination: Record<string, unknown> | null): number =>
   pageNumber(pagination?.pages ?? pagination?.total_pages ?? pagination?.page_count ?? pagination?.last_page);
-
-type PageResult = {
-  items: AuthorItem[];
-  supported: boolean;
-  pages: number;
-  total: number;
-  size: number;
-};
 
 const readPage = (value: unknown): PageResult => {
   const record = asRecord(value);
@@ -144,217 +108,204 @@ const readPage = (value: unknown): PageResult => {
   };
 };
 
-const hasMore = (state: DirectoryState): boolean => {
-  if (!state.supported) return false;
-  if (state.shown < state.items.length) return true;
-  return !state.exhausted;
+const dedupeAuthors = (items: AuthorItem[]) => {
+  const seen = new Set<number>();
+  const out: AuthorItem[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
 };
 
-const snapshot = (state: DirectoryState): AuthorDirectory => ({
-  items: sortAuthors(state.items.slice(0, state.shown)),
-  total: Math.max(state.total, state.items.length),
-  supported: state.supported,
-  hasMore: hasMore(state),
+const createState = (key: string): DirectoryState => ({
+  key,
+  supported: true,
+  total: 0,
+  sourcePages: 0,
+  sourceSize: 0,
+  requestSize: DIRECTORY_PAGE_SIZE,
+  probed: false,
+  cache: new Map(),
+  inflight: new Map(),
 });
 
-const publish = (state: DirectoryState) => {
-  const directory = snapshot(state);
-  lastPublished = { key: state.key, directory };
-  listeners.forEach(listener => listener(directory, state.key));
+const totalForState = (state: DirectoryState): number => {
+  if (state.total > 0) return state.total;
+  if (state.sourcePages > 0 && state.sourceSize > 0) return state.sourcePages * state.sourceSize;
+  return 0;
+};
+
+const pagesForState = (state: DirectoryState): number => {
+  const total = totalForState(state);
+  return total > 0 ? Math.max(1, Math.ceil(total / DIRECTORY_PAGE_SIZE)) : 1;
+};
+
+const applyMeta = (state: DirectoryState, page: PageResult): boolean => {
+  if (!page.supported) {
+    state.supported = false;
+    return false;
+  }
+  if (page.pages > 0) state.sourcePages = Math.max(state.sourcePages, page.pages);
+  if (page.total > 0) state.total = Math.max(state.total, page.total);
+  // Prefer the size declared by the source. A short first page is a safe
+  // fallback for sources that return site-sized pages without declaring size.
+  if (!state.sourceSize && page.size > 0) state.sourceSize = page.size;
+  if (!state.sourceSize && page.items.length > 0) state.sourceSize = page.items.length;
+  state.requestSize = state.sourceSize > 0
+    ? Math.min(DIRECTORY_PAGE_SIZE, state.sourceSize)
+    : DIRECTORY_PAGE_SIZE;
+  return true;
+};
+
+const fetchSourcePage = (state: DirectoryState, page: number): Promise<void> => {
+  if (state.cache.has(page)) return Promise.resolve();
+  const running = state.inflight.get(page);
+  if (running) return running;
+
+  const promise = api.popularAuthors(page, state.requestSize)
+    .then((response) => {
+      const parsed = readPage(response);
+      if (!applyMeta(state, parsed)) return;
+      state.cache.set(page, parsed.items);
+    })
+    .finally(() => { state.inflight.delete(page); });
+  state.inflight.set(page, promise);
+  return promise;
 };
 
 const persist = (state: DirectoryState) => {
   try {
+    const entries = [...state.cache.entries()];
+    const kept = entries.length <= MAX_CACHED_SOURCE_PAGES
+      ? entries
+      : [entries[0], ...entries.slice(-(MAX_CACHED_SOURCE_PAGES - 1))];
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       key: state.key,
-      items: state.items,
-      total: state.total,
       supported: state.supported,
-      shown: state.shown,
-      nextPage: state.nextPage,
-      pages: state.pages,
-      exhausted: state.exhausted,
-      stream: state.stream,
+      total: state.total,
+      sourcePages: state.sourcePages,
+      sourceSize: state.sourceSize,
       requestSize: state.requestSize,
+      pages: Object.fromEntries(kept),
     }));
   } catch { /* Storage may be unavailable. */ }
 };
 
 const readStored = (key: string): DirectoryState | null => {
   try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") as
-      { key?: unknown; items?: unknown; total?: unknown; supported?: unknown; shown?: unknown;
-        nextPage?: unknown; pages?: unknown; exhausted?: unknown; stream?: unknown; requestSize?: unknown } | null;
-    if (!stored || stored.key !== key || stored.supported !== true || !Array.isArray(stored.items)) return null;
-    const items = stored.items.map(asAuthor).filter((item): item is AuthorItem => !!item);
-    if (!items.length) return null;
-    const total = Math.max(pageNumber(stored.total), items.length);
-    const shown = Math.min(Math.max(pageNumber(stored.shown) || items.length, 1), items.length);
-    return {
-      key,
-      items,
-      total,
-      supported: true,
-      shown,
-      nextPage: pageNumber(stored.nextPage) || 1,
-      pages: pageNumber(stored.pages),
-      exhausted: stored.exhausted === true,
-      stream: stored.stream === true,
-      requestSize: pageNumber(stored.requestSize) || DIRECTORY_PAGE_SIZE,
-    };
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") as {
+      key?: unknown; supported?: unknown; total?: unknown; sourcePages?: unknown;
+      sourceSize?: unknown; requestSize?: unknown; pages?: unknown;
+    } | null;
+    if (!raw || raw.key !== key || raw.supported !== true || !raw.pages || typeof raw.pages !== "object") return null;
+    const cache = new Map<number, AuthorItem[]>();
+    for (const [rawPage, rawItems] of Object.entries(raw.pages as Record<string, unknown>)) {
+      const page = pageNumber(rawPage);
+      if (!page || !Array.isArray(rawItems)) continue;
+      const items = rawItems.map(asAuthor).filter((item): item is AuthorItem => !!item);
+      if (items.length) cache.set(page, items);
+    }
+    if (!cache.has(1)) return null;
+    const state = createState(key);
+    state.total = pageNumber(raw.total);
+    state.sourcePages = pageNumber(raw.sourcePages);
+    state.sourceSize = pageNumber(raw.sourceSize);
+    state.requestSize = Math.min(DIRECTORY_PAGE_SIZE, pageNumber(raw.requestSize) || state.sourceSize || DIRECTORY_PAGE_SIZE);
+    state.probed = true;
+    state.cache = cache;
+    return state;
   } catch {
     return null;
   }
 };
 
-const createState = (key: string): DirectoryState => ({
-  key,
-  items: [],
-  total: 0,
-  supported: true,
-  shown: 0,
-  nextPage: 1,
-  pages: 0,
-  exhausted: false,
-  stream: false,
-  requestSize: DIRECTORY_PAGE_SIZE,
-});
-
-/**
- * Pull pages until the requested number of unique authors is buffered or the
- * source is exhausted. `page`/`size` are client-page based, but a source may
- * return fewer than `size` items (for example twelve per site page); streaming
- * mode stitches those site pages together so no boundary items are skipped.
- */
-async function pull(state: DirectoryState, target: number) {
-  while (state.items.length < target && !state.exhausted && state.supported) {
-    const batch: number[] = [];
-    if (state.nextPage === 1) {
-      // Probe the first page alone to learn whether the source honors `size`.
-      batch.push(1);
-    } else if (state.stream) {
-      for (let offset = 0; offset < PAGE_CONCURRENCY; offset += 1) {
-        const page = state.nextPage + offset;
-        if (state.pages > 0 && page > state.pages) break;
-        batch.push(page);
-      }
-    } else {
-      batch.push(state.nextPage);
-    }
-    if (!batch.length) {
-      state.exhausted = true;
-      break;
-    }
-
-    const probing = state.nextPage === 1;
-    const requestSize = probing ? DIRECTORY_PAGE_SIZE : state.requestSize;
-    const responses = await Promise.all(
-      batch.map(page => api.popularAuthors(page, requestSize)),
-    );
-    let received = 0;
-    let firstPageSize = 0;
-    let emptyPage = false;
-    let unsupported = false;
-    for (let index = 0; index < responses.length; index += 1) {
-      const page = readPage(responses[index]);
-      if (!page.supported) {
-        unsupported = true;
-        break;
-      }
-      if (page.pages > 0) state.pages = Math.max(state.pages, page.pages);
-      if (page.total > 0) state.total = Math.max(state.total, page.total);
-      if (probing && index === 0 && page.size > 0) firstPageSize = page.size;
-      if (!page.items.length) emptyPage = true;
-      received += page.items.length;
-      merge(state.items, page.items);
-    }
-    if (unsupported) {
-      state.supported = false;
-      state.exhausted = true;
-      break;
-    }
-    if (probing) {
-      state.stream = received < DIRECTORY_PAGE_SIZE;
-      if (state.stream && firstPageSize > 0) {
-        state.requestSize = Math.min(DIRECTORY_PAGE_SIZE, firstPageSize);
-      }
-    }
-    state.nextPage += batch.length;
-    if (emptyPage || (state.pages > 0 && state.nextPage > state.pages)) {
-      state.exhausted = true;
-    }
-    if (!received && !state.exhausted) state.exhausted = true;
+const ensureProbed = async (state: DirectoryState): Promise<void> => {
+  if (state.probed) return;
+  state.probed = true;
+  try {
+    await fetchSourcePage(state, 1);
+  } catch (error) {
+    state.probed = false;
+    throw error;
   }
-}
-
-const loadFirst = async (state: DirectoryState): Promise<AuthorDirectory> => {
-  await pull(state, DIRECTORY_PAGE_SIZE);
-  state.shown = Math.min(state.items.length, DIRECTORY_PAGE_SIZE);
-  return snapshot(state);
 };
 
-/**
- * Load the first directory batch once per source/line key. Subsequent batches
- * are fetched only when the caller asks for them, and every fetched author is
- * kept in memory and localStorage so going back does not restart at page one.
- */
-export function loadAuthors(sourceKey: string, force = false): Promise<AuthorDirectory> {
-  if (!force) {
-    const existing = states.get(sourceKey);
-    if (existing) return Promise.resolve(snapshot(existing));
-    const stored = readStored(sourceKey);
-    if (stored) {
-      states.set(sourceKey, stored);
-      lastPublished = { key: sourceKey, directory: snapshot(stored) };
-      return Promise.resolve(snapshot(stored));
-    }
-  } else {
-    states.delete(sourceKey);
-    loads.delete(sourceKey);
-    moreLoads.delete(sourceKey);
-    try { localStorage.removeItem(STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
+const fetchRange = async (state: DirectoryState, first: number, last: number): Promise<void> => {
+  const pages: number[] = [];
+  for (let page = first; page <= last; page += 1) pages.push(page);
+  for (let index = 0; index < pages.length; index += PAGE_CONCURRENCY) {
+    await Promise.all(pages.slice(index, index + PAGE_CONCURRENCY).map(page => fetchSourcePage(state, page)));
+    if (!state.supported) return;
+  }
+};
+
+const snapshot = (state: DirectoryState, page: number, items: AuthorItem[]): AuthorDirectory => {
+  const pages = pagesForState(state);
+  const total = Math.max(totalForState(state), items.length);
+  return {
+    items,
+    total,
+    supported: state.supported,
+    page,
+    pages,
+    hasPrev: page > 1,
+    hasNext: page < pages,
+  };
+};
+
+const loadPage = async (state: DirectoryState, requestedPage: number): Promise<AuthorDirectory> => {
+  await ensureProbed(state);
+  if (!state.supported) return snapshot(state, 1, []);
+
+  const pages = pagesForState(state);
+  const page = Math.min(Math.max(1, Math.floor(requestedPage) || 1), pages);
+  const start = (page - 1) * DIRECTORY_PAGE_SIZE;
+  const size = state.sourceSize;
+
+  let first = page;
+  let last = page;
+  if (size > 0) {
+    first = Math.floor(start / size) + 1;
+    last = Math.ceil((start + DIRECTORY_PAGE_SIZE) / size);
+    if (state.sourcePages > 0) last = Math.min(last, state.sourcePages);
+    first = Math.max(1, Math.min(first, last));
   }
 
-  const running = loads.get(sourceKey);
-  if (running) return running;
+  await fetchRange(state, first, last);
+  if (!state.supported) return snapshot(state, page, []);
 
-  const state = createState(sourceKey);
-  states.set(sourceKey, state);
-  const promise = loadFirst(state)
-    .then((directory) => {
-      if (states.get(sourceKey) !== state) return directory;
-      persist(state);
-      publish(state);
-      return snapshot(state);
-    })
-    .catch((error) => {
-      if (states.get(sourceKey) === state) states.delete(sourceKey);
-      throw error;
-    })
-    .finally(() => { loads.delete(sourceKey); });
-  loads.set(sourceKey, promise);
-  return promise;
+  const chunks: AuthorItem[] = [];
+  for (let sourcePage = first; sourcePage <= last; sourcePage += 1) {
+    chunks.push(...(state.cache.get(sourcePage) ?? []));
+  }
+  const offset = size > 0 ? start - (first - 1) * size : 0;
+  const items = dedupeAuthors(chunks).slice(Math.max(0, offset), Math.max(0, offset) + DIRECTORY_PAGE_SIZE);
+  persist(state);
+  return snapshot(state, page, items);
+};
+
+/** Load one UI page of at most one hundred authors. */
+export function loadAuthorPage(sourceKey: string, page = 1, force = false): Promise<AuthorDirectory> {
+  if (force) {
+    states.delete(sourceKey);
+    try { localStorage.removeItem(STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
+  }
+  let state = states.get(sourceKey);
+  if (!state) {
+    state = readStored(sourceKey) ?? createState(sourceKey);
+    states.set(sourceKey, state);
+  }
+  return loadPage(state, page);
 }
 
-/** Fetch the next 100-author batch, leaving any remainder buffered for next time. */
-export function loadMoreAuthors(sourceKey: string): Promise<AuthorDirectory> {
-  const state = states.get(sourceKey);
-  if (!state) return loadAuthors(sourceKey);
-  if (!hasMore(state)) return Promise.resolve(snapshot(state));
-  const running = moreLoads.get(sourceKey);
-  if (running) return running;
-
-  const promise = pull(state, state.shown + DIRECTORY_PAGE_SIZE)
-    .then(() => {
-      if (states.get(sourceKey) !== state) return snapshot(state);
-      state.shown = Math.min(state.items.length, state.shown + DIRECTORY_PAGE_SIZE);
-      persist(state);
-      publish(state);
-      return snapshot(state);
-    })
-    .finally(() => { moreLoads.delete(sourceKey); });
-  moreLoads.set(sourceKey, promise);
-  return promise;
+/** Load page one and publish it for the search landing page. */
+export async function loadAuthors(sourceKey: string, force = false): Promise<AuthorDirectory> {
+  const directory = await loadAuthorPage(sourceKey, 1, force);
+  lastPublished = { key: sourceKey, directory };
+  listeners.forEach(listener => listener(directory, sourceKey));
+  return directory;
 }
 
 export function subscribeAuthors(listener: (directory: AuthorDirectory, key: string) => void) {

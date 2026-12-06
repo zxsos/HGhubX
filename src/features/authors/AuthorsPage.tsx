@@ -6,13 +6,14 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
+import { PagerCapsule } from "../../shared/ui/PagerCapsule";
 import { IBack, IHeart, IHeartF, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
 import { tr, useLocale } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { AuthorChip } from "./AuthorChip";
 import { useAuthorFollow } from "./useAuthorFollow";
-import { asAuthor, loadAuthors, loadMoreAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
+import { asAuthor, loadAuthorPage, MAX_FOLLOWED_AUTHORS, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
 
 export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
   const locale = useLocale();
@@ -21,12 +22,13 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const { lineEpoch, activeSource, sourceStateStatus, capabilities, accountFeatures } = useSourceState();
   const { busyId, toggleFollow } = useAuthorFollow();
   const [authors, setAuthors] = useState<AuthorItem[] | null>(null);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [supported, setSupported] = useState(true);
   const [followedAuthors, setFollowedAuthors] = useState<AuthorItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
+  const requestRef = useRef(0);
   const [error, setError] = useState("");
   const [searching, setSearching] = useState(false);
   const [followEditing, setFollowEditing] = useState(false);
@@ -41,38 +43,42 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const accept = useCallback((directory: AuthorDirectory) => {
     setSupported(directory.supported);
     setAuthors(directory.items);
+    setPage(directory.page);
+    setPages(directory.pages);
     setTotal(directory.total);
-    setHasMore(directory.hasMore);
   }, []);
 
-  const load = useCallback(async (force = false) => {
+  const load = useCallback(async (targetPage = 1, force = false) => {
+    const token = ++requestRef.current;
     if (!canAuthors) {
       setSupported(false);
       setAuthors([]);
+      setPage(1);
+      setPages(1);
       setTotal(0);
       setLoading(false);
       setError("");
       return;
     }
     setLoading(true); setError("");
-    try { accept(await loadAuthors(cacheKey, force)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
-    finally { setLoading(false); }
+    try {
+      const directory = await loadAuthorPage(cacheKey, targetPage, force);
+      if (token !== requestRef.current) return;
+      accept(directory);
+    } catch (cause) {
+      if (token === requestRef.current) {
+        setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain"));
+      }
+    } finally {
+      if (token === requestRef.current) setLoading(false);
+    }
   }, [accept, cacheKey, canAuthors]);
 
-  const loadMore = useCallback(async () => {
-    if (loadingMore || loading) return;
-    setLoadingMore(true); setError("");
-    try { accept(await loadMoreAuthors(cacheKey)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
-    finally { setLoadingMore(false); }
-  }, [accept, cacheKey, loading, loadingMore]);
+  useEffect(() => { void load(1); }, [load]);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => subscribeAuthors((directory, key) => {
-    if (key === cacheKey) accept(directory);
-  }), [accept, cacheKey]);
-
+  const authorsRef = useRef<AuthorItem[] | null>(null);
+  authorsRef.current = authors;
+  const followedProfilesRef = useRef(new Map<number, AuthorItem>());
   const followedIds = follows.slice(0, MAX_FOLLOWED_AUTHORS);
   const followedKey = followedIds.join(",");
   useEffect(() => {
@@ -81,13 +87,18 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     if (!ids.length) { setFollowedAuthors([]); return; }
     let alive = true;
     const idSet = new Set(ids);
-    const known = (authors ?? []).filter(author => idSet.has(author.id));
-    const knownIds = new Set(known.map(author => author.id));
-    const missing = ids.filter(id => !knownIds.has(id));
+    const byId = new Map(followedProfilesRef.current);
+    for (const author of authorsRef.current ?? []) {
+      if (idSet.has(author.id)) byId.set(author.id, author);
+    }
+    for (const author of byId.values()) followedProfilesRef.current.set(author.id, author);
+    const known = ids.map(id => byId.get(id)).filter((author): author is AuthorItem => !!author);
+    const missing = ids.filter(id => !byId.has(id));
     const finish = (loaded: AuthorItem[]) => {
       if (!alive) return;
-      const byId = new Map([...known, ...loaded].map(author => [author.id, author]));
-      setFollowedAuthors(ids.map(id => byId.get(id) ?? { id, name: tr("account.user", id), followers: 0 }));
+      for (const author of loaded) followedProfilesRef.current.set(author.id, author);
+      const resolved = new Map([...known, ...loaded].map(author => [author.id, author]));
+      setFollowedAuthors(ids.map(id => resolved.get(id) ?? { id, name: tr("account.user", id), followers: 0 }));
     };
     if (!missing.length) { finish([]); return; }
     Promise.all(missing.map(async id => {
@@ -104,7 +115,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       }
     })).then(results => finish(results.filter((author): author is AuthorItem => !!author)));
     return () => { alive = false; };
-  }, [authors, canAuthors, followedKey, supported]);
+  }, [authors, canAuthors, canFollow, followedKey, supported]);
 
   const openAuthor = useCallback((author: AuthorItem) => {
     push({ kind: "user", id: author.id, name: author.name });
@@ -153,13 +164,13 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
         <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><IUserF size={18} /></span>
         <div className="flex-1 min-w-0">
           <h1 className="text-[17px] font-bold text-on leading-tight">{tr("authors.authors")}</h1>
-          <div className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{!canAuthors || !supported ? tr("authors.currentSourceDoesNotSupportThe") : loading && !authors ? tr("common.loading") : canFollow ? tr("authors.authorsFollowed", total, follows.length) : tr("account.creators", total)}</div>
+          <div className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{!canAuthors || !supported ? tr("authors.currentSourceDoesNotSupportThe") : loading && !authors ? tr("common.loading") : canFollow ? tr("authors.authorsFollowed", fmt(total), follows.length) : tr("account.creators", total)}</div>
         </div>
         {capabilities.search && (
           <Button aria-label={tr("common.search")} onClick={() => setSearching(true)} className="ios-nav-btn"><ISearch size={18} /></Button>
         )}
         {canAuthors && supported && (
-          <Button aria-label={tr("authors.refreshAuthors")} disabled={loading} aria-busy={loading} onClick={() => void load(true)} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
+          <Button aria-label={tr("authors.refreshAuthors")} disabled={loading} aria-busy={loading} onClick={() => void load(1, true)} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
         )}
       </div>
     </div>
@@ -211,7 +222,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       ) : loading && !authors ? (
         <div className="flex justify-center py-12"><Loader className="w-8 h-8" /></div>
       ) : error && !authors ? (
-        <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(true)} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(1, true)} />
       ) : authors?.length ? (
         filterActive && filteredAuthors.length === 0 ? (
           <Empty
@@ -222,31 +233,26 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
           />
         ) : (
           <Surface data-author-list className="rounded-[22px] bg-s1 p-4 a-rise">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-[14.5px] font-bold text-on">{tr("authors.allAuthors")}</h2>
-              <span className="text-[12px] text-dim tabular-nums" data-author-total={total}>
-                {filterActive ? tr("authors.fractionCount", filteredAuthors.length, authors.length) : tr("authors.count", total)}
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex min-w-0 items-center gap-1.5 text-[14.5px] font-bold text-on">
+                <span className="truncate">{tr("authors.allAuthors")}</span>
+                <span className="shrink-0 text-[12px] font-medium text-dim tabular-nums" data-author-total={total}>
+                  {filterActive ? tr("authors.fractionCount", filteredAuthors.length, authors.length) : tr("authors.count", fmt(total))}
+                </span>
+              </h2>
+              {!filterActive && pages > 1 && (
+                <PagerCapsule page={page} pages={pages} disabled={loading}
+                  onChange={(next) => void load(next)} />
+              )}
             </div>
+            {error && <p role="status" className="mt-2 break-words text-[12px] text-mut">{error}</p>}
             <div className="mt-3 flex flex-wrap gap-2">
               {filteredAuthors.map(author => renderAuthorChip(author))}
             </div>
-            {hasMore && (
-              <div className="mt-4">
-                <Button variant="secondary" onClick={() => void loadMore()}
-                  disabled={loadingMore || loading} aria-busy={loadingMore}
-                  className="min-h-11 w-full text-[13px]">
-                  {loadingMore ? tr("common.loading") : tr("common.loadMore")}
-                </Button>
-                <p className="mt-2 text-center text-[12px] text-dim tabular-nums" aria-live="polite">
-                  {tr("authors.fractionCount", authors.length, total)}
-                </p>
-              </div>
-            )}
           </Surface>
         )
       ) : (
-        <Empty icon={<IUserF size={26} />} title={tr("authors.noAuthorsYet")} action={tr("common.refresh")} onAction={() => void load(true)} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.noAuthorsYet")} action={tr("common.refresh")} onAction={() => void load(1, true)} />
       )}
       {wide && <div className="h-2" />}
     </div>

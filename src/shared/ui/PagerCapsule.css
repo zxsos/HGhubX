@@ -1,0 +1,94 @@
+.pager-capsule {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 2px;
+  border: 1px solid var(--ios-edge);
+  border-radius: 999px;
+  background: var(--p-bg);
+  box-sizing: border-box;
+  font-size: 11px;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+}
+
+.pager-capsule[data-editing="true"] {
+  border-color: color-mix(in srgb, var(--p-accent) 55%, var(--p-s1));
+  background: color-mix(in srgb, var(--p-accent) 10%, var(--p-s1));
+  box-shadow: 0 0 0 2px var(--p-glow);
+}
+
+.pager-capsule__arrow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--p-mut);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pager-capsule__arrow:hover:not(:disabled) {
+    background: var(--p-hover);
+    color: var(--p-on);
+  }
+}
+
+.pager-capsule__arrow:disabled {
+  color: var(--p-dim);
+  opacity: .38;
+  cursor: default;
+}
+
+.pager-capsule__group {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.pager-capsule__input {
+  width: auto;
+  height: 24px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--p-on);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 24px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  caret-color: var(--p-accent);
+}
+
+.pager-capsule[data-editing="true"] .pager-capsule__input {
+  color: var(--p-on);
+}
+
+.pager-capsule__total {
+  flex: none;
+  color: var(--p-dim);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 24px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

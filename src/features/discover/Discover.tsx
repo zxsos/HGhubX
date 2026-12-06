@@ -16,6 +16,7 @@ import { IBack, IFireF, ILayers, IPin, IPinF, IRefresh, ISearch, ITag } from "..
 import { tr, useLocale } from "../../shared/i18n";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
+import { PagerCapsule } from "../../shared/ui/PagerCapsule";
 import { TagStatusMenu, type WorkStatus } from "./TagStatusMenu";
 import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 import { loadTagDirectory, peekTagDirectory } from "./useNonEmptyTags";
@@ -23,6 +24,7 @@ import { triggerHaptic } from "../../shared/lib/haptics";
 
 const TopicIcon = ILayers;
 const TagIcon = ITag;
+const TAG_DIRECTORY_PAGE_SIZE = 100;
 const TAG_METRIC_PAGE_SIZE = 100;
 const TAG_METRIC_MAX_PAGES = 30;
 
@@ -499,10 +501,11 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const [searching, setSearching] = useState(false);
   const [pinEditing, setPinEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const [page, setPage] = useState(1);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
-  useEffect(() => { setFilterQuery(""); setPinEditing(false); }, [cacheKey]);
+  useEffect(() => { setFilterQuery(""); setPinEditing(false); setPage(1); }, [cacheKey]);
   const sourceReady = sourceStateStatus !== "loading";
   const [state, setState] = useState<{ key: string; groups: TagGroup[] | null; loading: boolean; error: string }>(() => {
     const cached = sourceReady ? peekTagDirectory(cacheKey) : null;
@@ -588,6 +591,29 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
     () => filteredGroups.reduce((sum, group) => sum + group.tags.length, 0),
     [filteredGroups],
   );
+  useEffect(() => { setPage(1); }, [cacheKey, normalizedFilter]);
+  const tagEntries = useMemo(() => {
+    const entries: Array<{ group: string; tag: TagGroup["tags"][number] }> = [];
+    for (const group of filteredGroups) {
+      for (const tag of group.tags) entries.push({ group: group.name, tag });
+    }
+    return entries;
+  }, [filteredGroups]);
+  const tagPageCount = Math.max(1, Math.ceil(tagEntries.length / TAG_DIRECTORY_PAGE_SIZE));
+  const safeTagPage = Math.min(page, tagPageCount);
+  useEffect(() => {
+    if (page > tagPageCount) setPage(tagPageCount);
+  }, [page, tagPageCount]);
+  const pageTagGroups = useMemo(() => {
+    const slice = tagEntries.slice((safeTagPage - 1) * TAG_DIRECTORY_PAGE_SIZE, safeTagPage * TAG_DIRECTORY_PAGE_SIZE);
+    const groupsForPage: TagGroup[] = [];
+    for (const entry of slice) {
+      const last = groupsForPage[groupsForPage.length - 1];
+      if (last && last.name === entry.group) last.tags.push(entry.tag);
+      else groupsForPage.push({ name: entry.group, tags: [entry.tag] });
+    }
+    return groupsForPage;
+  }, [safeTagPage, tagEntries]);
   const openTag = useCallback((tagName: string) => {
     push({ kind: "tag", tag: tagName, name: tagName });
   }, [push]);
@@ -610,7 +636,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TagIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight">{tr("common.tags")}</h1>
-            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !groups.length ? tr("common.loading") : tr("discover.tagsGroups", totalTags, groups.length)}</div>
+            <div className="text-[12px] text-mut leading-tight mt-0.5">{loading && !groups.length ? tr("common.loading") : tr("discover.tagsGroups", fmt(totalTags), groups.length)}</div>
           </div>
           {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
           <Button aria-label={tr("common.refresh")} disabled={loading} aria-busy={loading} onClick={() => void refresh()} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>
@@ -666,6 +692,17 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
             {pinnedTags.map(name => <TagPinChip key={name} name={name} pinned board editing={pinEditing} locale={locale} onOpen={openTag} onTogglePin={togglePin} />)}
           </div>}
         </Surface>}
+        {groups.length > 0 && !(filterActive && filteredGroups.length === 0) && (
+          <div className="mb-2.5 flex items-center justify-between gap-2 px-1" data-tag-directory-header>
+            <h2 className="flex min-w-0 items-center gap-1.5 text-[14.5px] font-bold text-on">
+              <span className="truncate">{tr("discover.allTags")}</span>
+              <span className="shrink-0 text-[12px] font-medium text-dim tabular-nums" data-tag-total={totalTags}>
+                {tr("discover.count", fmt(totalTags))}
+              </span>
+            </h2>
+            {tagPageCount > 1 && <PagerCapsule page={safeTagPage} pages={tagPageCount} onChange={setPage} />}
+          </div>
+        )}
         {loading && !groups.length ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8" /></div>
         ) : err && !groups.length ? (
@@ -679,13 +716,13 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
               onAction={() => { setFilterQuery(""); filterInputRef.current?.focus(); }}
             />
           ) : (
-            <div className={wide && filteredGroups.length > 1
-              ? (filteredGroups.length === 2 ? "columns-1 md:columns-2 gap-4" : "columns-1 md:columns-2 xl:columns-3 gap-4")
-              : "grid gap-3.5 grid-cols-1"}>{filteredGroups.map((g) => (
-              <Surface key={g.name} className={`rounded-[22px] bg-s1 p-4 a-rise ${wide && filteredGroups.length > 1 ? "break-inside-avoid mb-4" : ""}`}>
+            <div className={wide && pageTagGroups.length > 1
+              ? (pageTagGroups.length === 2 ? "columns-1 md:columns-2 gap-4" : "columns-1 md:columns-2 xl:columns-3 gap-4")
+              : "grid gap-3.5 grid-cols-1"}>{pageTagGroups.map((g) => (
+              <Surface key={g.name} className={`rounded-[22px] bg-s1 p-4 a-rise ${wide && pageTagGroups.length > 1 ? "break-inside-avoid mb-4" : ""}`}>
                 <div className="flex items-baseline justify-between gap-2 mb-3">
                   <h2 className="text-[14.5px] font-bold text-on">{g.name}</h2>
-                  <span className="text-[12px] text-dim tabular-nums">{tr("discover.count", g.tags?.length || 0)}</span>
+                  <span className="text-[12px] text-dim tabular-nums">{tr("discover.count", g.tags.length)}</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {g.tags.map((t) => (
@@ -984,10 +1021,10 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><TagIcon size={18} /></span>
           <div className="flex-1 min-w-0">
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={name}>{name}</h1>
-            <div role="status" className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
-              {capabilities.posts
-                ? tr("discover.videosPosts", currentVideos ? videoTotal : 0, currentPosts ? postTotal : 0)
-                : tr("discover.videos", currentVideos ? videoTotal : 0)}
+            <div role="status" data-tag-loaded-count className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">
+              {!currentVideos || (videoLoading && !videos.length) ? tr("common.loading")
+                : videoErr && !videos.length ? tr("common.loadFailed")
+                  : tr("account.loadedTitles", videos.length, "")}
             </div>
           </div>
           <Button onClick={togglePin} aria-pressed={tagPinned} aria-label={tagPinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")}
