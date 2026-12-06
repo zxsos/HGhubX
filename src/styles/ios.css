@@ -59,6 +59,7 @@ html.theme-light {
 }
 ::selection { background:rgb(240 109 95 / .28); color:var(--p-on); }
 html.theme-light ::selection { background:rgb(173 52 41 / .22); color:var(--p-on); }
+html.theme-dynamic ::selection { background:var(--p-tint); color:var(--p-on); }
 input,textarea,[contenteditable="true"] { caret-color:var(--p-accent); }
 a { text-underline-offset:3px; }
 /* Keep multi-:not() default radius in @layer base so legacy-css Chrome 66 selector-list
@@ -130,6 +131,8 @@ html.theme-light .ios-switch-track { background:var(--p-s4); border-color:rgb(60
 html.theme-light .ios-switch-thumb { background:linear-gradient(145deg,#fff,#f1efe9); border-color:rgb(60 56 48 / .18); color:var(--p-dim); }
 html.theme-light .ios-switch[data-state=on] .ios-switch-track { background:var(--p-accent); border-color:var(--p-accent); }
 html.theme-light .ios-switch[data-state=on] .ios-switch-thumb { background:#fff; border-color:transparent; color:var(--p-accent); }
+html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-track { background:var(--p-primary); border-color:var(--p-primary); }
+html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-thumb { background:var(--p-on-primary); border-color:transparent; color:var(--p-primary); }
 .ios-switch[data-state=on] .is-on { opacity:1; scale:1; }
 .ios-switch[data-state=on] .is-off { opacity:0; scale:.65; }
 .ios-switch.ios-button:not(:disabled):active { opacity:1; }
@@ -550,6 +553,10 @@ html.theme-light .ios-overlay.playback-settings-overlay {
   --ios-scrim:rgb(18 17 15 / .48);
   --ios-dialog-bg:rgb(238 236 231 / .96);
 }
+html.theme-dynamic .ios-overlay.feed-panel-overlay,
+html.theme-dynamic .ios-overlay.playback-settings-overlay {
+  --ios-dialog-bg:var(--dyn-dialog-bg,var(--glass-bg-strong));
+}
 .ios-dialog {
   background:var(--ios-dialog-bg,var(--glass-bg-strong));
   border-color:var(--ios-edge);
@@ -924,6 +931,12 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
   .ios-nav-btn.ios-button:not(:disabled):hover { background-color:var(--p-hover); }
   .ios-icon-button.ios-button-primary:not(:disabled):hover { background-color:#e4e0d8; border-color:transparent; }
   html.theme-light .ios-icon-button.ios-button-primary:not(:disabled):hover { background-color:#32312c; border-color:transparent; }
+  html.theme-dynamic .ios-button-primary:not(:disabled):hover,
+  html.theme-dynamic .ios-sort-pill.is-active:not(:disabled):hover,
+  html.theme-dynamic .ios-icon-button.ios-button-primary:not(:disabled):hover { background-color:var(--p-primary); color:var(--p-on-primary); filter:brightness(0.92); }
+  html.theme-dynamic:not(.theme-light) .ios-button-primary:not(:disabled):hover,
+  html.theme-dynamic:not(.theme-light) .ios-sort-pill.is-active:not(:disabled):hover,
+  html.theme-dynamic:not(.theme-light) .ios-icon-button.ios-button-primary:not(:disabled):hover { filter:brightness(1.08); }
   .ios-poster:hover .ios-poster-art { box-shadow:0 10px 24px rgb(0 0 0 / .18); }
   .ios-search-hot-item.ios-button:hover { background:var(--p-hover); }
 }
@@ -1000,6 +1013,45 @@ html.theme-light .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-ite
 html.theme-light .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-item[aria-current=page],
 html.theme-light .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-item[data-preview=true] { color:var(--p-primary); }
 html.theme-light .ios-mobile-nav:not([data-over-video=true]) .hg-glass[data-dragging=true] .ios-mobile-nav-item[aria-current=page]:not([data-preview=true]) { color:rgb(37 36 31 / .68); }
+
+/* Material You dynamic color: tint non-video floating nav with Monet container tones; keep over-video HUD dark. */
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .hg-glass {
+  background:var(--dyn-nav-bg,var(--glass-bg));
+  border:1px solid var(--ios-edge);
+}
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .ios-nav-glow {
+  background:radial-gradient(closest-side,var(--dyn-nav-glow,var(--p-glow)) 0%,transparent 100%);
+}
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .hg-drop>.ios-liquid-fill {
+  background:var(--dyn-nav-drop-bg,var(--p-pc));
+  border:1px solid var(--dyn-nav-drop-border,var(--ios-edge));
+  box-shadow:0 4px 12px rgba(0,0,0,.14),inset 0 1px 0 var(--ios-highlight);
+}
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-item {
+  color:var(--dyn-nav-item,var(--p-mut));
+}
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-item[aria-current=page],
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .ios-mobile-nav-item[data-preview=true] {
+  color:var(--dyn-nav-item-active,var(--p-on-pc));
+}
+html.theme-dynamic .ios-mobile-nav:not([data-over-video=true]) .hg-glass[data-dragging=true] .ios-mobile-nav-item[aria-current=page]:not([data-preview=true]) {
+  color:var(--dyn-nav-item,var(--p-mut));
+}
+html.theme-dynamic .feed-left-stage .spinner,
+html.theme-dynamic .post-player .spinner,
+html.theme-dynamic [data-post-media] .spinner {
+  border-color:rgba(255,255,255,.22);
+  border-top-color:#fff;
+}
+html.theme-dynamic .feed-left-stage input[type="range"].hg-range::-webkit-slider-runnable-track,
+html.theme-dynamic .post-player input[type="range"].hg-range::-webkit-slider-runnable-track {
+  background:linear-gradient(to right,#fff var(--fill,0%),rgba(255,255,255,.26) var(--fill,0%));
+}
+html.theme-dynamic .feed-left-stage input[type="range"].hg-range::-webkit-slider-thumb,
+html.theme-dynamic .post-player input[type="range"].hg-range::-webkit-slider-thumb {
+  background:#fff;
+  box-shadow:0 1px 4px rgba(0,0,0,.55);
+}
 
 /* Over-video dark glass keeps high legibility in both themes; Android & HarmonyOS (Chromium/ArkWeb)
    disable video & dragging backdrop blur to avoid GPU framebuffer readback stalls (#240). */
@@ -1131,9 +1183,11 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   .ios-switch-track,.ios-switch-thumb,
   html.theme-light .ios-switch-track,html.theme-light .ios-switch-thumb { background:Canvas; border-color:ButtonText; color:ButtonText; }
   .ios-switch[data-state=on] .ios-switch-track,
-  html.theme-light .ios-switch[data-state=on] .ios-switch-track { background:Highlight; border-color:Highlight; }
+  html.theme-light .ios-switch[data-state=on] .ios-switch-track,
+  html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-track { background:Highlight; border-color:Highlight; }
   .ios-switch[data-state=on] .ios-switch-thumb,
-  html.theme-light .ios-switch[data-state=on] .ios-switch-thumb { background:Canvas; color:ButtonText; border-color:ButtonText; }
+  html.theme-light .ios-switch[data-state=on] .ios-switch-thumb,
+  html.theme-dynamic:not(.theme-light) .ios-switch[data-state=on] .ios-switch-thumb { background:Canvas; color:ButtonText; border-color:ButtonText; }
   .ios-mobile-nav .hg-drop>.ios-liquid-fill,.ios-segmented-indicator { background:Highlight!important; }
   .ios-mobile-nav .ios-mobile-nav-item[aria-current=page],.ios-mobile-nav[data-over-video=true] .ios-mobile-nav-item[aria-current=page],.ios-segmented-items>[aria-pressed=true],.ios-settings-rail-item.ios-button[aria-current=location],.ios-settings-rail-item.ios-button[aria-current=page],.ios-settings-rail-item.ios-button[aria-selected=true] { background:Highlight; color:HighlightText!important; }
 }

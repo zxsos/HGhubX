@@ -3,6 +3,7 @@ import { platform } from "../../shared/api/api";
 import "../../styles/launch.css";
 import { hasAcceptedAgreement } from "../../shared/storage/usageAgreement";
 import { holdBackForStartup, subscribeNativeBack, type RegisterStartupBack } from "../../shared/lib/back";
+import { resolveThemeColorMeta } from "../../shared/lib/dynamicColor";
 import { syncNativeSystemBarTheme } from "../../shared/lib/systemTheme";
 import { tr } from "../../shared/i18n";
 
@@ -25,7 +26,7 @@ function releaseLaunchSurface() {
   const isLight = root.classList.contains("theme-light");
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) {
-    meta.content = isTv ? "#0b0d10" : isLight ? "#eeece7" : "#121212";
+    meta.content = isTv ? "#0b0d10" : resolveThemeColorMeta(isLight ? "light" : "dark");
   }
   if (!isTv) {
     syncNativeSystemBarTheme(isLight ? "light" : "dark");

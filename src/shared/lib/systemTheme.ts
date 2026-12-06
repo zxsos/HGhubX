@@ -1,15 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isHarmony } from "../api/api";
+import { isAndroid, isHarmony } from "../api/api";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
+import { applyDynamicColor } from "./dynamicColor";
 
 export type ResolvedTheme = "dark" | "light";
+
+type AndroidSystemBarBridge = {
+  setSystemBarTheme?: (dark: boolean) => void;
+};
 
 let nativeSystemTheme: ResolvedTheme | null = null;
 let nativeInitialized = false;
 let ownerCount = 0;
 let lastSyncedBarTheme: ResolvedTheme | null = null;
+let lastSyncedAndroidBridge: AndroidSystemBarBridge | undefined;
 const listeners = new Set<() => void>();
+
+function androidSystemBarBridge(): AndroidSystemBarBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as Window & { __HG_ANDROID__?: AndroidSystemBarBridge }).__HG_ANDROID__;
+}
 
 function normalizeTheme(value: unknown): ResolvedTheme | null {
   return value === "dark" || value === "light" ? value : null;
@@ -34,14 +45,25 @@ export function resolveSystemTheme(): ResolvedTheme {
 }
 
 /**
- * 同步 HarmonyOS 原生状态栏/导航栏图标颜色与窗口底色。
+ * 同步原生状态栏/导航栏图标颜色（HarmonyOS 经 `set_system_bar_theme` IPC，Android 经 `__HG_ANDROID__.setSystemBarTheme`）。
  * 启动遮罩（`data-hg-launching`）覆盖期间保持 `#071218` + 白色系统栏图标，
  * 退场后再同步到实际生效主题；连续相同值去重，切回前台时重置去重并复核。
  */
 export function syncNativeSystemBarTheme(theme: ResolvedTheme): void {
-  if (!isHarmony || typeof document === "undefined") return;
+  if ((!isHarmony && !isAndroid) || typeof document === "undefined") return;
   const root = document.documentElement;
   if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
+  if (isAndroid) {
+    const bridge = androidSystemBarBridge();
+    if (typeof bridge?.setSystemBarTheme !== "function") return;
+    if (lastSyncedBarTheme === theme && lastSyncedAndroidBridge === bridge) return;
+    lastSyncedBarTheme = theme;
+    lastSyncedAndroidBridge = bridge;
+    try {
+      bridge.setSystemBarTheme(theme === "dark");
+    } catch { /* ignore */ }
+    return;
+  }
   if (lastSyncedBarTheme === theme) return;
   lastSyncedBarTheme = theme;
   try {
@@ -58,10 +80,7 @@ function applyPreStoreTheme(theme: ResolvedTheme): void {
   root.classList.toggle("theme-light", theme === "light");
   root.style.colorScheme = theme;
   root.dataset.theme = theme;
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta && !root.hasAttribute("data-hg-launching")) {
-    meta.content = theme === "light" ? "#eeece7" : "#121212";
-  }
+  applyDynamicColor(theme);
   syncNativeSystemBarTheme(theme);
 }
 
@@ -91,28 +110,38 @@ export function refreshNativeSystemTheme(): Promise<boolean> {
 }
 
 /**
- * 在应用入口初始化鸿蒙原生系统主题同步：拉取冷启动系统深浅色、订阅运行期
- * `hg:system-theme` 事件，并在切回前台时复核系统主题与原生系统栏图标色。
+ * 在应用入口初始化原生系统主题与系统栏图标色同步：
+ * HarmonyOS 拉取冷启动系统深浅色并订阅运行期 `hg:system-theme` 事件；
+ * Android 与 HarmonyOS 均在切回前台时复核原生系统栏图标色。
  */
 export function initSystemTheme(): void {
-  if (!isHarmony || nativeInitialized) return;
+  if ((!isHarmony && !isAndroid) || nativeInitialized) return;
   nativeInitialized = true;
-  void refreshNativeSystemTheme();
-  try {
-    void listen<string>("hg:system-theme", (event) => {
-      acceptNativeTheme(event.payload);
-    }).catch(() => {});
-  } catch { /* ignore */ }
+  if (isHarmony) {
+    void refreshNativeSystemTheme();
+    try {
+      void listen<string>("hg:system-theme", (event) => {
+        acceptNativeTheme(event.payload);
+      }).catch(() => {});
+    } catch { /* ignore */ }
+  }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       lastSyncedBarTheme = null;
-      void refreshNativeSystemTheme().then((changed) => {
-        if ((changed && listeners.size > 0) || lastSyncedBarTheme !== null || typeof document === "undefined") return;
-        const root = document.documentElement;
-        if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
-        syncNativeSystemBarTheme(root.classList.contains("theme-light") ? "light" : "dark");
-      });
+      lastSyncedAndroidBridge = undefined;
+      if (isHarmony) {
+        void refreshNativeSystemTheme().then((changed) => {
+          if ((changed && listeners.size > 0) || lastSyncedBarTheme !== null || typeof document === "undefined") return;
+          const root = document.documentElement;
+          if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
+          syncNativeSystemBarTheme(root.classList.contains("theme-light") ? "light" : "dark");
+        });
+        return;
+      }
+      const root = document.documentElement;
+      if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
+      syncNativeSystemBarTheme(root.classList.contains("theme-light") ? "light" : "dark");
     });
   }
 }

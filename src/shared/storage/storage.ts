@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   updateDismissed: UPDATE_DISMISSED_KEY,
   localeBarDismissed: "hghubx_locale_bar_dismissed_v1",
   lanBgSync: "hghubx_lan_bg_sync_v1",
+  dynamicColor: "hghubx_dynamic_color_v1",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];
@@ -103,6 +104,25 @@ export function writeLanBgSync(enabled: boolean): void {
   try {
     if (enabled) localStorage.setItem(STORAGE_KEYS.lanBgSync, "1");
     else localStorage.removeItem(STORAGE_KEYS.lanBgSync);
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
+/** 读取 Android Material You 动态取色偏好（默认关闭）；存储不可用时安全返回 false。 */
+export function readDynamicColorEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.dynamicColor);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** 写入 Android Material You 动态取色偏好；存储异常时静默忽略。 */
+export function writeDynamicColorEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.dynamicColor, enabled ? "1" : "0");
   } catch {
     /* 隐私模式或存储受限时保持内存态生效 */
   }

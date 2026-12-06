@@ -13,6 +13,11 @@ import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen"
 import { setSiteOrigin } from "../lib/siteOrigin";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
+  applyDynamicColor,
+  setDynamicColorEnabled,
+  useDynamicColorState,
+} from "../lib/dynamicColor";
+import {
   claimSystemThemeOwner,
   resolveSystemTheme,
   subscribeSystemTheme,
@@ -319,10 +324,7 @@ function applyTheme(theme: Theme) {
   root.classList.toggle("theme-light", theme === "light");
   document.documentElement.style.colorScheme = theme;
   root.dataset.theme = theme;
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta && !root.hasAttribute("data-hg-launching")) {
-    meta.content = theme === "light" ? "#eeece7" : "#121212";
-  }
+  applyDynamicColor(theme);
   syncNativeSystemBarTheme(theme);
 }
 
@@ -339,6 +341,7 @@ function beginThemeTransition() {
 type Store = {
   platform: Platform;
   theme: Theme; themePreference: ThemePreference; setTheme: (t: ThemePreference) => void;
+  dynamicColor: boolean; dynamicColorSupported: boolean; setDynamicColor: (on: boolean) => void;
   tab: Tab; setTab: (t: Tab) => void;
   stack: Page[]; push: (p: PageInput) => void; openRootPage: (p: PageInput) => void; pop: () => void;
   user: User | null; setUser: (u: User | null, origin?: string) => void;
@@ -502,6 +505,7 @@ export type AccountState = Pick<
 export type PreferencesState = Pick<
   Store,
   | "theme" | "themePreference" | "setTheme"
+  | "dynamicColor" | "dynamicColorSupported" | "setDynamicColor"
   | "muteOnStartup" | "setMuteOnStartup"
   | "swipeEp" | "setSwipeEp"
   | "preferHevc" | "setPreferHevc"
@@ -665,6 +669,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [p, setP] = useState<Persist>(() => initialPersistRef.current!.value);
   const [themePreference, setThemePreferenceState] = useState<ThemePreference>(readThemePreference);
   const [theme, setThemeState] = useState<Theme>(() => resolveTheme(readThemePreference()));
+  const dynamicColorState = useDynamicColorState();
   const themeRef = useRef(theme);
   const [tab, setTabRaw] = useState<Tab>(p.startupTab);
   const [srTestScale, setSrTestScale] = useState<SuperResolutionTestScale>("auto");
@@ -956,6 +961,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setThemePreferenceState(next);
     setThemeState(resolved);
   }, []);
+
+  const setDynamicColor = useCallback((on: boolean) => {
+    const next = Boolean(on);
+    if (next !== dynamicColorState.enabled && dynamicColorState.supported) {
+      beginThemeTransition();
+    }
+    setDynamicColorEnabled(next);
+  }, [dynamicColorState.enabled, dynamicColorState.supported]);
 
   useEffect(() => {
     if (initialWriteNeededRef.current) {
@@ -1280,6 +1293,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const preferencesValue = useMemo<PreferencesState>(() => ({
     theme, themePreference, setTheme,
+    dynamicColor: dynamicColorState.enabled,
+    dynamicColorSupported: dynamicColorState.supported,
+    setDynamicColor,
     muteOnStartup: p.muteOnStartup, setMuteOnStartup,
     swipeEp: p.swipeEp, setSwipeEp,
     preferHevc: p.preferHevc, setPreferHevc,
@@ -1305,6 +1321,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,
   }), [
     theme, themePreference, setTheme,
+    dynamicColorState.enabled, dynamicColorState.supported, setDynamicColor,
     p.muteOnStartup, setMuteOnStartup,
     p.swipeEp, setSwipeEp,
     p.preferHevc, setPreferHevc,

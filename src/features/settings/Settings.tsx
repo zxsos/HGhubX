@@ -29,7 +29,7 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, N_, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -110,6 +110,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const hapticLevel = useHapticLevel();
   const {
     theme, themePreference, setTheme,
+    dynamicColor, dynamicColorSupported, setDynamicColor,
     muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
     hiddenPlaybackButtons, oledGuard, setOledGuard,
@@ -346,7 +347,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const visibleGroups = useMemo(
     () => matchSettingGroups(
       normalizedSearch,
-      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume },
+      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasDynamicColor: dynamicColorSupported },
       {
         general: generalSummary,
         language: languageSummary,
@@ -364,7 +365,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     // locale/catalog triggers recomputation when switching language or refreshing pack names
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume,
+      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, dynamicColorSupported,
       generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
@@ -583,6 +584,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 ))}
               </SegmentedControl>
             </div>
+            {dynamicColorSupported && <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IPalette size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.dynamicColor")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.dynamicColorDesc")}</div>
+              </div>
+              <Toggle desktop on={dynamicColor} onChange={setDynamicColor} label={tr("settings.dynamicColor")} />
+            </div>}
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">

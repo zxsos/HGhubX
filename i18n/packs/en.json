@@ -1521,6 +1521,8 @@
     "settings.diagnosticsCompleteButAutoCopyFailed": "Diagnostics complete, but auto-copy failed. Retry copying or select the report text below.",
     "settings.diagnosticsCopied": "Diagnostics copied · {0}",
     "settings.diagnosticsFinishedCopyFailedRetryFrom": "Diagnostics finished; copy failed, retry from the report dialog",
+    "settings.dynamicColor": "Material You Dynamic Color",
+    "settings.dynamicColorDesc": "Match app colors to your system wallpaper theme",
     "settings.enabled": "Enabled: {0}",
     "settings.enabledByDefaultSoEveryLaunch": "Enabled by default so every launch starts muted; when off, remembers last mute state on next launch.",
     "settings.enterAUniqueGroupName": "Enter a unique group name",

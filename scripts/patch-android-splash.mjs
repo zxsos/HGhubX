@@ -350,6 +350,7 @@ class MainActivity : TauriActivity() {
   private var backWebView: WebView? = null
   private var backRequest = 0L
   private var pendingUpdateInstall = false
+  @Volatile private var lastSystemBarDark = true
   @Volatile private var orientationToken = 0L
   @Volatile private var portraitWaitPending = false
   private var portraitWaiter: OrientationEventListener? = null
@@ -661,8 +662,24 @@ class MainActivity : TauriActivity() {
           controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
           controller.show(WindowInsetsCompat.Type.systemBars())
+          DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
         }
         findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
+      }
+    }
+
+    @JavascriptInterface
+    fun getDynamicColorPalette(): String {
+      return DynamicColorBridge.readPaletteJson(this@MainActivity)
+    }
+
+    @JavascriptInterface
+    fun setSystemBarTheme(dark: Boolean) {
+      lastSystemBarDark = dark
+      if (isFinishing || isDestroyed) return
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        DynamicColorBridge.applySystemBarTheme(window, dark)
       }
     }
   }
@@ -675,6 +692,7 @@ class MainActivity : TauriActivity() {
       webView.addJavascriptInterface(CacheBridge(webView), "__HG_CACHE__")
       webView.addJavascriptInterface(AppBridge(), "__HG_ANDROID__")
       SourceFileImports.attach(webView)
+      DynamicColorBridge.pushToWebView(this, webView)
     } catch (_: Throwable) {}
   }
 
@@ -739,6 +757,11 @@ class MainActivity : TauriActivity() {
     return (overlap / webView.resources.displayMetrics.density.coerceAtLeast(1f)).roundToInt()
   }
 
+  private fun pushDynamicColor(content: View) {
+    val wv = (backWebView?.takeIf { it.isAttachedToWindow } ?: findWebView(content)) ?: return
+    DynamicColorBridge.pushToWebView(this, wv)
+  }
+
   private fun pushInsets(content: View) {
     if (barsStyle.isEmpty()) return
     val wv = findWebView(content) ?: return
@@ -756,9 +779,13 @@ class MainActivity : TauriActivity() {
         wv.addJavascriptInterface(CacheBridge(wv), "__HG_CACHE__")
         wv.addJavascriptInterface(AppBridge(), "__HG_ANDROID__")
         SourceFileImports.attach(wv)
+        DynamicColorBridge.pushToWebView(this, wv)
       } catch (_: Throwable) {}
       for (delay in longArrayOf(150L, 600L, 1500L)) {
-        wv.postDelayed({ pushInsets(content) }, delay)
+        wv.postDelayed({
+          pushInsets(content)
+          pushDynamicColor(content)
+        }, delay)
       }
     }
   }
@@ -772,6 +799,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    findViewById<View>(android.R.id.content)?.let { pushDynamicColor(it) }
     if (!pendingUpdateInstall) return
     pendingUpdateInstall = false
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
@@ -809,7 +837,11 @@ class MainActivity : TauriActivity() {
     val content = findViewById<View>(android.R.id.content) ?: return
     ViewCompat.requestApplyInsets(content)
     pushInsets(content)
-    content.postDelayed({ pushInsets(content) }, 80L)
+    pushDynamicColor(content)
+    content.postDelayed({
+      pushInsets(content)
+      pushDynamicColor(content)
+    }, 80L)
   }
 
   @Suppress("DEPRECATION")
@@ -823,6 +855,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
     onBackPressedDispatcher.addCallback(this, activityBackCallback)
     captureDeepLink(intent)
     captureSourceFile(intent)
@@ -850,6 +883,7 @@ class MainActivity : TauriActivity() {
       if (!webViewHooked || imeBottom > 0) pushInsets(content)
     }
     ViewCompat.requestApplyInsets(content)
+    content.post { pushDynamicColor(content) }
   }
 }
 `;
@@ -862,6 +896,13 @@ class MainActivity : TauriActivity() {
   if (!existsSync(generatedHelper) ||
       readFileSync(generatedHelper, "utf8") !== readFileSync(sourceFileHelper, "utf8")) {
     copyFileSync(sourceFileHelper, generatedHelper);
+  }
+  const dynamicColorHelper = join(root, "src-tauri", "android", "DynamicColorBridge.kt");
+  const generatedDynamicColor = join(dirname(appActivityPath), "DynamicColorBridge.kt");
+  if (!existsSync(dynamicColorHelper)) fail(dynamicColorHelper, "缺少 Android 动态取色桥接");
+  if (!existsSync(generatedDynamicColor) ||
+      readFileSync(generatedDynamicColor, "utf8") !== readFileSync(dynamicColorHelper, "utf8")) {
+    copyFileSync(dynamicColorHelper, generatedDynamicColor);
   }
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
@@ -880,6 +921,7 @@ class MainActivity : TauriActivity() {
     "e75fe9108882924903bf834f5ddee4359b90b5ac9d234d4a0824f63ad7396dc1",
     "d1f8376833b35d565f5768aa8f04e13937e871cedc90198c74c9e7f5bba10197",
     "e7be875c652d4bf2d29a29520a6f141895c2d90e48a34779745bb5efae208b41",
+    "a387d332893a18d0a82a86fc628c72ce955a8325a2459965595a5458cec5fc88",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

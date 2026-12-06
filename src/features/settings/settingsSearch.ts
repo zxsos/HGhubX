@@ -37,6 +37,7 @@ export type SettingsSearchEnv = {
   hasPictureEnhance: boolean;
   hasAmbientGlow: boolean;
   hasBalanceVolume: boolean;
+  hasDynamicColor: boolean;
 };
 
 type KeywordSpec = {
@@ -167,8 +168,13 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
     ...spec.localized.map((key) => tr(key)),
     ...(spec.raw ?? []),
   ];
-  if (group === "general" && env.isMobile) {
-    parts.push(tr(N_("settings.hapticFeedback")));
+  if (group === "general") {
+    if (env.isMobile) {
+      parts.push(tr(N_("settings.hapticFeedback")));
+    }
+    if (env.hasDynamicColor) {
+      parts.push(tr(N_("settings.dynamicColor")), tr(N_("settings.dynamicColorDesc")), "Material You");
+    }
   }
   if (group === "language") {
     parts.push(...getKnownLocaleLabels());
