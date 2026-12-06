@@ -166,7 +166,7 @@ export default function SourceOnboarding({
   return (
     <div className="absolute inset-0 bg-bg flex flex-col overflow-y-auto">
       <div
-        className={`shrink-0 flex items-center ${isMobile ? "justify-between" : "justify-end px-4"} py-3`}
+        className={`hg-onboarding-topbar shrink-0 flex items-center ${isMobile ? "justify-between" : "justify-end px-4"} py-3`}
         style={isMobile ? {
           paddingTop: "calc(var(--sat, 0px) + 12px)",
           paddingLeft: "calc(16px + var(--sal, 0px))",
@@ -185,13 +185,10 @@ export default function SourceOnboarding({
         </Button>
       </div>
 
-      <div
-        className={`flex-1 flex ${isMobile ? "flex-col items-center" : "justify-center p-4 pb-20"}`}
-        style={isMobile ? { padding: "16px calc(16px + var(--sar, 0px)) calc(84px + var(--sab, 0px)) calc(16px + var(--sal, 0px))" } : undefined}
-      >
-        <div className={`w-full ${isMobile ? "max-w-[460px]" : "max-w-[560px]"} space-y-4 my-auto`}>
-          <div className="text-center space-y-1.5">
-            <div className="w-11 h-11 mx-auto rounded-(--r-md) bg-s2 flex items-center justify-center text-primary">
+      <div className={`hg-onboarding-body flex-1 flex ${isMobile ? "is-mobile flex-col items-center" : "justify-center"}`}>
+        <div className="hg-onboarding-inner w-full my-auto">
+          <div className="hg-onboarding-hero">
+            <div className="hg-onboarding-hero-icon rounded-(--r-md) bg-s2 flex items-center justify-center text-primary shrink-0">
               <ILink size={22} />
             </div>
             <h1 className="text-[20px] font-bold text-on">{tr("common.importSource")}</h1>
@@ -230,7 +227,7 @@ export default function SourceOnboarding({
                   placeholder={tr("source.importPlaceholder")}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  className="w-full h-24 p-3 rounded-(--r-sm) bg-s3 text-[13px] text-on font-mono resize-none"
+                  className="hg-onboarding-textarea w-full p-3 rounded-(--r-sm) bg-s3 text-[13px] text-on font-mono resize-none"
                 />
                 {error && (
                   <div role="alert" className="text-[12px] text-danger break-words space-y-2">

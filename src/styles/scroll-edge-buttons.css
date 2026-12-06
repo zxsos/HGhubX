@@ -29,11 +29,17 @@
 }
 
 /* Compact mobile TabBar in short landscape */
-@media (max-height: 500px) and (orientation: landscape) {
+@media (max-height: 520px) and (orientation: landscape) {
   :is(.plat-android, .plat-harmony, .plat-ios) .ios-tab-active .scroll-edge-controls[data-inset="tab"] {
     bottom: calc(var(--native-sab, 0px) + 72px);
     bottom: calc(max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), 6px) + 66px);
   }
+}
+html[data-short-landscape="true"] .plat-android .ios-tab-active .scroll-edge-controls[data-inset="tab"],
+html[data-short-landscape="true"] .plat-harmony .ios-tab-active .scroll-edge-controls[data-inset="tab"],
+html[data-short-landscape="true"] .plat-ios .ios-tab-active .scroll-edge-controls[data-inset="tab"] {
+  bottom: calc(var(--native-sab, 0px) + 72px);
+  bottom: calc(max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), 6px) + 66px);
 }
 
 /* iPhone Duo side-docked capsule: reclaim bottom space and clear right rail when docked right */

@@ -838,8 +838,8 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
   const { activeSource, capabilities, sourceStateStatus } = useSourceState();
-  const duo = useIosDuoLayout(platform === "ios");
-  useIosDuoRootSync(duo, platform === "ios");
+  const duo = useIosDuoLayout(isMobile);
+  useIosDuoRootSync(duo, isMobile);
   const availableTabs = useAvailableTabs();
   const mainRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
@@ -961,18 +961,20 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
     }
   }, [stack.length, fs, clean, locked]);
 
+  const splitModeRef = useRef(duo.splitMode);
+  splitModeRef.current = duo.splitMode;
   useLayoutEffect(() => {
     const el = mainRef.current;
     if (!el) return;
     const sync = () => {
-      setWide(el.clientWidth > 640);
-      setShortLandscape(el.clientWidth > el.clientHeight && el.clientHeight <= 500);
+      setWide(el.clientWidth >= 600);
+      setShortLandscape(el.clientWidth > el.clientHeight && el.clientHeight <= 520 && splitModeRef.current === "none");
     };
     const ro = new ResizeObserver(sync);
     ro.observe(el);
     sync();
     return () => ro.disconnect();
-  }, []);
+  }, [duo.splitMode]);
 
   /* 全局键盘 */
   useEffect(() => {
@@ -997,7 +999,7 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
-  const hideSeatedTabBar = duo.pose === "inner-seated" && tab === "home" && homeSeatedMounted;
+  const hideSeatedTabBar = (duo.pose === "inner-seated" || duo.splitMode === "seated") && tab === "home" && homeSeatedMounted;
   const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar ? 0 : (shortLandscape ? 56 : 78);
   /* 栈页（从搜索/分类/我的进入的播放页、图文页）没有底栏，
      底部只让出安全区。之前多留了 20px，视频底边会露出一条
@@ -1101,9 +1103,9 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
   useLayoutEffect(() => {
     const el = mainRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setWide(el.clientWidth > 640));
+    const ro = new ResizeObserver(() => setWide(el.clientWidth >= 600));
     ro.observe(el);
-    setWide(el.clientWidth > 640);
+    setWide(el.clientWidth >= 600);
     return () => ro.disconnect();
   }, []);
 
@@ -1185,7 +1187,7 @@ function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSw
   updatePromptSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const duo = useIosDuoLayout(platform === "ios");
+  const duo = useIosDuoLayout(isMobile);
   const duoSide = duo.active && duo.barEdge !== "bottom";
   const minTop = "12px";
   const minBottom = platform === "android" ? "24px" : duoSide ? "10px" : "16px";

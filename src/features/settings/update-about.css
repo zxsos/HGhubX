@@ -138,10 +138,14 @@ html[data-ios-duo-bar-edge="left"] .hg-upd-prompt-mobile-wrap {
   bottom: calc(var(--upd-sab) + 16px);
 }
 
-@media (max-height: 500px) and (orientation: landscape) {
+@media (max-height: 520px) and (orientation: landscape) {
   .hg-upd-prompt-mobile-wrap:not([data-subpage="true"]) {
     bottom: calc(var(--upd-sab) + 68px);
   }
+}
+
+html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="true"]) {
+  bottom: calc(var(--upd-sab) + 68px);
 }
 
 .hg-upd-prompt-mobile {

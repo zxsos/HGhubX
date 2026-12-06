@@ -67,9 +67,12 @@ const OUTER_SLOTS_WITH_INNER: Record<number, number[]> = {
   6: [-154, -26, 138, 42, -60, -120],
 };
 
-function pickSizes(width: number): SpaceSizes {
-  if (width < 360) return NARROW;
-  if (width < 460) return COMPACT;
+function pickSizes(width: number, maxStageHeight?: number): SpaceSizes {
+  const heightBudget = typeof maxStageHeight === "number" && Number.isFinite(maxStageHeight) && maxStageHeight > 0
+    ? maxStageHeight
+    : Infinity;
+  if (width < 360 || heightBudget < 300) return NARROW;
+  if (width < 460 || heightBudget < 340) return COMPACT;
   return REGULAR;
 }
 
@@ -109,27 +112,36 @@ function searchAngles(start: number): number[] {
   return list;
 }
 
-export function layoutSpace(measuredWidth: number, innerKeys: string[], outerKeys: string[]): SpaceLayout | null {
+export function layoutSpace(
+  measuredWidth: number,
+  innerKeys: string[],
+  outerKeys: string[],
+  maxStageHeight?: number,
+): SpaceLayout | null {
   const totalCount = innerKeys.length + outerKeys.length;
   if (totalCount > SPACE_MAX_NODES) return null;
   const width = Math.round(Math.min(Math.max(measuredWidth, 0), SPACE_MAX_WIDTH));
   if (width < SPACE_MIN_WIDTH) return null;
 
-  const z = pickSizes(width);
-  const maxRByWidth = Math.floor(width / 2 - z.nodeWidth / 2 - EDGE_PAD);
-  const outerR = Math.min(MAX_OUTER_R, maxRByWidth);
-  if (outerR < 90) return null;
-  const innerR = Math.round(outerR * 0.64);
-
-  const cx = Math.round(width / 2);
+  const z = pickSizes(width, maxStageHeight);
   const nodeBelow = z.nodeIcon / 2 + NODE_GAP + NODE_LABEL_H;
   const topPad = totalCount === 0
     ? RING_PAD
     : Math.max(RING_PAD, Math.ceil(z.nodeIcon / 2 + 8));
+  const bottomPad = totalCount === 0 ? RING_PAD : Math.ceil(nodeBelow) + 10;
+  const maxRByWidth = Math.floor(width / 2 - z.nodeWidth / 2 - EDGE_PAD);
+  const maxRByHeight = typeof maxStageHeight === "number" && Number.isFinite(maxStageHeight) && maxStageHeight > 0
+    ? Math.floor((maxStageHeight - topPad - bottomPad) / 2)
+    : MAX_OUTER_R;
+  const outerR = Math.min(MAX_OUTER_R, maxRByWidth, maxRByHeight);
+  if (outerR < 90) return null;
+  const innerR = Math.round(outerR * 0.64);
+
+  const cx = Math.round(width / 2);
   const cy = outerR + topPad;
   const selfBottom = cy + Math.ceil(z.selfIcon / 2 + 8 + SELF_LABEL_H);
   const minCircleHeight = Math.max(cy + outerR + RING_PAD, selfBottom + 12);
-  const maxStageHeight = cy + outerR + Math.ceil(nodeBelow) + 10;
+  const stageHeightBound = cy + outerR + Math.ceil(nodeBelow) + 10;
 
   const selfCopyWidth = Math.min(z.selfWidth, Math.round(width * 0.48));
   const occupied: Box[] = [
@@ -153,7 +165,7 @@ export function layoutSpace(measuredWidth: number, innerKeys: string[], outerKey
         box.x0 >= 2 &&
         box.x1 <= width - 2 &&
         box.y0 >= 2 &&
-        box.y1 <= maxStageHeight - 2 &&
+        box.y1 <= stageHeightBound - 2 &&
         occupied.every((other) => !overlaps(box, other)),
     );
 
@@ -204,7 +216,7 @@ export function layoutSpace(measuredWidth: number, innerKeys: string[], outerKey
   const lowestNode = nodes.reduce((max, n) => Math.max(max, Math.ceil(n.y + nodeBelow + 8)), 0);
   const height = totalCount === 0
     ? minCircleHeight
-    : Math.min(maxStageHeight, Math.max(minCircleHeight, lowestNode));
+    : Math.min(stageHeightBound, Math.max(minCircleHeight, lowestNode));
 
   return {
     width,

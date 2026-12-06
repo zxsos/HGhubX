@@ -103,9 +103,11 @@ function activeLandscapeHost(): HTMLElement | null {
   return null;
 }
 
-function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, describedBy, z, className, avoidNativeKeyboard, dismissible = true }: {
+export type SheetVariant = "companion" | "dialog";
+
+function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label, labelledBy, describedBy, z, className, avoidNativeKeyboard, dismissible = true }: {
   open: boolean; onClose: () => void; children: ReactNode;
-  kind: "modal" | "sheet" | "guide"; width?: number; label: string; labelledBy?: string; describedBy?: string; z?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
+  kind: "modal" | "sheet" | "guide"; sheetVariant?: SheetVariant; width?: number; label: string; labelledBy?: string; describedBy?: string; z?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
 }) {
   const [mounted, setMounted] = useState(open);
   const active = open || mounted;
@@ -141,8 +143,13 @@ function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, 
     const panel = ref.current?.querySelector<HTMLElement>("[role=dialog]");
     if (!panel) return;
     const syncSheetBody = () => {
-      const hasSheetBody = Array.from(panel.children).some(child => child.hasAttribute("data-sheet-body"));
+      const panelChildren = Array.from(panel.children);
+      const hasSheetBody = panelChildren.some(child => child.hasAttribute("data-sheet-body"));
       panel.classList.toggle("ios-dialog-sheet-scroll", hasSheetBody);
+      const hasWideBody = panelChildren.some(
+        child => child.classList.contains("lan-root") || child.classList.contains("src-panel-root"),
+      );
+      panel.classList.toggle("ios-dialog-wide", hasWideBody);
     };
     syncSheetBody();
     if (typeof MutationObserver === "undefined") return;
@@ -253,6 +260,7 @@ function DialogFrame({ open, onClose, children, kind, width, label, labelledBy, 
             if (!layers.some(layer => layer.token === token) && event.relatedTarget instanceof HTMLElement
               && !event.currentTarget.contains(event.relatedTarget)) autoFocusPrevious.current = event.relatedTarget;
           }}
+          data-sheet-variant={kind === "sheet" ? (sheetVariant ?? "dialog") : undefined}
           data-avoid-native-keyboard={avoidNativeKeyboard || undefined}
           aria-hidden={!open || undefined} inert={!open ? true : undefined}>
           {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("shared.closeDialog")} onClick={() => { if (dismissible) onClose(); }} tabIndex={-1} />}
@@ -274,9 +282,16 @@ export function Modal(props: {
   return <DialogFrame {...props} kind="modal" label={props.label ?? tr("shared.dialog")} />;
 }
 export function Sheet(props: {
-  open: boolean; onClose: () => void; children: ReactNode; z?: string; label?: string; labelledBy?: string; describedBy?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
+  open: boolean; onClose: () => void; children: ReactNode; z?: string; variant?: SheetVariant; label?: string; labelledBy?: string; describedBy?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
 }) {
-  return <DialogFrame {...props} kind="sheet" label={props.label ?? tr("feed.detailsPanel")} />;
+  const { variant, ...rest } = props;
+  const resolvedVariant: SheetVariant =
+    variant ?? (
+      props.z && /\b(?:feed-panel-overlay|playback-settings-overlay|content-preference-overlay)\b/.test(props.z)
+        ? "companion"
+        : "dialog"
+    );
+  return <DialogFrame {...rest} kind="sheet" sheetVariant={resolvedVariant} label={props.label ?? tr("feed.detailsPanel")} />;
 }
 
 /** Full-player coach marks retain the shared focus trap, inert background and back handling. */

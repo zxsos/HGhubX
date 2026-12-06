@@ -320,9 +320,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     <Loader className="w-8 h-8 spinner" />
   </div>;
 
-  const mobileSafeInline = isMobile
-    ? { paddingLeft: "calc(16px + var(--sal, 0px))", paddingRight: "calc(16px + var(--sar, 0px))" }
-    : undefined;
+  const gutterClass = `post-detail-gutter${isMobile ? " is-mobile" : ""}`;
 
   return (
     <div className="ios-page is-post-detail-page absolute inset-0 bg-bg flex flex-col">
@@ -338,7 +336,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
       </div>
 
       <div ref={progressBarRef} role="progressbar" aria-label={tr("posts.readingProgress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={0} className="h-[2px] shrink-0 bg-transparent overflow-hidden"><div ref={progressFillRef} className="h-full w-full bg-primary" style={{ transformOrigin: "left center", transform: "scaleX(0)" }} /></div>
-      <div ref={scrollRef} data-post-scroll className={`flex-1 scroll-y pb-8 ${isMobile ? "!px-0" : "pt-4"}`} onScroll={() => {
+      <div ref={scrollRef} data-post-scroll className={`post-detail-scroll flex-1 scroll-y ${isMobile ? "is-mobile" : ""}`} onScroll={() => {
         if (scrollRafRef.current) return;
         scrollRafRef.current = requestAnimationFrame(() => {
           scrollRafRef.current = 0;
@@ -356,7 +354,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : (
           <>
-            <div data-post-media className={`relative w-full bg-black mx-auto ${isMobile ? "" : "rounded-[20px] overflow-hidden"}`} style={{ height: isMobile ? "min(48vh, 420px)" : "min(56vh, 560px)" }}>
+            <div data-post-media className={`post-detail-media relative w-full bg-black mx-auto ${isMobile ? "is-mobile" : "is-desktop"}`}>
               {play && src ? (
                 <Player src={src} preferDirect={preferDirect} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} controls muted={muted} volume={isMobile ? 1 : volume}
                   ambientGlow={ambientGlow} pictureEnhancement={pictureEnhancement} balanceVolume={balanceVolume}
@@ -379,9 +377,9 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
               )}
               {resolving && !src && <div className="absolute inset-0 flex items-center justify-center gap-3 pointer-events-none bg-black/40 text-white"><Loader label={tr("posts.resolvingVideo")} /><span>{tr("posts.resolvingVideoPending")}</span></div>}
             </div>
-            {mediaError && !src && <div role="alert" style={mobileSafeInline} className="flex flex-wrap items-center justify-center gap-3 px-4 py-3 text-[13px] text-danger"><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button></div>}
+            {mediaError && !src && <div role="alert" className={`${gutterClass} flex flex-wrap items-center justify-center gap-3 py-3 text-[13px] text-danger`}><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button></div>}
               {segs.length > 1 && (
-                <div role="group" aria-label={tr("posts.videoParts")} style={mobileSafeInline} className="flex items-center gap-2 px-4 py-3 overflow-x-auto">
+                <div role="group" aria-label={tr("posts.videoParts")} className={`${gutterClass} flex items-center gap-2 py-3 overflow-x-auto`}>
                   {segs.map((_, i) => (
                     <Button aria-label={tr("posts.part", i + 1)} aria-pressed={i === seg} key={i} onClick={() => { setSeg(i); setPlay(true); }}
                       className="shrink-0 min-h-11 px-3 rounded-full text-[13px] font-semibold pressable"
@@ -393,8 +391,8 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                   ))}
                 </div>
               )}
-            <div style={mobileSafeInline} className={`${isMobile ? "pt-3.5" : "px-0 pt-5"} select-text`}>
-              <h1 className={`${isMobile ? "text-[18px]" : "text-[22px]"} font-bold text-on leading-snug`}>{currentPost.title}</h1>
+            <div className={`${gutterClass} post-detail-body ${isMobile ? "is-mobile" : ""} select-text`}>
+              <h1 className={`post-detail-title ${isMobile ? "is-mobile" : ""} font-bold text-on leading-snug`}>{currentPost.title}</h1>
               <div className="flex items-center gap-2 mt-2 text-[12px] text-mut">
                 {(() => {
                   const postTime = formatPostTime(currentPost);

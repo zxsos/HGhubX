@@ -175,26 +175,37 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const searchInputRef = useRef<HTMLInputElement>(null);
   const railJumpUntil = useRef(0);
   const [containerWide, setContainerWide] = useState(
-    () => !isMobile && (typeof window === "undefined" || window.innerWidth >= 820),
+    () => typeof window === "undefined" || (window.innerWidth >= 760 && window.innerHeight > 520),
   );
   const normalizedSearch = searchQuery.trim();
   const searchActive = normalizedSearch.length > 0;
-  const wideDesktop = wide && !isMobile;
-  const masterDetail = wideDesktop && containerWide && !searchActive;
+  const wideDesktop = wide && containerWide;
+  const masterDetail = wideDesktop && !searchActive;
   const masterDetailRef = useRef(masterDetail);
   masterDetailRef.current = masterDetail;
 
   useLayoutEffect(() => {
-    if (isMobile) return;
     const el = pageRef.current;
     if (!el) return;
-    const syncWidth = () => setContainerWide(el.clientWidth >= 820);
+    const syncWidth = () => setContainerWide(el.clientWidth >= 760 && el.clientHeight > 520);
     syncWidth();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(syncWidth);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (!wideDesktop) return;
+    if (sourceOpen) {
+      setSourceOpen(false);
+      setActiveGroup("sources");
+    }
+    if (lanOpen) {
+      setLanOpen(false);
+      setActiveGroup("lan");
+    }
+  }, [wideDesktop, sourceOpen, lanOpen]);
 
   useEffect(() => {
     if (isMobile) return;

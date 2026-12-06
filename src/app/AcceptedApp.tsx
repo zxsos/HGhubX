@@ -226,7 +226,7 @@ function SourceGate() {
   useLocale();
   const { sourceState, activeSource, refreshSourceState } = useSourceState();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [wide, setWide] = useState(() => window.innerWidth >= 860);
+  const [wide, setWide] = useState(() => window.innerWidth >= 600);
   const updateDialogOpen = useAppUpdateDialog() !== null;
   const [pendingDeepLink] = usePendingDeepLink();
   const [pendingSourceFile] = usePendingSourceFile();
@@ -234,7 +234,7 @@ function SourceGate() {
   useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
 
   useEffect(() => {
-    const onResize = () => setWide(window.innerWidth >= 860);
+    const onResize = () => setWide(window.innerWidth >= 600);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);

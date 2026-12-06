@@ -36,7 +36,7 @@
   align-items: start;
 }
 
-@container lan-root (min-width: 760px) {
+@container lan-root (min-width: 620px) {
   .lan-layout.has-dock {
     grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
     gap: 14px;
@@ -44,7 +44,7 @@
 }
 
 @supports not (container-type: inline-size) {
-  @media (min-width: 980px) {
+  @media (min-width: 840px) {
     .lan-layout.has-dock {
       grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
       gap: 14px;

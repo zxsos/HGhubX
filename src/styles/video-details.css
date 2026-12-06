@@ -142,9 +142,11 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
 .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill.is-active { background:var(--p-primary); color:var(--p-on-primary) !important; box-shadow:var(--control-shadow); }
 .playback-handoff-btn.ios-button { display:flex; align-items:center; justify-content:center; gap:8px; flex:none; width:100%; min-height:46px; margin:0; padding:10px 16px; border:1px solid var(--ios-edge); border-radius:16px; background:var(--p-s1); color:var(--p-on); box-shadow:none; font-size:13.5px; font-weight:600; }
 @keyframes playback-settings-drawer-in { from { opacity:0; transform:translateX(32px); } to { opacity:1; transform:none; } }
-.ios-overlay-sheet.is-landscape-drawer { align-items:stretch; justify-content:flex-end; padding:0; }
-.ios-overlay-sheet.is-landscape-drawer .ios-dialog {
-  width:min(380px,52%); max-width:none; height:100%; max-height:none; margin:0 0 0 auto;
+.ios-overlay-sheet.is-landscape-drawer,
+.ios-overlay-sheet.is-side-drawer { align-items:stretch; justify-content:flex-end; padding:0; }
+.ios-overlay-sheet.is-landscape-drawer .ios-dialog,
+.ios-overlay-sheet.is-side-drawer .ios-dialog {
+  width:min(380px,56%); max-width:none; height:100%; max-height:none; margin:0 0 0 auto;
   padding:var(--overlay-sat,0px) var(--overlay-sar,0px) var(--native-sab,0px) 0;
   padding:max(var(--overlay-sat,0px),var(--native-sat,0px),env(safe-area-inset-top,0px))
           max(var(--overlay-sar,0px),var(--native-sar,0px),env(safe-area-inset-right,0px))
@@ -152,19 +154,42 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
           0;
   border-radius:28px 0 0 28px;
 }
-.fs-landscape .ios-overlay-sheet.is-landscape-drawer .ios-dialog {
+.fs-landscape .ios-overlay-sheet.is-landscape-drawer .ios-dialog,
+.fs-landscape .ios-overlay-sheet.is-side-drawer .ios-dialog {
   padding:var(--sar,0px) var(--sab,0px) var(--sal,0px) 0;
   padding:max(var(--sar,0px),var(--overlay-sar,0px),var(--native-sar,0px),env(safe-area-inset-right,0px))
           max(var(--sab,0px),var(--native-sab,0px),env(safe-area-inset-bottom,0px))
           max(var(--sal,0px),var(--overlay-sal,0px),var(--native-sal,0px),env(safe-area-inset-left,0px))
           0;
 }
-.ios-overlay-sheet.is-landscape-drawer .ios-sheet-grip { display:none; }
-.ios-overlay-sheet.is-landscape-drawer.is-open .ios-dialog { animation:playback-settings-drawer-in .24s cubic-bezier(.2,.8,.2,1) both; }
+.ios-overlay-sheet.is-landscape-drawer .ios-sheet-grip,
+.ios-overlay-sheet.is-side-drawer .ios-sheet-grip { display:none; }
+.ios-overlay-sheet.is-landscape-drawer.is-open .ios-dialog,
+.ios-overlay-sheet.is-side-drawer.is-open .ios-dialog { animation:playback-settings-drawer-in .24s cubic-bezier(.2,.8,.2,1) both; }
 .ios-overlay-sheet.is-landscape-drawer .video-details-sheet,
 .ios-overlay-sheet.is-landscape-drawer .feed-comments-sheet,
 .ios-overlay-sheet.is-landscape-drawer .feed-article-sheet,
-.ios-overlay-sheet.is-landscape-drawer .playback-settings-sheet { height:100%; max-height:none; padding-top:12px; }
+.ios-overlay-sheet.is-landscape-drawer .playback-settings-sheet,
+.ios-overlay-sheet.is-side-drawer .video-details-sheet,
+.ios-overlay-sheet.is-side-drawer .feed-comments-sheet,
+.ios-overlay-sheet.is-side-drawer .feed-article-sheet,
+.ios-overlay-sheet.is-side-drawer .playback-settings-sheet,
+html[data-sheet-mode="side-drawer"] .ios-overlay-sheet[data-sheet-variant="companion"] .video-details-sheet,
+html[data-sheet-mode="side-drawer"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-comments-sheet,
+html[data-sheet-mode="side-drawer"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-article-sheet,
+html[data-sheet-mode="side-drawer"] .ios-overlay-sheet[data-sheet-variant="companion"] .playback-settings-sheet,
+html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="companion"] .video-details-sheet,
+html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-comments-sheet,
+html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-article-sheet,
+html[data-sheet-mode="modal"] .ios-overlay-sheet[data-sheet-variant="companion"] .playback-settings-sheet,
+html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="companion"] .video-details-sheet,
+html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-comments-sheet,
+html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-article-sheet,
+html[data-size-class="medium"] .ios-overlay-sheet[data-sheet-variant="companion"] .playback-settings-sheet,
+html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .video-details-sheet,
+html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-comments-sheet,
+html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .feed-article-sheet,
+html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companion"] .playback-settings-sheet { height:100%; max-height:none; padding-top:12px; }
 .fs-landscape .playback-settings-overlay .playback-settings-sheet { padding-top:0; }
 .fs-landscape .playback-settings-overlay .playback-settings-header { padding:6px 14px 4px; }
 .fs-landscape .playback-settings-overlay .playback-settings-header h2 { font-size:16px; }
@@ -213,7 +238,18 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
   .mobile-fs-controls .mobile-fs-pill.ios-button { height:34px; min-height:34px; padding:0 8px; font-size:11.5px; }
   .mobile-fs-controls .mobile-fs-time { font-size:11px; }
 }
-@media(max-height:560px),(orientation:landscape) and (max-height:680px) {
+@media(max-width:344px) {
+  .mobile-video-meta-copy { margin-right:calc(var(--feed-sar,var(--sar,0px)) + 60px); padding-right:10px; padding-left:calc(var(--sal,0px) + 12px); }
+  .mobile-playback-dock { margin-left:calc(var(--sal,0px) + 8px); margin-right:calc(var(--feed-sar,var(--sar,0px)) + 8px); }
+}
+@media(min-width:400px) and (max-height:700px) and (orientation:portrait) {
+  .mobile-video-action-rail { --mobile-action-rail-clearance:96px; gap:8px; }
+}
+@media(max-height:700px) and (orientation:portrait) {
+  html[data-aspect-tier="wide"] .mobile-video-action-rail,
+  html[data-aspect-tier="square"] .mobile-video-action-rail { --mobile-action-rail-clearance:96px; gap:8px; }
+}
+@media(max-height:560px) {
   .video-details-sheet,.feed-comments-sheet,.feed-article-sheet { height:calc(100dvh - 72px); }
   .mobile-video-meta-copy { margin-right:0; padding-right:calc(var(--feed-sar,var(--sar,0px)) + 96px); }
   .mobile-video-action-rail { --mobile-action-rail-clearance:64px; display:flex; flex-direction:column; align-items:center; gap:6px; }
@@ -225,7 +261,7 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
   .mobile-playback-episodes.ios-button::after,.mobile-playback-fullscreen.ios-button::after,.mobile-playback-quick.ios-button::after { content:""; position:absolute; inset:-3px -2px; }
   .ios-overlay-sheet.playback-settings-overlay { align-items:stretch; padding:0; }
   .playback-settings-overlay .ios-dialog {
-    width:min(380px,58vw); max-width:none; height:100%; max-height:none; margin:0 0 0 auto;
+    width:min(380px,56%); max-width:none; height:100%; max-height:none; margin:0 0 0 auto;
     padding:var(--overlay-sat,0px) var(--overlay-sar,0px) var(--native-sab,0px) 0;
     padding:max(var(--overlay-sat,0px),var(--native-sat,0px),env(safe-area-inset-top,0px))
             max(var(--overlay-sar,0px),var(--native-sar,0px),env(safe-area-inset-right,0px))
@@ -251,7 +287,7 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
   .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill { min-height:30px !important; min-block-size:30px !important; }
   .playback-handoff-btn.ios-button { min-height:40px !important; min-block-size:40px !important; padding:6px 12px; border-radius:12px; font-size:13px; }
 }
-@media(max-height:500px) and (orientation:landscape) {
+@media(max-height:520px) and (orientation:landscape) {
   .player-root { --mobile-feed-sab:max(6px,var(--native-sab,0px),env(safe-area-inset-bottom,0px)); }
   .mobile-video-meta-copy { margin-right:0; padding-bottom:2px; padding-right:calc(var(--feed-sar,var(--sar,0px)) + 76px); }
   .mobile-video-meta-copy .mobile-video-author,

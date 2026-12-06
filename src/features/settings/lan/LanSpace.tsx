@@ -163,27 +163,35 @@ export default function LanSpace(props: LanSpaceProps) {
   } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const [viewportH, setViewportH] = useState(() => (typeof window === "undefined" ? 0 : window.innerHeight));
   const glowId = `lan-space-glow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const press = usePressMenu();
 
   useLayoutEffect(() => {
     const el = hostRef.current;
     if (!el) return undefined;
-    const measure = () => setWidth(Math.floor(el.clientWidth));
+    const measure = () => {
+      setWidth(Math.floor(el.clientWidth));
+      setViewportH(window.innerHeight);
+    };
     measure();
+    window.addEventListener("resize", measure);
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
       return () => window.removeEventListener("resize", measure);
     }
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, []);
 
   const inner = onlinePeers.filter((p) => p.paired);
   const outer = onlinePeers.filter((p) => !p.paired);
+  const maxStageHeight = viewportH > 0 && viewportH <= 520 ? Math.max(0, viewportH - 168) : undefined;
   const layout: SpaceLayout | null = width > 0
-    ? layoutSpace(width, inner.map(lanPeerKey), outer.map(lanPeerKey))
+    ? layoutSpace(width, inner.map(lanPeerKey), outer.map(lanPeerKey), maxStageHeight)
     : null;
   const byKey = new Map(onlinePeers.map((p) => [lanPeerKey(p), p]));
   const menuFor = (peer: LanDiscoveredPeer) =>

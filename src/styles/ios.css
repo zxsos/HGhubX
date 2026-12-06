@@ -364,7 +364,7 @@ html:not([data-ios-duo-bar-edge]) .plat-ios .ios-tab-active .ios-page>.scroll-y 
   .ios-poster-progress.has-split { gap:4px; }
   .ios-rank-row { gap:10px; padding:12px 14px; }
 }
-@media(max-height:480px) and (orientation:landscape) {
+@media(max-height:520px) and (orientation:landscape) {
   .ios-overlay { --overlay-gap:8px; }
 }
 @media(prefers-reduced-motion:reduce) {
@@ -797,7 +797,7 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
   .ios-settings-layout.has-rail { display:grid; grid-template-columns:232px minmax(0,1fr); grid-template-columns:clamp(220px,22cqi,256px) minmax(0,1fr); gap:20px; gap:clamp(18px,2cqi,26px); align-items:start; }
   .ios-settings-layout.has-rail>.ios-settings-rail { display:flex; flex-direction:column; gap:4px; position:sticky; top:12px; max-height:calc(100vh - 112px); max-height:calc(100dvh - 112px); overflow-y:auto; overscroll-behavior:contain; padding:6px; border:1px solid var(--ios-edge); border-radius:var(--r-md); background:var(--p-s1); }
 }
-@container (min-width:820px) {
+@container (min-width:760px) {
   .ios-settings-layout.is-master-detail { display:grid; grid-template-columns:240px minmax(0,1fr); grid-template-columns:clamp(224px,20cqi,260px) minmax(0,1fr); gap:24px; gap:clamp(20px,2.2cqi,28px); align-items:start; }
   .ios-settings-layout.is-master-detail>.ios-settings-rail { display:flex; flex-direction:column; gap:4px; position:sticky; top:12px; max-height:calc(100vh - 120px); max-height:calc(100dvh - 120px); overflow-y:auto; overscroll-behavior:contain; padding:8px; border:1px solid var(--ios-edge); border-radius:var(--r-md); background:var(--p-s1); }
   .ios-settings-layout.is-master-detail>.ios-settings-sections { min-width:0; }
@@ -808,7 +808,7 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
     .ios-settings-layout.has-rail { display:grid; grid-template-columns:236px minmax(0,1fr); gap:22px; align-items:start; }
     .ios-settings-layout.has-rail>.ios-settings-rail { display:flex; flex-direction:column; gap:4px; position:sticky; top:12px; max-height:calc(100vh - 112px); overflow-y:auto; overscroll-behavior:contain; padding:6px; border:1px solid var(--ios-edge); border-radius:var(--r-md); background:var(--p-s1); }
   }
-  @media (min-width:1044px) {
+  @media (min-width:760px) {
     .ios-settings-layout.is-master-detail { display:grid; grid-template-columns:240px minmax(0,1fr); gap:24px; align-items:start; }
     .ios-settings-layout.is-master-detail>.ios-settings-rail { display:flex; flex-direction:column; gap:4px; position:sticky; top:12px; max-height:calc(100vh - 120px); overflow-y:auto; overscroll-behavior:contain; padding:8px; border:1px solid var(--ios-edge); border-radius:var(--r-md); background:var(--p-s1); }
     .ios-settings-layout.is-master-detail>.ios-settings-sections { min-width:0; }
@@ -1055,8 +1055,13 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
   background:var(--p-s1);
 }
 
+@media (max-width:344px) {
+  .ios-mobile-nav { padding-inline:8px; }
+  .ios-mobile-nav .ios-mobile-nav-item { font-size:10.5px; }
+}
+
 /* Compact mobile chrome on short landscape screens so switching tabs in landscape never crushes content or clips controls. */
-@media (max-height:500px) and (orientation:landscape) {
+@media (max-height:520px) and (orientation:landscape) {
   .ios-overlay { --overlay-gap:8px; }
   .ios-page-heading { padding-top:calc(var(--sat,0px) + 8px); padding-bottom:8px; }
   .ios-page-title { font-size:22px; line-height:1.2; }
