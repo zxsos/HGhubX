@@ -1,5 +1,6 @@
-import { APP_VERSION, LOCAL, logLine, platform, webviewVersion } from "../api/api";
+import { APP_VERSION, LOCAL, isMobile, logLine, platform, webviewVersion } from "../api/api";
 import { initPlaybackLog, tracePlayback } from "./playbackDiagnostics";
+import { installViewportLayoutRootSync } from "../lib/viewportLayout";
 import { isTv } from "../../edition";
 
 declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
@@ -7,7 +8,7 @@ declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
 let iosDuoStylesLoaded = false;
 
 export function ensureIosDuoStyles(): void {
-  if (isTv || platform !== "ios" || iosDuoStylesLoaded || typeof document === "undefined") return;
+  if (isTv || !isMobile || iosDuoStylesLoaded || typeof document === "undefined") return;
   iosDuoStylesLoaded = true;
   if (import.meta.env.DEV) {
     void import("../../styles/ios-duo.css");
@@ -23,7 +24,12 @@ export function ensureIosDuoStyles(): void {
   document.head.appendChild(link);
 }
 
-ensureIosDuoStyles();
+export function initRuntimeDiagnostics(): void {
+  ensureIosDuoStyles();
+  if (!isTv) installViewportLayoutRootSync();
+}
+
+initRuntimeDiagnostics();
 
 const STACK_LOC_RE = /(?:at\s+(?:[^\s(]+\s+\()?|\@)([^\s()]+?):(\d+):(\d+)\)?/;
 
@@ -143,7 +149,7 @@ export function reportRuntimeError(kind: string, detail: unknown, extra?: Record
 
 /** Install idempotent global window error and unhandledrejection listeners with redaction. */
 export function installGlobalErrorListeners(): () => void {
-  ensureIosDuoStyles();
+  initRuntimeDiagnostics();
   if (listenersCleanup) return listenersCleanup;
   const onError = (e: ErrorEvent) => {
     let filename: string | undefined;

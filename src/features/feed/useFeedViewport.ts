@@ -10,7 +10,12 @@ import type { VideoHandle } from "../playback";
 import type { Detail } from "../../shared/api/types";
 import type { Toast } from "../../shared/model/store";
 import { resolveFullscreenEpisodeSwipe } from "./fullscreenEpisodeSwipe";
-import { resolveIosDuoLayout, useIosDuoLayout, type IosDuoLayout } from "../../shared/lib/iosDuo";
+import {
+  isAutoFullscreenSlab,
+  resolveViewportLayout,
+  useViewportLayout,
+  type ViewportLayout,
+} from "../../shared/lib/viewportLayout";
 import { tr } from "../../shared/i18n";
 
 export type PinchState = {
@@ -40,7 +45,7 @@ type Args = {
   active: boolean;
   isItemAllowed: (id: number | undefined) => boolean;
   isDesktop: boolean;
-  iosDuoEnabled: boolean;
+  iosDuoEnabled?: boolean;
   fs: boolean;
   setFs: (v: boolean) => void;
   setClean: (v: boolean) => void;
@@ -59,7 +64,7 @@ type Args = {
 
 export function useFeedViewport({
   playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active, isItemAllowed,
-  isDesktop, iosDuoEnabled, fs, setFs, setClean, paused, wake, swipeEp, epMap, setEpMap, details, canSelectEpisodes, setPanel, onNearEnd, toast,
+  isDesktop, iosDuoEnabled = !isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap, setEpMap, details, canSelectEpisodes, setPanel, onNearEnd, toast,
 }: Args) {
   const [position, setPosition] = useState(() => ({ id: videoIds[startIndex], index: startIndex }));
   const index = useMemo(() => {
@@ -100,14 +105,17 @@ export function useFeedViewport({
   const [vpLandscape, setVpLandscape] = useState(
     () => typeof window !== "undefined" && window.innerWidth > window.innerHeight,
   );
+  const forcedOrientationRef = useRef(false);
+  const duo = useViewportLayout(!isDesktop && iosDuoEnabled);
+  const lastDuoRef = useRef<ViewportLayout>(duo);
   const viewportRef = useRef({
     w: typeof window !== "undefined" ? window.innerWidth : 0,
     h: typeof window !== "undefined" ? window.innerHeight : 0,
     isLand: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
+    canAutoFs: typeof window !== "undefined"
+      ? isAutoFullscreenSlab(window.innerWidth, window.innerHeight, !isDesktop && iosDuoEnabled ? duo.splitMode : "none")
+      : false,
   });
-  const forcedOrientationRef = useRef(false);
-  const duo = useIosDuoLayout(!isDesktop && iosDuoEnabled);
-  const lastDuoRef = useRef(duo);
   const manualExitInLandRef = useRef(false);
   const exitedByViewportRef = useRef(false);
   const suppressAndroidBounceUntilRef = useRef(0);
@@ -531,7 +539,7 @@ export function useFeedViewport({
 
   useFsOrientation(fs, isDesktop, keepAlive, active, forcedOrientationRef);
 
-  const applyDuoTransition = useCallback((prevDuo: IosDuoLayout, nextDuo: IosDuoLayout, fromInactiveWake = false): boolean => {
+  const applyDuoTransition = useCallback((prevDuo: ViewportLayout, nextDuo: ViewportLayout, fromInactiveWake = false): boolean => {
     lastDuoRef.current = nextDuo;
     if (!iosDuoEnabled) return false;
     if (prevDuo.isInner && !nextDuo.isInner) {
@@ -547,7 +555,7 @@ export function useFeedViewport({
       }
       return true;
     }
-    if (nextDuo.pose === "inner-seated") {
+    if (nextDuo.pose === "inner-seated" || nextDuo.splitMode === "seated") {
       if (fsRef.current) {
         exitedByViewportRef.current = true;
         fsRef.current = false;
@@ -605,17 +613,21 @@ export function useFeedViewport({
       const isOrientationEvent = ev?.type === "orientationchange";
       const isMediaOrientationChange = ev?.type === "change";
       const mediaMatchesLand = ev && "matches" in ev ? ev.matches : isLand;
+      const liveDuo = iosDuoEnabled ? resolveViewportLayout(true) : lastDuoRef.current;
+      const nextCanAutoFs = isAutoFullscreenSlab(w, h, iosDuoEnabled ? liveDuo.splitMode : "none");
+      const prevCanAutoFs = prev.canAutoFs;
       if (!isLand || (widthChanged && !editing)) blockedNarrowLand = false;
       if (!isLand) manualExitInLandRef.current = false;
       const coalescedMediaFlip =
-        isMediaOrientationChange
+        nextCanAutoFs
+        && isMediaOrientationChange
         && !orientationFlipped
         && !blockedNarrowLand
         && !editing
         && !manualExitInLandRef.current
         && mediaMatchesLand === isLand
         && fsRef.current !== isLand;
-      viewportRef.current = { w, h, isLand };
+      viewportRef.current = { w, h, isLand, canAutoFs: nextCanAutoFs };
       setVpLandscape(isLand);
       if (!active) return;
       if (isOrientationEvent) {
@@ -625,7 +637,7 @@ export function useFeedViewport({
         followUpTimer = window.setTimeout(() => onViewportChange(), 80);
       }
       const prevDuo = lastDuoRef.current;
-      const nextDuo = iosDuoEnabled ? resolveIosDuoLayout(true) : prevDuo;
+      const nextDuo = iosDuoEnabled ? liveDuo : prevDuo;
       const duoPoseChanged = iosDuoEnabled && prevDuo.pose !== nextDuo.pose;
       if (orientationFlipped || coalescedMediaFlip || heightChanged || isOrientationEvent || duoPoseChanged) suppressScroll(550);
       if ((orientationFlipped || coalescedMediaFlip || isOrientationEvent || duoPoseChanged) && !editing) {
@@ -642,11 +654,13 @@ export function useFeedViewport({
         return;
       }
       if (isLand) {
+        if (!nextCanAutoFs) return;
         manualExitInLandRef.current = false;
         fsRef.current = true;
         setClean(false);
         setFs(true);
       } else {
+        if (!nextCanAutoFs && !prevCanAutoFs) return;
         exitedByViewportRef.current = true;
         fsRef.current = false;
         setFs(false);
@@ -691,9 +705,10 @@ export function useFeedViewport({
     const h = window.innerHeight;
     if (w <= 0 || h <= 0) return;
     const isLand = w > h;
-    viewportRef.current = { w, h, isLand };
+    const splitMode = iosDuoEnabled ? resolveViewportLayout(true).splitMode : "none";
+    viewportRef.current = { w, h, isLand, canAutoFs: isAutoFullscreenSlab(w, h, splitMode) };
     setVpLandscape(isLand);
-  }, [isDesktop, active]);
+  }, [isDesktop, iosDuoEnabled, active]);
 
   /* 全屏切换或视口旋转后校准滚动容器 scrollTop：
      - 进入全屏时非当前项已隐藏，当前项位于顶部 scrollTop = 0；

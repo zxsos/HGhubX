@@ -7,7 +7,7 @@ import { openLinePicker } from "../../shared/model/quickOverlays";
 import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
 import { Sheet } from "../../shared/ui/ui";
 import { registerOverlayBack } from "../../shared/lib/back";
-import { useIosDuoLayout } from "../../shared/lib/iosDuo";
+import { useViewportLayout } from "../../shared/lib/viewportLayout";
 import { PlaybackProgress, PlaybackTime, PlayerControls, type PlaybackClock, type VideoHandle } from "../playback";
 import { nextQuickRate } from "../playback/playbackRates";
 import type { FeedMeta } from "./useFeedActions";
@@ -130,7 +130,7 @@ export function FeedPlayerShellChrome({
   pickEp, desktopNext, onNext, lockControls, landscapeVideo = false, enterFs, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast, topTools,
 }: Omit<Props, "clean">) {
-  const { capabilities, lineEpoch, platform, hiddenPlaybackButtons, activeSource } = useStore();
+  const { capabilities, lineEpoch, hiddenPlaybackButtons, activeSource } = useStore();
   const [handoffPayload, setHandoffPayload] = useState<LanHandoffPayload | null>(null);
   const canHandoff = Boolean(activeSource?.id && !isDemoOfflineSource(activeSource) && curId > 0);
   const openHandoff = useCallback(() => {
@@ -159,7 +159,7 @@ export function FeedPlayerShellChrome({
   const isHidden = (button: PlaybackButton) => !isDesktop
     && !isPlaybackButtonAlwaysVisible(button)
     && hiddenPlaybackButtons.includes(button);
-  const duo = useIosDuoLayout(!isDesktop && platform === "ios");
+  const duo = useViewportLayout(!isDesktop);
   const duoSideDockCapable = !isDesktop && !fs && (duo.splitMode === "side-third" || duo.splitMode === "side-half");
   const openDockPanel = duoSideDockCapable && active && panel !== "more" ? panel : null;
   const duoDockedPanelOpen = openDockPanel !== null;
@@ -210,6 +210,7 @@ export function FeedPlayerShellChrome({
   const desktopPanelOpen = isDesktop && !!panel && panel !== "more";
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
+  const useSideDrawer = landscapeStage || duo.sheetMode !== "bottom";
   const edgePad = landscapeStage ? 24 : 16;
   const fsSafeLeft = rotated
     ? `calc(max(var(--sat, 0px), var(--native-sat, 0px), env(safe-area-inset-top, 0px)) + ${edgePad}px)`
@@ -530,7 +531,7 @@ export function FeedPlayerShellChrome({
             />
           )}
 
-          <Sheet open={active && panel === "more"} label={tr("feed.playbackSettings")} z={`playback-settings-overlay feed-panel-overlay${landscapeStage || duo.splitMode === "side-half" ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
+          <Sheet open={active && panel === "more"} label={tr("feed.playbackSettings")} z={`playback-settings-overlay feed-panel-overlay${useSideDrawer ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <PlaybackSettingsPanel
               rate={effRate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
               preferHevc={preferHevc} onPreferHevc={setPreferHevc}
@@ -564,8 +565,8 @@ export function FeedPlayerShellChrome({
               onClose={() => setPanel(null)} />
           </Sheet>
 
-          {/* 评论：移动端底部弹层（横屏全屏切右侧抽屉） */}
-          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && panel === "comments" && capabilities.detail.comments} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
+          {/* 评论：移动端底部弹层（横屏全屏或中大屏切右侧抽屉） */}
+          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && panel === "comments" && capabilities.detail.comments} z={`feed-panel-overlay${useSideDrawer ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <div className="feed-comments-sheet">
               {!duoSideDockCapable && !duoSeatedActive && panel === "comments" && capabilities.detail.comments && (
                 <Suspense fallback={<PanelFallback />}>
@@ -576,7 +577,7 @@ export function FeedPlayerShellChrome({
           </Sheet>
 
           {/* 图文正文 */}
-          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && panel === "article"} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
+          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && panel === "article"} z={`feed-panel-overlay${useSideDrawer ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <div className="feed-article-sheet">
               {!duoSideDockCapable && !duoSeatedActive && panel === "article" && (
                 <Suspense fallback={<PanelFallback />}>
@@ -586,7 +587,7 @@ export function FeedPlayerShellChrome({
             </div>
           </Sheet>
 
-          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && (panel === "detail" || (panel === "episodes" && capabilities.detail.episodes))} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} label={panel === "detail" ? tr("feed.videoDetails") : tr("common.episodes")} onClose={() => setPanel(null)}>
+          <Sheet open={!duoSideDockCapable && !duoSeatedActive && active && (panel === "detail" || (panel === "episodes" && capabilities.detail.episodes))} z={`feed-panel-overlay${useSideDrawer ? " is-landscape-drawer" : ""}`} label={panel === "detail" ? tr("feed.videoDetails") : tr("common.episodes")} onClose={() => setPanel(null)}>
             <div className="video-details-sheet">
               {/* 双栏抽屉：详情 / 选集 */}
               <div className="shrink-0 flex items-center gap-2 px-4 pb-2">
@@ -607,7 +608,7 @@ export function FeedPlayerShellChrome({
 
               {panel === "detail" || (panel === "episodes" && capabilities.detail.episodes) ? (
                 capabilities.detail.episodes ? (
-                  <PanelSwipeArea panel={panel} onChange={setPanel} rotated={rotated} allowPullDownClose={!landscapeStage}>
+                  <PanelSwipeArea panel={panel} onChange={setPanel} rotated={rotated} allowPullDownClose={!useSideDrawer}>
                     <Suspense fallback={<PanelFallback />}>
                       {panel === "episodes" ? (
                         <EpisodesPanel bare videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />

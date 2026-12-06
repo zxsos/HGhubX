@@ -197,8 +197,11 @@ html[data-ios-duo-bar-edge="left"] .player-root:not([data-duo-docked="true"]) .m
   gap: 2px;
 }
 
-/* 内屏横屏（924x650 等 <=680pt 高宽屏）保持与竖屏一致的纯文字计数展示，不被通用横屏矮屏规则藏掉计数与加上黑框 */
-html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobile-video-action-rail > .ios-button {
+/* 内屏横屏（924x650 / 760x680 等 <=680pt 高宽屏）保持与竖屏一致的纯文字计数展示，不被通用横屏矮屏规则藏掉计数与加上黑框 */
+html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobile-video-action-rail > .ios-button,
+html[data-split-mode^="side-"] .player-root .mobile-video-action-rail > .ios-button,
+html[data-size-class="medium"] .player-root .mobile-video-action-rail > .ios-button,
+html[data-size-class="expanded"] .player-root .mobile-video-action-rail > .ios-button {
   width: auto;
   height: auto;
   min-width: 44px;
@@ -208,7 +211,10 @@ html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobi
   background: transparent;
 }
 
-html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobile-video-action-rail > .ios-button > span:last-child {
+html[data-ios-duo-pose]:not([data-ios-duo-pose="outer-land"]) .player-root .mobile-video-action-rail > .ios-button > span:last-child,
+html[data-split-mode^="side-"] .player-root .mobile-video-action-rail > .ios-button > span:last-child,
+html[data-size-class="medium"] .player-root .mobile-video-action-rail > .ios-button > span:last-child,
+html[data-size-class="expanded"] .player-root .mobile-video-action-rail > .ios-button > span:last-child {
   display: block;
 }
 
@@ -273,9 +279,11 @@ html[data-ios-duo-bar-edge="left"] .plat-ios .ios-tab-active .ios-page > .scroll
 }
 
 /* —— 3. 内屏展开 2/3+1/3 与书本半折 1/2+1/2 右侧玻璃停靠面板 —— */
+html[data-split-mode^="side-"] .player-root,
 html[data-ios-duo-split^="side-"] .player-root {
   --duo-dock-motion: .26s cubic-bezier(.22, 1, .36, 1);
 }
+html[data-split-mode^="side-"] .player-root:not([data-orient-transition]) .feed-mobile-top-tools,
 html[data-ios-duo-split^="side-"] .player-root:not([data-orient-transition]) .feed-mobile-top-tools {
   transition: right var(--duo-dock-motion), opacity .25s ease;
 }
@@ -298,6 +306,21 @@ html[data-ios-duo-split^="side-"] .player-root:not([data-orient-transition]) .fe
   transition: transform var(--duo-dock-motion), opacity var(--duo-dock-motion);
 }
 
+:is(.plat-android, .plat-harmony, .plat-linux) .duo-dock-panel,
+html.theme-transitioning .duo-dock-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--ios-glass-solid, var(--p-bg));
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .duo-dock-panel {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--ios-glass-solid, var(--p-bg));
+  }
+}
+
 .duo-dock-panel.is-open {
   transform: translateX(0);
   opacity: 1;
@@ -311,6 +334,7 @@ html[data-ios-duo-split^="side-"] .player-root:not([data-orient-transition]) .fe
   flex-direction: column;
   min-width: 0;
   padding-top: var(--sat, 0px);
+  padding-right: var(--sar, 0px);
   padding-bottom: var(--sab, 0px);
 }
 
@@ -461,24 +485,36 @@ html.theme-light .duo-seated-deck .spinner {
 /* 坐姿半折时上半屏保持纯净观影画面，隐藏冗余底部浮层 */
 .player-root[data-duo-seated="true"] .mobile-feed-bottom-chrome,
 .player-root[data-duo-seated="true"] .mobile-feed-bottom-scrim,
-.player-root[data-duo-seated="true"] .mobile-video-action-rail {
+.player-root[data-duo-seated="true"] .mobile-video-action-rail,
+html[data-split-mode="seated"] .player-root:not(.fs-immersive):not(.fs-landscape) .mobile-feed-bottom-chrome,
+html[data-split-mode="seated"] .player-root:not(.fs-immersive):not(.fs-landscape) .mobile-feed-bottom-scrim,
+html[data-split-mode="seated"] .player-root:not(.fs-immersive):not(.fs-landscape) .mobile-video-action-rail {
   display: none;
 }
 
 /* —— 5. 书本半折（1/2+1/2）弹窗与 Toast 避开中央物理折痕 —— */
+html[data-split-mode="side-half"] .ios-overlay-modal,
 html[data-ios-duo-pose="inner-book"] .ios-overlay-modal {
   justify-content: flex-end;
+  padding-right: calc(var(--sar, 0px) + 16px);
+}
+html[data-split-mode="side-half"][data-ios-duo-bar-edge="right"] .ios-overlay-modal,
+html[data-ios-duo-pose="inner-book"][data-ios-duo-bar-edge="right"] .ios-overlay-modal {
   padding-right: max(calc(var(--sar, 0px) + 12px), 78px);
 }
+html[data-split-mode="side-half"] .ios-overlay-modal .ios-dialog,
 html[data-ios-duo-pose="inner-book"] .ios-overlay-modal .ios-dialog {
   max-width: min(400px, calc(50% - var(--duo-hinge-gap, 0px) / 2 - 20px));
 }
+html[data-split-mode="side-half"] .ios-toast-host,
 html[data-ios-duo-pose="inner-book"] .ios-toast-host {
   left: 25%;
   max-width: min(360px, 44vw);
 }
 
 /* 「更多」挂载在共享弹层宿主；保留原生状态区、侧栏和折痕的空间。 */
+html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay,
+html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay,
 html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay {
   --duo-more-left: var(--overlay-sal);
   --duo-more-right: var(--overlay-sar);
@@ -493,36 +529,50 @@ html[data-ios-duo-bar-edge="right"] .ios-overlay-sheet.playback-settings-overlay
   --duo-more-right: max(68px, var(--overlay-sar));
 }
 /* CSS 兜底旋转 90° 时，视觉侧边对应未旋转容器的上/下边。 */
+html[data-split-mode^="side-"] .fs-landscape .ios-overlay-sheet.playback-settings-overlay,
+html[data-split-mode="seated"] .fs-landscape .ios-overlay-sheet.playback-settings-overlay,
 html[data-ios-duo-pose] .fs-landscape .ios-overlay-sheet.playback-settings-overlay {
   --duo-more-start: calc(var(--overlay-gap) + var(--overlay-sat));
   --duo-more-end: calc(var(--overlay-gap) + var(--sab));
   padding-top: calc(var(--overlay-gap) + var(--duo-more-right));
   padding-bottom: calc(var(--overlay-gap) + var(--duo-more-left));
 }
+html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay .ios-dialog,
+html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay .ios-dialog,
 html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay .ios-dialog {
   margin-left: var(--duo-more-start);
   margin-right: var(--duo-more-end);
   max-width: min(640px, 100% - var(--duo-more-start) - var(--duo-more-end));
 }
+html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog,
+html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog,
 html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer .ios-dialog {
   width: 380px;
   margin-left: auto;
   padding: 0;
 }
+html[data-split-mode="side-half"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer:not(.fs-landscape *) .ios-dialog,
 html[data-ios-duo-pose="inner-book"] .ios-overlay-sheet.playback-settings-overlay.is-landscape-drawer:not(.fs-landscape *) .ios-dialog {
   max-width: min(100% - var(--duo-more-start) - var(--duo-more-end), var(--duo-panel-w) - var(--duo-more-end));
 }
+html[data-split-mode^="side-"] .playback-settings-overlay .playback-settings-header,
+html[data-split-mode="seated"] .playback-settings-overlay .playback-settings-header,
 html[data-ios-duo-pose] .playback-settings-overlay .playback-settings-header {
   padding-top: 14px;
 }
+html[data-split-mode^="side-"] .playback-settings-overlay .playback-settings-list,
+html[data-split-mode="seated"] .playback-settings-overlay .playback-settings-list,
 html[data-ios-duo-pose] .playback-settings-overlay .playback-settings-list {
   padding-bottom: 14px;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html[data-split-mode^="side-"] .player-root,
   html[data-ios-duo-split^="side-"] .player-root {
     --duo-dock-motion: 0s;
   }
+  html[data-split-mode^="side-"] .ios-overlay-sheet.playback-settings-overlay.is-open .ios-dialog,
+  html[data-split-mode="seated"] .ios-overlay-sheet.playback-settings-overlay.is-open .ios-dialog,
   html[data-ios-duo-pose] .ios-overlay-sheet.playback-settings-overlay.is-open .ios-dialog {
     animation: none;
   }

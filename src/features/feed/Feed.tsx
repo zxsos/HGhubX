@@ -151,7 +151,7 @@ export default function Feed({
     onScroll, go, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
-    isItemAllowed, isDesktop, iosDuoEnabled: store.platform === "ios", fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
+    isItemAllowed, isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
     details, canSelectEpisodes: capabilities.detail.episodes, setPanel, onNearEnd, toast,
   });
 
@@ -209,8 +209,9 @@ export default function Feed({
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(wake, [playKey, fullscreen, wake]);
 
-  const mainUrl = playUrls[playKey] || "";
-  const hevcUrl = hevcUrls[playKey] || "";
+  const post = posts[curId];
+  const mainUrl = kind === "post" ? (post?.video_url || "") : (playUrls[playKey] || "");
+  const hevcUrl = kind === "post" ? "" : (hevcUrls[playKey] || "");
   const playUrl = preferHevc && hevcUrl ? hevcUrl : mainUrl;
   const measurementKey = JSON.stringify([accountScope, store.lineEpoch, permissionKey, playKey, playUrl]);
   // Same-series episode swaps keep the last confirmed series aspect ratio until the new
@@ -280,7 +281,6 @@ export default function Feed({
 
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const episodes = detail?.episodes || [];
-  const post = posts[curId];
 
   /** 统一视图模型：视频与图文帖子共用同一套播放界面 */
   const meta: FeedMeta = kind === "post"
@@ -394,7 +394,7 @@ export default function Feed({
 
   /* 拉播放地址 */
   useEffect(() => {
-    if (!active || !curId || !allowed || (!capabilities.playback.hls && !capabilities.playback.mp4)) return;
+    if (!active || kind !== "video" || !curId || !allowed || (!capabilities.playback.hls && !capabilities.playback.mp4)) return;
     if (playUrlsRef.current[playKey]) return;
     let alive = true;
     requestPlay(curId, curEp)
@@ -453,11 +453,11 @@ export default function Feed({
 
   /* 切换条目/集数时重置播放状态 */
   useEffect(() => {
-    setDuration(0); setErr(""); setWaiting(capabilities.playback.hls || capabilities.playback.mp4); setPaused(false);
+    setDuration(0); setErr(""); setWaiting(kind === "video" && (capabilities.playback.hls || capabilities.playback.mp4)); setPaused(false);
     setPlayingKey("");
     playbackClock.publish(0);
     setPortraitFit("contain");
-  }, [playKey, playbackClock, setPortraitFit, capabilities.playback.hls, capabilities.playback.mp4]);
+  }, [playKey, kind, playbackClock, setPortraitFit, capabilities.playback.hls, capabilities.playback.mp4]);
 
   /* 音量/静音同步（移动端固定 1.0 软件增益，避免旧轮盘低音量导致静音孤儿态） */
   const effectiveVolume = isDesktop ? volume : 1;
