@@ -1,7 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import { useAccount, useNavigationActions, useSourceState } from "../../shared/model/store";
-import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
@@ -13,9 +12,7 @@ import { triggerHaptic } from "../../shared/lib/haptics";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { AuthorChip } from "./AuthorChip";
 import { useAuthorFollow } from "./useAuthorFollow";
-import { asAuthor, loadAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
-
-const AUTHORS_CHUNK_SIZE = 120;
+import { asAuthor, loadAuthors, loadMoreAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
 
 export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
   const locale = useLocale();
@@ -28,23 +25,24 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const [supported, setSupported] = useState(true);
   const [followedAuthors, setFollowedAuthors] = useState<AuthorItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState("");
   const [searching, setSearching] = useState(false);
   const [followEditing, setFollowEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
-  const [visibleCount, setVisibleCount] = useState(AUTHORS_CHUNK_SIZE);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const sentinelRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const canFollow = !capabilities.account || accountFeatures.following;
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
-  useEffect(() => { setFilterQuery(""); setFollowEditing(false); setVisibleCount(AUTHORS_CHUNK_SIZE); }, [cacheKey]);
+  useEffect(() => { setFilterQuery(""); setFollowEditing(false); }, [cacheKey]);
 
   const accept = useCallback((directory: AuthorDirectory) => {
     setSupported(directory.supported);
     setAuthors(directory.items);
     setTotal(directory.total);
+    setHasMore(directory.hasMore);
   }, []);
 
   const load = useCallback(async (force = false) => {
@@ -61,6 +59,14 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
     finally { setLoading(false); }
   }, [accept, cacheKey, canAuthors]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMore || loading) return;
+    setLoadingMore(true); setError("");
+    try { accept(await loadMoreAuthors(cacheKey)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
+    finally { setLoadingMore(false); }
+  }, [accept, cacheKey, loading, loadingMore]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => subscribeAuthors((directory, key) => {
@@ -130,7 +136,6 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
     [normalizedFilter],
   );
   const filterActive = filterTokens.length > 0;
-  useEffect(() => { setVisibleCount(AUTHORS_CHUNK_SIZE); }, [normalizedFilter]);
   const filteredAuthors = useMemo(() => {
     if (!authors) return [];
     if (!filterActive) return authors;
@@ -139,19 +144,6 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       return filterTokens.every((token) => haystack.includes(token));
     });
   }, [authors, filterActive, filterTokens]);
-  const renderedAuthors = useMemo(
-    () => (filteredAuthors.length > visibleCount ? filteredAuthors.slice(0, visibleCount) : filteredAuthors),
-    [filteredAuthors, visibleCount],
-  );
-  const hasMoreAuthors = renderedAuthors.length < filteredAuthors.length;
-  useAutoLoadMore({
-    scrollRef,
-    sentinelRef,
-    enabled: hasMoreAuthors && !loading && !searching,
-    watchKey: `${cacheKey}:${normalizedFilter}:${renderedAuthors.length}:${filteredAuthors.length}`,
-    onLoadMore: () => setVisibleCount((count) => Math.min(filteredAuthors.length, count + AUTHORS_CHUNK_SIZE)),
-    rootMargin: "360px",
-  });
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -237,9 +229,20 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
               </span>
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
-              {renderedAuthors.map(author => renderAuthorChip(author))}
+              {filteredAuthors.map(author => renderAuthorChip(author))}
             </div>
-            {hasMoreAuthors && <div ref={sentinelRef} className="h-4" aria-hidden="true" />}
+            {hasMore && (
+              <div className="mt-4">
+                <Button variant="secondary" onClick={() => void loadMore()}
+                  disabled={loadingMore || loading} aria-busy={loadingMore}
+                  className="min-h-11 w-full text-[13px]">
+                  {loadingMore ? tr("common.loading") : tr("common.loadMore")}
+                </Button>
+                <p className="mt-2 text-center text-[12px] text-dim tabular-nums" aria-live="polite">
+                  {tr("authors.fractionCount", authors.length, total)}
+                </p>
+              </div>
+            )}
           </Surface>
         )
       ) : (

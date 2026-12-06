@@ -1,4 +1,4 @@
-export function installFixture({ theme, titles, metrics = [], metricPages = 1, metricPageSize = 2, tagGroups = null, follows = [], finished = [], i18nRegistryError = null, i18nExtraPacks = [] }) {
+export function installFixture({ theme, titles, metrics = [], metricPages = 1, metricPageSize = 2, tagGroups = null, follows = [], finished = [], i18nRegistryError = null, i18nExtraPacks = [], authorPageSize = 20, authorTotal = 35 }) {
   const cards = titles.map((title, i) => ({
     id: i + 1, title, cover: `https://fixture.invalid/poster/${i}`, tags: ["都市", "剧情"], score: metrics[i]?.score ?? (i % 2 === 0 ? 8.5 : 0),
     episode_count: 24, total_episodes: 24,
@@ -179,18 +179,20 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
           "都市阿青", "古风阿兰", "悬疑阿秋", "甜宠阿夏", "逆袭阿成", "校园阿冬", "职场阿峰", "奇幻阿川",
           "仙侠阿海", "现代阿山", "脑洞阿云",
         ];
+        for (let index = names.length; index < authorTotal; index += 1) names.push(`作者${index + 1}`);
         const page = Math.max(1, Number(args.page) || 1);
-        const pageSize = 20;
+        const pageSize = Math.max(1, Number(authorPageSize) || 20);
         const total = names.length;
         const pages = Math.ceil(total / pageSize);
         const start = (page - 1) * pageSize;
+        const followerStep = total > 35 ? 5000 : 25000;
         const items = names.slice(start, start + pageSize).map((name, offset) => {
           const index = start + offset;
           return {
             id: 100 + index,
             name,
             avatar: "",
-            followers: 1500000 - index * 25000,
+            followers: Math.max(1, 1500000 - index * followerStep),
           };
         });
         return { items, pagination: { page, pages, size: pageSize, total }, supported: true };
