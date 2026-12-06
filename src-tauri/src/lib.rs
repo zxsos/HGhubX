@@ -32,6 +32,8 @@ mod network_policy;
 #[cfg(target_env = "ohos")]
 mod ohos_haptic;
 #[cfg(target_env = "ohos")]
+mod ohos_media;
+#[cfg(target_env = "ohos")]
 mod ohos_window;
 mod playback_log;
 mod proxy;
@@ -161,24 +163,24 @@ async fn trigger_haptic(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-struct NativeMediaSessionPayload {
-    title: String,
-    artist: String,
-    album: String,
-    playing: bool,
-    position_ms: u64,
-    duration_ms: u64,
-    playback_rate: f64,
-    can_prev: bool,
-    can_next: bool,
-    background_play: bool,
-    artwork_key: String,
-    artwork_base64: Option<String>,
+#[cfg_attr(not(target_env = "ohos"), allow(dead_code))]
+pub(crate) struct NativeMediaSessionPayload {
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) album: String,
+    pub(crate) playing: bool,
+    pub(crate) position_ms: u64,
+    pub(crate) duration_ms: u64,
+    pub(crate) playback_rate: f64,
+    pub(crate) can_prev: bool,
+    pub(crate) can_next: bool,
+    pub(crate) background_play: bool,
+    pub(crate) artwork_key: String,
+    pub(crate) artwork_base64: Option<String>,
 }
 
-/// 同步原生媒体会话与音频会话状态（iOS 驱动 AVAudioSession 与后台音频保活，
-/// 其余平台由各自原生桥接或 Web MediaSession 处理）。
+/// 同步系统原生媒体会话与后台音频保活状态（iOS 驱动 AVAudioSession，HarmonyOS 经
+/// `@kit.AVSessionKit` / `@kit.BackgroundTasksKit` 桥接，其余平台由各自桥接或 Web MediaSession 处理）。
 #[tauri::command]
 async fn sync_native_media_session(
     app: tauri::AppHandle,
@@ -188,23 +190,39 @@ async fn sync_native_media_session(
     {
         let _ = &app;
         ios_media_session::sync(state.playing, state.background_play);
+        Ok(())
     }
-    #[cfg(not(target_os = "ios"))]
-    let _ = (&app, &state);
-    Ok(())
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = &app;
+        ohos_media::sync_media_session(state).await
+    }
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+    {
+        let _ = (&app, state);
+        Ok(())
+    }
 }
 
-/// 释放原生媒体会话并通知系统恢复其他应用的音频会话焦点。
+/// 释放系统原生媒体会话并恢复音频焦点 / 停止后台音频长时任务。
 #[tauri::command]
 async fn clear_native_media_session(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "ios")]
     {
         let _ = &app;
         ios_media_session::clear();
+        Ok(())
     }
-    #[cfg(not(target_os = "ios"))]
-    let _ = &app;
-    Ok(())
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = &app;
+        ohos_media::clear_media_session().await
+    }
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+    {
+        let _ = &app;
+        Ok(())
+    }
 }
 
 fn allowed_dev_host(host: &str) -> bool {
@@ -429,6 +447,7 @@ pub fn run() {
                 {
                     let _ = ohos_app.register_plugin(ohos_window::WindowBridgePlugin);
                     ohos_haptic::register(&ohos_app);
+                    ohos_media::register(&ohos_app, app.handle().clone());
                     playback_log::register_ohos_share(&ohos_app);
                     let back_handle = app.handle().clone();
                     ohos_app.on_back_press_intercept(move || {

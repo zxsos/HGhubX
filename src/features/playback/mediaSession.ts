@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
+import { isHarmony, isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
 
 export type MediaSessionActionType =
@@ -29,6 +29,25 @@ type AndroidMediaBridge = {
   setBackgroundPlayActive?: (active: boolean) => void;
   requestNotificationPermission?: () => void;
 };
+
+type NativeMediaSessionState = {
+  title: string;
+  artist: string;
+  album: string;
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+  playbackRate: number;
+  canPrev: boolean;
+  canNext: boolean;
+  backgroundPlay: boolean;
+  artworkKey: string;
+  artworkBase64?: string;
+};
+
+type NativeIpcOp =
+  | { kind: "sync"; state: NativeMediaSessionState }
+  | { kind: "clear" };
 
 type CapturedArtwork = {
   key: string;
@@ -90,24 +109,13 @@ let iosNativeSessionActive = false;
 let lastPositionSyncAt = 0;
 let nativeListenerBound = false;
 let tauriListenerBound = false;
+let nativeIpcRunning = false;
+let pendingNativeIpcOp: NativeIpcOp | null = null;
+let pendingNativeArtwork: { key: string; base64: string } | null = null;
 
 const artworkCache = new Map<string, CapturedArtwork>();
 const duckedVolumes = new WeakMap<HTMLVideoElement, number>();
 const videoPlayWantedGetters = new WeakMap<HTMLVideoElement, () => boolean>();
-
-function hasTauriInvoke(): boolean {
-  if (typeof window === "undefined") return false;
-  const internals = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__;
-  return typeof internals?.invoke === "function";
-}
-
-function hasTauriEventBridge(): boolean {
-  if (typeof window === "undefined") return false;
-  const internals = (
-    window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown; transformCallback?: unknown } }
-  ).__TAURI_INTERNALS__;
-  return typeof internals?.invoke === "function" && typeof internals?.transformCallback === "function";
-}
 
 /** Register a playback-intent reader for a `<video>` element so iOS background audio guards respect explicit pauses. */
 export function registerVideoPlayWanted(video: HTMLVideoElement | null, getter: () => boolean): () => void {
@@ -122,6 +130,26 @@ function isVideoPlayWanted(video: HTMLVideoElement | null): boolean {
   if (!video) return false;
   const getter = videoPlayWantedGetters.get(video);
   return getter ? Boolean(getter()) : false;
+}
+
+type TauriInternalsLike = {
+  invoke?: unknown;
+  transformCallback?: unknown;
+};
+
+function getTauriInternals(): TauriInternalsLike | undefined {
+  if (typeof window === "undefined") return undefined;
+  const raw = (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  return raw && typeof raw === "object" ? (raw as TauriInternalsLike) : undefined;
+}
+
+function hasTauriInvoke(): boolean {
+  return typeof getTauriInternals()?.invoke === "function";
+}
+
+function hasTauriEventBridge(): boolean {
+  const internals = getTauriInternals();
+  return typeof internals?.invoke === "function" && typeof internals?.transformCallback === "function";
 }
 
 function getAndroidBridge(): AndroidMediaBridge | undefined {
@@ -414,6 +442,49 @@ function ensureNativeEventListener(): void {
   }
 }
 
+function flushNativeIpcQueue(): void {
+  if (nativeIpcRunning) return;
+  const next = pendingNativeIpcOp;
+  if (!next) return;
+  pendingNativeIpcOp = null;
+  if (next.kind === "sync" && next.state.artworkBase64 && pendingNativeArtwork?.key === next.state.artworkKey) {
+    pendingNativeArtwork = null;
+  }
+  nativeIpcRunning = true;
+  try {
+    const req = next.kind === "clear"
+      ? invoke("clear_native_media_session")
+      : invoke("sync_native_media_session", { state: next.state });
+    void Promise.resolve(req)
+      .catch(() => {})
+      .finally(() => {
+        nativeIpcRunning = false;
+        flushNativeIpcQueue();
+      });
+  } catch {
+    nativeIpcRunning = false;
+    flushNativeIpcQueue();
+  }
+}
+
+function queueNativeIpcSync(state: NativeMediaSessionState): void {
+  if (state.artworkKey && state.artworkBase64) {
+    pendingNativeArtwork = { key: state.artworkKey, base64: state.artworkBase64 };
+  } else if (state.artworkKey && pendingNativeArtwork?.key === state.artworkKey) {
+    state.artworkBase64 = pendingNativeArtwork.base64;
+  } else if (!state.artworkKey || (pendingNativeArtwork && pendingNativeArtwork.key !== state.artworkKey)) {
+    pendingNativeArtwork = null;
+  }
+  pendingNativeIpcOp = { kind: "sync", state };
+  flushNativeIpcQueue();
+}
+
+function queueNativeIpcClear(): void {
+  pendingNativeArtwork = null;
+  pendingNativeIpcOp = { kind: "clear" };
+  flushNativeIpcQueue();
+}
+
 function syncNativeBgActive(active: boolean): void {
   if (lastNativeBgActive === active) return;
   lastNativeBgActive = active;
@@ -533,12 +604,15 @@ function syncNativeSession(owner: OwnerState): void {
   const bridge = getAndroidBridge();
   const bgActive = owner.backgroundPlay && (owner.playing || owner.bgKeepAlive);
   syncNativeBgActive(bgActive);
-  if (typeof bridge?.updateMediaSession !== "function") return;
+  const hasAndroidBridge = typeof bridge?.updateMediaSession === "function";
+  const useHarmonyIpc = !hasAndroidBridge && isHarmony && hasTauriInvoke();
+  if (!hasAndroidBridge && !useHarmonyIpc) return;
+
   const artKey = owner.artwork?.key ?? "";
   const sendArtwork = Boolean(artKey && artKey !== lastNativeArtworkKey && owner.artwork?.base64);
   const dur = safeDuration(owner.duration);
   const pos = safePosition(owner.position, dur);
-  const payload: Record<string, unknown> = {
+  const baseState: NativeMediaSessionState = {
     title: owner.title,
     artist: owner.artist,
     album: owner.album,
@@ -550,21 +624,33 @@ function syncNativeSession(owner: OwnerState): void {
     canNext: owner.canNext,
     backgroundPlay: owner.backgroundPlay,
     artworkKey: artKey,
-    labels: {
-      channel: sanitizeText(tr("feed.playbackControls"), 64),
-      play: sanitizeText(tr("common.play"), 32),
-      pause: sanitizeText(tr("common.pause"), 32),
-      next: sanitizeText(tr("feed.next"), 32),
-      prev: sanitizeText(tr("feed.previous"), 32),
-    },
   };
   if (sendArtwork && owner.artwork) {
-    payload.artworkBase64 = owner.artwork.base64;
+    baseState.artworkBase64 = owner.artwork.base64;
   }
-  try {
-    bridge.updateMediaSession(JSON.stringify(payload));
+
+  if (hasAndroidBridge && bridge?.updateMediaSession) {
+    const payload: Record<string, unknown> = {
+      ...baseState,
+      labels: {
+        channel: sanitizeText(tr("feed.playbackControls"), 64),
+        play: sanitizeText(tr("common.play"), 32),
+        pause: sanitizeText(tr("common.pause"), 32),
+        next: sanitizeText(tr("feed.next"), 32),
+        prev: sanitizeText(tr("feed.previous"), 32),
+      },
+    };
+    try {
+      bridge.updateMediaSession(JSON.stringify(payload));
+      lastNativeArtworkKey = artKey;
+    } catch { /* ignore */ }
+    return;
+  }
+
+  if (useHarmonyIpc) {
     lastNativeArtworkKey = artKey;
-  } catch { /* ignore */ }
+    queueNativeIpcSync(baseState);
+  }
 }
 
 function publishOwner(owner: OwnerState, immediate: boolean): void {
@@ -599,7 +685,6 @@ function releaseMediaSession(ownerId: number): void {
   const bridge = getAndroidBridge();
   try { bridge?.clearMediaSession?.(); } catch { /* ignore */ }
   syncNativeBgActive(false);
-
   const hadIosSession = iosNativeSessionActive;
   iosNativeSessionActive = false;
   lastIosSyncDigest = "";
@@ -607,6 +692,9 @@ function releaseMediaSession(ownerId: number): void {
     try {
       void invoke("clear_native_media_session").catch(() => {});
     } catch { /* ignore */ }
+  }
+  if (isHarmony && hasTauriInvoke()) {
+    queueNativeIpcClear();
   }
 }
 
@@ -637,9 +725,9 @@ export type UseMediaSessionOptions = {
 
 /**
  * Bind an active player to standard Web MediaSession and native platform bridges
- * (Android `MediaPlaybackService` via `__HG_ANDROID__`, iOS `AVAudioSession` via
- * Tauri `sync_native_media_session` / `clear_native_media_session` & `hg:media-action`)
- * with strict single-owner token guards.
+ * (Android `MediaPlaybackService` via `__HG_ANDROID__`, iOS `AVAudioSession` and
+ * HarmonyOS `@kit.AVSessionKit` via Tauri `sync_native_media_session` /
+ * `clear_native_media_session` & `hg:media-action`) with strict single-owner token guards.
  */
 export function useMediaSession(options: UseMediaSessionOptions): void {
   const locale = useLocale();
