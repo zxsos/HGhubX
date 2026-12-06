@@ -14,8 +14,6 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -66,43 +64,9 @@ class MediaPlaybackService : Service() {
     }
   }
 
-  private object Api26AudioFocus {
-    fun request(
-      manager: AudioManager,
-      listener: AudioManager.OnAudioFocusChangeListener,
-      handler: Handler,
-    ): Pair<Any?, Boolean> {
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return Pair(null, false)
-      val attrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-        .build()
-      val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-        .setAudioAttributes(attrs)
-        .setAcceptsDelayedFocusGain(false)
-        .setWillPauseWhenDucked(false)
-        .setOnAudioFocusChangeListener(listener, handler)
-        .build()
-      val granted = manager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-      return Pair(req, granted)
-    }
-
-    fun abandon(manager: AudioManager, requestObj: Any?) {
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-      val req = requestObj as? AudioFocusRequest ?: return
-      manager.abandonAudioFocusRequest(req)
-    }
-  }
-
   private val mainHandler = Handler(Looper.getMainLooper())
   private var mediaSession: MediaSession? = null
   private var notificationManager: NotificationManager? = null
-  private var audioManager: AudioManager? = null
-  // Stored as Any? to avoid API 26 AudioFocusRequest field-verification issues on API 24-25.
-  private var audioFocusRequestObj: Any? = null
-  private var hasAudioFocus = false
-  private var pausedByTransientFocusLoss = false
-  private var ducked = false
   private var noisyReceiverRegistered = false
   private var isForeground = false
   private var destroyed = false
@@ -120,50 +84,15 @@ class MediaPlaybackService : Service() {
     }
   }
 
-  private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-    if (destroyed) return@OnAudioFocusChangeListener
-    when (focusChange) {
-      AudioManager.AUDIOFOCUS_LOSS -> {
-        hasAudioFocus = false
-        pausedByTransientFocusLoss = false
-        if (ducked) {
-          ducked = false
-          dispatchAction("unduck")
-        }
-        abandonAudioFocus()
-        dispatchAction("pause")
-      }
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-        if (currentState?.playing == true) {
-          pausedByTransientFocusLoss = true
-          dispatchAction("pause")
-        }
-      }
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-        if (currentState?.playing == true && !ducked) {
-          ducked = true
-          dispatchAction("duck")
-        }
-      }
-      AudioManager.AUDIOFOCUS_GAIN -> {
-        hasAudioFocus = true
-        if (ducked) {
-          ducked = false
-          dispatchAction("unduck")
-        }
-        if (pausedByTransientFocusLoss) {
-          pausedByTransientFocusLoss = false
-          dispatchAction("play")
-        }
-      }
-    }
-  }
-
+  // AudioFocus is intentionally NOT requested here: Chromium WebView already owns Android
+  // AudioFocus via org.chromium.content.browser.AudioFocusDelegate inside the same process.
+  // Registering a second AUDIOFOCUS_GAIN client here causes Android MediaFocusControl to evict
+  // WebView (or this service when unmuting) with AUDIOFOCUS_LOSS (-1), silently pausing playback.
+  // Keep ACTION_AUDIO_BECOMING_NOISY so unplugging headphones/Bluetooth still pauses cleanly.
   private val noisyReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
       if (destroyed || intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
       if (currentState?.playing == true) {
-        pausedByTransientFocusLoss = false
         dispatchAction("pause")
       }
     }
@@ -171,12 +100,10 @@ class MediaPlaybackService : Service() {
 
   private val sessionCallback = object : MediaSession.Callback() {
     override fun onPlay() {
-      pausedByTransientFocusLoss = false
       dispatchAction("play")
     }
 
     override fun onPause() {
-      pausedByTransientFocusLoss = false
       dispatchAction("pause")
     }
 
@@ -201,7 +128,6 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStop() {
-      pausedByTransientFocusLoss = false
       dispatchAction("stop")
       teardownAndStop()
     }
@@ -211,7 +137,6 @@ class MediaPlaybackService : Service() {
     super.onCreate()
     destroyed = false
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-    audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     ensureNotificationChannel()
 
     val session = MediaSession(this, "HGhubXMediaSession").apply {
@@ -244,19 +169,16 @@ class MediaPlaybackService : Service() {
     val foregroundStart = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
     when (intent?.action) {
       ACTION_PLAY -> {
-        pausedByTransientFocusLoss = false
         dispatchAction("play")
         if (foregroundStart) ensureForegroundSatisfaction()
         return START_NOT_STICKY
       }
       ACTION_PAUSE -> {
-        pausedByTransientFocusLoss = false
         dispatchAction("pause")
         if (foregroundStart) ensureForegroundSatisfaction()
         return START_NOT_STICKY
       }
       ACTION_TOGGLE -> {
-        pausedByTransientFocusLoss = false
         dispatchAction("toggle")
         if (foregroundStart) ensureForegroundSatisfaction()
         return START_NOT_STICKY
@@ -272,7 +194,6 @@ class MediaPlaybackService : Service() {
         return START_NOT_STICKY
       }
       ACTION_STOP -> {
-        pausedByTransientFocusLoss = false
         dispatchAction("stop")
         if (foregroundStart) ensureForegroundSatisfaction()
         teardownAndStop()
@@ -304,11 +225,6 @@ class MediaPlaybackService : Service() {
         activeService = null
       }
     }
-    if (ducked) {
-      ducked = false
-      dispatchAction("unduck")
-    }
-    abandonAudioFocus()
     if (noisyReceiverRegistered) {
       noisyReceiverRegistered = false
       try {
@@ -340,10 +256,6 @@ class MediaPlaybackService : Service() {
   private fun applyState(state: MediaSessionState, forceForeground: Boolean = false) {
     if (destroyed) return
     currentState = state
-    if (state.playing) {
-      pausedByTransientFocusLoss = false
-      requestAudioFocus()
-    }
 
     if (state.artworkKey.isEmpty()) {
       currentArtworkKey = ""
@@ -642,58 +554,11 @@ class MediaPlaybackService : Service() {
     } catch (_: Throwable) {}
   }
 
-  private fun requestAudioFocus() {
-    if (hasAudioFocus) return
-    val manager = audioManager ?: return
-    val granted = try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val (req, ok) = Api26AudioFocus.request(manager, audioFocusListener, mainHandler)
-        audioFocusRequestObj = req
-        ok
-      } else {
-        @Suppress("DEPRECATION")
-        manager.requestAudioFocus(
-          audioFocusListener,
-          AudioManager.STREAM_MUSIC,
-          AudioManager.AUDIOFOCUS_GAIN,
-        ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-      }
-    } catch (_: Throwable) {
-      false
-    }
-    hasAudioFocus = granted
-  }
-
-  private fun abandonAudioFocus() {
-    val manager = audioManager
-    val hadFocus = hasAudioFocus || audioFocusRequestObj != null
-    hasAudioFocus = false
-    pausedByTransientFocusLoss = false
-    if (manager == null || !hadFocus) {
-      audioFocusRequestObj = null
-      return
-    }
-    try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Api26AudioFocus.abandon(manager, audioFocusRequestObj)
-      } else {
-        @Suppress("DEPRECATION")
-        manager.abandonAudioFocus(audioFocusListener)
-      }
-    } catch (_: Throwable) {}
-    audioFocusRequestObj = null
-  }
-
   private fun teardownAndStop() {
     mainHandler.removeCallbacks(demoteForegroundRunnable)
     synchronized(lock) {
       pendingState = null
     }
-    if (ducked) {
-      ducked = false
-      dispatchAction("unduck")
-    }
-    abandonAudioFocus()
     stopForegroundCompat(removeNotification = true)
     try {
       notificationManager?.cancel(NOTIFICATION_ID)
