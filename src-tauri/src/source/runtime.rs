@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STACK_BYTES: usize = 512 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 12;
 const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
@@ -36,7 +36,7 @@ const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 const MAX_COOKIE_HEADER_BYTES: usize = 8192;
 const MAX_EPHEMERAL_KEYS: usize = 16;
 const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
-const BYTECODE_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const BYTECODE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const QUICKJS_MAX_CONCURRENT: usize = 10;
 
 static QUICKJS_SEM: Lazy<tokio::sync::Semaphore> =

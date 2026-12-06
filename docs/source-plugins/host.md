@@ -18,7 +18,7 @@
 | `manifest.links.videoIdPathPattern` | 可选；匹配当前源的 URL 路径，首个捕获组应是可用的数字影片 ID；字段最多 128 字节 |
 | `manifest.account` | 可选；声明登录/注册表单（`login`、`register`）与账号子能力（`features`）。`login.enabled` 不可为 `false`；`register.enabled: false` 可隐藏注册入口；启用且提供 `fields` 时为 1～12 项（类型支持 `text`/`email`/`tel`/`password`/`code`/`captcha`/`turnstile`，单表单最多 2 个 `code`、2 个 `captcha`、1 个 `turnstile`），`name` 须为 1～40 位 ASCII 标识符且禁保留键（`__proto__`/`prototype`/`constructor`/`fields`/`challenges`/`expectedUserId`/`expectedOrigin`/`credentialOrigin`），`code` 须声明指向 `text`/`email`/`tel` 的 `targetField`（`cooldownSecs` 限 10～600），`confirmOf` 仅可用于 `password` 且不可自引用/循环，UI 文案不含 `<`/`>` 与控制字符，`autoComplete` 须在白名单内；`features` 含 `favorites`/`history`/`following`/`profile`（默认全 `true`）；`turnstile` 当前为预留槽位 |
 | `manifest.media.imageDecrypt` | 仅在封面实际需要时使用；`algorithm: "aes-128-cbc"`；`key`、`iv` 为 16 字节 ASCII，或解码为 16 字节的 Base64/Base64URL |
-| `code` | 内联 JavaScript，非空，最多 256 KiB；JSON 输入和分享口令输入各最多 512 KiB |
+| `code` | 内联 JavaScript，非空，最多 2 MiB；JSON 输入和分享口令输入各最多 2 MiB |
 | `updateUrls` | 可选，成品顶层的 HTTPS 地址数组，最多 8 项；开发目录里写在 `manifest.json` 顶层，由打包工具移到包顶层 |
 | `signature` | 可选；含 `algorithm`、`keyId`、`publicKey` 和 `sig`，自签包必须附公钥 |
 
@@ -58,7 +58,7 @@ origin。重定向也必须经过宿主的地址与网络校验。登录凭据�
 | `host.storage.get(key)` | 返回字符串或 `null` |
 | `host.storage.set(key, value)` | 存 UTF-8 字符串；传 `null` 删除；超限或落盘错误抛出异常 |
 
-运行时内存上限 16 MiB、栈 512 KiB。常规脚本执行时限 12 秒，初始化（6 秒）、线路探测（常规 6 秒、主线路自动选线首探 3 秒）等调用可用更短时限；
+运行时内存上限 32 MiB、栈 512 KiB。常规脚本执行时限 12 秒，初始化（6 秒）、线路探测（常规 6 秒、主线路自动选线首探 3 秒）等调用可用更短时限；
 `host.info.limits.timeoutMs` 是本次配置。`host.fetch` 的 `timeoutMs` 默认 10000 毫秒，转秒后夹紧至 2～20 秒，最多跟随 5 次重定向；
 常规调用中单次 `host.fetch` 不按脚本剩余时限提前中断（一键检测时受剩余时限约束），但请求返回回到 JS 后若已超脚本时限会立即中止执行。
 请求体最多 256 KiB、响应体最多 2 MiB。宿主会丢弃 6 个底层传输请求头（`Host`、`Connection`、`Keep-Alive`、`Transfer-Encoding`、`Upgrade`、`Proxy-Authorization`），且不向 `res.headers` 暴露原始 `Set-Cookie`。

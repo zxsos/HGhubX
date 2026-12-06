@@ -250,7 +250,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 11. Android 标准版从文件管理器接收 JSON 视频源或订阅文件：Manifest 声明 `application/json`、
    `text/json`、`application/*+json` 的 `VIEW` 与单文件 `SEND`，使用系统授予的临时读取权限，
    不申请存储权限。[`SourceFileImports.kt`](../../src-tauri/android/SourceFileImports.kt) 在后台读取，
-   拒绝超过 512 KB 的内容，去除 UTF-8 BOM，只接受顶层 JSON 对象；
+   拒绝超过 2 MB 的内容，去除 UTF-8 BOM，只接受顶层 JSON 对象；
    [`scripts/patch-android-splash.mjs`](../../scripts/patch-android-splash.mjs) 把接收器写入生成的
    `MainActivity`，`onCreate`/`onNewIntent` 都登记。原生按进程保存待处理队列，前端经
    `__HG_SOURCE_IMPORT__.peek()`/`ack(id)` 拉取并在确认完成时消费；文件内容不放进

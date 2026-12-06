@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 const FRAME_HEADER_LEN: usize = 9; // 8-byte BE sequence + 1-byte flags
 const FLAG_GZIP: u8 = 0x01;
 const GZIP_THRESHOLD_BYTES: usize = 4096;
-pub(crate) const MAX_DECOMPRESSED_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_DECOMPRESSED_BYTES: usize = 8 * 1024 * 1024;
 const REPLAY_TTL: Duration = Duration::from_secs(120);
 const MAX_REPLAY_ENTRIES: usize = 1024;
 

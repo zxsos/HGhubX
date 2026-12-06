@@ -24,7 +24,7 @@ import org.json.JSONObject
  * source onboarding page or an Activity recreation does not lose the file.
  */
 object SourceFileImports {
-  private const val MAX_BYTES = 512 * 1024
+  private const val MAX_BYTES = 2 * 1024 * 1024
   private const val MAX_PENDING = 8
   private const val DISPLAY_NAME_LIMIT = 120
   private const val HANDLED_EXTRA = "com.hghubx.app.sourceFileHandled"

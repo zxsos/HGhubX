@@ -13,12 +13,12 @@ pub const SHARE_BUNDLE_PREFIX: &str = "hghubx-bundle://";
 pub const SHARE_BUNDLE_VERSION: u32 = 1;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const SUPPORTED_API_VERSION: &str = "1";
-pub const MAX_SHARE_CODE_BYTES: usize = 512 * 1024;
+pub const MAX_SHARE_CODE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_SHARE_LINK_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const MAX_SHARE_BUNDLE_SOURCES: usize = 64;
-pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_PACKAGE_JSON_BYTES: usize = 512 * 1024;
-pub const MAX_CODE_BYTES: usize = 256 * 1024;
+pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_PACKAGE_JSON_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_CODE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ORIGINS: usize = 16;
 pub const MAX_UPDATE_URLS: usize = 8;
 

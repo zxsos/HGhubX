@@ -16,7 +16,7 @@ import zlib from "node:zlib";
 import { checkSourceScriptSyntax, validateSourcePackage } from "./lib/source-preflight.mjs";
 
 const DEFAULT_KEY_ID = "custom";
-const MAX_INPUT_BYTES = 512 * 1024;
+const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 function sha256Hex(text) {
@@ -112,10 +112,10 @@ function buildPackage(dir) {
     const entryPath = fs.realpathSync(path.resolve(sourceRoot, entryFile));
     const relative = path.relative(sourceRoot, entryPath);
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("outside");
-    if (fs.statSync(entryPath).size > 256 * 1024) throw new Error("oversize");
+    if (fs.statSync(entryPath).size > MAX_INPUT_BYTES) throw new Error("oversize");
     code = fs.readFileSync(entryPath, "utf8");
   } catch {
-    throw new Error("入口文件读取失败、不在源目录内或超过 256 KiB");
+    throw new Error("入口文件读取失败、不在源目录内或超过 2 MiB");
   }
   const metadata = { ...manifest };
   const updateUrls = manifest.updateUrls === undefined ? [] : manifest.updateUrls;
@@ -144,8 +144,8 @@ function verifyIncludedSignature(pkg) {
 }
 
 function checkOutputSizes(jsonText, shareCode) {
-  if (Buffer.byteLength(jsonText) > MAX_INPUT_BYTES) throw new Error("输出 JSON 超过 512 KiB");
-  if (Buffer.byteLength(shareCode) > MAX_INPUT_BYTES) throw new Error("分享口令超过 512 KiB");
+  if (Buffer.byteLength(jsonText) > MAX_INPUT_BYTES) throw new Error("输出 JSON 超过 2 MiB");
+  if (Buffer.byteLength(shareCode) > MAX_INPUT_BYTES) throw new Error("分享口令超过 2 MiB");
 }
 
 function main(argv) {

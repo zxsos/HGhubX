@@ -2,8 +2,8 @@ import { Script } from "node:vm";
 
 // 静态开发预检；导入、QuickJS 执行、验签和真实网络仍由 Rust 宿主负责。
 // 字节上限和 v1 字段约束参照 src-tauri/src/source/manifest.rs。
-const MAX_CODE_BYTES = 256 * 1024;
-const MAX_PACKAGE_BYTES = 512 * 1024;
+const MAX_CODE_BYTES = 2 * 1024 * 1024;
+const MAX_PACKAGE_BYTES = 2 * 1024 * 1024;
 const MAX_U32 = 0xffff_ffff;
 
 function fail(field, reason) {
@@ -321,7 +321,7 @@ export function validateSourcePackage(pkg) {
   } catch {
     fail("package", "必须能够序列化为 JSON");
   }
-  if (Buffer.byteLength(serialized) > MAX_PACKAGE_BYTES) fail("package", "序列化后不能超过 512 KiB");
+  if (Buffer.byteLength(serialized) > MAX_PACKAGE_BYTES) fail("package", "序列化后不能超过 2 MiB");
   if (pkg.schemaVersion !== 1) fail("schemaVersion", "必须是数字 1");
   const manifest = object(pkg.manifest, "manifest");
   if (manifest.schemaVersion !== 1) fail("manifest.schemaVersion", "必须是数字 1");
@@ -361,7 +361,7 @@ export function validateSourcePackage(pkg) {
 
   const code = string(pkg.code, "code");
   if (!trim(code)) fail("code", "脚本不能为空");
-  if (Buffer.byteLength(code) > MAX_CODE_BYTES) fail("code", "脚本不能超过 256 KiB");
+  if (Buffer.byteLength(code) > MAX_CODE_BYTES) fail("code", "脚本不能超过 2 MiB");
   if (!absent(manifest.media)) {
     const media = object(manifest.media, "manifest.media");
     if (!absent(media.imageDecrypt)) {
