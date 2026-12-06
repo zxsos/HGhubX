@@ -215,5 +215,5 @@ export function formatNetDiag(raw: Json): string {
 /** 一句话摘要，给 toast / 日志用，不占屏。 */
 export function shortVerdict(raw: Json): string {
   const verdict = str(raw.verdict) || "unknown";
-  return `${verdict} · ${diagText(raw.summary) || verdictText(verdict) || tr("diag.report.unknown")}`;
+  return `${verdict} · ${diagSummary(raw.summary) || verdictText(verdict) || tr("diag.report.unknown")}`;
 }
