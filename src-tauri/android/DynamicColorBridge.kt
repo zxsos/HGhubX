@@ -67,6 +67,10 @@ object DynamicColorBridge {
       "onSurfaceVariant" to "system_on_surface_variant_",
       "outline" to "system_outline_",
       "outlineVariant" to "system_outline_variant_",
+      "error" to "system_error_",
+      "onError" to "system_on_error_",
+      "errorContainer" to "system_error_container_",
+      "onErrorContainer" to "system_on_error_container_",
     )
     val resources = context.resources
     val out = JSONObject()

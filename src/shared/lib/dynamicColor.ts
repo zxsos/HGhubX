@@ -29,7 +29,11 @@ export type SemanticScheme = Partial<Record<
   | "onSurface"
   | "onSurfaceVariant"
   | "outline"
-  | "outlineVariant",
+  | "outlineVariant"
+  | "error"
+  | "onError"
+  | "errorContainer"
+  | "onErrorContainer",
   string
 >>;
 
@@ -67,6 +71,35 @@ const DEFAULT_LIGHT_META_COLOR = "#eeece7";
 const WHITE: Rgb = [255, 255, 255];
 const BLACK: Rgb = [0, 0, 0];
 const POSTER_FLAG_DARK_BG: Rgb = [24, 22, 20];
+const M3_DARK_ERROR: Rgb = [255, 180, 171];
+const M3_DARK_ON_ERROR: Rgb = [105, 0, 5];
+const M3_DARK_ERROR_CONTAINER: Rgb = [147, 0, 10];
+const M3_DARK_ON_ERROR_CONTAINER: Rgb = [255, 218, 214];
+const M3_LIGHT_ERROR: Rgb = [186, 26, 26];
+const M3_LIGHT_ON_ERROR: Rgb = [255, 255, 255];
+const M3_LIGHT_ERROR_CONTAINER: Rgb = [255, 218, 214];
+const M3_LIGHT_ON_ERROR_CONTAINER: Rgb = [65, 0, 2];
+const ROSE_LIKE_DARK_SEED: Rgb = [255, 118, 138];
+const ROSE_LIKE_LIGHT_SEED: Rgb = [204, 36, 72];
+
+const MD3_MOTION_VARS = {
+  "--md3-ease-emphasized": "cubic-bezier(0.2, 0, 0, 1)",
+  "--md3-ease-emphasized-decel": "cubic-bezier(0.05, 0.7, 0.1, 1)",
+  "--md3-ease-emphasized-accel": "cubic-bezier(0.3, 0, 0.8, 0.15)",
+  "--md3-ease-standard": "cubic-bezier(0.2, 0, 0, 1)",
+} as const;
+
+const MD3_DARK_ELEVATION_VARS = {
+  "--md3-elev-1": "0 1px 3px 1px rgba(0, 0, 0, 0.30), 0 1px 2px rgba(0, 0, 0, 0.42)",
+  "--md3-elev-2": "0 2px 6px 2px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.48)",
+  "--md3-elev-3": "0 4px 12px 3px rgba(0, 0, 0, 0.38), 0 2px 4px rgba(0, 0, 0, 0.52)",
+} as const;
+
+const MD3_LIGHT_ELEVATION_VARS = {
+  "--md3-elev-1": "0 1px 2px rgba(0, 0, 0, 0.14), 0 1px 3px 1px rgba(0, 0, 0, 0.08)",
+  "--md3-elev-2": "0 1px 2px rgba(0, 0, 0, 0.18), 0 2px 6px 2px rgba(0, 0, 0, 0.10)",
+  "--md3-elev-3": "0 4px 8px 3px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.22)",
+} as const;
 
 const DYNAMIC_COLOR_PROPS = [
   "--p-canvas",
@@ -75,20 +108,49 @@ const DYNAMIC_COLOR_PROPS = [
   "--p-s2",
   "--p-s3",
   "--p-s4",
+  "--p-surface-dim",
+  "--p-surface-bright",
   "--p-on",
   "--p-mut",
   "--p-dim",
+  "--p-outline",
+  "--p-outline-variant",
   "--p-primary",
   "--p-on-primary",
   "--p-accent",
-  "--p-tertiary",
   "--p-pc",
   "--p-on-pc",
+  "--p-secondary",
+  "--p-on-secondary",
   "--p-sec",
   "--p-on-sec",
+  "--p-tertiary",
+  "--p-on-tertiary",
+  "--p-tc",
+  "--p-on-tc",
+  "--p-danger",
+  "--p-on-danger",
+  "--p-danger-c",
+  "--p-on-danger-c",
+  "--p-inv-surface",
+  "--p-inv-on-surface",
+  "--p-inv-primary",
+  "--p-like",
   "--p-glow",
   "--p-hover",
   "--p-tint",
+  "--md3-state-hover",
+  "--md3-state-pressed",
+  "--md3-state-primary-hover",
+  "--md3-state-primary-pressed",
+  "--md3-state-on-primary-pressed",
+  "--md3-ease-emphasized",
+  "--md3-ease-emphasized-decel",
+  "--md3-ease-emphasized-accel",
+  "--md3-ease-standard",
+  "--md3-elev-1",
+  "--md3-elev-2",
+  "--md3-elev-3",
   "--ios-edge",
   "--ios-highlight",
   "--glass-bg",
@@ -337,6 +399,33 @@ function ensureContrast(fg: Rgb, bg: Rgb, minRatio: number, towardLight: boolean
   return ensureContrastMultiple(fg, [bg], minRatio, towardLight);
 }
 
+/**
+ * Harmonize the semantic rose-red like color slightly toward the wallpaper primary hue in OKLab
+ * (capped at 8 deg and weighted by primary chroma so monochrome stays neutral rose-red),
+ * preserving unmistakable rose-red identity across dark and light modes with WCAG >= 4.8:1.
+ */
+function harmonizeRoseLike(
+  seed: Rgb,
+  primary: Rgb,
+  surfaces: readonly Rgb[],
+  towardLight: boolean,
+): Rgb {
+  const [sL, sA, sB] = rgbToOklab(seed);
+  const sC = Math.hypot(sA, sB);
+  const sH = Math.atan2(sB, sA);
+  const [, pA, pB] = rgbToOklab(primary);
+  const pC = Math.hypot(pA, pB);
+  const chromaWeight = Math.min(1, pC / 0.05);
+  let diff = Math.atan2(pB, pA) - sH;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff < -Math.PI) diff += 2 * Math.PI;
+  const maxShift = (8 * Math.PI) / 180;
+  const shift = Math.max(-maxShift, Math.min(maxShift, diff * 0.2)) * chromaWeight;
+  const nextH = sH + shift;
+  const harmonized = oklabToGamutRgb(sL, sC * Math.cos(nextH), sC * Math.sin(nextH));
+  return ensureContrastMultiple(harmonized, surfaces, 4.8, towardLight);
+}
+
 function sanitizeTonalPalette(raw: unknown): TonalPalette | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out: TonalPalette = {};
@@ -416,12 +505,18 @@ export function computeDynamicColorTokens(
   const a1_900 = pickTone(accent1, "900", [4, 30, 73]);
 
   const a2_100 = pickTone(accent2, "100", a1_100);
+  const a2_200 = pickTone(accent2, "200", a1_200);
+  const a2_600 = pickTone(accent2, "600", a1_600);
   const a2_700 = pickTone(accent2, "700", a1_700);
   const a2_800 = pickTone(accent2, "800", a1_800);
   const a2_900 = pickTone(accent2, "900", a1_900);
 
+  const a3_100 = pickTone(accent3, "100", a1_100);
   const a3_200 = pickTone(accent3, "200", a1_200);
   const a3_600 = pickTone(accent3, "600", a1_600);
+  const a3_700 = pickTone(accent3, "700", a1_700);
+  const a3_800 = pickTone(accent3, "800", a1_800);
+  const a3_900 = pickTone(accent3, "900", a1_900);
 
   const n1_0 = pickTone(neutral1, "0", WHITE);
   const n1_10 = pickTone(neutral1, "10", [251, 251, 251]);
@@ -438,6 +533,7 @@ export function computeDynamicColorTokens(
   const n2_200 = pickTone(neutral2, "200", n1_200);
   const n2_300 = pickTone(neutral2, "300", [168, 171, 171]);
   const n2_600 = pickTone(neutral2, "600", [94, 94, 94]);
+  const n2_500 = pickTone(neutral2, "500", mixRgb(n2_300, n2_600, 0.45));
   const n2_700 = pickTone(neutral2, "700", n1_700);
   const n2_800 = pickTone(neutral2, "800", n1_800);
 
@@ -464,11 +560,20 @@ export function computeDynamicColorTokens(
     "surfaceContainerHighest",
     mixRgb(mixRgb(n1_800, n1_700, 0.58), a2_700, 0.12),
   );
+  const darkSurfaceDim = pickScheme(schemeDark, "surfaceDim", mixRgb(darkCanvas, darkBg, 0.5));
+  const darkSurfaceBright = pickScheme(schemeDark, "surfaceBright", mixRgb(darkS4, n1_700, 0.25));
   const darkSurfaces: readonly Rgb[] = [darkBg, darkS1, darkS2, darkS3];
   const darkOn = ensureContrastMultiple(pickScheme(schemeDark, "onSurface", n1_50), darkSurfaces, 10.0, true);
   const darkMut = ensureContrastMultiple(pickScheme(schemeDark, "onSurfaceVariant", n2_200), darkSurfaces, 5.2, true);
+  const darkOutline = ensureContrastMultiple(
+    pickScheme(schemeDark, "outline", n2_500),
+    [darkBg, darkS1, darkS4],
+    3.1,
+    true,
+  );
+  const darkOutlineVariant = pickScheme(schemeDark, "outlineVariant", n2_700);
   const darkDimSeed = schemeDark?.outline
-    ? mixRgb(pickScheme(schemeDark, "onSurfaceVariant", n2_200), pickScheme(schemeDark, "outline", n2_300), 0.35)
+    ? mixRgb(pickScheme(schemeDark, "onSurfaceVariant", n2_200), darkOutline, 0.35)
     : n2_300;
   const darkDim = ensureContrastMultiple(darkDimSeed, darkSurfaces, 4.6, true);
   const darkPrimary = ensureContrastMultiple(pickScheme(schemeDark, "primary", a1_200), [darkBg, darkS1], 6.0, true);
@@ -486,6 +591,18 @@ export function computeDynamicColorTokens(
     7.0,
     relativeLuminance(darkPc) < 0.18,
   );
+  const darkSecondary = ensureContrastMultiple(
+    pickScheme(schemeDark, "secondary", a2_200),
+    darkSurfaces,
+    4.8,
+    true,
+  );
+  const darkOnSecondary = ensureContrast(
+    pickScheme(schemeDark, "onSecondary", a2_800),
+    darkSecondary,
+    7.0,
+    relativeLuminance(darkSecondary) < 0.18,
+  );
   const darkSec = pickScheme(schemeDark, "secondaryContainer", mixRgb(a2_700, n2_800, 0.28));
   const darkOnSec = ensureContrast(
     pickScheme(schemeDark, "onSecondaryContainer", a2_100),
@@ -495,13 +612,57 @@ export function computeDynamicColorTokens(
   );
   const darkTertiary = ensureContrastMultiple(
     pickScheme(schemeDark, "tertiary", a3_200),
-    [darkBg, darkS1, darkS2, POSTER_FLAG_DARK_BG],
+    [darkBg, darkS1, darkS2, darkS3, POSTER_FLAG_DARK_BG],
     5.5,
     true,
   );
-  const darkEdge = schemeDark?.outlineVariant
-    ? rgba(pickScheme(schemeDark, "outlineVariant", n2_700), 0.56)
-    : rgba(n2_200, 0.17);
+  const darkOnTertiary = ensureContrast(
+    pickScheme(schemeDark, "onTertiary", a3_800),
+    darkTertiary,
+    7.0,
+    relativeLuminance(darkTertiary) < 0.18,
+  );
+  const darkTc = pickScheme(schemeDark, "tertiaryContainer", a3_700);
+  const darkOnTc = ensureContrast(
+    pickScheme(schemeDark, "onTertiaryContainer", a3_100),
+    darkTc,
+    7.0,
+    relativeLuminance(darkTc) < 0.18,
+  );
+  const darkDanger = ensureContrastMultiple(
+    pickScheme(schemeDark, "error", M3_DARK_ERROR),
+    darkSurfaces,
+    4.8,
+    true,
+  );
+  const darkOnDanger = ensureContrast(
+    pickScheme(schemeDark, "onError", M3_DARK_ON_ERROR),
+    darkDanger,
+    7.0,
+    relativeLuminance(darkDanger) < 0.18,
+  );
+  const darkDangerC = pickScheme(schemeDark, "errorContainer", M3_DARK_ERROR_CONTAINER);
+  const darkOnDangerC = ensureContrast(
+    pickScheme(schemeDark, "onErrorContainer", M3_DARK_ON_ERROR_CONTAINER),
+    darkDangerC,
+    7.0,
+    relativeLuminance(darkDangerC) < 0.18,
+  );
+  const darkInvSurface = pickScheme(schemeLight, "surfaceContainerHighest", n1_100);
+  const darkInvOnSurface = ensureContrast(
+    pickScheme(schemeDark, "surfaceContainerLow", n1_800),
+    darkInvSurface,
+    7.0,
+    relativeLuminance(darkInvSurface) < 0.18,
+  );
+  const darkInvPrimary = ensureContrast(
+    pickScheme(schemeLight, "primary", a1_600),
+    darkInvSurface,
+    4.8,
+    relativeLuminance(darkInvSurface) < 0.18,
+  );
+  const darkLike = harmonizeRoseLike(ROSE_LIKE_DARK_SEED, darkPrimary, darkSurfaces, true);
+  const darkEdge = rgba(darkOutlineVariant, 0.56);
 
   const videoVars = {
     "--dyn-video-canvas": toHex(darkCanvas),
@@ -545,20 +706,44 @@ export function computeDynamicColorTokens(
       "--p-s2": toHex(darkS2),
       "--p-s3": toHex(darkS3),
       "--p-s4": toHex(darkS4),
+      "--p-surface-dim": toHex(darkSurfaceDim),
+      "--p-surface-bright": toHex(darkSurfaceBright),
       "--p-on": toHex(darkOn),
       "--p-mut": toHex(darkMut),
       "--p-dim": toHex(darkDim),
+      "--p-outline": toHex(darkOutline),
+      "--p-outline-variant": toHex(darkOutlineVariant),
       "--p-primary": toHex(darkPrimary),
       "--p-on-primary": toHex(darkOnPrimary),
       "--p-accent": toHex(darkAccent),
-      "--p-tertiary": toHex(darkTertiary),
       "--p-pc": toHex(darkPc),
       "--p-on-pc": toHex(darkOnPc),
+      "--p-secondary": toHex(darkSecondary),
+      "--p-on-secondary": toHex(darkOnSecondary),
       "--p-sec": toHex(darkSec),
       "--p-on-sec": toHex(darkOnSec),
+      "--p-tertiary": toHex(darkTertiary),
+      "--p-on-tertiary": toHex(darkOnTertiary),
+      "--p-tc": toHex(darkTc),
+      "--p-on-tc": toHex(darkOnTc),
+      "--p-danger": toHex(darkDanger),
+      "--p-on-danger": toHex(darkOnDanger),
+      "--p-danger-c": toHex(darkDangerC),
+      "--p-on-danger-c": toHex(darkOnDangerC),
+      "--p-inv-surface": toHex(darkInvSurface),
+      "--p-inv-on-surface": toHex(darkInvOnSurface),
+      "--p-inv-primary": toHex(darkInvPrimary),
+      "--p-like": toHex(darkLike),
       "--p-glow": rgba(darkAccent, 0.24),
       "--p-hover": rgba(darkOn, 0.08),
       "--p-tint": rgba(darkAccent, 0.18),
+      "--md3-state-hover": rgba(darkOn, 0.08),
+      "--md3-state-pressed": rgba(darkOn, 0.12),
+      "--md3-state-primary-hover": rgba(darkPrimary, 0.08),
+      "--md3-state-primary-pressed": rgba(darkPrimary, 0.12),
+      "--md3-state-on-primary-pressed": rgba(darkOnPrimary, 0.12),
+      ...MD3_MOTION_VARS,
+      ...MD3_DARK_ELEVATION_VARS,
       "--ios-edge": darkEdge,
       "--ios-highlight": rgba(n1_50, 0.14),
       "--glass-bg": rgba(darkS1, 0.80),
@@ -606,12 +791,21 @@ export function computeDynamicColorTokens(
     mixRgb(mixRgb(n1_100, n2_100, 0.50), a1_100, 0.10),
   );
   const lightS4 = pickScheme(schemeLight, "surfaceContainerHighest", mixRgb(n2_200, n1_200, 0.50));
+  const lightSurfaceDim = pickScheme(schemeLight, "surfaceDim", mixRgb(lightS4, n1_200, 0.25));
+  const lightSurfaceBright = pickScheme(schemeLight, "surfaceBright", mixRgb(n1_10, WHITE, 0.4));
 
   const lightSurfaces: readonly Rgb[] = [lightBg, lightS1, lightS2, lightS3];
   const lightOn = ensureContrastMultiple(pickScheme(schemeLight, "onSurface", n1_900), lightSurfaces, 10.0, false);
   const lightMut = ensureContrastMultiple(pickScheme(schemeLight, "onSurfaceVariant", n2_700), lightSurfaces, 5.2, false);
+  const lightOutline = ensureContrastMultiple(
+    pickScheme(schemeLight, "outline", n2_600),
+    [lightBg, lightS1, lightS4],
+    3.1,
+    false,
+  );
+  const lightOutlineVariant = pickScheme(schemeLight, "outlineVariant", n2_200);
   const lightDimSeed = schemeLight?.outline
-    ? mixRgb(pickScheme(schemeLight, "onSurfaceVariant", n2_700), pickScheme(schemeLight, "outline", n2_600), 0.35)
+    ? mixRgb(pickScheme(schemeLight, "onSurfaceVariant", n2_700), lightOutline, 0.35)
     : n2_600;
   const lightDim = ensureContrastMultiple(lightDimSeed, lightSurfaces, 4.6, false);
 
@@ -633,11 +827,29 @@ export function computeDynamicColorTokens(
     4.8,
     false,
   );
+  const lightSecondary = ensureContrastMultiple(
+    pickScheme(schemeLight, "secondary", a2_600),
+    [...lightSurfaces, WHITE],
+    4.8,
+    false,
+  );
+  const lightOnSecondary = ensureContrast(
+    pickScheme(schemeLight, "onSecondary", n1_0),
+    lightSecondary,
+    4.8,
+    relativeLuminance(lightSecondary) < 0.18,
+  );
   const lightTertiary = ensureContrastMultiple(
     pickScheme(schemeLight, "tertiary", a3_600),
-    [lightBg, lightS1, lightS2],
-    4.6,
+    [...lightSurfaces, WHITE],
+    4.8,
     false,
+  );
+  const lightOnTertiary = ensureContrast(
+    pickScheme(schemeLight, "onTertiary", n1_0),
+    lightTertiary,
+    4.8,
+    relativeLuminance(lightTertiary) < 0.18,
   );
 
   const lightPc = pickScheme(schemeLight, "primaryContainer", mixRgb(a1_100, WHITE, 0.06));
@@ -654,9 +866,47 @@ export function computeDynamicColorTokens(
     7.0,
     relativeLuminance(lightSec) < 0.18,
   );
-  const lightEdge = schemeLight?.outlineVariant
-    ? rgba(pickScheme(schemeLight, "outlineVariant", n2_200), 0.72)
-    : rgba(n2_700, 0.16);
+  const lightTc = pickScheme(schemeLight, "tertiaryContainer", a3_100);
+  const lightOnTc = ensureContrast(
+    pickScheme(schemeLight, "onTertiaryContainer", a3_900),
+    lightTc,
+    7.0,
+    relativeLuminance(lightTc) < 0.18,
+  );
+  const lightDanger = ensureContrastMultiple(
+    pickScheme(schemeLight, "error", M3_LIGHT_ERROR),
+    [...lightSurfaces, WHITE],
+    4.8,
+    false,
+  );
+  const lightOnDanger = ensureContrast(
+    pickScheme(schemeLight, "onError", M3_LIGHT_ON_ERROR),
+    lightDanger,
+    4.8,
+    relativeLuminance(lightDanger) < 0.18,
+  );
+  const lightDangerC = pickScheme(schemeLight, "errorContainer", M3_LIGHT_ERROR_CONTAINER);
+  const lightOnDangerC = ensureContrast(
+    pickScheme(schemeLight, "onErrorContainer", M3_LIGHT_ON_ERROR_CONTAINER),
+    lightDangerC,
+    7.0,
+    relativeLuminance(lightDangerC) < 0.18,
+  );
+  const lightInvSurface = pickScheme(schemeDark, "surfaceContainerHigh", n1_800);
+  const lightInvOnSurface = ensureContrast(
+    pickScheme(schemeLight, "surfaceContainerLow", n1_10),
+    lightInvSurface,
+    7.0,
+    relativeLuminance(lightInvSurface) < 0.18,
+  );
+  const lightInvPrimary = ensureContrast(
+    darkPrimary,
+    lightInvSurface,
+    4.8,
+    relativeLuminance(lightInvSurface) < 0.18,
+  );
+  const lightLike = harmonizeRoseLike(ROSE_LIKE_LIGHT_SEED, lightPrimary, lightSurfaces, false);
+  const lightEdge = rgba(lightOutlineVariant, 0.72);
 
   const vars: Record<DynamicColorProp, string> = {
     "--p-canvas": toHex(lightCanvas),
@@ -665,20 +915,44 @@ export function computeDynamicColorTokens(
     "--p-s2": toHex(lightS2),
     "--p-s3": toHex(lightS3),
     "--p-s4": toHex(lightS4),
+    "--p-surface-dim": toHex(lightSurfaceDim),
+    "--p-surface-bright": toHex(lightSurfaceBright),
     "--p-on": toHex(lightOn),
     "--p-mut": toHex(lightMut),
     "--p-dim": toHex(lightDim),
+    "--p-outline": toHex(lightOutline),
+    "--p-outline-variant": toHex(lightOutlineVariant),
     "--p-primary": toHex(lightPrimary),
     "--p-on-primary": toHex(lightOnPrimary),
     "--p-accent": toHex(lightAccent),
-    "--p-tertiary": toHex(lightTertiary),
     "--p-pc": toHex(lightPc),
     "--p-on-pc": toHex(lightOnPc),
+    "--p-secondary": toHex(lightSecondary),
+    "--p-on-secondary": toHex(lightOnSecondary),
     "--p-sec": toHex(lightSec),
     "--p-on-sec": toHex(lightOnSec),
+    "--p-tertiary": toHex(lightTertiary),
+    "--p-on-tertiary": toHex(lightOnTertiary),
+    "--p-tc": toHex(lightTc),
+    "--p-on-tc": toHex(lightOnTc),
+    "--p-danger": toHex(lightDanger),
+    "--p-on-danger": toHex(lightOnDanger),
+    "--p-danger-c": toHex(lightDangerC),
+    "--p-on-danger-c": toHex(lightOnDangerC),
+    "--p-inv-surface": toHex(lightInvSurface),
+    "--p-inv-on-surface": toHex(lightInvOnSurface),
+    "--p-inv-primary": toHex(lightInvPrimary),
+    "--p-like": toHex(lightLike),
     "--p-glow": rgba(lightAccent, 0.20),
     "--p-hover": rgba(lightOn, 0.06),
     "--p-tint": rgba(lightAccent, 0.15),
+    "--md3-state-hover": rgba(lightOn, 0.08),
+    "--md3-state-pressed": rgba(lightOn, 0.12),
+    "--md3-state-primary-hover": rgba(lightPrimary, 0.08),
+    "--md3-state-primary-pressed": rgba(lightPrimary, 0.12),
+    "--md3-state-on-primary-pressed": rgba(lightOnPrimary, 0.12),
+    ...MD3_MOTION_VARS,
+    ...MD3_LIGHT_ELEVATION_VARS,
     "--ios-edge": lightEdge,
     "--ios-highlight": rgba(n1_0, 0.92),
     "--glass-bg": rgba(lightS1, 0.84),
