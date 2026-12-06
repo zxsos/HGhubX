@@ -238,6 +238,7 @@ export const api = {
     call<Paged<VideoCard>>("api_tag_videos", { tag, page, size, sort }),
   postTag: (tag: string, page = 1, size = 20) =>
     call<Paged<Post>>("api_post_tag", { tag, page, size }),
+  /** sort is a channel sort leaf, or `leaf|order` when a non-default catalog.sorts option is active; the default order is omitted. */
   category: (cate: string, page = 1, size = 20, sort?: string, jsonOnly = false) =>
     call<Paged<VideoCard>>("api_category", { cate, page, size, sort: sort ?? null, jsonOnly }),
   originalVideos: (cate: string, page = 1, size = 20, sort?: string, jsonOnly = false) =>
@@ -608,6 +609,8 @@ export type CatalogShortcut = {
 export type SourceCatalogConfig = {
   shortcuts?: CatalogShortcut[];
   channels?: CatalogChannel[];
+  /** List sort options shown in the channel sort menu; undeclared sources keep the local metric menu. */
+  sorts?: CatalogSort[];
 };
 
 export type SourceLinksConfig = {

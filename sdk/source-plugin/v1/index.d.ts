@@ -20,7 +20,8 @@ export interface SourceManifest {
   };
   capabilities: SourceCapabilities;
   media?: { imageDecrypt?: { algorithm: "aes-128-cbc"; key: string; iv: string } };
-  catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[] };
+  /** List sort options for the channel sort menu (see `catalogSortDefaultKey`). */
+  catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[]; sorts?: CatalogSort[] };
   links?: { videoIdPathPattern?: string };
   account?: SourceAccountConfig;
 }
@@ -451,7 +452,7 @@ export type SourceMethod<Input, Output> = (input: Input, runtime: SourceHost) =>
 type NoInput = Record<string, never>;
 type ById = { id: SourceId };
 type ByEpisode = ById & { ep: number };
-type CategoryRequest = SourcePageRequest & { cate: string; sort?: string | null; jsonOnly?: boolean };
+type CategoryRequest = SourcePageRequest & { cate: string; /** Channel sort leaf, or `leaf|order` when a non-default `catalog.sorts` option is active; the default order is omitted (plain leaf). */ sort?: string | null; jsonOnly?: boolean };
 type WriteResult = JsonValue | void;
 
 /** 赋给 module.exports；在同一进程的不同调用之间不要依赖 JS 全局变量。 */

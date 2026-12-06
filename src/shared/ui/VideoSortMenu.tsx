@@ -21,22 +21,39 @@ type MenuPlacement = {
   ready: boolean;
 };
 
+export type ServerSortOption = { key: string; name: string };
+
 /** Compact sort entry that expands from an icon into a labeled capsule with viewport-flip portal menu. */
-export function VideoSortMenu({ value, direction, onChange, className = "" }: {
+export function VideoSortMenu({ value, direction, onChange, className = "", serverOptions, serverValue, onServerChange }: {
   value: VideoSortMetric;
   direction: VideoSortDirection;
   onChange: (value: VideoSortMetric, direction: VideoSortDirection) => void;
   className?: string;
+  /** Source-declared list sort options: when non-empty the menu shows them instead of the local metric sorts. */
+  serverOptions?: readonly ServerSortOption[];
+  serverValue?: string;
+  onServerChange?: (key: string) => void;
 }) {
+  const serverMode = (serverOptions?.length ?? 0) > 0;
+  const serverCurrent = serverMode ? serverOptions!.find((option) => option.key === serverValue) ?? serverOptions![0] : undefined;
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<MenuPlacement>({ top: 0, left: 0, maxHeight: 320, side: "bottom", ready: false });
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const active = value !== DEFAULT_SORT;
-  const label = videoSortLabel(value, tr);
+  const active = serverMode || value !== DEFAULT_SORT;
+  const label = serverMode ? serverCurrent!.name : videoSortLabel(value, tr);
   const DirectionIcon = direction === "asc" ? ISortAsc : ISortDesc;
+
+  const selectServerOption = (key: string) => {
+    if (key === serverValue) {
+      close(true);
+      return;
+    }
+    onServerChange?.(key);
+    close(true);
+  };
 
   const close = useCallback((focusTrigger = false) => {
     setOpen(false);
@@ -142,9 +159,11 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
     if (!open) return;
     const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]');
     if (!items?.length) return;
-    const index = value === DEFAULT_SORT ? 0 : VIDEO_SORT_METRICS.findIndex(metric => metric === value) + 1;
+    const index = serverMode
+      ? Math.max(0, serverOptions!.findIndex((option) => option.key === serverValue))
+      : value === DEFAULT_SORT ? 0 : VIDEO_SORT_METRICS.findIndex(metric => metric === value) + 1;
     items[Math.min(Math.max(index, 0), items.length - 1)]?.focus({ preventScroll: true });
-  }, [open, value]);
+  }, [open, value, serverMode, serverOptions, serverValue]);
 
   const onTriggerClick = () => {
     setOpen(current => !current);
@@ -193,12 +212,12 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
         aria-label={active ? tr("shared.sortWithValue", label) : tr("shared.sort")}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
         data-video-sort-trigger
-        data-sort-icon={active ? "direction" : "filter"}
-        data-sort-direction={active ? direction : undefined}
+        data-sort-icon={serverMode ? "server" : active ? "direction" : "filter"}
+        data-sort-direction={!serverMode && active ? direction : undefined}
         onClick={onTriggerClick} onKeyDown={onTriggerKeyDown}
         className={`ios-filter-pill ios-sort-pill ${active ? "is-labeled is-active" : "is-icon"}`}>
         {active && <span className="ios-filter-active-label">{label}</span>}
-        {active
+        {serverMode ? null : active
           ? <DirectionIcon size={15} strokeWidth={1.9} />
           : <IFilter size={19} strokeWidth={1.8} />}
       </Button>
@@ -214,6 +233,13 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
           onKeyDown={onMenuKeyDown}
         >
           <span className="ios-sort-menu-title">{tr("shared.sortBy")}</span>
+          {serverMode ? serverOptions!.map((option) => (
+            <button key={option.key} type="button" role="menuitemradio" aria-checked={option.key === serverValue}
+              onClick={() => selectServerOption(option.key)}>
+              <span>{option.name}</span>
+              {option.key === serverValue && <span className="ios-sort-dir" aria-hidden="true"><ICheck size={14} strokeWidth={2.2} /></span>}
+            </button>
+          )) : (<>
           <button type="button" role="menuitemradio" aria-checked={value === DEFAULT_SORT}
             onClick={() => apply(DEFAULT_SORT)}>
             <span>{tr("shared.default")}</span>
@@ -232,6 +258,7 @@ export function VideoSortMenu({ value, direction, onChange, className = "" }: {
               </button>
             );
           })}
+          </>)}
         </div>,
         portalHost,
       )}

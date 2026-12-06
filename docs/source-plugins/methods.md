@@ -81,7 +81,7 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 
 | 导出方法 | 输入 | 成功响应及使用条件 |
 | --- | --- | --- |
-| `category` | `{ cate, page, size, sort, jsonOnly }` | `Page<VideoCard>`；`cate` 为频道或分类键，`sort` 是声明的排序键或 `null`，`jsonOnly` 为布尔值。 |
+| `category` | `{ cate, page, size, sort, jsonOnly }` | `Page<VideoCard>`；`cate` 为频道或分类键，`sort` 是声明的排序键或 `null`，`jsonOnly` 为布尔值；源声明 `catalog.sorts` 且选中非默认排序时，客户端传 `叶子|排序 key`（默认排序只传叶子）。 |
 | `originalVideos` | `{ cate, page, size, sort, jsonOnly }` | `Page<VideoCard>`；由使用独立原创视频入口的目录触发，不需要站点提供该入口时可省略。 |
 | `topics` | `{}` | `{ items: TopicCard[] }`。 |
 | `topic` | `{ slug, page, size }` | `{ topic: TopicCard, videos: Page<VideoCard>, related?: TopicCard[] }`；`slug` 来自专题列表。 |

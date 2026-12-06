@@ -208,6 +208,8 @@ pub struct SourceCatalogConfig {
     pub shortcuts: Vec<CatalogShortcut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<CatalogChannel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sorts: Vec<CatalogSort>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -986,6 +988,15 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
         parse_image_decrypt_bytes(dec)?;
     }
     if let Some(cat) = pkg.manifest.catalog.as_ref() {
+        if cat.sorts.len() > 16
+            || cat.sorts.iter().any(|sort| !sort.is_valid())
+            || has_multiple_default_sorts(&cat.sorts)
+        {
+            return Err(crate::i18n_err::fmt1(
+                "error.sourceManifestInvalidField",
+                "catalog.sorts",
+            ));
+        }
         if cat.shortcuts.len() > 8 {
             return Err(crate::i18n_err::fmt2(
                 "error.sourceFieldCountExceeded",

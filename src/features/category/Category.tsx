@@ -370,6 +370,16 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     [channelSorts],
   );
   const defaultSort = channelSorts.find((tab) => tab.isDefault)?.key ?? channelSorts[0]?.key ?? "";
+  const listSorts = useMemo<SortTab[]>(
+    () => (activeSource?.catalog?.sorts ?? []).map(resolveSortTab).filter((tab) => tab.key),
+    [activeSource?.catalog?.sorts],
+  );
+  const hasListSorts = !isFeedChannel && listSorts.length > 0;
+  const defaultOrderSort = catalogSortDefaultKey(activeSource?.catalog?.sorts);
+  const [orderSort, setOrderSort] = useState(defaultOrderSort);
+  /** Default order sends the bare leaf (today's request); a non-default order appends `|order`. */
+  const composeSort = (leaf: string, order: string) =>
+    order === defaultOrderSort ? leaf : (leaf ? `${leaf}|${order}` : order);
   const [searching, setSearching] = useState(false);
   const [serverSort, setServerSort] = useState(defaultSort);
   const [metricSort, setMetricSort] = useState<VideoSortMetric>("default");
@@ -386,7 +396,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   const [refreshing, setRefreshing] = useState(false);
   const [emptyStreak, setEmptyStreak] = useState(0);
   const filterKey = (sort: string, metric: VideoSortMetric = "default") =>
-    `${cate}:${hasServerSorts ? sort : "default"}:${metric}`;
+    `${cate}:${sort || "default"}:${metric}`;
   const [displayedFilter, setDisplayedFilter] = useState(() => filterKey(defaultSort));
   const [err, setErr] = useState<string | null>(null);
   const busy = useRef(false);
@@ -397,9 +407,9 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   const fetchChannelPage = (targetPage: number, size: number, sortValue: string, jsonOnly = false) =>
     isFeedChannel
       ? api.feed(targetPage, size)
-      : api.category(cate, targetPage, size, hasServerSorts && sortValue ? sortValue : undefined, jsonOnly);
+      : api.category(cate, targetPage, size, sortValue ? sortValue : undefined, jsonOnly);
 
-  const loadMetricPages = async (metric: VideoSortMetric, sortOverride: string = serverSort) => {
+  const loadMetricPages = async (metric: VideoSortMetric, sortOverride: string = composeSort(serverSort, orderSort)) => {
     if (metric === "default") return;
     const seq = ++requestSeq.current;
     busy.current = true;
@@ -453,7 +463,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     }
   };
 
-  const loadMore = async (reset = false, sortOverride: string = serverSort) => {
+  const loadMore = async (reset = false, sortOverride: string = composeSort(serverSort, orderSort)) => {
     const seq = reset ? ++requestSeq.current : requestSeq.current;
     if (!reset && (busy.current || page >= pages)) return;
     busy.current = true;
@@ -500,7 +510,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       metricLoaded.current = false;
       setMetricSort("default");
       setMetricDirection("desc");
-      void loadMore(true, serverSort);
+      void loadMore(true, composeSort(serverSort, orderSort));
       return;
     }
     const metricChanged = value !== metricSort;
@@ -508,7 +518,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     setMetricDirection(direction);
     if (!metricChanged) return;
     if (metricLoaded.current) {
-      setDisplayedFilter(filterKey(serverSort, value));
+      setDisplayedFilter(filterKey(composeSort(serverSort, orderSort), value));
       return;
     }
     void loadMetricPages(value);
@@ -521,10 +531,23 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     setErr(null);
     if (metricSort !== "default") {
       metricLoaded.current = false;
-      void loadMetricPages(metricSort, value);
+      void loadMetricPages(metricSort, composeSort(value, orderSort));
     } else {
-      void loadMore(true, value);
+      void loadMore(true, composeSort(value, orderSort));
     }
+  };
+
+  const changeOrderSort = (value: string) => {
+    if (value === orderSort) return;
+    if (scrollContainer.current) scrollContainer.current.scrollTop = 0;
+    setOrderSort(value);
+    setErr(null);
+    if (metricSort !== "default") {
+      setMetricSort("default");
+      setMetricDirection("desc");
+      metricLoaded.current = false;
+    }
+    void loadMore(true, composeSort(serverSort, value));
   };
 
   const channelTabIndex = channelSorts.findIndex((tab) => tab.key === serverSort);
@@ -541,12 +564,12 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
 
   useEffect(() => {
     setPageItems([]); setPage(0); setPages(1);
-    setServerSort(defaultSort); setSearching(false);
+    setServerSort(defaultSort); setOrderSort(defaultOrderSort); setSearching(false);
     setMetricSort("default"); setMetricDirection("desc"); setMetricVisible(20); metricLoaded.current = false;
     void loadMore(true, defaultSort);
     return () => { requestSeq.current++; busy.current = false; };
     /* eslint-disable-next-line */
-  }, [cate, defaultSort, lineEpoch]);
+  }, [cate, defaultSort, defaultOrderSort, lineEpoch]);
 
   const syncTabFade = useCallback(() => {
     const el = tabStripRef.current;
@@ -634,7 +657,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       el.scrollLeft += amount;
     }
   };
-  const filterPending = displayedFilter !== filterKey(serverSort, metricSort);
+  const filterPending = displayedFilter !== filterKey(composeSort(serverSort, orderSort), metricSort);
   const replacing = refreshing || filterPending;
   useEffect(() => { setEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
   const autoLoadPaused = filtering && emptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
@@ -666,9 +689,12 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
             <h1 className="text-[17px] font-bold text-on leading-tight truncate">{name}</h1>
             <div role="status" className="text-[12px] text-mut leading-tight mt-0.5 tabular-nums">{replacing ? (!hasServerSorts ? (loading ? tr("common.loading") : tr("common.loadFailed")) : (loading && metricSort !== "default" ? tr("category.loadingAllResultsToSort") : (loading ? tr("category.updatingFilteredResults") : tr("category.failedToUpdateFilter")))) : loading && !sortedItems.length ? tr("common.loading") : tr("account.loadedTitles", sortedItems.length, "")}</div>
           </div>
-          {!hasServerSorts && !isFeedChannel && (
+          {!hasServerSorts && (hasListSorts ? (
+            <VideoSortMenu serverOptions={listSorts} serverValue={orderSort} onServerChange={changeOrderSort}
+              value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
+          ) : !isFeedChannel && (
             <VideoSortMenu value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
-          )}
+          ))}
           {capabilities.search && (hasServerSorts || isFeedChannel) && (
             <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>
           )}
@@ -713,7 +739,12 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
                 </>
               )}
             </div>
-            <VideoSortMenu className="flex-none" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
+            {hasListSorts ? (
+              <VideoSortMenu className="flex-none" serverOptions={listSorts} serverValue={orderSort} onServerChange={changeOrderSort}
+                value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
+            ) : (
+              <VideoSortMenu className="flex-none" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
+            )}
           </div>
         )}
       </div>
@@ -723,7 +754,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
         {sortedItems.length > 0 && err && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut"><span>{err}</span><Button className="px-3 text-primary" onClick={() => void (metricSort === "default" ? loadMore(replacing) : loadMetricPages(metricSort))}>{tr("common.retry")}</Button></div>}
         {visibleItems.length ? (
           <div inert={replacing || undefined} className={replacing ? "opacity-60" : undefined}>
-            <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
+            <Masonry videos={visibleItems} scopeKey={`${filterKey(composeSort(serverSort, orderSort), metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
           </div>
         ) : err ? (
           <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />

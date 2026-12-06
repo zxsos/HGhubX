@@ -377,6 +377,7 @@ export function validateSourcePackage(pkg) {
     const catalog = object(manifest.catalog, "manifest.catalog");
     catalogList(catalog.shortcuts, "manifest.catalog.shortcuts", 8);
     catalogList(catalog.channels, "manifest.catalog.channels", 24, true);
+    sortList(catalog.sorts, "manifest.catalog.sorts");
   }
   if (!absent(manifest.links)) {
     const links = object(manifest.links, "manifest.links");
