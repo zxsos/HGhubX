@@ -1,6 +1,6 @@
 //! Protocol responses, byte ranges and playlist/segment response shaping.
 
-use tauri::http::{Response, StatusCode};
+use tauri::http::{header, HeaderValue, Response, StatusCode};
 
 use super::hls::rewrite_playlist;
 
@@ -20,35 +20,38 @@ pub(super) const PROXIED_IMAGE_CACHE_CONTROL: &str = "public, max-age=86400";
 /* ───────────────────────── 协议响应 ───────────────────────── */
 
 pub(crate) fn respond(status: u16, ctype: &str, body: Vec<u8>, cache: &str) -> Response<Vec<u8>> {
-    let len = body.len().to_string();
     Response::builder()
         .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
-        .header("Content-Type", ctype)
+        .header(header::CONTENT_TYPE, ctype)
         // 长度以最终响应字节为准；播放列表始终完整返回，媒体分片支持 Range。
-        .header("Content-Length", len)
-        .header("Access-Control-Expose-Headers", "Content-Length, Content-Type, Accept-Ranges, Content-Range")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", cache)
+        .header(header::CONTENT_LENGTH, HeaderValue::from(body.len()))
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("Content-Length, Content-Type, Accept-Ranges, Content-Range"),
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"))
+        .header(header::CACHE_CONTROL, cache)
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 /// 为原生播放器提供单段 byte range；无效/多段范围按 HTTP 语义退回完整 200。
 pub(crate) fn apply_byte_range(mut response: Response<Vec<u8>>, range: Option<&str>) -> Response<Vec<u8>> {
-    use tauri::http::HeaderValue;
-
     if response.status() != StatusCode::OK {
         return response;
     }
     // A native HLS loader may send a byte probe for a playlist. Returning only
     // its first bytes hides #EXTM3U and nested URLs, so both /hls and playlists
     // discovered through /seg must remain complete 200 responses.
-    if response.headers().get("Content-Type").and_then(|v| v.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().contains("mpegurl"))
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| crate::media_prefetch::contains_ascii_icase(value, b"mpegurl"))
     {
         return response;
     }
-    response.headers_mut().insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+    response.headers_mut().insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     let Some((first, last)) = range
         .and_then(|v| v.trim().strip_prefix("bytes="))
         .and_then(|v| v.split_once('-'))
@@ -90,12 +93,14 @@ pub(crate) fn apply_byte_range(mut response: Response<Vec<u8>>, range: Option<&s
     } else {
         response.body_mut().clear();
         *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
-        response.headers_mut().insert("Cache-Control", HeaderValue::from_static("no-store"));
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         format!("bytes */{len}")
     };
-    let length = response.body().len().to_string();
-    if let Ok(v) = HeaderValue::from_str(&length) { response.headers_mut().insert("Content-Length", v); }
-    if let Ok(v) = HeaderValue::from_str(&content_range) { response.headers_mut().insert("Content-Range", v); }
+    let body_len = response.body().len();
+    response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(body_len));
+    if let Ok(v) = HeaderValue::from_str(&content_range) {
+        response.headers_mut().insert(header::CONTENT_RANGE, v);
+    }
     response
 }
 
@@ -106,7 +111,7 @@ pub(crate) fn segment_response(
     bytes: Vec<u8>,
     origin: &str,
 ) -> Response<Vec<u8>> {
-    let playlist = ctype.is_some_and(|t| t.to_ascii_lowercase().contains("mpegurl"))
+    let playlist = ctype.is_some_and(|t| crate::media_prefetch::contains_ascii_icase(t, b"mpegurl"))
         || bytes.starts_with(b"#EXTM3U")
         || bytes.starts_with(b"\xef\xbb\xbf#EXTM3U");
     if playlist {

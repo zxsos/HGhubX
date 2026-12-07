@@ -35,30 +35,39 @@ pub const LOCAL_ORIGIN: &str = crate::linux_http::ORIGIN;
 #[cfg(not(any(target_os = "windows", target_os = "android", all(target_os = "linux", not(target_env = "ohos")))))]
 pub const LOCAL_ORIGIN: &str = "hg://localhost";
 
-/// 清空封面 / 播放列表 / Key / 分片内存缓存
+/// 清空封面 / 播放列表 / Key / 分片与直链范围内存缓存
 pub fn clear_caches() {
     crate::media_prefetch::clear();
     crate::media_referer::clear();
     image::clear_cache();
     hls::clear_cache();
     segment::clear_cache();
+    crate::media_range::clear_range_cache();
 }
 
 pub fn cache_stats() -> (usize, usize, usize, u64, u64) {
     let (ic, ib, il) = image::stats();
     let (sc, sb, sl) = segment::stats();
+    let (rc, rb, rl) = crate::media_range::range_cache_stats();
     let (pc, pb, pl) = hls::stats();
-    (ic, sc, pc, (ib + sb + pb) as u64, (il + sl + pl) as u64)
+    (ic, sc + rc, pc, (ib + sb + rb + pb) as u64, (il + sl + rl + pl) as u64)
 }
 
 pub fn apply_cache_limits(l: &crate::cache::CacheBucketLimits) {
     image::set_limits(l.img_items, l.img_bytes);
     segment::set_limits(l);
     hls::set_limits(l.pl_items, l.pl_bytes);
+    crate::media_range::set_range_cache_limits(l.seg_bytes);
 }
 
 pub(crate) fn proxy_err_status(err: &str) -> u16 {
-    if err.contains("NET_TIMEOUT") || err.contains("超时") || err.to_ascii_lowercase().contains("timeout") || err.to_ascii_lowercase().contains("timed out") { return 504; }
+    if err.contains("NET_TIMEOUT")
+        || err.contains("超时")
+        || crate::media_prefetch::contains_ascii_icase(err, b"timeout")
+        || crate::media_prefetch::contains_ascii_icase(err, b"timed out")
+    {
+        return 504;
+    }
     match err.strip_prefix("HTTP ").and_then(|s| s.split_whitespace().next()) { Some("403") => 403, Some("404") => 404, Some("410") => 410, Some("451") => 451, _ => 502 }
 }
 
@@ -71,11 +80,22 @@ pub async fn handle(path: &str, query: &str, origin: &str, range: Option<&str>) 
 }
 
 pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Option<&str>) -> Response<MediaBody> {
-    let target = query.split('&').find_map(|kv| kv.strip_prefix("u=")).map(dec).unwrap_or_default();
-    if target.is_empty() {
-        return respond_body(400, "text/plain", MediaBody::Owned(b"missing u".to_vec()), "no-store");
+    let (mut raw_u, mut preheat) = (None, false);
+    for kv in query.split('&') {
+        if raw_u.is_none() {
+            if let Some(u) = kv.strip_prefix("u=") {
+                raw_u = Some(u);
+                continue;
+            }
+        }
+        if kv == "preheat=1" {
+            preheat = true;
+        }
     }
-    let preheat = query.split('&').any(|kv| kv == "preheat=1");
+    let target = raw_u.map(dec).unwrap_or_default();
+    if target.is_empty() {
+        return respond_body(400, "text/plain", MediaBody::Static(b"missing u"), "no-store");
+    }
     let started = crate::playback_log::enabled().then(std::time::Instant::now);
     let route = match path { "/img" => "image", "/hls" => "playlist", "/seg" => "segment_or_key", _ => "unknown" };
     if started.is_some() {
@@ -91,7 +111,7 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
             Err(e) => respond_body(proxy_err_status(&e), "text/plain", MediaBody::Owned(e.into_bytes()), "no-store"),
         },
         "/seg" => serve_segment(&target, range, origin, preheat).await,
-        _ => respond_body(404, "text/plain", MediaBody::Owned(b"not found".to_vec()), "no-store"),
+        _ => respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store"),
     };
     if let Some(started) = started.filter(|_| crate::playback_log::enabled()) {
         crate::playback_log::record(

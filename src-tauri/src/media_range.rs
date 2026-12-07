@@ -9,7 +9,7 @@
 
 use crate::media::{
     apply_byte_range, get_cached_segment, load_segment, load_segment_raw, proxy_err_status,
-    respond, rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
+    rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
 };
 use crate::net::{
     base, client_for_dns, err_text, heal_client, mark_public_dns, prefers_public_dns,
@@ -18,18 +18,30 @@ use crate::network_policy;
 use once_cell::sync::Lazy;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tauri::http::{HeaderValue, Response, StatusCode};
+use tauri::http::{header, HeaderValue, Response, StatusCode};
 
 /* ───────────── Unified rewritten-playlist cache & single-pass HLS rewrite ───────────── */
 
 const PL_CACHE_MAX: usize = 60;
 const PL_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-static PL_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<String>>>> =
-    Lazy::new(|| Mutex::new(crate::cache::LruCache::new(PL_CACHE_MAX, PL_CACHE_MAX_BYTES)));
+struct PlaylistCacheState {
+    cache: crate::cache::LruCache<Arc<String>>,
+    max_items: Option<usize>,
+    max_bytes: Option<usize>,
+}
+
+static PL_CACHE: Lazy<Mutex<PlaylistCacheState>> = Lazy::new(|| {
+    Mutex::new(PlaylistCacheState {
+        cache: crate::cache::LruCache::new(PL_CACHE_MAX, PL_CACHE_MAX_BYTES),
+        max_items: Some(PL_CACHE_MAX),
+        max_bytes: Some(PL_CACHE_MAX_BYTES),
+    })
+});
 static PL_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static PL_CACHE_NON_EXT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -59,7 +71,11 @@ pub(crate) fn playlist_cache_key(scope: PlaylistCacheScope, prefix: &str, url: &
 }
 
 pub(crate) fn get_cached_playlist(key: &str) -> Option<Arc<String>> {
-    PL_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    PL_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cache
+        .get(key)
 }
 
 pub(crate) fn store_cached_playlist(
@@ -68,13 +84,13 @@ pub(crate) fn store_cached_playlist(
     url: &str,
     arc: Arc<String>,
 ) {
-    let mut cache = PL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = PL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if PL_CACHE_GENERATION.load(Ordering::Acquire) == scope.generation
         && crate::net::request_scope() == scope.req_scope
         && crate::source::active_hls_unwrap() == scope.hls_unwrap
     {
         let len = arc.len();
-        cache.insert(key, arc, len);
+        state.cache.insert(key, arc, len);
         if !looks_like_playlist_url(url) {
             PL_CACHE_NON_EXT_COUNT.fetch_add(1, Ordering::Relaxed);
         }
@@ -84,22 +100,28 @@ pub(crate) fn store_cached_playlist(
 pub(crate) fn clear_playlist_cache() {
     PL_CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
     PL_CACHE_NON_EXT_COUNT.store(0, Ordering::Relaxed);
-    if let Ok(mut g) = PL_CACHE.lock() {
-        g.clear();
-    }
+    let old = {
+        let mut state = PL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fresh = crate::cache::LruCache::new(PL_CACHE_MAX, PL_CACHE_MAX_BYTES);
+        fresh.set_limits(state.max_items, state.max_bytes);
+        std::mem::replace(&mut state.cache, fresh)
+    };
+    drop(old);
 }
 
 pub(crate) fn playlist_cache_stats() -> (usize, usize, usize) {
     PL_CACHE
         .lock()
-        .map(|g| g.stats())
-        .unwrap_or((0, 0, PL_CACHE_MAX_BYTES))
+        .unwrap_or_else(|e| e.into_inner())
+        .cache
+        .stats()
 }
 
 pub(crate) fn set_playlist_cache_limits(items: Option<usize>, bytes: Option<usize>) {
-    if let Ok(mut g) = PL_CACHE.lock() {
-        g.set_limits(items, bytes);
-    }
+    let mut state = PL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    state.max_items = items;
+    state.max_bytes = bytes;
+    state.cache.set_limits(items, bytes);
 }
 
 fn ends_with_ascii_icase(s: &str, suffix_upper: &[u8]) -> bool {
@@ -339,6 +361,7 @@ pub(crate) fn rewrite_playlist_core(
 /// requested byte range when converting to `Vec<u8>`.
 pub(crate) enum MediaBody {
     Owned(Vec<u8>),
+    Static(&'static [u8]),
     Shared {
         data: Arc<Vec<u8>>,
         start: usize,
@@ -362,6 +385,7 @@ impl MediaBody {
     pub(crate) fn as_slice(&self) -> &[u8] {
         match self {
             Self::Owned(v) => v.as_slice(),
+            Self::Static(s) => s,
             Self::Shared { data, start, end } => &data[*start..*end],
             Self::SharedStr(s) => s.as_bytes(),
         }
@@ -374,14 +398,33 @@ impl MediaBody {
     pub(crate) fn into_vec(self) -> Vec<u8> {
         match self {
             Self::Owned(v) => v,
+            Self::Static(s) => {
+                if s.is_empty() {
+                    Vec::new()
+                } else {
+                    s.to_vec()
+                }
+            }
             Self::Shared { data, start, end } => {
                 if start == 0 && end == data.len() {
                     Arc::try_unwrap(data).unwrap_or_else(|arc| arc.as_ref().clone())
                 } else {
-                    data[start..end].to_vec()
+                    match Arc::try_unwrap(data) {
+                        Ok(mut v) if (end - start).saturating_mul(2) >= v.capacity() => {
+                            v.truncate(end);
+                            if start > 0 {
+                                v.drain(..start);
+                            }
+                            v
+                        }
+                        Ok(v) => v[start..end].to_vec(),
+                        Err(arc) => arc[start..end].to_vec(),
+                    }
                 }
             }
-            Self::SharedStr(s) => s.as_bytes().to_vec(),
+            Self::SharedStr(s) => Arc::try_unwrap(s)
+                .map(String::into_bytes)
+                .unwrap_or_else(|arc| arc.as_bytes().to_vec()),
         }
     }
 }
@@ -392,22 +435,42 @@ pub(crate) fn respond_body(
     body: MediaBody,
     cache: &str,
 ) -> Response<MediaBody> {
-    let len = body.len().to_string();
     let mut builder = Response::builder()
         .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
-        .header("Content-Type", ctype)
+        .header(header::CONTENT_TYPE, ctype)
         .header(
-            "Access-Control-Expose-Headers",
-            "Content-Length, Content-Type, Accept-Ranges, Content-Range",
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("Content-Length, Content-Type, Accept-Ranges, Content-Range"),
         )
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", cache);
+        .header(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"))
+        .header(header::CACHE_CONTROL, cache);
     if status != 204 {
-        builder = builder.header("Content-Length", len);
+        builder = builder.header(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     }
     builder
         .body(body)
-        .unwrap_or_else(|_| Response::new(MediaBody::Owned(Vec::new())))
+        .unwrap_or_else(|_| Response::new(MediaBody::Static(b"")))
+}
+
+fn content_range_header(start: u64, end: u64, total: Option<u64>) -> Option<HeaderValue> {
+    use std::io::Write as _;
+    let mut buf = [0u8; 72];
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    match total {
+        Some(t) => write!(cur, "bytes {start}-{end}/{t}").ok()?,
+        None => write!(cur, "bytes {start}-{end}/*").ok()?,
+    }
+    let n = cur.position() as usize;
+    HeaderValue::from_bytes(&buf[..n]).ok()
+}
+
+fn unsatisfiable_range_header(total: u64) -> Option<HeaderValue> {
+    use std::io::Write as _;
+    let mut buf = [0u8; 40];
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    write!(cur, "bytes */{total}").ok()?;
+    let n = cur.position() as usize;
+    HeaderValue::from_bytes(&buf[..n]).ok()
 }
 
 enum CachedRange {
@@ -470,7 +533,7 @@ pub(crate) fn serve_cached_body(
         CachedRange::Full => {
             let mut resp = respond_body(200, ctype, MediaBody::shared(bytes), cache);
             resp.headers_mut()
-                .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
             resp
         }
         CachedRange::Partial(start, end) => {
@@ -481,43 +544,581 @@ pub(crate) fn serve_cached_body(
                 cache,
             );
             resp.headers_mut()
-                .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
-            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")) {
-                resp.headers_mut().insert("Content-Range", value);
+                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            if let Some(value) = content_range_header(start as u64, end as u64, Some(len as u64)) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, value);
             }
             resp
         }
         CachedRange::Unsatisfiable => {
-            let mut resp = respond_body(416, ctype, MediaBody::Owned(Vec::new()), "no-store");
+            let mut resp = respond_body(416, ctype, MediaBody::Static(b""), "no-store");
             resp.headers_mut()
-                .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
-            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
-                resp.headers_mut().insert("Content-Range", value);
+                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            if let Some(value) = unsatisfiable_range_header(len as u64) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, value);
             }
             resp
         }
     }
 }
 
+/// Initial open-ended `bytes=0-` window (512 KiB): holds fast-start MP4 `moov`
+/// plus opening frames while cutting wasted bytes and TTFF 4× on EOF-`moov` MP4s.
+const INITIAL_OPEN_RANGE_CHUNK_BYTES: usize = 512 * 1024;
 /// Maximum byte window requested per upstream `Range` call (2 MiB).
 const MAX_RANGE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 /// Extra safety margin above `MAX_RANGE_CHUNK_BYTES` when reading a 206 body.
 const MAX_RANGE_RESPONSE_BYTES: usize = MAX_RANGE_CHUNK_BYTES + 64 * 1024;
 /// Ceiling when an upstream ignores `Range` and replies with a full `200 OK`.
 const MAX_FULL_FALLBACK_BYTES: usize = 64 * 1024 * 1024;
+/// Minimum cached slice length required to serve an open-ended `bytes=start-`
+/// request from a cached head chunk without reaching EOF (avoids returning tiny
+/// `0-1` probe chunks to a subsequent `bytes=0-` playback request).
+const MIN_OPEN_ENDED_SLICE_HIT_BYTES: usize = 64 * 1024;
+/// Default bounded LRU budget for direct-media head/tail/small range chunks.
+const RANGE_CACHE_DEFAULT_ITEMS: usize = 32;
+const RANGE_CACHE_DEFAULT_BYTES: usize = 8 * 1024 * 1024;
 /// Keep total fetch+retry wall-clock strictly below Android wry's 30s channel timeout.
 const WALL_DEADLINE_SECS: u64 = 22;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RangeCacheScope {
+    req_scope: crate::net::RequestScope,
+    generation: u64,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+}
+
+#[derive(Clone)]
+struct CachedRangeChunk {
+    mime: String,
+    start: u64,
+    end: u64,
+    total: Option<u64>,
+    bytes: Arc<Vec<u8>>,
+}
+
+struct RangeCacheHit {
+    mime: String,
+    start: u64,
+    end: u64,
+    total: Option<u64>,
+    bytes: Arc<Vec<u8>>,
+    slice_start: usize,
+    slice_end: usize,
+}
+
+struct RangeLruNode {
+    key: Arc<str>,
+    value: CachedRangeChunk,
+    bytes: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// Compact O(1) bounded LRU cache for direct-media range chunks whose mutation
+/// methods return evicted entries so large `Arc<Vec<u8>>` buffers are always
+/// dropped outside the mutex.
+struct RangeLruCache {
+    index: HashMap<Arc<str>, usize>,
+    nodes: Vec<Option<RangeLruNode>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    total_bytes: usize,
+    max_items: usize,
+    max_bytes: usize,
+}
+
+impl RangeLruCache {
+    fn new(max_items: usize, max_bytes: usize) -> Self {
+        Self {
+            index: HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            total_bytes: 0,
+            max_items,
+            max_bytes,
+        }
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let Some(node) = self.nodes[idx].as_mut() else {
+                return;
+            };
+            (node.prev.take(), node.next.take())
+        };
+        match prev {
+            Some(p) => {
+                if let Some(prev_node) = self.nodes[p].as_mut() {
+                    prev_node.next = next;
+                }
+            }
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => {
+                if let Some(next_node) = self.nodes[n].as_mut() {
+                    next_node.prev = prev;
+                }
+            }
+            None => self.tail = prev,
+        }
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        let old_head = self.head;
+        if let Some(node) = self.nodes[idx].as_mut() {
+            node.prev = None;
+            node.next = old_head;
+        }
+        match old_head {
+            Some(h) => {
+                if let Some(head_node) = self.nodes[h].as_mut() {
+                    head_node.prev = Some(idx);
+                }
+            }
+            None => self.tail = Some(idx),
+        }
+        self.head = Some(idx);
+    }
+
+    fn move_to_front(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.detach(idx);
+        self.push_front(idx);
+    }
+
+    fn pop_lru(&mut self) -> Option<CachedRangeChunk> {
+        let idx = self.tail?;
+        self.detach(idx);
+        let evicted = self.nodes[idx].take().map(|node| {
+            self.index.remove(&node.key);
+            self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+            node.value
+        });
+        self.free.push(idx);
+        evicted
+    }
+
+    fn evict_excess(
+        &mut self,
+        reserve_slot: bool,
+        incoming_bytes: usize,
+        evicted: &mut Vec<CachedRangeChunk>,
+    ) {
+        let slot = usize::from(reserve_slot);
+        while !self.index.is_empty()
+            && (self.index.len().saturating_add(slot) > self.max_items
+                || self.total_bytes.saturating_add(incoming_bytes) > self.max_bytes)
+        {
+            match self.pop_lru() {
+                Some(val) => evicted.push(val),
+                None => break,
+            }
+        }
+    }
+
+    fn peek(&self, key: &str) -> Option<&CachedRangeChunk> {
+        let &idx = self.index.get(key)?;
+        self.nodes[idx].as_ref().map(|n| &n.value)
+    }
+
+    fn touch_and_match(
+        &mut self,
+        key: &str,
+        req_range: &UpstreamRange,
+    ) -> Option<RangeCacheHit> {
+        let idx = *self.index.get(key)?;
+        let hit = self
+            .nodes[idx]
+            .as_ref()
+            .and_then(|node| slice_cached_chunk(&node.value, req_range))?;
+        self.move_to_front(idx);
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: String, value: CachedRangeChunk) -> Vec<CachedRangeChunk> {
+        let bytes = value.bytes.len();
+        let mut evicted = Vec::new();
+        if self.max_items == 0 || bytes == 0 || bytes > self.max_bytes {
+            return evicted;
+        }
+        if let Some(old_idx) = self.index.remove(key.as_str()) {
+            self.detach(old_idx);
+            if let Some(old) = self.nodes[old_idx].take() {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+                evicted.push(old.value);
+            }
+            self.free.push(old_idx);
+        }
+        self.evict_excess(true, bytes, &mut evicted);
+        let key_arc: Arc<str> = Arc::from(key);
+        let node = RangeLruNode {
+            key: Arc::clone(&key_arc),
+            value,
+            bytes,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(slot) = self.free.pop() {
+            self.nodes[slot] = Some(node);
+            slot
+        } else {
+            let slot = self.nodes.len();
+            self.nodes.push(Some(node));
+            slot
+        };
+        self.push_front(idx);
+        self.index.insert(key_arc, idx);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        evicted
+    }
+
+    fn set_limits(&mut self, max_items: usize, max_bytes: usize) -> Vec<CachedRangeChunk> {
+        self.max_items = max_items;
+        self.max_bytes = max_bytes;
+        let mut evicted = Vec::new();
+        self.evict_excess(false, 0, &mut evicted);
+        if self.index.is_empty() {
+            self.nodes.clear();
+            self.free.clear();
+        }
+        evicted
+    }
+
+    fn clear(&mut self) -> Vec<CachedRangeChunk> {
+        self.index.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
+        self.total_bytes = 0;
+        self.nodes
+            .drain(..)
+            .flatten()
+            .map(|node| node.value)
+            .collect()
+    }
+
+    fn stats(&self) -> (usize, usize, usize) {
+        (self.index.len(), self.total_bytes, self.max_bytes)
+    }
+}
+
+static RANGE_CACHE: Lazy<Mutex<RangeLruCache>> = Lazy::new(|| {
+    Mutex::new(RangeLruCache::new(
+        RANGE_CACHE_DEFAULT_ITEMS,
+        RANGE_CACHE_DEFAULT_BYTES,
+    ))
+});
+static RANGE_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static RANGE_CACHE_LEN: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone)]
+enum RangeFlightOutcome {
+    Partial {
+        mime: String,
+        parsed: ParsedContentRange,
+        bytes: Arc<Vec<u8>>,
+        slice_start: usize,
+        slice_end: usize,
+    },
+    Unsatisfiable {
+        content_range: String,
+    },
+    FullBody {
+        mime: String,
+        bytes: Arc<Vec<u8>>,
+    },
+    FallbackToSegment,
+    Error {
+        status: u16,
+        message: String,
+    },
+}
+
+type RangeFlightCell = tokio::sync::OnceCell<RangeFlightOutcome>;
+static RANGE_LOADING: Lazy<Mutex<HashMap<String, Weak<RangeFlightCell>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn range_cache_scope() -> RangeCacheScope {
+    RangeCacheScope {
+        req_scope: crate::net::request_scope(),
+        generation: RANGE_CACHE_GENERATION.load(Ordering::Acquire),
+        hls_unwrap: crate::source::active_hls_unwrap(),
+    }
+}
+
+fn range_key_prefix(scope: RangeCacheScope, url: &str) -> String {
+    let unwrap_tag = crate::media_unwrap::scope_tag(scope.hls_unwrap);
+    format!(
+        "{}:{}:{}:{unwrap_tag}:{url}|",
+        u8::from(scope.req_scope.strict),
+        scope.req_scope.generation,
+        scope.generation
+    )
+}
+
+pub(crate) fn clear_range_cache() {
+    RANGE_CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    let evicted = {
+        let mut cache = RANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let evicted = cache.clear();
+        RANGE_CACHE_LEN.store(0, Ordering::Release);
+        evicted
+    };
+    let stale_flights = {
+        let mut loading = RANGE_LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *loading)
+    };
+    drop(evicted);
+    drop(stale_flights);
+}
+
+pub(crate) fn range_cache_stats() -> (usize, usize, usize) {
+    RANGE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stats()
+}
+
+pub(crate) fn set_range_cache_limits(seg_bytes: Option<usize>) {
+    let (max_items, max_bytes) = match seg_bytes {
+        Some(sb) => {
+            let bytes = (sb / 8).clamp(2 * 1024 * 1024, 16 * 1024 * 1024);
+            let items = (bytes / (256 * 1024)).clamp(8, 64);
+            (items, bytes)
+        }
+        None => (64, 32 * 1024 * 1024),
+    };
+    let evicted = {
+        let mut cache = RANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let evicted = cache.set_limits(max_items, max_bytes);
+        RANGE_CACHE_LEN.store(cache.index.len(), Ordering::Release);
+        evicted
+    };
+    drop(evicted);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClampedRangeKind {
+    Bounded { start: u64, end: u64 },
+    OpenEnded { start: u64, end: u64 },
+    Suffix { suffix: u64 },
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct UpstreamRange {
     header: String,
     starts_at_zero: bool,
+    kind: ClampedRangeKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ParsedContentRange {
+    start: u64,
+    end: u64,
+    total: Option<u64>,
+    len: u64,
+}
+
+fn slice_cached_chunk(chunk: &CachedRangeChunk, req_range: &UpstreamRange) -> Option<RangeCacheHit> {
+    let chunk_len = chunk.bytes.len() as u64;
+    if chunk_len == 0
+        || chunk
+            .end
+            .checked_sub(chunk.start)
+            .and_then(|d| d.checked_add(1))
+            != Some(chunk_len)
+    {
+        return None;
+    }
+    match req_range.kind {
+        ClampedRangeKind::Bounded { start, end } => {
+            if chunk.total.is_some_and(|t| start >= t) {
+                return None;
+            }
+            let target_end = chunk.total.map_or(end, |t| end.min(t.saturating_sub(1)));
+            if start < chunk.start || target_end > chunk.end || start > target_end {
+                return None;
+            }
+            let slice_start = usize::try_from(start - chunk.start).ok()?;
+            let slice_end = usize::try_from(target_end - chunk.start + 1).ok()?;
+            if slice_end > chunk.bytes.len() {
+                return None;
+            }
+            Some(RangeCacheHit {
+                mime: chunk.mime.clone(),
+                start,
+                end: target_end,
+                total: chunk.total,
+                bytes: Arc::clone(&chunk.bytes),
+                slice_start,
+                slice_end,
+            })
+        }
+        ClampedRangeKind::OpenEnded { start, end } => {
+            if chunk.total.is_some_and(|t| start >= t) {
+                return None;
+            }
+            if start < chunk.start || start > chunk.end {
+                return None;
+            }
+            let target_end = chunk.total.map_or(end, |t| end.min(t.saturating_sub(1)));
+            let serve_end = chunk.end.min(target_end);
+            if serve_end < start {
+                return None;
+            }
+            let avail = serve_end - start + 1;
+            let reaches_eof = chunk.total.is_some_and(|t| serve_end + 1 == t);
+            let covers_window = serve_end >= target_end;
+            let substantial_head =
+                chunk.start == 0 && avail >= MIN_OPEN_ENDED_SLICE_HIT_BYTES as u64;
+            if !(reaches_eof || covers_window || substantial_head) {
+                return None;
+            }
+            let slice_start = usize::try_from(start - chunk.start).ok()?;
+            let slice_end = usize::try_from(serve_end - chunk.start + 1).ok()?;
+            if slice_end > chunk.bytes.len() {
+                return None;
+            }
+            Some(RangeCacheHit {
+                mime: chunk.mime.clone(),
+                start,
+                end: serve_end,
+                total: chunk.total,
+                bytes: Arc::clone(&chunk.bytes),
+                slice_start,
+                slice_end,
+            })
+        }
+        ClampedRangeKind::Suffix { suffix } => {
+            let total = chunk.total?;
+            if total == 0 || chunk.end.checked_add(1) != Some(total) {
+                return None;
+            }
+            let start = total.saturating_sub(suffix);
+            let end = total - 1;
+            if start < chunk.start || end > chunk.end {
+                return None;
+            }
+            let slice_start = usize::try_from(start - chunk.start).ok()?;
+            let slice_end = usize::try_from(end - chunk.start + 1).ok()?;
+            if slice_end > chunk.bytes.len() {
+                return None;
+            }
+            Some(RangeCacheHit {
+                mime: chunk.mime.clone(),
+                start,
+                end,
+                total: Some(total),
+                bytes: Arc::clone(&chunk.bytes),
+                slice_start,
+                slice_end,
+            })
+        }
+    }
+}
+
+fn lookup_cached_range(
+    scope: RangeCacheScope,
+    url: &str,
+    req_range: &UpstreamRange,
+) -> Option<RangeCacheHit> {
+    if RANGE_CACHE_LEN.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let mut key_buf = range_key_prefix(scope, url);
+    let prefix_len = key_buf.len();
+    let mut cache = RANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.index.is_empty() {
+        return None;
+    }
+    key_buf.push('H');
+    if let Some(hit) = cache.touch_and_match(&key_buf, req_range) {
+        return Some(hit);
+    }
+    key_buf.truncate(prefix_len);
+    key_buf.push('T');
+    if let Some(hit) = cache.touch_and_match(&key_buf, req_range) {
+        return Some(hit);
+    }
+    key_buf.truncate(prefix_len);
+    key_buf.push_str(&req_range.header);
+    cache.touch_and_match(&key_buf, req_range)
+}
+
+fn store_cached_range(
+    scope: RangeCacheScope,
+    url: &str,
+    req_header: &str,
+    mime: &str,
+    parsed: ParsedContentRange,
+    bytes: Arc<Vec<u8>>,
+) {
+    let len = bytes.len();
+    if len == 0 {
+        return;
+    }
+    let max_item = crate::cache::max_segment_item_bytes();
+    let is_head = parsed.start == 0;
+    let is_tail = parsed.total.is_some_and(|t| parsed.end.checked_add(1) == Some(t));
+    if len > max_item || len > MAX_RANGE_CHUNK_BYTES {
+        return;
+    }
+    if !(len <= INITIAL_OPEN_RANGE_CHUNK_BYTES || is_head || is_tail) {
+        return;
+    }
+    let mut key = range_key_prefix(scope, url);
+    if is_head {
+        key.push('H');
+    } else if is_tail {
+        key.push('T');
+    } else {
+        key.push_str(req_header);
+    }
+    let chunk = CachedRangeChunk {
+        mime: mime.to_owned(),
+        start: parsed.start,
+        end: parsed.end,
+        total: parsed.total,
+        bytes,
+    };
+    let evicted = {
+        let mut cache = RANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if range_cache_scope() != scope {
+            return;
+        }
+        if is_head
+            && cache
+                .peek(&key)
+                .is_some_and(|old| old.total == parsed.total && parsed.end < old.end)
+        {
+            return;
+        }
+        if !is_head
+            && is_tail
+            && cache
+                .peek(&key)
+                .is_some_and(|old| old.total == parsed.total && parsed.start > old.start)
+        {
+            return;
+        }
+        let evicted = cache.insert(key, chunk);
+        RANGE_CACHE_LEN.store(cache.index.len(), Ordering::Release);
+        evicted
+    };
+    drop(evicted);
 }
 
 enum RangeOutcome {
     Partial {
         ctype: Option<String>,
-        content_range: String,
+        parsed: ParsedContentRange,
         bytes: Vec<u8>,
     },
     Unsatisfiable {
@@ -570,7 +1171,7 @@ fn looks_like_playlist_prefix(bytes: &[u8]) -> bool {
 }
 
 fn is_playlist_mime(ctype: Option<&str>) -> bool {
-    ctype.is_some_and(|v| v.to_ascii_lowercase().contains("mpegurl"))
+    ctype.is_some_and(|v| crate::media_prefetch::contains_ascii_icase(v, b"mpegurl"))
 }
 
 fn looks_like_png_url(url: &str) -> bool {
@@ -578,7 +1179,7 @@ fn looks_like_png_url(url: &str) -> bool {
 }
 
 fn is_png_mime(ctype: Option<&str>) -> bool {
-    ctype.is_some_and(|v| v.to_ascii_lowercase().contains("image/png"))
+    ctype.is_some_and(|v| crate::media_prefetch::contains_ascii_icase(v, b"image/png"))
 }
 
 #[cfg(any(
@@ -588,8 +1189,10 @@ fn is_png_mime(ctype: Option<&str>) -> bool {
 ))]
 fn is_direct_video_mime(ctype: Option<&str>) -> bool {
     ctype.is_some_and(|v| {
-        let lower = v.trim().to_ascii_lowercase();
-        lower.starts_with("video/") || lower.starts_with("audio/")
+        let trimmed = v.trim().as_bytes();
+        trimmed
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"video/") || p.eq_ignore_ascii_case(b"audio/"))
     })
 }
 
@@ -600,16 +1203,19 @@ fn infer_mime(url: &str, ctype: Option<&str>) -> String {
     {
         return value.to_string();
     }
-    let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-    if path.ends_with(".ts") {
+    let path = url_path_slice(url);
+    if ends_with_ascii_icase(path, b".TS") {
         "video/mp2t".into()
-    } else if path.ends_with(".m4s") || path.ends_with(".mp4") || path.ends_with(".m4v") {
+    } else if ends_with_ascii_icase(path, b".M4S")
+        || ends_with_ascii_icase(path, b".MP4")
+        || ends_with_ascii_icase(path, b".M4V")
+    {
         "video/mp4".into()
-    } else if path.ends_with(".webm") {
+    } else if ends_with_ascii_icase(path, b".WEBM") {
         "video/webm".into()
-    } else if path.ends_with(".mov") {
+    } else if ends_with_ascii_icase(path, b".MOV") {
         "video/quicktime".into()
-    } else if path.ends_with(".ogv") {
+    } else if ends_with_ascii_icase(path, b".OGV") {
         "video/ogg".into()
     } else {
         "application/octet-stream".into()
@@ -639,46 +1245,66 @@ fn parse_and_clamp_range(raw: &str) -> Option<UpstreamRange> {
         return Some(UpstreamRange {
             header: format!("bytes=-{suffix}"),
             starts_at_zero: false,
+            kind: ClampedRangeKind::Suffix { suffix },
         });
     }
     let start = parse_u64_digits(first)?;
+    if last.is_empty() {
+        let open_window = if start == 0 {
+            INITIAL_OPEN_RANGE_CHUNK_BYTES as u64
+        } else {
+            max_window
+        };
+        let end = start.saturating_add(open_window - 1);
+        return Some(UpstreamRange {
+            header: format!("bytes={start}-{end}"),
+            starts_at_zero: start == 0,
+            kind: ClampedRangeKind::OpenEnded { start, end },
+        });
+    }
+    let requested = parse_u64_digits(last)?;
+    if requested < start {
+        return None;
+    }
     let max_end = start.saturating_add(max_window - 1);
-    let end = if last.is_empty() {
-        max_end
-    } else {
-        let requested = parse_u64_digits(last)?;
-        if requested < start {
-            return None;
-        }
-        requested.min(max_end)
-    };
+    let end = requested.min(max_end);
     Some(UpstreamRange {
         header: format!("bytes={start}-{end}"),
         starts_at_zero: start == 0,
+        kind: ClampedRangeKind::Bounded { start, end },
     })
 }
 
-fn parse_content_range_len(header: &str) -> Option<u64> {
+fn parse_content_range(header: &str) -> Option<ParsedContentRange> {
     let trimmed = header.trim();
     if !trimmed.is_ascii() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return None;
     }
     trimmed.get(..6).filter(|p| p.eq_ignore_ascii_case("bytes "))?;
     let body = trimmed[6..].trim();
-    let (span, total) = body.split_once('/')?;
+    let (span, total_str) = body.split_once('/')?;
     let (first_s, last_s) = span.split_once('-')?;
-    let first = parse_u64_digits(first_s)?;
-    let last = parse_u64_digits(last_s)?;
-    if last < first {
+    let start = parse_u64_digits(first_s)?;
+    let end = parse_u64_digits(last_s)?;
+    if end < start {
         return None;
     }
-    if total != "*" {
-        let complete = parse_u64_digits(total)?;
-        if last >= complete {
+    let total = if total_str == "*" {
+        None
+    } else {
+        let complete = parse_u64_digits(total_str)?;
+        if end >= complete {
             return None;
         }
-    }
-    last.checked_sub(first)?.checked_add(1)
+        Some(complete)
+    };
+    let len = end.checked_sub(start)?.checked_add(1)?;
+    Some(ParsedContentRange {
+        start,
+        end,
+        total,
+        len,
+    })
 }
 
 fn sanitize_unsatisfiable_range(header: Option<&str>) -> String {
@@ -883,17 +1509,17 @@ async fn fetch_range_once(
             .headers()
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
+            .map(str::trim)
         else {
             return Ok(RangeOutcome::FallbackToSegment);
         };
-        let Some(expected_len) = parse_content_range_len(&content_range) else {
+        let Some(parsed) = parse_content_range(content_range) else {
             return Ok(RangeOutcome::FallbackToSegment);
         };
-        if expected_len > MAX_RANGE_RESPONSE_BYTES as u64 {
+        if parsed.len > MAX_RANGE_RESPONSE_BYTES as u64 {
             return Err(RangeError::Fatal("upstream range response exceeded safety limit".into()));
         }
-        let mut bytes = Vec::with_capacity((expected_len as usize).min(MAX_RANGE_CHUNK_BYTES));
+        let mut bytes = Vec::with_capacity((parsed.len as usize).min(MAX_RANGE_RESPONSE_BYTES));
         let body_budget = deadline
             .saturating_duration_since(Instant::now())
             .max(Duration::from_secs(2));
@@ -910,7 +1536,7 @@ async fn fetch_range_once(
         .await
         .map_err(|_| RangeError::Retryable("NET_TIMEOUT".into()))??;
 
-        if bytes.len() as u64 != expected_len {
+        if bytes.len() as u64 != parsed.len {
             return Err(RangeError::Retryable("incomplete range response".into()));
         }
         if req_range.starts_at_zero
@@ -921,7 +1547,7 @@ async fn fetch_range_once(
         }
         return Ok(RangeOutcome::Partial {
             ctype,
-            content_range,
+            parsed,
             bytes,
         });
     }
@@ -972,40 +1598,55 @@ async fn fetch_range_once(
     }
 }
 
-fn build_partial_response(mime: &str, content_range: &str, bytes: Vec<u8>) -> Response<Vec<u8>> {
-    let mut resp = respond(206, mime, bytes, PROXIED_MEDIA_CACHE_CONTROL);
+fn build_partial_body_response(
+    mime: &str,
+    start: u64,
+    end: u64,
+    total: Option<u64>,
+    body: MediaBody,
+) -> Response<MediaBody> {
+    let mut resp = respond_body(206, mime, body, PROXIED_MEDIA_CACHE_CONTROL);
     resp.headers_mut()
-        .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
-    if let Ok(value) = HeaderValue::from_str(content_range) {
-        resp.headers_mut().insert("Content-Range", value);
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(value) = content_range_header(start, end, total) {
+        resp.headers_mut().insert(header::CONTENT_RANGE, value);
     }
     resp
 }
 
-fn build_unsatisfiable_response(content_range: &str) -> Response<Vec<u8>> {
-    let mut resp = respond(416, "text/plain", Vec::new(), "no-store");
+fn build_unsatisfiable_body_response(content_range: &str) -> Response<MediaBody> {
+    let mut resp = respond_body(416, "text/plain", MediaBody::Static(b""), "no-store");
     resp.headers_mut()
-        .insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if let Ok(value) = HeaderValue::from_str(content_range) {
-        resp.headers_mut().insert("Content-Range", value);
+        resp.headers_mut().insert(header::CONTENT_RANGE, value);
     }
     resp
 }
 
-async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Response<Vec<u8>>> {
-    let raw_range = range?;
-    let unwrap_active = crate::source::active_hls_unwrap().is_some();
-    if looks_like_playlist_url(url)
-        || (unwrap_active
-            && (looks_like_png_url(url) || crate::media_prefetch::is_tracked_segment(url)))
-    {
-        return None;
+async fn fetch_range_with_retries(
+    url: &str,
+    req_range: &UpstreamRange,
+    scope: RangeCacheScope,
+    unwrap_active: bool,
+) -> RangeFlightOutcome {
+    if let Some(hit) = lookup_cached_range(scope, url, req_range) {
+        return RangeFlightOutcome::Partial {
+            mime: hit.mime,
+            parsed: ParsedContentRange {
+                start: hit.start,
+                end: hit.end,
+                total: hit.total,
+                len: (hit.end - hit.start) + 1,
+            },
+            bytes: hit.bytes,
+            slice_start: hit.slice_start,
+            slice_end: hit.slice_end,
+        };
     }
-    let req_range = parse_and_clamp_range(raw_range)?;
-    crate::media_prefetch::on_segment_access(url);
 
-    let parsed = url::Url::parse(url).ok();
-    let host = parsed
+    let parsed_url = url::Url::parse(url).ok();
+    let host = parsed_url
         .as_ref()
         .and_then(|u| u.host_str())
         .unwrap_or("")
@@ -1018,7 +1659,7 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
         let using_public_dns = public_dns.load(Ordering::Relaxed);
         match fetch_range_once(
             url,
-            &req_range,
+            req_range,
             attempt + 1,
             using_public_dns,
             unwrap_active,
@@ -1033,30 +1674,60 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
                 return match outcome {
                     RangeOutcome::Partial {
                         ctype,
-                        content_range,
+                        parsed,
                         bytes,
                     } => {
                         let mime = infer_mime(url, ctype.as_deref());
-                        Some(build_partial_response(&mime, &content_range, bytes))
+                        let len = bytes.len();
+                        let arc = Arc::new(bytes);
+                        store_cached_range(
+                            scope,
+                            url,
+                            &req_range.header,
+                            &mime,
+                            parsed,
+                            Arc::clone(&arc),
+                        );
+                        RangeFlightOutcome::Partial {
+                            mime,
+                            parsed,
+                            bytes: arc,
+                            slice_start: 0,
+                            slice_end: len,
+                        }
                     }
                     RangeOutcome::Unsatisfiable { content_range } => {
-                        Some(build_unsatisfiable_response(&content_range))
+                        RangeFlightOutcome::Unsatisfiable { content_range }
                     }
                     RangeOutcome::FullBody { ctype, bytes } => {
                         let mime = infer_mime(url, ctype.as_deref());
-                        Some(apply_byte_range(
-                            segment_response(url, Some(&mime), bytes, origin),
-                            range,
-                        ))
+                        let len = bytes.len() as u64;
+                        let arc = Arc::new(bytes);
+                        if len > 0 {
+                            store_cached_range(
+                                scope,
+                                url,
+                                &req_range.header,
+                                &mime,
+                                ParsedContentRange {
+                                    start: 0,
+                                    end: len - 1,
+                                    total: Some(len),
+                                    len,
+                                },
+                                Arc::clone(&arc),
+                            );
+                        }
+                        RangeFlightOutcome::FullBody { mime, bytes: arc }
                     }
-                    RangeOutcome::FallbackToSegment => None,
+                    RangeOutcome::FallbackToSegment => RangeFlightOutcome::FallbackToSegment,
                 };
             }
             Err(err) => {
                 let text = err.text().to_string();
                 if using_public_dns {
                     mark_public_dns(&host, false);
-                } else if parsed
+                } else if parsed_url
                     .as_ref()
                     .is_some_and(|t| crate::media_dns::eligible(t, &text))
                 {
@@ -1088,12 +1759,112 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
         }
     }
 
-    Some(respond(
-        proxy_err_status(&last_err),
-        "text/plain",
-        last_err.into_bytes(),
-        "no-store",
-    ))
+    RangeFlightOutcome::Error {
+        status: proxy_err_status(&last_err),
+        message: last_err,
+    }
+}
+
+async fn coalesce_range<F, Fut>(key: String, fetch: F) -> RangeFlightOutcome
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = RangeFlightOutcome>,
+{
+    let load = {
+        let mut requests = RANGE_LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        requests.retain(|_, req| req.strong_count() > 0);
+        if let Some(existing) = requests.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let cell = Arc::new(RangeFlightCell::new());
+            requests.insert(key.clone(), Arc::downgrade(&cell));
+            cell
+        }
+    };
+    let result = load.get_or_init(fetch).await.clone();
+    {
+        let mut requests = RANGE_LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        let should_remove =
+            matches!(result, RangeFlightOutcome::Error { .. }) || Arc::strong_count(&load) == 1;
+        if should_remove
+            && requests
+                .get(&key)
+                .and_then(Weak::upgrade)
+                .is_some_and(|req| Arc::ptr_eq(&req, &load))
+        {
+            requests.remove(&key);
+        }
+    }
+    drop(load);
+    result
+}
+
+async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Response<MediaBody>> {
+    let raw_range = range?;
+    let unwrap_active = crate::source::active_hls_unwrap().is_some();
+    if looks_like_playlist_url(url)
+        || crate::media_prefetch::is_tracked_segment(url)
+        || (unwrap_active && looks_like_png_url(url))
+    {
+        return None;
+    }
+    let req_range = parse_and_clamp_range(raw_range)?;
+    crate::media_prefetch::on_segment_access(url);
+
+    let scope = range_cache_scope();
+    if let Some(hit) = lookup_cached_range(scope, url, &req_range) {
+        return Some(build_partial_body_response(
+            &hit.mime,
+            hit.start,
+            hit.end,
+            hit.total,
+            MediaBody::shared_slice(hit.bytes, hit.slice_start, hit.slice_end),
+        ));
+    }
+
+    let mut flight_key = range_key_prefix(scope, url);
+    flight_key.push_str(&req_range.header);
+    match coalesce_range(flight_key, || {
+        fetch_range_with_retries(url, &req_range, scope, unwrap_active)
+    })
+    .await
+    {
+        RangeFlightOutcome::Partial {
+            mime,
+            parsed,
+            bytes,
+            slice_start,
+            slice_end,
+        } => Some(build_partial_body_response(
+            &mime,
+            parsed.start,
+            parsed.end,
+            parsed.total,
+            MediaBody::shared_slice(bytes, slice_start, slice_end),
+        )),
+        RangeFlightOutcome::Unsatisfiable { content_range } => {
+            Some(build_unsatisfiable_body_response(&content_range))
+        }
+        RangeFlightOutcome::FullBody { mime, bytes } => match Arc::try_unwrap(bytes) {
+            Ok(owned) => Some(
+                apply_byte_range(segment_response(url, Some(&mime), owned, origin), range)
+                    .map(MediaBody::Owned),
+            ),
+            Err(shared) => Some(serve_cached_body(
+                &mime,
+                shared,
+                range,
+                PROXIED_MEDIA_CACHE_CONTROL,
+            )),
+        },
+        RangeFlightOutcome::FallbackToSegment => None,
+        RangeFlightOutcome::Error { status, message } => Some(respond_body(
+            status,
+            "text/plain",
+            MediaBody::Owned(message.into_bytes()),
+            "no-store",
+        )),
+    }
 }
 
 /// Unified `/seg` dispatcher: serves bounded upstream byte ranges for uncached
@@ -1133,7 +1904,7 @@ pub(crate) async fn serve_segment(
     } else {
         if !preheat {
             if let Some(resp) = try_range(url, range, origin).await {
-                return resp.map(MediaBody::Owned);
+                return resp;
             }
         }
         if preheat {
@@ -1190,7 +1961,7 @@ pub(crate) async fn serve_segment(
                 return respond_body(
                     204,
                     "application/octet-stream",
-                    MediaBody::Owned(Vec::new()),
+                    MediaBody::Static(b""),
                     "no-store",
                 );
             }
@@ -1271,7 +2042,7 @@ pub(crate) enum StreamDecision {
     test
 ))]
 enum StreamOpenOutcome {
-    Stream(StreamedSegment),
+    Stream(Box<StreamedSegment>),
     FallbackToBuffered,
 }
 
@@ -1280,7 +2051,17 @@ enum StreamOpenOutcome {
     target_os = "ios",
     test
 ))]
-fn parse_stream_range(raw: &str) -> Option<UpstreamRange> {
+struct StreamRange {
+    header: String,
+    starts_at_zero: bool,
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn parse_stream_range(raw: &str) -> Option<StreamRange> {
     let spec = raw.trim().strip_prefix("bytes=")?;
     if spec.contains(',') {
         return None;
@@ -1291,14 +2072,14 @@ fn parse_stream_range(raw: &str) -> Option<UpstreamRange> {
         if suffix == 0 {
             return None;
         }
-        return Some(UpstreamRange {
+        return Some(StreamRange {
             header: format!("bytes=-{suffix}"),
             starts_at_zero: false,
         });
     }
     let start = parse_u64_digits(first)?;
     if last.is_empty() {
-        return Some(UpstreamRange {
+        return Some(StreamRange {
             header: format!("bytes={start}-"),
             starts_at_zero: start == 0,
         });
@@ -1307,7 +2088,7 @@ fn parse_stream_range(raw: &str) -> Option<UpstreamRange> {
     if end < start {
         return None;
     }
-    Some(UpstreamRange {
+    Some(StreamRange {
         header: format!("bytes={start}-{end}"),
         starts_at_zero: start == 0,
     })
@@ -1364,7 +2145,7 @@ async fn read_first_chunk(
             })?;
         match next {
             Some(chunk) if chunk.is_empty() => continue,
-            Some(chunk) => return Ok(chunk.to_vec()),
+            Some(chunk) => return Ok(Vec::from(chunk)),
             None => return Ok(Vec::new()),
         }
     }
@@ -1377,7 +2158,7 @@ async fn read_first_chunk(
 ))]
 async fn open_stream_once(
     url: &str,
-    req_range: Option<&UpstreamRange>,
+    req_range: Option<&StreamRange>,
     head: bool,
     attempt: u32,
     public_dns: bool,
@@ -1475,7 +2256,7 @@ async fn open_stream_once(
             {
                 return Ok(StreamOpenOutcome::FallbackToBuffered);
             }
-            return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+            return Ok(StreamOpenOutcome::Stream(Box::new(StreamedSegment {
                 status: StatusCode::OK,
                 mime: infer_mime(url, ctype.as_deref()),
                 content_length: header_content_length(&resp),
@@ -1485,7 +2266,7 @@ async fn open_stream_once(
                 upstream: None,
                 resource: None,
                 started: None,
-            }));
+            })));
         }
         if matches!(status, 400 | 403 | 405 | 501) {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
@@ -1498,7 +2279,7 @@ async fn open_stream_once(
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok()),
         );
-        return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+        return Ok(StreamOpenOutcome::Stream(Box::new(StreamedSegment {
             status: StatusCode::RANGE_NOT_SATISFIABLE,
             mime: "text/plain".into(),
             content_length: Some(0),
@@ -1508,7 +2289,7 @@ async fn open_stream_once(
             upstream: None,
             resource: None,
             started: None,
-        }));
+        })));
     }
 
     if status == 206 {
@@ -1523,9 +2304,10 @@ async fn open_stream_once(
         else {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         };
-        let Some(expected_len) = parse_content_range_len(&content_range) else {
+        let Some(parsed) = parse_content_range(&content_range) else {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         };
+        let expected_len = parsed.len;
         let first_chunk = read_first_chunk(&mut resp, deadline).await?;
         if req_range.is_some_and(|r| r.starts_at_zero)
             && (looks_like_playlist_prefix(&first_chunk)
@@ -1537,7 +2319,7 @@ async fn open_stream_once(
             return Err(RangeError::Retryable("upstream range response exceeded content-range".into()));
         }
         crate::media_stats::record_rx(first_chunk.len() as u64);
-        return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+        return Ok(StreamOpenOutcome::Stream(Box::new(StreamedSegment {
             status: StatusCode::PARTIAL_CONTENT,
             mime: infer_mime(url, ctype.as_deref()),
             content_length: Some(expected_len),
@@ -1547,7 +2329,7 @@ async fn open_stream_once(
             upstream: Some(resp),
             resource: None,
             started: None,
-        }));
+        })));
     }
 
     if status == 200 {
@@ -1566,7 +2348,7 @@ async fn open_stream_once(
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
         crate::media_stats::record_rx(first_chunk.len() as u64);
-        return Ok(StreamOpenOutcome::Stream(StreamedSegment {
+        return Ok(StreamOpenOutcome::Stream(Box::new(StreamedSegment {
             status: StatusCode::OK,
             mime: infer_mime(url, ctype.as_deref()),
             content_length,
@@ -1576,7 +2358,7 @@ async fn open_stream_once(
             upstream: Some(resp),
             resource: None,
             started: None,
-        }));
+        })));
     }
 
     let msg = format!("HTTP {}", resp.status());
@@ -1601,17 +2383,56 @@ pub(crate) async fn open_stream_segment(
     range: Option<&str>,
     head: bool,
 ) -> StreamDecision {
-    let target = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("u="))
+    let (mut raw_u, mut preheat) = (None, false);
+    for kv in query.split('&') {
+        if raw_u.is_none() {
+            if let Some(u) = kv.strip_prefix("u=") {
+                raw_u = Some(u);
+                continue;
+            }
+        }
+        if kv == "preheat=1" {
+            preheat = true;
+        }
+    }
+    let target = raw_u
         .map(|raw| percent_encoding::percent_decode_str(raw).decode_utf8_lossy().into_owned())
         .unwrap_or_default();
-    if target.is_empty() || query.split('&').any(|kv| kv == "preheat=1") {
+    if target.is_empty() || preheat {
         return StreamDecision::FallbackToBuffered;
     }
     let unwrap_active = crate::source::active_hls_unwrap().is_some();
-    if get_cached_segment(&target).is_some()
-        || looks_like_playlist_url(&target)
+    if let Some((ctype, bytes)) = get_cached_segment(&target) {
+        let is_playlist = is_playlist_mime(Some(&ctype))
+            || bytes.starts_with(b"#EXTM3U")
+            || bytes.starts_with(b"\xef\xbb\xbf#EXTM3U");
+        if is_playlist {
+            return StreamDecision::FallbackToBuffered;
+        }
+        crate::media_prefetch::on_segment_access(&target);
+        let resp = serve_cached_body(&ctype, bytes, range, PROXIED_MEDIA_CACHE_CONTROL);
+        if crate::playback_log::enabled() {
+            let res_id = crate::playback_log::resource_id(&target);
+            crate::playback_log::record(
+                "proxy.begin",
+                json!({"route": "segment_or_key", "resource": res_id}),
+            );
+            crate::playback_log::record(
+                "proxy.end",
+                json!({
+                    "route": "segment_or_key",
+                    "resource": res_id,
+                    "status": resp.status().as_u16(),
+                    "bytes": resp.body().len(),
+                    "content_type": resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+                    "content_range": resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()),
+                    "elapsed_ms": 0u64,
+                }),
+            );
+        }
+        return StreamDecision::Buffered(resp);
+    }
+    if looks_like_playlist_url(&target)
         || crate::media_prefetch::is_tracked_segment(&target)
         || (unwrap_active && looks_like_png_url(&target))
     {
@@ -1661,7 +2482,7 @@ pub(crate) async fn open_stream_segment(
                 }
                 seg.resource = resource;
                 seg.started = started;
-                return StreamDecision::Stream(seg);
+                return StreamDecision::Stream(*seg);
             }
             Ok(StreamOpenOutcome::FallbackToBuffered) => {
                 if using_public_dns {
@@ -1778,6 +2599,47 @@ fn record_stream_end(segment: &StreamedSegment, bytes: u64) {
     }
 }
 
+/// Write HTTP headers and an initial body slice in a single scatter-gather
+/// `writev` syscall without copying either buffer, avoiding split TCP segments
+/// on `TCP_NODELAY` loopback sockets.
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+pub(crate) async fn write_all_vectored(
+    stream: &mut tokio::net::TcpStream,
+    mut head: &[u8],
+    mut body: &[u8],
+) -> std::io::Result<()> {
+    use std::io::IoSlice;
+    use tokio::io::AsyncWriteExt as _;
+
+    while !head.is_empty() {
+        if body.is_empty() {
+            return stream.write_all(head).await;
+        }
+        let slices = [IoSlice::new(head), IoSlice::new(body)];
+        let n = stream.write_vectored(&slices).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write whole buffer",
+            ));
+        }
+        if n >= head.len() {
+            body = &body[n - head.len()..];
+            head = &[];
+        } else {
+            head = &head[n..];
+        }
+    }
+    if !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    Ok(())
+}
+
 /// Write an HTTP/1.1 response header block and stream body chunks directly to a loopback
 /// `TcpStream`. Returns `Ok(true)` only when the stream completed with exact framing and
 /// the connection may safely stay open for HTTP/1.1 keep-alive.
@@ -1795,8 +2657,57 @@ pub(crate) async fn pump_stream_segment(
 ) -> std::io::Result<bool> {
     use tokio::io::AsyncWriteExt as _;
 
-    match tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(head_bytes)).await {
-        Ok(Ok(())) => {}
+    let no_body = head
+        || segment.status == StatusCode::NO_CONTENT
+        || segment.status == StatusCode::RANGE_NOT_SATISFIABLE;
+    let expected = segment.content_length;
+    let mut truncated = false;
+    let mut errored = false;
+
+    if no_body {
+        match tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(head_bytes)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) if is_client_disconnect(&err) => {
+                record_stream_end(&segment, 0);
+                return Ok(false);
+            }
+            Ok(Err(err)) => {
+                record_stream_end(&segment, 0);
+                return Err(err);
+            }
+            Err(_) => {
+                record_stream_end(&segment, 0);
+                let _ = stream.shutdown().await;
+                return Ok(false);
+            }
+        }
+        record_stream_end(&segment, 0);
+        if keep_alive {
+            stream.flush().await?;
+            return Ok(true);
+        }
+        let _ = stream.shutdown().await;
+        return Ok(false);
+    }
+
+    let first_slice = if !segment.first_chunk.is_empty() {
+        let mut slice = segment.first_chunk.as_slice();
+        if let Some(limit) = expected.filter(|&limit| slice.len() as u64 > limit) {
+            slice = &slice[..limit as usize];
+            truncated = true;
+        }
+        slice
+    } else {
+        &[]
+    };
+
+    let mut written: u64 = match tokio::time::timeout(
+        STREAM_WRITE_TIMEOUT,
+        write_all_vectored(stream, head_bytes, first_slice),
+    )
+    .await
+    {
+        Ok(Ok(())) => first_slice.len() as u64,
         Ok(Err(err)) if is_client_disconnect(&err) => {
             record_stream_end(&segment, 0);
             return Ok(false);
@@ -1810,49 +2721,7 @@ pub(crate) async fn pump_stream_segment(
             let _ = stream.shutdown().await;
             return Ok(false);
         }
-    }
-
-    let no_body = head
-        || segment.status == StatusCode::NO_CONTENT
-        || segment.status == StatusCode::RANGE_NOT_SATISFIABLE;
-    if no_body {
-        record_stream_end(&segment, 0);
-        if keep_alive {
-            stream.flush().await?;
-            return Ok(true);
-        }
-        let _ = stream.shutdown().await;
-        return Ok(false);
-    }
-
-    let expected = segment.content_length;
-    let mut written: u64 = 0;
-    let mut truncated = false;
-    let mut errored = false;
-
-    if !segment.first_chunk.is_empty() {
-        let mut slice = segment.first_chunk.as_slice();
-        if let Some(limit) = expected.filter(|&limit| slice.len() as u64 > limit) {
-            slice = &slice[..limit as usize];
-            truncated = true;
-        }
-        match tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(slice)).await {
-            Ok(Ok(())) => written = written.saturating_add(slice.len() as u64),
-            Ok(Err(err)) if is_client_disconnect(&err) => {
-                record_stream_end(&segment, written);
-                return Ok(false);
-            }
-            Ok(Err(err)) => {
-                record_stream_end(&segment, written);
-                return Err(err);
-            }
-            Err(_) => {
-                record_stream_end(&segment, written);
-                let _ = stream.shutdown().await;
-                return Ok(false);
-            }
-        }
-    }
+    };
 
     if let Some(mut upstream) = (!truncated && expected.is_none_or(|limit| written < limit))
         .then(|| segment.upstream.take())
