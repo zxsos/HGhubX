@@ -251,6 +251,9 @@ class SourceBrowserActivity : AppCompatActivity() {
       }
     }
     webView = wv
+    try {
+      wv.resumeTimers()
+    } catch (_: Throwable) {}
     CookieManager.getInstance().apply {
       setAcceptCookie(true)
       setAcceptThirdPartyCookies(wv, true)
@@ -385,6 +388,28 @@ class SourceBrowserActivity : AppCompatActivity() {
       } catch (_: Throwable) {}
       try {
         wv.destroy()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  override fun onPause() {
+    super.onPause()
+    val wv = webView
+    if (wv != null && !cleanedUp) {
+      try {
+        wv.onPause()
+        wv.pauseTimers()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    val wv = webView
+    if (wv != null && !cleanedUp) {
+      try {
+        wv.resumeTimers()
+        wv.onResume()
       } catch (_: Throwable) {}
     }
   }

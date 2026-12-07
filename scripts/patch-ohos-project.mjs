@@ -1147,7 +1147,7 @@ const MEDIA_PLUGIN_ETS = `import {
 } from '@ohos-rs/ability';
 import Want from '@ohos.app.ability.Want';
 import common from '@ohos.app.ability.common';
-import { wantAgent, WantAgent } from '@kit.AbilityKit';
+import { ApplicationStateChangeCallback, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { image } from '@kit.ImageKit';
@@ -1224,6 +1224,10 @@ export class MediaBridgePlugin extends AsyncPluginBase {
   private seekBound: boolean = false;
   private bgRunning: boolean = false;
   private bgStopTimer: number | undefined = undefined;
+  private inBackground: boolean = false;
+  private appStateCallback: ApplicationStateChangeCallback | null = null;
+  private registeredAppContext: common.ApplicationContext | null = null;
+  private lastAbilityContext: common.UIAbilityContext | null = null;
   private lastBackgroundPlay: boolean = false;
   private lastPlaying: boolean = false;
   private assetSeq: number = 0;
@@ -1302,6 +1306,62 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     if (this.bgStopTimer !== undefined) {
       clearTimeout(this.bgStopTimer);
       this.bgStopTimer = undefined;
+    }
+  }
+
+  private ensureAppStateListener(abilityContext: common.UIAbilityContext): void {
+    this.lastAbilityContext = abilityContext;
+    if (this.appStateCallback !== null) {
+      return;
+    }
+    try {
+      const appCtx: common.ApplicationContext = abilityContext.getApplicationContext();
+      const cb: ApplicationStateChangeCallback = {
+        onApplicationForeground: (): void => {
+          this.inBackground = false;
+          this.clearBgStopTimer();
+          const ctx: common.UIAbilityContext | null = this.lastAbilityContext;
+          if (!this.disposed && this.bgRunning && ctx !== null) {
+            void this.enqueue(async (): Promise<void> => {
+              if (!this.disposed && !this.inBackground) {
+                await this.stopBackgroundTask(ctx);
+              }
+            });
+          }
+        },
+        onApplicationBackground: (): void => {
+          this.inBackground = true;
+          const ctx: common.UIAbilityContext | null = this.lastAbilityContext;
+          if (!this.disposed && this.lastBackgroundPlay && this.lastPlaying && ctx !== null) {
+            void this.enqueue(async (): Promise<void> => {
+              if (!this.disposed && this.inBackground && this.lastBackgroundPlay && this.lastPlaying) {
+                await this.startBackgroundTask(ctx);
+              }
+            });
+          }
+        },
+      };
+      appCtx.on('applicationStateChange', cb);
+      this.appStateCallback = cb;
+      this.registeredAppContext = appCtx;
+    } catch (_err) {
+      // Restricted runtime without applicationStateChange; fall back to direct sync gating.
+      this.appStateCallback = null;
+      this.registeredAppContext = null;
+    }
+  }
+
+  private unregisterAppStateListener(): void {
+    const appCtx: common.ApplicationContext | null = this.registeredAppContext;
+    const cb: ApplicationStateChangeCallback | null = this.appStateCallback;
+    this.registeredAppContext = null;
+    this.appStateCallback = null;
+    if (appCtx !== null && cb !== null) {
+      try {
+        appCtx.off('applicationStateChange', cb);
+      } catch (_err) {
+        // Ignore unregistration failures during teardown.
+      }
     }
   }
 
@@ -1565,6 +1625,20 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     if (this.disposed || token !== this.opToken) {
       return true;
     }
+    this.ensureAppStateListener(abilityContext);
+    const playing: boolean = req.playing === true;
+    const backgroundPlay: boolean = req.backgroundPlay === true;
+    // Do not eagerly create or activate AVSession before playback actually starts.
+    if (this.session === null && !playing) {
+      this.lastBackgroundPlay = backgroundPlay;
+      this.lastPlaying = false;
+      if (backgroundPlay && this.inBackground) {
+        this.scheduleBackgroundStop(abilityContext);
+      } else {
+        await this.stopBackgroundTask(abilityContext);
+      }
+      return true;
+    }
     const session: avSession.AVSession | null = await this.ensureSession(abilityContext);
     if (session === null) {
       return false;
@@ -1659,7 +1733,6 @@ export class MediaBridgePlugin extends AsyncPluginBase {
       durationMs > 0,
     );
 
-    const playing: boolean = req.playing === true;
     const rawPosMs: number = clampNonNegMs(req.positionMs);
     const clampedPosMs: number = durationMs > 0 ? Math.min(durationMs, rawPosMs) : rawPosMs;
     const position: avSession.PlaybackPosition = {
@@ -1679,7 +1752,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
       // Best-effort playback state update.
     }
 
-    if (!this.sessionActivated && !this.disposed && token === this.opToken) {
+    if (playing && !this.sessionActivated && !this.disposed && token === this.opToken) {
       try {
         await session.activate();
         this.sessionActivated = true;
@@ -1688,13 +1761,16 @@ export class MediaBridgePlugin extends AsyncPluginBase {
       }
     }
 
-    const backgroundPlay: boolean = req.backgroundPlay === true;
     this.lastBackgroundPlay = backgroundPlay;
     this.lastPlaying = playing;
 
-    if (backgroundPlay && playing) {
+    // Only hold a continuous AUDIO_PLAYBACK background task when background continuity
+    // is actually needed (or when applicationStateChange listener is unavailable).
+    const needsBackgroundTask: boolean =
+      backgroundPlay && playing && (this.inBackground || this.appStateCallback === null);
+    if (needsBackgroundTask) {
       await this.startBackgroundTask(abilityContext);
-    } else if (backgroundPlay && !playing) {
+    } else if (backgroundPlay && !playing && (this.inBackground || this.appStateCallback === null)) {
       this.scheduleBackgroundStop(abilityContext);
     } else {
       await this.stopBackgroundTask(abilityContext);
@@ -1707,6 +1783,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.disposed = true;
     this.opToken += 1;
     this.clearBgStopTimer();
+    this.unregisterAppStateListener();
     this.pendingArtworkKey = '';
     this.pendingArtworkBase64 = undefined;
   }
@@ -1715,6 +1792,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.disposed = true;
     this.opToken += 1;
     this.clearBgStopTimer();
+    this.unregisterAppStateListener();
     this.pendingArtworkKey = '';
     this.pendingArtworkBase64 = undefined;
     await this.enqueue(async (): Promise<void> => {

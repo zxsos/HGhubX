@@ -452,7 +452,10 @@ class MainActivity : TauriActivity() {
   private var barsStyle = ""
   private var imeBottom = 0
   private var webViewHooked = false
+  private var lastPushedInsetsScript = ""
+  private var lastPushedInsetsWebView: WebView? = null
   @Volatile private var pendingDeepLink: String? = null
+  private var deepLinkGen = 0L
   private var backWebView: WebView? = null
   private var backRequest = 0L
   private var pendingUpdateInstall = false
@@ -460,6 +463,7 @@ class MainActivity : TauriActivity() {
   @Volatile private var orientationToken = 0L
   @Volatile private var portraitWaitPending = false
   private var portraitWaiter: OrientationEventListener? = null
+  private var portraitTimeoutRunnable: Runnable? = null
   @Volatile private var backgroundPlayActive = false
   @Volatile private var inNativePip = false
   private var pipNotifiedActive = false
@@ -544,6 +548,8 @@ class MainActivity : TauriActivity() {
   }
 
   private fun stopPortraitWaiter() {
+    portraitTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    portraitTimeoutRunnable = null
     portraitWaiter?.disable()
     portraitWaiter = null
   }
@@ -824,6 +830,13 @@ class MainActivity : TauriActivity() {
           if (listener.canDetectOrientation()) {
             portraitWaiter = listener
             listener.enable()
+            val timeout = Runnable {
+              if (token == orientationToken && !isFinishing && !isDestroyed) {
+                stopPortraitWaiter()
+              }
+            }
+            portraitTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 8000L)
             window.decorView.postDelayed({
               releaseIfReady()
             }, 450L)
@@ -881,6 +894,15 @@ class MainActivity : TauriActivity() {
     fun clearMediaSession() {
       backgroundPlayActive = false
       MediaPlaybackService.clear(applicationContext)
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        ++bgResumeToken
+        val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
+        if (!backgroundPlayActive && !inPip && !webViewKeptResumedForPip &&
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          try { currentWebView()?.onPause() } catch (_: Throwable) {}
+        }
+      }
     }
 
     @JavascriptInterface
@@ -896,7 +918,7 @@ class MainActivity : TauriActivity() {
           val wv = currentWebView()
           if (backgroundPlayActive) {
             try { wv?.onResume() } catch (_: Throwable) {}
-          } else if (!inPip) {
+          } else if (!inPip && !webViewKeptResumedForPip) {
             try { wv?.onPause() } catch (_: Throwable) {}
           }
         }
@@ -994,6 +1016,8 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     backWebView = webView
+    lastPushedInsetsScript = ""
+    lastPushedInsetsWebView = null
     try {
       webView.addJavascriptInterface(HapticBridge(applicationContext), "__HG_HAPTIC__")
       webView.addJavascriptInterface(CacheBridge(webView), "__HG_CACHE__")
@@ -1016,6 +1040,7 @@ class MainActivity : TauriActivity() {
   private fun captureDeepLink(intent: Intent?) {
     val raw = intent?.dataString ?: return
     if (raw.startsWith("hghubx://", ignoreCase = true)) {
+      ++deepLinkGen
       pendingDeepLink = raw
       findViewById<View>(android.R.id.content)?.let { deliverDeepLink(it) }
     }
@@ -1023,16 +1048,29 @@ class MainActivity : TauriActivity() {
 
   private fun deliverDeepLink(content: View) {
     val link = pendingDeepLink ?: return
-    val wv = findWebView(content) ?: return
+    val wv = currentWebView() ?: findWebView(content) ?: return
+    val gen = deepLinkGen
+    // Clear pendingDeepLink once handed to an attached WebView so subsequent layout/inset
+    // passes never re-trigger JS evaluation bursts.
+    pendingDeepLink = null
     val quoted = JSONObject.quote(link)
-    val js = "(function(){window.__HG_DEEP_LINK__=" + quoted +
-      ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + quoted + "}));})();"
-    wv.evaluateJavascript(js, null)
+    val js = "(function(){if(window.__HG_DEEP_LINK_HANDLED__===" + quoted + ")return true;" +
+      "window.__HG_DEEP_LINK__=" + quoted +
+      ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + quoted + "}));" +
+      "return window.__HG_DEEP_LINK_HANDLED__===" + quoted + ";})();"
+    wv.evaluateJavascript(js) { handled ->
+      if (handled == "true" && deepLinkGen == gen) {
+        ++deepLinkGen
+      }
+    }
     for (delay in longArrayOf(350L, 1200L)) {
       wv.postDelayed({
-        val cur = pendingDeepLink ?: return@postDelayed
-        val q = JSONObject.quote(cur)
-        wv.evaluateJavascript("(function(){if(window.__HG_DEEP_LINK_HANDLED__===" + q + ")return;window.__HG_DEEP_LINK__=" + q + ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + q + "}));})();", null)
+        if (deepLinkGen != gen || isFinishing || isDestroyed) return@postDelayed
+        wv.evaluateJavascript(js) { handled ->
+          if (handled == "true" && deepLinkGen == gen) {
+            ++deepLinkGen
+          }
+        }
       }, delay)
     }
   }
@@ -1069,16 +1107,22 @@ class MainActivity : TauriActivity() {
     DynamicColorBridge.pushToWebView(this, wv)
   }
 
-  private fun pushInsets(content: View) {
+  private fun pushInsets(content: View, force: Boolean = false) {
     if (barsStyle.isEmpty()) return
-    val wv = findWebView(content) ?: return
+    val wv = currentWebView() ?: findWebView(content) ?: return
     val keyboard = keyboardOverlap(wv)
     val keyboardStyle = if (keyboard > 0) "s.setProperty('--native-ime-overlap','\${keyboard}px');"
       else "s.removeProperty('--native-ime-overlap');"
     val script = "(function(){var s=document.documentElement&&document.documentElement.style;if(!s)return;" +
       barsStyle + keyboardStyle + "})();"
-    wv.evaluateJavascript(script, null)
-    deliverDeepLink(content)
+    if (force || wv !== lastPushedInsetsWebView || script != lastPushedInsetsScript) {
+      lastPushedInsetsWebView = wv
+      lastPushedInsetsScript = script
+      wv.evaluateJavascript(script, null)
+    }
+    if (pendingDeepLink != null) {
+      deliverDeepLink(content)
+    }
     if (!webViewHooked) {
       webViewHooked = true
       try {
@@ -1090,7 +1134,7 @@ class MainActivity : TauriActivity() {
       } catch (_: Throwable) {}
       for (delay in longArrayOf(150L, 600L, 1500L)) {
         wv.postDelayed({
-          pushInsets(content)
+          pushInsets(content, force = true)
           pushDynamicColor(content)
         }, delay)
       }
@@ -1203,8 +1247,11 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     ++orientationToken
     ++bgResumeToken
+    ++deepLinkGen
     portraitWaitPending = false
     stopPortraitWaiter()
+    lastPushedInsetsScript = ""
+    lastPushedInsetsWebView = null
     backgroundPlayActive = false
     inNativePip = false
     pipNotifiedActive = false
@@ -1348,6 +1395,7 @@ class MainActivity : TauriActivity() {
     "b892008726688bc85f7ff95deffbff9374cb15f61dcd6e60ee1b3c0c8181416e",
     "a59e0a93d10119357e2da4c9ce0db403830feab4a1547ab26b22828124493221",
     "8338da44e902d394776f29b5d5c47a2f6bd003baa33c70d11411c6556c4e4148",
+    "011c301be7c78470d05e65c2c1574eb486bccced975e6acdf008b075f5f607b7",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

@@ -110,6 +110,10 @@ const ARTWORK_IOS_FALLBACK_QUALITY = 0.55;
 const ARTWORK_IOS_MAX_BASE64_CHARS = 48_000;
 const ARTWORK_CACHE_MAX = 16;
 const POSITION_SYNC_INTERVAL_MS = 1500;
+const POSITION_DRIFT_RESYNC_SECS = 1.5;
+const VOLUME_MUTE_EPSILON = 0.001;
+const VOLUME_DEBOUNCE_MS = 120;
+const BG_PAUSE_GRACE_MS = 4500;
 const IOS_RECENT_PLAYING_WINDOW_MS = 2000;
 const IOS_UNMUTE_SYNC_TIMEOUT_MS = 150;
 const DEFAULT_SEEK_STEP_SECS = 10;
@@ -137,6 +141,7 @@ let artworkKeySeq = 0;
 let activeOwner: OwnerState | null = null;
 let lastWebMetaDigest = "";
 let lastWebHandlersDigest = "";
+let lastWebPlaybackState: MediaSessionPlaybackState | "" = "";
 let lastWebPositionHadDur = false;
 let lastNativeArtworkKey = "";
 let lastNativeBgActive: boolean | null = null;
@@ -151,11 +156,28 @@ let lastHarmonySyncAtMs = 0;
 let lastHarmonySyncPlaying = false;
 let lastHarmonySyncRate = 1;
 let lastPositionSyncAt = 0;
+let lastPublishedStateDigest = "";
+let lastPublishedClock: {
+  playing: boolean;
+  position: number;
+  duration: number;
+  rate: number;
+  at: number;
+} | null = null;
+let lastAndroidFullDigest = "";
+let lastAndroidPlaying: boolean | null = null;
+let lastAndroidSessionSent = false;
 let nativeListenerBound = false;
 let tauriListenerBound = false;
 let nativeIpcRunning = false;
 let pendingNativeIpcOp: NativeIpcOp | null = null;
 let pendingNativeArtwork: { key: string; base64: string } | null = null;
+
+type PublishReason = "state" | "seek" | "position" | "resize";
+
+function isVideoEffectivelyMuted(video: HTMLVideoElement): boolean {
+  return Boolean(video.muted || video.volume <= VOLUME_MUTE_EPSILON);
+}
 
 const artworkCache = new Map<string, CapturedArtwork>();
 const duckedVolumes = new WeakMap<HTMLVideoElement, number>();
@@ -469,7 +491,7 @@ function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
           && video
           && video.paused
           && !video.ended
-          && !(isIos && (video.muted || video.volume === 0))
+          && !(isIos && isVideoEffectivelyMuted(video))
           && isVideoPlayWanted(video)
         ) {
           owner.handlers.onPlay();
@@ -579,66 +601,74 @@ function syncNativeBgActive(active: boolean): void {
   } catch { /* ignore */ }
 }
 
-function syncWebSession(owner: OwnerState, syncPosition: boolean): void {
+function syncWebSession(owner: OwnerState, syncPosition: boolean, positionOnly = false): void {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator) || !navigator.mediaSession) return;
   const ms = navigator.mediaSession;
-  const artKey = owner.artwork?.key ?? "";
-  const metaDigest = `${owner.title}\0${owner.artist}\0${owner.album}\0${artKey}`;
-  if (metaDigest !== lastWebMetaDigest) {
-    lastWebMetaDigest = metaDigest;
-    if (typeof MediaMetadata !== "undefined") {
+  const suppressIosMuted = isIos && owner.muted;
+  if (!positionOnly) {
+    const artKey = owner.artwork?.key ?? "";
+    const metaDigest = `${owner.title}\0${owner.artist}\0${owner.album}\0${artKey}`;
+    if (metaDigest !== lastWebMetaDigest) {
+      lastWebMetaDigest = metaDigest;
+      if (typeof MediaMetadata !== "undefined") {
+        try {
+          ms.metadata = new MediaMetadata({
+            title: owner.title,
+            artist: owner.artist,
+            album: owner.album,
+            artwork: owner.artwork
+              ? [{ src: owner.artwork.dataUrl, sizes: `${owner.artwork.width}x${owner.artwork.height}`, type: "image/jpeg" }]
+              : [],
+          });
+        } catch { /* ignore */ }
+      }
+    }
+    syncIosWebAudioSession(owner.muted);
+    const targetPlaybackState: MediaSessionPlaybackState = suppressIosMuted
+      ? "none"
+      : (owner.playing ? "playing" : "paused");
+    if (targetPlaybackState !== lastWebPlaybackState) {
+      lastWebPlaybackState = targetPlaybackState;
       try {
-        ms.metadata = new MediaMetadata({
-          title: owner.title,
-          artist: owner.artist,
-          album: owner.album,
-          artwork: owner.artwork
-            ? [{ src: owner.artwork.dataUrl, sizes: `${owner.artwork.width}x${owner.artwork.height}`, type: "image/jpeg" }]
-            : [],
-        });
+        ms.playbackState = targetPlaybackState;
       } catch { /* ignore */ }
     }
-  }
-  const suppressIosMuted = isIos && owner.muted;
-  syncIosWebAudioSession(owner.muted);
-  try {
-    ms.playbackState = suppressIosMuted ? "none" : (owner.playing ? "playing" : "paused");
-  } catch { /* ignore */ }
 
-  const handlersDigest = `${owner.canPrev ? 1 : 0}:${owner.canNext ? 1 : 0}`;
-  if (handlersDigest !== lastWebHandlersDigest) {
-    lastWebHandlersDigest = handlersDigest;
-    setWebActionHandler("play", () => activeOwner?.handlers.onPlay());
-    setWebActionHandler("pause", () => activeOwner?.handlers.onPause());
-    setWebActionHandler("previoustrack", owner.canPrev ? () => {
-      if (activeOwner?.canPrev) activeOwner.handlers.onPrev?.();
-    } : null);
-    setWebActionHandler("nexttrack", owner.canNext ? () => {
-      if (activeOwner?.canNext) activeOwner.handlers.onNext?.();
-    } : null);
-    setWebActionHandler("seekbackward", (details) => {
-      if (!activeOwner) return;
-      const offset = typeof details?.seekOffset === "number" && Number.isFinite(details.seekOffset) && details.seekOffset > 0
-        ? details.seekOffset
-        : DEFAULT_SEEK_STEP_SECS;
-      handleOwnerSeekBy(activeOwner, -offset);
-    });
-    setWebActionHandler("seekforward", (details) => {
-      if (!activeOwner) return;
-      const offset = typeof details?.seekOffset === "number" && Number.isFinite(details.seekOffset) && details.seekOffset > 0
-        ? details.seekOffset
-        : DEFAULT_SEEK_STEP_SECS;
-      handleOwnerSeekBy(activeOwner, offset);
-    });
-    setWebActionHandler("seekto", (details) => {
-      if (!activeOwner || typeof details?.seekTime !== "number" || !Number.isFinite(details.seekTime)) return;
-      const dur = safeDuration(activeOwner.handlers.getVideo()?.duration ?? activeOwner.duration);
-      const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, details.seekTime)) : Math.max(0, details.seekTime);
-      activeOwner.handlers.onSeekTo(target);
-    });
-    setWebActionHandler("stop", () => {
-      if (activeOwner) handleOwnerStop(activeOwner);
-    });
+    const handlersDigest = `${owner.canPrev ? 1 : 0}:${owner.canNext ? 1 : 0}`;
+    if (handlersDigest !== lastWebHandlersDigest) {
+      lastWebHandlersDigest = handlersDigest;
+      setWebActionHandler("play", () => activeOwner?.handlers.onPlay());
+      setWebActionHandler("pause", () => activeOwner?.handlers.onPause());
+      setWebActionHandler("previoustrack", owner.canPrev ? () => {
+        if (activeOwner?.canPrev) activeOwner.handlers.onPrev?.();
+      } : null);
+      setWebActionHandler("nexttrack", owner.canNext ? () => {
+        if (activeOwner?.canNext) activeOwner.handlers.onNext?.();
+      } : null);
+      setWebActionHandler("seekbackward", (details) => {
+        if (!activeOwner) return;
+        const offset = typeof details?.seekOffset === "number" && Number.isFinite(details.seekOffset) && details.seekOffset > 0
+          ? details.seekOffset
+          : DEFAULT_SEEK_STEP_SECS;
+        handleOwnerSeekBy(activeOwner, -offset);
+      });
+      setWebActionHandler("seekforward", (details) => {
+        if (!activeOwner) return;
+        const offset = typeof details?.seekOffset === "number" && Number.isFinite(details.seekOffset) && details.seekOffset > 0
+          ? details.seekOffset
+          : DEFAULT_SEEK_STEP_SECS;
+        handleOwnerSeekBy(activeOwner, offset);
+      });
+      setWebActionHandler("seekto", (details) => {
+        if (!activeOwner || typeof details?.seekTime !== "number" || !Number.isFinite(details.seekTime)) return;
+        const dur = safeDuration(activeOwner.handlers.getVideo()?.duration ?? activeOwner.duration);
+        const target = dur > 0 ? Math.max(0, Math.min(dur - 0.15, details.seekTime)) : Math.max(0, details.seekTime);
+        activeOwner.handlers.onSeekTo(target);
+      });
+      setWebActionHandler("stop", () => {
+        if (activeOwner) handleOwnerStop(activeOwner);
+      });
+    }
   }
 
   if (syncPosition && typeof ms.setPositionState === "function") {
@@ -724,7 +754,7 @@ export async function prepareIosUnmute(backgroundPlay: boolean): Promise<void> {
   ]);
 }
 
-function syncNativeSession(owner: OwnerState, immediate: boolean): void {
+function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition = false): void {
   if (isIos && hasTauriInvoke()) {
     // iOS Control Center / Lockscreen / Dynamic Island read metadata, artwork, and position
     // from Web navigator.mediaSession; only sync (playing, backgroundPlay, muted) transitions to
@@ -757,62 +787,130 @@ function syncNativeSession(owner: OwnerState, immediate: boolean): void {
   const bridge = getAndroidBridge();
   const video = owner.handlers.getVideo();
   const playWanted = Boolean(video && !video.ended && isVideoPlayWanted(video));
-  const bgActive = owner.backgroundPlay && (owner.playing || owner.bgKeepAlive || playWanted);
+  // Never keep Android WebView resumed in background once playback is paused and not wanted.
+  const bgActive = owner.backgroundPlay && (owner.playing || playWanted);
   syncNativeBgActive(bgActive);
   const hasAndroidBridge = typeof bridge?.updateMediaSession === "function";
   const useHarmonyIpc = !hasAndroidBridge && isHarmony && hasTauriInvoke();
   if (!hasAndroidBridge && !useHarmonyIpc) return;
 
   const artKey = owner.artwork?.key ?? "";
-  const sendArtwork = Boolean(artKey && artKey !== lastNativeArtworkKey && owner.artwork?.base64);
   const dur = safeDuration(owner.duration);
   const pos = safePosition(owner.position, dur);
-  const baseState: NativeMediaSessionState = {
-    title: owner.title,
-    artist: owner.artist,
-    album: owner.album,
-    playing: owner.playing,
-    positionMs: Math.round(pos * 1000),
-    durationMs: Math.round(dur * 1000),
-    playbackRate: safeRate(owner.playbackRate),
-    canPrev: owner.canPrev,
-    canNext: owner.canNext,
-    backgroundPlay: owner.backgroundPlay,
-    artworkKey: artKey,
-  };
-  if (sendArtwork && owner.artwork) {
-    baseState.artworkBase64 = owner.artwork.base64;
-  }
+  const posMs = Math.round(pos * 1000);
+  const durMs = Math.round(dur * 1000);
+  const rate = safeRate(owner.playbackRate);
 
   if (hasAndroidBridge && bridge?.updateMediaSession) {
-    const payload: Record<string, unknown> = {
-      ...baseState,
-      labels: {
-        channel: sanitizeText(tr("feed.playbackControls"), 64),
-        play: sanitizeText(tr("common.play"), 32),
-        pause: sanitizeText(tr("common.pause"), 32),
-        next: sanitizeText(tr("feed.next"), 32),
-        prev: sanitizeText(tr("feed.previous"), 32),
-      },
+    const labels = {
+      channel: sanitizeText(tr("feed.playbackControls"), 64),
+      play: sanitizeText(tr("common.play"), 32),
+      pause: sanitizeText(tr("common.pause"), 32),
+      next: sanitizeText(tr("feed.next"), 32),
+      prev: sanitizeText(tr("feed.previous"), 32),
     };
+    const androidFullDigest = [
+      owner.title,
+      owner.artist,
+      owner.album,
+      owner.playing ? 1 : 0,
+      durMs,
+      rate,
+      owner.canPrev ? 1 : 0,
+      owner.canNext ? 1 : 0,
+      owner.backgroundPlay ? 1 : 0,
+      artKey,
+      labels.channel,
+      labels.play,
+      labels.pause,
+      labels.next,
+      labels.prev,
+    ].join("\0");
+    // Resending artworkBase64 on pause->play ensures a restarted MediaPlaybackService recovers cover art.
+    const resumingFromPause = lastAndroidPlaying === false && owner.playing;
+    const sendArtwork = Boolean(
+      artKey
+      && owner.artwork?.base64
+      && (artKey !== lastNativeArtworkKey || resumingFromPause || !lastAndroidSessionSent),
+    );
+    const canSendPositionOnly = lastAndroidSessionSent
+      && !sendArtwork
+      && owner.playing
+      && lastAndroidPlaying === true
+      && androidFullDigest === lastAndroidFullDigest;
+
+    if (canSendPositionOnly) {
+      try {
+        bridge.updateMediaSession(JSON.stringify({
+          positionOnly: true,
+          playing: true,
+          positionMs: posMs,
+          durationMs: durMs,
+          playbackRate: rate,
+          forcePosition,
+        }));
+      } catch { /* ignore */ }
+      return;
+    }
+
+    const payload: Record<string, unknown> = {
+      title: owner.title,
+      artist: owner.artist,
+      album: owner.album,
+      playing: owner.playing,
+      positionMs: posMs,
+      durationMs: durMs,
+      playbackRate: rate,
+      canPrev: owner.canPrev,
+      canNext: owner.canNext,
+      backgroundPlay: owner.backgroundPlay,
+      artworkKey: artKey,
+      forcePosition,
+      labels,
+    };
+    if (sendArtwork && owner.artwork) {
+      payload.artworkBase64 = owner.artwork.base64;
+    }
     try {
       bridge.updateMediaSession(JSON.stringify(payload));
       lastNativeArtworkKey = artKey;
+      lastAndroidFullDigest = androidFullDigest;
+      lastAndroidPlaying = owner.playing;
+      lastAndroidSessionSent = true;
     } catch { /* ignore */ }
     return;
   }
 
   if (useHarmonyIpc) {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    const posMs = baseState.positionMs;
-    const rate = baseState.playbackRate;
-    const harmonyDigest = `${baseState.title}\0${baseState.artist}\0${baseState.album}\0${baseState.playing ? 1 : 0}\0${baseState.durationMs}\0${rate}\0${baseState.canPrev ? 1 : 0}\0${baseState.canNext ? 1 : 0}\0${baseState.backgroundPlay ? 1 : 0}\0${artKey}`;
+    const harmonyDigest = `${owner.title}\0${owner.artist}\0${owner.album}\0${owner.playing ? 1 : 0}\0${durMs}\0${rate}\0${owner.canPrev ? 1 : 0}\0${owner.canNext ? 1 : 0}\0${owner.backgroundPlay ? 1 : 0}\0${artKey}`;
     const expectedPosMs = lastHarmonySyncPlaying
       ? lastHarmonySyncPosMs + Math.max(0, now - lastHarmonySyncAtMs) * lastHarmonySyncRate
       : lastHarmonySyncPosMs;
     const driftThresholdMs = immediate ? 500 : 2000;
-    const positionDrifted = Math.abs(posMs - expectedPosMs) >= driftThresholdMs;
-    if (harmonyDigest !== lastHarmonySyncDigest || positionDrifted) {
+    const positionDrifted = forcePosition || Math.abs(posMs - expectedPosMs) >= driftThresholdMs;
+    const sendArtwork = Boolean(
+      artKey
+      && owner.artwork?.base64
+      && (artKey !== lastNativeArtworkKey || (!lastHarmonySyncPlaying && owner.playing)),
+    );
+    if (harmonyDigest !== lastHarmonySyncDigest || positionDrifted || sendArtwork) {
+      const baseState: NativeMediaSessionState = {
+        title: owner.title,
+        artist: owner.artist,
+        album: owner.album,
+        playing: owner.playing,
+        positionMs: posMs,
+        durationMs: durMs,
+        playbackRate: rate,
+        canPrev: owner.canPrev,
+        canNext: owner.canNext,
+        backgroundPlay: owner.backgroundPlay,
+        artworkKey: artKey,
+      };
+      if (sendArtwork && owner.artwork) {
+        baseState.artworkBase64 = owner.artwork.base64;
+      }
       lastHarmonySyncDigest = harmonyDigest;
       lastHarmonySyncPosMs = posMs;
       lastHarmonySyncAtMs = now;
@@ -840,14 +938,78 @@ function syncOwnerNativePip(owner: OwnerState): void {
   });
 }
 
-function publishOwner(owner: OwnerState, immediate: boolean): void {
+function computeOwnerStateDigest(owner: OwnerState): string {
+  const video = owner.handlers.getVideo();
+  const playWanted = Boolean(video && !video.ended && isVideoPlayWanted(video));
+  const durTenths = Math.round(safeDuration(owner.duration) * 10);
+  return [
+    owner.ownerId,
+    owner.title,
+    owner.artist,
+    owner.album,
+    owner.playing ? 1 : 0,
+    playWanted ? 1 : 0,
+    owner.muted ? 1 : 0,
+    durTenths,
+    safeRate(owner.playbackRate),
+    owner.canPrev ? 1 : 0,
+    owner.canNext ? 1 : 0,
+    owner.backgroundPlay ? 1 : 0,
+    owner.autoPip ? 1 : 0,
+    owner.bgKeepAlive ? 1 : 0,
+    owner.artwork?.key ?? "",
+  ].join("\0");
+}
+
+function publishOwner(
+  owner: OwnerState,
+  immediate: boolean,
+  reason: PublishReason = immediate ? "state" : "position",
+): void {
   if (activeOwner?.ownerId !== owner.ownerId) return;
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-  if (!immediate && now - lastPositionSyncAt < POSITION_SYNC_INTERVAL_MS) return;
+  const stateDigest = computeOwnerStateDigest(owner);
+  const stateChanged = stateDigest !== lastPublishedStateDigest;
+  const dur = safeDuration(owner.duration);
+  const pos = safePosition(owner.position, dur);
+  const rate = safeRate(owner.playbackRate);
+
+  if (reason === "resize") {
+    syncOwnerNativePip(owner);
+    if (!stateChanged) return;
+  }
+
+  if (!immediate && !stateChanged) {
+    if (now - lastPositionSyncAt < POSITION_SYNC_INTERVAL_MS) return;
+    lastPositionSyncAt = now;
+    if (lastPublishedClock) {
+      const elapsedSecs = Math.max(0, (now - lastPublishedClock.at) / 1000);
+      const expectedPos = lastPublishedClock.playing
+        ? lastPublishedClock.position + elapsedSecs * lastPublishedClock.rate
+        : lastPublishedClock.position;
+      if (Math.abs(pos - expectedPos) < POSITION_DRIFT_RESYNC_SECS) {
+        return;
+      }
+    }
+  } else if (immediate && !stateChanged && reason === "state" && lastPublishedClock) {
+    const elapsedSecs = Math.max(0, (now - lastPublishedClock.at) / 1000);
+    const expectedPos = lastPublishedClock.playing
+      ? lastPublishedClock.position + elapsedSecs * lastPublishedClock.rate
+      : lastPublishedClock.position;
+    if (Math.abs(pos - expectedPos) < POSITION_DRIFT_RESYNC_SECS) {
+      return;
+    }
+  }
+
+  const positionOnly = !stateChanged && (reason === "position" || reason === "seek");
   lastPositionSyncAt = now;
-  syncWebSession(owner, true);
-  syncNativeSession(owner, immediate);
-  syncOwnerNativePip(owner);
+  lastPublishedStateDigest = stateDigest;
+  lastPublishedClock = { playing: owner.playing, position: pos, duration: dur, rate, at: now };
+  syncWebSession(owner, true, positionOnly);
+  syncNativeSession(owner, immediate, reason === "seek");
+  if (!positionOnly) {
+    syncOwnerNativePip(owner);
+  }
 }
 
 function releaseMediaSession(ownerId: number): void {
@@ -856,9 +1018,15 @@ function releaseMediaSession(ownerId: number): void {
   activeOwner = null;
   lastWebMetaDigest = "";
   lastWebHandlersDigest = "";
+  lastWebPlaybackState = "";
   lastWebPositionHadDur = false;
   lastNativeArtworkKey = "";
   lastPositionSyncAt = 0;
+  lastPublishedStateDigest = "";
+  lastPublishedClock = null;
+  lastAndroidFullDigest = "";
+  lastAndroidPlaying = null;
+  lastAndroidSessionSent = false;
 
   if (typeof navigator !== "undefined" && "mediaSession" in navigator && navigator.mediaSession) {
     const ms = navigator.mediaSession;
@@ -938,6 +1106,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const [nativePip, setNativePip] = useState(isNativePipActive);
   const [bgKeepAlive, setBgKeepAlive] = useState(false);
   const bgKeepAliveRef = useRef(false);
+  const bgPauseTimerRef = useRef<number | null>(null);
   const stoppedHiddenRef = useRef(false);
   const recentPlayingAtRef = useRef(0);
   const artworkRef = useRef<{
@@ -969,6 +1138,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       || state.posterPending
       || state.frameBlocked
       || state.frameAttempts >= FRAME_ARTWORK_MAX_ATTEMPTS
+      || (typeof document !== "undefined" && document.hidden)
       || !video
       || video.readyState < 2
       || video.videoWidth <= 0
@@ -996,6 +1166,30 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
 
   const latest = useRef(options);
   latest.current = options;
+
+  const clearBgPauseTimer = () => {
+    if (bgPauseTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(bgPauseTimerRef.current);
+      bgPauseTimerRef.current = null;
+    }
+  };
+
+  const isInAnyPip = (video: HTMLVideoElement | null): boolean => (
+    (!!video && typeof document !== "undefined" && document.pictureInPictureElement === video)
+    || (isNativePipActive() && latest.current.active)
+  );
+
+  const releaseBackgroundKeepAlive = () => {
+    clearBgPauseTimer();
+    recentPlayingAtRef.current = 0;
+    stoppedHiddenRef.current = true;
+    bgKeepAliveRef.current = false;
+    if (activeOwner?.ownerId === ownerId) {
+      activeOwner.bgKeepAlive = false;
+    }
+    setBgKeepAlive(false);
+    releaseMediaSession(ownerId);
+  };
 
   // Keep MediaSession ownership aligned across native Android PiP enter/exit/dismiss transitions.
   useEffect(() => subscribeNativePip(({ active: pipActive, dismissed }) => {
@@ -1033,7 +1227,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
           && recentPlayingAtRef.current > 0
           && now - recentPlayingAtRef.current <= IOS_RECENT_PLAYING_WINDOW_MS;
         const isPlaying = Boolean(cur.playing || (video && !video.paused && !video.ended) || recentSystemPause);
-        const isMuted = video ? Boolean(video.muted || video.volume === 0) : Boolean(cur.muted);
+        const isMuted = video ? isVideoEffectivelyMuted(video) : Boolean(cur.muted);
         const keep = cur.active && (inPip || (cur.backgroundPlay && isPlaying && !(isIos && isMuted)));
         bgKeepAliveRef.current = keep && cur.backgroundPlay;
         if (activeOwner?.ownerId === ownerId) {
@@ -1043,9 +1237,13 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
           syncNativeBgActive(true);
         }
         setBgKeepAlive(bgKeepAliveRef.current);
-        if (!keep) releaseMediaSession(ownerId);
+        if (!keep) {
+          clearBgPauseTimer();
+          releaseMediaSession(ownerId);
+        }
         setDocHidden(true);
       } else {
+        clearBgPauseTimer();
         bgKeepAliveRef.current = false;
         stoppedHiddenRef.current = false;
         if (activeOwner?.ownerId === ownerId) {
@@ -1076,8 +1274,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const pos = safePosition(video?.currentTime ?? 0, dur);
     const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
     const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
-    const rawMuted = video ? Boolean(video.muted || video.volume === 0) : Boolean(cur.muted);
-    const isMuted = isIos && iosPendingUnmute && !cur.muted && (!video || video.volume > 0) ? false : rawMuted;
+    const rawMuted = video ? isVideoEffectivelyMuted(video) : Boolean(cur.muted);
+    const isMuted = isIos && iosPendingUnmute && !cur.muted && (!video || video.volume > VOLUME_MUTE_EPSILON) ? false : rawMuted;
     if (isPlaying) {
       recentPlayingAtRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
     } else if (!video || video.ended || !isVideoPlayWanted(video)) {
@@ -1105,12 +1303,16 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         onPause: () => {
           recentPlayingAtRef.current = 0;
           latest.current.onPause();
+          if (typeof document !== "undefined" && document.hidden && !isInAnyPip(latest.current.getVideo())) {
+            releaseBackgroundKeepAlive();
+          }
         },
         onToggle: latest.current.onToggle ? () => latest.current.onToggle?.() : undefined,
         onPrev: latest.current.onPrev ? () => latest.current.onPrev?.() : undefined,
         onNext: latest.current.onNext ? () => latest.current.onNext?.() : undefined,
         onSeekTo: (seconds: number) => latest.current.onSeekTo(seconds),
         onStop: () => {
+          clearBgPauseTimer();
           recentPlayingAtRef.current = 0;
           if (typeof document !== "undefined" && document.hidden) {
             stoppedHiddenRef.current = true;
@@ -1136,16 +1338,24 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       restoreDuckedVolume(prevOwner.handlers.getVideo());
       lastWebMetaDigest = "";
       lastWebHandlersDigest = "";
+      lastWebPlaybackState = "";
       lastWebPositionHadDur = false;
       lastNativeArtworkKey = "";
+      lastPublishedStateDigest = "";
+      lastPublishedClock = null;
+      lastAndroidFullDigest = "";
+      lastAndroidPlaying = null;
+      lastAndroidSessionSent = false;
       lastHarmonySyncDigest = "";
       lastHarmonySyncPosMs = 0;
       lastHarmonySyncAtMs = 0;
       lastHarmonySyncPlaying = false;
       lastHarmonySyncRate = 1;
     }
+    // Locale change updates notification action labels even if owner fields are unchanged.
+    lastPublishedStateDigest = "";
     activeOwner = state;
-    publishOwner(state, true);
+    publishOwner(state, true, "state");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     ownerId,
@@ -1255,7 +1465,18 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const video = options.getVideo();
     if (!video) return undefined;
 
-    const sync = (immediate: boolean) => {
+    let lastObservedMuted = isVideoEffectivelyMuted(video);
+    let lastRawMutedProp = Boolean(video.muted);
+    let volumeDebounceTimer: number | null = null;
+
+    const clearVolumeDebounce = () => {
+      if (volumeDebounceTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(volumeDebounceTimer);
+        volumeDebounceTimer = null;
+      }
+    };
+
+    const sync = (immediate: boolean, reason: PublishReason) => {
       if (activeOwner?.ownerId !== ownerId) return;
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       if (!immediate && now - lastPositionSyncAt < POSITION_SYNC_INTERVAL_MS) {
@@ -1266,45 +1487,99 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         }
         return;
       }
-      tryCaptureVideoFrame(video, latest.current.mediaKey);
+      if (reason !== "resize") {
+        tryCaptureVideoFrame(video, latest.current.mediaKey);
+      }
       const next = buildOwnerState();
+      const hiddenNow = typeof document !== "undefined" && document.hidden;
+      if (hiddenNow && bgKeepAliveRef.current && !isInAnyPip(video)) {
+        if (next.playing) {
+          clearBgPauseTimer();
+        } else if (!isVideoPlayWanted(video)) {
+          releaseBackgroundKeepAlive();
+          return;
+        } else if (bgPauseTimerRef.current === null && typeof window !== "undefined") {
+          bgPauseTimerRef.current = window.setTimeout(() => {
+            bgPauseTimerRef.current = null;
+            if (typeof document === "undefined" || !document.hidden) return;
+            const curVideo = latest.current.getVideo();
+            if (isInAnyPip(curVideo)) return;
+            const stillPlaying = curVideo ? (!curVideo.paused && !curVideo.ended) : Boolean(latest.current.playing);
+            if (!stillPlaying && bgKeepAliveRef.current) {
+              releaseBackgroundKeepAlive();
+            }
+          }, BG_PAUSE_GRACE_MS);
+        }
+      } else {
+        clearBgPauseTimer();
+      }
       activeOwner = next;
-      publishOwner(next, immediate);
+      publishOwner(next, immediate, reason);
     };
 
-    const onImmediate = () => sync(true);
-    const onTimeUpdate = () => sync(false);
+    const onStateImmediate = () => sync(true, "state");
+    const onSeeked = () => sync(true, "seek");
+    const onResize = () => sync(true, "resize");
+    const onTimeUpdate = () => sync(false, "position");
+    const onVolumeChange = () => {
+      const nextRawMutedProp = Boolean(video.muted);
+      const nextMuted = isVideoEffectivelyMuted(video);
+      const mutedPropFlipped = nextRawMutedProp !== lastRawMutedProp;
+      lastRawMutedProp = nextRawMutedProp;
+      if (nextMuted === lastObservedMuted) return;
+      if (mutedPropFlipped) {
+        clearVolumeDebounce();
+        lastObservedMuted = nextMuted;
+        sync(true, "state");
+        return;
+      }
+      if (typeof window === "undefined") {
+        lastObservedMuted = nextMuted;
+        sync(true, "state");
+        return;
+      }
+      clearVolumeDebounce();
+      volumeDebounceTimer = window.setTimeout(() => {
+        volumeDebounceTimer = null;
+        const settledMuted = isVideoEffectivelyMuted(video);
+        if (settledMuted === lastObservedMuted) return;
+        lastObservedMuted = settledMuted;
+        sync(true, "state");
+      }, VOLUME_DEBOUNCE_MS);
+    };
     const onPipLeave = () => {
       if (typeof document !== "undefined" && document.hidden && !latest.current.backgroundPlay) {
         releaseMediaSession(ownerId);
       }
     };
 
-    video.addEventListener("play", onImmediate);
-    video.addEventListener("playing", onImmediate);
-    video.addEventListener("pause", onImmediate);
-    video.addEventListener("ended", onImmediate);
-    video.addEventListener("seeked", onImmediate);
-    video.addEventListener("ratechange", onImmediate);
-    video.addEventListener("volumechange", onImmediate);
-    video.addEventListener("durationchange", onImmediate);
-    video.addEventListener("loadedmetadata", onImmediate);
-    video.addEventListener("loadeddata", onImmediate);
-    video.addEventListener("resize", onImmediate);
+    video.addEventListener("play", onStateImmediate);
+    video.addEventListener("playing", onStateImmediate);
+    video.addEventListener("pause", onStateImmediate);
+    video.addEventListener("ended", onStateImmediate);
+    video.addEventListener("seeked", onSeeked);
+    video.addEventListener("ratechange", onStateImmediate);
+    video.addEventListener("volumechange", onVolumeChange);
+    video.addEventListener("durationchange", onStateImmediate);
+    video.addEventListener("loadedmetadata", onStateImmediate);
+    video.addEventListener("loadeddata", onStateImmediate);
+    video.addEventListener("resize", onResize);
     video.addEventListener("timeupdate", onTimeUpdate);
     video.addEventListener("leavepictureinpicture", onPipLeave);
     return () => {
-      video.removeEventListener("play", onImmediate);
-      video.removeEventListener("playing", onImmediate);
-      video.removeEventListener("pause", onImmediate);
-      video.removeEventListener("ended", onImmediate);
-      video.removeEventListener("seeked", onImmediate);
-      video.removeEventListener("ratechange", onImmediate);
-      video.removeEventListener("volumechange", onImmediate);
-      video.removeEventListener("durationchange", onImmediate);
-      video.removeEventListener("loadedmetadata", onImmediate);
-      video.removeEventListener("loadeddata", onImmediate);
-      video.removeEventListener("resize", onImmediate);
+      clearVolumeDebounce();
+      clearBgPauseTimer();
+      video.removeEventListener("play", onStateImmediate);
+      video.removeEventListener("playing", onStateImmediate);
+      video.removeEventListener("pause", onStateImmediate);
+      video.removeEventListener("ended", onStateImmediate);
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("ratechange", onStateImmediate);
+      video.removeEventListener("volumechange", onVolumeChange);
+      video.removeEventListener("durationchange", onStateImmediate);
+      video.removeEventListener("loadedmetadata", onStateImmediate);
+      video.removeEventListener("loadeddata", onStateImmediate);
+      video.removeEventListener("resize", onResize);
       video.removeEventListener("timeupdate", onTimeUpdate);
       video.removeEventListener("leavepictureinpicture", onPipLeave);
     };
@@ -1312,5 +1587,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   }, [ownerId, sessionEnabled, options.mediaKey, videoEl]);
 
   // Always release ownership cleanly on unmount.
-  useEffect(() => () => releaseMediaSession(ownerId), [ownerId]);
+  useEffect(() => () => {
+    clearBgPauseTimer();
+    releaseMediaSession(ownerId);
+  }, [ownerId]);
 }

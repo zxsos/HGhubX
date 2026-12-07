@@ -16,6 +16,31 @@ extern "C" {
 }
 
 static FILE_OPEN_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+static LAST_LAYOUT_SNAPSHOT: std::sync::Mutex<Option<IosLayoutSnapshot>> =
+    std::sync::Mutex::new(None);
+static LAST_DUO_JS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IosLayoutSnapshot {
+    view_frame: [u64; 4],
+    view_bounds: [u64; 4],
+    view_safe: [u64; 4],
+    parent_frame: Option<[u64; 4]>,
+    window_bounds: Option<[u64; 4]>,
+    window_safe: Option<[u64; 4]>,
+    scroll_inset: [u64; 4],
+    scroll_adjusted_inset: [u64; 4],
+    scroll_offset: [u64; 2],
+    scroll_behavior: isize,
+}
+
+fn norm_bits(v: f64) -> u64 {
+    if !v.is_finite() || v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
 
 extern "C" fn on_ios_pending_file_urls() {
     if let Some(app) = FILE_OPEN_APP.get() {
@@ -187,6 +212,8 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         let parent = view.superview();
         let window = view.window();
 
+        let mut layout_changed = false;
+
         // 1. Disable UIKit automatic safe-area contentInset adjustment on WKWebView's scrollView.
         // Without this, UIKit applies top+bottom safeAreaInsets (47+34 = 81pt) before
         // `viewport-fit=cover` is committed, shrinking the initial layout viewport height to
@@ -195,6 +222,7 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         if behavior != UIScrollViewContentInsetAdjustmentBehavior::Never {
             behavior = UIScrollViewContentInsetAdjustmentBehavior::Never;
             scroll.setContentInsetAdjustmentBehavior(behavior);
+            layout_changed = true;
         }
         scroll.setAutomaticallyAdjustsScrollIndicatorInsets(false);
 
@@ -211,6 +239,7 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         {
             scroll.setContentInset(zero_insets);
             scroll.setScrollIndicatorInsets(zero_insets);
+            layout_changed = true;
         }
 
         let mut zero_offset = scroll.contentOffset();
@@ -219,6 +248,7 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         let cur_offset = scroll.contentOffset();
         if cur_offset.x != 0.0 || cur_offset.y != 0.0 {
             scroll.setContentOffset(zero_offset);
+            layout_changed = true;
         }
 
         // 2. Sync container and WKWebView frames to UIWindow.bounds(), and nudge WKWebView's frame
@@ -235,6 +265,7 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                         || sf.size.height != target_frame.size.height
                     {
                         sup.setFrame(target_frame);
+                        layout_changed = true;
                     }
                 }
                 let vf = view.frame();
@@ -248,12 +279,16 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                     view.setFrame(nudged);
                     view.layoutIfNeeded();
                     view.setFrame(target_frame);
+                    layout_changed = true;
                 } else if mismatch {
                     view.setFrame(target_frame);
+                    layout_changed = true;
                 }
-                scroll.adjustedContentInsetDidChange();
-                view.setNeedsLayout();
-                view.layoutIfNeeded();
+                if layout_changed {
+                    scroll.adjustedContentInsetDidChange();
+                    view.setNeedsLayout();
+                    view.layoutIfNeeded();
+                }
             }
 
             hghubx_observe_duo_fold(platform.inner(), nudge_frame as std::ffi::c_int);
@@ -300,36 +335,133 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                 finite(safe.right),
                 bar_edge,
             );
-            // Do not call `eval()` synchronously inside `with_webview`: on the main thread
-            // (e.g. `on_page_load`, `sync_ios_layout`), `tauri-runtime-wry` holds the
-            // temporary `MutexGuard` for `self.window_id` across the synchronous
-            // `send_user_message` call, so re-entering `eval()` on the same `Webview`
-            // deadlocks the iOS main thread.
-            tauri::async_runtime::spawn(async move {
-                let _ = eval_wv.eval(&js);
-            });
+            let should_eval_duo = if nudge_frame {
+                if let Ok(mut guard) = LAST_DUO_JS.lock() {
+                    *guard = Some(js.clone());
+                }
+                true
+            } else if let Ok(mut guard) = LAST_DUO_JS.lock() {
+                if guard.as_deref() == Some(js.as_str()) {
+                    false
+                } else {
+                    *guard = Some(js.clone());
+                    true
+                }
+            } else {
+                true
+            };
+            if should_eval_duo {
+                // Do not call `eval()` synchronously inside `with_webview`: on the main thread
+                // (e.g. `on_page_load`, `sync_ios_layout`), `tauri-runtime-wry` holds the
+                // temporary `MutexGuard` for `self.window_id` across the synchronous
+                // `send_user_message` call, so re-entering `eval()` on the same `Webview`
+                // deadlocks the iOS main thread.
+                tauri::async_runtime::spawn(async move {
+                    let _ = eval_wv.eval(&js);
+                });
+            }
         }
 
-        let message = format!(
-            "[ios-layout] webview.frame={:?} webview.bounds={:?} webview.safe={:?} \
-             parent.frame_bounds_safe={:?} window.bounds_safe={:?} \
-             scroll.frame={:?} scroll.bounds={:?} scroll.contentInset={:?} \
-             scroll.adjustedContentInset={:?} scroll.adjustmentBehavior={} scroll.contentOffset={:?}",
-            view.frame(),
-            view.bounds(),
-            view.safeAreaInsets(),
-            parent.as_ref().map(|v| (v.frame(), v.bounds(), v.safeAreaInsets())),
-            window.as_ref().map(|v| (v.bounds(), v.safeAreaInsets())),
-            scroll.frame(),
-            scroll.bounds(),
-            scroll.contentInset(),
-            scroll.adjustedContentInset(),
-            scroll.contentInsetAdjustmentBehavior().0,
-            scroll.contentOffset(),
-        );
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = crate::logging::append_debug(&dir, &message);
-        });
+        let vf = view.frame();
+        let vb = view.bounds();
+        let vs = view.safeAreaInsets();
+        let pf = parent.as_ref().map(|v| v.frame());
+        let wb = window.as_ref().map(|v| v.bounds());
+        let ws = window.as_ref().map(|v| v.safeAreaInsets());
+        let si = scroll.contentInset();
+        let sai = scroll.adjustedContentInset();
+        let so = scroll.contentOffset();
+        let sb = scroll.contentInsetAdjustmentBehavior().0;
+        let snapshot = IosLayoutSnapshot {
+            view_frame: [
+                norm_bits(vf.origin.x),
+                norm_bits(vf.origin.y),
+                norm_bits(vf.size.width),
+                norm_bits(vf.size.height),
+            ],
+            view_bounds: [
+                norm_bits(vb.origin.x),
+                norm_bits(vb.origin.y),
+                norm_bits(vb.size.width),
+                norm_bits(vb.size.height),
+            ],
+            view_safe: [
+                norm_bits(vs.top),
+                norm_bits(vs.left),
+                norm_bits(vs.bottom),
+                norm_bits(vs.right),
+            ],
+            parent_frame: pf.map(|r| {
+                [
+                    norm_bits(r.origin.x),
+                    norm_bits(r.origin.y),
+                    norm_bits(r.size.width),
+                    norm_bits(r.size.height),
+                ]
+            }),
+            window_bounds: wb.map(|r| {
+                [
+                    norm_bits(r.origin.x),
+                    norm_bits(r.origin.y),
+                    norm_bits(r.size.width),
+                    norm_bits(r.size.height),
+                ]
+            }),
+            window_safe: ws.map(|i| {
+                [
+                    norm_bits(i.top),
+                    norm_bits(i.left),
+                    norm_bits(i.bottom),
+                    norm_bits(i.right),
+                ]
+            }),
+            scroll_inset: [
+                norm_bits(si.top),
+                norm_bits(si.left),
+                norm_bits(si.bottom),
+                norm_bits(si.right),
+            ],
+            scroll_adjusted_inset: [
+                norm_bits(sai.top),
+                norm_bits(sai.left),
+                norm_bits(sai.bottom),
+                norm_bits(sai.right),
+            ],
+            scroll_offset: [norm_bits(so.x), norm_bits(so.y)],
+            scroll_behavior: sb,
+        };
+        let snapshot_changed = if let Ok(mut guard) = LAST_LAYOUT_SNAPSHOT.lock() {
+            if *guard == Some(snapshot) {
+                false
+            } else {
+                *guard = Some(snapshot);
+                true
+            }
+        } else {
+            true
+        };
+        if snapshot_changed {
+            let message = format!(
+                "[ios-layout] webview.frame={:?} webview.bounds={:?} webview.safe={:?} \
+                 parent.frame_bounds_safe={:?} window.bounds_safe={:?} \
+                 scroll.frame={:?} scroll.bounds={:?} scroll.contentInset={:?} \
+                 scroll.adjustedContentInset={:?} scroll.adjustmentBehavior={} scroll.contentOffset={:?}",
+                vf,
+                vb,
+                vs,
+                parent.as_ref().map(|v| (v.frame(), v.bounds(), v.safeAreaInsets())),
+                window.as_ref().map(|v| (v.bounds(), v.safeAreaInsets())),
+                scroll.frame(),
+                scroll.bounds(),
+                si,
+                sai,
+                sb,
+                so,
+            );
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = crate::logging::append_debug(&dir, &message);
+            });
+        }
     }) {
         let msg = format!("[ios-layout] capture failed: {error}");
         tauri::async_runtime::spawn_blocking(move || {

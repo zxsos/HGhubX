@@ -26,6 +26,7 @@ import android.os.SystemClock
 import android.util.Base64
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import org.json.JSONObject
 
 /**
@@ -73,7 +74,17 @@ class MediaPlaybackService : Service() {
   private var currentState: MediaSessionState? = null
   private var currentArtworkKey = ""
   private var currentArtworkBitmap: Bitmap? = null
+  private var currentArtworkBitmapVersion = 0
   private var lastChannelName = ""
+  private var lastMetadataDigest = ""
+  private var lastNotificationDigest = ""
+  private var hasAppliedPlaybackState = false
+  private var lastPbState = PlaybackState.STATE_NONE
+  private var lastPbActions = 0L
+  private var lastPbSpeed = 0f
+  private var lastPbPosMs = 0L
+  private var lastPbUpdatedAtElapsed = 0L
+  private var pausedTeardownScheduled = false
 
   private val demoteForegroundRunnable = Runnable {
     if (destroyed) return@Runnable
@@ -81,6 +92,15 @@ class MediaPlaybackService : Service() {
     if (!state.playing && isForeground) {
       stopForegroundCompat(removeNotification = false)
       notifySafely(buildNotification(state))
+    }
+  }
+
+  private val pausedTeardownRunnable = Runnable {
+    pausedTeardownScheduled = false
+    if (destroyed) return@Runnable
+    val state = currentState ?: return@Runnable
+    if (!state.playing) {
+      teardownAndStop()
     }
   }
 
@@ -207,7 +227,7 @@ class MediaPlaybackService : Service() {
       teardownAndStop()
       return START_NOT_STICKY
     }
-    applyState(state, forceForeground = foregroundStart)
+    applyState(state, forceForeground = foregroundStart, forcePosition = true)
     return START_NOT_STICKY
   }
 
@@ -220,6 +240,8 @@ class MediaPlaybackService : Service() {
   override fun onDestroy() {
     destroyed = true
     mainHandler.removeCallbacks(demoteForegroundRunnable)
+    mainHandler.removeCallbacks(pausedTeardownRunnable)
+    pausedTeardownScheduled = false
     synchronized(lock) {
       if (activeService?.get() === this) {
         activeService = null
@@ -244,25 +266,40 @@ class MediaPlaybackService : Service() {
     currentState = null
     currentArtworkKey = ""
     currentArtworkBitmap = null
+    currentArtworkBitmapVersion = 0
+    lastMetadataDigest = ""
+    lastNotificationDigest = ""
+    hasAppliedPlaybackState = false
     super.onDestroy()
   }
 
   private fun ensureForegroundSatisfaction() {
     val state = currentState ?: synchronized(lock) { pendingState }
     val notification = if (state != null) buildNotification(state) else buildFallbackNotification()
+    lastNotificationDigest = ""
     promoteToForeground(notification)
   }
 
-  private fun applyState(state: MediaSessionState, forceForeground: Boolean = false) {
+  private fun applyState(
+    state: MediaSessionState,
+    forceForeground: Boolean = false,
+    forcePosition: Boolean = false,
+  ) {
     if (destroyed) return
     currentState = state
 
     if (state.artworkKey.isEmpty()) {
-      currentArtworkKey = ""
-      currentArtworkBitmap = null
+      if (currentArtworkKey.isNotEmpty() || currentArtworkBitmap != null) {
+        currentArtworkKey = ""
+        currentArtworkBitmap = null
+        currentArtworkBitmapVersion += 1
+      }
     } else if (state.artworkKey != currentArtworkKey) {
       currentArtworkKey = state.artworkKey
-      currentArtworkBitmap = null
+      if (currentArtworkBitmap != null) {
+        currentArtworkBitmap = null
+        currentArtworkBitmapVersion += 1
+      }
       if (state.artworkBase64.isNotEmpty()) {
         val targetKey = state.artworkKey
         val encoded = state.artworkBase64
@@ -275,27 +312,43 @@ class MediaPlaybackService : Service() {
             }
             if (decoded != null) {
               currentArtworkBitmap = decoded
-              refreshSessionAndNotification(forceForeground = false)
+              currentArtworkBitmapVersion += 1
+              refreshSessionAndNotification(forceForeground = false, forcePosition = false)
             }
           }
         }
       }
     }
 
-    refreshSessionAndNotification(forceForeground = forceForeground)
+    refreshSessionAndNotification(forceForeground = forceForeground, forcePosition = forcePosition)
   }
 
-  private fun refreshSessionAndNotification(forceForeground: Boolean) {
+  private fun refreshSessionAndNotification(forceForeground: Boolean, forcePosition: Boolean) {
     val state = currentState ?: return
     val session = mediaSession ?: return
     ensureNotificationChannel(state.channelLabel)
-    updateMediaSessionMetadataAndState(session, state)
-    val notification = buildNotification(state)
+    updateMediaSessionMetadataIfChanged(session, state)
+    updatePlaybackStateIfChanged(session, state, forcePosition)
+
+    val notificationDigest = buildNotificationDigest(state)
+    var notificationChanged = notificationDigest != lastNotificationDigest
 
     if (state.playing || forceForeground) {
       mainHandler.removeCallbacks(demoteForegroundRunnable)
-      if (!promoteToForeground(notification)) {
-        notifySafely(notification)
+      if (pausedTeardownScheduled) {
+        pausedTeardownScheduled = false
+        mainHandler.removeCallbacks(pausedTeardownRunnable)
+      }
+      if (!isForeground || forceForeground) {
+        val notification = buildNotification(state)
+        if (!promoteToForeground(notification)) {
+          notifySafely(notification)
+        }
+        lastNotificationDigest = notificationDigest
+      } else if (notificationChanged) {
+        // Already foreground: update notification in-place without re-invoking startForeground().
+        notifySafely(buildNotification(state))
+        lastNotificationDigest = notificationDigest
       }
     } else {
       if (isForeground) {
@@ -306,13 +359,32 @@ class MediaPlaybackService : Service() {
           mainHandler.postDelayed(demoteForegroundRunnable, FOREGROUND_DEMOTE_GRACE_MS)
         } else {
           stopForegroundCompat(removeNotification = false)
+          notificationChanged = true
         }
       }
-      notifySafely(notification)
+      if (notificationChanged) {
+        notifySafely(buildNotification(state))
+        lastNotificationDigest = notificationDigest
+      }
+      if (!pausedTeardownScheduled) {
+        pausedTeardownScheduled = true
+        mainHandler.removeCallbacks(pausedTeardownRunnable)
+        mainHandler.postDelayed(pausedTeardownRunnable, PAUSED_SESSION_TEARDOWN_MS)
+      }
     }
   }
 
-  private fun updateMediaSessionMetadataAndState(session: MediaSession, state: MediaSessionState) {
+  private fun buildMetadataDigest(state: MediaSessionState): String {
+    return "${state.title}\u0000${state.artist}\u0000${state.album}\u0000${state.durationMs}\u0000$currentArtworkKey\u0000$currentArtworkBitmapVersion"
+  }
+
+  private fun buildNotificationDigest(state: MediaSessionState): String {
+    return "${state.title}\u0000${state.artist}\u0000${state.album}\u0000${state.playing}\u0000${state.canPrev}\u0000${state.canNext}\u0000${state.channelLabel}\u0000${state.playLabel}\u0000${state.pauseLabel}\u0000${state.nextLabel}\u0000${state.prevLabel}\u0000$currentArtworkKey\u0000$currentArtworkBitmapVersion"
+  }
+
+  private fun updateMediaSessionMetadataIfChanged(session: MediaSession, state: MediaSessionState) {
+    val digest = buildMetadataDigest(state)
+    if (digest == lastMetadataDigest) return
     val metaBuilder = MediaMetadata.Builder()
       .putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
     if (state.artist.isNotEmpty()) {
@@ -331,8 +403,15 @@ class MediaPlaybackService : Service() {
     }
     try {
       session.setMetadata(metaBuilder.build())
+      lastMetadataDigest = digest
     } catch (_: Throwable) {}
+  }
 
+  private fun updatePlaybackStateIfChanged(
+    session: MediaSession,
+    state: MediaSessionState,
+    forcePosition: Boolean,
+  ) {
     var actions = PlaybackState.ACTION_PLAY or
       PlaybackState.ACTION_PAUSE or
       PlaybackState.ACTION_PLAY_PAUSE or
@@ -348,14 +427,43 @@ class MediaPlaybackService : Service() {
     }
     val pbState = if (state.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
     val speed = if (state.playing) state.playbackRate else 0f
-    val playbackState = PlaybackState.Builder()
-      .setActions(actions)
-      .setState(pbState, state.positionMs, speed, SystemClock.elapsedRealtime())
-      .build()
-    try {
-      session.setPlaybackState(playbackState)
-      if (!session.isActive) session.isActive = true
-    } catch (_: Throwable) {}
+    val nowElapsed = SystemClock.elapsedRealtime()
+    val coreChanged = !hasAppliedPlaybackState ||
+      pbState != lastPbState ||
+      actions != lastPbActions ||
+      speed != lastPbSpeed
+    val needsUpdate = if (coreChanged || forcePosition) {
+      true
+    } else {
+      val elapsed = (nowElapsed - lastPbUpdatedAtElapsed).coerceAtLeast(0L)
+      val expectedPos = if (lastPbState == PlaybackState.STATE_PLAYING) {
+        lastPbPosMs + (elapsed * lastPbSpeed).toLong()
+      } else {
+        lastPbPosMs
+      }
+      val driftThreshold = if (state.playing) POSITION_DRIFT_THRESHOLD_MS else PAUSED_POSITION_DRIFT_THRESHOLD_MS
+      abs(state.positionMs - expectedPos) >= driftThreshold
+    }
+    if (needsUpdate) {
+      val playbackState = PlaybackState.Builder()
+        .setActions(actions)
+        .setState(pbState, state.positionMs, speed, nowElapsed)
+        .build()
+      try {
+        session.setPlaybackState(playbackState)
+        hasAppliedPlaybackState = true
+        lastPbState = pbState
+        lastPbActions = actions
+        lastPbSpeed = speed
+        lastPbPosMs = state.positionMs
+        lastPbUpdatedAtElapsed = nowElapsed
+      } catch (_: Throwable) {}
+    }
+    if (state.playing) {
+      try {
+        if (!session.isActive) session.isActive = true
+      } catch (_: Throwable) {}
+    }
   }
 
   private fun ensureNotificationChannel(channelName: String = DEFAULT_CHANNEL_LABEL) {
@@ -556,6 +664,8 @@ class MediaPlaybackService : Service() {
 
   private fun teardownAndStop() {
     mainHandler.removeCallbacks(demoteForegroundRunnable)
+    mainHandler.removeCallbacks(pausedTeardownRunnable)
+    pausedTeardownScheduled = false
     synchronized(lock) {
       pendingState = null
     }
@@ -569,6 +679,10 @@ class MediaPlaybackService : Service() {
     currentState = null
     currentArtworkKey = ""
     currentArtworkBitmap = null
+    currentArtworkBitmapVersion = 0
+    lastMetadataDigest = ""
+    lastNotificationDigest = ""
+    hasAppliedPlaybackState = false
     stopSelf()
   }
 
@@ -586,6 +700,9 @@ class MediaPlaybackService : Service() {
     private const val MAX_ARTWORK_DIM = 256
     private const val DEFAULT_SEEK_STEP_MS = 10_000L
     private const val FOREGROUND_DEMOTE_GRACE_MS = 4_000L
+    private const val PAUSED_SESSION_TEARDOWN_MS = 10_000L
+    private const val POSITION_DRIFT_THRESHOLD_MS = 1_500L
+    private const val PAUSED_POSITION_DRIFT_THRESHOLD_MS = 500L
     private const val DEFAULT_CHANNEL_LABEL = "Playback Controls"
     private const val DEFAULT_PLAY_LABEL = "Play"
     private const val DEFAULT_PAUSE_LABEL = "Pause"
@@ -638,21 +755,49 @@ class MediaPlaybackService : Service() {
       }
     }
 
+    private data class ParsedUpdate(
+      val state: MediaSessionState,
+      val forcePosition: Boolean,
+    )
+
+    private data class PositionOnlyResult(
+      val isPositionOnly: Boolean,
+      val update: ParsedUpdate?,
+    )
+
     fun update(context: Context, payloadJson: String) {
+      if (payloadJson.isEmpty() || payloadJson.length > MAX_ARTWORK_BASE64_CHARS + 4096) return
+      if (payloadJson.length <= 512 && payloadJson.contains("\"positionOnly\"")) {
+        val result = tryApplyPositionOnly(payloadJson)
+        if (result.isPositionOnly) {
+          val patched = result.update ?: return
+          mainHandler.post {
+            val running = synchronized(lock) { activeService?.get() }
+            if (running != null && !running.destroyed) {
+              running.applyState(
+                patched.state,
+                forceForeground = false,
+                forcePosition = patched.forcePosition,
+              )
+            }
+          }
+          return
+        }
+      }
       val parsed = parseState(payloadJson) ?: return
       val appCtx = context.applicationContext
       val merged = synchronized(lock) {
         val prev = pendingState
         val next = if (
-          parsed.artworkBase64.isEmpty() &&
-          parsed.artworkKey.isNotEmpty() &&
+          parsed.state.artworkBase64.isEmpty() &&
+          parsed.state.artworkKey.isNotEmpty() &&
           prev != null &&
-          prev.artworkKey == parsed.artworkKey &&
+          prev.artworkKey == parsed.state.artworkKey &&
           prev.artworkBase64.isNotEmpty()
         ) {
-          parsed.copy(artworkBase64 = prev.artworkBase64)
+          parsed.state.copy(artworkBase64 = prev.artworkBase64)
         } else {
-          parsed
+          parsed.state
         }
         pendingState = next
         next
@@ -660,7 +805,7 @@ class MediaPlaybackService : Service() {
       mainHandler.post {
         val running = synchronized(lock) { activeService?.get() }
         if (running != null && !running.destroyed) {
-          running.applyState(merged)
+          running.applyState(merged, forceForeground = false, forcePosition = parsed.forcePosition)
           return@post
         }
         // Only spin up the service once playback is actually playing; paused updates stay queued until active.
@@ -685,6 +830,47 @@ class MediaPlaybackService : Service() {
       }
     }
 
+    private fun tryApplyPositionOnly(rawJson: String): PositionOnlyResult {
+      return try {
+        val obj = JSONObject(rawJson)
+        if (!obj.optBoolean("positionOnly", false)) {
+          return PositionOnlyResult(isPositionOnly = false, update = null)
+        }
+        val durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L)
+        val rawPositionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L)
+        val positionMs = if (durationMs > 0L) rawPositionMs.coerceAtMost(durationMs) else rawPositionMs
+        val rateDouble = obj.optDouble("playbackRate", 1.0)
+        val playbackRate = if (rateDouble.isFinite() && rateDouble > 0.0) {
+          rateDouble.toFloat().coerceIn(0.25f, 4.0f)
+        } else {
+          1.0f
+        }
+        val playing = obj.optBoolean("playing", true)
+        val forcePosition = obj.optBoolean("forcePosition", false)
+        val merged = synchronized(lock) {
+          val prev = pendingState
+          if (prev == null) {
+            null
+          } else {
+            val next = prev.copy(
+              playing = playing,
+              positionMs = positionMs,
+              durationMs = if (durationMs > 0L) durationMs else prev.durationMs,
+              playbackRate = playbackRate,
+            )
+            pendingState = next
+            next
+          }
+        }
+        PositionOnlyResult(
+          isPositionOnly = true,
+          update = merged?.let { ParsedUpdate(it, forcePosition) },
+        )
+      } catch (_: Throwable) {
+        PositionOnlyResult(isPositionOnly = false, update = null)
+      }
+    }
+
     fun clear(context: Context) {
       val appCtx = context.applicationContext
       synchronized(lock) {
@@ -706,10 +892,11 @@ class MediaPlaybackService : Service() {
       }
     }
 
-    private fun parseState(rawJson: String): MediaSessionState? {
+    private fun parseState(rawJson: String): ParsedUpdate? {
       if (rawJson.isEmpty() || rawJson.length > MAX_ARTWORK_BASE64_CHARS + 4096) return null
       return try {
         val obj = JSONObject(rawJson)
+        if (obj.optBoolean("positionOnly", false)) return null
         val title = sanitize(obj.optString("title", ""), 200).ifEmpty { "HGhubX" }
         val artist = sanitize(obj.optString("artist", ""), 120)
         val album = sanitize(obj.optString("album", ""), 120)
@@ -726,6 +913,7 @@ class MediaPlaybackService : Service() {
         val canPrev = obj.optBoolean("canPrev", false)
         val canNext = obj.optBoolean("canNext", false)
         val backgroundPlay = obj.optBoolean("backgroundPlay", false)
+        val forcePosition = obj.optBoolean("forcePosition", false)
         val artworkKey = sanitize(obj.optString("artworkKey", ""), 64)
         val rawArt = obj.optString("artworkBase64", "")
         val artworkBase64 = if (rawArt.length in 1..MAX_ARTWORK_BASE64_CHARS) rawArt else ""
@@ -735,24 +923,27 @@ class MediaPlaybackService : Service() {
         val pauseLabel = sanitize(labels?.optString("pause", "") ?: "", 32).ifEmpty { DEFAULT_PAUSE_LABEL }
         val nextLabel = sanitize(labels?.optString("next", "") ?: "", 32).ifEmpty { DEFAULT_NEXT_LABEL }
         val prevLabel = sanitize(labels?.optString("prev", "") ?: "", 32).ifEmpty { DEFAULT_PREV_LABEL }
-        MediaSessionState(
-          title = title,
-          artist = artist,
-          album = album,
-          playing = playing,
-          positionMs = positionMs,
-          durationMs = durationMs,
-          playbackRate = playbackRate,
-          canPrev = canPrev,
-          canNext = canNext,
-          backgroundPlay = backgroundPlay,
-          artworkKey = artworkKey,
-          artworkBase64 = artworkBase64,
-          channelLabel = channelLabel,
-          playLabel = playLabel,
-          pauseLabel = pauseLabel,
-          nextLabel = nextLabel,
-          prevLabel = prevLabel,
+        ParsedUpdate(
+          state = MediaSessionState(
+            title = title,
+            artist = artist,
+            album = album,
+            playing = playing,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            playbackRate = playbackRate,
+            canPrev = canPrev,
+            canNext = canNext,
+            backgroundPlay = backgroundPlay,
+            artworkKey = artworkKey,
+            artworkBase64 = artworkBase64,
+            channelLabel = channelLabel,
+            playLabel = playLabel,
+            pauseLabel = pauseLabel,
+            nextLabel = nextLabel,
+            prevLabel = prevLabel,
+          ),
+          forcePosition = forcePosition,
         )
       } catch (_: Throwable) {
         null

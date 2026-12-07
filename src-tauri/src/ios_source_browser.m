@@ -246,7 +246,7 @@ static __weak HGSourceBrowserController *gCurrentBrowser = nil;
     wv.navigationDelegate = self;
     wv.UIDelegate = self;
     wv.allowsBackForwardNavigationGestures = YES;
-    wv.opaque = NO;
+    wv.opaque = YES;
     wv.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:1.0];
     [self.view addSubview:wv];
     self.webView = wv;
