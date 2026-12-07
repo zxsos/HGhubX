@@ -3,8 +3,10 @@
 
 use hyper_util::client::proxy::matcher::Matcher;
 use once_cell::sync::Lazy;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -535,30 +537,37 @@ pub(crate) struct PoolKey {
     pub(crate) generation: u64,
 }
 
+struct DnsPinEntry {
+    expires: Instant,
+    last_used: AtomicU64,
+    addrs: Vec<SocketAddr>,
+}
+
 #[derive(Default)]
 pub(crate) struct DnsPinCache {
-    entries: HashMap<String, (Instant, u64, Vec<SocketAddr>)>,
-    tick: u64,
+    entries: HashMap<String, DnsPinEntry>,
+    tick: AtomicU64,
 }
 
 impl DnsPinCache {
-    pub(crate) fn get(&mut self, key: &str, now: Instant) -> Option<Vec<SocketAddr>> {
-        let expires = self.entries.get(key)?.0;
-        if now >= expires {
-            self.entries.remove(key);
+    pub(crate) fn get(&self, key: &str, now: Instant) -> Option<Vec<SocketAddr>> {
+        let entry = self.entries.get(key)?;
+        if now >= entry.expires {
             return None;
         }
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        let entry = self.entries.get_mut(key)?;
-        entry.1 = tick;
-        Some(entry.2.clone())
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        entry.last_used.store(tick, Ordering::Relaxed);
+        Some(entry.addrs.clone())
     }
 
     pub(crate) fn has_fresh(&self, key: &str, now: Instant, margin: Duration) -> bool {
         self.entries
             .get(key)
-            .is_some_and(|(expires, _, _)| expires.saturating_duration_since(now) > margin)
+            .is_some_and(|e| e.expires.saturating_duration_since(now) > margin)
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
     }
 
     pub(crate) fn insert(
@@ -568,20 +577,26 @@ impl DnsPinCache {
         expires: Instant,
         now: Instant,
     ) {
-        self.entries.retain(|_, (exp, _, _)| now < *exp);
+        self.entries.retain(|_, e| now < e.expires);
         if !self.entries.contains_key(&key) && self.entries.len() >= MAX_DNS_PINS {
             if let Some(lru_key) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (_, last_used, _))| *last_used)
+                .min_by_key(|(_, e)| e.last_used.load(Ordering::Relaxed))
                 .map(|(k, _)| k.clone())
             {
                 self.entries.remove(&lru_key);
             }
         }
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        self.entries.insert(key, (expires, tick, addrs));
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.entries.insert(
+            key,
+            DnsPinEntry {
+                expires,
+                last_used: AtomicU64::new(tick),
+                addrs,
+            },
+        );
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> bool {
@@ -596,7 +611,7 @@ impl DnsPinCache {
 pub(crate) struct PinnedDnsResolver {
     allow_proxy_hosts: bool,
     proxy_hosts: RwLock<HashSet<String>>,
-    pins: Mutex<DnsPinCache>,
+    pins: RwLock<DnsPinCache>,
 }
 
 impl PinnedDnsResolver {
@@ -604,7 +619,7 @@ impl PinnedDnsResolver {
         Self {
             allow_proxy_hosts,
             proxy_hosts: RwLock::new(HashSet::new()),
-            pins: Mutex::new(DnsPinCache::default()),
+            pins: RwLock::new(DnsPinCache::default()),
         }
     }
 
@@ -620,45 +635,54 @@ impl PinnedDnsResolver {
             .proxy_hosts
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(&norm)
+            .contains(norm.as_ref())
         {
             return;
         }
         self.proxy_hosts
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(norm);
+            .insert(norm.into_owned());
     }
 
     pub(crate) fn has_fresh_pin(&self, host: &str, now: Instant, margin: Duration) -> bool {
         let norm = normalize_host(host);
         self.pins
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .has_fresh(&norm, now, margin)
+            .has_fresh(norm.as_ref(), now, margin)
     }
 
     pub(crate) fn insert_pin(&self, host: &str, addrs: &[SocketAddr], ttl: Duration, now: Instant) {
-        let norm = normalize_host(host);
+        let norm = normalize_host(host).into_owned();
         // Zero port instructs hyper to apply the request URI's explicit or scheme-default port.
         let zero_port: Vec<SocketAddr> = addrs
             .iter()
             .map(|a| SocketAddr::new(a.ip(), 0))
             .collect();
         self.pins
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(norm, zero_port, now + ttl, now);
     }
 
     pub(crate) fn remove_pin(&self, host: &str) {
         let norm = normalize_host(host);
-        if !norm.is_empty() {
-            self.pins
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&norm);
+        if norm.is_empty() {
+            return;
         }
+        if !self
+            .pins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(norm.as_ref())
+        {
+            return;
+        }
+        self.pins
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(norm.as_ref());
     }
 
     #[cfg(test)]
@@ -669,16 +693,21 @@ impl PinnedDnsResolver {
         ttl: Duration,
         now: Instant,
     ) {
-        let norm = normalize_host(host);
+        let norm = normalize_host(host).into_owned();
         self.pins
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(norm, addrs.to_vec(), now + ttl, now);
     }
 }
 
-fn normalize_host(host: &str) -> String {
-    host.trim().trim_matches(['[', ']']).to_ascii_lowercase()
+fn normalize_host(host: &str) -> Cow<'_, str> {
+    let trimmed = host.trim().trim_matches(['[', ']']);
+    if trimmed.bytes().all(|b| !b.is_ascii_uppercase()) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    }
 }
 
 impl reqwest::dns::Resolve for PinnedDnsResolver {
@@ -689,10 +718,11 @@ impl reqwest::dns::Resolve for PinnedDnsResolver {
                 .proxy_hosts
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
-                .contains(&host)
+                .contains(host.as_ref())
         {
+            let owned_host = host.into_owned();
             return Box::pin(async move {
-                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((owned_host.as_str(), 0))
                     .await
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
                     .collect();
@@ -701,9 +731,9 @@ impl reqwest::dns::Resolve for PinnedDnsResolver {
         }
         let pinned = self
             .pins
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&host, Instant::now());
+            .get(host.as_ref(), Instant::now());
         Box::pin(async move {
             match pinned {
                 Some(addrs) if !addrs.is_empty() => {
@@ -723,54 +753,70 @@ pub(crate) struct PooledClient {
     pub(crate) resolver: Arc<PinnedDnsResolver>,
 }
 
+struct PooledClientEntry {
+    last_used: AtomicU64,
+    pooled: Arc<PooledClient>,
+}
+
 struct ClientPool {
-    entries: HashMap<PoolKey, (u64, Arc<PooledClient>)>,
-    tick: u64,
+    entries: HashMap<PoolKey, PooledClientEntry>,
+    tick: AtomicU64,
 }
 
 impl ClientPool {
     fn new() -> Self {
         Self {
             entries: HashMap::new(),
-            tick: 0,
+            tick: AtomicU64::new(0),
         }
     }
 
-    fn get(&mut self, key: &PoolKey) -> Option<Arc<PooledClient>> {
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        let entry = self.entries.get_mut(key)?;
-        entry.0 = tick;
-        Some(Arc::clone(&entry.1))
+    fn get(&self, key: &PoolKey) -> Option<Arc<PooledClient>> {
+        let entry = self.entries.get(key)?;
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        entry.last_used.store(tick, Ordering::Relaxed);
+        Some(Arc::clone(&entry.pooled))
     }
 
-    fn insert(&mut self, key: PoolKey, pooled: Arc<PooledClient>) {
+    fn insert(&mut self, key: PoolKey, pooled: Arc<PooledClient>) -> Option<Arc<PooledClient>> {
+        let mut evicted = None;
         if !self.entries.contains_key(&key) && self.entries.len() >= MAX_POOLED_CLIENTS {
             if let Some(lru_key) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (last_used, _))| *last_used)
+                .min_by_key(|(_, e)| e.last_used.load(Ordering::Relaxed))
                 .map(|(k, _)| k.clone())
             {
-                self.entries.remove(&lru_key);
+                evicted = self.entries.remove(&lru_key).map(|e| e.pooled);
             }
         }
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        self.entries.insert(key, (tick, pooled));
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if let Some(replaced) = self.entries.insert(
+            key,
+            PooledClientEntry {
+                last_used: AtomicU64::new(tick),
+                pooled,
+            },
+        ) {
+            if evicted.is_none() {
+                evicted = Some(replaced.pooled);
+            }
+        }
+        evicted
     }
 
-    fn clear(&mut self) {
-        for (_, (_, pooled)) in self.entries.drain() {
-            pooled.resolver.pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
+    fn drain_all(&mut self) -> Vec<Arc<PooledClient>> {
+        self.entries
+            .drain()
+            .map(|(_, entry)| entry.pooled)
+            .collect()
     }
 }
 
 type PoolFlight = tokio::sync::OnceCell<Result<Arc<PooledClient>, String>>;
 type DnsFlight = tokio::sync::OnceCell<Result<(), String>>;
 
-static CLIENT_POOL: Lazy<Mutex<ClientPool>> = Lazy::new(|| Mutex::new(ClientPool::new()));
+static CLIENT_POOL: Lazy<RwLock<ClientPool>> = Lazy::new(|| RwLock::new(ClientPool::new()));
 static POOL_BUILDING: Lazy<Mutex<HashMap<PoolKey, Weak<PoolFlight>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static DNS_FLIGHTS: Lazy<Mutex<HashMap<(PoolKey, String), Weak<DnsFlight>>>> =
@@ -820,7 +866,7 @@ pub(crate) async fn get_or_create_pool(
     explicit_proxy: Option<String>,
 ) -> Result<Arc<PooledClient>, String> {
     {
-        let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = CLIENT_POOL.read().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = pool.get(&key) {
             return Ok(hit);
         }
@@ -840,7 +886,7 @@ pub(crate) async fn get_or_create_pool(
     let result = flight
         .get_or_init(|| async move {
             {
-                let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+                let pool = CLIENT_POOL.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(hit) = pool.get(&key_build) {
                     return Ok(hit);
                 }
@@ -851,11 +897,14 @@ pub(crate) async fn get_or_create_pool(
             })
             .await
             .map_err(|_| "error.httpClientTaskFailed".to_string())??;
-            let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hit) = pool.get(&key_build) {
-                return Ok(hit);
-            }
-            pool.insert(key_build, Arc::clone(&built));
+            let evicted = {
+                let mut pool = CLIENT_POOL.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(hit) = pool.get(&key_build) {
+                    return Ok(hit);
+                }
+                pool.insert(key_build, Arc::clone(&built))
+            };
+            drop(evicted);
             Ok(built)
         })
         .await
@@ -891,7 +940,7 @@ where
     {
         return Ok(());
     }
-    let norm = normalize_host(host);
+    let norm = normalize_host(host).into_owned();
     let flight_key = (key.clone(), norm.clone());
     let flight = {
         let mut flights = DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -973,7 +1022,7 @@ pub(crate) fn extract_error_host(reason: &str) -> Option<String> {
         host_port.split(':').next().unwrap_or("")
     };
     let norm = normalize_host(host);
-    (!norm.is_empty()).then_some(norm)
+    (!norm.is_empty()).then(|| norm.into_owned())
 }
 
 /// Evict only `host` from every pooled client's DNS pin table and in-flight DNS lookups,
@@ -984,14 +1033,14 @@ pub(crate) fn invalidate_host_pin(host: &str) {
         return;
     }
     {
-        let pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, pooled) in pool.entries.values() {
-            pooled.resolver.remove_pin(&norm);
+        let pool = CLIENT_POOL.read().unwrap_or_else(|e| e.into_inner());
+        for entry in pool.entries.values() {
+            entry.pooled.resolver.remove_pin(norm.as_ref());
         }
     }
     {
         let mut flights = DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
-        flights.retain(|(_, h), _| h != &norm);
+        flights.retain(|(_, h), _| h.as_str() != norm.as_ref());
     }
 }
 
@@ -1005,13 +1054,13 @@ pub(crate) fn heal_host_dns(host: &str) -> bool {
     {
         let mut last = LAST_HOST_HEAL.lock().unwrap_or_else(|e| e.into_inner());
         if last
-            .get(&norm)
+            .get(norm.as_ref())
             .is_some_and(|t| now.saturating_duration_since(*t) < HOST_HEAL_COOLDOWN)
         {
             return false;
         }
         last.retain(|_, t| now.saturating_duration_since(*t) < HOST_HEAL_COOLDOWN * 10);
-        if !last.contains_key(&norm) && last.len() >= MAX_HOST_HEAL_ENTRIES {
+        if !last.contains_key(norm.as_ref()) && last.len() >= MAX_HOST_HEAL_ENTRIES {
             if let Some(oldest) = last
                 .iter()
                 .min_by_key(|(_, t)| **t)
@@ -1020,9 +1069,9 @@ pub(crate) fn heal_host_dns(host: &str) -> bool {
                 last.remove(&oldest);
             }
         }
-        last.insert(norm.clone(), now);
+        last.insert(norm.as_ref().to_owned(), now);
     }
-    invalidate_host_pin(&norm);
+    invalidate_host_pin(norm.as_ref());
     true
 }
 
@@ -1039,16 +1088,26 @@ pub(crate) fn heal_host_for_error(reason: &str, host: &str) {
 /// Evict only proxy-routed client pools on proxy/tunnel failure so active direct
 /// media/CDN HTTP2 pools and pinned DNS stay warm.
 pub(crate) fn clear_proxy_pools() {
-    {
-        let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
-        pool.entries.retain(|k, (_, pooled)| {
+    let removed: Vec<Arc<PooledClient>> = {
+        let mut pool = CLIENT_POOL.write().unwrap_or_else(|e| e.into_inner());
+        let mut evicted = Vec::new();
+        pool.entries.retain(|k, entry| {
             if k.proxy_active {
-                pooled.resolver.pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                evicted.push(Arc::clone(&entry.pooled));
                 false
             } else {
                 true
             }
         });
+        evicted
+    };
+    for pooled in removed {
+        pooled
+            .resolver
+            .pins
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
     {
         let mut flights = POOL_BUILDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1061,7 +1120,18 @@ pub(crate) fn clear_proxy_pools() {
 }
 
 pub(crate) fn clear_all_pools() {
-    CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let removed = CLIENT_POOL
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain_all();
+    for pooled in removed {
+        pooled
+            .resolver
+            .pins
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
     POOL_BUILDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
     DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     LAST_HOST_HEAL.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1076,13 +1146,18 @@ pub(crate) fn inject_pin_for_test(
     ttl: Duration,
 ) {
     let pooled = {
-        let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = pool.get(&key) {
+        let hit = CLIENT_POOL.read().unwrap_or_else(|e| e.into_inner()).get(&key);
+        if let Some(hit) = hit {
             hit
         } else {
-            let built = build_pooled_client(&key, explicit_proxy).expect("test pooled client");
-            pool.insert(key, Arc::clone(&built));
-            built
+            let mut pool = CLIENT_POOL.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = pool.get(&key) {
+                hit
+            } else {
+                let built = build_pooled_client(&key, explicit_proxy).expect("test pooled client");
+                pool.insert(key, Arc::clone(&built));
+                built
+            }
         }
     };
     pooled.resolver.insert_pin_raw(host, addrs, ttl, Instant::now());

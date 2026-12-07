@@ -12,13 +12,17 @@ use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
 use ring::hkdf::{self, HKDF_SHA256};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
-use rquickjs::{Array, CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Runtime, WriteOptions};
+use rquickjs::object::Property;
+use rquickjs::{
+    Array, Atom, CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Persistent,
+    Runtime, Type, WriteOptions,
+};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::rc::{Rc, Weak as RcWeak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak as ArcWeak};
 use std::time::{Duration, Instant};
 
 struct CancelOnDrop {
@@ -51,9 +55,21 @@ const MAX_EPHEMERAL_KEYS: usize = 16;
 const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
 const BYTECODE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const QUICKJS_MAX_CONCURRENT: usize = 10;
+const WARM_POOL_MAX_WORKERS: usize = 4;
+const WARM_IDLE_TTL: Duration = Duration::from_secs(45);
+const WARM_GC_TRIGGER_BYTES: usize = 4 * 1024 * 1024;
+const WARM_MAX_RETAIN_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+const WARM_MAX_CALLS_PER_SLOT: u32 = 256;
+const WARM_WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
+const MAX_JS_VALUE_DEPTH: usize = 48;
+const MAX_FAST_SERDE_NODES: usize = 65_536;
+const MAX_SIMPLE_JS_NODES: usize = 1024;
+const MAX_FETCH_HEADERS: usize = 64;
 
-static QUICKJS_SEM: Lazy<tokio::sync::Semaphore> =
-    Lazy::new(|| tokio::sync::Semaphore::new(QUICKJS_MAX_CONCURRENT));
+static QUICKJS_SEM: Lazy<Arc<tokio::sync::Semaphore>> =
+    Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(QUICKJS_MAX_CONCURRENT)));
+static NEXT_CRYPTO_HANDLE: AtomicU64 = AtomicU64::new(1);
+static AUTH_SESSION_EPOCH: AtomicU64 = AtomicU64::new(0);
 static HOST_SHIM_BC: OnceLock<Vec<u8>> = OnceLock::new();
 static INVOKE_SCRIPT_BC: OnceLock<Vec<u8>> = OnceLock::new();
 
@@ -322,6 +338,7 @@ fn apply_redirect_hop(
     }
 }
 
+#[cfg(test)]
 fn parse_fetch_redirect_mode(value: Option<&Value>) -> Result<bool, String> {
     match value {
         None | Some(Value::Null) => Ok(true),
@@ -384,6 +401,7 @@ struct HostHttpResponse {
     body_base64: Option<String>,
 }
 
+#[cfg(test)]
 fn parse_fetch_response_type(value: Option<&Value>) -> Result<bool, String> {
     match value {
         None | Some(Value::Null) => Ok(false),
@@ -775,7 +793,7 @@ fn host_error_obj<'js>(ctx: &Ctx<'js>, err: String) -> rquickjs::Result<rquickjs
 
 fn run_html_query_js<'js>(
     ctx: &Ctx<'js>,
-    cache: &RefCell<HtmlDocCache>,
+    call_state: &RefCell<Option<ActiveCallState>>,
     html: &str,
     selector: &str,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
@@ -785,7 +803,15 @@ fn run_html_query_js<'js>(
     if selector.trim().is_empty() || selector.len() > 256 {
         return host_error_obj(ctx, "SRC_RUNTIME: invalid CSS selector".into());
     }
-    let doc = cache.borrow_mut().get_or_parse(html);
+    let doc = {
+        let mut borrow = call_state.borrow_mut();
+        let Some(st) = borrow.as_mut() else {
+            drop(borrow);
+            return host_error_obj(ctx, "SRC_RUNTIME: inactive sandbox call".into());
+        };
+        st.used_html_query = true;
+        st.html_cache.get_or_parse(html)
+    };
     let arr = Array::new(ctx.clone())?;
     let mut lazy_indices: Vec<usize> = Vec::new();
     let mut lazy_node_ids: Vec<NodeId> = Vec::new();
@@ -817,11 +843,28 @@ fn run_html_query_js<'js>(
     for (slot, item_idx) in lazy_indices.into_iter().enumerate() {
         indices_arr.set(slot, item_idx as u32)?;
     }
-    let doc_for_reader = Rc::clone(&doc);
+    {
+        let mut borrow = call_state.borrow_mut();
+        let Some(st) = borrow.as_mut() else {
+            drop(borrow);
+            return host_error_obj(ctx, "SRC_RUNTIME: inactive sandbox call".into());
+        };
+        if !st
+            .owned_html_docs
+            .iter()
+            .any(|existing| Rc::ptr_eq(existing, &doc))
+        {
+            st.owned_html_docs.push(Rc::clone(&doc));
+        }
+    }
+    let doc_weak: RcWeak<Document> = Rc::downgrade(&doc);
     let read_html = Function::new(ctx.clone(), move |slot: usize| -> String {
+        let Some(doc) = doc_weak.upgrade() else {
+            return String::new();
+        };
         lazy_node_ids
             .get(slot)
-            .map(|&id| NodeRef::new(id, &doc_for_reader.tree).inner_html().to_string())
+            .map(|&id| NodeRef::new(id, &doc.tree).inner_html().to_string())
             .unwrap_or_default()
     })?;
     let wrapper = Object::new(ctx.clone())?;
@@ -831,46 +874,443 @@ fn run_html_query_js<'js>(
     Ok(wrapper.into_value())
 }
 
-fn make_fetch_fn<'js>(
-    ctx: Ctx<'js>,
-    fetch_origins: Rc<Vec<String>>,
+struct ActiveCallState {
+    store: Arc<SourceStore>,
+    source_id: String,
+    auth_token: Option<String>,
+    timeout_ms: u64,
+    allowed_origins: Rc<Vec<String>>,
     cookie_origins: Rc<Vec<String>>,
     fetch_handle: tokio::runtime::Handle,
     deadline: Instant,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
+    crypto_vault: CryptoVault,
+    html_cache: HtmlDocCache,
+    owned_html_docs: Vec<Rc<Document>>,
+    used_html_query: bool,
+}
+
+struct CallStateGuard {
+    slot: Rc<RefCell<Option<ActiveCallState>>>,
+}
+
+impl CallStateGuard {
+    fn install(slot: &Rc<RefCell<Option<ActiveCallState>>>, state: ActiveCallState) -> Self {
+        *slot.borrow_mut() = Some(state);
+        Self {
+            slot: Rc::clone(slot),
+        }
+    }
+
+    fn take_used_html_query(&self) -> bool {
+        self.slot
+            .borrow_mut()
+            .take()
+            .is_some_and(|st| st.used_html_query)
+    }
+}
+
+impl Drop for CallStateGuard {
+    fn drop(&mut self) {
+        *self.slot.borrow_mut() = None;
+    }
+}
+
+struct InterruptGuard<'a> {
+    rt: &'a Runtime,
+}
+
+impl Drop for InterruptGuard<'_> {
+    fn drop(&mut self) {
+        self.rt.set_interrupt_handler(None);
+    }
+}
+
+fn serde_value_to_js<'js>(
+    ctx: &Ctx<'js>,
+    val: &Value,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    match val {
+        Value::Null => Ok(rquickjs::Value::new_null(ctx.clone())),
+        Value::Bool(b) => Ok(rquickjs::Value::new_bool(ctx.clone(), *b)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if let Ok(i32_val) = i32::try_from(i) {
+                    return Ok(rquickjs::Value::new_int(ctx.clone(), i32_val));
+                }
+                return Ok(rquickjs::Value::new_float(ctx.clone(), i as f64));
+            }
+            if let Some(u) = n.as_u64() {
+                if let Ok(i32_val) = i32::try_from(u) {
+                    return Ok(rquickjs::Value::new_int(ctx.clone(), i32_val));
+                }
+                return Ok(rquickjs::Value::new_float(ctx.clone(), u as f64));
+            }
+            Ok(rquickjs::Value::new_float(
+                ctx.clone(),
+                n.as_f64().unwrap_or(0.0),
+            ))
+        }
+        Value::String(s) => Ok(rquickjs::String::from_str(ctx.clone(), s)?.into_value()),
+        Value::Array(items) => {
+            let arr = Array::new(ctx.clone())?;
+            for (idx, item) in items.iter().enumerate() {
+                arr.set(idx, serde_value_to_js(ctx, item)?)?;
+            }
+            Ok(arr.into_value())
+        }
+        Value::Object(map) => {
+            let obj = Object::new(ctx.clone())?;
+            for (k, v) in map {
+                let js_v = serde_value_to_js(ctx, v)?;
+                if k == "__proto__" {
+                    obj.prop(
+                        k.as_str(),
+                        Property::from(js_v).enumerable().writable().configurable(),
+                    )?;
+                } else {
+                    obj.set(k.as_str(), js_v)?;
+                }
+            }
+            Ok(obj.into_value())
+        }
+    }
+}
+
+fn js_float_to_serde(f: f64) -> Value {
+    if !f.is_finite() {
+        return Value::Null;
+    }
+    if f == 0.0 {
+        return Value::Number(serde_json::Number::from(0u64));
+    }
+    if f.fract() == 0.0 && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&f) {
+        if f > 0.0 {
+            return Value::Number(serde_json::Number::from(f as u64));
+        }
+        return Value::Number(serde_json::Number::from(f as i64));
+    }
+    serde_json::Number::from_f64(f)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
+}
+
+enum FastJsConvertErr {
+    Fallback,
+    Js(rquickjs::Error),
+}
+
+fn try_js_value_to_serde<'js>(
+    val: &rquickjs::Value<'js>,
+    object_proto: &Object<'js>,
+    to_json_atom: &Atom<'js>,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<Value, FastJsConvertErr> {
+    if depth >= MAX_JS_VALUE_DEPTH || *budget == 0 {
+        return Err(FastJsConvertErr::Fallback);
+    }
+    *budget -= 1;
+    match val.type_of() {
+        Type::Undefined
+        | Type::Null
+        | Type::Uninitialized
+        | Type::Symbol
+        | Type::Function
+        | Type::Constructor => Ok(Value::Null),
+        Type::Bool => Ok(Value::Bool(val.as_bool().unwrap_or(false))),
+        Type::Int => Ok(Value::Number(serde_json::Number::from(
+            val.as_int().unwrap_or(0),
+        ))),
+        Type::Float => Ok(js_float_to_serde(val.as_float().unwrap_or(f64::NAN))),
+        Type::String => {
+            let s = val.as_string().ok_or(FastJsConvertErr::Fallback)?;
+            let owned = s.to_string().map_err(|_| FastJsConvertErr::Fallback)?;
+            Ok(Value::String(owned))
+        }
+        Type::Array => {
+            let arr = val.as_array().ok_or(FastJsConvertErr::Fallback)?;
+            if arr
+                .as_object()
+                .contains_key(to_json_atom.clone())
+                .map_err(FastJsConvertErr::Js)?
+            {
+                return Err(FastJsConvertErr::Fallback);
+            }
+            let len = arr.len();
+            if len > *budget {
+                return Err(FastJsConvertErr::Fallback);
+            }
+            let mut out = Vec::with_capacity(len.min(1024));
+            for idx in 0..len {
+                let item: rquickjs::Value<'js> = arr.get(idx).map_err(FastJsConvertErr::Js)?;
+                out.push(try_js_value_to_serde(
+                    &item,
+                    object_proto,
+                    to_json_atom,
+                    depth + 1,
+                    budget,
+                )?);
+            }
+            Ok(Value::Array(out))
+        }
+        Type::Object => {
+            let obj = val.as_object().ok_or(FastJsConvertErr::Fallback)?;
+            let is_plain = match obj.get_prototype() {
+                None => true,
+                Some(proto) => proto == *object_proto,
+            };
+            if !is_plain {
+                return Err(FastJsConvertErr::Fallback);
+            }
+            if obj
+                .contains_key(to_json_atom.clone())
+                .map_err(FastJsConvertErr::Js)?
+            {
+                return Err(FastJsConvertErr::Fallback);
+            }
+            let mut map = serde_json::Map::new();
+            for entry in obj.props::<String, rquickjs::Value<'js>>() {
+                if *budget == 0 {
+                    return Err(FastJsConvertErr::Fallback);
+                }
+                let (k, v) = entry.map_err(FastJsConvertErr::Js)?;
+                if matches!(
+                    v.type_of(),
+                    Type::Undefined
+                        | Type::Uninitialized
+                        | Type::Symbol
+                        | Type::Function
+                        | Type::Constructor
+                ) {
+                    continue;
+                }
+                map.insert(
+                    k,
+                    try_js_value_to_serde(&v, object_proto, to_json_atom, depth + 1, budget)?,
+                );
+            }
+            Ok(Value::Object(map))
+        }
+        _ => Err(FastJsConvertErr::Fallback),
+    }
+}
+
+enum SimpleJsConvertErr {
+    Limit,
+    Js(rquickjs::Error),
+}
+
+fn simple_js_to_serde<'js>(
+    val: &rquickjs::Value<'js>,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<Value, SimpleJsConvertErr> {
+    if depth >= 16 || *budget == 0 {
+        return Err(SimpleJsConvertErr::Limit);
+    }
+    *budget -= 1;
+    Ok(match val.type_of() {
+        Type::Undefined
+        | Type::Null
+        | Type::Uninitialized
+        | Type::Symbol
+        | Type::Function
+        | Type::Constructor => Value::Null,
+        Type::Bool => Value::Bool(val.as_bool().unwrap_or(false)),
+        Type::Int => Value::Number(serde_json::Number::from(val.as_int().unwrap_or(0))),
+        Type::Float => js_float_to_serde(val.as_float().unwrap_or(f64::NAN)),
+        Type::String => Value::String(
+            val.as_string()
+                .and_then(|s| s.to_string().ok())
+                .unwrap_or_default(),
+        ),
+        Type::Array => {
+            let Some(arr) = val.as_array() else {
+                return Ok(Value::Null);
+            };
+            let len = arr.len();
+            if len > *budget {
+                return Err(SimpleJsConvertErr::Limit);
+            }
+            let mut out = Vec::with_capacity(len.min(64));
+            for i in 0..len {
+                let item: rquickjs::Value<'js> = arr.get(i).map_err(SimpleJsConvertErr::Js)?;
+                out.push(simple_js_to_serde(&item, depth + 1, budget)?);
+            }
+            Value::Array(out)
+        }
+        Type::Object => {
+            let Some(obj) = val.as_object() else {
+                return Ok(Value::Null);
+            };
+            let mut map = serde_json::Map::new();
+            for entry in obj.props::<String, rquickjs::Value<'js>>() {
+                if *budget == 0 {
+                    return Err(SimpleJsConvertErr::Limit);
+                }
+                let (k, v) = entry.map_err(SimpleJsConvertErr::Js)?;
+                if matches!(
+                    v.type_of(),
+                    Type::Undefined
+                        | Type::Uninitialized
+                        | Type::Symbol
+                        | Type::Function
+                        | Type::Constructor
+                ) {
+                    continue;
+                }
+                map.insert(k, simple_js_to_serde(&v, depth + 1, budget)?);
+            }
+            Value::Object(map)
+        }
+        _ => Value::Null,
+    })
+}
+
+fn as_plain_js_object<'a, 'js>(val: &'a rquickjs::Value<'js>) -> Option<&'a Object<'js>> {
+    (val.type_of() == Type::Object)
+        .then(|| val.as_object())
+        .flatten()
+}
+
+fn read_opt_js_string<'js>(obj: &Object<'js>, key: &str) -> rquickjs::Result<Option<String>> {
+    let val: rquickjs::Value<'js> = obj.get(key)?;
+    Ok(val.as_string().and_then(|s| s.to_string().ok()))
+}
+
+fn read_opt_js_u64<'js>(obj: &Object<'js>, key: &str) -> rquickjs::Result<Option<u64>> {
+    let val: rquickjs::Value<'js> = obj.get(key)?;
+    match val.type_of() {
+        Type::Int => Ok(val.as_int().and_then(|i| u64::try_from(i).ok())),
+        Type::Float => {
+            let f = val.as_float().unwrap_or(f64::NAN);
+            if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= 9_007_199_254_740_991.0 {
+                Ok(Some(f as u64))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_fetch_response_type_js(val: &rquickjs::Value<'_>) -> Result<bool, String> {
+    match val.type_of() {
+        Type::Undefined | Type::Null | Type::Uninitialized => Ok(false),
+        Type::String => match val.as_string().and_then(|s| s.to_string().ok()).as_deref() {
+            Some("text") => Ok(false),
+            Some("base64") => Ok(true),
+            _ => Err("SRC_RUNTIME: fetch responseType only supports text or base64".into()),
+        },
+        _ => Err("SRC_RUNTIME: fetch responseType only supports text or base64".into()),
+    }
+}
+
+fn parse_fetch_redirect_mode_js(val: &rquickjs::Value<'_>) -> Result<bool, String> {
+    match val.type_of() {
+        Type::Undefined | Type::Null | Type::Uninitialized => Ok(true),
+        Type::String => match val.as_string().and_then(|s| s.to_string().ok()).as_deref() {
+            Some("follow") => Ok(true),
+            Some("manual") => Ok(false),
+            _ => Err("SRC_RUNTIME: fetch redirect only supports follow or manual".into()),
+        },
+        _ => Err("SRC_RUNTIME: fetch redirect only supports follow or manual".into()),
+    }
+}
+
+fn make_fetch_fn<'js>(
+    ctx: Ctx<'js>,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
 ) -> rquickjs::Result<Function<'js>> {
     Function::new(
         ctx,
-        move |ctx: Ctx<'js>, req_json: String| -> rquickjs::Result<rquickjs::Value<'js>> {
+        move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
+            let (fetch_origins, cookie_origins, fetch_handle, deadline, cancel_flag, cancel_notify) = {
+                let borrow = call_state.borrow();
+                let Some(st) = borrow.as_ref() else {
+                    drop(borrow);
+                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                };
+                (
+                    Rc::clone(&st.allowed_origins),
+                    Rc::clone(&st.cookie_origins),
+                    st.fetch_handle.clone(),
+                    st.deadline,
+                    Arc::clone(&st.cancel_flag),
+                    Arc::clone(&st.cancel_notify),
+                )
+            };
             if cancel_flag.load(Ordering::Acquire) {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
-            let parsed: Value = match serde_json::from_str(&req_json) {
-                Ok(v) => v,
-                Err(e) => return host_error_obj(&ctx, format!("SRC_RUNTIME: invalid fetch options: {e}")),
-            };
-            let url = parsed.get("url").and_then(Value::as_str).unwrap_or("");
-            let method = parsed.get("method").and_then(Value::as_str).unwrap_or("GET");
-            let body = parsed.get("body").and_then(Value::as_str);
-            let timeout_ms = parsed.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000);
-            let as_base64 = match parse_fetch_response_type(parsed.get("responseType")) {
-                Ok(flag) => flag,
-                Err(e) => return host_error_obj(&ctx, e),
-            };
-            let follow_redirects = match parse_fetch_redirect_mode(parsed.get("redirect")) {
-                Ok(flag) => flag,
-                Err(e) => return host_error_obj(&ctx, e),
-            };
+            let mut url = String::new();
+            let mut method = "GET".to_string();
+            let mut body: Option<String> = None;
+            let mut timeout_ms: u64 = 10_000;
+            let mut as_base64 = false;
+            let mut follow_redirects = true;
             let mut headers = HashMap::new();
-            if let Some(obj) = parsed.get("headers").and_then(Value::as_object) {
-                for (k, v) in obj {
-                    if let Some(s) = v.as_str() {
-                        headers.insert(k.clone(), s.to_string());
+            let mut cookies_val: Option<Value> = None;
+
+            if let Some(obj) = as_plain_js_object(&req) {
+                if let Some(u) = read_opt_js_string(obj, "url")? {
+                    url = u;
+                }
+                if let Some(m) = read_opt_js_string(obj, "method")? {
+                    method = m;
+                }
+                body = read_opt_js_string(obj, "body")?;
+                if let Some(ms) = read_opt_js_u64(obj, "timeoutMs")? {
+                    timeout_ms = ms;
+                }
+                let resp_type_val: rquickjs::Value<'js> = obj.get("responseType")?;
+                as_base64 = match parse_fetch_response_type_js(&resp_type_val) {
+                    Ok(flag) => flag,
+                    Err(e) => return host_error_obj(&ctx, e),
+                };
+                let redirect_val: rquickjs::Value<'js> = obj.get("redirect")?;
+                follow_redirects = match parse_fetch_redirect_mode_js(&redirect_val) {
+                    Ok(flag) => flag,
+                    Err(e) => return host_error_obj(&ctx, e),
+                };
+                let hdrs_val: rquickjs::Value<'js> = obj.get("headers")?;
+                if let Some(hdrs_obj) = as_plain_js_object(&hdrs_val) {
+                    let mut seen_headers = 0usize;
+                    for entry in hdrs_obj.props::<String, rquickjs::Value<'js>>() {
+                        seen_headers += 1;
+                        if seen_headers > MAX_FETCH_HEADERS {
+                            return host_error_obj(
+                                &ctx,
+                                "SRC_RUNTIME: fetch header count limit exceeded".into(),
+                            );
+                        }
+                        let (k, v) = entry?;
+                        if let Some(s) = v.as_string().and_then(|s| s.to_string().ok()) {
+                            headers.insert(k, s);
+                        }
+                    }
+                }
+                let raw_cookies: rquickjs::Value<'js> = obj.get("cookies")?;
+                if !matches!(
+                    raw_cookies.type_of(),
+                    Type::Undefined | Type::Null | Type::Uninitialized
+                ) {
+                    let mut budget = MAX_SIMPLE_JS_NODES;
+                    match simple_js_to_serde(&raw_cookies, 0, &mut budget) {
+                        Ok(val) => cookies_val = Some(val),
+                        Err(SimpleJsConvertErr::Js(e)) => return Err(e),
+                        Err(SimpleJsConvertErr::Limit) => {
+                            return host_error_obj(
+                                &ctx,
+                                "SRC_RUNTIME: fetch cookies payload too large".into(),
+                            );
+                        }
                     }
                 }
             }
-            let request_cookies = match parse_request_cookies(&headers, parsed.get("cookies")) {
+            let request_cookies = match parse_request_cookies(&headers, cookies_val.as_ref()) {
                 Ok(map) => map,
                 Err(e) => return host_error_obj(&ctx, e),
             };
@@ -881,10 +1321,10 @@ fn make_fetch_fn<'js>(
             let req_timeout_secs = (timeout_ms / 1000).clamp(2, 20).min(remaining.as_secs().max(1));
             let origins = fetch_origins.as_slice();
             let request = host_http_request_raw(
-                method,
-                url,
+                &method,
+                &url,
                 &headers,
-                body,
+                body.as_deref(),
                 Some(origins),
                 cookie_origins.as_slice(),
                 request_cookies,
@@ -941,7 +1381,7 @@ fn make_fetch_fn<'js>(
 
 fn make_html_fn<'js>(
     ctx: Ctx<'js>,
-    html_ref: Rc<RefCell<HtmlDocCache>>,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
 ) -> rquickjs::Result<Function<'js>> {
     Function::new(
         ctx,
@@ -949,26 +1389,55 @@ fn make_html_fn<'js>(
               html: rquickjs::CString<'js>,
               selector: rquickjs::CString<'js>|
               -> rquickjs::Result<rquickjs::Value<'js>> {
-            run_html_query_js(&ctx, &html_ref, html.as_str(), selector.as_str())
+            run_html_query_js(&ctx, &call_state, html.as_str(), selector.as_str())
+        },
+    )
+}
+
+fn make_crypto_fn<'js>(
+    ctx: Ctx<'js>,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx,
+        move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
+            let mut budget = MAX_SIMPLE_JS_NODES;
+            let parsed = match simple_js_to_serde(&req, 0, &mut budget) {
+                Ok(v) => v,
+                Err(SimpleJsConvertErr::Js(e)) => return Err(e),
+                Err(SimpleJsConvertErr::Limit) => {
+                    return host_error_obj(&ctx, "SRC_RUNTIME: crypto arguments too large".into());
+                }
+            };
+            let op_result = {
+                let mut borrow = call_state.borrow_mut();
+                let Some(st) = borrow.as_mut() else {
+                    drop(borrow);
+                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                };
+                run_crypto_op(&mut st.crypto_vault, &parsed)
+            };
+            match op_result {
+                Ok(v) => serde_value_to_js(&ctx, &v),
+                Err(e) => host_error_obj(&ctx, e),
+            }
         },
     )
 }
 
 struct CryptoVault {
-    next_id: u64,
     keys: HashMap<u64, EphemeralPrivateKey>,
 }
 
 impl CryptoVault {
     fn new() -> Self {
         Self {
-            next_id: 1,
             keys: HashMap::new(),
         }
     }
 }
 
-fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, String> {
+fn run_crypto_op(vault: &mut CryptoVault, req: &Value) -> Result<Value, String> {
     let op = req
         .get("op")
         .and_then(Value::as_str)
@@ -1015,8 +1484,7 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
             Ok(json!({ "text": String::from_utf8_lossy(&bytes) }))
         }
         "ecdhP256Create" => {
-            let mut v = vault.borrow_mut();
-            if v.keys.len() >= MAX_EPHEMERAL_KEYS {
+            if vault.keys.len() >= MAX_EPHEMERAL_KEYS {
                 return Err("SRC_RUNTIME: ephemeral key limit exceeded".into());
             }
             let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
@@ -1024,9 +1492,8 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
             let pub_key = priv_key
                 .compute_public_key()
                 .map_err(|_| "SRC_RUNTIME: failed to export ECDH public key")?;
-            let handle = v.next_id;
-            v.next_id += 1;
-            v.keys.insert(handle, priv_key);
+            let handle = NEXT_CRYPTO_HANDLE.fetch_add(1, Ordering::Relaxed);
+            vault.keys.insert(handle, priv_key);
             Ok(json!({
                 "handle": handle,
                 "publicKeyB64Url": B64_URL.encode(pub_key.as_ref()),
@@ -1057,7 +1524,6 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
                 return Err("SRC_RUNTIME: invalid infos length (expected 1..=8)".into());
             }
             let priv_key = vault
-                .borrow_mut()
                 .keys
                 .remove(&handle)
                 .ok_or_else(|| "SRC_RUNTIME: invalid or consumed ECDH handle".to_string())?;
@@ -1191,6 +1657,7 @@ const HOST_SHIM_JS: &str = r#"
 (function() {
   const raw = globalThis.__HOST_BRIDGE__;
   const defineProp = Object.defineProperty;
+  const freeze = Object.freeze;
   const htmlRefs = new WeakMap();
   const wmGet = WeakMap.prototype.get;
   const wmSet = WeakMap.prototype.set;
@@ -1232,14 +1699,36 @@ const HOST_SHIM_JS: &str = r#"
     }
     return res;
   }
-  function unwrap(jsonStr) {
-    return unwrapObj(JSON.parse(jsonStr));
-  }
-  globalThis.host = Object.freeze({
-    info: Object.freeze(JSON.parse(raw.infoJson)),
-    auth: Object.freeze({ token: raw.authToken || null }),
+  const info = raw.info;
+  const limits = {
+    maxHtmlBytes: info.limits.maxHtmlBytes,
+    maxResponseBytes: info.limits.maxResponseBytes,
+  };
+  defineProp(limits, "timeoutMs", {
+    get() { return raw.getTimeoutMs(); },
+    enumerable: true,
+    configurable: false,
+  });
+  freeze(limits);
+  info.limits = limits;
+  if (Array.isArray(info.origins)) freeze(info.origins);
+  if (Array.isArray(info.mediaOrigins)) freeze(info.mediaOrigins);
+  if (Array.isArray(info.publishOrigins)) freeze(info.publishOrigins);
+  freeze(info);
+
+  const auth = {};
+  defineProp(auth, "token", {
+    get() { return raw.getAuthToken() ?? null; },
+    enumerable: true,
+    configurable: false,
+  });
+  freeze(auth);
+
+  const hostObj = freeze({
+    info,
+    auth,
     fetch(req) {
-      return unwrapObj(raw.fetch(JSON.stringify(req || {})));
+      return unwrapObj(raw.fetch(req));
     },
     htmlQuery(html, selector) {
       const res = unwrapObj(raw.htmlQuery(String(html ?? ""), String(selector ?? "")));
@@ -1256,28 +1745,42 @@ const HOST_SHIM_JS: &str = r#"
       }
       return res;
     },
-    crypto: Object.freeze({
-      sha256Hex(text) { return unwrap(raw.crypto(JSON.stringify({ op: "sha256Hex", text: String(text ?? "") }))).hex; },
-      randomBytes(len) { return unwrap(raw.crypto(JSON.stringify({ op: "randomBytes", len: len || 16 }))); },
-      base64Encode(text) { return unwrap(raw.crypto(JSON.stringify({ op: "base64Encode", text: String(text ?? "") }))); },
-      base64Decode(b64) { return unwrap(raw.crypto(JSON.stringify({ op: "base64Decode", b64: String(b64 ?? "") }))).text; },
-      ecdhP256Create() { return unwrap(raw.crypto(JSON.stringify({ op: "ecdhP256Create" }))); },
+    crypto: freeze({
+      sha256Hex(text) { return unwrapObj(raw.crypto({ op: "sha256Hex", text: String(text ?? "") })).hex; },
+      randomBytes(len) { return unwrapObj(raw.crypto({ op: "randomBytes", len: len || 16 })); },
+      base64Encode(text) { return unwrapObj(raw.crypto({ op: "base64Encode", text: String(text ?? "") })); },
+      base64Decode(b64) { return unwrapObj(raw.crypto({ op: "base64Decode", b64: String(b64 ?? "") })).text; },
+      ecdhP256Create() { return unwrapObj(raw.crypto({ op: "ecdhP256Create" })); },
       ecdhP256Derive(handle, peerPubB64Url, saltB64Url, infos) {
-        return unwrap(raw.crypto(JSON.stringify({ op: "ecdhP256Derive", handle, peerPubB64Url, saltB64Url, infos }))).keysB64;
+        return unwrapObj(raw.crypto({ op: "ecdhP256Derive", handle, peerPubB64Url, saltB64Url, infos })).keysB64;
       },
-      aes256GcmEncrypt(opts) { return unwrap(raw.crypto(JSON.stringify(Object.assign({ op: "aes256GcmEncrypt" }, opts)))); },
-      aes256GcmDecrypt(opts) { return unwrap(raw.crypto(JSON.stringify(Object.assign({ op: "aes256GcmDecrypt" }, opts)))); },
-      hmacSha256(opts) { return unwrap(raw.crypto(JSON.stringify(Object.assign({ op: "hmacSha256" }, opts)))); },
+      aes256GcmEncrypt(opts) { return unwrapObj(raw.crypto(Object.assign({ op: "aes256GcmEncrypt" }, opts))); },
+      aes256GcmDecrypt(opts) { return unwrapObj(raw.crypto(Object.assign({ op: "aes256GcmDecrypt" }, opts))); },
+      hmacSha256(opts) { return unwrapObj(raw.crypto(Object.assign({ op: "hmacSha256" }, opts))); },
     }),
-    storage: Object.freeze({
+    storage: freeze({
       get(key) {
-        const res = unwrap(raw.storageGet(String(key ?? "")));
-        return res.value ?? null;
+        return raw.storageGet(String(key ?? "")) ?? null;
       },
       set(key, val) {
-        unwrap(raw.storageSet(String(key ?? ""), val === null || val === undefined ? "" : String(val), val === null || val === undefined));
+        const err = raw.storageSet(
+          String(key ?? ""),
+          val === null || val === undefined ? "" : String(val),
+          val === null || val === undefined
+        );
+        if (err) {
+          const e = new Error(String(err));
+          e.__isHostError = true;
+          throw e;
+        }
       },
     }),
+  });
+  defineProp(globalThis, "host", {
+    value: hostObj,
+    writable: false,
+    enumerable: true,
+    configurable: false,
   });
   delete globalThis.__HOST_BRIDGE__;
 })();
@@ -1285,6 +1788,8 @@ const HOST_SHIM_JS: &str = r#"
 
 const INVOKE_SCRIPT_JS: &str = r#"
 (function() {
+  const origStringify = JSON.stringify;
+  const origPromiseResolve = Promise.resolve.bind(Promise);
   function encodeError(err) {
     const msg = err && typeof err === "object" && "message" in err
       ? String(err.message ?? "")
@@ -1294,73 +1799,91 @@ const INVOKE_SCRIPT_JS: &str = r#"
       ? Number(err.status)
       : NaN;
     if (trimmed === "401" || status === 401 || /^HTTP 401\b/.test(trimmed)) {
-      return JSON.stringify({ __authError: 401 });
+      return { __authError: 401 };
     }
     if (/^HTTP \d{3}\b/.test(trimmed)) {
-      return JSON.stringify({ __httpError: trimmed });
+      return { __httpError: trimmed };
     }
     if (err && typeof err === "object" && err.__isHostError) {
-      return JSON.stringify({ __hostError: trimmed });
+      return { __hostError: trimmed };
     }
     if (err && typeof err === "object" && (err.code === "APP_ERROR" || err.userFacing === true) && trimmed) {
-      return JSON.stringify({ __appError: trimmed });
+      return { __appError: trimmed };
     }
     const name = err && typeof err === "object" && "name" in err && err.name && err.name !== "Error"
       ? String(err.name) + ": "
       : "";
-    return JSON.stringify({ __sourceError: (name + trimmed).trim() || "unknown script error" });
+    return { __sourceError: (name + trimmed).trim() || "unknown script error" };
   }
-  function encodeValue(val) {
+  let callDone = false;
+  let callError = null;
+  let callValue = null;
+  let callPromise = null;
+
+  function resetCall() {
+    callDone = false;
+    callError = null;
+    callValue = null;
+    callPromise = null;
+  }
+
+  function takeCallState() {
+    const out = { done: callDone, error: callError, value: callValue };
+    resetCall();
+    return out;
+  }
+
+  function invokeCall(method, input, fbMethod, fbInput) {
+    resetCall();
+    const src = globalThis.__SOURCE__;
+    if (!src || typeof src !== "object") {
+      throw new Error("SRC_RUNTIME: source did not export module.exports");
+    }
+    let fn = src[method];
+    let arg = input;
+    if (typeof fn !== "function" && fbMethod && typeof src[fbMethod] === "function") {
+      fn = src[fbMethod];
+      arg = fbInput;
+    }
+    if (typeof fn !== "function") {
+      if (method === "init") {
+        return { done: true, error: null, value: { ok: true } };
+      }
+      return { done: true, error: { __unsupported: true, method }, value: null };
+    }
     try {
-      const json = JSON.stringify(val === undefined ? null : val);
-      return json === undefined ? "null" : json;
+      const out = fn.call(src, arg, globalThis.host);
+      if (out && (typeof out === "object" || typeof out === "function") && typeof out.then === "function") {
+        callPromise = origPromiseResolve(out).then(
+          function(resolved) {
+            callValue = resolved === undefined ? null : resolved;
+            callError = null;
+            callDone = true;
+            callPromise = null;
+          },
+          function(err) {
+            callValue = null;
+            callError = encodeError(err);
+            callDone = true;
+            callPromise = null;
+          }
+        );
+        return { done: false, error: null, value: null };
+      }
+      return { done: true, error: null, value: out === undefined ? null : out };
     } catch (err) {
-      return encodeError(err);
+      return { done: true, error: encodeError(err), value: null };
     }
   }
-  const src = globalThis.__SOURCE__;
-  if (!src || typeof src !== "object") {
-    throw new Error("SRC_RUNTIME: source did not export module.exports");
-  }
-  const method = globalThis.__CALL_METHOD__;
-  let fn = src[method];
-  let inputJson = globalThis.__CALL_INPUT__;
-  if (typeof fn !== "function") {
-    const fb = globalThis.__CALL_FALLBACK_METHOD__;
-    if (fb && typeof src[fb] === "function") {
-      fn = src[fb];
-      inputJson = globalThis.__CALL_FALLBACK_INPUT__;
-    }
-  }
-  if (typeof fn !== "function") {
-    if (method === "init") {
-      globalThis.__CALL_RESULT__ = JSON.stringify({ ok: true });
-      return;
-    }
-    globalThis.__CALL_RESULT__ = JSON.stringify({ __unsupported: true, method });
-    return;
-  }
-  const input = JSON.parse(inputJson);
-  try {
-    const out = fn.call(src, input, globalThis.host);
-    if (out && (typeof out === "object" || typeof out === "function") && typeof out.then === "function") {
-      globalThis.__CALL_PENDING__ = true;
-      globalThis.__CALL_PROMISE__ = Promise.resolve(out).then(
-        function(resolved) {
-          globalThis.__CALL_RESULT__ = encodeValue(resolved);
-          globalThis.__CALL_PENDING__ = false;
-        },
-        function(err) {
-          globalThis.__CALL_RESULT__ = encodeError(err);
-          globalThis.__CALL_PENDING__ = false;
-        }
-      );
-      return;
-    }
-    globalThis.__CALL_RESULT__ = encodeValue(out);
-  } catch (err) {
-    globalThis.__CALL_RESULT__ = encodeError(err);
-  }
+
+  globalThis.__HGHUBX_INVOKER__ = {
+    invoke: invokeCall,
+    take: takeCallState,
+    reset: resetCall,
+    encodeError: encodeError,
+    objectProto: Object.prototype,
+    stringify: origStringify,
+  };
 })();
 "#;
 
@@ -1418,19 +1941,39 @@ pub async fn invoke_source_with_ctx(
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
     invoke_source_in_scope(
-        store, pkg, method, input, None, Some((auth_token, base_override)), timeout_secs, true,
+        store,
+        pkg,
+        method,
+        input,
+        None,
+        Some((auth_token, base_override)),
+        timeout_secs,
+        true,
+        true,
     )
     .await
 }
 
 /// One-shot `init()` smoke-check used during bulk bundle imports: runs the exact same
-/// QuickJS isolation sandbox without serializing bytecode or thrashing `BYTECODE_CACHE`.
+/// QuickJS isolation sandbox without serializing bytecode or thrashing `BYTECODE_CACHE`
+/// or the warm runtime pool.
 pub(super) async fn invoke_source_init_ephemeral(
     store: Arc<SourceStore>,
     pkg: Arc<SourcePackage>,
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
-    invoke_source_in_scope(store, pkg, "init", json!({}), None, None, timeout_secs, false).await
+    invoke_source_in_scope(
+        store,
+        pkg,
+        "init",
+        json!({}),
+        None,
+        None,
+        timeout_secs,
+        false,
+        false,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1454,6 +1997,7 @@ pub(super) async fn invoke_source_with_fallback(
         Some((auth_token, base_override)),
         timeout_secs,
         true,
+        true,
     )
     .await
 }
@@ -1465,125 +2009,347 @@ pub(super) async fn invoke_source_for_check(
     method: &str,
     input: Value,
 ) -> Result<Value, String> {
-    invoke_source_in_scope(store, pkg, method, input, None, None, Some(12), true).await
+    invoke_source_in_scope(store, pkg, method, input, None, None, Some(12), true, false).await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn invoke_source_in_scope(
+fn sha256_str(s: &str) -> [u8; 32] {
+    let digest = ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
+
+fn manifest_info_digest(pkg: &SourcePackage) -> [u8; 32] {
+    let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
+    let feed_str = |h: &mut ring::digest::Context, s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let feed_slice = |h: &mut ring::digest::Context, items: &[String]| {
+        h.update(&(items.len() as u64).to_le_bytes());
+        for item in items {
+            feed_str(h, item);
+        }
+    };
+    feed_str(&mut hasher, &pkg.manifest.name);
+    feed_slice(&mut hasher, &pkg.manifest.network.origins);
+    feed_slice(&mut hasher, &pkg.manifest.network.media_origins);
+    feed_slice(&mut hasher, &pkg.manifest.network.publish_origins);
+    hasher.update(&[u8::from(pkg.manifest.capabilities.lines)]);
+    let digest = hasher.finish();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct WarmSlotKey {
+    source_id: String,
+    version: String,
+    code_sha256: String,
+    manifest_digest: [u8; 32],
+    base_url: String,
+    strict_security: bool,
+    has_line_context: bool,
+    /// Fixed-size SHA-256 digest of auth token (plaintext token is never retained in pool keys).
+    auth_token_digest: Option<[u8; 32]>,
+    session_epoch: u64,
+    store_ptr: usize,
+}
+
+fn is_non_pooled_method(method: &str) -> bool {
+    matches!(
+        method,
+        "init" | "login" | "register" | "logout" | "authSendCode" | "authCaptcha"
+    )
+}
+
+fn bumps_auth_session_epoch(method: &str) -> bool {
+    matches!(method, "login" | "register" | "logout")
+}
+
+struct AuthEpochBumpOnDrop {
+    active: bool,
+}
+
+impl Drop for AuthEpochBumpOnDrop {
+    fn drop(&mut self) {
+        if self.active {
+            AUTH_SESSION_EPOCH.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+struct WarmHandles {
+    invoke: Persistent<Function<'static>>,
+    take: Persistent<Function<'static>>,
+    reset: Persistent<Function<'static>>,
+    encode_error: Persistent<Function<'static>>,
+    object_proto: Persistent<Object<'static>>,
+    stringify: Persistent<Function<'static>>,
+}
+
+struct WarmRuntime {
+    handles: Option<WarmHandles>,
+    ctx: Context,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
+    rt: Runtime,
+    key: WarmSlotKey,
+    store_weak: ArcWeak<SourceStore>,
+    calls: u32,
+}
+
+impl Drop for WarmRuntime {
+    fn drop(&mut self) {
+        self.rt.set_interrupt_handler(None);
+        *self.call_state.borrow_mut() = None;
+        if let Some(handles) = self.handles.take() {
+            self.ctx.with(|_| drop(handles));
+        }
+    }
+}
+
+struct SandboxJob {
     store: Arc<SourceStore>,
     pkg: Arc<SourcePackage>,
-    method: &str,
+    method: String,
     input: Value,
-    fallback: Option<(&str, Value)>,
-    line_context: Option<(Option<String>, Option<String>)>,
-    timeout_secs: Option<u64>,
+    fallback: Option<(String, Value)>,
+    auth_token: Option<String>,
+    base_url: String,
+    allowed_origins: Vec<String>,
+    cookie_origins: Vec<String>,
+    handle: tokio::runtime::Handle,
+    timeout_secs: u64,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
     cache_bytecode: bool,
+    warm_key: WarmSlotKey,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+struct WarmWorkerJob {
+    job: Box<SandboxJob>,
+    reply: tokio::sync::oneshot::Sender<Result<Value, String>>,
+}
+
+type RetainedWarmSlot = (WarmSlotKey, ArcWeak<SourceStore>);
+
+struct WarmWorkerHandle {
+    id: u64,
+    tx: std::sync::mpsc::SyncSender<WarmWorkerJob>,
+    last_slot: Option<RetainedWarmSlot>,
+    last_used: Instant,
+}
+
+struct WarmPoolState {
+    next_id: u64,
+    active_workers: usize,
+    idle: Vec<WarmWorkerHandle>,
+}
+
+static WARM_POOL: Lazy<Mutex<WarmPoolState>> = Lazy::new(|| {
+    Mutex::new(WarmPoolState {
+        next_id: 1,
+        active_workers: 0,
+        idle: Vec::new(),
+    })
+});
+
+struct WorkerExitGuard {
+    worker_id: u64,
+    disarmed: bool,
+}
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = pool.idle.iter().position(|w| w.id == self.worker_id) {
+                pool.idle.remove(pos);
+            }
+            pool.active_workers = pool.active_workers.saturating_sub(1);
+        }
+    }
+}
+
+fn map_error_object<'js>(
+    err_obj: &Object<'js>,
+    cancel_flag: &AtomicBool,
+    deadline: Instant,
+) -> String {
+    if let Ok(Some(code)) = err_obj.get::<_, Option<u64>>("__authError") {
+        if code == 401 {
+            return "401".to_string();
+        }
+    }
+    if let Ok(Some(http_err)) = err_obj.get::<_, Option<String>>("__httpError") {
+        return http_err;
+    }
+    if let Ok(Some(host_err)) = err_obj.get::<_, Option<String>>("__hostError") {
+        return host_err;
+    }
+    if let Ok(Some(app_err)) = err_obj.get::<_, Option<String>>("__appError") {
+        if let Some(clean) = sanitize_app_error(&app_err) {
+            return clean;
+        }
+        return format!("SRC_RUNTIME: {app_err}");
+    }
+    if let Ok(Some(source_err)) = err_obj.get::<_, Option<String>>("__sourceError") {
+        if source_err.contains("interrupted")
+            && (cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline)
+        {
+            return "SRC_TIMEOUT".to_string();
+        }
+        if source_err.starts_with("SRC_PARSE")
+            || source_err.starts_with("error.maccms")
+            || source_err.starts_with("@@i18n:[\"error.maccms")
+        {
+            return source_err;
+        }
+        return format!("SRC_RUNTIME: {source_err}");
+    }
+    if err_obj.get::<_, Option<bool>>("__unsupported").ok().flatten() == Some(true) {
+        let method = err_obj
+            .get::<_, Option<String>>("method")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "unknown".to_string());
+        return format!("SRC_UNSUPPORTED:{method}");
+    }
+    "SRC_RUNTIME: unknown script error".to_string()
+}
+
+fn map_caught_js_error<'js>(
+    ctx: &Ctx<'js>,
+    caught: CaughtError<'js>,
+    encode_error: &Function<'js>,
+    cancel_flag: &AtomicBool,
+    deadline: Instant,
+) -> String {
+    if (cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline)
+        && caught.to_string().contains("interrupted")
+    {
+        return "SRC_TIMEOUT".to_string();
+    }
+    if let CaughtError::Exception(exc) = caught {
+        if let Ok(err_obj) = encode_error.call::<_, Object<'js>>((exc,)) {
+            return map_error_object(&err_obj, cancel_flag, deadline);
+        }
+        return map_runtime_err(CaughtError::from_error(ctx, rquickjs::Error::Exception).to_string());
+    }
+    map_runtime_err(caught.to_string())
+}
+
+fn decode_js_return_value<'js>(
+    ctx: &Ctx<'js>,
+    val: rquickjs::Value<'js>,
+    object_proto: &Object<'js>,
+    stringify: &Function<'js>,
+    encode_error: &Function<'js>,
+    cancel_flag: &AtomicBool,
+    deadline: Instant,
 ) -> Result<Value, String> {
-    let method_owned = method.to_string();
-    let input_json = serde_json::to_string(&input)
-        .map_err(|e| format!("SRC_RUNTIME: failed to serialize input: {e}"))?;
-    let fallback_owned = match fallback {
-        Some((fb_method, fb_input)) => {
-            let fb_json = serde_json::to_string(&fb_input)
-                .map_err(|e| format!("SRC_RUNTIME: failed to serialize fallback input: {e}"))?;
-            Some((fb_method.to_string(), fb_json))
+    let to_json_atom = Atom::from_str(ctx.clone(), "toJSON")
+        .map_err(|e| format!("SRC_RUNTIME: failed to prepare serializer: {e}"))?;
+    let mut budget = MAX_FAST_SERDE_NODES;
+    match try_js_value_to_serde(&val, object_proto, &to_json_atom, 0, &mut budget) {
+        Ok(parsed) => Ok(parsed),
+        Err(FastJsConvertErr::Js(err)) => {
+            let caught = CaughtError::from_error(ctx, err);
+            Err(map_caught_js_error(
+                ctx,
+                caught,
+                encode_error,
+                cancel_flag,
+                deadline,
+            ))
         }
-        None => None,
-    };
-    let handle = tokio::runtime::Handle::current();
-    let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
-    let _permit = tokio::time::timeout(Duration::from_secs(timeout), QUICKJS_SEM.acquire())
-        .await
-        .map_err(|_| "SRC_TIMEOUT".to_string())?
-        .map_err(|_| "SRC_RUNTIME: sandbox semaphore closed".to_string())?;
-
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    let cancel_notify = Arc::new(tokio::sync::Notify::new());
-    let _cancel_guard = CancelOnDrop {
-        flag: Arc::clone(&cancel_flag),
-        notify: Arc::clone(&cancel_notify),
-    };
-
-    tokio::task::spawn_blocking(move || {
-        if cancel_flag.load(Ordering::Acquire) {
-            return Err("SRC_TIMEOUT".to_string());
+        Err(FastJsConvertErr::Fallback) => {
+            let encoded = stringify.call::<_, rquickjs::Value<'js>>((val,)).catch(ctx);
+            match encoded {
+                Ok(js_str_val) => {
+                    if js_str_val.is_undefined() || js_str_val.is_null() {
+                        return Ok(Value::Null);
+                    }
+                    let json_str = js_str_val
+                        .as_string()
+                        .and_then(|s| s.to_string().ok())
+                        .ok_or_else(|| "SRC_RUNTIME: failed to read serialized result".to_string())?;
+                    serde_json::from_str(&json_str).map_err(|e| format!("SRC_PARSE_JSON:{e}"))
+                }
+                Err(caught) => Err(map_caught_js_error(
+                    ctx,
+                    caught,
+                    encode_error,
+                    cancel_flag,
+                    deadline,
+                )),
+            }
         }
+    }
+}
+
+fn build_active_call_state(job: &SandboxJob, deadline: Instant) -> ActiveCallState {
+    ActiveCallState {
+        store: Arc::clone(&job.store),
+        source_id: job.pkg.manifest.id.clone(),
+        auth_token: job.auth_token.clone(),
+        timeout_ms: job.timeout_secs * 1000,
+        allowed_origins: Rc::new(job.allowed_origins.clone()),
+        cookie_origins: Rc::new(job.cookie_origins.clone()),
+        fetch_handle: job.handle.clone(),
+        deadline,
+        cancel_flag: Arc::clone(&job.cancel_flag),
+        cancel_notify: Arc::clone(&job.cancel_notify),
+        crypto_vault: CryptoVault::new(),
+        html_cache: HtmlDocCache::new(),
+        owned_html_docs: Vec::new(),
+        used_html_query: false,
+    }
+}
+
+impl WarmRuntime {
+    fn matches(&self, key: &WarmSlotKey, store: &Arc<SourceStore>) -> bool {
+        self.key == *key
+            && self
+                .store_weak
+                .upgrade()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, store))
+    }
+
+    fn initialize(job: &SandboxJob, deadline: Instant) -> Result<Self, String> {
         let rt = Runtime::new()
             .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS runtime: {e}"))?;
         rt.set_memory_limit(MAX_MEMORY_BYTES);
         rt.set_max_stack_size(MAX_STACK_BYTES);
-        let deadline = Instant::now() + Duration::from_secs(timeout);
-        let cancel_int = Arc::clone(&cancel_flag);
+        let cancel_int = Arc::clone(&job.cancel_flag);
         rt.set_interrupt_handler(Some(Box::new(move || {
             cancel_int.load(Ordering::Acquire) || Instant::now() >= deadline
         })));
+        let _int_guard = InterruptGuard { rt: &rt };
 
         let ctx = Context::full(&rt)
             .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS context: {e}"))?;
-        let mut allowed_origins = pkg.manifest.network.origins.clone();
-        let mut cookie_origins = if line_context.is_some() {
-            pkg.manifest.network.origins.clone()
-        } else {
-            Vec::new()
-        };
-        allowed_origins.extend(pkg.manifest.network.publish_origins.clone());
-        let (auth_token, active_line) = match line_context {
-            Some((auth_token, base_override)) => {
-                let mirrors = crate::lines::trusted_mirrors_snapshot();
-                allowed_origins.extend(mirrors.iter().cloned());
-                cookie_origins.extend(mirrors);
-                let active_line = base_override.unwrap_or_else(crate::net::base);
-                if pkg.manifest.capabilities.lines && !active_line.is_empty() {
-                    if !allowed_origins.iter().any(|o| o.eq_ignore_ascii_case(&active_line)) {
-                        allowed_origins.push(active_line.clone());
-                    }
-                    if !cookie_origins.iter().any(|o| o.eq_ignore_ascii_case(&active_line)) {
-                        cookie_origins.push(active_line.clone());
-                    }
-                }
-                (auth_token, active_line)
-            }
-            None => (None, String::new()),
-        };
-        let base_url = if !active_line.is_empty()
-            && url::Url::parse(&active_line)
-                .ok()
-                .is_some_and(|u| origin_allowed(&u, &allowed_origins))
-        {
-            active_line
-        } else {
-            pkg.manifest
-                .network
-                .origins
-                .iter()
-                .find(|o| !super::manifest::is_wildcard_origin(o))
-                .cloned()
-                .unwrap_or_default()
-        };
+        let call_state = Rc::new(RefCell::new(None));
+        let _state_guard = CallStateGuard::install(&call_state, build_active_call_state(job, deadline));
 
-        let info_json = json!({
-            "sourceId": pkg.manifest.id,
-            "name": pkg.manifest.name,
-            "version": pkg.manifest.version,
-            "baseUrl": base_url,
-            "origins": pkg.manifest.network.origins,
-            "mediaOrigins": pkg.manifest.network.media_origins,
-            "publishOrigins": pkg.manifest.network.publish_origins,
+        let info_val = json!({
+            "sourceId": job.pkg.manifest.id,
+            "name": job.pkg.manifest.name,
+            "version": job.pkg.manifest.version,
+            "baseUrl": job.base_url,
+            "origins": job.pkg.manifest.network.origins,
+            "mediaOrigins": job.pkg.manifest.network.media_origins,
+            "publishOrigins": job.pkg.manifest.network.publish_origins,
             "limits": {
                 "maxHtmlBytes": MAX_HTML_BYTES,
                 "maxResponseBytes": MAX_RESPONSE_BYTES,
-                "timeoutMs": timeout * 1000,
             }
-        })
-        .to_string();
+        });
 
-        let source_id = pkg.manifest.id.clone();
-        let allowed_rc = Rc::new(allowed_origins);
-        let cookie_rc = Rc::new(cookie_origins);
-        let crypto_vault = Rc::new(RefCell::new(CryptoVault::new()));
-        let html_cache = Rc::new(RefCell::new(HtmlDocCache::new()));
-        let bc_entry = if cache_bytecode {
-            let key = bytecode_cache_key(&pkg);
+        let bc_entry = if job.cache_bytecode {
+            let key = bytecode_cache_key(&job.pkg);
             let cached = BYTECODE_CACHE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1593,76 +2359,80 @@ async fn invoke_source_in_scope(
             None
         };
 
-        let initial_result: Option<String> = ctx.with(|ctx| -> Result<Option<String>, String> {
+        let handles = ctx.with(|ctx| -> Result<WarmHandles, String> {
             let globals = ctx.globals();
             let bridge = Object::new(ctx.clone())
                 .map_err(|e| format!("SRC_RUNTIME: failed to create host bridge: {e}"))?;
+            let info_js = serde_value_to_js(&ctx, &info_val)
+                .map_err(|e| format!("SRC_RUNTIME: failed to set info: {e}"))?;
             bridge
-                .set("infoJson", info_json)
-                .map_err(|e| format!("SRC_RUNTIME: failed to set infoJson: {e}"))?;
-            bridge
-                .set("authToken", auth_token.unwrap_or_default())
-                .map_err(|e| format!("SRC_RUNTIME: failed to set authToken: {e}"))?;
+                .set("info", info_js)
+                .map_err(|e| format!("SRC_RUNTIME: failed to set info: {e}"))?;
 
-            let fetch_fn = make_fetch_fn(
-                ctx.clone(),
-                Rc::clone(&allowed_rc),
-                Rc::clone(&cookie_rc),
-                handle.clone(),
-                deadline,
-                Arc::clone(&cancel_flag),
-                Arc::clone(&cancel_notify),
-            )
-            .map_err(|e| format!("SRC_RUNTIME: failed to create host.fetch: {e}"))?;
+            let token_state = Rc::clone(&call_state);
+            let get_auth_token = Function::new(ctx.clone(), move || -> Option<String> {
+                token_state
+                    .borrow()
+                    .as_ref()
+                    .and_then(|st| st.auth_token.clone())
+            })
+            .map_err(|e| format!("SRC_RUNTIME: failed to create authToken bridge: {e}"))?;
+            bridge
+                .set("getAuthToken", get_auth_token)
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind authToken bridge: {e}"))?;
+
+            let timeout_state = Rc::clone(&call_state);
+            let get_timeout_ms = Function::new(ctx.clone(), move || -> u64 {
+                timeout_state
+                    .borrow()
+                    .as_ref()
+                    .map_or(DEFAULT_TIMEOUT_SECS * 1000, |st| st.timeout_ms)
+            })
+            .map_err(|e| format!("SRC_RUNTIME: failed to create timeout bridge: {e}"))?;
+            bridge
+                .set("getTimeoutMs", get_timeout_ms)
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind timeout bridge: {e}"))?;
+
+            let fetch_fn = make_fetch_fn(ctx.clone(), Rc::clone(&call_state))
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host.fetch: {e}"))?;
             bridge
                 .set("fetch", fetch_fn)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind host.fetch: {e}"))?;
 
-            let html_fn = make_html_fn(ctx.clone(), Rc::clone(&html_cache))
+            let html_fn = make_html_fn(ctx.clone(), Rc::clone(&call_state))
                 .map_err(|e| format!("SRC_RUNTIME: failed to create host.htmlQuery: {e}"))?;
             bridge
                 .set("htmlQuery", html_fn)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind host.htmlQuery: {e}"))?;
 
-            let crypto_ref = Rc::clone(&crypto_vault);
-            let crypto_fn = Function::new(ctx.clone(), move |op_json: String| -> String {
-                let parsed: Value = match serde_json::from_str(&op_json) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return json!({ "__hostError": format!("SRC_RUNTIME: invalid crypto arguments: {e}") })
-                            .to_string()
-                    }
-                };
-                match run_crypto_op(&crypto_ref, &parsed) {
-                    Ok(v) => v.to_string(),
-                    Err(e) => json!({ "__hostError": e }).to_string(),
-                }
-            })
-            .map_err(|e| format!("SRC_RUNTIME: failed to create host.crypto: {e}"))?;
+            let crypto_fn = make_crypto_fn(ctx.clone(), Rc::clone(&call_state))
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host.crypto: {e}"))?;
             bridge
                 .set("crypto", crypto_fn)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind host.crypto: {e}"))?;
 
-            let st_get_store = Arc::clone(&store);
-            let st_get_id = source_id.clone();
-            let storage_get = Function::new(ctx.clone(), move |key: String| -> String {
-                let val = st_get_store.kv_get(&st_get_id, &key);
-                json!({ "value": val }).to_string()
+            let st_get_state = Rc::clone(&call_state);
+            let storage_get = Function::new(ctx.clone(), move |key: String| -> Option<String> {
+                let borrow = st_get_state.borrow();
+                let st = borrow.as_ref()?;
+                st.store.kv_get(&st.source_id, &key)
             })
             .map_err(|e| format!("SRC_RUNTIME: failed to create host.storage.get: {e}"))?;
             bridge
                 .set("storageGet", storage_get)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind storageGet: {e}"))?;
 
-            let st_set_store = Arc::clone(&store);
-            let st_set_id = source_id.clone();
+            let st_set_state = Rc::clone(&call_state);
             let storage_set = Function::new(
                 ctx.clone(),
-                move |key: String, val: String, clear: bool| -> String {
-                    match st_set_store.kv_set(&st_set_id, &key, (!clear).then_some(val)) {
-                        Ok(()) => json!({ "ok": true }).to_string(),
-                        Err(e) => json!({ "__hostError": e }).to_string(),
-                    }
+                move |key: String, val: String, clear: bool| -> Option<String> {
+                    let borrow = st_set_state.borrow();
+                    let Some(st) = borrow.as_ref() else {
+                        return Some("SRC_RUNTIME: inactive sandbox call".into());
+                    };
+                    st.store
+                        .kv_set(&st.source_id, &key, (!clear).then_some(val))
+                        .err()
                 },
             )
             .map_err(|e| format!("SRC_RUNTIME: failed to create host.storage.set: {e}"))?;
@@ -1678,8 +2448,44 @@ async fn invoke_source_in_scope(
                 .catch(&ctx)
                 .map_err(|e| format!("SRC_RUNTIME: failed to initialize host shim: {e}"))?;
 
-            // Load source.js inside a CommonJS-like module wrapper, reusing cached QuickJS bytecode
-            // per `(source_id, version, code_sha256)` while always executing inside this fresh Context.
+            eval_cached_module(&ctx, "invoke.js", INVOKE_SCRIPT_JS, &INVOKE_SCRIPT_BC)
+                .catch(&ctx)
+                .map_err(|e| format!("SRC_RUNTIME: failed to initialize invoker: {e}"))?;
+
+            let invoker_obj: Object<'_> = globals
+                .get("__HGHUBX_INVOKER__")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read invoker handle: {e}"))?;
+            let invoke: Function<'_> = invoker_obj
+                .get("invoke")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read invoke fn: {e}"))?;
+            let take: Function<'_> = invoker_obj
+                .get("take")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read take fn: {e}"))?;
+            let reset: Function<'_> = invoker_obj
+                .get("reset")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read reset fn: {e}"))?;
+            let encode_error: Function<'_> = invoker_obj
+                .get("encodeError")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read encodeError fn: {e}"))?;
+            let object_proto: Object<'_> = invoker_obj
+                .get("objectProto")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read objectProto: {e}"))?;
+            let stringify: Function<'_> = invoker_obj
+                .get("stringify")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read stringify fn: {e}"))?;
+            globals
+                .remove("__HGHUBX_INVOKER__")
+                .map_err(|e| format!("SRC_RUNTIME: failed to seal invoker handle: {e}"))?;
+
+            let handles = WarmHandles {
+                invoke: Persistent::save(&ctx, invoke),
+                take: Persistent::save(&ctx, take),
+                reset: Persistent::save(&ctx, reset),
+                encode_error: Persistent::save(&ctx, encode_error),
+                object_proto: Persistent::save(&ctx, object_proto),
+                stringify: Persistent::save(&ctx, stringify),
+            };
+
             let map_load_err = |e: CaughtError<'_>| -> String {
                 let msg = e.to_string();
                 if msg.contains("interrupted") {
@@ -1693,15 +2499,18 @@ async fn invoke_source_in_scope(
                     // SAFETY: `bc` was serialized in-process by `Module::write` on the same QuickJS build.
                     match unsafe { Module::load(ctx.clone(), bc) }.catch(&ctx) {
                         Ok(loaded) => loaded,
-                        Err(_) => Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
-                            .catch(&ctx)
-                            .map_err(map_load_err)?,
+                        Err(_) => {
+                            Module::declare(ctx.clone(), "source.js", wrap_source_script(&job.pkg.code))
+                                .catch(&ctx)
+                                .map_err(map_load_err)?
+                        }
                     }
                 }
                 Some((bc_key, None)) => {
-                    let declared = Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
-                        .catch(&ctx)
-                        .map_err(map_load_err)?;
+                    let declared =
+                        Module::declare(ctx.clone(), "source.js", wrap_source_script(&job.pkg.code))
+                            .catch(&ctx)
+                            .map_err(map_load_err)?;
                     if let Ok(bytes) = declared.write(WriteOptions::default()) {
                         let len = bytes.len();
                         BYTECODE_CACHE
@@ -1711,57 +2520,129 @@ async fn invoke_source_in_scope(
                     }
                     declared
                 }
-                None => Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
+                None => Module::declare(ctx.clone(), "source.js", wrap_source_script(&job.pkg.code))
                     .catch(&ctx)
                     .map_err(map_load_err)?,
             };
             let (_, promise) = module.eval().catch(&ctx).map_err(map_load_err)?;
             promise.finish::<()>().catch(&ctx).map_err(map_load_err)?;
 
-            globals
-                .set("__CALL_METHOD__", method_owned)
-                .map_err(|e| format!("SRC_RUNTIME: failed to set call method: {e}"))?;
-            globals
-                .set("__CALL_INPUT__", input_json)
-                .map_err(|e| format!("SRC_RUNTIME: failed to set call input: {e}"))?;
-            if let Some((fb_method, fb_input_json)) = fallback_owned {
-                globals
-                    .set("__CALL_FALLBACK_METHOD__", fb_method)
-                    .map_err(|e| format!("SRC_RUNTIME: failed to set fallback method: {e}"))?;
-                globals
-                    .set("__CALL_FALLBACK_INPUT__", fb_input_json)
-                    .map_err(|e| format!("SRC_RUNTIME: failed to set fallback input: {e}"))?;
-            }
+            Ok(handles)
+        })?;
 
-            eval_cached_module(&ctx, "invoke.js", INVOKE_SCRIPT_JS, &INVOKE_SCRIPT_BC)
+        drop(_state_guard);
+        drop(_int_guard);
+        Ok(Self {
+            handles: Some(handles),
+            ctx,
+            call_state,
+            rt,
+            key: job.warm_key.clone(),
+            store_weak: Arc::downgrade(&job.store),
+            calls: 0,
+        })
+    }
+
+    fn execute_call(&mut self, job: &SandboxJob, deadline: Instant) -> (Result<Value, String>, bool) {
+        let cancel_int = Arc::clone(&job.cancel_flag);
+        self.rt.set_interrupt_handler(Some(Box::new(move || {
+            cancel_int.load(Ordering::Acquire) || Instant::now() >= deadline
+        })));
+        let _int_guard = InterruptGuard { rt: &self.rt };
+        let state_guard = CallStateGuard::install(
+            &self.call_state,
+            build_active_call_state(job, deadline),
+        );
+
+        let Some(handles) = self.handles.as_ref() else {
+            let used_html = state_guard.take_used_html_query();
+            return (Err("SRC_RUNTIME: missing invoker handle".to_string()), used_html);
+        };
+
+        let initial_outcome: Result<Option<Result<Value, String>>, String> = self.ctx.with(|ctx| {
+            let invoke = handles
+                .invoke
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| format!("SRC_RUNTIME: failed to restore invoker: {e}"))?;
+            let encode_error = handles
+                .encode_error
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| format!("SRC_RUNTIME: failed to restore error encoder: {e}"))?;
+            let object_proto = handles
+                .object_proto
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| format!("SRC_RUNTIME: failed to restore object prototype: {e}"))?;
+            let stringify = handles
+                .stringify
+                .clone()
+                .restore(&ctx)
+                .map_err(|e| format!("SRC_RUNTIME: failed to restore JSON serializer: {e}"))?;
+
+            let input_js = serde_value_to_js(&ctx, &job.input)
+                .map_err(|e| format!("SRC_RUNTIME: failed to convert input: {e}"))?;
+            let (fb_method_js, fb_input_js) = match &job.fallback {
+                Some((fb_m, fb_in)) => (
+                    rquickjs::String::from_str(ctx.clone(), fb_m)
+                        .map_err(|e| format!("SRC_RUNTIME: failed to convert fallback method: {e}"))?
+                        .into_value(),
+                    serde_value_to_js(&ctx, fb_in)
+                        .map_err(|e| format!("SRC_RUNTIME: failed to convert fallback input: {e}"))?,
+                ),
+                None => (
+                    rquickjs::Value::new_null(ctx.clone()),
+                    rquickjs::Value::new_null(ctx.clone()),
+                ),
+            };
+
+            let outcome: Object<'_> = invoke
+                .call((job.method.as_str(), input_js, fb_method_js, fb_input_js))
                 .catch(&ctx)
                 .map_err(|e| map_runtime_err(e.to_string()))?;
 
-            if let Some(json_str) = globals
-                .get::<_, Option<String>>("__CALL_RESULT__")
-                .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?
-            {
-                return Ok(Some(json_str));
-            }
-            if globals
-                .get::<_, Option<bool>>("__CALL_PENDING__")
-                .ok()
-                .flatten()
-                == Some(true)
-            {
+            let done: bool = outcome
+                .get("done")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
+            if !done {
                 return Ok(None);
             }
-            Err("SRC_RUNTIME: failed to read source result".to_string())
-        })?;
+            let err_val: rquickjs::Value<'_> = outcome
+                .get("error")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read source error: {e}"))?;
+            if let Some(err_obj) = err_val.as_object() {
+                return Ok(Some(Err(map_error_object(
+                    err_obj,
+                    &job.cancel_flag,
+                    deadline,
+                ))));
+            }
+            let value_js: rquickjs::Value<'_> = outcome
+                .get("value")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
+            Ok(Some(decode_js_return_value(
+                &ctx,
+                value_js,
+                &object_proto,
+                &stringify,
+                &encode_error,
+                &job.cancel_flag,
+                deadline,
+            )))
+        });
 
-        let result_json = match initial_result {
-            Some(json_str) => json_str,
-            None => {
+        let result = match initial_outcome {
+            Err(e) => Err(e),
+            Ok(Some(res)) => res,
+            Ok(None) => {
+                let mut job_err_msg = None;
                 loop {
-                    if cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
-                        return Err("SRC_TIMEOUT".to_string());
+                    if job.cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        job_err_msg = Some("SRC_TIMEOUT".to_string());
+                        break;
                     }
-                    match rt.execute_pending_job() {
+                    match self.rt.execute_pending_job() {
                         Ok(true) => continue,
                         Ok(false) => break,
                         Err(job_err) => {
@@ -1769,68 +2650,478 @@ async fn invoke_source_in_scope(
                                 CaughtError::from_error(&ectx, rquickjs::Error::Exception)
                                     .to_string()
                             });
-                            return Err(map_runtime_err(msg));
+                            job_err_msg = Some(map_runtime_err(msg));
+                            break;
                         }
                     }
                 }
-                ctx.with(|ctx| -> Result<String, String> {
-                    match ctx.globals().get::<_, Option<String>>("__CALL_RESULT__") {
-                        Ok(Some(json_str)) => Ok(json_str),
-                        Ok(None) => {
-                            if cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
-                                Err("SRC_TIMEOUT".to_string())
-                            } else {
-                                Err("SRC_RUNTIME: async method returned an unresolved Promise"
-                                    .to_string())
+                if let Some(err) = job_err_msg {
+                    Err(err)
+                } else {
+                    self.ctx.with(|ctx| -> Result<Value, String> {
+                        let take = handles
+                            .take
+                            .clone()
+                            .restore(&ctx)
+                            .map_err(|e| format!("SRC_RUNTIME: failed to restore result handle: {e}"))?;
+                        let encode_error = handles
+                            .encode_error
+                            .clone()
+                            .restore(&ctx)
+                            .map_err(|e| format!("SRC_RUNTIME: failed to restore error encoder: {e}"))?;
+                        let object_proto = handles
+                            .object_proto
+                            .clone()
+                            .restore(&ctx)
+                            .map_err(|e| format!("SRC_RUNTIME: failed to restore object prototype: {e}"))?;
+                        let stringify = handles
+                            .stringify
+                            .clone()
+                            .restore(&ctx)
+                            .map_err(|e| format!("SRC_RUNTIME: failed to restore JSON serializer: {e}"))?;
+
+                        let outcome: Object<'_> = take
+                            .call(())
+                            .catch(&ctx)
+                            .map_err(|e| map_runtime_err(e.to_string()))?;
+                        let done: bool = outcome
+                            .get("done")
+                            .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
+                        if !done {
+                            if job.cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
+                                return Err("SRC_TIMEOUT".to_string());
                             }
+                            return Err("SRC_RUNTIME: async method returned an unresolved Promise"
+                                .to_string());
                         }
-                        Err(e) => Err(format!("SRC_RUNTIME: failed to read source result: {e}")),
-                    }
-                })?
+                        let err_val: rquickjs::Value<'_> = outcome
+                            .get("error")
+                            .map_err(|e| format!("SRC_RUNTIME: failed to read source error: {e}"))?;
+                        if let Some(err_obj) = err_val.as_object() {
+                            return Err(map_error_object(err_obj, &job.cancel_flag, deadline));
+                        }
+                        let value_js: rquickjs::Value<'_> = outcome
+                            .get("value")
+                            .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
+                        decode_js_return_value(
+                            &ctx,
+                            value_js,
+                            &object_proto,
+                            &stringify,
+                            &encode_error,
+                            &job.cancel_flag,
+                            deadline,
+                        )
+                    })
+                }
             }
         };
 
-        let parsed: Value = serde_json::from_str(&result_json)
-            .map_err(|e| format!("SRC_PARSE_JSON:{e}"))?;
-        if parsed.get("__authError").and_then(Value::as_u64) == Some(401) {
-            return Err("401".to_string());
+        if result.is_ok() {
+            let _ = self.ctx.with(|ctx| -> rquickjs::Result<()> {
+                let reset = handles.reset.clone().restore(&ctx)?;
+                reset.call::<_, ()>(())
+            });
+            self.calls = self.calls.saturating_add(1);
         }
-        if let Some(http_err) = parsed.get("__httpError").and_then(Value::as_str) {
-            return Err(http_err.to_string());
+
+        let used_html = state_guard.take_used_html_query();
+        drop(state_guard);
+        drop(_int_guard);
+        (result, used_html)
+    }
+
+    fn should_retain(&self, succeeded: bool, used_html: bool, job: &SandboxJob, deadline: Instant) -> bool {
+        if !succeeded
+            || job.cancel_flag.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+            || AUTH_SESSION_EPOCH.load(Ordering::Acquire) != self.key.session_epoch
+            || self.rt.is_job_pending()
+            || self.calls >= WARM_MAX_CALLS_PER_SLOT
+            || self.store_weak.strong_count() == 0
+        {
+            return false;
         }
-        if let Some(host_err) = parsed.get("__hostError").and_then(Value::as_str) {
-            return Err(host_err.to_string());
+        let used_before = self.rt.memory_usage().malloc_size.max(0) as usize;
+        if used_html || used_before >= WARM_GC_TRIGGER_BYTES {
+            self.rt.run_gc();
         }
-        if let Some(app_err) = parsed.get("__appError").and_then(Value::as_str) {
-            if let Some(clean) = sanitize_app_error(app_err) {
-                return Err(clean);
+        let used_after = self.rt.memory_usage().malloc_size.max(0) as usize;
+        used_after <= WARM_MAX_RETAIN_MEMORY_BYTES
+    }
+}
+
+fn run_ephemeral_sandbox_job(job: SandboxJob) -> Result<Value, String> {
+    if job.cancel_flag.load(Ordering::Acquire) {
+        return Err("SRC_TIMEOUT".to_string());
+    }
+    let deadline = Instant::now() + Duration::from_secs(job.timeout_secs);
+    let mut rt = WarmRuntime::initialize(&job, deadline)?;
+    let (res, _) = rt.execute_call(&job, deadline);
+    drop(rt);
+    res
+}
+
+fn execute_on_warm_worker(
+    warm_slot: &mut Option<WarmRuntime>,
+    job: Box<SandboxJob>,
+) -> (Result<Value, String>, Option<RetainedWarmSlot>) {
+    if job.cancel_flag.load(Ordering::Acquire) {
+        if warm_slot.as_ref().is_some_and(|s| {
+            s.store_weak.strong_count() == 0
+                || AUTH_SESSION_EPOCH.load(Ordering::Acquire) != s.key.session_epoch
+        }) {
+            *warm_slot = None;
+        }
+        let retained = warm_slot
+            .as_ref()
+            .map(|s| (s.key.clone(), s.store_weak.clone()));
+        drop(job);
+        return (Err("SRC_TIMEOUT".to_string()), retained);
+    }
+    let deadline = Instant::now() + Duration::from_secs(job.timeout_secs);
+
+    let reused = warm_slot
+        .as_ref()
+        .is_some_and(|slot| slot.matches(&job.warm_key, &job.store));
+    if !reused {
+        // Drop any previous runtime BEFORE allocating the new one so peak memory stays bounded.
+        *warm_slot = None;
+        match WarmRuntime::initialize(&job, deadline) {
+            Ok(fresh) => *warm_slot = Some(fresh),
+            Err(err) => {
+                drop(job);
+                return (Err(err), None);
             }
-            return Err(format!("SRC_RUNTIME: {app_err}"));
         }
-        if let Some(source_err) = parsed.get("__sourceError").and_then(Value::as_str) {
-            if source_err.contains("interrupted")
-                && (cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline)
-            {
-                return Err("SRC_TIMEOUT".to_string());
+    }
+
+    let (result, used_html) = {
+        let slot = warm_slot.as_mut().expect("warm slot initialized");
+        slot.execute_call(&job, deadline)
+    };
+    let succeeded = result.is_ok();
+    let retain = warm_slot
+        .as_ref()
+        .is_some_and(|slot| slot.should_retain(succeeded, used_html, &job, deadline));
+    let retained = if retain {
+        warm_slot
+            .as_ref()
+            .map(|slot| (slot.key.clone(), slot.store_weak.clone()))
+    } else {
+        *warm_slot = None;
+        None
+    };
+    // Drop `job` (releasing `_permit` and store/package `Arc`s) and any evicted `warm_slot`
+    // before publishing this worker back to `WARM_POOL.idle` and waking the caller.
+    drop(job);
+    (result, retained)
+}
+
+fn warm_worker_loop(
+    worker_id: u64,
+    tx_self: std::sync::mpsc::SyncSender<WarmWorkerJob>,
+    rx: std::sync::mpsc::Receiver<WarmWorkerJob>,
+) {
+    let mut exit_guard = WorkerExitGuard {
+        worker_id,
+        disarmed: false,
+    };
+    let mut warm_slot: Option<WarmRuntime> = None;
+
+    loop {
+        let worker_job = match rx.recv_timeout(WARM_IDLE_TTL) {
+            Ok(job) => job,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let removed_self = {
+                    let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pos) = pool.idle.iter().position(|w| w.id == worker_id) {
+                        pool.idle.remove(pos);
+                        pool.active_workers = pool.active_workers.saturating_sub(1);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if removed_self {
+                    exit_guard.disarmed = true;
+                    drop(warm_slot);
+                    return;
+                }
+                // A dispatcher claimed us before we locked `WARM_POOL` and is sending a job.
+                match rx.recv() {
+                    Ok(job) => job,
+                    Err(_) => {
+                        drop(warm_slot);
+                        return;
+                    }
+                }
             }
-            if source_err.starts_with("SRC_PARSE")
-                || source_err.starts_with("error.maccms")
-                || source_err.starts_with("@@i18n:[\"error.maccms")
-            {
-                return Err(source_err.to_string());
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                drop(warm_slot);
+                return;
             }
-            return Err(format!("SRC_RUNTIME: {source_err}"));
+        };
+
+        let WarmWorkerJob { job, reply } = worker_job;
+        let (result, retained) = execute_on_warm_worker(&mut warm_slot, job);
+
+        {
+            let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            pool.idle.push(WarmWorkerHandle {
+                id: worker_id,
+                tx: tx_self.clone(),
+                last_slot: retained,
+                last_used: Instant::now(),
+            });
         }
-        if parsed.get("__unsupported").and_then(Value::as_bool) == Some(true) {
-            return Err(format!(
-                "SRC_UNSUPPORTED:{}",
-                parsed.get("method").and_then(Value::as_str).unwrap_or("unknown")
-            ));
+        // Send reply AFTER returning to `idle` so immediate sequential calls hit this warm worker
+        // instead of racing and spawning extra workers (safe because `sync_channel(1)` buffers).
+        let _ = reply.send(result);
+    }
+}
+
+fn try_dispatch_warm(
+    job: Box<SandboxJob>,
+) -> Result<tokio::sync::oneshot::Receiver<Result<Value, String>>, Box<SandboxJob>> {
+    enum DispatchPlan {
+        Reuse(std::sync::mpsc::SyncSender<WarmWorkerJob>),
+        Spawn(u64),
+        Overflow,
+    }
+
+    let plan = {
+        let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        // 1. Prefer MRU idle worker already warm for this exact isolation key + live store.
+        if let Some(pos) = pool
+            .idle
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.last_slot.as_ref().is_some_and(|(k, weak)| {
+                    *k == job.warm_key
+                        && weak
+                            .upgrade()
+                            .is_some_and(|existing| Arc::ptr_eq(&existing, &job.store))
+                })
+            })
+            .max_by_key(|(_, w)| w.last_used)
+            .map(|(idx, _)| idx)
+        {
+            DispatchPlan::Reuse(pool.idle.remove(pos).tx)
+        // 2. Reuse an idle empty/stale-epoch/dead-store worker without spawning a new thread.
+        } else if let Some(pos) = pool.idle.iter().position(|w| {
+            w.last_slot.as_ref().is_none_or(|(k, weak)| {
+                weak.strong_count() == 0 || k.session_epoch != job.warm_key.session_epoch
+            })
+        }) {
+            DispatchPlan::Reuse(pool.idle.remove(pos).tx)
+        // 3. Spawn a new worker while under the pool cap so distinct warm scopes stay resident.
+        } else if pool.active_workers < WARM_POOL_MAX_WORKERS {
+            pool.active_workers += 1;
+            let id = pool.next_id;
+            pool.next_id = pool.next_id.wrapping_add(1);
+            DispatchPlan::Spawn(id)
+        // 4. Evict the LRU idle worker when pool is full.
+        } else if let Some(pos) = pool
+            .idle
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, w)| w.last_used)
+            .map(|(idx, _)| idx)
+        {
+            DispatchPlan::Reuse(pool.idle.remove(pos).tx)
+        // 5. All warm workers are busy: overflow to ephemeral `spawn_blocking`.
+        } else {
+            DispatchPlan::Overflow
         }
-        Ok(parsed)
-    })
+    };
+
+    match plan {
+        DispatchPlan::Overflow => Err(job),
+        DispatchPlan::Reuse(tx) => {
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            match tx.send(WarmWorkerJob {
+                job,
+                reply: reply_tx,
+            }) {
+                Ok(()) => Ok(reply_rx),
+                Err(std::sync::mpsc::SendError(returned)) => Err(returned.job),
+            }
+        }
+        DispatchPlan::Spawn(worker_id) => {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<WarmWorkerJob>(1);
+            let tx_worker = tx.clone();
+            let spawn_res = std::thread::Builder::new()
+                .name(format!("hghubx-qjs-{worker_id}"))
+                .stack_size(WARM_WORKER_STACK_BYTES)
+                .spawn(move || warm_worker_loop(worker_id, tx_worker, rx));
+            match spawn_res {
+                Ok(_) => {
+                    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                    match tx.send(WarmWorkerJob {
+                        job,
+                        reply: reply_tx,
+                    }) {
+                        Ok(()) => Ok(reply_rx),
+                        Err(std::sync::mpsc::SendError(returned)) => Err(returned.job),
+                    }
+                }
+                Err(_) => {
+                    let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+                    pool.active_workers = pool.active_workers.saturating_sub(1);
+                    Err(job)
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn invoke_source_in_scope(
+    store: Arc<SourceStore>,
+    pkg: Arc<SourcePackage>,
+    method: &str,
+    input: Value,
+    fallback: Option<(&str, Value)>,
+    line_context: Option<(Option<String>, Option<String>)>,
+    timeout_secs: Option<u64>,
+    cache_bytecode: bool,
+    use_warm_pool: bool,
+) -> Result<Value, String> {
+    let method_owned = method.to_string();
+    let fallback_owned = fallback.map(|(fb_method, fb_input)| (fb_method.to_string(), fb_input));
+    let handle = tokio::runtime::Handle::current();
+    let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
+    let permit = tokio::time::timeout(
+        Duration::from_secs(timeout),
+        Arc::clone(&QUICKJS_SEM).acquire_owned(),
+    )
     .await
-    .map_err(|e| format!("SRC_RUNTIME: sandbox thread failed: {e}"))?
+    .map_err(|_| "SRC_TIMEOUT".to_string())?
+    .map_err(|_| "SRC_RUNTIME: sandbox semaphore closed".to_string())?;
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_notify = Arc::new(tokio::sync::Notify::new());
+    let _cancel_guard = CancelOnDrop {
+        flag: Arc::clone(&cancel_flag),
+        notify: Arc::clone(&cancel_notify),
+    };
+
+    let has_line_context = line_context.is_some();
+    let mut allowed_origins = pkg.manifest.network.origins.clone();
+    let mut cookie_origins = if has_line_context {
+        pkg.manifest.network.origins.clone()
+    } else {
+        Vec::new()
+    };
+    allowed_origins.extend(pkg.manifest.network.publish_origins.clone());
+    let (auth_token, active_line) = match line_context {
+        Some((auth_token, base_override)) => {
+            let mirrors = crate::lines::trusted_mirrors_snapshot();
+            allowed_origins.extend(mirrors.iter().cloned());
+            cookie_origins.extend(mirrors);
+            let active_line = base_override.unwrap_or_else(crate::net::base);
+            if pkg.manifest.capabilities.lines && !active_line.is_empty() {
+                if !allowed_origins
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(&active_line))
+                {
+                    allowed_origins.push(active_line.clone());
+                }
+                if !cookie_origins
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(&active_line))
+                {
+                    cookie_origins.push(active_line.clone());
+                }
+            }
+            (auth_token.filter(|t| !t.is_empty()), active_line)
+        }
+        None => (None, String::new()),
+    };
+    let base_url = if !active_line.is_empty()
+        && url::Url::parse(&active_line)
+            .ok()
+            .is_some_and(|u| origin_allowed(&u, &allowed_origins))
+    {
+        active_line
+    } else {
+        pkg.manifest
+            .network
+            .origins
+            .iter()
+            .find(|o| !super::manifest::is_wildcard_origin(o))
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let method_bumps_epoch = bumps_auth_session_epoch(method)
+        || fallback_owned
+            .as_ref()
+            .is_some_and(|(fb, _)| bumps_auth_session_epoch(fb));
+    let effective_warm_pool = use_warm_pool
+        && !is_non_pooled_method(method)
+        && !fallback_owned
+            .as_ref()
+            .is_some_and(|(fb, _)| is_non_pooled_method(fb));
+    if method_bumps_epoch {
+        AUTH_SESSION_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+    let _auth_epoch_guard = AuthEpochBumpOnDrop {
+        active: method_bumps_epoch,
+    };
+
+    let warm_key = WarmSlotKey {
+        source_id: pkg.manifest.id.clone(),
+        version: pkg.manifest.version.clone(),
+        code_sha256: pkg.code_sha256().to_string(),
+        manifest_digest: manifest_info_digest(&pkg),
+        base_url: base_url.clone(),
+        strict_security: crate::network_policy::strict_security(),
+        has_line_context,
+        auth_token_digest: auth_token.as_deref().map(sha256_str),
+        session_epoch: AUTH_SESSION_EPOCH.load(Ordering::Acquire),
+        store_ptr: Arc::as_ptr(&store) as usize,
+    };
+
+    let job = Box::new(SandboxJob {
+        store,
+        pkg,
+        method: method_owned,
+        input,
+        fallback: fallback_owned,
+        auth_token,
+        base_url,
+        allowed_origins,
+        cookie_origins,
+        handle,
+        timeout_secs: timeout,
+        cancel_flag,
+        cancel_notify,
+        cache_bytecode,
+        warm_key,
+        _permit: permit,
+    });
+
+    if effective_warm_pool {
+        match try_dispatch_warm(job) {
+            Ok(reply_rx) => {
+                return reply_rx
+                    .await
+                    .map_err(|_| "SRC_RUNTIME: sandbox thread failed".to_string())?;
+            }
+            Err(overflow_job) => {
+                return tokio::task::spawn_blocking(move || run_ephemeral_sandbox_job(*overflow_job))
+                    .await
+                    .map_err(|e| format!("SRC_RUNTIME: sandbox thread failed: {e}"))?;
+            }
+        }
+    }
+
+    tokio::task::spawn_blocking(move || run_ephemeral_sandbox_job(*job))
+        .await
+        .map_err(|e| format!("SRC_RUNTIME: sandbox thread failed: {e}"))?
 }
 
 #[cfg(test)]

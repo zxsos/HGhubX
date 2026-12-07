@@ -137,6 +137,88 @@ pub fn set_limit_mb(app: &tauri::AppHandle, limit_mb: u64) -> Result<CacheStatsR
     Ok(cache_stats(app))
 }
 
+const DEFERRED_DROP_MIN_BYTES: usize = 64 * 1024;
+const MAX_DEFERRED_DROP_BYTES: usize = 64 * 1024 * 1024;
+
+struct DeferredDropQueue {
+    items: Vec<Box<dyn std::any::Any + Send>>,
+    bytes: usize,
+    draining: bool,
+}
+
+static DEFERRED_DROP: Lazy<Mutex<DeferredDropQueue>> = Lazy::new(|| {
+    Mutex::new(DeferredDropQueue {
+        items: Vec::new(),
+        bytes: 0,
+        draining: false,
+    })
+});
+
+struct DeferredDrainGuard {
+    active: bool,
+}
+
+impl Drop for DeferredDrainGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let batch = {
+                let mut q = DEFERRED_DROP.lock().unwrap_or_else(|e| e.into_inner());
+                q.bytes = 0;
+                q.draining = false;
+                std::mem::take(&mut q.items)
+            };
+            drop(batch);
+        }
+    }
+}
+
+fn drain_deferred_drops(mut guard: DeferredDrainGuard) {
+    loop {
+        let batch = {
+            let mut q = DEFERRED_DROP.lock().unwrap_or_else(|e| e.into_inner());
+            if q.items.is_empty() {
+                q.bytes = 0;
+                q.draining = false;
+                guard.active = false;
+                return;
+            }
+            q.bytes = 0;
+            std::mem::take(&mut q.items)
+        };
+        drop(batch);
+    }
+}
+
+/// Offload large evicted cache buffers (`>= 64 KiB`) onto a single-flight Tokio blocking
+/// drainer so callers never stall on `munmap` / allocator teardown while holding cache mutexes.
+#[inline(never)]
+fn defer_drop<T: Send + 'static>(payload: T, bytes: usize) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        drop(payload);
+        return;
+    };
+    let boxed: Box<dyn std::any::Any + Send> = Box::new(payload);
+    let mut rejected = None;
+    let mut spawn_guard = None;
+    {
+        let mut q = DEFERRED_DROP.lock().unwrap_or_else(|e| e.into_inner());
+        if !q.items.is_empty() && q.bytes.saturating_add(bytes) > MAX_DEFERRED_DROP_BYTES {
+            rejected = Some(boxed);
+        } else {
+            q.items.push(boxed);
+            q.bytes = q.bytes.saturating_add(bytes);
+            if !q.draining {
+                q.draining = true;
+                spawn_guard = Some(DeferredDrainGuard { active: true });
+            }
+        }
+    }
+    drop(rejected);
+    if let Some(guard) = spawn_guard {
+        handle.spawn_blocking(move || drain_deferred_drops(guard));
+    }
+}
+
 struct LruNode<V> {
     key: Arc<str>,
     value: V,
@@ -221,30 +303,43 @@ impl<V> LruCache<V> {
         self.push_front(idx);
     }
 
-    fn pop_lru(&mut self) -> bool {
-        let Some(idx) = self.tail else {
-            return false;
-        };
+    fn pop_lru_node(&mut self) -> Option<LruNode<V>> {
+        let idx = self.tail?;
         self.detach(idx);
-        if let Some(node) = self.nodes[idx].take() {
-            self.index.remove(&node.key);
-            self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+        let node = self.nodes[idx].take();
+        if let Some(ref evicted) = node {
+            self.index.remove(&evicted.key);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
         }
         self.free.push(idx);
-        true
+        node
     }
 
-    pub fn set_limits(&mut self, max_items: Option<usize>, max_bytes: Option<usize>) {
+    pub fn set_limits(&mut self, max_items: Option<usize>, max_bytes: Option<usize>)
+    where
+        V: Send + 'static,
+    {
         self.max_items = max_items;
         self.max_bytes = max_bytes;
-        self.evict_excess(false, 0);
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
+        self.evict_excess(false, 0, &mut evicted, &mut evicted_bytes);
         if self.index.is_empty() {
             self.nodes.clear();
             self.free.clear();
         }
+        if evicted_bytes >= DEFERRED_DROP_MIN_BYTES {
+            defer_drop(evicted, evicted_bytes);
+        }
     }
 
-    fn evict_excess(&mut self, reserve_slot: bool, incoming_bytes: usize) {
+    fn evict_excess(
+        &mut self,
+        reserve_slot: bool,
+        incoming_bytes: usize,
+        evicted: &mut Vec<LruNode<V>>,
+        evicted_bytes: &mut usize,
+    ) {
         let slot = usize::from(reserve_slot);
         while !self.index.is_empty()
             && (self
@@ -254,9 +349,11 @@ impl<V> LruCache<V> {
                     .max_bytes
                     .is_some_and(|m| self.total_bytes.saturating_add(incoming_bytes) > m))
         {
-            if !self.pop_lru() {
+            let Some(node) = self.pop_lru_node() else {
                 break;
-            }
+            };
+            *evicted_bytes = evicted_bytes.saturating_add(node.bytes);
+            evicted.push(node);
         }
     }
 
@@ -269,18 +366,28 @@ impl<V> LruCache<V> {
         self.nodes[idx].as_ref().map(|node| node.value.clone())
     }
 
-    pub fn insert(&mut self, key: String, value: V, bytes: usize) {
+    pub fn insert(&mut self, key: String, value: V, bytes: usize)
+    where
+        V: Send + 'static,
+    {
         if self.max_items == Some(0) || self.max_bytes.is_some_and(|m| bytes > m) {
+            if bytes >= DEFERRED_DROP_MIN_BYTES {
+                defer_drop(value, bytes);
+            }
             return;
         }
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
         if let Some(old_idx) = self.index.remove(key.as_str()) {
             self.detach(old_idx);
             if let Some(old) = self.nodes[old_idx].take() {
                 self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+                evicted_bytes = evicted_bytes.saturating_add(old.bytes);
+                evicted.push(old);
             }
             self.free.push(old_idx);
         }
-        self.evict_excess(true, bytes);
+        self.evict_excess(true, bytes, &mut evicted, &mut evicted_bytes);
         let key_arc: Arc<str> = Arc::from(key);
         let node = LruNode {
             key: Arc::clone(&key_arc),
@@ -300,6 +407,9 @@ impl<V> LruCache<V> {
         self.push_front(idx);
         self.index.insert(key_arc, idx);
         self.total_bytes = self.total_bytes.saturating_add(bytes);
+        if evicted_bytes >= DEFERRED_DROP_MIN_BYTES {
+            defer_drop(evicted, evicted_bytes);
+        }
     }
 
     #[cfg(test)]
@@ -313,13 +423,20 @@ impl<V> LruCache<V> {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.index.clear();
-        self.nodes.clear();
+    pub fn clear(&mut self)
+    where
+        V: Send + 'static,
+    {
+        let evicted_bytes = self.total_bytes;
+        let old_index = std::mem::take(&mut self.index);
+        let old_nodes = std::mem::take(&mut self.nodes);
         self.free.clear();
         self.head = None;
         self.tail = None;
         self.total_bytes = 0;
+        if evicted_bytes >= DEFERRED_DROP_MIN_BYTES {
+            defer_drop((old_index, old_nodes), evicted_bytes);
+        }
     }
 
     pub fn stats(&self) -> (usize, usize, usize) {
