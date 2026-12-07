@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, fmtTime } from "../shared/api/api";
-import { tr, trDynamic } from "../shared/i18n";
-import VideoSurface, { type VideoHandle } from "../features/playback/VideoSurface";
+import { tr, trDynamic, useLocale } from "../shared/i18n";
+import VideoSurface, { preloadHls, type VideoHandle } from "../features/playback/VideoSurface";
+import { createPlaybackClock, type PlaybackClock } from "../features/playback/playbackClock";
 import { formatNetSpeed, useMediaSpeed } from "../features/playback/BufferingIndicator";
 import { preheatHlsStart, rememberAttemptedKey, shouldPreheatNext } from "../features/playback/nextEpisodePreheat";
 import { useContentPreferences } from "../shared/model/contentPreferences";
@@ -39,6 +40,7 @@ type Props = {
 };
 
 type Prepared = { request: string; content: TvContent; parts: TvPart[]; streams: TvStreams; serial: number; transportEpoch: number };
+type CachedVideoDetail = { scope: string; attempt: number; transportEpoch: number; content: TvContent; parts: TvPart[] };
 type Clock = { key: string; content: TvContent; part: string; seconds: number; duration: number; ready: boolean };
 
 const PLAYER_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
@@ -108,6 +110,75 @@ function IconBack() {
   );
 }
 
+const TvPlayerProgress = memo(function TvPlayerProgress({
+  playbackClock,
+  duration,
+  seek,
+  active,
+  progressFocused,
+  seekHintDismissed,
+  onFocus,
+  onBlur,
+  onClick,
+}: {
+  playbackClock: PlaybackClock;
+  duration: number;
+  seek: number | null;
+  active: boolean;
+  progressFocused: boolean;
+  seekHintDismissed: boolean;
+  onFocus: () => void;
+  onBlur: () => void;
+  onClick: () => void;
+}) {
+  useLocale();
+  const subscribe = useCallback(
+    (listener: () => void) => (active && seek === null ? playbackClock.subscribe(listener) : () => {}),
+    [playbackClock, active, seek],
+  );
+  const clockTime = useSyncExternalStore(subscribe, playbackClock.getSnapshot, playbackClock.getSnapshot);
+  const displayTime = seek ?? clockTime;
+  const percent = duration > 0 ? Math.max(0, Math.min(100, (displayTime / duration) * 100)) : 0;
+  return (
+    <div data-tv-region="player-progress" className="tv-player-progress-row">
+      <button
+        data-tv-focus="player:progress"
+        data-seeking={seek !== null || undefined}
+        className="tv-player-progress"
+        role="slider"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(duration || 0)}
+        aria-valuenow={Math.round(displayTime)}
+        aria-valuetext={`${fmtTime(displayTime)} / ${fmtTime(duration)}`}
+        disabled={!duration}
+        aria-label={tr("tv.positionOfLeftRightToPreview", fmtTime(displayTime), fmtTime(duration))}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        onClick={onClick}
+      >
+        <span className="tv-player-progress-track">
+          <span className="tv-player-progress-fill" style={{ transform: `scaleX(${percent / 100})` }} />
+          <span className="tv-player-progress-knob-track" style={{ transform: `translate3d(${percent}%, 0, 0)` }} aria-hidden="true">
+            <span className="tv-player-progress-knob" />
+          </span>
+        </span>
+        <span className="tv-player-progress-meta">
+          {seek !== null ? (
+            <span className="tv-player-seek-hint" role="status">
+              {tr("tv.seekPreviewOkToJumpBack", fmtTime(seek))}
+            </span>
+          ) : progressFocused && !seekHintDismissed ? (
+            <span className="tv-player-seek-hint">{tr("tv.seekHint")}</span>
+          ) : null}
+          <span className="tv-player-progress-time">
+            {fmtTime(displayTime)} / {fmtTime(duration)}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+});
+
 export default function PlayerPage({
   content,
   sourceKey,
@@ -143,7 +214,6 @@ export default function PlayerPage({
   const [preferenceError, setPreferenceError] = useState("");
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
-  const [time, setTime] = useState(finiteSeconds(resumeSeconds));
   const [duration, setDuration] = useState(0);
   const [controls, setControls] = useState(true);
   const [activity, setActivity] = useState(0);
@@ -167,8 +237,13 @@ export default function PlayerPage({
   const pendingNotice = useRef("");
   const pendingRestore = useRef(finiteSeconds(resumeSeconds));
   const clock = useRef<Clock>({ key, content, part: initialPart, seconds: finiteSeconds(resumeSeconds), duration: 0, ready: false });
-  const controlsRef = useRef(controls); controlsRef.current = controls;
-  const outroCountdownRef = useRef(outroCountdown); outroCountdownRef.current = outroCountdown;
+  const playbackClockRef = useRef<PlaybackClock | null>(null);
+  if (!playbackClockRef.current) {
+    const initialClock = createPlaybackClock();
+    initialClock.publish(finiteSeconds(resumeSeconds));
+    playbackClockRef.current = initialClock;
+  }
+  const playbackClock = playbackClockRef.current;
   const seekRef = useRef<number | null>(seek); seekRef.current = seek;
   const seekTimerRef = useRef<number>(0);
   const clearSeekTimer = () => {
@@ -178,6 +253,7 @@ export default function PlayerPage({
     }
   };
   const lastSaved = useRef(0);
+  const loadedDetailRef = useRef<CachedVideoDetail | null>(null);
   const prefetched = useRef(new Map<string, { streams: TvStreams; at: number }>());
   const preheated = useRef(new Set<string>());
   const preheatFlight = useRef<{ key: string; controller: AbortController } | null>(null);
@@ -208,18 +284,19 @@ export default function PlayerPage({
   useLayoutEffect(() => registerModalElement(playerRootRef.current), []);
   const currentSession = (token: string) => mounted.current && !!token && token === latest.current.session && !!loaded && loaded.transportEpoch === transportEpoch.current && !latest.current.blocked && !preferences.blockReason(loaded.content.tags);
   const interact = () => {
-    setTime(clock.current.seconds);
+    playbackClock.publish(clock.current.seconds);
     setControls(true);
     setActivity(value => value + 1);
   };
+  const interactRef = useRef(interact); interactRef.current = interact;
   const showControls = () => {
     interact();
     window.requestAnimationFrame(() => focusElement(document.querySelector<HTMLButtonElement>('[data-tv-focus="player:play"]')));
   };
 
   useEffect(() => {
-    if (controls) setTime(clock.current.seconds);
-  }, [controls]);
+    if (foreground && sourceReady && !preferDirect && !blocked) preloadHls();
+  }, [foreground, sourceReady, preferDirect, blocked]);
 
   useEffect(() => {
     mounted.current = true;
@@ -229,7 +306,7 @@ export default function PlayerPage({
     };
     const pagehide = () => persistRef.current(true);
     const sourceChanged = () => {
-      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(true); transportEpoch.current++; pendingNotice.current = ""; setPrepared(null); setDenied(null);
+      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(true); transportEpoch.current++; loadedDetailRef.current = null; prefetched.current.clear(); pendingNotice.current = ""; setPrepared(null); setDenied(null);
       setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setModal(null); setSeek(null); setControls(true);
     };
     document.addEventListener("visibilitychange", visibility);
@@ -258,7 +335,7 @@ export default function PlayerPage({
     persistRef.current(true);
     if (clock.current.key !== key || clock.current.part !== part) {
       clock.current = { key, content, part, seconds: 0, duration: 0, ready: false };
-      setTime(0); setDuration(0); wanted.current = true;
+      playbackClock.publish(0); setDuration(0); wanted.current = true;
     }
     pendingRestore.current = clock.current.seconds;
     restoredSession.current = "";
@@ -266,23 +343,50 @@ export default function PlayerPage({
     if (!sourceReady) return;
     if (preferences.blockReason(content.tags)) { setWaiting(false); return; }
     void (async () => {
-      const value = content.kind === "video" ? await api.video(content.id) : await api.post(content.id);
-      if (!current()) return;
-      if (value.id !== content.id) throw new Error(tr("tv.titleDetailsChangedGoBackAnd"));
-      const resolved = detailContent(content, value);
-      latest.current.onMetadata?.(resolved);
-      if (preferences.blockReason(resolved.tags)) {
-        setDenied({ request, content: resolved }); setWaiting(false); return;
-      }
-      let parts: TvPart[], streams: TvStreams;
+      let resolved: TvContent;
+      let parts: TvPart[];
+      let streams: TvStreams;
       if (content.kind === "video") {
-        parts = videoParts(value as Detail);
-        if (!parts.some(candidate => candidate.id === part)) throw new Error(tr("tv.thisEpisodeIsNoLongerAvailable"));
+        const detailScope = `${sourceKey}:${key}:${preferences.revision}`;
+        const cachedDetail = loadedDetailRef.current;
+        if (
+          cachedDetail
+          && cachedDetail.scope === detailScope
+          && cachedDetail.attempt === attempt
+          && cachedDetail.transportEpoch === transport
+          && cachedDetail.parts.some(candidate => candidate.id === part)
+        ) {
+          resolved = cachedDetail.content;
+          parts = cachedDetail.parts;
+          if (preferences.blockReason(resolved.tags)) {
+            setDenied({ request, content: resolved }); setWaiting(false); return;
+          }
+        } else {
+          const value = await api.video(content.id);
+          if (!current()) return;
+          if (value.id !== content.id) throw new Error(tr("tv.titleDetailsChangedGoBackAnd"));
+          resolved = detailContent(content, value);
+          latest.current.onMetadata?.(resolved);
+          if (preferences.blockReason(resolved.tags)) {
+            setDenied({ request, content: resolved }); setWaiting(false); return;
+          }
+          parts = videoParts(value as Detail);
+          loadedDetailRef.current = { scope: detailScope, attempt, transportEpoch: transport, content: resolved, parts };
+          if (!parts.some(candidate => candidate.id === part)) throw new Error(tr("tv.thisEpisodeIsNoLongerAvailable"));
+        }
         const cacheKey = `${sourceKey}:${key}:${preferences.revision}:${part}`;
         const cached = prefetched.current.get(cacheKey);
         streams = cached && Date.now() - cached.at < 120000 ? cached.streams : playStreams(await api.play(content.id, Number(part)), content.id, part);
         prefetched.current.delete(cacheKey);
       } else {
+        const value = await api.post(content.id);
+        if (!current()) return;
+        if (value.id !== content.id) throw new Error(tr("tv.titleDetailsChangedGoBackAnd"));
+        resolved = detailContent(content, value);
+        latest.current.onMetadata?.(resolved);
+        if (preferences.blockReason(resolved.tags)) {
+          setDenied({ request, content: resolved }); setWaiting(false); return;
+        }
         // Fresh resolution on every entry/change. No temporary URL goes into progress or IndexedDB.
         const result = await api.postPlayback(content.id);
         parts = postParts(result.videos);
@@ -299,7 +403,7 @@ export default function PlayerPage({
     return () => { alive = false; };
   }, [request]);
 
-  useEffect(() => { prefetched.current.clear(); }, [sourceKey, key, preferences.revision]);
+  useEffect(() => { loadedDetailRef.current = null; prefetched.current.clear(); }, [sourceKey, key, preferences.revision]);
 
   useEffect(() => {
     if (!playing || !foreground || !loaded || blocked || content.kind !== "video") return;
@@ -398,10 +502,28 @@ export default function PlayerPage({
         if (target >= duration - skipOutroSecs) outroSkippedSession.current = session;
         else if (target < duration - skipOutroSecs - 1 && outroSkippedSession.current === session) outroSkippedSession.current = "";
       }
-      clock.current.seconds = target; seekRef.current = null; setTime(target); setSeek(null); persist(true); interact();
+      clock.current.seconds = target; seekRef.current = null; playbackClock.publish(target); setSeek(null); persist(true); interact();
     } catch { setError(tr("tv.seekFailedPleaseRetry")); }
   };
   const commitSeekRef = useRef(commitSeek); commitSeekRef.current = commitSeek;
+  const handleProgressFocus = useCallback(() => {
+    setProgressFocused(true);
+    setSeekHintDismissed(false);
+  }, []);
+  const handleProgressBlur = useCallback(() => {
+    setProgressFocused(false);
+    setSeekHintDismissed(false);
+  }, []);
+  const handleProgressClick = useCallback(() => {
+    if (seekRef.current !== null) {
+      commitSeekRef.current();
+    } else {
+      setSeekHintDismissed(false);
+      seekRef.current = clock.current.seconds;
+      setSeek(clock.current.seconds);
+      interactRef.current();
+    }
+  }, []);
   const previewSeek = (delta: number) => {
     interact();
     if (!duration || !loaded || blocked) return;
@@ -417,11 +539,11 @@ export default function PlayerPage({
       }
     }, SEEK_AUTO_COMMIT_MS);
   };
-  const retryPlayback = () => { persist(true); setAttempt(value => value + 1); interact(); };
+  const retryPlayback = () => { prefetched.current.clear(); persist(true); setAttempt(value => value + 1); interact(); };
   const replay = () => {
     clock.current.seconds = 0; pendingRestore.current = 0; wanted.current = true;
     outroSkippedSession.current = ""; setOutroCountdown(null);
-    setTime(0); setAttempt(value => value + 1); setModal(null); interact();
+    playbackClock.publish(0); setAttempt(value => value + 1); setModal(null); interact();
   };
   const onEnded = (token: string, notice = "") => {
     if (!currentSession(token) || endedSession.current === token || document.hidden || !wanted.current) return;
@@ -453,7 +575,7 @@ export default function PlayerPage({
         video.current?.seek(target, shouldSkipIntro ? "tv_skip_intro" : "tv_resume");
         if (shouldSkipIntro) setFallbackNotice(tr("player.skippedIntroS", skipIntroSecs));
       }
-      clock.current.seconds = target; setTime(target); restoredSession.current = token; setWaiting(false);
+      clock.current.seconds = target; playbackClock.publish(target); restoredSession.current = token; setWaiting(false);
       if (!wanted.current) video.current?.pause();
     } catch { /* Loaded-data/time callbacks may retry while the media is still attaching. */ }
   };
@@ -534,8 +656,6 @@ export default function PlayerPage({
   });
 
   const partLabel = loaded?.parts.find(candidate => candidate.id === part)?.label || (content.kind === "post" ? tr("posts.videoParts") : tr("common.ep", part));
-  const displayTime = seek ?? time;
-  const percent = duration > 0 ? Math.max(0, Math.min(100, displayTime / duration * 100)) : 0;
   const nextExists = loaded ? loaded.parts.findIndex(candidate => candidate.id === part) < loaded.parts.length - 1 : false;
   const hevcActive = Boolean(loaded?.streams.hevc && quality === "hevc");
   const hasSkipBadge = content.kind === "video" && (skipIntroSecs > 0 || (autoNext && nextExists && skipOutroSecs > 0));
@@ -570,9 +690,10 @@ export default function PlayerPage({
             onTime={value => {
               if (!currentSession(session)) return;
               if (restoredSession.current !== session) { restore(session, video.current?.el()?.duration || 0); return; }
-              clock.current.seconds = finiteSeconds(value);
+              const sec = finiteSeconds(value);
+              clock.current.seconds = sec;
               clock.current.ready = true;
-              if (controlsRef.current || outroCountdownRef.current !== null) setTime(value);
+              playbackClock.publish(sec);
               if (Date.now() - lastSaved.current >= 5000) persist(false);
               if (
                 playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded
@@ -602,8 +723,8 @@ export default function PlayerPage({
               }
             }}
             onPlaying={() => { if (currentSession(session)) { setPlaying(true); setWaiting(false); setError(""); } }}
-            onPause={() => { if (currentSession(session)) { setOutroCountdown(null); setPlaying(false); setTime(clock.current.seconds); setControls(true); persist(true); } }}
-            onWaiting={() => { if (currentSession(session)) { setWaiting(true); setTime(clock.current.seconds); setControls(true); } }}
+            onPause={() => { if (currentSession(session)) { setOutroCountdown(null); setPlaying(false); playbackClock.publish(clock.current.seconds); setControls(true); persist(true); } }}
+            onWaiting={() => { if (currentSession(session)) { setWaiting(true); playbackClock.publish(clock.current.seconds); setControls(true); } }}
             onEnded={() => onEnded(session)}
             onError={message => {
               if (!currentSession(session)) return;
@@ -688,42 +809,17 @@ export default function PlayerPage({
             </div>
             {saveError && <p role="alert">{saveError}</p>}
             {preferenceError && <p role="alert">{preferenceError}</p>}
-            <div data-tv-region="player-progress" className="tv-player-progress-row">
-              <button
-                data-tv-focus="player:progress"
-                data-seeking={seek !== null || undefined}
-                className="tv-player-progress"
-                role="slider"
-                aria-valuemin={0}
-                aria-valuemax={Math.round(duration || 0)}
-                aria-valuenow={Math.round(displayTime)}
-                aria-valuetext={`${fmtTime(displayTime)} / ${fmtTime(duration)}`}
-                disabled={!duration}
-                aria-label={tr("tv.positionOfLeftRightToPreview", fmtTime(displayTime), fmtTime(duration))}
-                onFocus={() => { setProgressFocused(true); setSeekHintDismissed(false); }}
-                onBlur={() => { setProgressFocused(false); setSeekHintDismissed(false); }}
-                onClick={() => { if (seekRef.current !== null) commitSeek(); else { setSeekHintDismissed(false); seekRef.current = clock.current.seconds; setSeek(clock.current.seconds); interact(); } }}
-              >
-                <span className="tv-player-progress-track">
-                  <span className="tv-player-progress-fill" style={{ transform: `scaleX(${percent / 100})` }} />
-                  <span className="tv-player-progress-knob-track" style={{ transform: `translate3d(${percent}%, 0, 0)` }} aria-hidden="true">
-                    <span className="tv-player-progress-knob" />
-                  </span>
-                </span>
-                <span className="tv-player-progress-meta">
-                  {seek !== null ? (
-                    <span className="tv-player-seek-hint" role="status">
-                      {tr("tv.seekPreviewOkToJumpBack", fmtTime(seek))}
-                    </span>
-                  ) : progressFocused && !seekHintDismissed ? (
-                    <span className="tv-player-seek-hint">{tr("tv.seekHint")}</span>
-                  ) : null}
-                  <span className="tv-player-progress-time">
-                    {fmtTime(displayTime)} / {fmtTime(duration)}
-                  </span>
-                </span>
-              </button>
-            </div>
+            <TvPlayerProgress
+              playbackClock={playbackClock}
+              duration={duration}
+              seek={seek}
+              active={controls && !error}
+              progressFocused={progressFocused}
+              seekHintDismissed={seekHintDismissed}
+              onFocus={handleProgressFocus}
+              onBlur={handleProgressBlur}
+              onClick={handleProgressClick}
+            />
             <div data-tv-region="player-controls" className="tv-player-control-row">
               <button data-tv-focus="player:play" data-tv-initial disabled={!loaded || !!error} onClick={toggle}>
                 {playing ? <IconPause /> : <IconPlay />}

@@ -35,6 +35,24 @@ const TRANSIENT_ERROR_MS = 6000;
 const LINE_RETRY_DELAYS_MS = [800, 2000, 5000] as const;
 const PEER_SNAPSHOT_DEBOUNCE_MS = 250;
 const PEER_SNAPSHOT_THROTTLE_MS = 30_000;
+const LEGACY_ACCOUNT_STORAGE_KEY = "hghubx_accounts_v1";
+
+function hasLegacyAccountStorage(): boolean {
+  try {
+    return localStorage.getItem(LEGACY_ACCOUNT_STORAGE_KEY) !== null;
+  } catch {
+    // Storage-denied must stay visible through initializeLibrary(identity), not be skipped.
+    return true;
+  }
+}
+
+function resolveActiveSourceId(snap: SourceStateSnapshot | null | "unsupported"): string | null {
+  if (!snap || snap === "unsupported") return null;
+  const active =
+    snap.sources.find((s) => s.active) ??
+    (snap.activeSourceId ? snap.sources.find((s) => s.id === snap.activeSourceId) ?? null : null);
+  return active?.id?.trim() || null;
+}
 
 function formatTvError(err: unknown): string {
   return formatUserError(err, N_("common.loadFailed"));
@@ -164,6 +182,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
   const buildLanSyncSnapshotRef = useRef<(() => Promise<LanSyncPayload>) | null>(null);
   const sourceGeneration = useRef(0);
   const sourceStateGeneration = useRef(0);
+  const sourceStatePromiseRef = useRef<Promise<SourceStateSnapshot | "unsupported"> | null>(null);
   const reloadGeneration = useRef(0);
   const prevLibrarySourceRef = useRef<string | null | undefined>(undefined);
   const currentLibrarySourceRef = useRef<string | null>(null);
@@ -208,21 +227,26 @@ export function TvProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const refreshSourceState = useCallback(() => {
+  const fetchSourceState = useCallback((): Promise<SourceStateSnapshot | "unsupported"> => {
     const req = ++sourceStateGeneration.current;
     setSourceStateSynced(false);
-    void api.sourceState()
-      .then((snap) => {
-        if (!alive.current || req !== sourceStateGeneration.current) return;
-        setSourceState(snap && typeof snap === "object" && Array.isArray(snap.sources) ? snap : "unsupported");
-        setSourceStateSynced(true);
-      })
-      .catch(() => {
-        if (!alive.current || req !== sourceStateGeneration.current) return;
-        setSourceState("unsupported");
-        setSourceStateSynced(true);
-      });
+    const task: Promise<SourceStateSnapshot | "unsupported"> = api.sourceState()
+      .then((snap): SourceStateSnapshot | "unsupported" =>
+        snap && typeof snap === "object" && Array.isArray(snap.sources) ? snap : "unsupported",
+      )
+      .catch((): "unsupported" => "unsupported");
+    sourceStatePromiseRef.current = task;
+    void task.then((resolved) => {
+      if (!alive.current || req !== sourceStateGeneration.current) return;
+      setSourceState(resolved);
+      setSourceStateSynced(true);
+    });
+    return task;
   }, []);
+
+  const refreshSourceState = useCallback(() => {
+    void fetchSourceState();
+  }, [fetchSourceState]);
 
   const activeSource: InstalledSourceSummary | null =
     sourceState && sourceState !== "unsupported"
@@ -369,21 +393,58 @@ export function TvProvider({ children }: { children: ReactNode }) {
     return confirmed;
   }, [clearError]);
 
+  // Start sourceState before boot so boot awaits the same in-flight snapshot once
+  // and scopes its single cold-start listLibrary() scan directly to the active source.
+  useEffect(() => {
+    void fetchSourceState();
+    const onSource = () => { void fetchSourceState(); };
+    window.addEventListener("hg:source-changed", onSource);
+    window.addEventListener("hg:line-changed", onSource);
+    return () => {
+      sourceStateGeneration.current++;
+      sourceStatePromiseRef.current = null;
+      window.removeEventListener("hg:source-changed", onSource);
+      window.removeEventListener("hg:line-changed", onSource);
+    };
+  }, [fetchSourceState]);
+
   useEffect(() => {
     let disposed = false;
     void (async () => {
       try {
         clearError();
         const generation = sourceGeneration.current;
-        const boot = await api.boot();
+        const sourceSnapPromise = sourceStatePromiseRef.current ?? fetchSourceState();
+        let boot: Awaited<ReturnType<typeof api.boot>>;
+        let sourceSnap: SourceStateSnapshot | "unsupported";
+        if (hasLegacyAccountStorage()) {
+          [boot, sourceSnap] = await Promise.all([api.boot(), sourceSnapPromise]);
+          if (disposed) return;
+          const strict = boot.strict_security !== false;
+          setStrictSecurityState(strict);
+          setStrictSecurityMode(strict);
+          await initializeLibrary(boot.pending_migration_identity);
+        } else {
+          [boot, , sourceSnap] = await Promise.all([api.boot(), initializeLibrary(), sourceSnapPromise]);
+          if (disposed) return;
+          const strict = boot.strict_security !== false;
+          setStrictSecurityState(strict);
+          setStrictSecurityMode(strict);
+          if (boot.pending_migration_identity) {
+            await initializeLibrary(boot.pending_migration_identity);
+          }
+        }
         if (disposed) return;
-        const strict = boot.strict_security !== false;
-        setStrictSecurityState(strict);
-        setStrictSecurityMode(strict);
-        await initializeLibrary(boot.pending_migration_identity);
+        const latestSnap = sourceStatePromiseRef.current
+          ? await sourceStatePromiseRef.current
+          : sourceSnap;
         if (disposed) return;
+        const nextSourceId = resolveActiveSourceId(latestSnap);
+        currentLibrarySourceRef.current = nextSourceId;
+        setLibrarySource(nextSourceId);
         await reload();
         if (disposed) return;
+        prevLibrarySourceRef.current = nextSourceId;
         if (generation === sourceGeneration.current) {
           setLineBase(boot.base);
           setLineLoaded(true);
@@ -399,19 +460,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       reloadGeneration.current++;
       window.clearTimeout(noticeTimerRef.current);
     };
-  }, [retryId, reload, clearError, reportError]);
-
-  useEffect(() => {
-    refreshSourceState();
-    const onSource = () => refreshSourceState();
-    window.addEventListener("hg:source-changed", onSource);
-    window.addEventListener("hg:line-changed", onSource);
-    return () => {
-      sourceStateGeneration.current++;
-      window.removeEventListener("hg:source-changed", onSource);
-      window.removeEventListener("hg:line-changed", onSource);
-    };
-  }, [refreshSourceState]);
+  }, [retryId, fetchSourceState, reload, clearError, reportError]);
 
   const sourceStateRef = useRef(sourceState);
   sourceStateRef.current = sourceState;
@@ -517,7 +566,8 @@ export function TvProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!ready || !sourceStateSynced) return;
     const nextSourceId = activeSource?.id?.trim() || null;
-    const switched = prevLibrarySourceRef.current !== undefined && prevLibrarySourceRef.current !== nextSourceId;
+    if (prevLibrarySourceRef.current === nextSourceId) return;
+    const switched = prevLibrarySourceRef.current !== undefined;
     prevLibrarySourceRef.current = nextSourceId;
     currentLibrarySourceRef.current = nextSourceId;
     setLibrarySource(nextSourceId);
@@ -536,6 +586,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
   }, [ready, effectiveSource, sourceState, activeSource?.capabilities.lines]);
 
   useEffect(() => subscribeLibrary((change: LibraryChange) => {
+    if (!readyRef.current) return;
     if (change.kind === "upsert") {
       if (change.sourceId !== currentLibrarySourceRef.current) return;
       const next = patchLibraryEntry(libraryRef.current, change.entry);

@@ -61,14 +61,7 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
     setRows([]);
     void (async () => {
       try {
-        const next: HomeRow[] = [];
-        const recommendation = await api.feed(1, 15);
-        if (!current) return;
-        const recItems = recommendation.items.map(videoCard);
-        if (recItems.length > 0) {
-          next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recItems });
-        }
-
+        const feedTask = api.feed(1, 15);
         const extraTasks: Promise<HomeRow | null>[] = [];
         if (canRank) {
           extraTasks.push(
@@ -91,13 +84,19 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
             }),
           );
         }
-        if (extraTasks.length) {
-          const settled = await Promise.allSettled(extraTasks);
-          if (!current) return;
-          for (const result of settled) {
-            if (result.status === "fulfilled" && result.value) {
-              next.push(result.value);
-            }
+        const extraSettledTask = extraTasks.length ? Promise.allSettled(extraTasks) : Promise.resolve([]);
+        const recommendation = await feedTask;
+        if (!current) return;
+        const next: HomeRow[] = [];
+        const recItems = recommendation.items.map(videoCard);
+        if (recItems.length > 0) {
+          next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recItems });
+        }
+        const settled = await extraSettledTask;
+        if (!current) return;
+        for (const result of settled) {
+          if (result.status === "fulfilled" && result.value) {
+            next.push(result.value);
           }
         }
         fulfilled.current = identity;

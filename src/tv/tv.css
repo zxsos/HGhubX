@@ -486,7 +486,9 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   height: 100%;
   overflow: hidden;
 }
-.tv-cover-frame[data-cover-fit="contain"] { background: #141416; }
+.tv-cover-frame[data-cover-fit="contain"] {
+  background: linear-gradient(180deg, #1b2028 0%, #12151a 50%, #1b2028 100%);
+}
 .tv-cover-frame .tv-cover-backdrop {
   position: absolute;
   top: 0;
@@ -498,10 +500,18 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
-  transform: scale(1.18);
-  filter: blur(12px) brightness(.56) saturate(1.15);
+  opacity: .22;
   pointer-events: none;
   z-index: 0;
+}
+.tv-cover-frame .tv-cover-backdrop::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(180deg, rgba(11, 13, 16, .68) 0%, rgba(11, 13, 16, .28) 50%, rgba(11, 13, 16, .68) 100%);
 }
 .tv-cover-frame .tv-cover-fg {
   position: relative;

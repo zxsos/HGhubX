@@ -177,14 +177,35 @@ export const legacyValueFallbacks: PostcssPlugin = {
   },
 };
 
+// Minimal Chrome 60 fallbacks for shared startup/agreement markup bundled into TV builds.
+// TV-specific flex-gap fallbacks live in `tv.css`, `player.css`, and `search.css`.
+const TV_COMPATIBILITY_CSS = [
+  "*, *::before, *::after { box-sizing:border-box; }",
+  "body { margin:0; }",
+  "@supports not (width:min(100%,680px)) {",
+  "  .hg-launch-mark { width:132px; height:132px; }",
+  "  .hg-launch-wordmark { font-size:32px; }",
+  "}",
+  "@supports not (aspect-ratio:1) {",
+  "  .hg-launch-mark { width:132px; height:132px; }",
+  "  @media(max-height:440px) { .hg-launch-mark { width:92px; height:92px; } }",
+  "}",
+  "html[data-legacy-flex-gap] .hg-agreement-actions { gap:0 !important; }",
+  "html[data-legacy-flex-gap] .hg-agreement-check input { margin-right:10px; }",
+  "html[data-legacy-flex-gap] .hg-agreement-actions button + button { margin-left:10px; }",
+].join("\n");
+
 export type LegacyCssOptions = {
   chrome?: number;
   safari?: number;
+  edition?: "standard" | "tv";
 };
 
 export function legacyCss(options: LegacyCssOptions = {}): Plugin {
   const chrome = options.chrome ?? 66;
   const safari = options.safari;
+  const isTv = options.edition === "tv"
+    || (options.edition === undefined && (process.env.VITE_APP_EDITION === "tv" || (chrome <= 60 && safari === undefined)));
   const browsers = safari !== undefined
     ? [`Chrome >= ${chrome}`, `Safari >= ${safari}`]
     : [`Chrome >= ${chrome}`];
@@ -196,10 +217,12 @@ export function legacyCss(options: LegacyCssOptions = {}): Plugin {
     apply: "build",
     enforce: "post",
     async generateBundle(_, bundle) {
+      const compatibility = isTv
+        ? TV_COMPATIBILITY_CSS
+        : readFileSync(new URL("../src/styles/legacy-webview.css", import.meta.url), "utf8");
       for (const asset of Object.values(bundle)) {
         if (asset.type !== "asset" || !asset.fileName.endsWith(".css")) continue;
         const source = typeof asset.source === "string" ? asset.source : Buffer.from(asset.source).toString("utf8");
-        const compatibility = readFileSync(new URL("../src/styles/legacy-webview.css", import.meta.url), "utf8");
         const result = await postcss([
           legacyValueFallbacks,
           presetEnv({
