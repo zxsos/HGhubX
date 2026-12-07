@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,40 @@ const MAIN_AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const AUTO_MIRROR_MAX: usize = 10;
 const AUTO_MIRROR_CONCURRENCY: usize = 5;
 const AUTO_MIRROR_GRACE: Duration = Duration::from_millis(300);
+const PROBE_CONCURRENCY: usize = 6;
+
+/// Shared cancellation guard that flips `AtomicBool` on drop or explicit cancel,
+/// immediately stopping queued probe tasks when a batch or `auto_pick` aborts.
+struct CancelGuard {
+    flag: Arc<AtomicBool>,
+    sem: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+impl CancelGuard {
+    fn new(sem: Option<Arc<tokio::sync::Semaphore>>) -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            sem,
+        }
+    }
+
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+
+    fn cancel(&self) {
+        self.flag.store(true, Ordering::Release);
+        if let Some(ref sem) = self.sem {
+            sem.close();
+        }
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
 
 /// Validate normalized feed/probe data returned by the active source plugin.
 pub(crate) fn healthy_video_data(data: &Value) -> bool {
@@ -118,19 +153,33 @@ async fn probe_hit_with_timeout(tier: &'static str, raw: &str, timeout: Duration
 }
 
 pub async fn probe(urls: Vec<String>) -> Value {
-    let mut out = Vec::new();
-    for chunk in urls[..urls.len().min(MIRROR_MAX)].chunks(6) {
-        let mut handles = Vec::new();
-        for origin in chunk {
-            let origin = origin.clone();
-            handles.push(tokio::spawn(async move { probe_hit("mirror", &origin).await }));
-        }
-        for handle in handles {
-            if let Ok(hit) = handle.await {
-                out.push(hit.json());
+    let limit = urls.len().min(MIRROR_MAX);
+    let sem = Arc::new(tokio::sync::Semaphore::new(PROBE_CONCURRENCY));
+    let cancel_guard = CancelGuard::new(Some(Arc::clone(&sem)));
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, origin) in urls.into_iter().take(limit).enumerate() {
+        let permit_sem = Arc::clone(&sem);
+        let cancelled = cancel_guard.flag();
+        set.spawn(async move {
+            if cancelled.load(Ordering::Acquire) {
+                return None;
             }
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return None;
+            };
+            if cancelled.load(Ordering::Acquire) {
+                return None;
+            }
+            Some((idx, probe_hit("mirror", &origin).await))
+        });
+    }
+    let mut slots: Vec<Option<Value>> = vec![None; limit];
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((idx, hit))) = res {
+            slots[idx] = Some(hit.json());
         }
     }
+    let out: Vec<Value> = slots.into_iter().flatten().collect();
     json!(out)
 }
 
@@ -178,15 +227,16 @@ pub async fn auto_pick() -> Value {
     if origins.is_empty() {
         return json!({ "base": "", "tier": "none", "ms": 0, "reason": "no-source", "candidates": [] });
     }
-    let mirrors_task = tokio::spawn(mirrors());
+    let mut mirrors_set = tokio::task::JoinSet::new();
+    mirrors_set.spawn(mirrors());
     let mut hits = vec![probe_hit_with_timeout("main", &origins[0], MAIN_AUTO_PROBE_TIMEOUT).await];
     if hits[0].ok {
-        mirrors_task.abort();
+        mirrors_set.abort_all();
         return pick_from_hits(&hits);
     }
-    let listing = match mirrors_task.await {
-        Ok(res) => res,
-        Err(_) => Err(crate::i18n_err::key("error.lineMirrorTaskAborted")),
+    let listing = match mirrors_set.join_next().await {
+        Some(Ok(res)) => res,
+        _ => Err(crate::i18n_err::key("error.lineMirrorTaskAborted")),
     };
     if let Ok(listing) = &listing {
         let items = listing
@@ -195,12 +245,22 @@ pub async fn auto_pick() -> Value {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let sem = Arc::new(tokio::sync::Semaphore::new(AUTO_MIRROR_CONCURRENCY));
+        let cancel_guard = CancelGuard::new(Some(Arc::clone(&sem)));
         let mut set = tokio::task::JoinSet::new();
         for origin in auto_candidates(items, &crate::net::base(), is_trusted_mirror) {
             let permit_sem = Arc::clone(&sem);
+            let cancelled = cancel_guard.flag();
             set.spawn(async move {
-                let _permit = permit_sem.acquire_owned().await.ok();
-                probe_hit("mirror", &origin).await
+                if cancelled.load(Ordering::Acquire) {
+                    return None;
+                }
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return None;
+                };
+                if cancelled.load(Ordering::Acquire) {
+                    return None;
+                }
+                Some(probe_hit("mirror", &origin).await)
             });
         }
         let mut grace_deadline: Option<Instant> = None;
@@ -219,16 +279,17 @@ pub async fn auto_pick() -> Value {
                 None => set.join_next().await,
             };
             match next {
-                Some(Ok(hit)) => {
+                Some(Ok(Some(hit))) => {
                     if hit.ok && grace_deadline.is_none() {
                         grace_deadline = Some(Instant::now() + AUTO_MIRROR_GRACE);
                     }
                     hits.push(hit);
                 }
-                Some(Err(_)) => {}
+                Some(Ok(None)) | Some(Err(_)) => {}
                 None => break,
             }
         }
+        cancel_guard.cancel();
         set.abort_all();
     }
     let mut result = pick_from_hits(&hits);

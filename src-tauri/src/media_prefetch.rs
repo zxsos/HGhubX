@@ -4,36 +4,137 @@
 //! segments and after seeks. When Rust rewrites a media playlist or serves a
 //! segment, this module schedules a bounded lookahead window into `KEY_CACHE` /
 //! `SEG_CACHE` via `media::load_segment_raw`, sharing single-flight coalescing
-//! and cancelling queued work as soon as the playback window, cache epoch, or
-//! network scope advances.
+//! and cancelling queued work per playlist/stream group while skipping
+//! `#EXT-X-BYTERANGE` and oversized uncacheable segments.
 
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
 const MAX_TRACKED_PLAYLISTS: usize = 16;
-const MAX_SEGMENTS_PER_PLAYLIST: usize = 2048;
+pub(crate) const MAX_SEGMENTS_PER_PLAYLIST: usize = 2048;
+const MAX_UNCACHEABLE_URLS: usize = 256;
+const MAX_VARIANT_GROUPS: usize = 64;
 const INITIAL_SEGMENTS: usize = 2;
 const LOOKAHEAD_SEGMENTS: usize = 2;
 const MAX_CONCURRENT_PREFETCH: usize = 3;
 
+pub(crate) struct ParsedPlaylist {
+    pub(crate) is_master: bool,
+    pub(crate) master_children: Vec<String>,
+    pub(crate) init_urls: Vec<String>,
+    pub(crate) segments: Vec<Arc<str>>,
+    pub(crate) byterange_urls: Vec<Arc<str>>,
+}
+
 struct PlaylistEntry {
     id: u64,
-    segments: Arc<Vec<String>>,
+    group_id: u64,
+    urls: Vec<Arc<str>>,
+    epoch: Arc<AtomicU64>,
+    oversized_at_limit: Option<usize>,
+    segments: Vec<Arc<str>>,
 }
 
 #[derive(Default)]
 struct PlaylistIndex {
     next_id: u64,
-    order: VecDeque<PlaylistEntry>,
-    by_segment: HashMap<String, (u64, usize)>,
+    next_group_id: u64,
+    order: VecDeque<u64>,
+    playlists: HashMap<u64, PlaylistEntry>,
+    by_playlist_url: HashMap<Arc<str>, u64>,
+    by_segment: HashMap<Arc<str>, (u64, usize)>,
+    variant_groups: HashMap<Arc<str>, u64>,
+    variant_group_order: VecDeque<Arc<str>>,
+    /// URLs that must not be prefetched: `usize::MAX` for `#EXT-X-BYTERANGE`
+    /// resources, or the `max_segment_item_bytes()` ceiling at which the URL was
+    /// observed to exceed the per-item cache limit.
+    uncacheable: HashMap<Arc<str>, usize>,
+    uncacheable_order: VecDeque<Arc<str>>,
+}
+
+impl PlaylistIndex {
+    fn alloc_group_id(&mut self) -> u64 {
+        self.next_group_id = self.next_group_id.wrapping_add(1);
+        if self.next_group_id == 0 {
+            self.next_group_id = 1;
+        }
+        self.next_group_id
+    }
+
+    fn record_variant_group(&mut self, child_url: &str, group_id: u64) {
+        let key: Arc<str> = Arc::from(child_url);
+        if self.variant_groups.insert(Arc::clone(&key), group_id).is_none() {
+            self.variant_group_order.push_back(key);
+            while self.variant_group_order.len() > MAX_VARIANT_GROUPS {
+                if let Some(old) = self.variant_group_order.pop_front() {
+                    self.variant_groups.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn record_uncacheable(&mut self, url: Arc<str>, limit: usize) {
+        if let Some(existing) = self.uncacheable.get_mut(&url) {
+            if limit == usize::MAX {
+                *existing = usize::MAX;
+            } else if *existing != usize::MAX {
+                *existing = (*existing).max(limit);
+            }
+            return;
+        }
+        self.uncacheable.insert(Arc::clone(&url), limit);
+        self.uncacheable_order.push_back(url);
+        while self.uncacheable_order.len() > MAX_UNCACHEABLE_URLS {
+            if let Some(old) = self.uncacheable_order.pop_front() {
+                self.uncacheable.remove(&old);
+            }
+        }
+    }
+
+    fn is_uncacheable(&self, url: &str, current_limit: usize) -> bool {
+        self.uncacheable
+            .get(url)
+            .is_some_and(|&recorded| recorded == usize::MAX || current_limit <= recorded)
+    }
+
+    fn remove_entry(&mut self, id: u64) -> Option<PlaylistEntry> {
+        let old = self.playlists.remove(&id)?;
+        for seg in &old.segments {
+            if self.by_segment.get(seg.as_ref()).is_some_and(|&(eid, _)| eid == old.id) {
+                self.by_segment.remove(seg.as_ref());
+            }
+        }
+        for u in &old.urls {
+            if self.by_playlist_url.get(u.as_ref()).copied() == Some(old.id) {
+                self.by_playlist_url.remove(u.as_ref());
+            }
+        }
+        Some(old)
+    }
+
+    fn recompute_oversized_flag(&self) {
+        let any = self.playlists.values().any(|e| e.oversized_at_limit.is_some());
+        HAS_OVERSIZED_PLAYLIST.store(any, Ordering::Release);
+    }
 }
 
 static INDEX: Lazy<Mutex<PlaylistIndex>> = Lazy::new(|| Mutex::new(PlaylistIndex::default()));
-static EPOCH: AtomicU64 = AtomicU64::new(0);
+static CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_GROUP: AtomicU64 = AtomicU64::new(0);
+static HAS_OVERSIZED_PLAYLIST: AtomicBool = AtomicBool::new(false);
 static SEM: Lazy<Arc<Semaphore>> = Lazy::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PREFETCH)));
+
+pub(crate) fn contains_ascii_icase(haystack: &str, needle_upper: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    if needle_upper.is_empty() || h.len() < needle_upper.len() {
+        return false;
+    }
+    h.windows(needle_upper.len())
+        .any(|w| w.eq_ignore_ascii_case(needle_upper))
+}
 
 fn absolutize(base: Option<&url::Url>, target: &str) -> Option<String> {
     let resolved = if target.starts_with("http://") || target.starts_with("https://") {
@@ -45,33 +146,56 @@ fn absolutize(base: Option<&url::Url>, target: &str) -> Option<String> {
 }
 
 fn extract_quoted_uri(line: &str) -> Option<&str> {
-    if !line.contains('"') {
+    let bytes = line.as_bytes();
+    if !bytes.contains(&b'"') || bytes.len() < 6 {
         return None;
     }
-    let upper = line.to_ascii_uppercase();
-    let pos = upper.find("URI=\"")?;
+    let pos = bytes
+        .windows(5)
+        .position(|w| w.eq_ignore_ascii_case(b"URI=\""))?;
     let rest = &line[pos + 5..];
     let end = rest.find('"')?;
     let uri = rest[..end].trim();
     (!uri.is_empty()).then_some(uri)
 }
 
-fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>) {
+fn parse_playlist(base_url: &str, text: &str) -> ParsedPlaylist {
     let parsed_base = url::Url::parse(base_url).ok();
+    let mut is_master = false;
+    let mut after_stream_inf = false;
+    let mut master_children = Vec::new();
     let mut init_urls = Vec::new();
     let mut segments = Vec::new();
+    let mut byterange_urls: Vec<Arc<str>> = Vec::new();
     let mut got_key = false;
     let mut got_map = false;
+    let mut next_is_byterange = false;
+
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
         if line.starts_with("#EXT-X-STREAM-INF:") {
-            return (Vec::new(), Vec::new());
+            is_master = true;
+            after_stream_inf = true;
+            continue;
+        }
+        if line.starts_with("#EXT-X-MEDIA:") {
+            is_master = true;
+            if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(parsed_base.as_ref(), u)) {
+                if !master_children.contains(&uri) {
+                    master_children.push(uri);
+                }
+            }
+            continue;
+        }
+        if line.starts_with("#EXT-X-BYTERANGE:") {
+            next_is_byterange = true;
+            continue;
         }
         if line.starts_with("#EXT-X-KEY:") {
-            if !got_key && !line.to_ascii_uppercase().contains("METHOD=NONE") {
+            if !is_master && !got_key && !contains_ascii_icase(line, b"METHOD=NONE") {
                 if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(parsed_base.as_ref(), u)) {
                     if !init_urls.contains(&uri) {
                         init_urls.push(uri);
@@ -82,9 +206,13 @@ fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>
             continue;
         }
         if line.starts_with("#EXT-X-MAP:") {
-            if !got_map {
+            if !is_master && !got_map {
                 if let Some(uri) = extract_quoted_uri(line).and_then(|u| absolutize(parsed_base.as_ref(), u)) {
-                    if !init_urls.contains(&uri) {
+                    if contains_ascii_icase(line, b"BYTERANGE=") {
+                        if !byterange_urls.iter().any(|u| u.as_ref() == uri.as_str()) {
+                            byterange_urls.push(Arc::from(uri.as_str()));
+                        }
+                    } else if !init_urls.contains(&uri) {
                         init_urls.push(uri);
                     }
                     got_map = true;
@@ -95,38 +223,48 @@ fn parse_media_playlist(base_url: &str, text: &str) -> (Vec<String>, Vec<String>
         if line.starts_with('#') {
             continue;
         }
+        if is_master || after_stream_inf {
+            after_stream_inf = false;
+            if let Some(url) = absolutize(parsed_base.as_ref(), line) {
+                if !master_children.contains(&url) {
+                    master_children.push(url);
+                }
+            }
+            continue;
+        }
+        if next_is_byterange {
+            next_is_byterange = false;
+            if let Some(url) = absolutize(parsed_base.as_ref(), line) {
+                if !byterange_urls.iter().any(|u| u.as_ref() == url.as_str()) {
+                    byterange_urls.push(Arc::from(url.as_str()));
+                }
+            }
+            continue;
+        }
         if segments.len() >= MAX_SEGMENTS_PER_PLAYLIST {
             break;
         }
         if let Some(url) = absolutize(parsed_base.as_ref(), line) {
-            segments.push(url);
+            segments.push(Arc::from(url.as_str()));
         }
     }
-    (init_urls, segments)
-}
-
-fn register_playlist(segments: Vec<String>) {
-    let Ok(mut idx) = INDEX.lock() else {
-        return;
-    };
-    idx.next_id = idx.next_id.wrapping_add(1);
-    let id = idx.next_id;
-    for (pos, seg) in segments.iter().enumerate() {
-        idx.by_segment.insert(seg.clone(), (id, pos));
-    }
-    idx.order.push_back(PlaylistEntry {
-        id,
-        segments: Arc::new(segments),
-    });
-    while idx.order.len() > MAX_TRACKED_PLAYLISTS {
-        if let Some(old) = idx.order.pop_front() {
-            idx.by_segment.retain(|_, (entry_id, _)| *entry_id != old.id);
-        }
+    ParsedPlaylist {
+        is_master,
+        master_children,
+        init_urls,
+        segments,
+        byterange_urls,
     }
 }
 
-fn schedule_urls(urls: Vec<String>, epoch: u64) {
-    if urls.is_empty() || crate::cache::max_segment_item_bytes() == 0 {
+fn schedule_urls(
+    urls: Vec<String>,
+    clear_epoch: u64,
+    group_id: u64,
+    playlist_guard: Option<(Arc<AtomicU64>, u64)>,
+) {
+    let limit = crate::cache::max_segment_item_bytes();
+    if urls.is_empty() || limit == 0 {
         return;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -134,18 +272,28 @@ fn schedule_urls(urls: Vec<String>, epoch: u64) {
     };
     let scope = crate::net::request_scope();
     for url in urls {
-        if crate::media::is_cached_segment(&url) {
+        if crate::media::is_cached_segment(&url) || is_url_uncacheable(&url, limit) {
             continue;
         }
         let sem = Arc::clone(&SEM);
+        let guard = playlist_guard.as_ref().map(|(ep, val)| (Arc::clone(ep), *val));
         handle.spawn(async move {
             let Ok(_permit) = sem.acquire_owned().await else {
                 return;
             };
-            if EPOCH.load(Ordering::Acquire) != epoch || crate::net::request_scope() != scope {
+            if CLEAR_EPOCH.load(Ordering::Acquire) != clear_epoch
+                || ACTIVE_GROUP.load(Ordering::Acquire) != group_id
+                || crate::net::request_scope() != scope
+            {
                 return;
             }
-            if crate::media::is_cached_segment(&url) {
+            if let Some((ref ep, expected)) = guard {
+                if ep.load(Ordering::Acquire) != expected {
+                    return;
+                }
+            }
+            let cur_limit = crate::cache::max_segment_item_bytes();
+            if cur_limit == 0 || is_url_uncacheable(&url, cur_limit) || crate::media::is_cached_segment(&url) {
                 return;
             }
             let _ = crate::media::load_segment_raw(&url).await;
@@ -153,53 +301,243 @@ fn schedule_urls(urls: Vec<String>, epoch: u64) {
     }
 }
 
-/// Index a media playlist's segments and, for active playback (`!preheat`),
-/// advance `EPOCH` and immediately warm its key/map + first segments.
-/// Background episode/feed preheat (`preheat == true`) only indexes segments
-/// so active playback lookahead is never cancelled.
-pub(crate) fn on_playlist(base_url: &str, text: &str, preheat: bool) {
-    crate::media_referer::propagate_hls_headers(base_url, text);
-    let (mut warm, segments) = parse_media_playlist(base_url, text);
-    if segments.is_empty() {
-        return;
-    }
-    if preheat {
-        register_playlist(segments);
-        return;
-    }
-    for seg in segments.iter().take(INITIAL_SEGMENTS) {
-        if !warm.contains(seg) {
-            warm.push(seg.clone());
-        }
-    }
-    register_playlist(segments);
-    let epoch = EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    schedule_urls(warm, epoch);
+fn is_url_uncacheable(url: &str, current_limit: usize) -> bool {
+    INDEX
+        .lock()
+        .map(|idx| idx.is_uncacheable(url, current_limit))
+        .unwrap_or(false)
 }
 
-/// When the player requests segment N, prefetch segments N+1..=N+2 concurrently.
+/// Index a pre-parsed playlist (from single-pass HLS rewrite) and, for active playback
+/// (`!preheat`), schedule init/first-segment warmups scoped to the playlist's stream group.
+pub(crate) fn on_parsed_playlist(
+    request_url: &str,
+    base_url: &str,
+    parsed: ParsedPlaylist,
+    preheat: bool,
+) {
+    let clear_epoch = CLEAR_EPOCH.load(Ordering::Acquire);
+    let mut evicted = Vec::new();
+    let (group_id, playlist_guard, init_urls, initial_segs) = {
+        let mut idx = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        for br in &parsed.byterange_urls {
+            idx.record_uncacheable(Arc::clone(br), usize::MAX);
+            idx.by_segment.remove(br.as_ref());
+        }
+        if parsed.is_master {
+            let group_id = idx.alloc_group_id();
+            idx.record_variant_group(request_url, group_id);
+            if base_url != request_url {
+                idx.record_variant_group(base_url, group_id);
+            }
+            for child in &parsed.master_children {
+                idx.record_variant_group(child, group_id);
+            }
+            if !preheat {
+                ACTIVE_GROUP.store(group_id, Ordering::Release);
+            }
+            return;
+        }
+
+        let existing_id = idx
+            .by_playlist_url
+            .get(request_url)
+            .or_else(|| idx.by_playlist_url.get(base_url))
+            .copied();
+        let existing_entry = existing_id.and_then(|id| idx.remove_entry(id));
+        let group_id = idx
+            .variant_groups
+            .get(request_url)
+            .or_else(|| idx.variant_groups.get(base_url))
+            .copied()
+            .or_else(|| existing_entry.as_ref().map(|e| e.group_id))
+            .unwrap_or_else(|| idx.alloc_group_id());
+        let epoch_arc = existing_entry
+            .as_ref()
+            .map(|e| Arc::clone(&e.epoch))
+            .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+        let oversized_at_limit = existing_entry.as_ref().and_then(|e| e.oversized_at_limit);
+        if let Some(old) = existing_entry {
+            idx.order.retain(|&id| id != old.id);
+            evicted.push(old);
+        }
+
+        if parsed.segments.is_empty() {
+            idx.recompute_oversized_flag();
+            if !preheat {
+                ACTIVE_GROUP.store(group_id, Ordering::Release);
+            }
+            let init = if preheat { Vec::new() } else { parsed.init_urls };
+            (group_id, None, init, Vec::new())
+        } else {
+            idx.next_id = idx.next_id.wrapping_add(1);
+            let id = idx.next_id;
+            for (pos, seg) in parsed.segments.iter().enumerate() {
+                idx.by_segment.insert(Arc::clone(seg), (id, pos));
+            }
+            let mut urls = Vec::with_capacity(2);
+            let req_arc: Arc<str> = Arc::from(request_url);
+            idx.by_playlist_url.insert(Arc::clone(&req_arc), id);
+            urls.push(req_arc);
+            if base_url != request_url {
+                let base_arc: Arc<str> = Arc::from(base_url);
+                idx.by_playlist_url.insert(Arc::clone(&base_arc), id);
+                urls.push(base_arc);
+            }
+            let cur_limit = crate::cache::max_segment_item_bytes();
+            let paused = oversized_at_limit.is_some_and(|lim| cur_limit <= lim);
+            let initial_segs = if preheat || paused {
+                Vec::new()
+            } else {
+                parsed
+                    .segments
+                    .iter()
+                    .take(INITIAL_SEGMENTS)
+                    .filter(|s| !idx.is_uncacheable(s.as_ref(), cur_limit))
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            idx.playlists.insert(
+                id,
+                PlaylistEntry {
+                    id,
+                    group_id,
+                    urls,
+                    epoch: Arc::clone(&epoch_arc),
+                    oversized_at_limit,
+                    segments: parsed.segments,
+                },
+            );
+            idx.order.push_back(id);
+            while idx.order.len() > MAX_TRACKED_PLAYLISTS {
+                if let Some(old_id) = idx.order.pop_front() {
+                    if let Some(old) = idx.remove_entry(old_id) {
+                        evicted.push(old);
+                    }
+                }
+            }
+            idx.recompute_oversized_flag();
+            if preheat {
+                (group_id, None, Vec::new(), Vec::new())
+            } else {
+                ACTIVE_GROUP.store(group_id, Ordering::Release);
+                let ep = epoch_arc.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                (group_id, Some((epoch_arc, ep)), parsed.init_urls, initial_segs)
+            }
+        }
+    };
+    drop(evicted);
+
+    if !init_urls.is_empty() {
+        schedule_urls(init_urls, clear_epoch, group_id, None);
+    }
+    if !initial_segs.is_empty() {
+        schedule_urls(initial_segs, clear_epoch, group_id, playlist_guard);
+    }
+}
+
+/// Index a media playlist's segments and, for active playback (`!preheat`),
+/// warm its key/map + first segments. Background preheat (`preheat == true`)
+/// only indexes segments without cancelling active playback lookahead.
+pub(crate) fn on_playlist(base_url: &str, text: &str, preheat: bool) {
+    crate::media_referer::propagate_hls_headers(base_url, text);
+    let parsed = parse_playlist(base_url, text);
+    on_parsed_playlist(base_url, base_url, parsed, preheat);
+}
+
+/// Promote a previously preheated playlist's stream group on a non-preheat `PL_CACHE` hit.
+pub(crate) fn activate_playlist(url: &str) {
+    let Ok(idx) = INDEX.lock() else {
+        return;
+    };
+    let group_id = idx
+        .by_playlist_url
+        .get(url)
+        .and_then(|id| idx.playlists.get(id))
+        .map(|e| e.group_id)
+        .or_else(|| idx.variant_groups.get(url).copied());
+    if let Some(gid) = group_id {
+        ACTIVE_GROUP.store(gid, Ordering::Release);
+    }
+}
+
+/// Record that `url` exceeded `limit` (`max_segment_item_bytes()`) so lookahead
+/// skips it and pauses prefetch for its playlist while `max_segment_item_bytes() <= limit`.
+pub(crate) fn mark_oversized(url: &str, limit: usize) {
+    let mut idx = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    idx.record_uncacheable(Arc::from(url), limit);
+    if let Some(&(playlist_id, _)) = idx.by_segment.get(url) {
+        if let Some(entry) = idx.playlists.get_mut(&playlist_id) {
+            entry.oversized_at_limit = Some(
+                entry
+                    .oversized_at_limit
+                    .map_or(limit, |prev| prev.max(limit)),
+            );
+            // Cancel still-queued lookahead tasks for this oversized playlist immediately.
+            entry.epoch.fetch_add(1, Ordering::AcqRel);
+            HAS_OVERSIZED_PLAYLIST.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Re-enable lookahead for a playlist once a tracked segment fits in cache again.
+pub(crate) fn mark_cached(url: &str) {
+    if !HAS_OVERSIZED_PLAYLIST.load(Ordering::Acquire) {
+        return;
+    }
+    let mut idx = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    if idx.uncacheable.get(url).is_some_and(|&lim| lim != usize::MAX) {
+        idx.uncacheable.remove(url);
+    }
+    if let Some(&(playlist_id, _)) = idx.by_segment.get(url) {
+        if let Some(entry) = idx.playlists.get_mut(&playlist_id) {
+            if entry.oversized_at_limit.take().is_some() {
+                idx.recompute_oversized_flag();
+            }
+        }
+    }
+}
+
+/// When the player requests segment N, prefetch segments N+1..=N+2 concurrently
+/// using only this playlist's epoch so sibling audio/video tracks are never cancelled.
 pub(crate) fn on_segment_access(url: &str) {
-    let next_urls = {
+    let cur_limit = crate::cache::max_segment_item_bytes();
+    if cur_limit == 0 {
+        return;
+    }
+    let clear_epoch = CLEAR_EPOCH.load(Ordering::Acquire);
+    let (group_id, epoch_arc, next_urls) = {
         let Ok(idx) = INDEX.lock() else {
             return;
         };
         let Some(&(playlist_id, pos)) = idx.by_segment.get(url) else {
             return;
         };
-        let Some(entry) = idx.order.iter().find(|e| e.id == playlist_id) else {
+        let Some(entry) = idx.playlists.get(&playlist_id) else {
             return;
         };
-        entry
+        ACTIVE_GROUP.store(entry.group_id, Ordering::Release);
+        if entry.oversized_at_limit.is_some_and(|lim| cur_limit <= lim) {
+            return;
+        }
+        let next_urls: Vec<String> = entry
             .segments
             .get(pos + 1..)
-            .map(|tail| tail.iter().take(LOOKAHEAD_SEGMENTS).cloned().collect::<Vec<_>>())
-            .unwrap_or_default()
+            .map(|tail| {
+                tail.iter()
+                    .take(LOOKAHEAD_SEGMENTS)
+                    .filter(|s| !idx.is_uncacheable(s.as_ref(), cur_limit))
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (entry.group_id, Arc::clone(&entry.epoch), next_urls)
     };
     if next_urls.is_empty() {
         return;
     }
-    let epoch = EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    schedule_urls(next_urls, epoch);
+    let ep = epoch_arc.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    schedule_urls(next_urls, clear_epoch, group_id, Some((epoch_arc, ep)));
 }
 
 /// Return whether `url` belongs to an active HLS playlist indexed by lookahead prefetch.
@@ -213,9 +551,12 @@ pub(crate) fn is_tracked_segment(url: &str) -> bool {
 
 /// Discard tracked playlists and cancel queued background prefetches on cache clear.
 pub(crate) fn clear() {
-    EPOCH.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut idx) = INDEX.lock() {
-        idx.order.clear();
-        idx.by_segment.clear();
-    }
+    CLEAR_EPOCH.fetch_add(1, Ordering::AcqRel);
+    ACTIVE_GROUP.store(0, Ordering::Release);
+    HAS_OVERSIZED_PLAYLIST.store(false, Ordering::Release);
+    let dropped = INDEX
+        .lock()
+        .ok()
+        .map(|mut idx| std::mem::take(&mut *idx));
+    drop(dropped);
 }

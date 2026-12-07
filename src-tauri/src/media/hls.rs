@@ -2,16 +2,13 @@
 
 use crate::net::fetch_bytes_with_url;
 use once_cell::sync::Lazy;
-use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::percent_decode_str;
+#[cfg(test)]
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use std::collections::HashMap;
-use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 
-static PL_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<String>>>> =
-    Lazy::new(|| Mutex::new(crate::cache::LruCache::new(PL_CACHE_MAX, PL_CACHE_MAX_BYTES)));
 static PL_LOADING: Lazy<Mutex<super::segment::FlightMap<Arc<String>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
-static PL_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
-const PL_CACHE_MAX: usize = 60;
-const PL_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /* ───────────────────────── HLS ───────────────────────── */
 
@@ -24,6 +21,7 @@ pub(super) fn dec(s: &str) -> String {
     percent_decode_str(s).decode_utf8_lossy().to_string()
 }
 
+#[cfg(test)]
 fn absolutize_parsed(base: Option<&url::Url>, target: &str) -> String {
     if target.starts_with("http://") || target.starts_with("https://") {
         return target.to_string();
@@ -36,27 +34,9 @@ fn absolutize_parsed(base: Option<&url::Url>, target: &str) -> String {
     target.to_string()
 }
 
-/// 属性列表中的引号内可含逗号，不能直接 split(',')。
-fn hls_attributes(line: &str) -> Option<(&str, Vec<&str>)> {
-    let (tag, rest) = line.split_once(':')?;
-    let mut attributes = Vec::new();
-    let mut quoted = false;
-    let mut start = 0;
-    for (i, ch) in rest.char_indices() {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        if ch == ',' && !quoted {
-            attributes.push(&rest[start..i]);
-            start = i + 1;
-        }
-    }
-    attributes.push(&rest[start..]);
-    Some((tag, attributes))
-}
-
+#[cfg(test)]
 fn map_uri_attributes(line: &str, mut rewrite: impl FnMut(&str) -> String) -> String {
-    let Some((tag, attributes)) = hls_attributes(line) else { return line.to_string(); };
+    let Some((tag, attributes)) = crate::media_range::hls_attributes(line) else { return line.to_string(); };
     let mapped: Vec<String> = attributes.into_iter().map(|attribute| {
         if let Some((key, value)) = attribute.split_once('=') {
             if key.trim().to_ascii_uppercase().ends_with("URI") {
@@ -78,87 +58,33 @@ fn rewrite_uri_attr(line: &str, prefix: &str) -> String {
 /// 取 m3u8 并把 key / 分片地址改写到本地协议。
 pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc<String>, String> {
     // 缓存 key 要带请求作用域、解包声明与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
-    let req_scope = crate::net::request_scope();
-    let generation = PL_CACHE_GENERATION.load(Ordering::Acquire);
-    let hls_unwrap = crate::source::active_hls_unwrap();
-    let unwrap_tag = crate::media_unwrap::scope_tag(hls_unwrap);
-    let cache_key = format!("{}:{}:{generation}:{unwrap_tag}:{prefix}|{url}", u8::from(req_scope.strict), req_scope.generation);
-    if let Some(hit) = super::lock(&PL_CACHE).get(&cache_key) { return Ok(hit); }
+    let scope = crate::media_range::playlist_cache_scope();
+    let cache_key = crate::media_range::playlist_cache_key(scope, prefix, url);
+    if let Some(hit) = crate::media_range::get_cached_playlist(&cache_key) {
+        if !preheat {
+            crate::media_prefetch::activate_playlist(url);
+        }
+        return Ok(hit);
+    }
     let key = cache_key.clone();
     super::segment::coalesce(&PL_LOADING, cache_key, move || async move {
-        if let Some(hit) = super::lock(&PL_CACHE).get(&key) { return Ok(hit); }
-        let (final_url, ctype, raw_bytes) = fetch_bytes_with_url(url).await?;
-        let text = crate::media_unwrap::decode_playlist_response(&final_url, ctype.as_deref(), raw_bytes, hls_unwrap).await?;
-        crate::media_prefetch::on_playlist(&final_url, &text, preheat);
-        let arc = Arc::new(rewrite_playlist(&final_url, &text, prefix));
-        let mut cache = super::lock(&PL_CACHE);
-        if PL_CACHE_GENERATION.load(Ordering::Acquire) == generation
-            && crate::net::request_scope() == req_scope
-            && crate::source::active_hls_unwrap() == hls_unwrap
-        {
-            cache.insert(key, arc.clone(), arc.len());
+        if let Some(hit) = crate::media_range::get_cached_playlist(&key) {
+            if !preheat {
+                crate::media_prefetch::activate_playlist(url);
+            }
+            return Ok(hit);
         }
+        let (final_url, ctype, raw_bytes) = fetch_bytes_with_url(url).await?;
+        let text = crate::media_unwrap::decode_playlist_response(&final_url, ctype.as_deref(), raw_bytes, scope.hls_unwrap).await?;
+        let still_current = crate::media_range::playlist_cache_scope() == scope;
+        let arc = Arc::new(crate::media_range::rewrite_playlist_core(url, &final_url, &text, prefix, still_current, preheat));
+        crate::media_range::store_cached_playlist(scope, key, url, arc.clone());
         Ok(arc)
     }).await
 }
 
 pub(crate) fn rewrite_playlist(url: &str, text: &str, prefix: &str) -> String {
-    use std::fmt::Write as _;
-
-    let parsed_base = url::Url::parse(url).ok();
-    let mut out = String::with_capacity(text.len().saturating_mul(3).max(512));
-    for raw in text.trim_start_matches('\u{feff}').lines() {
-        let line = raw.trim_end();
-        if line.is_empty() {
-            out.push('\n');
-            continue;
-        }
-        if line.starts_with('#') {
-            // 禁用可派生 URL 的内容引导；DATERANGE 保留时间线/SCTE-35 元数据。
-            if line.starts_with("#EXT-X-CONTENT-STEERING:") {
-                continue;
-            }
-            if line.starts_with("#EXT-X-DATERANGE:") {
-                if let Some((tag, attributes)) = hls_attributes(line) {
-                    out.push_str(tag);
-                    out.push(':');
-                    let mut first = true;
-                    for attribute in attributes {
-                        let key = attribute.split('=').next().unwrap_or("").trim();
-                        if !key.to_ascii_uppercase().contains("URI")
-                            && !key.eq_ignore_ascii_case("X-ASSET-LIST")
-                        {
-                            if !first {
-                                out.push(',');
-                            }
-                            first = false;
-                            out.push_str(attribute);
-                        }
-                    }
-                    out.push('\n');
-                }
-                continue;
-            }
-            if line.contains('"') && line.to_ascii_uppercase().contains("URI") {
-                // KEY/MAP/MEDIA/SESSION-KEY/PART/PRELOAD-HINT 等 URI 都必须经过目标检查。
-                let rewritten = map_uri_attributes(line, |uri| {
-                    let abs = absolutize_parsed(parsed_base.as_ref(), uri);
-                    format!("{prefix}/seg?u={}", utf8_percent_encode(&abs, NON_ALPHANUMERIC))
-                });
-                out.push_str(&rewritten);
-            } else {
-                out.push_str(line);
-            }
-        } else {
-            let absolute = absolutize_parsed(parsed_base.as_ref(), line);
-            out.push_str(prefix);
-            out.push_str("/seg?u=");
-            let _ = write!(out, "{}", utf8_percent_encode(&absolute, NON_ALPHANUMERIC));
-        }
-        out.push('\n');
-    }
-
-    out
+    crate::media_range::rewrite_playlist_core(url, url, text, prefix, true, false)
 }
 
 #[cfg(test)]
@@ -168,16 +94,15 @@ fn absolutize_uri_in_attr(base: &str, line: &str) -> String {
 }
 
 pub(super) fn clear_cache() {
-    PL_CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut g) = PL_CACHE.lock() { g.clear(); }
+    crate::media_range::clear_playlist_cache();
 }
 
 pub(super) fn stats() -> (usize, usize, usize) {
-    PL_CACHE.lock().map(|g| g.stats()).unwrap_or((0, 0, PL_CACHE_MAX_BYTES))
+    crate::media_range::playlist_cache_stats()
 }
 
 pub(super) fn set_limits(items: Option<usize>, bytes: Option<usize>) {
-    if let Ok(mut g) = PL_CACHE.lock() { g.set_limits(items, bytes); }
+    crate::media_range::set_playlist_cache_limits(items, bytes);
 }
 
 #[cfg(test)]

@@ -22,11 +22,13 @@
 - 客户端、连接池与 DNS 固定：[`src-tauri/src/net_pool.rs`](../../src-tauri/src/net_pool.rs) 的
   `PoolKey`、`DnsPinCache`、`PinnedDnsResolver`、`get_or_create_pool()`、`ensure_host_pinned()`、
   `ensure_proxy_caches_warm()`、`system_proxy_matcher()`、`system_proxy_route_info()`、
-  `gnome_proxy()`、`clear_all_pools()`、`clear_proxy_caches()`；
+  `system_proxy_fingerprint()`、`gnome_proxy()`、`is_connectish_error()`、`extract_error_host()`、
+  `invalidate_host_pin()`、`heal_host_dns()`、`heal_host_for_error()`、`clear_proxy_pools()`、
+  `clear_all_pools()`、`clear_proxy_caches()`；
   [`src-tauri/src/net/client.rs`](../../src-tauri/src/net/client.rs) 的
   `build_client()`、`ProxyRoute`、`client_for_dns()`、`prefers_public_dns()`、
-  `mark_public_dns()`、`refresh_client()`、`refresh_client_if_transport_changed()`、`RequestScope`、
-  `request_scope()`、`refresh_media_scope()`、`system_proxy_fingerprint()`、`get_with_dns()`
+  `mark_public_dns()`、`refresh_client()`、`refresh_client_if_transport_changed()`、`heal_proxy_transport()`、
+  `RequestScope`、`request_scope()`、`refresh_media_scope()`、`get_with_dns()`
   （共享状态与代次定义于 [`src-tauri/src/net/mod.rs`](../../src-tauri/src/net/mod.rs)）；
   `reqwest` 精简启用 `rustls-tls`、`system-proxy`、`socks`、`gzip`、`json`、`http2`（不含 `brotli`/`charset`）。
 - 代理配置：[`src-tauri/src/proxy.rs`](../../src-tauri/src/proxy.rs) 的 `Mode`、`Config`、
@@ -43,17 +45,17 @@
   `resolve_target()`、`redirect_target()`。
 - 媒体入口与整形：[`src-tauri/src/media/mod.rs`](../../src-tauri/src/media/mod.rs) 的
   `LOCAL_ORIGIN`、`handle()`、`handle_body()`、`clear_caches()`；
-  [`hls.rs`](../../src-tauri/src/media/hls.rs) 的 `load_playlist()`、`rewrite_playlist()`；
+  [`hls.rs`](../../src-tauri/src/media/hls.rs) 的 `load_playlist()`、`rewrite_playlist()`（共享委托 `media_range.rs` 的统一 `PL_CACHE` 与单遍改写）；
   [`image.rs`](../../src-tauri/src/media/image.rs) 的 `load_image()`（`IMG_FETCH_SEM` 限制 6 路并发上游拉取/解密）；
   [`segment.rs`](../../src-tauri/src/media/segment.rs) 的 `load_segment()`、`load_segment_raw()`；
   [`src-tauri/src/media_unwrap.rs`](../../src-tauri/src/media_unwrap.rs) 的 `unwrap_png_chunk()`、`decode_playlist_response()`、`decode_segment_response()`、`sniff_unwrapped_mime()`、`playlist_error()`、`segment_unwrap_error()`；
   [`response.rs`](../../src-tauri/src/media/response.rs) 的 `respond()`、`apply_byte_range()`、
   `segment_response()`；
-  直通媒体分段透传、回环流式转发与零拷贝缓存切片：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `MediaBody`、`respond_body()`、`serve_cached_body()`、`serve_segment()`、`open_stream_segment()`、`pump_stream_segment()`；
+  统一改写清单缓存、直通媒体分段透传、回环流式转发与零拷贝缓存切片：[`src-tauri/src/media_range.rs`](../../src-tauri/src/media_range.rs) 的 `PL_CACHE`、`playlist_cache_scope()`、`get_cached_playlist()`、`store_cached_playlist()`、`rewrite_playlist_core()`、`MediaBody`、`respond_body()`、`serve_cached_body()`、`serve_segment()`、`open_stream_segment()`、`pump_stream_segment()`；
   内存缓存 O(1) LRU 淘汰：[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的 `LruCache`（双向链表槽位数组）；
-  跨源媒体 Referer 回退与白名单流请求头缓存：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`resolve_media_headers()`、`sanitize_play_headers()`、`register_play_info_headers()`、`propagate_redirect_headers()`、`propagate_hls_headers()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
+  跨源媒体 Referer 回退与白名单流请求头缓存：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`resolve_media_headers()`、`sanitize_play_headers()`、`register_play_info_headers()`、`propagate_redirect_headers()`、`HlsHeaderPropagator`、`propagate_hls_headers()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
   HLS 并发预读：[`src-tauri/src/media_prefetch.rs`](../../src-tauri/src/media_prefetch.rs) 的
-  `on_playlist()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`。
+  `on_playlist()`、`on_parsed_playlist()`、`activate_playlist()`、`mark_oversized()`、`mark_cached()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`。
 - 诊断、脱敏与错误层：[`src-tauri/src/net_diag.rs`](../../src-tauri/src/net_diag.rs) 的
   `diagnose()`、`proxy_state()`、`test_proxy()`；
   [`src-tauri/src/net/redact.rs`](../../src-tauri/src/net/redact.rs) 的
@@ -85,11 +87,12 @@
    `NET_REDIRECT_CROSS_ORIGIN`/`重定向目标不在 manifest.network 白名单内` 明确归类为 `NET_REDIRECT` 并提示外部域名跳转/失效风险，不混淆为 `SEC_POLICY`），诊断日志记录结构化 `code` 与去 URL 摘要（`sanitizeErrorForLog()` 同步将 `@@i18n:`/`@@i18n_join:` 压缩为可读 ASCII 摘要），网络诊断报告 [`src/shared/diagnostics/netDiagReport.ts`](../../src/shared/diagnostics/netDiagReport.ts) 全量多语言化并通过 `trDynamic()`/`formatDiagnosticError()` 渲染后端字段，且只读重试名单 `READ_ONLY` 包含
    `api_account_history`。
 2. `with_retry()` 只对逻辑 GET、无 body 的请求重试，最多 3 次；408/425/429/5xx、超时/连接类
-   错误可重试，401、404、403、地址策略拒绝和重定向错误一次即终止。重试前 `heal_client()` 会在
-   3 秒节流内重建客户端，解决代理软件开关后的 tunnel error。
-3. `client_for_dns()` 先做 `parse_target_with_mode()`，在 `Mode::System` 下经 `net_pool::ensure_proxy_caches_warm()`
-   对系统代理匹配器与 GNOME `gsettings` 探针做单飞 `spawn_blocking` 预热/stale-while-revalidate 后台刷新（10 秒 TTL，
-   `refresh_client()` 时立即失效），再按 `PoolKey(strict, public_dns, proxy_active, route_fingerprint, generation)`
+   错误可重试，401、404、403、地址策略拒绝和重定向错误一次即终止。重试前 `heal_client()` 按故障范围做最小化自愈：
+   普通连接/超时/DNS/TLS/`InvalidContentType` 故障从错误链提取失败主机（`media_range.rs` 直接传入当前主机），经按主机 3 秒节流的 `net_pool::heal_host_dns()` 仅失效该主机的 `DnsPinCache` 与在途 `DNS_FLIGHTS`，不清空全局 `CLIENT_POOL`、`DOH_CLIENT`、`MEDIA_DNS_ROUTES` 或在播 `STREAM_HEADERS_*`；
+   仅在 `is_proxy_error()` 命中真实代理/隧道/SOCKS 错误（优先检查 `" ← "` 后的错误链，避免 URL 中的 `proxy`/`tunnel` 路径字样误判）时，在 3 秒节流内经 `heal_proxy_transport()` 仅清空 `proxy_active` 代理池（`net_pool::clear_proxy_pools()`）、按需重置代理态 `DOH_CLIENT` 并异步离线程刷新代理缓存与媒体作用域，同样保留健康直连池与在播 `STREAM_HEADERS_*`。
+3. `client_for_dns()` 先做零额外域名堆分配的 `parse_target_with_mode()`，在 `Mode::System` 下经 `net_pool::ensure_proxy_caches_warm()`
+   对系统代理匹配器与 GNOME `gsettings` 探针做单飞 `spawn_blocking` 预热/stale-while-revalidate 后台刷新（10 秒 TTL；
+   `clear_proxy_caches()` 置 `force_refresh` 标记，使异步 `ensure_proxy_caches_warm()` 必定等待最新后台探测，而保留既有缓存快照供 Tokio 同步调用方退避读取，避免异步工作线程直接阻塞于 `gsettings`/`SCDynamicStore`/注册表探测；`refresh_client()` 与 `seed_transport_fingerprint_if_unset()` 在 Tokio 运行时内同样将系统代理指纹探测移入后台 `spawn_blocking`），再按 `PoolKey(strict, public_dns, proxy_active, route_fingerprint, generation)`
    复用于 `net_pool::CLIENT_POOL`（上限 32 槽 LRU）中按需单飞构建的共享 `reqwest::Client`：
    `Mode::System` 下命中 `NO_PROXY` 的目标归入 `proxy_active=false` 池并强制 `.no_proxy()`，走代理的目标归入
    `proxy_active=true` 池并向 `PinnedDnsResolver` 登记代理主机名供 hyper 解析代理域名（`socks4://`/`socks5://`
@@ -112,12 +115,10 @@
    声明解密参数且响应字节不是已知图片魔数时，`/img` 在 `IMG_FETCH_SEM`（上限 6 并发）约束下执行上游拉取并在 `spawn_blocking` 中通过 `chunks_exact_mut(16)` 就地完成 AES-128-CBC 解密并校验图片魔数；
    明文 JPEG/PNG/GIF/WebP 直接透传；未声明解密参数且非图片魔数时直接报错，不在壳内内置默认密钥。
    当激活源声明 `manifest.media.hlsUnwrap`（`kind: "png-chunk"`、首字母小写 4 字节辅助 chunk 名及 `flag-zlib`/`raw`/`zlib` 编码）时，`/hls` 与 `/seg` 在 `spawn_blocking` 中对 PNG 响应执行边界受检的 chunk 提取与有界 zlib 解压（播放列表上限 8 MiB、分片上限 64 MiB，防解压炸弹），解包分片按内容魔数识别 `application/vnd.apple.mpegurl`/`video/mp2t`/`video/mp4`/`video/webm` 并写入带解包作用域标签的缓存（非 PNG 或未含目标 chunk 的分片仍原样透传，嵌套子清单继续走改写）；播放列表解包失败、缺目标 chunk、非合法 UTF-8 或非 `#EXTM3U` 时，`/hls` 与 `/seg` 嵌套清单统一在 HTTP 502 文本与 `playback.log`（`proxy.playlist_invalid`，分片解包失败记 `proxy.segment_unwrap_failed`）中输出经清洗的上游 `Content-Type`、前 8 字节十六进制魔数与字节数（不含 URL 或凭据）。
-   `/hls` 拉清单（以及 `/seg` 遇到嵌套子清单）时，`hls.rs` 与 `media_prefetch.rs` 每份清单仅解析一次基础 `Url`、预分配改写缓冲区并先检查 `"` 再扫描 `URI` 属性，在把 variant、key、init、part、media 等 URI 改写到本地
-   `LOCAL_ORIGIN`、移除可派生 URI 字段的同时，由 `media_prefetch::on_playlist()` 索引当前媒体清单并（仅活跃播放时）立刻后台并发
-   预热首个非 `NONE` Key/Map 与前 2 个分片；当播放器通过 `/seg` 请求第 `N` 片时，`media_prefetch::on_segment_access()`
-   立即后台并发滑窗预读 `N+1`、`N+2` 两片进入 `KEY_CACHE`/`SEG_CACHE`（调用无递归的 `load_segment_raw()`，复用
-   `coalesce` 单飞去重、全局上限 3 路并发，按代次与 `request_scope` 取消过期队列，清缓存时同步清空）。
-   当前端下一集/下一视频预热（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）携带 `&preheat=1` 请求 `/hls` 与 `/seg` 时，仍走完全相同的严格 SSRF/origin/媒体校验并写入 Rust 缓存，但仅索引清单、**不推进 `media_prefetch::EPOCH`**（不中断当前活跃播放的滑窗预读）；预热命中的二进制 `/seg` 资源在入缓存后直接返回空体 `204 No Content`（嵌套子清单仍返回改写后的 `200 OK`），省去 1–4 MiB IPC 拷贝。在 Apple 平台（`ios`、`macos`）上，[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 中 `hg://` 异步协议处理器在 `tauri::async_runtime::spawn` 完成 `media::handle()` 后通过 `app.run_on_main_thread(...)` 把 `responder.respond(resp)` 派发回主线程执行，确保 `WKURLSchemeTask` 的 `didReceiveResponse`/`didReceiveData`/`didFinish` 回调与 WebKit 主线程 `webView:stopURLSchemeTask:` 严格串行，避免快速切滑取消请求时跨线程竞态导致 WKWebView 僵死。
+   `/hls` 拉清单与 `/seg` 遇到嵌套子清单时，均统一经 `media_range::rewrite_playlist_core()` 在单遍扫描中完成一次基础 `Url` 解析、本地 `LOCAL_ORIGIN` 改写、流请求头主机传播（`HlsHeaderPropagator`）与预读/字节范围提取，并将改写结果共享缓存进 `PL_CACHE`（以零拷贝 `MediaBody::SharedStr` 返回；异步拉取前后严格核对预捕获的 `playlist_cache_scope()`，防止清缓存或切配置后的旧响应回写 `PL_CACHE` 或 `media_prefetch` 索引）。
+   `media_prefetch::on_parsed_playlist()` 通过全局 `CLEAR_EPOCH`、按主清单归组音画分轨的 `ACTIVE_GROUP`（`variant_groups`）与每份清单独立的 `Arc<AtomicU64>` 代次隔离预读任务：启动期首个非 `NONE` Key/Map 预热按 `(clear_epoch, group_id)` 守卫，播放器经 `/seg` 请求第 `N` 片触发 `on_segment_access()` 仅推进当前清单代次并并发滑窗预读 `N+1`、`N+2`（复用 `load_segment_raw()`、`coalesce` 单飞去重与全局 3 路并发信号量），不再误取消同流音频/视频轨道或启动密钥预热；`PlaylistIndex` 使用 `Arc<str>` 键与按淘汰清单定向清理（`remove_entry()`）取代整表 `retain()`，并在锁外释放被淘汰对象。
+   对 `#EXT-X-BYTERANGE:` 分片与带 `BYTERANGE=` 的 `#EXT-X-MAP`，解析阶段直接排除出 `by_segment`（`is_tracked_segment()` 为 `false`）并记入永久跳过集合（`usize::MAX`），避免无 `Range` 预读触发整文件重复下载；对单分片体积超过 `max_segment_item_bytes()` 的分片，`segment.rs` 在释放缓存锁后调用 `media_prefetch::mark_oversized(url, limit)`（按 `max(prev, limit)` 向上记录已观察阈值），跳过该分片并立即取消/暂停所属清单的后续滑窗预读，待后续分片重新命中缓存（`mark_cached()`）或用户调高缓存上限后自动恢复。
+   当前端下一集/下一视频预热（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）携带 `&preheat=1` 请求 `/hls` 与 `/seg` 时，仍走完全相同的严格 SSRF/origin/媒体校验并写入 `PL_CACHE`/`KEY_CACHE`/`SEG_CACHE`，仅索引清单与归组而不切换 `ACTIVE_GROUP`（不中断当前活跃播放的滑窗预读）；当正式播放命中已预热的 `PL_CACHE` 时，由 `activate_playlist()` 切活目标流组；预热命中的二进制 `/seg` 资源在入缓存后直接返回空体 `204 No Content`（嵌套子清单仍返回改写后的 `200 OK`），省去 1–4 MiB IPC 拷贝。在 Apple 平台（`ios`、`macos`）上，[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 中 `hg://` 异步协议处理器在 `tauri::async_runtime::spawn` 完成 `media::handle()` 后通过 `app.run_on_main_thread(...)` 把 `responder.respond(resp)` 派发回主线程执行，确保 `WKURLSchemeTask` 的 `didReceiveResponse`/`didReceiveData`/`didFinish` 回调与 WebKit 主线程 `webView:stopURLSchemeTask:` 严格串行，避免快速切滑取消请求时跨线程竞态导致 WKWebView 僵死。
 7. `/seg` 在 `media_range::serve_segment()` 中先做单次 `get_cached_segment()` 命中检查（命中直接走 `serve_cached_body()`，避免先判缓存再 `load_segment()` 的重复查表与加锁）；未命中且收到无条件单段 `Range`、路径非 `.m3u8`/`.m3u` 时，由
    `try_range()` 沿用同一套严格目标校验、DNS 固定、最多 5 跳手动重定向、
    DoH 回退与 22 秒总时限，向上游透传单次上限 2 MiB 的 `Range`（带 `Accept-Encoding: identity`）并校验

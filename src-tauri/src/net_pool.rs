@@ -13,6 +13,8 @@ pub(crate) const DOH_MIN_TTL: Duration = Duration::from_secs(30);
 const PIN_REFRESH_MARGIN: Duration = Duration::from_secs(5);
 const MAX_DNS_PINS: usize = 128;
 const MAX_POOLED_CLIENTS: usize = 32;
+const MAX_HOST_HEAL_ENTRIES: usize = 64;
+const HOST_HEAL_COOLDOWN: Duration = Duration::from_secs(3);
 const SYSTEM_PROXY_TTL: Duration = Duration::from_secs(10);
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 const GNOME_PROXY_TTL: Duration = Duration::from_secs(10);
@@ -23,6 +25,7 @@ struct MatcherState {
     matcher: Option<Arc<Matcher>>,
     expires: Instant,
     refreshing: bool,
+    force_refresh: bool,
     epoch: u64,
 }
 
@@ -31,6 +34,7 @@ static SYSTEM_MATCHER_STATE: Lazy<Mutex<MatcherState>> = Lazy::new(|| {
         matcher: None,
         expires: Instant::now(),
         refreshing: false,
+        force_refresh: false,
         epoch: 0,
     })
 });
@@ -47,6 +51,7 @@ fn spawn_system_matcher_swr(handle: &tokio::runtime::Handle, epoch: u64) {
             st.matcher = Some(fresh);
             st.expires = Instant::now() + SYSTEM_PROXY_TTL;
             st.refreshing = false;
+            st.force_refresh = false;
         }
     });
 }
@@ -57,7 +62,7 @@ async fn ensure_system_proxy_warm() {
     let cold_epoch = {
         let now = Instant::now();
         let mut st = SYSTEM_MATCHER_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if st.matcher.is_some() {
+        if st.matcher.is_some() && !st.force_refresh {
             if now >= st.expires && !st.refreshing {
                 st.refreshing = true;
                 let epoch = st.epoch;
@@ -95,10 +100,11 @@ async fn ensure_system_proxy_warm() {
         .clone();
 
     let mut st = SYSTEM_MATCHER_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if st.epoch == cold_epoch && st.matcher.is_none() {
+    if st.epoch == cold_epoch {
         st.matcher = Some(matcher);
         st.expires = Instant::now() + SYSTEM_PROXY_TTL;
         st.refreshing = false;
+        st.force_refresh = false;
     }
 }
 
@@ -109,7 +115,7 @@ pub(crate) fn system_proxy_matcher() -> Arc<Matcher> {
     {
         let mut st = SYSTEM_MATCHER_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(matcher) = st.matcher.clone() {
-            if now < st.expires {
+            if !st.force_refresh && now < st.expires {
                 return matcher;
             }
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -129,7 +135,7 @@ pub(crate) fn system_proxy_matcher() -> Arc<Matcher> {
     let epoch = {
         let st = SYSTEM_MATCHER_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref matcher) = st.matcher {
-            if now < st.expires {
+            if !st.force_refresh && now < st.expires {
                 return Arc::clone(matcher);
             }
         }
@@ -141,6 +147,7 @@ pub(crate) fn system_proxy_matcher() -> Arc<Matcher> {
         st.matcher = Some(Arc::clone(&fresh));
         st.expires = Instant::now() + SYSTEM_PROXY_TTL;
         st.refreshing = false;
+        st.force_refresh = false;
     }
     fresh
 }
@@ -158,7 +165,7 @@ pub(crate) fn system_proxy_route_info(target: &url::Url) -> (bool, Option<String
 fn clear_system_proxy_matcher() {
     let mut st = SYSTEM_MATCHER_STATE.lock().unwrap_or_else(|e| e.into_inner());
     st.epoch = st.epoch.wrapping_add(1);
-    st.matcher = None;
+    st.force_refresh = true;
     st.refreshing = false;
     if let Ok(mut slot) = SYSTEM_MATCHER_FLIGHT.lock() {
         *slot = None;
@@ -177,6 +184,7 @@ mod gnome {
         expires: Instant,
         initialized: bool,
         refreshing: bool,
+        force_refresh: bool,
         epoch: u64,
     }
 
@@ -187,6 +195,7 @@ mod gnome {
             expires: Instant::now(),
             initialized: false,
             refreshing: false,
+            force_refresh: false,
             epoch: 0,
         })
     });
@@ -279,6 +288,7 @@ mod gnome {
                 st.expires = Instant::now() + GNOME_PROXY_TTL;
                 st.initialized = true;
                 st.refreshing = false;
+                st.force_refresh = false;
             }
         });
     }
@@ -290,7 +300,7 @@ mod gnome {
         let cold_epoch = {
             let now = Instant::now();
             let mut st = GNOME_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if st.initialized {
+            if st.initialized && !st.force_refresh {
                 if now >= st.expires && !st.refreshing {
                     st.refreshing = true;
                     let epoch = st.epoch;
@@ -328,11 +338,12 @@ mod gnome {
             .clone();
 
         let mut st = GNOME_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if st.epoch == cold_epoch && !st.initialized {
+        if st.epoch == cold_epoch {
             st.value = detected;
             st.expires = Instant::now() + GNOME_PROXY_TTL;
             st.initialized = true;
             st.refreshing = false;
+            st.force_refresh = false;
         }
     }
 
@@ -344,7 +355,7 @@ mod gnome {
         {
             let mut st = GNOME_STATE.lock().unwrap_or_else(|e| e.into_inner());
             if st.initialized {
-                if now < st.expires {
+                if !st.force_refresh && now < st.expires {
                     return st.value.clone();
                 }
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -365,7 +376,7 @@ mod gnome {
         let now = Instant::now();
         let epoch = {
             let st = GNOME_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if st.initialized && now < st.expires {
+            if st.initialized && !st.force_refresh && now < st.expires {
                 return st.value.clone();
             }
             st.epoch
@@ -377,6 +388,7 @@ mod gnome {
             st.expires = Instant::now() + GNOME_PROXY_TTL;
             st.initialized = true;
             st.refreshing = false;
+            st.force_refresh = false;
         }
         detected
     }
@@ -384,7 +396,7 @@ mod gnome {
     pub(super) fn clear() {
         let mut st = GNOME_STATE.lock().unwrap_or_else(|e| e.into_inner());
         st.epoch = st.epoch.wrapping_add(1);
-        st.initialized = false;
+        st.force_refresh = true;
         st.refreshing = false;
         if let Ok(mut slot) = GNOME_FLIGHT.lock() {
             *slot = None;
@@ -401,6 +413,48 @@ pub(crate) fn gnome_proxy() -> Option<String> {
     {
         None
     }
+}
+
+/// Snapshot OS/env proxy settings off the async worker. Values (including any
+/// credentials) are only hashed in memory and never logged.
+pub(crate) fn system_proxy_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let override_proxy = crate::net::proxy_override();
+    override_proxy.hash(&mut hash);
+    for name in [
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    ] {
+        name.hash(&mut hash);
+        std::env::var_os(name).hash(&mut hash);
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        let explicit = if override_proxy.is_some() {
+            override_proxy
+        } else if crate::net::env_proxy_set() {
+            None
+        } else {
+            gnome_proxy()
+        };
+        explicit.hash(&mut hash);
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    format!("{:?}", system_proxy_matcher()).hash(&mut hash);
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        {
+            key.get_value::<u32, _>("ProxyEnable").ok().hash(&mut hash);
+            key.get_value::<String, _>("ProxyServer").ok().hash(&mut hash);
+            key.get_value::<String, _>("ProxyOverride").ok().hash(&mut hash);
+        }
+    }
+    hash.finish()
 }
 
 pub(crate) async fn ensure_proxy_caches_warm() {
@@ -475,6 +529,10 @@ impl DnsPinCache {
         self.entries.insert(key, (expires, tick, addrs));
     }
 
+    pub(crate) fn remove(&mut self, key: &str) -> bool {
+        self.entries.remove(key).is_some()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }
@@ -536,6 +594,16 @@ impl PinnedDnsResolver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(norm, zero_port, now + ttl, now);
+    }
+
+    pub(crate) fn remove_pin(&self, host: &str) {
+        let norm = normalize_host(host);
+        if !norm.is_empty() {
+            self.pins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&norm);
+        }
     }
 
     #[cfg(test)]
@@ -651,6 +719,8 @@ static CLIENT_POOL: Lazy<Mutex<ClientPool>> = Lazy::new(|| Mutex::new(ClientPool
 static POOL_BUILDING: Lazy<Mutex<HashMap<PoolKey, Weak<PoolFlight>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static DNS_FLIGHTS: Lazy<Mutex<HashMap<(PoolKey, String), Weak<DnsFlight>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static LAST_HOST_HEAL: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn build_pooled_client(
@@ -807,10 +877,139 @@ where
     result
 }
 
+pub(crate) fn is_connectish_error(reason: &str) -> bool {
+    reason.contains("Connect")
+        || reason.contains("timed out")
+        || reason.contains("refused")
+        || reason.contains("dns")
+        || reason.contains("InvalidContentType")
+        || reason.contains("corrupt message")
+        || reason.contains("NET_TIMEOUT")
+}
+
+/// Extract the normalized host from a reqwest/transport error chain containing a URL.
+pub(crate) fn extract_error_host(reason: &str) -> Option<String> {
+    let idx = reason.find("://")?;
+    let rest = &reason[idx + 3..];
+    let mut depth = 0usize;
+    let mut end = rest.len();
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            ']' => {
+                end = i;
+                break;
+            }
+            c if c.is_whitespace()
+                || matches!(c, '/' | '?' | '#' | '\'' | '"' | '<' | '>' | ')' | '}' | ';' | '\\') =>
+            {
+                end = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let authority = &rest[..end];
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let norm = normalize_host(host);
+    (!norm.is_empty()).then_some(norm)
+}
+
+/// Evict only `host` from every pooled client's DNS pin table and in-flight DNS lookups,
+/// leaving all healthy hosts' TCP/TLS/HTTP2 connections and DoH clients warm.
+pub(crate) fn invalidate_host_pin(host: &str) {
+    let norm = normalize_host(host);
+    if norm.is_empty() {
+        return;
+    }
+    {
+        let pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, pooled) in pool.entries.values() {
+            pooled.resolver.remove_pin(&norm);
+        }
+    }
+    {
+        let mut flights = DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+        flights.retain(|(_, h), _| h != &norm);
+    }
+}
+
+/// Per-host throttled DNS pin healing (3s cooldown per host, bounded table).
+pub(crate) fn heal_host_dns(host: &str) -> bool {
+    let norm = normalize_host(host);
+    if norm.is_empty() {
+        return false;
+    }
+    let now = Instant::now();
+    {
+        let mut last = LAST_HOST_HEAL.lock().unwrap_or_else(|e| e.into_inner());
+        if last
+            .get(&norm)
+            .is_some_and(|t| now.saturating_duration_since(*t) < HOST_HEAL_COOLDOWN)
+        {
+            return false;
+        }
+        last.retain(|_, t| now.saturating_duration_since(*t) < HOST_HEAL_COOLDOWN * 10);
+        if !last.contains_key(&norm) && last.len() >= MAX_HOST_HEAL_ENTRIES {
+            if let Some(oldest) = last
+                .iter()
+                .min_by_key(|(_, t)| **t)
+                .map(|(k, _)| k.clone())
+            {
+                last.remove(&oldest);
+            }
+        }
+        last.insert(norm.clone(), now);
+    }
+    invalidate_host_pin(&norm);
+    true
+}
+
+pub(crate) fn heal_host_for_error(reason: &str, host: &str) {
+    if is_connectish_error(reason) {
+        if !host.is_empty() {
+            heal_host_dns(host);
+        } else if let Some(extracted) = extract_error_host(reason) {
+            heal_host_dns(&extracted);
+        }
+    }
+}
+
+/// Evict only proxy-routed client pools on proxy/tunnel failure so active direct
+/// media/CDN HTTP2 pools and pinned DNS stay warm.
+pub(crate) fn clear_proxy_pools() {
+    {
+        let mut pool = CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        pool.entries.retain(|k, (_, pooled)| {
+            if k.proxy_active {
+                pooled.resolver.pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                false
+            } else {
+                true
+            }
+        });
+    }
+    {
+        let mut flights = POOL_BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+        flights.retain(|k, _| !k.proxy_active);
+    }
+    {
+        let mut dns = DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+        dns.retain(|(k, _), _| !k.proxy_active);
+    }
+}
+
 pub(crate) fn clear_all_pools() {
     CLIENT_POOL.lock().unwrap_or_else(|e| e.into_inner()).clear();
     POOL_BUILDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
     DNS_FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    LAST_HOST_HEAL.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[cfg(test)]

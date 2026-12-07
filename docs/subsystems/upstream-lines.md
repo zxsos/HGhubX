@@ -74,8 +74,8 @@
    300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线。`line_health`
    只探当前线路；连续两次失败才 `line_auto`，每 15 秒最多主动选一次，定时体检按 60/120/300 秒退避。
 6. `auto_pick()` 先以 3 秒超时探测主线路 `origins[0]`（优先调用激活源 `probeLine`，未实现时回退
-   `home({ page: 1, size: 1 })`）；主线路健康则中止并发 `mirrors()` 任务并直接返回。否则从
-   `discoverMirrors` 返回且加入 `TRUSTED_MIRRORS` 的候选中最多取 10 个并发探测（6 秒超时）。
+   `home({ page: 1, size: 1 })`）；主线路健康则中止通过 `JoinSet` 托管的并发 `mirrors()` 任务并直接返回。否则从
+   `discoverMirrors` 返回且加入 `TRUSTED_MIRRORS` 的候选中最多取 10 个，经 `Semaphore(5)`、`JoinSet` 与 RAII `CancelGuard`（共享 `Arc<AtomicBool>` + `Semaphore::close()`）并发探测（6 秒超时）；首个健康镜像出现后等待 300ms 宽限期即触发 `cancel_guard.cancel()` 并 `set.abort_all()`，立即终止尚未获取信号量的排队探测任务。手动批量测速 `probe()` 同样采用 `Semaphore(6)` 滑动窗口、`JoinSet` 与 `CancelGuard` 按原输入顺序收集最多 `MIRROR_MAX` 项结果，消除固定 6 条一批的慢节点拖尾。
    判据是 `healthy_video_data()`：返回 `{ ok: true }`，或解包后的 `items`（每项含正整数 `id` 与非空 `title`）
    及 `pagination`（`page > 0`、`size > 0`、`pages`、`total`）都有效；HTTP 200 空壳或 HTML 落地页都不算健康。
 7. `pick_from_hits()` 选择 `ok=true` 且耗时最短的候选；没有候选时返回

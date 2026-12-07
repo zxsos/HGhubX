@@ -84,12 +84,20 @@ pub fn set_strict_security(strict: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn ends_with_dot_suffix_ascii_icase(host: &str, suffix: &str) -> bool {
+    let bytes = host.as_bytes();
+    let sbytes = suffix.as_bytes();
+    bytes.eq_ignore_ascii_case(sbytes)
+        || (bytes.len() > sbytes.len()
+            && bytes[bytes.len() - sbytes.len() - 1] == b'.'
+            && bytes[bytes.len() - sbytes.len()..].eq_ignore_ascii_case(sbytes))
+}
+
 pub(crate) fn is_internal_webview_host(name: &str) -> bool {
-    let name = name.trim_end_matches('.').to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "tauri.localhost" | "hg.localhost" | "ipc.localhost"
-    )
+    let name = name.trim_end_matches('.');
+    name.eq_ignore_ascii_case("tauri.localhost")
+        || name.eq_ignore_ascii_case("hg.localhost")
+        || name.eq_ignore_ascii_case("ipc.localhost")
 }
 
 pub fn allowed_ip(ip: IpAddr) -> bool {
@@ -149,14 +157,14 @@ pub fn parse_target_with_mode(raw: &str, strict: bool) -> Result<Url, String> {
             if name.contains('*') {
                 return Err(crate::i18n_err::key("error.targetUrlInvalid"));
             }
-            if is_internal_webview_host(name) {
+            let trimmed = name.trim_end_matches('.');
+            if is_internal_webview_host(trimmed) {
                 return Err("SEC_POLICY_INTERNAL_HOST".into());
             }
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
             if strict
                 && ["localhost", "local", "internal", "home.arpa"]
                     .iter()
-                    .any(|suffix| name == *suffix || name.ends_with(&format!(".{suffix}")))
+                    .any(|suffix| ends_with_dot_suffix_ascii_icase(trimmed, suffix))
             {
                 return Err("SEC_POLICY_LOCAL_HOST".into());
             }

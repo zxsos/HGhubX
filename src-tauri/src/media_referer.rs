@@ -306,16 +306,53 @@ pub(crate) fn propagate_redirect_headers(
     }
 }
 
+/// Active single-pass HLS header propagator so playlist rewrite/indexing does not
+/// re-scan and re-parse every segment URL a second time.
+pub(crate) struct HlsHeaderPropagator {
+    headers: StreamHeaders,
+    seen_hosts: HashSet<String>,
+    added: usize,
+}
+
+impl HlsHeaderPropagator {
+    pub(crate) fn for_playlist(playlist_url: &str, parsed_base: Option<&url::Url>) -> Option<Self> {
+        let headers = lookup_stream_headers(playlist_url, parsed_base)?;
+        let mut seen_hosts = HashSet::new();
+        if let Some(base_host) = parsed_base.and_then(host_cache_key) {
+            seen_hosts.insert(base_host);
+        }
+        Some(Self {
+            headers,
+            seen_hosts,
+            added: 0,
+        })
+    }
+
+    pub(crate) fn note_url(&mut self, url_str: &str) {
+        if self.added >= MAX_PROPAGATED_HLS_HOSTS {
+            return;
+        }
+        let Ok(target) = url::Url::parse(url_str) else {
+            return;
+        };
+        if !matches!(target.scheme(), "http" | "https") {
+            return;
+        }
+        let Some(host_key) = host_cache_key(&target) else {
+            return;
+        };
+        if self.seen_hosts.insert(host_key.clone()) {
+            remember_stream_host(host_key, &self.headers);
+            self.added += 1;
+        }
+    }
+}
+
 pub(crate) fn propagate_hls_headers(playlist_url: &str, text: &str) {
     let parsed_base = url::Url::parse(playlist_url).ok();
-    let Some(headers) = lookup_stream_headers(playlist_url, parsed_base.as_ref()) else {
+    let Some(mut prop) = HlsHeaderPropagator::for_playlist(playlist_url, parsed_base.as_ref()) else {
         return;
     };
-    let mut seen_hosts = HashSet::new();
-    if let Some(base_host) = parsed_base.as_ref().and_then(host_cache_key) {
-        seen_hosts.insert(base_host);
-    }
-    let mut added = 0usize;
     let mut candidates: Vec<&str> = Vec::new();
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
@@ -348,23 +385,16 @@ pub(crate) fn propagate_hls_headers(playlist_url: &str, text: &str) {
             candidates.push(line);
         }
         for uri in &candidates {
+            if prop.added >= MAX_PROPAGATED_HLS_HOSTS {
+                return;
+            }
             let resolved = if uri.starts_with("http://") || uri.starts_with("https://") {
                 url::Url::parse(uri).ok()
             } else {
                 parsed_base.as_ref().and_then(|b| b.join(uri).ok())
             };
-            let Some(target) = resolved.filter(|u| matches!(u.scheme(), "http" | "https")) else {
-                continue;
-            };
-            let Some(host_key) = host_cache_key(&target) else {
-                continue;
-            };
-            if seen_hosts.insert(host_key.clone()) {
-                remember_stream_host(host_key, &headers);
-                added += 1;
-                if added >= MAX_PROPAGATED_HLS_HOSTS {
-                    return;
-                }
+            if let Some(target) = resolved {
+                prop.note_url(target.as_str());
             }
         }
     }

@@ -88,18 +88,23 @@ where
     if scope != current {
         return false;
     }
-    if len > crate::cache::max_segment_item_bytes() {
+    let limit = crate::cache::max_segment_item_bytes();
+    if len > limit {
+        crate::media_prefetch::mark_oversized(url, limit);
         return true;
     }
     let key = segment_cache_key(scope, url);
     let cache = if len <= 65536 { &KEY_CACHE } else { &SEG_CACHE };
-    let mut cache = super::lock(cache);
-    // clear_caches advances the epoch before clearing maps. Recheck while
-    // holding the map lock so a late writer can never insert after that clear.
-    if current_scope() != scope {
-        return false;
+    {
+        let mut cache = super::lock(cache);
+        // clear_caches advances the epoch before clearing maps. Recheck while
+        // holding the map lock so a late writer can never insert after that clear.
+        if current_scope() != scope {
+            return false;
+        }
+        cache.insert(key, (mime, bytes), len);
     }
-    cache.insert(key, (mime, bytes), len);
+    crate::media_prefetch::mark_cached(url);
     true
 }
 

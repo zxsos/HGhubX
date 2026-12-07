@@ -1,4 +1,4 @@
-use super::client::refresh_client;
+use super::client::heal_proxy_transport;
 use super::LAST_HEAL;
 use std::time::{Duration, Instant};
 
@@ -17,31 +17,27 @@ pub fn redact_proxy(raw: &str) -> String {
 
 /// 看起来像代理 / 隧道问题（而不是目标站点本身不可达）。
 pub fn is_proxy_error(e: &str) -> bool {
-    let e = e.to_ascii_lowercase();
-    e.contains("tunnel") || e.contains("proxy")
+    let check = e.split_once(" ← ").map_or(e, |(_, chain)| chain);
+    let lower = check.to_ascii_lowercase();
+    lower.contains("tunnel") || lower.contains("proxy") || lower.contains("socks connect")
 }
 
-/// 请求失败后按需重建客户端：代理隧道错误、连接被拒 / 超时都算「网络环境可能变了」。
-/// 3 秒内只重建一次，批量探测不会反复重建。
+/// 请求失败后按需自愈：仅在代理隧道故障时失效代理池（3 秒节流），
+/// 普通连接/超时/DNS 故障仅按失败主机精准失效 DNS 固定条目，不清空全局连接池与在播流请求头。
 pub fn heal_client(reason: &str) {
-    let connectish = reason.contains("Connect")
-        || reason.contains("timed out")
-        || reason.contains("refused")
-        || reason.contains("dns")
-        || reason.contains("InvalidContentType")
-        || reason.contains("corrupt message");
-    if !is_proxy_error(reason) && !connectish {
+    if is_proxy_error(reason) {
+        let Ok(mut last) = LAST_HEAL.lock() else { return; };
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { return; }
+        *last = Some(Instant::now());
+        drop(last);
+        heal_proxy_transport();
         return;
     }
-    let Ok(mut last) = LAST_HEAL.lock() else {
-        return;
-    };
-    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-        return;
+    if crate::net_pool::is_connectish_error(reason) {
+        if let Some(host) = crate::net_pool::extract_error_host(reason) {
+            crate::net_pool::heal_host_dns(&host);
+        }
     }
-    *last = Some(Instant::now());
-    drop(last);
-    refresh_client();
 }
 
 /// reqwest 的 `Display` 只有「error sending request for url (...)」，
