@@ -3,28 +3,37 @@ import { isTv } from "../../edition";
 import { isAndroid, isHarmony } from "../api/api";
 import { ensureAndroidMd3Styles } from "../diagnostics/runtimeDiagnostics";
 import {
+  ANDROID_UI_STYLES,
+  DEFAULT_ANDROID_UI_STYLE,
   DEFAULT_DYNAMIC_COLOR_SPEC,
   DEFAULT_DYNAMIC_COLOR_STYLE,
   DYNAMIC_COLOR_SPECS,
   DYNAMIC_COLOR_STYLES,
+  normalizeAndroidUiStyle,
   normalizeDynamicColorSpec,
   normalizeDynamicColorStyle,
+  readAndroidUiStyle,
   readDynamicColorEnabled,
   readDynamicColorSpec,
   readDynamicColorStyle,
   STORAGE_KEYS,
+  writeAndroidUiStyle,
   writeDynamicColorEnabled,
   writeDynamicColorSpec,
   writeDynamicColorStyle,
+  type AndroidUiStyle,
   type DynamicColorSpec,
   type DynamicColorStyle,
 } from "../storage/storage";
 
 export {
+  ANDROID_UI_STYLES,
+  DEFAULT_ANDROID_UI_STYLE,
   DEFAULT_DYNAMIC_COLOR_SPEC,
   DEFAULT_DYNAMIC_COLOR_STYLE,
   DYNAMIC_COLOR_SPECS,
   DYNAMIC_COLOR_STYLES,
+  type AndroidUiStyle,
   type DynamicColorSpec,
   type DynamicColorStyle,
 };
@@ -100,6 +109,8 @@ export type DynamicColorPalette = {
 };
 
 export type DynamicColorSnapshot = {
+  uiStyleSupported: boolean;
+  uiStyle: AndroidUiStyle;
   supported: boolean;
   enabled: boolean;
   style: DynamicColorStyle;
@@ -463,8 +474,17 @@ const DYNAMIC_COLOR_PROPS = [
 
 type DynamicColorProp = (typeof DYNAMIC_COLOR_PROPS)[number];
 
+function isTvEdition(): boolean {
+  return isTv || (typeof document !== "undefined" && document.documentElement.dataset.appEdition === "tv");
+}
+
+export function isAndroidMd3Supported(): boolean {
+  return !isTvEdition() && isAndroid && !isHarmony;
+}
+
 let currentPalette: DynamicColorPalette | null = null;
 let currentPaletteSignature = "";
+let currentUiStyle: AndroidUiStyle = readAndroidUiStyle();
 let currentEnabled: boolean = readDynamicColorEnabled();
 let currentStyle: DynamicColorStyle = readDynamicColorStyle();
 let currentSpec: DynamicColorSpec = readDynamicColorSpec();
@@ -472,19 +492,27 @@ let lastAppliedSignature = "";
 let lastResolvedTheme: DynamicColorTheme | null = null;
 let initialized = false;
 let snapshot: DynamicColorSnapshot = {
+  uiStyleSupported: isAndroidMd3Supported(),
+  uiStyle: currentUiStyle,
   supported: false,
   enabled: currentEnabled,
   style: currentStyle,
   spec: currentSpec,
 };
 const listeners = new Set<() => void>();
-
-function isTvEdition(): boolean {
-  return isTv || (typeof document !== "undefined" && document.documentElement.dataset.appEdition === "tv");
-}
+const md3EnabledListeners = new Set<() => void>();
+let cachedMd3Enabled = isAndroidMd3Supported() && currentUiStyle === "md3";
+const NOOP_UNSUBSCRIBE = () => {};
 
 export function isAndroidMd3Enabled(): boolean {
-  return !isTvEdition() && isAndroid && !isHarmony;
+  return isAndroidMd3Supported() && currentUiStyle === "md3";
+}
+
+function notifyMd3EnabledChange(): void {
+  const next = isAndroidMd3Enabled();
+  if (next === cachedMd3Enabled) return;
+  cachedMd3Enabled = next;
+  md3EnabledListeners.forEach((fn) => fn());
 }
 
 function clampByte(n: number): number {
@@ -1651,9 +1679,12 @@ function computeDynamicColorTokensWithSchemes(
 }
 
 function updateSnapshotAndNotify(): void {
+  const nextUiStyleSupported = isAndroidMd3Supported();
   const nextSupported = isAndroidMd3Enabled() && Boolean(currentPalette?.supported);
   if (
-    snapshot.supported === nextSupported
+    snapshot.uiStyleSupported === nextUiStyleSupported
+    && snapshot.uiStyle === currentUiStyle
+    && snapshot.supported === nextSupported
     && snapshot.enabled === currentEnabled
     && snapshot.style === currentStyle
     && snapshot.spec === currentSpec
@@ -1661,6 +1692,8 @@ function updateSnapshotAndNotify(): void {
     return;
   }
   snapshot = {
+    uiStyleSupported: nextUiStyleSupported,
+    uiStyle: currentUiStyle,
     supported: nextSupported,
     enabled: currentEnabled,
     style: currentStyle,
@@ -1810,13 +1843,16 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
 }
 
 export function initDynamicColor(): void {
-  if (initialized || typeof window === "undefined" || !isAndroidMd3Enabled()) return;
+  if (initialized || typeof window === "undefined" || !isAndroidMd3Supported()) return;
   initialized = true;
-  ensureAndroidMd3Runtime();
-  pullPaletteFromNative();
+  if (isAndroidMd3Enabled()) {
+    ensureAndroidMd3Runtime();
+    pullPaletteFromNative();
+  }
   applyDynamicColor(currentDomTheme());
 
   window.addEventListener("hg:dynamic-color", (event) => {
+    if (!isAndroidMd3Enabled()) return;
     const detail = (event as CustomEvent).detail;
     const win = window as DynamicColorWindow;
     acceptPalettePayload(detail !== undefined ? detail : win.__HG_DYNAMIC_COLOR__);
@@ -1825,26 +1861,39 @@ export function initDynamicColor(): void {
   window.addEventListener("storage", (event) => {
     if (
       event.key !== null
+      && event.key !== STORAGE_KEYS.androidUiStyle
       && event.key !== STORAGE_KEYS.dynamicColor
       && event.key !== STORAGE_KEYS.dynamicColorStyle
       && event.key !== STORAGE_KEYS.dynamicColorSpec
     ) {
       return;
     }
+    const nextUiStyle = readAndroidUiStyle();
     const nextEnabled = readDynamicColorEnabled();
     const nextStyle = readDynamicColorStyle();
     const nextSpec = readDynamicColorSpec();
-    if (nextEnabled === currentEnabled && nextStyle === currentStyle && nextSpec === currentSpec) return;
+    if (
+      nextUiStyle === currentUiStyle
+      && nextEnabled === currentEnabled
+      && nextStyle === currentStyle
+      && nextSpec === currentSpec
+    ) {
+      return;
+    }
+    const uiStyleChanged = nextUiStyle !== currentUiStyle;
+    currentUiStyle = nextUiStyle;
     currentEnabled = nextEnabled;
     currentStyle = nextStyle;
     currentSpec = nextSpec;
+    if (isAndroidMd3Enabled() && !currentPalette) pullPaletteFromNative();
     updateSnapshotAndNotify();
+    if (uiStyleChanged) notifyMd3EnabledChange();
     applyDynamicColor(currentDomTheme());
   });
 
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) return;
+      if (document.hidden || !isAndroidMd3Enabled()) return;
       const win = window as DynamicColorWindow;
       const bridge = win.__HG_ANDROID__;
       if (typeof bridge?.getDynamicColorPalette === "function") {
@@ -1856,9 +1905,30 @@ export function initDynamicColor(): void {
   }
 }
 
+export function getAndroidUiStyle(): AndroidUiStyle {
+  return currentUiStyle;
+}
+
+export function setAndroidUiStyle(style: AndroidUiStyle): void {
+  if (!isAndroidMd3Supported()) return;
+  initDynamicColor();
+  const next = normalizeAndroidUiStyle(style);
+  writeAndroidUiStyle(next);
+  const changed = currentUiStyle !== next;
+  currentUiStyle = next;
+  if (next === "md3" && !currentPalette) {
+    pullPaletteFromNative();
+  }
+  if (changed) {
+    updateSnapshotAndNotify();
+    notifyMd3EnabledChange();
+  }
+  applyDynamicColor(currentDomTheme());
+}
+
 export function isDynamicColorSupported(): boolean {
   initDynamicColor();
-  if (!currentPalette) pullPaletteFromNative();
+  if (isAndroidMd3Enabled() && !currentPalette) pullPaletteFromNative();
   return snapshot.supported;
 }
 
@@ -1912,7 +1982,7 @@ export function setDynamicColorSpec(spec: DynamicColorSpec): void {
 
 export function subscribeDynamicColor(listener: () => void): () => void {
   initDynamicColor();
-  if (!currentPalette) pullPaletteFromNative();
+  if (isAndroidMd3Enabled() && !currentPalette) pullPaletteFromNative();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -1924,5 +1994,22 @@ export function useDynamicColorState(): DynamicColorSnapshot {
     subscribeDynamicColor,
     () => snapshot,
     () => snapshot,
+  );
+}
+
+function subscribeMd3Enabled(listener: () => void): () => void {
+  if (!isAndroidMd3Supported()) return NOOP_UNSUBSCRIBE;
+  initDynamicColor();
+  md3EnabledListeners.add(listener);
+  return () => {
+    md3EnabledListeners.delete(listener);
+  };
+}
+
+export function useAndroidMd3Enabled(): boolean {
+  return useSyncExternalStore(
+    subscribeMd3Enabled,
+    isAndroidMd3Enabled,
+    isAndroidMd3Enabled,
   );
 }

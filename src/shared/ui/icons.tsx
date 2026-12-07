@@ -1,5 +1,5 @@
 import React, { useId } from "react";
-import { isAndroidMd3Enabled } from "../lib/dynamicColor";
+import { useAndroidMd3Enabled } from "../lib/dynamicColor";
 
 type P = { size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number };
 const S = (d: React.ReactNode, fill = false) =>
@@ -43,7 +43,7 @@ const IBackArrow = S(
   true,
 );
 export function IBack(props: P) {
-  return isAndroidMd3Enabled() ? <IBackArrow {...props} /> : <IBackChevron {...props} />;
+  return useAndroidMd3Enabled() ? <IBackArrow {...props} /> : <IBackChevron {...props} />;
 }
 export const IChevL = S(<path d="m14.5 5-7 7 7 7" />);
 export const IChevR = S(<path d="m9.5 5 7 7-7 7" />);

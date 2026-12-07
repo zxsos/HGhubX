@@ -1,7 +1,7 @@
 import { Children, forwardRef, type ButtonHTMLAttributes, type CSSProperties, type FormHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { cn } from "../../lib/cn";
 import { tr } from "../../i18n";
-import { isAndroidMd3Enabled } from "../../lib/dynamicColor";
+import { useAndroidMd3Enabled } from "../../lib/dynamicColor";
 
 const NO_RIPPLE_CLASS_RE = /(^|\s)(ios-switch|ios-overlay-backdrop|ios-mobile-nav-item|win-caption-tool|ios-poster)(\s|$)/;
 
@@ -13,7 +13,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 }, ref) {
   const intent = variant ?? (/(^|\s)(bg-primary|brand-grad)(\s|$)/.test(className) ? "primary" : "ghost");
   const card = (props.style?.paddingTop !== undefined || props.style?.aspectRatio !== undefined) || /(?:ios-poster|ios-row-card|ios-rank-row|ios-account-card|ios-collection-link|ios-topic-card)/.test(className);
-  const ripple = isAndroidMd3Enabled() && props.role !== "switch" && !NO_RIPPLE_CLASS_RE.test(className);
+  const ripple = useAndroidMd3Enabled() && props.role !== "switch" && !NO_RIPPLE_CLASS_RE.test(className);
   return <button {...props} ref={ref} type={type} disabled={disabled}
     data-ui="button" data-variant={intent} data-explicit-variant={variant || undefined} data-card={card || undefined}
     data-md3-ripple={ripple ? "1" : undefined}

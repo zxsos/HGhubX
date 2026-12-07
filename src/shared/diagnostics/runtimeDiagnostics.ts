@@ -1,6 +1,7 @@
 import { APP_VERSION, LOCAL, isAndroid, isHarmony, isMobile, logLine, platform, webviewVersion } from "../api/api";
 import { initPlaybackLog, tracePlayback } from "./playbackDiagnostics";
 import { installViewportLayoutRootSync } from "../lib/viewportLayout";
+import { readAndroidUiStyle } from "../storage/storage";
 import { isTv } from "../../edition";
 
 declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
@@ -52,7 +53,7 @@ export function ensureAndroidMd3Styles(): void {
 
 export function initRuntimeDiagnostics(): void {
   ensureIosDuoStyles();
-  ensureAndroidMd3Styles();
+  if (readAndroidUiStyle() === "md3") ensureAndroidMd3Styles();
   if (!isTv) installViewportLayoutRootSync();
 }
 

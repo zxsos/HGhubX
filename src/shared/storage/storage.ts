@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   updateDismissed: UPDATE_DISMISSED_KEY,
   localeBarDismissed: "hghubx_locale_bar_dismissed_v1",
   lanBgSync: "hghubx_lan_bg_sync_v1",
+  androidUiStyle: "hghubx_android_ui_style_v1",
   dynamicColor: "hghubx_dynamic_color_v1",
   dynamicColorStyle: "hghubx_dynamic_color_style_v1",
   dynamicColorSpec: "hghubx_dynamic_color_spec_v1",
@@ -137,6 +138,32 @@ export function readDynamicColorEnabled(): boolean {
     return raw !== "0" && raw !== "false";
   } catch {
     return true;
+  }
+}
+
+export const ANDROID_UI_STYLES = ["md3", "classic"] as const;
+export type AndroidUiStyle = (typeof ANDROID_UI_STYLES)[number];
+export const DEFAULT_ANDROID_UI_STYLE: AndroidUiStyle = "md3";
+
+export function normalizeAndroidUiStyle(raw: unknown): AndroidUiStyle {
+  return raw === "classic" ? "classic" : DEFAULT_ANDROID_UI_STYLE;
+}
+
+/** 读取 Android 标准版界面风格偏好（默认 md3，可切换 classic 经典风格）；非法或存储不可用时回退 md3。 */
+export function readAndroidUiStyle(): AndroidUiStyle {
+  try {
+    return normalizeAndroidUiStyle(localStorage.getItem(STORAGE_KEYS.androidUiStyle));
+  } catch {
+    return DEFAULT_ANDROID_UI_STYLE;
+  }
+}
+
+/** 写入 Android 标准版界面风格偏好；存储异常时静默忽略。 */
+export function writeAndroidUiStyle(style: AndroidUiStyle): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.androidUiStyle, normalizeAndroidUiStyle(style));
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
   }
 }
 

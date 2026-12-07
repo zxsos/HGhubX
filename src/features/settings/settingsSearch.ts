@@ -37,6 +37,7 @@ export type SettingsSearchEnv = {
   hasPictureEnhance: boolean;
   hasAmbientGlow: boolean;
   hasBalanceVolume: boolean;
+  hasUiStyle: boolean;
   hasDynamicColor: boolean;
   hasAutoPip: boolean;
 };
@@ -173,6 +174,17 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
   if (group === "general") {
     if (env.isMobile) {
       parts.push(tr(N_("settings.hapticFeedback")));
+    }
+    if (env.hasUiStyle) {
+      parts.push(
+        tr(N_("settings.uiStyle")),
+        tr(N_("settings.uiStyleMd3")),
+        tr(N_("settings.uiStyleClassic")),
+        "Material 3",
+        "Material Design 3",
+        "MD3",
+        "iOS",
+      );
     }
     if (env.hasDynamicColor) {
       parts.push(

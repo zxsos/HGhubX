@@ -125,6 +125,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const hapticLevel = useHapticLevel();
   const {
     theme, themePreference, setTheme,
+    androidUiStyle, androidUiStyleSupported, setAndroidUiStyle,
     dynamicColor, dynamicColorSupported, setDynamicColor,
     dynamicColorStyle, setDynamicColorStyle,
     dynamicColorSpec, setDynamicColorSpec,
@@ -328,8 +329,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
+  const uiStyleSummary = androidUiStyleSupported
+    ? (androidUiStyle === "classic" ? tr("settings.uiStyleClassic") : tr("settings.uiStyleMd3"))
+    : undefined;
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
-  const generalSummary = [themeSummary, startupTabLabel].filter(Boolean).join(" · ");
+  const generalSummary = [themeSummary, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
   const languageSummary = formatLocaleOptionSummary(localeCatalog.activeMeta);
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
@@ -367,7 +371,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const visibleGroups = useMemo(
     () => matchSettingGroups(
       normalizedSearch,
-      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasDynamicColor: dynamicColorSupported, hasAutoPip },
+      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
       {
         general: generalSummary,
         language: languageSummary,
@@ -385,7 +389,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     // locale/catalog triggers recomputation when switching language or refreshing pack names
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, dynamicColorSupported, hasAutoPip,
+      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, androidUiStyleSupported, dynamicColorSupported, hasAutoPip,
       generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
@@ -604,6 +608,33 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 ))}
               </SegmentedControl>
             </div>
+            {androidUiStyleSupported && (
+              <div className="ios-appearance-row items-center">
+                <span className="ios-setting-icon"><ILayers size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("settings.uiStyle")}</div>
+                </div>
+                <SegmentedControl
+                  className="ios-appearance-picker"
+                  aria-label={tr("settings.uiStyle")}
+                  activeIndex={(["md3", "classic"] as const).indexOf(androidUiStyle)}
+                >
+                  {([
+                    ["md3", tr("settings.uiStyleMd3")],
+                    ["classic", tr("settings.uiStyleClassic")],
+                  ] as const).map(([value, label]) => (
+                    <Button
+                      key={value}
+                      type="button"
+                      aria-pressed={androidUiStyle === value}
+                      onClick={() => setAndroidUiStyle(value)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </SegmentedControl>
+              </div>
+            )}
             {dynamicColorSupported && <div className="ios-settings-row">
               <span className="ios-setting-icon"><IPalette size={16} /></span>
               <div className="flex-1 min-w-0">

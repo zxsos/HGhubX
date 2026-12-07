@@ -14,10 +14,12 @@ import { setSiteOrigin } from "../lib/siteOrigin";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
   applyDynamicColor,
+  setAndroidUiStyle as setAndroidUiStylePref,
   setDynamicColorEnabled,
   setDynamicColorSpec as setDynamicColorSpecPref,
   setDynamicColorStyle as setDynamicColorStylePref,
   useDynamicColorState,
+  type AndroidUiStyle,
   type DynamicColorSpec,
   type DynamicColorStyle,
 } from "../lib/dynamicColor";
@@ -407,6 +409,7 @@ function beginThemeTransition() {
 type Store = {
   platform: Platform;
   theme: Theme; themePreference: ThemePreference; setTheme: (t: ThemePreference) => void;
+  androidUiStyle: AndroidUiStyle; androidUiStyleSupported: boolean; setAndroidUiStyle: (style: AndroidUiStyle) => void;
   dynamicColor: boolean; dynamicColorSupported: boolean; setDynamicColor: (on: boolean) => void;
   dynamicColorStyle: DynamicColorStyle; setDynamicColorStyle: (style: DynamicColorStyle) => void;
   dynamicColorSpec: DynamicColorSpec; setDynamicColorSpec: (spec: DynamicColorSpec) => void;
@@ -575,6 +578,7 @@ export type AccountState = Pick<
 export type PreferencesState = Pick<
   Store,
   | "theme" | "themePreference" | "setTheme"
+  | "androidUiStyle" | "androidUiStyleSupported" | "setAndroidUiStyle"
   | "dynamicColor" | "dynamicColorSupported" | "setDynamicColor"
   | "dynamicColorStyle" | "setDynamicColorStyle"
   | "dynamicColorSpec" | "setDynamicColorSpec"
@@ -1047,6 +1051,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setThemeState(resolved);
   }, []);
 
+  const setAndroidUiStyle = useCallback((style: AndroidUiStyle) => {
+    if (style !== dynamicColorState.uiStyle && dynamicColorState.uiStyleSupported) {
+      beginThemeTransition();
+    }
+    setAndroidUiStylePref(style);
+  }, [dynamicColorState.uiStyle, dynamicColorState.uiStyleSupported]);
+
   const setDynamicColor = useCallback((on: boolean) => {
     const next = Boolean(on);
     if (next !== dynamicColorState.enabled && dynamicColorState.supported) {
@@ -1405,6 +1416,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const preferencesValue = useMemo<PreferencesState>(() => ({
     theme, themePreference, setTheme,
+    androidUiStyle: dynamicColorState.uiStyle,
+    androidUiStyleSupported: dynamicColorState.uiStyleSupported,
+    setAndroidUiStyle,
     dynamicColor: dynamicColorState.enabled,
     dynamicColorSupported: dynamicColorState.supported,
     setDynamicColor,
@@ -1439,6 +1453,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,
   }), [
     theme, themePreference, setTheme,
+    dynamicColorState.uiStyle, dynamicColorState.uiStyleSupported, setAndroidUiStyle,
     dynamicColorState.enabled, dynamicColorState.supported, setDynamicColor,
     dynamicColorState.style, setDynamicColorStyle,
     dynamicColorState.spec, setDynamicColorSpec,

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { tr } from "../../i18n";
-import { isAndroidMd3Enabled } from "../../lib/dynamicColor";
+import { useAndroidMd3Enabled } from "../../lib/dynamicColor";
 
 /** CSS materials keep the native WebView lightweight; no canvas or render loop. */
 export function LiquidIndicator() {
@@ -16,7 +16,7 @@ export function Loader({
   label?: string;
   style?: CSSProperties;
 }) {
-  if (isAndroidMd3Enabled()) {
+  if (useAndroidMd3Enabled()) {
     return (
       <span
         role="progressbar"

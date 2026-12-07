@@ -38,7 +38,7 @@ import { Empty, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
 import { IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "../shared/ui/icons";
-import { isAndroidMd3Enabled } from "../shared/lib/dynamicColor";
+import { useAndroidMd3Enabled } from "../shared/lib/dynamicColor";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
 import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
 import { useAppUpdateDialog } from "../shared/model/appUpdater";
@@ -436,7 +436,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
 
   const previewIndex = dragState.active ? dragState.previewIndex : activeIndex;
   const overVideo = tab === "home";
-  const md3 = isAndroidMd3Enabled();
+  const md3 = useAndroidMd3Enabled();
   const iconSize = md3 ? 24 : 22;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const idlePhase = homeIdle && (keyboardFocus || dragState.active ? "visible" : homeIdle.phase);
@@ -1015,7 +1015,8 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
   const hideSeatedTabBar = (duo.pose === "inner-seated" || duo.splitMode === "seated") && tab === "home" && homeSeatedMounted;
-  const androidNavRail = isAndroidMd3Enabled()
+  const md3 = useAndroidMd3Enabled();
+  const androidNavRail = md3
     && (duo.sizeClass === "medium" || duo.sizeClass === "expanded")
     && duo.splitMode !== "seated"
     && duo.pose !== "inner-seated"
