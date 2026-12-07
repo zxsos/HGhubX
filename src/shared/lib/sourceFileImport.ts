@@ -67,16 +67,33 @@ function readAndroidPending(): PendingSourceFile | null {
 
 // Single shared subscriber store so multiple hook consumers (e.g. SourceGate and
 // DeepLinkImportPrompt) never duplicate bridge/IPC polls or event listeners.
+// Bounded cold-start one-shot fallback checks in case native launch file staging settles
+// slightly after the initial WebView mount; steady-state relies on native `hg:source-file`,
+// `focus`, and `visibilitychange` events without permanent foreground polling.
+const COLD_START_FALLBACK_DELAYS_MS = [800, 2500] as const;
+
 let currentPending: PendingSourceFile | null = null;
 let epoch = 0;
 let ackInFlight = 0;
 let refreshQueued = false;
 const ackedIds = new Set<string>();
 const listeners = new Set<(next: PendingSourceFile | null) => void>();
-let pollTimer: number | null = null;
+let coldStartTimers: number[] = [];
+let coldStartSettled = false;
 let attached = false;
 
+function clearColdStartTimers() {
+  for (const timer of coldStartTimers) {
+    window.clearTimeout(timer);
+  }
+  coldStartTimers = [];
+}
+
 function publish(next: PendingSourceFile | null) {
+  if (next !== null) {
+    clearColdStartTimers();
+    coldStartSettled = true;
+  }
   if (samePending(currentPending, next)) return;
   currentPending = next;
   for (const listener of listeners) {
@@ -112,23 +129,30 @@ function refreshShared(force = false) {
   } catch { /* outside Tauri or during teardown */ }
 }
 
-function stopPollTimer() {
-  if (pollTimer !== null) {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
-  }
-}
-
-function startPollTimer() {
-  if (!attached || pollTimer !== null || typeof window === "undefined") return;
+function scheduleColdStartFallbacks() {
+  if (!attached || coldStartSettled || coldStartTimers.length > 0 || typeof window === "undefined") return;
   if (typeof document !== "undefined" && document.hidden) return;
-  pollTimer = window.setInterval(() => {
-    if (typeof document !== "undefined" && document.hidden) {
-      stopPollTimer();
-      return;
-    }
-    refreshShared(false);
-  }, 3000);
+  if (currentPending !== null) {
+    coldStartSettled = true;
+    return;
+  }
+  let remaining = COLD_START_FALLBACK_DELAYS_MS.length;
+  coldStartTimers = COLD_START_FALLBACK_DELAYS_MS.map((delay) =>
+    window.setTimeout(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        coldStartTimers = [];
+        coldStartSettled = true;
+      }
+      if (!attached || currentPending !== null) {
+        clearColdStartTimers();
+        coldStartSettled = true;
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) return;
+      refreshShared(false);
+    }, delay),
+  );
 }
 
 function onSourceFileEvent() {
@@ -137,23 +161,21 @@ function onSourceFileEvent() {
 
 function onFocus() {
   if (typeof document !== "undefined" && document.hidden) return;
-  startPollTimer();
   refreshShared(false);
 }
 
 function onVisibilityChange() {
   if (typeof document !== "undefined" && document.hidden) {
-    stopPollTimer();
+    clearColdStartTimers();
     return;
   }
-  startPollTimer();
   refreshShared(false);
 }
 
 function attachSharedListeners() {
   if (attached || typeof window === "undefined") return;
   attached = true;
-  startPollTimer();
+  scheduleColdStartFallbacks();
   window.addEventListener("hg:source-file", onSourceFileEvent);
   window.addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -162,7 +184,7 @@ function attachSharedListeners() {
 function detachSharedListeners() {
   if (!attached || typeof window === "undefined") return;
   attached = false;
-  stopPollTimer();
+  clearColdStartTimers();
   window.removeEventListener("hg:source-file", onSourceFileEvent);
   window.removeEventListener("focus", onFocus);
   document.removeEventListener("visibilitychange", onVisibilityChange);

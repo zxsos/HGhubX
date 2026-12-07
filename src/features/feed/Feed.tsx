@@ -519,13 +519,13 @@ export default function Feed({
 
   if (curId && mode === "home" && blocked) {
     return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <Loader className="w-9 h-9 spinner" label={tr("feed.skippingBlockedItem")} />
+      {active && <Loader className="w-9 h-9 spinner" label={tr("feed.skippingBlockedItem")} />}
     </div>;
   }
 
   if (curId && filtering && !tagsReady && !tagErrors[tagKey]) {
     return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />
+      {active && <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />}
     </div>;
   }
 

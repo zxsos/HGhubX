@@ -457,7 +457,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         if (!warming && ++late >= 3) bypass("missed-frame-budget");
         return;
       }
-      armWatchdog();
+      if (!timer) armWatchdog();
       if (frame.mediaTime <= previousMediaTime) return;
       previousMediaTime = frame.mediaTime;
       const rate = Math.max(0.25, video.playbackRate || 1);
@@ -610,7 +610,8 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         staleTicks = 0;
       }
       if (!stopped && canRun()) {
-        armWatchdog(true);
+        const isStalling = staleTicks > 0 || (pendingAt !== null && now - (suspended ? resumedAt : pendingAt) > limit * 0.8);
+        armWatchdog(isStalling);
       }
     };
     const syncTimers = () => {

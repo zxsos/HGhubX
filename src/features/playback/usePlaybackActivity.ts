@@ -27,11 +27,12 @@ export function usePlaybackActivity(
     () => typeof document !== "undefined" && document.hidden && backgroundPlay && active && autoPlay && isBackgroundSessionActive(),
   );
   const [backgroundSuspended, setBackgroundSuspended] = useState(false);
-  const effectiveActive = active && (!docHidden || nativePip || (backgroundPlay && bgActive));
+  const bgKeepAlive = active && backgroundPlay && bgActive;
+  const effectiveActive = active && (!docHidden || nativePip || bgKeepAlive);
   const pipActive = webPip || (nativePip && active);
-  const shouldBackgroundSuspend = docHidden && !backgroundPlay && !pipActive;
-  const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, trace });
-  latest.current = { active: effectiveActive, propActive: active, backgroundPlay, trace };
+  const shouldBackgroundSuspend = docHidden && !bgKeepAlive && !pipActive;
+  const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, bgActive, bgKeepAlive, trace });
+  latest.current = { active: effectiveActive, propActive: active, backgroundPlay, bgActive, bgKeepAlive, trace };
   const wanted = useRef(autoPlay);
   const mounted = useRef(true);
   const previous = useRef(effectiveActive);
@@ -45,13 +46,19 @@ export function usePlaybackActivity(
     );
 
   useEffect(() => {
+    if ((!active || !backgroundPlay) && bgActive) {
+      setBgActive(false);
+    }
+  }, [active, backgroundPlay, bgActive]);
+
+  useEffect(() => {
     if (!shouldBackgroundSuspend) {
       setBackgroundSuspended(false);
       return;
     }
     const timer = window.setTimeout(() => {
       const v = videoRef.current;
-      if (typeof document !== "undefined" && document.hidden && !latest.current.backgroundPlay && !inPip(v)) {
+      if (typeof document !== "undefined" && document.hidden && !latest.current.bgKeepAlive && !inPip(v)) {
         setBackgroundSuspended(true);
       }
     }, backgroundSuspendDelayMs);
@@ -84,6 +91,8 @@ export function usePlaybackActivity(
       && typeof document !== "undefined"
       && document.hidden
     ) {
+      latest.current.bgActive = true;
+      latest.current.bgKeepAlive = true;
       latest.current.active = true;
       previous.current = true;
       setBgActive(true);
@@ -119,8 +128,22 @@ export function usePlaybackActivity(
   const pause = useCallback((source = "handle") => {
     wanted.current = false;
     latest.current.trace("pause.request", { source });
-    videoRef.current?.pause();
-  }, [videoRef]);
+    const v = videoRef.current;
+    v?.pause();
+    if (
+      typeof document !== "undefined"
+      && document.hidden
+      && !inPip(v)
+      && latest.current.bgActive
+    ) {
+      latest.current.bgActive = false;
+      latest.current.bgKeepAlive = false;
+      latest.current.active = false;
+      setBgActive(false);
+      const hls = hlsRef.current;
+      if (hls?.levels.length) hls.stopLoad();
+    }
+  }, [videoRef, hlsRef]);
 
   useEffect(() => subscribeNativePip(({ active: pipActive, dismissed }) => {
     setNativePip(pipActive);
@@ -140,6 +163,8 @@ export function usePlaybackActivity(
       && latest.current.propActive
       && (wanted.current || (!!v && !v.paused && !v.ended))
     ) {
+      latest.current.bgActive = true;
+      latest.current.bgKeepAlive = true;
       latest.current.active = true;
       previous.current = true;
       setBgActive(true);
@@ -150,6 +175,8 @@ export function usePlaybackActivity(
       return;
     }
     const hidden = typeof document !== "undefined" && document.hidden;
+    latest.current.bgActive = false;
+    latest.current.bgKeepAlive = false;
     setBgActive(false);
     if (hidden) {
       latest.current.active = false;
@@ -180,6 +207,8 @@ export function usePlaybackActivity(
           && latest.current.propActive
           && (wanted.current || (!!v && !v.paused && !v.ended));
         if (keepInBackground) {
+          latest.current.bgActive = true;
+          latest.current.bgKeepAlive = true;
           latest.current.active = true;
           previous.current = true;
           setBgActive(true);
@@ -187,6 +216,8 @@ export function usePlaybackActivity(
           latest.current.trace("page.background_continue", { play_wanted: wanted.current });
           return;
         }
+        latest.current.bgActive = false;
+        latest.current.bgKeepAlive = false;
         setBgActive(false);
         latest.current.active = false;
         if (previous.current) {
@@ -200,6 +231,8 @@ export function usePlaybackActivity(
         return;
       }
       const nextActive = latest.current.propActive;
+      latest.current.bgActive = false;
+      latest.current.bgKeepAlive = false;
       setBgActive(false);
       latest.current.active = nextActive;
       if (suspendedByHidden.current) {

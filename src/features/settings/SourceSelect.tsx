@@ -196,13 +196,25 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       return;
     }
     syncPosition();
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncPosition();
+      });
+    };
     const onScrollOrResize = (event?: Event) => {
       if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      syncPosition();
+      scheduleSync();
     };
-    window.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, { capture: true, passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
     return () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
     };

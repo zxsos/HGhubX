@@ -281,8 +281,10 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
 :is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-md,
 :is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-xl,
 :is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-sm,
+.player-root .backdrop-blur-2xl,
 :is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-md,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-sm {
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-sm,
+.post-player .backdrop-blur-2xl {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }

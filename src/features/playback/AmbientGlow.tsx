@@ -67,9 +67,25 @@ export default function AmbientGlow({ videoRef, active }: {
 
     let disposed = false;
     let frameHandle = 0;
+    let nextFrameTimer = 0;
     let fallbackTimer = 0;
     let lastDraw = 0;
     let rendered = 0;
+
+    const cancelNextFrameTimer = () => {
+      if (nextFrameTimer) {
+        window.clearTimeout(nextFrameTimer);
+        nextFrameTimer = 0;
+      }
+    };
+
+    const stopRvfc = () => {
+      cancelNextFrameTimer();
+      if (frameHandle && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(frameHandle);
+        frameHandle = 0;
+      }
+    };
 
     const stopFallback = () => {
       if (fallbackTimer) {
@@ -100,6 +116,7 @@ export default function AmbientGlow({ videoRef, active }: {
       } catch {
         // A tainted source cannot be sampled; keep the player usable without the glow.
         disposed = true;
+        stopRvfc();
         stopFallback();
       }
     };
@@ -114,50 +131,71 @@ export default function AmbientGlow({ videoRef, active }: {
       }
     };
 
-    const onFrame: VideoFrameCallback = () => {
-      frameHandle = 0;
-      if (disposed || pausedByHost) return;
-      draw();
-      if (!disposed && !pausedByHost) {
+    const armNextRvfc = () => {
+      if (disposed || !hasRvfc || pausedByHost || isPausedByHost()) return;
+      if (video.ended || (video.paused && rendered > 0)) {
+        stopRvfc();
+        return;
+      }
+      if (frameHandle || nextFrameTimer) return;
+      const waitMs = lastDraw > 0
+        ? Math.max(0, SAMPLE_INTERVAL_MS - (performance.now() - lastDraw))
+        : 0;
+      if (waitMs > 0) {
+        nextFrameTimer = window.setTimeout(() => {
+          nextFrameTimer = 0;
+          if (disposed || pausedByHost || isPausedByHost() || video.ended || (video.paused && rendered > 0) || frameHandle) return;
+          frameHandle = video.requestVideoFrameCallback!(onFrame);
+        }, waitMs);
+      } else {
         frameHandle = video.requestVideoFrameCallback!(onFrame);
       }
+    };
+
+    const onFrame: VideoFrameCallback = () => {
+      frameHandle = 0;
+      if (disposed || pausedByHost || isPausedByHost()) return;
+      draw();
+      armNextRvfc();
     };
 
     const schedule = () => {
       if (disposed || pausedByHost || isPausedByHost()) return;
       if (hasRvfc) {
-        if (frameHandle) return;
-        frameHandle = video.requestVideoFrameCallback!(onFrame);
+        armNextRvfc();
         return;
       }
       syncFallback();
     };
 
+    const onPlay = () => {
+      schedule();
+    };
+    const onPauseOrEnded = () => {
+      if (hasRvfc) stopRvfc();
+      else stopFallback();
+    };
     const drawNow = () => {
+      cancelNextFrameTimer();
       draw(true);
-      if (hasRvfc) schedule();
-      else syncFallback();
+      schedule();
     };
     const onVisibility = () => {
       pausedByHost = isPausedByHost();
       if (pausedByHost) {
-        if (frameHandle && video.cancelVideoFrameCallback) {
-          video.cancelVideoFrameCallback(frameHandle);
-          frameHandle = 0;
-        }
+        stopRvfc();
         stopFallback();
         return;
       }
       draw(true);
-      if (hasRvfc) schedule();
-      else syncFallback();
+      schedule();
     };
 
     video.addEventListener("loadeddata", drawNow);
-    video.addEventListener("play", syncFallback);
+    video.addEventListener("play", onPlay);
     video.addEventListener("playing", drawNow);
-    video.addEventListener("pause", syncFallback);
-    video.addEventListener("ended", syncFallback);
+    video.addEventListener("pause", onPauseOrEnded);
+    video.addEventListener("ended", onPauseOrEnded);
     video.addEventListener("seeked", drawNow);
     document.addEventListener("visibilitychange", onVisibility);
     const unsubPip = subscribeNativePip(onVisibility);
@@ -167,13 +205,13 @@ export default function AmbientGlow({ videoRef, active }: {
     return () => {
       disposed = true;
       unsubPip();
-      if (frameHandle && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
+      stopRvfc();
       stopFallback();
       video.removeEventListener("loadeddata", drawNow);
-      video.removeEventListener("play", syncFallback);
+      video.removeEventListener("play", onPlay);
       video.removeEventListener("playing", drawNow);
-      video.removeEventListener("pause", syncFallback);
-      video.removeEventListener("ended", syncFallback);
+      video.removeEventListener("pause", onPauseOrEnded);
+      video.removeEventListener("ended", onPauseOrEnded);
       video.removeEventListener("seeked", drawNow);
       document.removeEventListener("visibilitychange", onVisibility);
     };

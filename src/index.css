@@ -594,7 +594,6 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
   isolation: isolate;
   clip-path: inset(0 round 12px);
   transform: translateZ(0);
-  will-change: clip-path;
   box-shadow: none;
 }
 .plat-windows .player-surface video {

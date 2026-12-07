@@ -115,6 +115,15 @@
   animation: lan-breathe 6.5s ease-in-out infinite alternate;
 }
 
+.ios-layer-hidden .lan-space-stage.is-idle .lan-space-orbits,
+.ios-tab-idle .lan-space-stage.is-idle .lan-space-orbits,
+[hidden] .lan-space-stage.is-idle .lan-space-orbits,
+[inert] .lan-space-stage.is-idle .lan-space-orbits,
+[aria-hidden="true"] .lan-space-stage.is-idle .lan-space-orbits,
+html.native-pip .lan-space-stage.is-idle .lan-space-orbits {
+  animation-play-state: paused;
+}
+
 @keyframes lan-breathe {
   from { opacity: 0.5; transform: scale(0.97); }
   to { opacity: 1; transform: scale(1); }

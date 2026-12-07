@@ -34,6 +34,24 @@ const VOLUME_EPSILON = 0.001;
 const PAUSE_STOP_LOAD_GRACE_MS = 6000;
 const PAUSE_STOP_LOAD_MAX_MS = 12000;
 const PAUSE_RESUME_BUFFER_SECS = 6;
+const GAP_CONTROLLER_TICK_MS = 100;
+
+interface HlsGapControllerLike {
+  media?: HTMLMediaElement | null;
+  hasInterval?: () => boolean;
+  setInterval?: (millis: number) => boolean;
+  clearInterval?: () => boolean;
+  clearNextTick?: () => boolean;
+}
+
+function getHlsGapController(hls: Hls | null): HlsGapControllerLike | null {
+  if (!hls || typeof hls !== "object") return null;
+  const candidate = (hls as unknown as { gapController?: unknown }).gapController;
+  if (!candidate || typeof candidate !== "object") return null;
+  const gap = candidate as HlsGapControllerLike;
+  if (typeof gap.setInterval !== "function" || typeof gap.clearInterval !== "function") return null;
+  return gap;
+}
 const IS_LOW_MEM_TV = import.meta.env.VITE_APP_EDITION === "tv"
   && (((typeof navigator !== "undefined" ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory : undefined) ?? 4) <= 2);
 const HLS_CONFIG_KEY = `${platform}:${IS_LOW_MEM_TV ? 1 : 0}:${isMobile ? 1 : 0}`;
@@ -531,6 +549,29 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const pauseStopGraceElapsedRef = useRef(false);
   const stoppedByPauseRef = useRef(false);
   const recoveryPendingRef = useRef(false);
+  const syncGapController = useCallback((targetHls?: Hls | null, targetVideo?: HTMLVideoElement | null, forceStop = false) => {
+    const hls = targetHls ?? hlsRef.current;
+    const v = targetVideo ?? videoRef.current;
+    const gap = getHlsGapController(hls);
+    if (!gap) return;
+    const attached = Boolean(!forceStop && v && hls && hls.media === v && (gap.media === undefined || gap.media === v));
+    const shouldRun = attached
+      && !suspendedRef.current
+      && activityRef.current.isActive()
+      && ((!v!.paused && !v!.ended) || v!.seeking);
+    try {
+      if (shouldRun) {
+        if (!gap.hasInterval || !gap.hasInterval()) {
+          gap.setInterval!(GAP_CONTROLLER_TICK_MS);
+        }
+      } else {
+        if (!gap.hasInterval || gap.hasInterval()) {
+          gap.clearInterval!();
+        }
+        gap.clearNextTick?.();
+      }
+    } catch { /* Guard defensively against internal hls.js version changes. */ }
+  }, []);
   const ratePropRef = useRef(rate);
   const rateRef = useRef(rate);
   const restoredRateRef = useRef<number | null>(null);
@@ -987,12 +1028,17 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         },
       });
       recoveryRef.current = recovery;
+      const onMediaAttached = () => {
+        if (disposed || latestSource.current !== src || hlsRef.current !== hls) return;
+        syncGapController(hls, video);
+      };
       const onManifestParsed = () => {
         if (disposed || latestSource.current !== src || hlsRef.current !== hls) return;
         // Resolve startPosition before startLoad without waiting for LEVEL_LOADED
         // (multi-variant master playlists never emit LEVEL_LOADED until startLoad runs).
         if (activity.isActive()) hls.startLoad(startPos);
         if (autoPlay && !resume) activity.play("manifest_autoplay", true);
+        syncGapController(hls, video);
       };
       const onLevelLoaded = (_e: unknown, data: { details?: { totalduration?: number; live?: boolean } }) => {
         if (disposed || latestSource.current !== src || hlsRef.current !== hls) return;
@@ -1045,11 +1091,13 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         }
         recovery.error(data);
       };
+      hls.on(Hls.Events.MEDIA_ATTACHED, onMediaAttached);
       hls.on(Hls.Events.MANIFEST_PARSED, onManifestParsed);
       hls.on(Hls.Events.LEVEL_LOADED, onLevelLoaded);
       hls.on(Hls.Events.FRAG_BUFFERED, onFragBuffered);
       hls.on(Hls.Events.ERROR, onHlsError);
       detachHlsListeners = () => {
+        hls.off(Hls.Events.MEDIA_ATTACHED, onMediaAttached);
         hls.off(Hls.Events.MANIFEST_PARSED, onManifestParsed);
         hls.off(Hls.Events.LEVEL_LOADED, onLevelLoaded);
         hls.off(Hls.Events.FRAG_BUFFERED, onFragBuffered);
@@ -1058,6 +1106,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       hls.loadSource(source.url);
       if (hls.media !== video) hls.attachMedia(video);
       reapply(video);
+      syncGapController(hls, video);
     };
 
     if (source.engine === "hls.js") {
@@ -1103,6 +1152,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       if (keepHls && pooled) {
         pooled.hls.stopLoad();
         if (nextSrc === "" && pooled.hls.media) pooled.hls.detachMedia();
+        else syncGapController(pooled.hls, video, true);
         hlsRef.current = null;
       } else {
         destroyPooledHls();
@@ -1119,6 +1169,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
   useLayoutEffect(() => {
     recoveryRef.current?.activityChanged();
+    syncGapController();
     if (!activity.active) {
       clearPauseStopTimers();
       stoppedByPauseRef.current = false;
@@ -1128,7 +1179,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         schedulePauseStop();
       }
     }
-  }, [activity.active, clearPauseStopTimers, schedulePauseStop]);
+  }, [activity.active, clearPauseStopTimers, schedulePauseStop, syncGapController]);
 
   // iOS 内联播放：部分 WKWebView 只认 HTML 属性
   useEffect(() => {
@@ -1221,13 +1272,14 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   };
 
   const showAmbientGlow = ambientGlow && fit !== "cover" && isAmbientGlowSupported();
+  const ambientGlowMounted = showAmbientGlow && active && !suspended;
   const outroPortalHost = outroCountdown !== null && outroCountdown > 0 && active
     ? (hostRef.current?.closest(".player-root") as HTMLElement | null)
     : null;
 
   return (
     <div ref={hostRef} data-hg-video-surface="1" className="relative isolate h-full w-full" style={{ position: "relative", isolation: "isolate", width: "100%", height: "100%", zIndex: 0 }}>
-      {showAmbientGlow && active && !suspended && <AmbientGlow videoRef={videoRef} active={active} />}
+      {ambientGlowMounted && <AmbientGlow videoRef={videoRef} active={active} />}
       {PictureEnhancementCanvas && showEnhancement && active && !suspended && (
         <PictureEnhancementCanvas key={effectiveEnhancementKey} videoRef={videoRef} fit={fit} strength={enhanceStrength}
           session={enhancementSession.current} onStatus={data => trace("picture_enhancement.mode", data)} />
@@ -1246,7 +1298,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         preload={active ? "auto" : "metadata"}
         loop={loop}
         onClick={onClick}
-        className={`relative z-[1] w-full h-full ${showAmbientGlow ? "bg-transparent" : "bg-black"} ${fit === "cover" ? "object-cover" : "object-contain"} ${className}`}
+        className={`relative z-[1] w-full h-full ${ambientGlowMounted ? "bg-transparent" : "bg-black"} ${fit === "cover" ? "object-cover" : "object-contain"} ${className}`}
         style={{ zIndex: 1, ...(fadeIn ? { opacity: ready ? 1 : 0, transition: "opacity .35s" } : undefined) }}
         onLoadedData={(e) => {
           const v = e.target as HTMLVideoElement;
@@ -1255,6 +1307,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           reportDuration(v);
           maybeSkipIntro(v);
           reportSize(v);
+          syncGapController(undefined, v);
           if (v.paused && !v.seeking && !activityRef.current.isPlayWanted()) {
             schedulePauseStop();
           }
@@ -1295,8 +1348,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         }}
         onDurationChange={(e) => reportDuration(e.target as HTMLVideoElement)}
         onCanPlay={(e) => reportDuration(e.target as HTMLVideoElement)}
-        onPlay={() => {
+        onPlay={(e) => {
+          const v = e.target as HTMLVideoElement;
           resumeLoadFromPause();
+          syncGapController(undefined, v);
           if (activity.isActive()) { onPlay?.(); onPlaying?.(); }
         }}
         onPause={(e) => {
@@ -1318,6 +1373,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
               p.catch(() => {
                 muteGuardUntilRef.current = 0;
                 setOutroCountdown(null);
+                syncGapController(undefined, v);
                 schedulePauseStop();
                 onPause?.();
               });
@@ -1325,17 +1381,23 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
             return;
           }
           setOutroCountdown(null);
+          syncGapController(undefined, v);
           schedulePauseStop();
           onPause?.();
         }}
-        onWaiting={() => onWaiting?.()}
+        onWaiting={(e) => {
+          syncGapController(undefined, e.target as HTMLVideoElement);
+          onWaiting?.();
+        }}
         onSeeking={(e) => {
           const v = e.target as HTMLVideoElement;
           resumeLoadFromPause(v.currentTime);
+          syncGapController(undefined, v);
         }}
         onSeeked={(e) => {
           setOutroCountdown(null);
           const v = e.target as HTMLVideoElement;
+          syncGapController(undefined, v);
           if (v.paused) schedulePauseStop();
           onSeeked?.();
         }}
@@ -1343,11 +1405,13 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           clearPauseStopTimers();
           stoppedByPauseRef.current = false;
           const v = e.target as HTMLVideoElement;
+          syncGapController(undefined, v);
           reportDuration(v);
           reportSize(v);
           if (activity.isActive()) onPlaying?.();
         }}
-        onEnded={() => {
+        onEnded={(e) => {
+          syncGapController(undefined, e.target as HTMLVideoElement);
           schedulePauseStop();
           if (activity.isActive()) onEnded?.();
         }}

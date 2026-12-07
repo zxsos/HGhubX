@@ -792,7 +792,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
       drawOnce();
     };
-    const stopSchedule = () => {
+    const stopFrameLoop = () => {
       if (frameHandle && video.cancelVideoFrameCallback) {
         video.cancelVideoFrameCallback(frameHandle);
         frameHandle = 0;
@@ -802,19 +802,41 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         fallbackTimer = 0;
       }
     };
+    const stopSchedule = () => {
+      stopFrameLoop();
+      if (renderCheck) {
+        window.cancelAnimationFrame(renderCheck);
+        renderCheck = 0;
+      }
+      if (pausedRetryTimer) {
+        window.clearTimeout(pausedRetryTimer);
+        pausedRetryTimer = 0;
+      }
+      if (gl && renderFence) {
+        gl.deleteSync(renderFence);
+        renderFence = null;
+      }
+      pendingMediaTime = null;
+      pendingInPresent = false;
+      releasePresentTarget();
+    };
     const onVisibilityChange = () => {
       if (isPausedByHost()) {
         stopSchedule();
         invalidateFrame();
       } else {
         sizeDirty = true;
-        drawOnce();
-        schedule();
+        if (video.paused || video.ended) {
+          if (!video.ended) drawOnce();
+        } else {
+          schedule();
+          if (!video.requestVideoFrameCallback) drawOnce();
+        }
       }
     };
     const onPlay = () => {
       schedule();
-      drawOnce();
+      if (!video.requestVideoFrameCallback) drawOnce();
     };
     const onPauseOrEnded = () => {
       stopSchedule();
@@ -822,7 +844,15 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
 
     const checkRender = (now: number) => {
       renderCheck = 0;
-      if (!gl || !renderFence) return;
+      if (disposed || !gl || !renderFence) return;
+      if (isPausedByHost()) {
+        gl.deleteSync(renderFence);
+        renderFence = null;
+        pendingMediaTime = null;
+        pendingInPresent = false;
+        releasePresentTarget();
+        return;
+      }
       const status = gl.clientWaitSync(renderFence, 0, 0);
       if (status === gl.WAIT_FAILED) {
         setFailed(true);
@@ -835,7 +865,9 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         if (useDetail && ++slowDetailFrames >= MAX_SLOW_DETAIL_FRAMES) useDetail = false;
       }
       if (status === gl.TIMEOUT_EXPIRED) {
-        renderCheck = window.requestAnimationFrame(checkRender);
+        if (!disposed && !isPausedByHost()) {
+          renderCheck = window.requestAnimationFrame(checkRender);
+        }
         return;
       }
       gl.deleteSync(renderFence);
@@ -855,13 +887,13 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       pendingInPresent = false;
       if (mediaTime === null || isPausedByHost() || video.seeking || !frameMatchesClock(mediaTime)) {
         if (hasPresent) releasePresentTarget();
-        if (sizeDirty || video.paused) {
+        if (!disposed && !isPausedByHost() && !video.seeking && (sizeDirty || video.paused)) {
           const delay = Math.max(0, retryAfter - performance.now());
           if (delay > 0) {
             if (!pausedRetryTimer) {
               pausedRetryTimer = window.setTimeout(() => {
                 pausedRetryTimer = 0;
-                if (!disposed) drawOnce();
+                if (!disposed && !isPausedByHost() && !video.seeking) drawOnce();
               }, delay);
             }
           } else {
@@ -1142,8 +1174,12 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     };
 
     const schedule = () => {
-      if (disposed || isPausedByHost() || video.paused || video.ended) {
+      if (disposed || isPausedByHost()) {
         stopSchedule();
+        return;
+      }
+      if (video.paused || video.ended) {
+        stopFrameLoop();
         return;
       }
       if (video.requestVideoFrameCallback) {
@@ -1157,8 +1193,12 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       }
       if (!fallbackTimer) {
         fallbackTimer = window.setInterval(() => {
-          if (disposed || isPausedByHost() || video.paused || video.ended) {
+          if (disposed || isPausedByHost()) {
             stopSchedule();
+            return;
+          }
+          if (video.paused || video.ended) {
+            stopFrameLoop();
             return;
           }
           safeDraw(video.currentTime);
@@ -1240,8 +1280,12 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      drawOnce();
-      schedule();
+      if (video.paused || video.ended) {
+        if (!video.ended) drawOnce();
+      } else {
+        schedule();
+        if (!video.requestVideoFrameCallback) drawOnce();
+      }
     } catch (error) {
       console.error("[super-resolution] init failed", error);
       setFailed(true);

@@ -148,6 +148,31 @@ html.theme-light .ios-mobile-nav:not([data-over-video="true"]) .ios-duo-search-o
   color: var(--p-primary);
 }
 
+:is(.plat-android, .plat-harmony, .plat-linux) .ios-mobile-nav .ios-duo-search-orb.ios-button {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:is(.plat-android, .plat-harmony, .plat-linux) .ios-mobile-nav .ios-duo-search-orb.ios-button:not([aria-current="page"]) {
+  background: linear-gradient(180deg, rgb(244 241 235 / .12) 0%, rgb(244 241 235 / .04) 52%, rgb(244 241 235 / .07) 100%), rgb(26 24 22 / .94);
+  box-shadow: 0 8px 20px rgb(0 0 0 / .24), inset 0 1px 0 rgb(255 252 246 / .36);
+}
+
+html.theme-light :is(.plat-android, .plat-harmony, .plat-linux) .ios-mobile-nav:not([data-over-video="true"]) .ios-duo-search-orb.ios-button:not([aria-current="page"]) {
+  background: linear-gradient(180deg, rgb(255 254 252 / .96) 0%, rgb(246 244 239 / .94) 100%);
+  box-shadow: 0 8px 20px rgb(36 32 26 / .10), inset 0 1px 0 #fff;
+}
+
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .ios-mobile-nav[data-over-video="true"] .ios-duo-search-orb.ios-button,
+html.theme-transitioning .ios-mobile-nav .ios-duo-search-orb.ios-button {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .ios-mobile-nav[data-over-video="true"] .ios-duo-search-orb.ios-button:not([aria-current="page"]) {
+  background: linear-gradient(180deg, rgb(244 241 235 / .13) 0%, rgb(244 241 235 / .04) 50%, rgb(244 241 235 / .07) 100%), rgb(24 22 20 / .86);
+}
+
 html[data-ios-duo-pose="outer-land"][data-ios-duo-bar-edge] .ios-mobile-nav > .ios-duo-search-orb.ios-button {
   width: 40px;
   height: 40px;
@@ -306,7 +331,7 @@ html[data-ios-duo-split^="side-"] .player-root:not([data-orient-transition]) .fe
   transition: transform var(--duo-dock-motion), opacity var(--duo-dock-motion);
 }
 
-:is(.plat-android, .plat-harmony, .plat-linux) .duo-dock-panel,
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .duo-dock-panel,
 html.theme-transitioning .duo-dock-panel {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

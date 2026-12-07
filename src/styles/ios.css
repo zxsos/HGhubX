@@ -1117,9 +1117,10 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 :is(.plat-android,.plat-harmony,.plat-ios) .ios-mobile-nav[data-over-video=true] .hg-glass {
   background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
 }
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-toast-host>div,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .ios-toast-host>div,
 .ios-toast-host.plat-android>div,
 .ios-toast-host.plat-harmony>div,
+.ios-toast-host.plat-ios>div,
 .ios-toast-host.plat-linux>div {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
@@ -1129,6 +1130,18 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 /* Android/HarmonyOS WebView and Linux WebKitGTK: drop costly overlay backdrop readbacks in favor of solid elevated surfaces. */
 :is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
 .ios-overlay:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog {
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  background:var(--ios-glass-solid);
+  border-color:var(--ios-edge);
+}
+/* iOS WKWebView: drop live-video backdrop readbacks on over-video sheets/dialogs while preserving solid card hierarchy (L153). */
+.ios-overlay.plat-ios.feed-panel-overlay .ios-dialog,
+.ios-overlay.plat-ios.playback-settings-overlay .ios-dialog,
+.plat-ios .ios-overlay.feed-panel-overlay .ios-dialog,
+.plat-ios .ios-overlay.playback-settings-overlay .ios-dialog,
+.plat-ios .player-root .ios-overlay .ios-dialog,
+.player-root .ios-overlay.plat-ios .ios-dialog {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--ios-glass-solid);
