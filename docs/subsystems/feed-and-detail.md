@@ -9,9 +9,11 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
 
 ## 事实来源
 
-- [`src/features/feed/Feed.tsx`](../../src/features/feed/Feed.tsx)：`requestPlay`、
-  `useFeedDetails` 的调用、`tagKey`/`permissionKey`、`effectiveVideoIds`、
-  `details`/`posts`、`relatedByVideo`、`actionContext`；视口/手势/动作与界面覆盖层分别位于同目录的
+- [`src/features/feed/Feed.tsx`](../../src/features/feed/Feed.tsx)：
+  `useFeedDetails` 与 `useFeedMediaLoader` 的调用、`tagKey`/`permissionKey`、`effectiveVideoIds`、
+  `details`/`posts`、`relatedByVideo`、`actionContext`；媒体/元数据加载与线路重载/预取协调位于
+  [`useFeedMediaLoader.ts`](../../src/features/feed/useFeedMediaLoader.ts)（含 `requestPlay`、`buildFeedMeta`），
+  视口/手势/动作与界面覆盖层分别位于同目录的
   [`useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts)、
   [`useFeedTouchGestures.ts`](../../src/features/feed/useFeedTouchGestures.ts)、
   [`scrubPreviewStore.tsx`](../../src/features/feed/scrubPreviewStore.tsx)、

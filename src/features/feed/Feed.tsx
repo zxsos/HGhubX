@@ -1,16 +1,12 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, cover, isMobile, logLine } from "../../shared/api/api";
-import type { Detail, Episode, PlayInfo, Post } from "../../shared/api/types";
+import { cover, isMobile } from "../../shared/api/api";
 import { useAccount, useNavigationActions, usePlaybackAudio, usePlaybackChrome, usePreferences, useSourceState, useStickyToast, useToast } from "../../shared/model/store";
 import { Img, registerRotatedToastHost } from "../../shared/ui/ui";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { PlaybackLock, VideoSurface, createPlaybackClock, preloadHls, useMediaSession, type VideoHandle } from "../playback";
-import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
-import { useNextEpisodeUrlPrefetch, useNextVideoPrefetch } from "./useNextEpisodePrefetch";
 import { computeFeedWindow, useFeedMediaCache } from "./feedCache";
-import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
 import MobileHoldGuide from "./MobileHoldGuide";
@@ -20,7 +16,8 @@ import { useFeedDetails } from "./useFeedDetails";
 import { useFeedEpisodeState, useFeedResume, useFeedResumeToast } from "./useFeedResume";
 import { useFeedViewport, type FeedPanel, type PinchState } from "./useFeedViewport";
 import { useFeedTouchGestures } from "./useFeedTouchGestures";
-import { useFeedActions, type FeedMeta } from "./useFeedActions";
+import { useFeedActions } from "./useFeedActions";
+import { buildFeedMeta, useFeedMediaLoader } from "./useFeedMediaLoader";
 import { useFeedKeyboard } from "./useFeedKeyboard";
 import FeedItemChrome from "./FeedItemChrome";
 import { FeedMobileTopTools, FeedPlayerShellChrome } from "./FeedPlayerShellChrome";
@@ -76,19 +73,6 @@ export default function Feed({
   useEffect(() => {
     if (active && !preferDirect) preloadHls();
   }, [active, preferDirect]);
-  const playRequests = useRef(new Map<string, Promise<PlayInfo>>());
-  const requestPlay = useCallback((id: number, episode: number) => {
-    const key = `${accountScope}:${lineEpoch}:${id}:${episode}`;
-    let request = playRequests.current.get(key);
-    if (!request) {
-      request = api.play(id, episode).finally(() => {
-        if (playRequests.current.get(key) === request) playRequests.current.delete(key);
-      });
-      playRequests.current.set(key, request);
-      if (playRequests.current.size > 12) playRequests.current.delete(playRequests.current.keys().next().value!);
-    }
-    return request;
-  }, [accountScope, lineEpoch]);
 
   const cacheIdsRef = useRef<number[]>(videoIds);
   const cacheIndexRef = useRef(startIndex);
@@ -199,8 +183,6 @@ export default function Feed({
   cacheIdsRef.current = effectiveVideoIds;
   cacheIndexRef.current = index;
   activeCacheKeysRef.current = { tagKey, playKey, relatedKey };
-  const putBoundedDetail = useCallback((id: number, value: Detail) => putDetail(id, value, pinnedIds()), [putDetail, pinnedIds]);
-  const putBoundedPost = useCallback((id: number, value: Post) => putPost(id, value, pinnedIds()), [putPost, pinnedIds]);
 
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -240,73 +222,9 @@ export default function Feed({
   const showHoldGuide = !isDesktop && !holdGuide.seen && active && allowed
     && !!playUrl && duration > 0 && !err && !panel && !tagMenu && !controlsLocked && !shortcutsOpen;
 
-  useEffect(() => {
-    const onProxyChanged = () => {
-      setErr("");
-      // Resolved media is retried in VideoSurface. Only an unresolved API call
-      // needs another lookup, so a working stream keeps its episode and position.
-      if (!playUrl) {
-        if (active) setWaiting(true);
-        setProxyRetry(value => value + 1);
-      } else if (active) {
-        setWaiting(true);
-      }
-    };
-    const onLineChanged = () => {
-      setOriginEpoch(value => value + 1);
-      // Keep an actively playing, healthy stream uninterrupted while purging all
-      // prefetched/inactive/errored URLs from the previous line.
-      if (active && playingKey === playKey && !err && playUrl) {
-        setPlayUrls(prev => (prev[playKey] ? { [playKey]: prev[playKey] } : {}));
-        setHevcUrls(prev => (prev[playKey] ? { [playKey]: prev[playKey] } : {}));
-        return;
-      }
-      setPlayUrls({});
-      setHevcUrls({});
-      setPlayingKey("");
-      setErr("");
-      if (active) setWaiting(true);
-      setProxyRetry(value => value + 1);
-    };
-    window.addEventListener("hg:proxy-changed", onProxyChanged);
-    window.addEventListener("hg:line-changed", onLineChanged);
-    return () => {
-      window.removeEventListener("hg:proxy-changed", onProxyChanged);
-      window.removeEventListener("hg:line-changed", onLineChanged);
-    };
-  }, [active, playUrl, playingKey, playKey, err]);
-
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const episodes = detail?.episodes || [];
-
-  /** 统一视图模型：视频与图文帖子共用同一套播放界面 */
-  const meta: FeedMeta = kind === "post"
-    ? {
-        title: post?.title || "",
-        cover: post?.cover || "", cover_fallbacks: post?.cover_fallbacks,
-        desc: post?.content || post?.desc || "",
-        author: post?.author?.name || "",
-        authorId: post?.author?.id || -1,
-        tags: post?.tags || [],
-        score: 0,
-        like: post?.counts?.like ?? 0,
-        comment: Number(post?.counts?.comment) || Number(post?.comment_count) || 0,
-        collect: post?.counts?.collect ?? 0,
-        episodes: [] as Episode[],
-      }
-    : {
-        title: detail?.title || "",
-        cover: detail?.cover?.trim() || "", cover_fallbacks: detail?.cover_fallbacks,
-        desc: detail?.description || "",
-        author: detail?.author?.name || "",
-        authorId: detail?.author?.id || -1,
-        tags: detail?.tags || [],
-        score: detail?.score || 0,
-        like: detail?.counts?.like ?? 0,
-        comment: Number(detail?.counts?.comment) || Number(detail?.comment_count) || 0,
-        collect: detail?.counts?.collect ?? 0,
-        episodes: detail?.episodes || [],
-      };
+  const meta = buildFeedMeta(kind, detail, post);
 
   const posterUrl = cover(meta.cover, 900);
   const articleHtml = kind === "post" && !post?.video_url ? (post?.content || "") : "";
@@ -348,104 +266,16 @@ export default function Feed({
     requestLandscapeOrientation();
   }, [active, isDesktop, fs, landscapeVideo, vpLandscape, requestLandscapeOrientation]);
 
-  /* With filtering enabled, details are the gate: no media is requested before tags settle. */
-  useEffect(() => {
-    if (!active) return;
-    const epoch = lineEpoch;
-    const candidates = filtering
-      ? [effectiveVideoIds[index], effectiveVideoIds[index + 1], effectiveVideoIds[index - 1]]
-      : [effectiveVideoIds[index]];
-    const need = candidates.filter((id): id is number => id !== undefined);
-    need.forEach(id => {
-      const key = `${accountScope}:${epoch}:${kind}:${id}`;
-      const hasItem = kind === "post" ? Boolean(postsRef.current[id]) : Boolean(detailsRef.current[id]);
-      if ((checkedRef.current[key] && hasItem) || tagErrorsRef.current[key]) return;
-      const request = kind === "post" ? api.post(id) : requestDetail(id);
-      request.then(value => {
-        if (!mounted.current || actionContext.current.accountScope !== accountScope || actionContext.current.lineEpoch !== epoch) return;
-        if (!value) {
-          setTagError(key, tr("feed.tagsUnavailablePleaseRetry"));
-          return;
-        }
-        if (kind === "post") putBoundedPost(id, value as Post);
-        else putBoundedDetail(id, value as Detail);
-        clearTagError(key);
-        markChecked(key);
-      }).catch(error => {
-        if (mounted.current && actionContext.current.accountScope === accountScope && actionContext.current.lineEpoch === epoch) {
-          setTagError(key, error instanceof Error ? error.message : tr("feed.tagsUnavailablePleaseRetry"));
-        }
-      });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, kind, index, effectiveVideoIds, proxyRetry, lineEpoch, accountScope, requestDetail, filtering]);
-
-  /* 相关推荐只在用户打开详情时拉取，避免和首播抢占网络。 */
-  useEffect(() => {
-    if (!active || !curId || kind !== "video" || !allowed || !capabilities.detail.related || (panel !== "detail" && !seatedDetail) || relatedByVideoRef.current[relatedKey]) return;
-    api.related(curId).then((r) => {
-      if (mounted.current) putRelated(relatedKey, r?.items || []);
-    }).catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, curId, kind, allowed, panel, seatedDetail, relatedKey]);
-
-  /* 拉播放地址 */
-  useEffect(() => {
-    if (!active || kind !== "video" || !curId || !allowed || (!capabilities.playback.hls && !capabilities.playback.mp4)) return;
-    if (playUrlsRef.current[playKey]) return;
-    let alive = true;
-    requestPlay(curId, curEp)
-      .then((info) => {
-        if (!alive || !isCurrentPlayback()) return;
-        const hevcStream = info?.streams?.hevc || info?.video_url_hevc || "";
-        const streamUrl = info?.streams?.main || info?.video_url || hevcStream;
-        const raw = info as unknown as Record<string, unknown>;
-        const streams = (raw.streams ?? {}) as Record<string, unknown>;
-        const streamKind = streams.main ? "main" : info?.video_url ? "video_url" : hevcStream ? "hevc" : "-";
-        let host = "?";
-        try { host = new URL(streamUrl || "").host || "?"; } catch { /* 空地址或非 URL */ }
-        logLine(
-          `[play] id=${curId} ep=${curEp} src=${streamUrl ? "y" : "n"} kind=${streamKind} host=${host}` +
-          (streamUrl ? "" : ` status=${String(raw.status ?? "?")} msg=${String(raw.msg ?? "")}`),
-        );
-        tracePlayback("play.resolve", {
-          video_id: curId, episode: curEp, resolved: !!streamUrl, kind: streamKind, host,
-          status: raw.status ?? null, msg: String(raw.msg ?? "") || null,
-        });
-        if (!streamUrl) throw new Error(tr("feed.noPlaybackStreamAvailable"));
-        putPlayUrl(playKey, streamUrl);
-        if (hevcStream) putHevcUrl(playKey, hevcStream);
-        recordPlayStart(curId, curEp, info?.duration);
-      })
-      .catch((e) => { if (alive) setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl")); });
-      return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, capabilities.playback.hls, capabilities.playback.mp4]);
-
-  /* 当前集起播后按 episodes 数组顺序预取下一集，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
-  const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
-  const nextEpisodeNum = curEpIndex >= 0 ? episodes[curEpIndex + 1]?.ep_num : undefined;
-  const nextEpKey = nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
-  const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
-  const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
-  const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
-  useNextEpisodeUrlPrefetch({
-    active, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
-    accountScope, permissionKey, hasNextUrl: Boolean(nextEpKey && playUrls[nextEpKey]), playGuard, requestPlay, putPlayUrl, putHevcUrl,
-  });
-  useNextEpisodePreheat({
-    enabled: preheatReady && nextEpisodeNum !== undefined, clock: playbackClock, duration, preferDirect,
-    nextUrl: nextEpKey ? (preferHevc && hevcUrls[nextEpKey] ? hevcUrls[nextEpKey] : playUrls[nextEpKey] || "") : "",
-    scopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${preferHevc ? "h" : "m"}`,
-    nextFeedEnabled: preheatReady && Boolean(nextVideoId),
-    nextFeedUrl: nextFeedKey ? (preferHevc && hevcUrls[nextFeedKey] ? hevcUrls[nextFeedKey] : playUrls[nextFeedKey] || "") : "",
-    nextFeedScopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${nextFeedEp}:${preferHevc ? "h" : "m"}`,
-  });
-  useNextVideoPrefetch({
-    active, mounted, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey,
-    nextFeedKey, hasNextFeedUrl: Boolean(nextFeedKey && playUrls[nextFeedKey]), permissionKey, accountScope,
-    lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, hasHistoryFor,
-    resolvePrefetchEp, idsRef, detailsRef, playGuard, putDetail: putBoundedDetail, markChecked, putPlayUrl, putHevcUrl, hasPlayUrl,
+  const { nextEpisodeNum } = useFeedMediaLoader({
+    active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
+    accountScope, lineEpoch, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
+    canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canRelated: capabilities.detail.related,
+    preferDirect, preferHevc, panel, seatedDetail, relatedKey, permissionKey,
+    playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, playbackClock,
+    actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
+    playUrls, playUrlsRef, setPlayUrls, hevcUrls, setHevcUrls, relatedByVideoRef, pinnedIds,
+    requestDetail, putDetail, putPost, markChecked, setTagError, clearTagError,
+    putPlayUrl, putHevcUrl, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
   });
 
   /* 切换条目/集数时重置播放状态 */

@@ -1,0 +1,296 @@
+import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { api, logLine } from "../../shared/api/api";
+import type { Detail, Episode, PlayInfo, Post, VideoCard } from "../../shared/api/types";
+import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
+import { tr } from "../../shared/i18n";
+import type { PlaybackClock } from "../playback";
+import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
+import type { FeedMeta } from "./useFeedActions";
+import type { FeedPanel } from "./useFeedViewport";
+import { useNextEpisodeUrlPrefetch, useNextVideoPrefetch } from "./useNextEpisodePrefetch";
+
+type ActionContext = {
+  accountScope: string;
+  lineEpoch: number;
+  id: number;
+  ep: number;
+  kind: "video" | "post";
+};
+
+type PlayGuard = {
+  allowed: boolean;
+  id: number | undefined;
+  permissionKey: string;
+  playKey: string;
+};
+
+/** 统一视图模型：视频与图文帖子共用同一套播放界面 */
+export function buildFeedMeta(kind: "video" | "post", detail: Detail | undefined, post: Post | undefined): FeedMeta {
+  return kind === "post"
+    ? {
+        title: post?.title || "",
+        cover: post?.cover || "", cover_fallbacks: post?.cover_fallbacks,
+        desc: post?.content || post?.desc || "",
+        author: post?.author?.name || "",
+        authorId: post?.author?.id || -1,
+        tags: post?.tags || [],
+        score: 0,
+        like: post?.counts?.like ?? 0,
+        comment: Number(post?.counts?.comment) || Number(post?.comment_count) || 0,
+        collect: post?.counts?.collect ?? 0,
+        episodes: [] as Episode[],
+      }
+    : {
+        title: detail?.title || "",
+        cover: detail?.cover?.trim() || "", cover_fallbacks: detail?.cover_fallbacks,
+        desc: detail?.description || "",
+        author: detail?.author?.name || "",
+        authorId: detail?.author?.id || -1,
+        tags: detail?.tags || [],
+        score: detail?.score || 0,
+        like: detail?.counts?.like ?? 0,
+        comment: Number(detail?.counts?.comment) || Number(detail?.comment_count) || 0,
+        collect: detail?.counts?.collect ?? 0,
+        episodes: detail?.episodes || [],
+      };
+}
+
+type Args = {
+  active: boolean;
+  mounted: MutableRefObject<boolean>;
+  mode: "home" | "context";
+  kind: "video" | "post";
+  index: number;
+  effectiveVideoIds: number[];
+  curId: number | undefined;
+  curEp: number;
+  nextVideoId: number | undefined;
+  episodes: Episode[];
+  accountScope: string;
+  lineEpoch: number;
+  proxyRetry: number;
+  setProxyRetry: Dispatch<SetStateAction<number>>;
+  setOriginEpoch: Dispatch<SetStateAction<number>>;
+  filtering: boolean;
+  allowed: boolean;
+  blockReason: (tags: readonly string[] | undefined) => string | null;
+  onBlocked?: (id: number) => void;
+  canPlayHls: boolean;
+  canPlayMp4: boolean;
+  canRelated: boolean;
+  preferDirect: boolean;
+  preferHevc: boolean;
+  panel: FeedPanel;
+  seatedDetail: boolean;
+  relatedKey: string;
+  permissionKey: string;
+  playKey: string;
+  playingKey: string;
+  setPlayingKey: Dispatch<SetStateAction<string>>;
+  playUrl: string;
+  paused: boolean;
+  duration: number;
+  err: string;
+  setErr: Dispatch<SetStateAction<string>>;
+  setWaiting: Dispatch<SetStateAction<boolean>>;
+  playbackClock: PlaybackClock;
+  actionContext: MutableRefObject<ActionContext>;
+  playGuard: MutableRefObject<PlayGuard>;
+  idsRef: MutableRefObject<number[]>;
+  details: Record<number, Detail>;
+  detailsRef: MutableRefObject<Record<number, Detail>>;
+  postsRef: MutableRefObject<Record<number, Post>>;
+  checkedRef: MutableRefObject<Record<string, boolean>>;
+  tagErrorsRef: MutableRefObject<Record<string, string>>;
+  playUrls: Record<string, string>;
+  playUrlsRef: MutableRefObject<Record<string, string>>;
+  setPlayUrls: Dispatch<SetStateAction<Record<string, string>>>;
+  hevcUrls: Record<string, string>;
+  setHevcUrls: Dispatch<SetStateAction<Record<string, string>>>;
+  relatedByVideoRef: MutableRefObject<Record<string, VideoCard[]>>;
+  pinnedIds: () => Set<number>;
+  requestDetail: (id: number) => Promise<Detail>;
+  putDetail: (id: number, value: Detail, pinned?: ReadonlySet<number>) => void;
+  putPost: (id: number, value: Post, pinned?: ReadonlySet<number>) => void;
+  markChecked: (key: string) => void;
+  setTagError: (key: string, msg: string) => void;
+  clearTagError: (key: string) => void;
+  putPlayUrl: (key: string, url: string) => void;
+  putHevcUrl: (key: string, url: string) => void;
+  hasPlayUrl: (key: string) => boolean;
+  putRelated: (key: string, items: VideoCard[]) => void;
+  isCurrentPlayback: () => boolean;
+  recordPlayStart: (id: number, ep: number, durationHint?: number) => void;
+  hasHistoryFor: (id: number | undefined) => boolean;
+  resolvePrefetchEp: (id: number | undefined, itemDetail?: Detail) => number;
+};
+
+/**
+ * Coordinates per-Feed metadata/tag-gate loading, playback stream resolution,
+ * line/proxy change recovery, and next-episode / next-video prefetch & preheat.
+ */
+export function useFeedMediaLoader({
+  active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
+  accountScope, lineEpoch, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
+  canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, panel, seatedDetail, relatedKey, permissionKey,
+  playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, playbackClock,
+  actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
+  playUrls, playUrlsRef, setPlayUrls, hevcUrls, setHevcUrls, relatedByVideoRef, pinnedIds,
+  requestDetail, putDetail, putPost, markChecked, setTagError, clearTagError,
+  putPlayUrl, putHevcUrl, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
+}: Args) {
+  const playRequests = useRef(new Map<string, Promise<PlayInfo>>());
+  const requestPlay = useCallback((id: number, episode: number) => {
+    const key = `${accountScope}:${lineEpoch}:${id}:${episode}`;
+    let request = playRequests.current.get(key);
+    if (!request) {
+      request = api.play(id, episode).finally(() => {
+        if (playRequests.current.get(key) === request) playRequests.current.delete(key);
+      });
+      playRequests.current.set(key, request);
+      if (playRequests.current.size > 12) playRequests.current.delete(playRequests.current.keys().next().value!);
+    }
+    return request;
+  }, [accountScope, lineEpoch]);
+
+  const putBoundedDetail = useCallback((id: number, value: Detail) => putDetail(id, value, pinnedIds()), [putDetail, pinnedIds]);
+  const putBoundedPost = useCallback((id: number, value: Post) => putPost(id, value, pinnedIds()), [putPost, pinnedIds]);
+
+  useEffect(() => {
+    const onProxyChanged = () => {
+      setErr("");
+      // Resolved media is retried in VideoSurface. Only an unresolved API call
+      // needs another lookup, so a working stream keeps its episode and position.
+      if (!playUrl) {
+        if (active) setWaiting(true);
+        setProxyRetry(value => value + 1);
+      } else if (active) {
+        setWaiting(true);
+      }
+    };
+    const onLineChanged = () => {
+      setOriginEpoch(value => value + 1);
+      // Keep an actively playing, healthy stream uninterrupted while purging all
+      // prefetched/inactive/errored URLs from the previous line.
+      if (active && playingKey === playKey && !err && playUrl) {
+        setPlayUrls(prev => (prev[playKey] ? { [playKey]: prev[playKey] } : {}));
+        setHevcUrls(prev => (prev[playKey] ? { [playKey]: prev[playKey] } : {}));
+        return;
+      }
+      setPlayUrls({});
+      setHevcUrls({});
+      setPlayingKey("");
+      setErr("");
+      if (active) setWaiting(true);
+      setProxyRetry(value => value + 1);
+    };
+    window.addEventListener("hg:proxy-changed", onProxyChanged);
+    window.addEventListener("hg:line-changed", onLineChanged);
+    return () => {
+      window.removeEventListener("hg:proxy-changed", onProxyChanged);
+      window.removeEventListener("hg:line-changed", onLineChanged);
+    };
+  }, [active, playUrl, playingKey, playKey, err, setErr, setWaiting, setProxyRetry, setOriginEpoch, setPlayUrls, setHevcUrls, setPlayingKey]);
+
+  /* With filtering enabled, details are the gate: no media is requested before tags settle. */
+  useEffect(() => {
+    if (!active) return;
+    const epoch = lineEpoch;
+    const candidates = filtering
+      ? [effectiveVideoIds[index], effectiveVideoIds[index + 1], effectiveVideoIds[index - 1]]
+      : [effectiveVideoIds[index]];
+    const need = candidates.filter((id): id is number => id !== undefined);
+    need.forEach(id => {
+      const key = `${accountScope}:${epoch}:${kind}:${id}`;
+      const hasItem = kind === "post" ? Boolean(postsRef.current[id]) : Boolean(detailsRef.current[id]);
+      if ((checkedRef.current[key] && hasItem) || tagErrorsRef.current[key]) return;
+      const request = kind === "post" ? api.post(id) : requestDetail(id);
+      request.then(value => {
+        if (!mounted.current || actionContext.current.accountScope !== accountScope || actionContext.current.lineEpoch !== epoch) return;
+        if (!value) {
+          setTagError(key, tr("feed.tagsUnavailablePleaseRetry"));
+          return;
+        }
+        if (kind === "post") putBoundedPost(id, value as Post);
+        else putBoundedDetail(id, value as Detail);
+        clearTagError(key);
+        markChecked(key);
+      }).catch(error => {
+        if (mounted.current && actionContext.current.accountScope === accountScope && actionContext.current.lineEpoch === epoch) {
+          setTagError(key, error instanceof Error ? error.message : tr("feed.tagsUnavailablePleaseRetry"));
+        }
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, kind, index, effectiveVideoIds, proxyRetry, lineEpoch, accountScope, requestDetail, filtering]);
+
+  /* 相关推荐只在用户打开详情时拉取，避免和首播抢占网络。 */
+  useEffect(() => {
+    if (!active || !curId || kind !== "video" || !allowed || !canRelated || (panel !== "detail" && !seatedDetail) || relatedByVideoRef.current[relatedKey]) return;
+    api.related(curId).then((r) => {
+      if (mounted.current) putRelated(relatedKey, r?.items || []);
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, curId, kind, allowed, panel, seatedDetail, relatedKey]);
+
+  /* 拉播放地址 */
+  useEffect(() => {
+    if (!active || kind !== "video" || !curId || !allowed || (!canPlayHls && !canPlayMp4)) return;
+    if (playUrlsRef.current[playKey]) return;
+    let alive = true;
+    requestPlay(curId, curEp)
+      .then((info) => {
+        if (!alive || !isCurrentPlayback()) return;
+        const hevcStream = info?.streams?.hevc || info?.video_url_hevc || "";
+        const streamUrl = info?.streams?.main || info?.video_url || hevcStream;
+        const raw = info as unknown as Record<string, unknown>;
+        const streams = (raw.streams ?? {}) as Record<string, unknown>;
+        const streamKind = streams.main ? "main" : info?.video_url ? "video_url" : hevcStream ? "hevc" : "-";
+        let host = "?";
+        try { host = new URL(streamUrl || "").host || "?"; } catch { /* 空地址或非 URL */ }
+        logLine(
+          `[play] id=${curId} ep=${curEp} src=${streamUrl ? "y" : "n"} kind=${streamKind} host=${host}` +
+          (streamUrl ? "" : ` status=${String(raw.status ?? "?")} msg=${String(raw.msg ?? "")}`),
+        );
+        tracePlayback("play.resolve", {
+          video_id: curId, episode: curEp, resolved: !!streamUrl, kind: streamKind, host,
+          status: raw.status ?? null, msg: String(raw.msg ?? "") || null,
+        });
+        if (!streamUrl) throw new Error(tr("feed.noPlaybackStreamAvailable"));
+        putPlayUrl(playKey, streamUrl);
+        if (hevcStream) putHevcUrl(playKey, hevcStream);
+        recordPlayStart(curId, curEp, info?.duration);
+      })
+      .catch((e) => { if (alive) setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl")); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, canPlayHls, canPlayMp4]);
+
+  /* 当前集起播后按 episodes 数组顺序预取下一集，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
+  const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
+  const nextEpisodeNum = curEpIndex >= 0 ? episodes[curEpIndex + 1]?.ep_num : undefined;
+  const nextEpKey = nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
+  const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
+  const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
+  const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
+  useNextEpisodeUrlPrefetch({
+    active, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
+    accountScope, permissionKey, hasNextUrl: Boolean(nextEpKey && playUrls[nextEpKey]), playGuard, requestPlay, putPlayUrl, putHevcUrl,
+  });
+  useNextEpisodePreheat({
+    enabled: preheatReady && nextEpisodeNum !== undefined, clock: playbackClock, duration, preferDirect,
+    nextUrl: nextEpKey ? (preferHevc && hevcUrls[nextEpKey] ? hevcUrls[nextEpKey] : playUrls[nextEpKey] || "") : "",
+    scopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${preferHevc ? "h" : "m"}`,
+    nextFeedEnabled: preheatReady && Boolean(nextVideoId),
+    nextFeedUrl: nextFeedKey ? (preferHevc && hevcUrls[nextFeedKey] ? hevcUrls[nextFeedKey] : playUrls[nextFeedKey] || "") : "",
+    nextFeedScopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${nextFeedEp}:${preferHevc ? "h" : "m"}`,
+  });
+  useNextVideoPrefetch({
+    active, mounted, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey,
+    nextFeedKey, hasNextFeedUrl: Boolean(nextFeedKey && playUrls[nextFeedKey]), permissionKey, accountScope,
+    lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, hasHistoryFor,
+    resolvePrefetchEp, idsRef, detailsRef, playGuard, putDetail: putBoundedDetail, markChecked, putPlayUrl, putHevcUrl, hasPlayUrl,
+  });
+
+  return { nextEpisodeNum };
+}
