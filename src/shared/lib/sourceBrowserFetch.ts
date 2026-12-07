@@ -19,6 +19,7 @@ type AndroidBrowserFetchEvent = {
   cookies?: Record<string, string>;
   script?: string;
   visible?: boolean;
+  dark?: boolean;
 };
 
 type AndroidBrowserFetchClearEvent = {
@@ -222,6 +223,7 @@ export function installAndroidBrowserFetchBridge(): () => void {
           ...(payload.cookies != null ? { cookies: payload.cookies } : {}),
           ...(payload.script != null ? { script: payload.script } : {}),
           ...(payload.visible != null ? { visible: payload.visible } : {}),
+          ...(payload.dark != null ? { dark: payload.dark } : {}),
         };
         const started = bridge.browserFetch(JSON.stringify(forwarded));
         if (!started) {

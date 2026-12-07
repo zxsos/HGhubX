@@ -128,6 +128,13 @@ async fn set_system_bar_theme(dark: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 同步当前应用深浅色主题到原生壳（供隔离验证窗等宿主原生窗口匹配主题）。
+#[tauri::command]
+fn sync_app_theme(dark: bool) -> Result<(), String> {
+    source::browser_fetch::set_app_theme_dark(dark);
+    Ok(())
+}
+
 /// 移动端原生触觉反馈：iOS 走 UIKit FeedbackGenerator，HarmonyOS 走 SensorServiceKit 桥接插件；
 /// Android 仍由 WebView 注入的 `__HG_HAPTIC__` 直接触发，桌面端为空操作。
 #[tauri::command]
@@ -652,6 +659,7 @@ pub fn run() {
             set_back_intercept,
             system_theme,
             set_system_bar_theme,
+            sync_app_theme,
             trigger_haptic,
             sync_native_media_session,
             clear_native_media_session,

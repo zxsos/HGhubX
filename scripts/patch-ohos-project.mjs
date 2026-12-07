@@ -357,20 +357,84 @@ function matchesAllowedEntry(target: ParsedHttpsTarget, rawEntry: string): boole
   return target.host === parsedAllowed.host && target.port === parsedAllowed.port;
 }
 
+function isAllowedBrowserAbout(trimmed: string): boolean {
+  const lower: string = trimmed.toLowerCase();
+  return lower === 'about:blank' ||
+    lower.startsWith('about:blank#') ||
+    lower.startsWith('about:blank?') ||
+    lower === 'about:srcdoc' ||
+    lower.startsWith('about:srcdoc#') ||
+    lower.startsWith('about:srcdoc?');
+}
+
+function browserUrlPath(rawUrl: string): string {
+  const schemeEnd: number = rawUrl.indexOf('://');
+  if (schemeEnd < 0) {
+    return '';
+  }
+  const rest: string = rawUrl.slice(schemeEnd + 3);
+  const slashIdx: number = rest.indexOf('/');
+  if (slashIdx < 0) {
+    return '';
+  }
+  const qIdx: number = rest.indexOf('?', slashIdx);
+  const hIdx: number = rest.indexOf('#', slashIdx);
+  let end: number = rest.length;
+  if (qIdx >= 0 && qIdx < end) end = qIdx;
+  if (hIdx >= 0 && hIdx < end) end = hIdx;
+  return rest.slice(slashIdx, end);
+}
+
+function isBrowserChallengeSubframe(parsed: ParsedHttpsTarget, rawUrl: string): boolean {
+  if (parsed.port !== 443) {
+    return false;
+  }
+  if (parsed.host === 'challenges.cloudflare.com' || parsed.host.endsWith('.challenges.cloudflare.com')) {
+    return true;
+  }
+  if (
+    parsed.host === 'newassets.hcaptcha.com' ||
+    parsed.host === 'assets.hcaptcha.com' ||
+    parsed.host === 'js.hcaptcha.com' ||
+    parsed.host === 'hcaptcha.com'
+  ) {
+    return true;
+  }
+  if (
+    parsed.host === 'www.google.com' ||
+    parsed.host === 'www.recaptcha.net' ||
+    parsed.host === 'www.gstatic.com'
+  ) {
+    const p: string = browserUrlPath(rawUrl);
+    return p === '/recaptcha' || p.startsWith('/recaptcha/');
+  }
+  return false;
+}
+
 export function isSourceBrowserUrlAllowed(
   rawUrl: string,
   allowedOrigins: string[],
   isMainFrame: boolean,
 ): boolean {
   const trimmed: string = rawUrl.trim();
-  if (trimmed === 'about:blank') {
+  if (isAllowedBrowserAbout(trimmed)) {
     return true;
+  }
+  if (!isMainFrame && trimmed.toLowerCase().startsWith('blob:')) {
+    const inner: string = trimmed.slice(5);
+    if (inner.startsWith('null/')) {
+      return true;
+    }
+    if (!inner.toLowerCase().startsWith('https://')) {
+      return false;
+    }
+    return isSourceBrowserUrlAllowed(inner, allowedOrigins, false);
   }
   const parsed: ParsedHttpsTarget | null = parseHttpsTarget(trimmed);
   if (parsed === null || isBlockedBrowserHost(parsed.host)) {
     return false;
   }
-  if (!isMainFrame && parsed.host === 'challenges.cloudflare.com' && parsed.port === 443) {
+  if (!isMainFrame && isBrowserChallengeSubframe(parsed, trimmed)) {
     return true;
   }
   for (let i: number = 0; i < allowedOrigins.length; i++) {
@@ -784,6 +848,7 @@ export interface BfSetVisiblePayload {
   sourceId: string;
   visible: boolean;
   title: string;
+  dark?: boolean;
 }
 
 export interface BfCookiesPayload {
@@ -975,18 +1040,83 @@ function bfOriginMatches(target: ParsedBfUrl, entry: string): boolean {
   return target.host === allowed.host && target.port === allowed.port;
 }
 
-function bfUrlAllowed(rawUrl: string, allowedOrigins: string[], isMainFrame: boolean): boolean {
-  if (rawUrl === 'about:blank') {
+function bfIsAllowedAbout(trimmed: string): boolean {
+  const lower: string = trimmed.toLowerCase();
+  return lower === 'about:blank' ||
+    lower.startsWith('about:blank#') ||
+    lower.startsWith('about:blank?') ||
+    lower === 'about:srcdoc' ||
+    lower.startsWith('about:srcdoc#') ||
+    lower.startsWith('about:srcdoc?');
+}
+
+function bfExtractPath(rawUrl: string): string {
+  const schemeEnd: number = rawUrl.indexOf('://');
+  if (schemeEnd < 0) {
+    return '';
+  }
+  const rest: string = rawUrl.slice(schemeEnd + 3);
+  const slashIdx: number = rest.indexOf('/');
+  if (slashIdx < 0) {
+    return '';
+  }
+  const qIdx: number = rest.indexOf('?', slashIdx);
+  const hIdx: number = rest.indexOf('#', slashIdx);
+  let end: number = rest.length;
+  if (qIdx >= 0 && qIdx < end) end = qIdx;
+  if (hIdx >= 0 && hIdx < end) end = hIdx;
+  return rest.slice(slashIdx, end);
+}
+
+function bfIsChallengeSubframe(parsed: ParsedBfUrl, rawUrl: string): boolean {
+  if (parsed.port !== 443) {
+    return false;
+  }
+  if (parsed.host === 'challenges.cloudflare.com' || parsed.host.endsWith('.challenges.cloudflare.com')) {
     return true;
   }
-  const parsed: ParsedBfUrl | null = bfParseUrl(rawUrl);
+  if (
+    parsed.host === 'newassets.hcaptcha.com' ||
+    parsed.host === 'assets.hcaptcha.com' ||
+    parsed.host === 'js.hcaptcha.com' ||
+    parsed.host === 'hcaptcha.com'
+  ) {
+    return true;
+  }
+  if (
+    parsed.host === 'www.google.com' ||
+    parsed.host === 'www.recaptcha.net' ||
+    parsed.host === 'www.gstatic.com'
+  ) {
+    const p: string = bfExtractPath(rawUrl);
+    return p === '/recaptcha' || p.startsWith('/recaptcha/');
+  }
+  return false;
+}
+
+function bfUrlAllowed(rawUrl: string, allowedOrigins: string[], isMainFrame: boolean): boolean {
+  const trimmed: string = rawUrl.trim();
+  if (bfIsAllowedAbout(trimmed)) {
+    return true;
+  }
+  if (!isMainFrame && trimmed.toLowerCase().startsWith('blob:')) {
+    const inner: string = trimmed.slice(5);
+    if (inner.startsWith('null/')) {
+      return true;
+    }
+    if (!inner.toLowerCase().startsWith('https://')) {
+      return false;
+    }
+    return bfUrlAllowed(inner, allowedOrigins, false);
+  }
+  const parsed: ParsedBfUrl | null = bfParseUrl(trimmed);
   if (parsed === null || parsed.scheme !== 'https') {
     return false;
   }
   if (bfIsBlockedHost(parsed.host)) {
     return false;
   }
-  if (!isMainFrame && parsed.host === 'challenges.cloudflare.com' && parsed.port === 443) {
+  if (!isMainFrame && bfIsChallengeSubframe(parsed, trimmed)) {
     return true;
   }
   for (let i: number = 0; i < allowedOrigins.length; i++) {
@@ -1109,6 +1239,7 @@ class BrowserFetchDialogParams {
   readonly controller: webview.WebviewController;
   readonly onUserClose: () => void;
   visibleInteractive: boolean = false;
+  darkTheme: boolean = true;
   controllerAttached: boolean = false;
   pendingUrl: string = '';
   pendingCookiesJson: string = '';
@@ -1116,7 +1247,7 @@ class BrowserFetchDialogParams {
   loadSeq: number = 0;
   loadError: string = '';
   userCancelled: boolean = false;
-  onStateChange: ((visible: boolean, title: string, topPx: number, bottomPx: number) => void) | null = null;
+  onStateChange: ((visible: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null = null;
 
   constructor(
     barTitle: string,
@@ -1135,10 +1266,10 @@ class BrowserFetchDialogParams {
   }
 
   notifyUiState(): void {
-    const cb: ((visible: boolean, title: string, topPx: number, bottomPx: number) => void) | null =
+    const cb: ((visible: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null =
       this.onStateChange;
     if (cb !== null) {
-      cb(this.visibleInteractive, this.barTitle, this.topInsetPx, this.bottomInsetPx);
+      cb(this.visibleInteractive, this.barTitle, this.darkTheme, this.topInsetPx, this.bottomInsetPx);
     }
   }
 }
@@ -1155,22 +1286,26 @@ struct BrowserFetchDialogView {
   );
   @State interactiveShown: boolean = false;
   @State barTitle: string = '';
+  @State darkTheme: boolean = true;
   @State topInsetPx: number = 0;
   @State bottomInsetPx: number = 0;
 
   aboutToAppear(): void {
     this.interactiveShown = this.params.visibleInteractive;
     this.barTitle = this.params.barTitle;
+    this.darkTheme = this.params.darkTheme;
     this.topInsetPx = this.params.topInsetPx;
     this.bottomInsetPx = this.params.bottomInsetPx;
     this.params.onStateChange = (
       visible: boolean,
       title: string,
+      dark: boolean,
       topPx: number,
       bottomPx: number,
     ): void => {
       this.interactiveShown = visible;
       this.barTitle = title;
+      this.darkTheme = dark;
       this.topInsetPx = topPx;
       this.bottomInsetPx = bottomPx;
     };
@@ -1181,21 +1316,21 @@ struct BrowserFetchDialogView {
   }
 
   build(): void {
-    Column() {
-      if (this.interactiveShown) {
-        Column() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column() {
+        if (this.interactiveShown) {
           Row() {
             Text(this.barTitle)
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFFFF')
+              .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-              .padding({ left: 12, right: 8 })
+              .padding({ left: 16, right: 8 })
             Button('✕')
               .fontSize(15)
-              .fontColor('#FFFFFFFF')
+              .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
               .backgroundColor(Color.Transparent)
               .width(44)
               .height(44)
@@ -1204,101 +1339,126 @@ struct BrowserFetchDialogView {
               })
           }
           .width('100%')
-          .height(48)
+          .height(46)
           .alignItems(VerticalAlign.Center)
+          .backgroundColor(this.darkTheme ? '#FF242424' : '#FFF7F6F1')
           .padding({ left: 4, right: 4 })
         }
-        .width('100%')
-        .backgroundColor('#FF171C24')
-        .padding({ top: px2vp(this.topInsetPx) })
-      }
 
-      Web({
-        src: 'about:blank',
-        controller: this.params.controller,
-        incognitoMode: true,
+        Web({
+          src: 'about:blank',
+          controller: this.params.controller,
+          incognitoMode: true,
+        })
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .multiWindowAccess(false)
+          .fileAccess(false)
+          .geolocationAccess(false)
+          .width(this.interactiveShown ? '100%' : 390)
+          .height(this.interactiveShown ? '100%' : 720)
+          .layoutWeight(this.interactiveShown ? 1 : 0)
+          .onControllerAttached((): void => {
+            this.params.controllerAttached = true;
+            if (this.params.pendingUrl.length > 0) {
+              const targetUrl: string = this.params.pendingUrl;
+              const cookiesJson: string = this.params.pendingCookiesJson;
+              this.params.pendingUrl = '';
+              this.params.pendingCookiesJson = '';
+              applyCookiesJson(targetUrl, cookiesJson);
+              try {
+                this.params.controller.loadUrl(targetUrl);
+              } catch (_e) {
+                this.params.loadError = 'error.sourceBrowserFetchFailed';
+              }
+            }
+          })
+          .onLoadIntercept((event): boolean => {
+            if (!event || !event.data) {
+              return false;
+            }
+            const reqUrl: string = event.data.getRequestUrl();
+            const isMain: boolean = event.data.isMainFrame();
+            return !bfUrlAllowed(reqUrl, this.params.allowedOrigins, isMain);
+          })
+          .onPageBegin((): void => {
+            this.params.lastStatus = 0;
+            this.params.loadError = '';
+          })
+          .onHttpErrorReceive((event): void => {
+            if (event && event.request.isMainFrame()) {
+              const code: number = event.response.getResponseCode();
+              if (code >= 0 && code <= 65535) {
+                this.params.lastStatus = code;
+              }
+            }
+          })
+          .onErrorReceive((event): void => {
+            if (event && event.request.isMainFrame()) {
+              if (event.error.getErrorCode() !== -3) {
+                this.params.loadError = 'error.sourceBrowserFetchFailed';
+              }
+            }
+          })
+          .onPageEnd((event): void => {
+            if (event && event.url === 'about:blank') {
+              return;
+            }
+            this.params.loadSeq += 1;
+          })
+          .onAlert((event): boolean => {
+            if (event) {
+              event.result.handleCancel();
+            }
+            return true;
+          })
+          .onConfirm((event): boolean => {
+            if (event) {
+              event.result.handleCancel();
+            }
+            return true;
+          })
+          .onPrompt((event): boolean => {
+            if (event) {
+              event.result.handleCancel();
+            }
+            return true;
+          })
+      }
+      .width(this.interactiveShown ? '92%' : 390)
+      .height(this.interactiveShown ? '60%' : 720)
+      .constraintSize({
+        maxWidth: this.interactiveShown ? 460 : 390,
+        minHeight: this.interactiveShown ? 340 : 0,
+        maxHeight: this.interactiveShown ? 460 : 720,
       })
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .multiWindowAccess(false)
-        .fileAccess(false)
-        .geolocationAccess(false)
-        .width(this.interactiveShown ? '100%' : 390)
-        .height(this.interactiveShown ? '100%' : 720)
-        .layoutWeight(this.interactiveShown ? 1 : 0)
-        .onControllerAttached((): void => {
-          this.params.controllerAttached = true;
-          if (this.params.pendingUrl.length > 0) {
-            const targetUrl: string = this.params.pendingUrl;
-            const cookiesJson: string = this.params.pendingCookiesJson;
-            this.params.pendingUrl = '';
-            this.params.pendingCookiesJson = '';
-            applyCookiesJson(targetUrl, cookiesJson);
-            try {
-              this.params.controller.loadUrl(targetUrl);
-            } catch (_e) {
-              this.params.loadError = 'error.sourceBrowserFetchFailed';
-            }
-          }
-        })
-        .onLoadIntercept((event): boolean => {
-          if (!event || !event.data) {
-            return false;
-          }
-          const reqUrl: string = event.data.getRequestUrl();
-          const isMain: boolean = event.data.isMainFrame();
-          return !bfUrlAllowed(reqUrl, this.params.allowedOrigins, isMain);
-        })
-        .onPageBegin((): void => {
-          this.params.lastStatus = 0;
-          this.params.loadError = '';
-        })
-        .onHttpErrorReceive((event): void => {
-          if (event && event.request.isMainFrame()) {
-            const code: number = event.response.getResponseCode();
-            if (code >= 0 && code <= 65535) {
-              this.params.lastStatus = code;
-            }
-          }
-        })
-        .onErrorReceive((event): void => {
-          if (event && event.request.isMainFrame()) {
-            if (event.error.getErrorCode() !== -3) {
-              this.params.loadError = 'error.sourceBrowserFetchFailed';
-            }
-          }
-        })
-        .onPageEnd((event): void => {
-          if (event && event.url === 'about:blank') {
-            return;
-          }
-          this.params.loadSeq += 1;
-        })
-        .onAlert((event): boolean => {
-          if (event) {
-            event.result.handleCancel();
-          }
-          return true;
-        })
-        .onConfirm((event): boolean => {
-          if (event) {
-            event.result.handleCancel();
-          }
-          return true;
-        })
-        .onPrompt((event): boolean => {
-          if (event) {
-            event.result.handleCancel();
-          }
-          return true;
-        })
+      .borderRadius(this.interactiveShown ? 20 : 0)
+      .clip(this.interactiveShown)
+      .border({
+        width: this.interactiveShown ? 1 : 0,
+        color: this.darkTheme ? '#24FFFFFF' : '#243C3830',
+      })
+      .backgroundColor(
+        this.interactiveShown
+          ? (this.darkTheme ? '#FF191919' : '#FFEEECE7')
+          : Color.Transparent,
+      )
     }
     .width(this.interactiveShown ? '100%' : 390)
     .height(this.interactiveShown ? '100%' : 720)
     .opacity(this.interactiveShown ? 1.0 : 0.0)
     .hitTestBehavior(this.interactiveShown ? HitTestMode.Default : HitTestMode.None)
-    .backgroundColor(this.interactiveShown ? '#FF12141C' : Color.Transparent)
-    .padding({ bottom: this.interactiveShown ? px2vp(this.bottomInsetPx) : 0 })
+    .backgroundColor(
+      this.interactiveShown
+        ? (this.darkTheme ? '#8C000000' : '#4D1C1B18')
+        : Color.Transparent,
+    )
+    .padding({
+      top: this.interactiveShown ? px2vp(this.topInsetPx) : 0,
+      bottom: this.interactiveShown ? px2vp(this.bottomInsetPx) : 0,
+      left: this.interactiveShown ? 16 : 0,
+      right: this.interactiveShown ? 16 : 0,
+    })
   }
 }
 
@@ -1587,6 +1747,7 @@ export async function bfSetVisible(
   sourceId: string,
   visible: boolean,
   title: string,
+  dark: boolean,
 ): Promise<boolean> {
   const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
   if (session === undefined || !session.dialogOpen || session.content === null) {
@@ -1606,6 +1767,7 @@ export async function bfSetVisible(
     session.params.topInsetPx = insets.topPx;
     session.params.bottomInsetPx = insets.bottomPx;
     session.params.userCancelled = false;
+    session.params.darkTheme = dark;
     if (title.length > 0) {
       session.params.barTitle = title;
     }
@@ -1993,6 +2155,7 @@ export class WindowBridgePlugin extends AsyncPluginBase {
           req.sourceId || '',
           req.visible === true,
           req.title || '',
+          req.dark !== false,
         );
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(ok) };
       } catch (_err) {

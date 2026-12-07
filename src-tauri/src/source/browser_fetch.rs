@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 use super::browser_fetch_desktop;
 
 pub(crate) const BROWSER_FETCH_PREFIX: &str = "source-bfetch-";
-pub(crate) const CLOUDFLARE_CHALLENGE_ORIGIN: &str = "https://challenges.cloudflare.com";
 pub(crate) const DEFAULT_BROWSER_FETCH_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const MIN_BROWSER_FETCH_TIMEOUT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_TIMEOUT_MS: u64 = 30_000;
@@ -50,8 +49,19 @@ const LATE_INTERACTIVE_SETTLE_MS: u64 = 6_000;
 const SCRUB_MARKER_ATTR: &str = "data-hg-bf-scrub=\"1\"";
 
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+static APP_THEME_DARK: AtomicBool = AtomicBool::new(true);
 static GLOBAL_CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
 static FAST_FETCH_TICKET_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn app_theme_dark() -> bool {
+    APP_THEME_DARK.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_app_theme_dark(dark: bool) {
+    APP_THEME_DARK.store(dark, Ordering::Release);
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    browser_fetch_desktop::apply_theme_to_open_windows(dark);
+}
 
 #[derive(Debug, Default)]
 struct WarmState {
@@ -61,6 +71,7 @@ struct WarmState {
     captured_global_epoch: u64,
     injected_cookies: BTreeMap<String, String>,
     webview_touched: bool,
+    last_interactive_abort: Option<(Instant, String)>,
 }
 
 impl WarmState {
@@ -292,11 +303,66 @@ pub(crate) fn origin_allowed(target: &url::Url, allowed: &[String]) -> bool {
         .any(|entry| origin_entry_matches(target, entry))
 }
 
-pub(crate) fn url_allowed_for_navigation(url: &url::Url, allowed_origins: &[String]) -> bool {
-    if url.as_str() == "about:blank" {
+fn is_allowed_about_url(url: &url::Url) -> bool {
+    url.scheme().eq_ignore_ascii_case("about")
+        && matches!(url.path().to_ascii_lowercase().as_str(), "blank" | "srcdoc")
+}
+
+fn is_challenge_subframe_url(checked: &url::Url) -> bool {
+    if checked.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = checked.host_str().map(|h| h.trim_end_matches('.')) else {
+        return false;
+    };
+    let port = checked.port_or_known_default().unwrap_or(443);
+    if port != 443 {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("challenges.cloudflare.com")
+        || host
+            .to_ascii_lowercase()
+            .ends_with(".challenges.cloudflare.com")
+    {
         return true;
     }
-    if url.scheme() != "https" && crate::network_policy::strict_security() {
+    if host.eq_ignore_ascii_case("newassets.hcaptcha.com")
+        || host.eq_ignore_ascii_case("assets.hcaptcha.com")
+        || host.eq_ignore_ascii_case("js.hcaptcha.com")
+        || host.eq_ignore_ascii_case("hcaptcha.com")
+    {
+        return true;
+    }
+    let path = checked.path();
+    (host.eq_ignore_ascii_case("www.google.com")
+        || host.eq_ignore_ascii_case("www.recaptcha.net")
+        || host.eq_ignore_ascii_case("www.gstatic.com"))
+        && (path == "/recaptcha" || path.starts_with("/recaptcha/"))
+}
+
+fn url_allowed_for_navigation_impl(
+    url: &url::Url,
+    allowed_origins: &[String],
+    https_only: bool,
+) -> bool {
+    if is_allowed_about_url(url) {
+        return true;
+    }
+    if url.scheme().eq_ignore_ascii_case("blob") {
+        let inner = url.path();
+        if inner.starts_with("null/") {
+            // Opaque sandboxed-iframe blobs cannot reach external origins, cookies, or IPC.
+            return true;
+        }
+        let Ok(parsed_inner) = url::Url::parse(inner) else {
+            return false;
+        };
+        if !matches!(parsed_inner.scheme(), "https" | "http") {
+            return false;
+        }
+        return url_allowed_for_navigation_impl(&parsed_inner, allowed_origins, https_only);
+    }
+    if url.scheme() != "https" && https_only {
         return false;
     }
     if !matches!(url.scheme(), "https" | "http") {
@@ -305,14 +371,18 @@ pub(crate) fn url_allowed_for_navigation(url: &url::Url, allowed_origins: &[Stri
     let Ok(checked) = crate::network_policy::parse_target(url.as_str()) else {
         return false;
     };
-    if checked
-        .origin()
-        .ascii_serialization()
-        .eq_ignore_ascii_case(CLOUDFLARE_CHALLENGE_ORIGIN)
-    {
+    if is_challenge_subframe_url(&checked) {
         return true;
     }
     origin_allowed(&checked, allowed_origins)
+}
+
+pub(crate) fn url_allowed_for_navigation(url: &url::Url, allowed_origins: &[String]) -> bool {
+    url_allowed_for_navigation_impl(url, allowed_origins, crate::network_policy::strict_security())
+}
+
+pub(crate) fn url_allowed_for_source_browser(url: &url::Url, allowed_origins: &[String]) -> bool {
+    url_allowed_for_navigation_impl(url, allowed_origins, true)
 }
 
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
@@ -592,26 +662,47 @@ pub(crate) fn looks_like_challenge_page(status: u16, title: &str, html: &str) ->
     if title_lower.contains("just a moment")
         || title_lower.contains("attention required")
         || title_lower.contains("checking your browser")
+        || title_lower.contains("verifying you are human")
+        || title_lower.contains("one more step")
         || title_lower.contains("请稍候")
+        || title_lower.contains("請稍候")
         || title_lower.contains("安全检查")
+        || title_lower.contains("安全檢查")
         || title_lower.contains("ddos-guard")
     {
         return true;
     }
 
-    let has_cf_marker = html_lower.contains("__cf_chl_opt")
+    let has_cf_interstitial = html_lower.contains("__cf_chl_opt")
         || html_lower.contains("cf-browser-verification")
         || html_lower.contains("cf_chl_prog")
-        || html_lower.contains("cdn-cgi/challenge-platform")
-        || html_lower.contains("challenges.cloudflare.com/turnstile")
+        || html_lower.contains("cdn-cgi/challenge-platform/h/")
+        || html_lower.contains("cdn-cgi/challenge-platform/orchestrate/")
         || html_lower.contains("id=\"challenge-running\"")
         || html_lower.contains("id=\"challenge-stage\"")
-        || html_lower.contains("id=\"cf-challenge-running\"");
-    if has_cf_marker {
+        || html_lower.contains("id=\"cf-challenge-running\"")
+        || html_lower.contains("id=\"challenge-form\"");
+    if has_cf_interstitial {
         return true;
     }
 
-    if matches!(status, 403 | 429 | 503)
+    // Passive Cloudflare Bot Management beacons (`cdn-cgi/challenge-platform/scripts/jsd/...`)
+    // appear inside normal `200 OK` pages; only treat generic challenge-platform / turnstile
+    // references as a full-page block on challenge HTTP statuses or small driver-status-0 shells.
+    let is_challenge_status = matches!(status, 403 | 429 | 503);
+    let has_non_jsd_cf_platform = html_lower.contains("cdn-cgi/challenge-platform")
+        && !html_lower.contains("cdn-cgi/challenge-platform/scripts/jsd");
+    if has_non_jsd_cf_platform && (is_challenge_status || (status == 0 && html.len() < 32 * 1024)) {
+        return true;
+    }
+
+    if html_lower.contains("challenges.cloudflare.com/turnstile")
+        && (is_challenge_status || (status == 0 && html.len() < 32 * 1024))
+    {
+        return true;
+    }
+
+    if (is_challenge_status || (status == 0 && html.len() < 24 * 1024))
         && (html_lower.contains("verify you are human")
             || html_lower.contains("enable javascript and cookies to continue")
             || html_lower.contains("cf-turnstile")
@@ -622,6 +713,24 @@ pub(crate) fn looks_like_challenge_page(status: u16, title: &str, html: &str) ->
     }
 
     false
+}
+
+/// Harmonizes the outer challenge shell with HGhubX's active theme and gently scrolls the
+/// verification widget into the center of the compact viewport. Never modifies, hides, wraps,
+/// or simulates clicks inside cross-origin verification iframes.
+pub(crate) fn build_challenge_presentation_script(dark: bool) -> String {
+    let (scheme, bg, fg, muted) = if dark {
+        ("dark", "#191919", "#f4f1eb", "#c2bdb5")
+    } else {
+        ("light", "#eeece7", "#25241f", "#57544d")
+    };
+    format!(
+        r#"(function(){{try{{var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:{scheme}!important;}}html,body{{background:{bg}!important;color:{fg}!important;margin:0!important;padding:0!important;min-height:100%!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;justify-content:center!important;}}.main-content{{margin:0 auto!important;padding:16px 20px!important;max-width:420px!important;width:100%!important;box-sizing:border-box!important;color:{fg};}}.footer,.footer *,.ray-id,.text-gray-600{{color:{muted}!important;}}';var target=document.querySelector('#challenge-stage,.cf-turnstile,iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"],#challenge-form,.main-content');if(target&&typeof target.scrollIntoView==='function'){{target.scrollIntoView({{block:'center',inline:'center'}});}}try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
+        scheme = scheme,
+        bg = bg,
+        fg = fg,
+        muted = muted,
+    )
 }
 
 fn looks_like_pre_wrapped_text(html: &str) -> bool {
@@ -838,6 +947,7 @@ fn invalidate_session_state(source_id: &str) {
             st.captured_clear_epoch = new_clear;
             st.injected_cookies.clear();
             st.webview_touched = false;
+            st.last_interactive_abort = None;
         }
     }
     let mut guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -860,6 +970,7 @@ fn invalidate_all_session_states() {
             st.captured_global_epoch = new_global;
             st.injected_cookies.clear();
             st.webview_touched = false;
+            st.last_interactive_abort = None;
         }
     }
     let mut guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1364,13 +1475,14 @@ async fn driver_set_visible(
     source_id: &str,
     visible: bool,
     title: &str,
+    dark: bool,
     cancel_flag: Option<&AtomicBool>,
     cancel_notify: Option<&tokio::sync::Notify>,
 ) -> Result<(), String> {
     let op_timeout = Duration::from_secs(8);
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
-        let fut = browser_fetch_desktop::set_visible(source_id, visible, title);
+        let fut = browser_fetch_desktop::set_visible(source_id, visible, title, dark);
         if let (Some(cf), Some(cn)) = (cancel_flag, cancel_notify) {
             run_cancellable(fut, op_timeout, cf, cn).await
         } else {
@@ -1381,7 +1493,7 @@ async fn driver_set_visible(
     }
     #[cfg(target_os = "ios")]
     {
-        let fut = crate::ios_browser_fetch::set_visible(source_id, visible, title);
+        let fut = crate::ios_browser_fetch::set_visible(source_id, visible, title, dark);
         if let (Some(cf), Some(cn)) = (cancel_flag, cancel_notify) {
             run_cancellable(fut, op_timeout, cf, cn).await
         } else {
@@ -1392,7 +1504,7 @@ async fn driver_set_visible(
     }
     #[cfg(target_env = "ohos")]
     {
-        let fut = crate::ohos_window::bf_set_visible(source_id, visible, title);
+        let fut = crate::ohos_window::bf_set_visible(source_id, visible, title, dark);
         if let (Some(cf), Some(cn)) = (cancel_flag, cancel_notify) {
             run_cancellable(fut, op_timeout, cf, cn).await
         } else {
@@ -1408,6 +1520,7 @@ async fn driver_set_visible(
         payload.insert("sourceId".into(), serde_json::Value::String(source_id.into()));
         payload.insert("visible".into(), serde_json::Value::Bool(visible));
         payload.insert("title".into(), serde_json::Value::String(title.into()));
+        payload.insert("dark".into(), serde_json::Value::Bool(dark));
         let res = android_rpc(payload, op_timeout, cancel_flag, cancel_notify).await?;
         if !res.ok {
             return Err(map_driver_error(
@@ -1700,6 +1813,7 @@ struct VisibleGuard {
     source_id: String,
     session: Arc<SourceSession>,
     shown: bool,
+    ever_shown: bool,
     scrub_on_exit: bool,
 }
 
@@ -1709,17 +1823,20 @@ impl VisibleGuard {
             source_id: source_id.to_string(),
             session,
             shown: false,
+            ever_shown: false,
             scrub_on_exit: true,
         }
     }
 
     fn mark_shown(&mut self) {
         self.shown = true;
+        self.ever_shown = true;
         self.session.interactive_open.store(true, Ordering::Release);
     }
 
     fn disarm_visible(&mut self) {
         self.shown = false;
+        self.ever_shown = false;
         self.session
             .interactive_open
             .store(false, Ordering::Release);
@@ -1735,7 +1852,7 @@ impl VisibleGuard {
             self.session
                 .interactive_open
                 .store(false, Ordering::Release);
-            let _ = driver_set_visible(&self.source_id, false, "", None, None).await;
+            let _ = driver_set_visible(&self.source_id, false, "", app_theme_dark(), None, None).await;
         }
     }
 
@@ -1764,7 +1881,7 @@ impl Drop for VisibleGuard {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     if was_shown {
-                        let _ = driver_set_visible(&sid, false, "", None, None).await;
+                        let _ = driver_set_visible(&sid, false, "", app_theme_dark(), None, None).await;
                     }
                     if need_scrub {
                         best_effort_scrub(&sid).await;
@@ -1889,6 +2006,7 @@ async fn run_full_page_warmup(
     let start = Instant::now();
     let mut deadline = start + Duration::from_millis(plan.timeout_ms);
     let mut challenge_first_seen: Option<Instant> = None;
+    let mut styled_load_seq: Option<u64> = None;
     let mut load_error_first_seen: Option<Instant> = nav_res
         .load_error
         .as_deref()
@@ -1899,13 +2017,21 @@ async fn run_full_page_warmup(
 
     let (final_eval, final_snap) = loop {
         if req.cancel_flag.load(Ordering::Acquire) {
+            let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
+            if visible_guard.ever_shown {
+                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+            }
             visible_guard.abort_cleanup().await;
-            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+            return Err(err);
         }
         let now = Instant::now();
         if now >= deadline {
+            let err = crate::i18n_err::key("error.sourceBrowserFetchTimeout");
+            if visible_guard.ever_shown {
+                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+            }
             visible_guard.abort_cleanup().await;
-            return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+            return Err(err);
         }
 
         let wait_ms = FULL_POLL_MS[poll_idx.min(FULL_POLL_MS.len() - 1)];
@@ -1954,8 +2080,12 @@ async fn run_full_page_warmup(
         };
 
         if eval.user_cancelled {
+            let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
+            if visible_guard.ever_shown {
+                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+            }
             visible_guard.abort_cleanup().await;
-            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+            return Err(err);
         }
 
         if let Some(load_err) = eval.load_error.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -2009,10 +2139,12 @@ async fn run_full_page_warmup(
                 // Arm guard BEFORE awaiting `set_visible(true)` so mid-flight cancellation or
                 // timeout still hides any interactive UI that already began presenting.
                 visible_guard.mark_shown();
+                let dark = app_theme_dark();
                 if let Err(e) = driver_set_visible(
                     &req.source_id,
                     true,
                     &plan.clean_title,
+                    dark,
                     Some(&req.cancel_flag),
                     Some(&req.cancel_notify),
                 )
@@ -2025,8 +2157,29 @@ async fn run_full_page_warmup(
                     visible_guard.abort_cleanup().await;
                     return Err(e);
                 }
+                let present_script = build_challenge_presentation_script(dark);
+                let _ = driver_eval_js(
+                    &req.source_id,
+                    &present_script,
+                    Duration::from_millis(1_500),
+                    &req.cancel_flag,
+                    &req.cancel_notify,
+                )
+                .await;
+                styled_load_seq = Some(eval.load_seq);
                 deadline =
                     Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
+            } else if visible_guard.shown && styled_load_seq != Some(eval.load_seq) {
+                let present_script = build_challenge_presentation_script(app_theme_dark());
+                let _ = driver_eval_js(
+                    &req.source_id,
+                    &present_script,
+                    Duration::from_millis(1_500),
+                    &req.cancel_flag,
+                    &req.cancel_notify,
+                )
+                .await;
+                styled_load_seq = Some(eval.load_seq);
             }
             continue;
         }
@@ -2070,8 +2223,12 @@ async fn run_full_page_warmup(
                 }
             };
             if eval2.user_cancelled {
+                let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
+                if visible_guard.ever_shown {
+                    state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                }
                 visible_guard.abort_cleanup().await;
-                return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+                return Err(err);
             }
             let Some(json2) = eval2.value.as_deref() else {
                 continue;
@@ -2152,6 +2309,7 @@ async fn run_full_page_warmup(
         state.captured_clear_epoch = start_clear_epoch;
         state.captured_global_epoch = start_global_epoch;
         state.injected_cookies = plan.initial_cookies.clone();
+        state.last_interactive_abort = None;
         let mut warmed = WARMED_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         warmed.insert(req.source_id.clone(), Arc::clone(session));
     }
@@ -2289,6 +2447,7 @@ async fn acquire_write_guard<'a>(
 pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
     let plan = validate_request(&req)?;
     let session = session_for_source(&req.source_id);
+    let req_started = Instant::now();
 
     let mut observed_epoch: u64 = 0;
     let mut retried_fast_path = false;
@@ -2326,6 +2485,13 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
             retried_fast_path = true;
             drop(write_guard);
             continue;
+        }
+        if req.allow_interactive {
+            if let Some((abort_at, ref abort_err)) = write_guard.last_interactive_abort {
+                if req_started <= abort_at {
+                    return Err(abort_err.clone());
+                }
+            }
         }
 
         break run_full_page_warmup(&req, &plan, &session, &mut write_guard).await?;

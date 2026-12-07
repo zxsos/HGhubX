@@ -15,6 +15,7 @@ let nativeInitialized = false;
 let ownerCount = 0;
 let baseBarTheme: ResolvedTheme | null = null;
 let lastSyncedBarTheme: ResolvedTheme | null = null;
+let lastSyncedAppTheme: ResolvedTheme | null = null;
 let lastSyncedAndroidBridge: AndroidSystemBarBridge | undefined;
 const darkSystemBarTokens = new Set<symbol>();
 const listeners = new Set<() => void>();
@@ -85,6 +86,21 @@ export function syncNativeSystemBarTheme(theme: ResolvedTheme): void {
 }
 
 /**
+ * 同步应用实际深浅色主题到 Rust 宿主（不受视频全黑状态栏覆写影响），供桌面/移动端隔离验证窗匹配主题。
+ */
+export function syncNativeAppTheme(theme: ResolvedTheme): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (root.dataset.appEdition === "tv") return;
+  if (lastSyncedAppTheme === theme) return;
+  lastSyncedAppTheme = theme;
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  try {
+    void invoke("sync_app_theme", { dark: theme === "dark" }).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+/**
  * 声明当前处于全黑媒体/取景界面（如首页视频流、视频播放栈页、沉浸全屏、全屏扫码），
  * 在浅色模式下临时保持原生状态栏与导航栏图标为浅色（`dark = true`）；
  * 返回幂等释放函数，所有持有者释放后自动恢复文档主题对应的图标色。
@@ -113,6 +129,7 @@ function applyPreStoreTheme(theme: ResolvedTheme): void {
   root.dataset.theme = theme;
   applyDynamicColor(theme);
   syncNativeSystemBarTheme(theme);
+  syncNativeAppTheme(theme);
 }
 
 function acceptNativeTheme(raw: unknown): boolean {

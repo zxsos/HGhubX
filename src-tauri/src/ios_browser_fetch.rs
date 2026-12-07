@@ -26,6 +26,7 @@ extern "C" {
         source_id: *const c_char,
         visible: c_int,
         title_utf8: *const c_char,
+        dark: c_int,
         ctx: *mut c_void,
         cb: IosBfCallback,
     ) -> c_int;
@@ -103,6 +104,7 @@ impl Drop for HideOnDrop {
                 c_sid.as_ptr(),
                 0,
                 c_empty.as_ptr(),
+                1,
                 std::ptr::null_mut(),
                 ios_bf_trampoline,
             );
@@ -186,13 +188,15 @@ pub(crate) async fn set_visible(
     source_id: &str,
     visible: bool,
     title: &str,
+    dark: bool,
 ) -> Result<(), String> {
     let rx = {
         let c_sid = to_cstring_lossy(source_id);
         let c_title = to_cstring_lossy(title);
         let vis_flag: c_int = if visible { 1 } else { 0 };
+        let dark_flag: c_int = if dark { 1 } else { 0 };
         start_ffi_json(|ctx, cb| unsafe {
-            hghubx_ios_bf_set_visible(c_sid.as_ptr(), vis_flag, c_title.as_ptr(), ctx, cb)
+            hghubx_ios_bf_set_visible(c_sid.as_ptr(), vis_flag, c_title.as_ptr(), dark_flag, ctx, cb)
         })?
     };
 
