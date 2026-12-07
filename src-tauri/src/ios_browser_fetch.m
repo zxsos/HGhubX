@@ -1,12 +1,33 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include <stdint.h>
 
 typedef void (*hghubx_ios_bf_cb)(void *ctx, const char *result_json_utf8);
 
+static void hg_bf_invoke_json_cb(hghubx_ios_bf_cb cb, void *ctx, NSDictionary *dict) {
+    if (cb == NULL) {
+        return;
+    }
+    if (dict == nil) {
+        cb(ctx, NULL);
+        return;
+    }
+    NSError *err = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:&err];
+    if (err != nil || data == nil) {
+        cb(ctx, NULL);
+        return;
+    }
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    cb(ctx, json != nil ? [json UTF8String] : NULL);
+    (void)json;
+}
+
 static BOOL hg_bf_is_blocked_host(NSString *rawHost) {
     if (rawHost.length == 0) return YES;
-    NSString *host = [[rawHost lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    NSString *host = [[rawHost lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
     if (host.length == 0) return YES;
     if ([host isEqualToString:@"localhost"] ||
         [host hasSuffix:@".localhost"] ||
@@ -16,7 +37,10 @@ static BOOL hg_bf_is_blocked_host(NSString *rawHost) {
         [host hasSuffix:@".internal"] ||
         [host isEqualToString:@"home.arpa"] ||
         [host hasSuffix:@".home.arpa"] ||
-        [host containsString:@":"]) {
+        [host containsString:@":"] ||
+        [host containsString:@"["] ||
+        [host containsString:@"]"] ||
+        [host containsString:@"\\"]) {
         return YES;
     }
     NSArray<NSString *> *parts = [host componentsSeparatedByString:@"."];
@@ -25,10 +49,16 @@ static BOOL hg_bf_is_blocked_host(NSString *rawHost) {
         int octets[4] = {0, 0, 0, 0};
         for (NSUInteger i = 0; i < 4; i++) {
             NSString *p = parts[i];
-            if (p.length == 0 || p.length > 3) { allDigits = NO; break; }
+            if (p.length == 0 || p.length > 3) {
+                allDigits = NO;
+                break;
+            }
             for (NSUInteger j = 0; j < p.length; j++) {
                 unichar ch = [p characterAtIndex:j];
-                if (ch < '0' || ch > '9') { allDigits = NO; break; }
+                if (ch < '0' || ch > '9') {
+                    allDigits = NO;
+                    break;
+                }
             }
             if (!allDigits) break;
             octets[i] = [p intValue];
@@ -54,11 +84,13 @@ static BOOL hg_bf_origin_matches(NSURL *target, NSString *entry) {
     }
     if (trimmed.length == 0) return NO;
     NSString *lowerEntry = [trimmed lowercaseString];
-    NSString *host = [[target.host ?: @"" lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    NSString *host = [[target.host ?: @"" lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
     if (host.length == 0) return NO;
     if ([lowerEntry hasPrefix:@"https://*."]) {
         if (target.port != nil && [target.port intValue] != 443) return NO;
-        NSString *baseDomain = [[lowerEntry substringFromIndex:10] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+        NSString *baseDomain = [[lowerEntry substringFromIndex:10]
+            stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
         if (baseDomain.length == 0) return NO;
         NSString *suffix = [@"." stringByAppendingString:baseDomain];
         if (host.length <= suffix.length || ![host hasSuffix:suffix]) return NO;
@@ -68,7 +100,8 @@ static BOOL hg_bf_origin_matches(NSURL *target, NSString *entry) {
     NSURL *allowed = [NSURL URLWithString:trimmed];
     if (allowed == nil || allowed.host == nil) return NO;
     if (![[allowed.scheme ?: @"" lowercaseString] isEqualToString:@"https"]) return NO;
-    NSString *allowedHost = [[allowed.host lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    NSString *allowedHost = [[allowed.host lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
     if (![host isEqualToString:allowedHost]) return NO;
     int targetPort = target.port ? [target.port intValue] : 443;
     int allowedPort = allowed.port ? [allowed.port intValue] : 443;
@@ -82,8 +115,11 @@ static BOOL hg_bf_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, B
     if (![[url.scheme ?: @"" lowercaseString] isEqualToString:@"https"]) return NO;
     if (url.user != nil || url.password != nil) return NO;
     if (hg_bf_is_blocked_host(url.host)) return NO;
-    NSString *lowerHost = [url.host lowercaseString];
-    if (!isMainFrame && [lowerHost isEqualToString:@"challenges.cloudflare.com"] && (url.port == nil || [url.port intValue] == 443)) {
+    NSString *lowerHost = [[url.host ?: @"" lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    if (!isMainFrame &&
+        [lowerHost isEqualToString:@"challenges.cloudflare.com"] &&
+        (url.port == nil || [url.port intValue] == 443)) {
         return YES;
     }
     for (NSString *entry in allowedOrigins) {
@@ -92,37 +128,14 @@ static BOOL hg_bf_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, B
     return NO;
 }
 
-static BOOL hg_bf_looks_like_challenge(NSInteger status, NSString *title, NSString *html) {
-    NSString *t = [[title ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-    if ([t containsString:@"just a moment"] ||
-        [t containsString:@"attention required"] ||
-        [t containsString:@"checking your browser"] ||
-        [t containsString:@"请稍候"] ||
-        [t containsString:@"安全检查"] ||
-        [t containsString:@"ddos-guard"]) {
-        return YES;
-    }
-    NSString *slice = html.length > 32768 ? [html substringToIndex:32768] : (html ?: @"");
-    NSString *h = [slice lowercaseString];
-    if ([h containsString:@"__cf_chl_opt"] ||
-        [h containsString:@"cf-browser-verification"] ||
-        [h containsString:@"cf_chl_prog"] ||
-        [h containsString:@"cdn-cgi/challenge-platform"] ||
-        [h containsString:@"challenges.cloudflare.com/turnstile"] ||
-        [h containsString:@"id=\"challenge-running\""] ||
-        [h containsString:@"id=\"challenge-stage\""] ||
-        [h containsString:@"id=\"cf-challenge-running\""]) {
-        return YES;
-    }
-    if ((status == 403 || status == 429 || status == 503) &&
-        ([h containsString:@"verify you are human"] ||
-         [h containsString:@"enable javascript and cookies to continue"] ||
-         [h containsString:@"cf-turnstile"] ||
-         [h containsString:@"h-captcha"] ||
-         [h containsString:@"g-recaptcha"])) {
-        return YES;
-    }
-    return NO;
+static BOOL hg_bf_cookie_path_matches(NSString *reqPath, NSString *cookiePath) {
+    NSString *cp = cookiePath.length > 0 ? cookiePath : @"/";
+    NSString *rp = reqPath.length > 0 ? reqPath : @"/";
+    if ([cp isEqualToString:@"/"]) return YES;
+    if ([rp isEqualToString:cp]) return YES;
+    if (![rp hasPrefix:cp]) return NO;
+    if ([cp hasSuffix:@"/"]) return YES;
+    return rp.length > cp.length && [rp characterAtIndex:cp.length] == '/';
 }
 
 static UIWindow *hg_bf_key_window(void) {
@@ -155,13 +168,22 @@ static UIViewController *hg_bf_top_presenter(void) {
 @property (nonatomic, copy) NSString *barTitle;
 @property (nonatomic, strong) WKWebView *hostedWebView;
 @property (nonatomic, copy) void (^onUserClose)(void);
+@property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIView *contentSlot;
+- (void)updateBarTitle:(NSString *)title;
 @end
 
 @implementation HGBrowserFetchModalController
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     return UIStatusBarStyleLightContent;
+}
+
+- (void)updateBarTitle:(NSString *)title {
+    self.barTitle = title ?: @"";
+    if (self.titleLabel != nil) {
+        self.titleLabel.text = self.barTitle;
+    }
 }
 
 - (void)viewDidLoad {
@@ -179,7 +201,9 @@ static UIViewController *hg_bf_top_presenter(void) {
     titleLabel.textColor = [UIColor whiteColor];
     titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
     titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [topBar addSubview:titleLabel];
+    self.titleLabel = titleLabel;
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -200,13 +224,13 @@ static UIViewController *hg_bf_top_presenter(void) {
         [topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [topBar.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:48.0],
 
-        [closeBtn.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-12.0],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12.0],
         [closeBtn.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor constant:-6.0],
         [closeBtn.widthAnchor constraintEqualToConstant:36.0],
         [closeBtn.heightAnchor constraintEqualToConstant:36.0],
 
-        [titleLabel.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor constant:48.0],
-        [titleLabel.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-48.0],
+        [titleLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:48.0],
+        [titleLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-48.0],
         [titleLabel.centerYAnchor constraintEqualToAnchor:closeBtn.centerYAnchor],
 
         [self.contentSlot.topAnchor constraintEqualToAnchor:topBar.bottomAnchor],
@@ -233,36 +257,85 @@ static UIViewController *hg_bf_top_presenter(void) {
 - (void)onTapClose {
     void (^cb)(void) = self.onUserClose;
     self.onUserClose = nil;
-    if (cb) cb();
+    if (cb) {
+        cb();
+    }
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if (self.isBeingDismissed || self.presentingViewController == nil) {
+        void (^cb)(void) = self.onUserClose;
+        self.onUserClose = nil;
+        if (cb) {
+            cb();
+        }
+    }
 }
 
 @end
+
+static void hg_bf_dismiss_modal_vc(
+    HGBrowserFetchModalController *modal,
+    BOOL animated,
+    void (^completion)(void)
+) {
+    UIViewController *presenter = modal.presentingViewController;
+    if (modal != nil && presenter != nil && !modal.isBeingDismissed) {
+        id<UIViewControllerTransitionCoordinator> tc =
+            modal.transitionCoordinator ?: presenter.transitionCoordinator;
+        if (modal.isBeingPresented && tc != nil) {
+            [tc animateAlongsideTransition:nil
+                                completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                (void)context;
+                UIViewController *p = modal.presentingViewController;
+                if (p != nil && !modal.isBeingDismissed) {
+                    [p dismissViewControllerAnimated:animated completion:completion];
+                } else if (completion != nil) {
+                    completion();
+                }
+            }];
+        } else {
+            [presenter dismissViewControllerAnimated:animated completion:completion];
+        }
+    } else if (completion != nil) {
+        completion();
+    }
+}
 
 @interface HGBrowserFetchSession : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, copy) NSString *sourceId;
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, copy) NSArray<NSString *> *allowedOrigins;
-@property (nonatomic, assign) NSInteger lastStatus;
-@property (nonatomic, assign) BOOL active;
-@property (nonatomic, assign) BOOL modalShown;
-@property (nonatomic, assign) BOOL allowInteractive;
-@property (nonatomic, assign) BOOL loadFinished;
 @property (nonatomic, copy) NSString *barTitle;
-@property (nonatomic, copy) NSString *snapshotScript;
-@property (nonatomic, strong) NSURL *targetURL;
-@property (nonatomic, assign) NSTimeInterval startTime;
-@property (nonatomic, assign) NSTimeInterval deadlineTime;
-@property (nonatomic, assign) NSTimeInterval autoSettleGraceSecs;
-@property (nonatomic, assign) NSTimeInterval interactiveMaxSecs;
-@property (nonatomic, assign) NSTimeInterval waitAfterReadySecs;
-@property (nonatomic, assign) NSTimeInterval challengeFirstSeen;
-@property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, assign) NSInteger lastStatus;
+@property (nonatomic, assign) uint64_t loadSeq;
+@property (nonatomic, assign) uint64_t generation;
+@property (nonatomic, assign) uint64_t presentGen;
+@property (nonatomic, assign) BOOL userCancelled;
+@property (nonatomic, copy) NSString *loadError;
+@property (nonatomic, assign) BOOL modalShown;
+@property (nonatomic, assign) BOOL pendingPresent;
+@property (nonatomic, copy) void (^pendingPresentCancel)(void);
 @property (nonatomic, weak) HGBrowserFetchModalController *modalVC;
-@property (nonatomic, assign) void *callbackCtx;
-@property (nonatomic, assign) hghubx_ios_bf_cb callbackFn;
+- (instancetype)initWithSourceId:(NSString *)sourceId;
+- (void)navigateToURL:(NSURL *)url
+       allowedOrigins:(NSArray<NSString *> *)origins
+              cookies:(NSDictionary *)cookies
+                title:(NSString *)title
+                  ctx:(void *)ctx
+                   cb:(hghubx_ios_bf_cb)cb;
+- (void)evalScript:(NSString *)script ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
+- (void)showModalWithTitle:(NSString *)title ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
+- (void)dismissModalReattach:(BOOL)reattach
+                    animated:(BOOL)animated
+                  completion:(void (^)(void))completion;
+- (void)getCookiesForTargetURL:(NSString *)targetUrlStr ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
+- (void)wipeAndDestroy;
 @end
 
 static NSMutableDictionary<NSString *, HGBrowserFetchSession *> *gSessions = nil;
+static __weak HGBrowserFetchSession *gActiveModalSession = nil;
 
 @implementation HGBrowserFetchSession
 
@@ -294,276 +367,466 @@ static NSMutableDictionary<NSString *, HGBrowserFetchSession *> *gSessions = nil
     [win insertSubview:self.webView atIndex:0];
 }
 
-- (void)dismissModalIfShown {
-    self.modalShown = NO;
+- (void)ensureAttachedHiddenIfNotVisible {
+    if (self.modalShown || self.modalVC != nil) {
+        return;
+    }
+    UIWindow *win = hg_bf_key_window();
+    if (win == nil || self.webView == nil) return;
+    if (self.webView.superview == win) {
+        self.webView.alpha = 0.01;
+        self.webView.userInteractionEnabled = NO;
+        return;
+    }
+    [self attachHidden];
+}
+
+- (void)dismissModalReattach:(BOOL)reattach
+                    animated:(BOOL)animated
+                  completion:(void (^)(void))completion {
+    self.presentGen += 1;
+    BOOL wasPending = self.pendingPresent;
+    self.pendingPresent = NO;
+    void (^cancelPending)(void) = self.pendingPresentCancel;
+    self.pendingPresentCancel = nil;
+    if (cancelPending) {
+        cancelPending();
+    }
+
     HGBrowserFetchModalController *modal = self.modalVC;
+    BOOL wasShown = self.modalShown;
+    self.modalShown = NO;
     self.modalVC = nil;
+    if (gActiveModalSession == self) {
+        gActiveModalSession = nil;
+    }
+
+    if (!wasShown && !wasPending && modal == nil) {
+        if (completion != nil) {
+            completion();
+        }
+        return;
+    }
+
     if (modal != nil) {
         modal.onUserClose = nil;
-        [self attachHidden];
-        if (modal.presentingViewController != nil) {
-            [modal dismissViewControllerAnimated:YES completion:nil];
-        }
-    } else {
+        modal.hostedWebView = nil;
+    }
+    if (reattach) {
         [self attachHidden];
     }
+    hg_bf_dismiss_modal_vc(modal, animated, completion);
 }
 
-- (void)finishWithDict:(NSDictionary *)dict {
-    if (!self.active) return;
-    self.active = NO;
-    [self.pollTimer invalidate];
-    self.pollTimer = nil;
-    [self dismissModalIfShown];
+- (void)handleUserCloseForModal:(HGBrowserFetchModalController *)modal {
+    self.userCancelled = YES;
+    self.presentGen += 1;
+    self.pendingPresent = NO;
+    void (^cancelPending)(void) = self.pendingPresentCancel;
+    self.pendingPresentCancel = nil;
+    if (cancelPending) {
+        cancelPending();
+    }
 
-    void *ctx = self.callbackCtx;
-    hghubx_ios_bf_cb cb = self.callbackFn;
-    self.callbackCtx = NULL;
-    self.callbackFn = NULL;
-    if (cb == NULL) return;
+    if (modal == nil || self.modalVC == modal) {
+        self.modalShown = NO;
+        self.modalVC = nil;
+    }
+    if (gActiveModalSession == self) {
+        gActiveModalSession = nil;
+    }
+    if (modal != nil) {
+        modal.onUserClose = nil;
+        modal.hostedWebView = nil;
+    }
+    [self attachHidden];
+    hg_bf_dismiss_modal_vc(modal, YES, nil);
+}
 
-    NSError *err = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:&err];
-    if (err != nil || data == nil) {
-        cb(ctx, NULL);
+- (void)attemptPresentWithGeneration:(uint64_t)gen
+                             attempt:(int)attempt
+                              finish:(void (^)(NSDictionary *))finish {
+    if (self.presentGen != gen || self.webView == nil) {
+        finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchCancelled" });
         return;
     }
-    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    cb(ctx, [json UTF8String]);
-}
 
-- (void)finishWithErrorKey:(NSString *)key {
-    [self finishWithDict:@{
-        @"ok": @NO,
-        @"status": @0,
-        @"url": self.targetURL.absoluteString ?: @"",
-        @"html": @"",
-        @"cookies": @{},
-        @"oversized": @NO,
-        @"error": key ?: @"error.sourceBrowserFetchFailed",
-    }];
-}
+    UIViewController *vc = hg_bf_top_presenter();
+    if (vc == nil) {
+        self.pendingPresent = NO;
+        self.pendingPresentCancel = nil;
+        if (gActiveModalSession == self) {
+            gActiveModalSession = nil;
+        }
+        finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchUnavailable" });
+        return;
+    }
 
-- (void)collectCookiesAndFinish:(NSString *)finalUrl html:(NSString *)html status:(NSInteger)status oversized:(BOOL)oversized {
-    NSURL *parsedFinal = [NSURL URLWithString:finalUrl ?: @""] ?: self.targetURL;
-    NSString *finalHost = [[parsedFinal.host ?: @"" lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
-    WKHTTPCookieStore *cookieStore = self.webView.configuration.websiteDataStore.httpCookieStore;
-    __weak typeof(self) weakSelf = self;
-    [cookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf.active) return;
-        NSMutableDictionary<NSString *, NSString *> *outCookies = [NSMutableDictionary dictionary];
-        for (NSHTTPCookie *c in cookies) {
-            NSString *domain = [[c.domain ?: @"" lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
-            if (finalHost.length > 0 && domain.length > 0 &&
-                ([finalHost isEqualToString:domain] || [finalHost hasSuffix:[@"." stringByAppendingString:domain]])) {
-                if (c.name.length > 0 && c.value.length > 0) {
-                    outCookies[c.name] = c.value;
-                }
+    UIViewController *dismissingChild = vc.presentedViewController;
+    BOOL busyDismissing =
+        (dismissingChild != nil && dismissingChild.isBeingDismissed) || vc.isBeingDismissed;
+    BOOL busyPresenting =
+        vc.isBeingPresented || (dismissingChild != nil && dismissingChild.isBeingPresented);
+    if (busyDismissing || busyPresenting) {
+        if (attempt >= 12) {
+            self.pendingPresent = NO;
+            self.pendingPresentCancel = nil;
+            if (gActiveModalSession == self) {
+                gActiveModalSession = nil;
             }
+            finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchUnavailable" });
+            return;
         }
-        [strongSelf finishWithDict:@{
-            @"ok": @YES,
-            @"status": @(status > 0 ? status : 200),
-            @"url": finalUrl ?: @"",
-            @"html": html ?: @"",
-            @"cookies": outCookies,
-            @"oversized": @(oversized),
-        }];
-    }];
-}
-
-- (void)presentInteractiveModal {
-    if (self.modalShown) return;
-    UIViewController *presenter = hg_bf_top_presenter();
-    if (presenter == nil) {
-        [self finishWithErrorKey:@"error.sourceBrowserFetchUnavailable"];
+        id<UIViewControllerTransitionCoordinator> tc =
+            dismissingChild.transitionCoordinator ?: vc.transitionCoordinator;
+        __weak typeof(self) weakSelf = self;
+        if (tc != nil) {
+            [tc animateAlongsideTransition:nil
+                                completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                (void)context;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (strongSelf == nil) {
+                        finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchCancelled" });
+                        return;
+                    }
+                    [strongSelf attemptPresentWithGeneration:gen attempt:attempt + 1 finish:finish];
+                });
+            }];
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(50 * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf == nil) {
+                    finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchCancelled" });
+                    return;
+                }
+                [strongSelf attemptPresentWithGeneration:gen attempt:attempt + 1 finish:finish];
+            });
+        }
         return;
     }
+
+    self.pendingPresent = NO;
+    self.pendingPresentCancel = nil;
     self.modalShown = YES;
-    self.deadlineTime = CACurrentMediaTime() + self.interactiveMaxSecs;
+    gActiveModalSession = self;
+
     HGBrowserFetchModalController *modal = [[HGBrowserFetchModalController alloc] init];
     modal.barTitle = self.barTitle;
     modal.hostedWebView = self.webView;
     modal.modalPresentationStyle = UIModalPresentationFullScreen;
     __weak typeof(self) weakSelf = self;
+    __weak typeof(modal) weakModal = modal;
     modal.onUserClose = ^{
-        [weakSelf finishWithErrorKey:@"error.sourceBrowserFetchCancelled"];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong typeof(weakModal) strongModal = weakModal;
+        if (strongSelf != nil) {
+            [strongSelf handleUserCloseForModal:strongModal];
+        }
     };
     self.modalVC = modal;
-    [presenter presentViewController:modal animated:YES completion:nil];
+    [vc presentViewController:modal animated:YES completion:nil];
+    if (modal.presentingViewController == nil) {
+        modal.onUserClose = nil;
+        modal.hostedWebView = nil;
+        self.modalShown = NO;
+        self.modalVC = nil;
+        if (gActiveModalSession == self) {
+            gActiveModalSession = nil;
+        }
+        [self attachHidden];
+        finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchUnavailable" });
+        return;
+    }
+    finish(@{ @"ok": @YES });
 }
 
-- (void)pollTick {
-    if (!self.active) return;
-    NSTimeInterval now = CACurrentMediaTime();
-    if (now >= self.deadlineTime) {
-        [self finishWithErrorKey:@"error.sourceBrowserFetchTimeout"];
+- (void)showModalWithTitle:(NSString *)title ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb {
+    __block BOOL cbFired = NO;
+    void (^finish)(NSDictionary *) = ^(NSDictionary *dict) {
+        if (cbFired) return;
+        cbFired = YES;
+        hg_bf_invoke_json_cb(cb, ctx, dict);
+    };
+
+    if (self.webView == nil) {
+        finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchUnavailable" });
         return;
     }
-    if (!self.loadFinished && (now - self.startTime) < 1.5) {
+
+    if (title.length > 0) {
+        self.barTitle = title;
+    }
+
+    if (self.modalShown && self.modalVC != nil && !self.modalVC.isBeingDismissed) {
+        [self.modalVC updateBarTitle:self.barTitle];
+        finish(@{ @"ok": @YES });
         return;
     }
-    __weak typeof(self) weakSelf = self;
-    [self.webView evaluateJavaScript:self.snapshotScript completionHandler:^(id result, NSError *error) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf.active) return;
-        if (error != nil || ![result isKindOfClass:[NSString class]]) return;
-        NSData *raw = [(NSString *)result dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *snap = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
-        if (![snap isKindOfClass:[NSDictionary class]]) return;
 
-        BOOL oversized = [snap[@"oversized"] boolValue];
-        NSString *urlStr = [snap[@"url"] isKindOfClass:[NSString class]] ? snap[@"url"] : @"";
-        NSString *title = [snap[@"title"] isKindOfClass:[NSString class]] ? snap[@"title"] : @"";
-        NSString *ready = [snap[@"readyState"] isKindOfClass:[NSString class]] ? snap[@"readyState"] : @"";
-        NSString *html = [snap[@"html"] isKindOfClass:[NSString class]] ? snap[@"html"] : @"";
-        BOOL selectorFound = [snap[@"selectorFound"] boolValue];
+    void (^prevCancel)(void) = self.pendingPresentCancel;
+    self.pendingPresentCancel = nil;
+    if (prevCancel) {
+        prevCancel();
+    }
 
-        if (oversized) {
-            [strongSelf finishWithDict:@{
-                @"ok": @NO,
-                @"status": @(strongSelf.lastStatus > 0 ? strongSelf.lastStatus : 200),
-                @"url": urlStr,
-                @"html": @"",
-                @"cookies": @{},
-                @"oversized": @YES,
-            }];
-            return;
-        }
-        if (urlStr.length == 0 || [urlStr isEqualToString:@"about:blank"]) return;
-        if (![ready isEqualToString:@"complete"] && ![ready isEqualToString:@"interactive"]) return;
+    self.userCancelled = NO;
+    self.presentGen += 1;
+    uint64_t myGen = self.presentGen;
+    self.pendingPresent = YES;
+    self.pendingPresentCancel = ^{
+        finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchCancelled" });
+    };
 
-        if (hg_bf_looks_like_challenge(strongSelf.lastStatus, title, html)) {
-            NSTimeInterval tNow = CACurrentMediaTime();
-            if (strongSelf.challengeFirstSeen == 0) {
-                strongSelf.challengeFirstSeen = tNow;
-            } else if (!strongSelf.modalShown && (tNow - strongSelf.challengeFirstSeen) >= strongSelf.autoSettleGraceSecs) {
-                if (!strongSelf.allowInteractive) {
-                    [strongSelf finishWithErrorKey:@"error.sourceBrowserFetchTimeout"];
+    // Enforce at most ONE active interactive modal globally: claim the active slot now and
+    // dismiss any other active/pending session cleanly before chaining presentation.
+    HGBrowserFetchSession *other = gActiveModalSession;
+    gActiveModalSession = self;
+    if (other != nil && other != self &&
+        (other.modalShown || other.modalVC != nil || other.pendingPresent)) {
+        other.userCancelled = YES;
+        __weak typeof(self) weakSelf = self;
+        [other dismissModalReattach:YES
+                           animated:NO
+                         completion:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf == nil) {
+                    finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchCancelled" });
                     return;
                 }
-                [strongSelf presentInteractiveModal];
-            }
-            return;
-        }
+                [strongSelf attemptPresentWithGeneration:myGen attempt:0 finish:finish];
+            });
+        }];
+        return;
+    }
 
-        if (!selectorFound) return;
+    [self attemptPresentWithGeneration:myGen attempt:0 finish:finish];
+}
 
-        if (strongSelf.waitAfterReadySecs > 0) {
-            NSTimeInterval extra = strongSelf.waitAfterReadySecs;
-            strongSelf.waitAfterReadySecs = 0;
-            [strongSelf.pollTimer invalidate];
-            strongSelf.pollTimer = nil;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(extra * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (!strongSelf.active) return;
-                [strongSelf.webView evaluateJavaScript:strongSelf.snapshotScript completionHandler:^(id r2, NSError *e2) {
-                    if (!strongSelf.active) return;
-                    NSString *fUrl = urlStr;
-                    NSString *fHtml = html;
-                    BOOL fOver = NO;
-                    if (e2 == nil && [r2 isKindOfClass:[NSString class]]) {
-                        NSDictionary *s2 = [NSJSONSerialization JSONObjectWithData:[(NSString *)r2 dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-                        if ([s2 isKindOfClass:[NSDictionary class]]) {
-                            if ([s2[@"url"] isKindOfClass:[NSString class]]) fUrl = s2[@"url"];
-                            if ([s2[@"html"] isKindOfClass:[NSString class]]) fHtml = s2[@"html"];
-                            fOver = [s2[@"oversized"] boolValue];
-                        }
-                    }
-                    [strongSelf collectCookiesAndFinish:fUrl html:fHtml status:strongSelf.lastStatus oversized:fOver];
-                }];
+- (void)navigateToURL:(NSURL *)url
+       allowedOrigins:(NSArray<NSString *> *)origins
+              cookies:(NSDictionary *)cookies
+                title:(NSString *)title
+                  ctx:(void *)ctx
+                   cb:(hghubx_ios_bf_cb)cb {
+    self.generation += 1;
+    uint64_t gen = self.generation;
+    self.userCancelled = NO;
+    self.lastStatus = 0;
+    self.loadError = nil;
+    self.allowedOrigins = origins;
+    self.barTitle = title ?: @"";
+    if (self.modalVC != nil) {
+        [self.modalVC updateBarTitle:self.barTitle];
+    }
+
+    __weak typeof(self) weakSelf = self;
+    void (^beginLoad)(void) = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.webView == nil || strongSelf.generation != gen) {
+            hg_bf_invoke_json_cb(cb, ctx, @{
+                @"nativeUrl": @"",
+                @"status": @0,
+                @"loadSeq": @(strongSelf != nil ? strongSelf.loadSeq : 0),
+                @"loadError": @"error.sourceBrowserFetchCancelled",
             });
             return;
         }
-
-        [strongSelf collectCookiesAndFinish:urlStr html:html status:strongSelf.lastStatus oversized:NO];
-    }];
-}
-
-- (void)startWithConfig:(NSDictionary *)cfg ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb {
-    if (self.active) {
-        [self finishWithErrorKey:@"error.sourceBrowserFetchCancelled"];
-    }
-    NSURL *url = [NSURL URLWithString:cfg[@"url"] ?: @""];
-    NSArray<NSString *> *origins = [cfg[@"allowedOrigins"] isKindOfClass:[NSArray class]] ? cfg[@"allowedOrigins"] : @[];
-    if (url == nil || !hg_bf_url_allowed(url, origins, YES)) {
-        self.active = YES;
-        self.callbackCtx = ctx;
-        self.callbackFn = cb;
-        [self finishWithErrorKey:@"error.sourceBrowserFetchFailed"];
-        return;
-    }
-
-    self.allowedOrigins = origins;
-    self.targetURL = url;
-    self.barTitle = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"";
-    self.snapshotScript = [cfg[@"snapshotScript"] isKindOfClass:[NSString class]] ? cfg[@"snapshotScript"] : @"";
-    self.allowInteractive = [cfg[@"interactive"] boolValue];
-    self.lastStatus = 0;
-    self.loadFinished = NO;
-    self.challengeFirstSeen = 0;
-    self.startTime = CACurrentMediaTime();
-    self.autoSettleGraceSecs = ([cfg[@"autoSettleGraceMs"] doubleValue] ?: 2500.0) / 1000.0;
-    self.interactiveMaxSecs = ([cfg[@"interactiveMaxWaitMs"] doubleValue] ?: 90000.0) / 1000.0;
-    self.waitAfterReadySecs = ([cfg[@"waitMs"] doubleValue] ?: 0.0) / 1000.0;
-    double timeoutSecs = ([cfg[@"timeoutMs"] doubleValue] ?: 15000.0) / 1000.0;
-    self.deadlineTime = self.startTime + timeoutSecs;
-    self.callbackCtx = ctx;
-    self.callbackFn = cb;
-    self.active = YES;
-
-    [self attachHidden];
-
-    NSDictionary *reqCookies = [cfg[@"cookies"] isKindOfClass:[NSDictionary class]] ? cfg[@"cookies"] : @{};
-    void (^beginLoad)(void) = ^{
-        if (!self.active) return;
-        [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
-        __weak typeof(self) weakSelf = self;
-        self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.45 repeats:YES block:^(NSTimer * _Nonnull timer) {
-            (void)timer;
-            [weakSelf pollTick];
+        [strongSelf ensureAttachedHiddenIfNotVisible];
+        [strongSelf.webView loadRequest:[NSURLRequest requestWithURL:url]];
+        NSInteger clampedStatus =
+            (strongSelf.lastStatus >= 0 && strongSelf.lastStatus <= 65535) ? strongSelf.lastStatus : 0;
+        NSMutableDictionary *res = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"nativeUrl": strongSelf.webView.URL.absoluteString ?: @"",
+            @"status": @(clampedStatus),
+            @"loadSeq": @(strongSelf.loadSeq),
         }];
+        if (strongSelf.loadError != nil) {
+            res[@"loadError"] = strongSelf.loadError;
+        }
+        hg_bf_invoke_json_cb(cb, ctx, res);
     };
 
-    if (reqCookies.count > 0 && url.host.length > 0) {
-        WKHTTPCookieStore *store = self.webView.configuration.websiteDataStore.httpCookieStore;
-        dispatch_group_t grp = dispatch_group_create();
-        for (NSString *k in reqCookies) {
-            id v = reqCookies[k];
-            if (![k isKindOfClass:[NSString class]] || ![v isKindOfClass:[NSString class]]) continue;
+    NSString *cookieHost = [[url.host ?: @"" lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    WKHTTPCookieStore *store = self.webView.configuration.websiteDataStore.httpCookieStore;
+    if (cookies.count > 0 && cookieHost.length > 0 && store != nil) {
+        BOOL isHttps = [[url.scheme ?: @"" lowercaseString] isEqualToString:@"https"];
+        NSMutableArray<NSHTTPCookie *> *toSet = [NSMutableArray arrayWithCapacity:cookies.count];
+        for (id rawKey in cookies) {
+            id rawVal = cookies[rawKey];
+            if (![rawKey isKindOfClass:[NSString class]] || ![rawVal isKindOfClass:[NSString class]]) {
+                continue;
+            }
+            NSString *k = (NSString *)rawKey;
+            NSString *v = (NSString *)rawVal;
+            if (k.length == 0) continue;
             NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{
-                NSHTTPCookieDomain: url.host,
+                NSHTTPCookieDomain: cookieHost,
                 NSHTTPCookiePath: @"/",
                 NSHTTPCookieName: k,
                 NSHTTPCookieValue: v,
-                NSHTTPCookieSecure: @"TRUE",
+                NSHTTPCookieSecure: isHttps ? @"TRUE" : @"FALSE",
             }];
             if (cookie != nil) {
-                dispatch_group_enter(grp);
-                [store setCookie:cookie completionHandler:^{ dispatch_group_leave(grp); }];
+                [toSet addObject:cookie];
             }
         }
-        dispatch_group_notify(grp, dispatch_get_main_queue(), beginLoad);
-    } else {
-        beginLoad();
+        if (toSet.count > 0) {
+            dispatch_group_t grp = dispatch_group_create();
+            for (NSHTTPCookie *cookie in toSet) {
+                dispatch_group_enter(grp);
+                [store setCookie:cookie completionHandler:^{
+                    dispatch_group_leave(grp);
+                }];
+            }
+            dispatch_group_notify(grp, dispatch_get_main_queue(), beginLoad);
+            return;
+        }
     }
+
+    beginLoad();
+}
+
+- (void)evalScript:(NSString *)script ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb {
+    if (self.webView == nil) {
+        NSInteger clampedStatus =
+            (self.lastStatus >= 0 && self.lastStatus <= 65535) ? self.lastStatus : 0;
+        hg_bf_invoke_json_cb(cb, ctx, @{
+            @"nativeUrl": @"",
+            @"status": @(clampedStatus),
+            @"value": [NSNull null],
+            @"loadSeq": @(self.loadSeq),
+            @"userCancelled": @(self.userCancelled),
+            @"loadError": self.loadError ?: @"error.sourceBrowserFetchUnavailable",
+        });
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            hg_bf_invoke_json_cb(cb, ctx, @{
+                @"nativeUrl": @"",
+                @"status": @0,
+                @"value": [NSNull null],
+                @"loadSeq": @0,
+                @"userCancelled": @NO,
+                @"loadError": @"error.sourceBrowserFetchCancelled",
+            });
+            return;
+        }
+        id val = (error == nil && [result isKindOfClass:[NSString class]]) ? result : [NSNull null];
+        NSInteger clampedStatus =
+            (strongSelf.lastStatus >= 0 && strongSelf.lastStatus <= 65535) ? strongSelf.lastStatus : 0;
+        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"nativeUrl": strongSelf.webView.URL.absoluteString ?: @"",
+            @"status": @(clampedStatus),
+            @"value": val,
+            @"loadSeq": @(strongSelf.loadSeq),
+            @"userCancelled": @(strongSelf.userCancelled),
+        }];
+        if (strongSelf.loadError != nil) {
+            dict[@"loadError"] = strongSelf.loadError;
+        }
+        hg_bf_invoke_json_cb(cb, ctx, dict);
+    }];
+}
+
+- (void)getCookiesForTargetURL:(NSString *)targetUrlStr ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb {
+    NSURL *parsedTarget = targetUrlStr.length > 0 ? [NSURL URLWithString:targetUrlStr] : nil;
+    if (parsedTarget == nil || parsedTarget.host.length == 0 || self.webView == nil) {
+        hg_bf_invoke_json_cb(cb, ctx, @{});
+        return;
+    }
+
+    NSString *scheme = [parsedTarget.scheme ?: @"" lowercaseString];
+    BOOL isHttps = [scheme isEqualToString:@"https"];
+    NSString *finalHost = [[parsedTarget.host lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    if (finalHost.length == 0) {
+        hg_bf_invoke_json_cb(cb, ctx, @{});
+        return;
+    }
+
+    NSURLComponents *comps = [NSURLComponents componentsWithURL:parsedTarget resolvingAgainstBaseURL:YES];
+    NSString *reqPath = comps.percentEncodedPath;
+    if (reqPath.length == 0) {
+        reqPath = parsedTarget.path.length > 0 ? parsedTarget.path : @"/";
+    }
+
+    WKHTTPCookieStore *cookieStore = self.webView.configuration.websiteDataStore.httpCookieStore;
+    if (cookieStore == nil) {
+        hg_bf_invoke_json_cb(cb, ctx, @{});
+        return;
+    }
+
+    [cookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        NSMutableDictionary<NSString *, NSString *> *outCookies = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSNumber *> *bestRank = [NSMutableDictionary dictionary];
+
+        for (NSHTTPCookie *c in cookies) {
+            if (c.name.length == 0 || c.value.length == 0) continue;
+            if (c.expiresDate != nil && [c.expiresDate timeIntervalSinceNow] <= 0) continue;
+            if (c.isSecure && !isHttps) continue;
+
+            NSString *rawDomain = [c.domain ?: @"" lowercaseString];
+            if (rawDomain.length == 0) continue;
+            BOOL isDomainCookie = [rawDomain hasPrefix:@"."];
+            NSString *bareDomain = [rawDomain
+                stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+            if (bareDomain.length == 0) continue;
+
+            BOOL domainMatches = NO;
+            if (isDomainCookie) {
+                domainMatches = [finalHost isEqualToString:bareDomain] ||
+                    [finalHost hasSuffix:[@"." stringByAppendingString:bareDomain]];
+            } else {
+                domainMatches = [finalHost isEqualToString:bareDomain];
+            }
+            if (!domainMatches) continue;
+            if (!hg_bf_cookie_path_matches(reqPath, c.path)) continue;
+
+            NSUInteger pathLen = c.path.length > 0 ? c.path.length : 1;
+            uint64_t rank = ((uint64_t)pathLen << 20) |
+                ((uint64_t)(isDomainCookie ? 0 : 1) << 19) |
+                ((uint64_t)(bareDomain.length & 0x7FFFF));
+            NSNumber *prev = bestRank[c.name];
+            if (prev == nil || rank > [prev unsignedLongLongValue]) {
+                bestRank[c.name] = @(rank);
+                outCookies[c.name] = c.value;
+            }
+        }
+
+        hg_bf_invoke_json_cb(cb, ctx, outCookies);
+    }];
 }
 
 - (void)wipeAndDestroy {
-    if (self.active) {
-        [self finishWithErrorKey:@"error.sourceBrowserFetchCancelled"];
-    }
-    [self dismissModalIfShown];
-    [self.webView stopLoading];
-    self.webView.navigationDelegate = nil;
-    self.webView.UIDelegate = nil;
-    [self.webView removeFromSuperview];
-    NSSet<NSString *> *types = [WKWebsiteDataStore allWebsiteDataTypes];
-    [self.webView.configuration.websiteDataStore removeDataOfTypes:types
-                                                     modifiedSince:[NSDate distantPast]
-                                                 completionHandler:^{}];
+    self.generation += 1;
+    [self dismissModalReattach:NO animated:NO completion:nil];
+    WKWebView *wv = self.webView;
     self.webView = nil;
+    if (wv != nil) {
+        [wv stopLoading];
+        wv.navigationDelegate = nil;
+        wv.UIDelegate = nil;
+        NSURL *blank = [NSURL URLWithString:@"about:blank"];
+        if (blank != nil) {
+            [wv loadRequest:[NSURLRequest requestWithURL:blank]];
+        }
+        [wv removeFromSuperview];
+        NSSet<NSString *> *types = [WKWebsiteDataStore allWebsiteDataTypes];
+        [wv.configuration.websiteDataStore removeDataOfTypes:types
+                                               modifiedSince:[NSDate distantPast]
+                                           completionHandler:^{}];
+    }
 }
+
+#pragma mark - WKNavigationDelegate
 
 - (void)webView:(WKWebView *)webView
 decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
@@ -578,10 +841,19 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 }
 
 - (void)webView:(WKWebView *)webView
+didStartProvisionalNavigation:(WKNavigation *)navigation {
+    (void)webView;
+    (void)navigation;
+    self.lastStatus = 0;
+    self.loadError = nil;
+}
+
+- (void)webView:(WKWebView *)webView
 decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
 decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     (void)webView;
-    if (navigationResponse.isForMainFrame && [navigationResponse.response isKindOfClass:[NSHTTPURLResponse class]]) {
+    if (navigationResponse.isForMainFrame &&
+        [navigationResponse.response isKindOfClass:[NSHTTPURLResponse class]]) {
         self.lastStatus = ((NSHTTPURLResponse *)navigationResponse.response).statusCode;
     }
     decisionHandler(WKNavigationResponsePolicyAllow);
@@ -590,34 +862,112 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)webView;
     (void)navigation;
-    self.loadFinished = YES;
-    [self pollTick];
+    self.loadSeq += 1;
 }
+
+- (void)webView:(WKWebView *)webView
+didFailProvisionalNavigation:(WKNavigation *)navigation
+      withError:(NSError *)error {
+    (void)webView;
+    (void)navigation;
+    if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) {
+        return;
+    }
+    self.loadError = @"error.sourceBrowserFetchFailed";
+    self.loadSeq += 1;
+}
+
+- (void)webView:(WKWebView *)webView
+didFailNavigation:(WKNavigation *)navigation
+      withError:(NSError *)error {
+    (void)webView;
+    (void)navigation;
+    if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) {
+        return;
+    }
+    self.loadError = @"error.sourceBrowserFetchFailed";
+    self.loadSeq += 1;
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    (void)webView;
+    self.loadError = @"error.sourceBrowserFetchFailed";
+    self.loadSeq += 1;
+}
+
+#pragma mark - WKUIDelegate
 
 - (WKWebView *)webView:(WKWebView *)webView
 createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
    forNavigationAction:(WKNavigationAction *)navigationAction
         windowFeatures:(WKWindowFeatures *)windowFeatures {
+    (void)webView;
     (void)configuration;
+    (void)navigationAction;
     (void)windowFeatures;
-    if (navigationAction.targetFrame == nil &&
-        hg_bf_url_allowed(navigationAction.request.URL, self.allowedOrigins, YES)) {
-        [webView loadRequest:navigationAction.request];
-    }
     return nil;
+}
+
+- (void)webView:(WKWebView *)webView
+runJavaScriptAlertPanelWithMessage:(NSString *)message
+                  initiatedByFrame:(WKFrameInfo *)frame
+                 completionHandler:(void (^)(void))completionHandler {
+    (void)webView;
+    (void)message;
+    (void)frame;
+    completionHandler();
+}
+
+- (void)webView:(WKWebView *)webView
+runJavaScriptConfirmPanelWithMessage:(NSString *)message
+                    initiatedByFrame:(WKFrameInfo *)frame
+                   completionHandler:(void (^)(BOOL result))completionHandler {
+    (void)webView;
+    (void)message;
+    (void)frame;
+    completionHandler(NO);
+}
+
+- (void)webView:(WKWebView *)webView
+runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
+                          defaultText:(NSString *)defaultText
+                     initiatedByFrame:(WKFrameInfo *)frame
+                    completionHandler:(void (^)(NSString *result))completionHandler {
+    (void)webView;
+    (void)prompt;
+    (void)defaultText;
+    (void)frame;
+    completionHandler(nil);
 }
 
 @end
 
-int hghubx_ios_browser_fetch_start(const char *request_json, void *ctx, hghubx_ios_bf_cb cb) {
-    if (request_json == NULL || cb == NULL) return 0;
-    NSString *str = [NSString stringWithUTF8String:request_json];
+#pragma mark - C FFI Primitives
+
+int hghubx_ios_bf_navigate(const char *payload_json, void *ctx, hghubx_ios_bf_cb cb) {
+    if (payload_json == NULL || cb == NULL) return 0;
+    NSString *str = [NSString stringWithUTF8String:payload_json];
     if (str == nil) return 0;
     NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+    if (data == nil) return 0;
     NSDictionary *cfg = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![cfg isKindOfClass:[NSDictionary class]]) return 0;
+
     NSString *sourceId = [cfg[@"sourceId"] isKindOfClass:[NSString class]] ? cfg[@"sourceId"] : @"";
     if (sourceId.length == 0) return 0;
+    NSString *urlStr = [cfg[@"url"] isKindOfClass:[NSString class]] ? cfg[@"url"] : @"";
+    NSURL *url = urlStr.length > 0 ? [NSURL URLWithString:urlStr] : nil;
+    NSArray *rawOrigins = [cfg[@"allowedOrigins"] isKindOfClass:[NSArray class]] ? cfg[@"allowedOrigins"] : @[];
+    NSMutableArray<NSString *> *origins = [NSMutableArray arrayWithCapacity:rawOrigins.count];
+    for (id item in rawOrigins) {
+        if ([item isKindOfClass:[NSString class]]) {
+            [origins addObject:(NSString *)item];
+        }
+    }
+    if (url == nil || !hg_bf_url_allowed(url, origins, YES)) return 0;
+
+    NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"";
+    NSDictionary *reqCookies = [cfg[@"cookies"] isKindOfClass:[NSDictionary class]] ? cfg[@"cookies"] : @{};
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gSessions == nil) gSessions = [NSMutableDictionary dictionary];
@@ -626,34 +976,115 @@ int hghubx_ios_browser_fetch_start(const char *request_json, void *ctx, hghubx_i
             session = [[HGBrowserFetchSession alloc] initWithSourceId:sourceId];
             gSessions[sourceId] = session;
         }
-        [session startWithConfig:cfg ctx:ctx cb:cb];
+        [session navigateToURL:url
+                allowedOrigins:origins
+                       cookies:reqCookies
+                         title:title
+                           ctx:ctx
+                            cb:cb];
     });
     return 1;
 }
 
-void hghubx_ios_browser_fetch_cancel(const char *source_id) {
-    NSString *sid = source_id ? [NSString stringWithUTF8String:source_id] : nil;
+int hghubx_ios_bf_eval(const char *source_id, const char *script_utf8, void *ctx, hghubx_ios_bf_cb cb) {
+    if (source_id == NULL || script_utf8 == NULL || cb == NULL) return 0;
+    NSString *sid = [NSString stringWithUTF8String:source_id];
+    NSString *script = [NSString stringWithUTF8String:script_utf8];
+    if (sid.length == 0 || script.length == 0) return 0;
+
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sid.length > 0) {
-            HGBrowserFetchSession *s = gSessions[sid];
-            [s finishWithErrorKey:@"error.sourceBrowserFetchCancelled"];
+        HGBrowserFetchSession *session = gSessions[sid];
+        if (session == nil || session.webView == nil) {
+            hg_bf_invoke_json_cb(cb, ctx, @{
+                @"nativeUrl": @"",
+                @"status": @0,
+                @"value": [NSNull null],
+                @"loadSeq": @0,
+                @"userCancelled": @NO,
+                @"loadError": @"error.sourceBrowserFetchUnavailable",
+            });
+            return;
         }
+        [session evalScript:script ctx:ctx cb:cb];
     });
+    return 1;
 }
 
-void hghubx_ios_browser_fetch_clear(const char *source_id) {
-    NSString *sid = source_id ? [NSString stringWithUTF8String:source_id] : nil;
+int hghubx_ios_bf_set_visible(
+    const char *source_id,
+    int visible,
+    const char *title_utf8,
+    void *ctx,
+    hghubx_ios_bf_cb cb
+) {
+    if (source_id == NULL || cb == NULL) return 0;
+    NSString *sid = [NSString stringWithUTF8String:source_id];
+    if (sid.length == 0) return 0;
+    NSString *title = (title_utf8 != NULL) ? ([NSString stringWithUTF8String:title_utf8] ?: @"") : @"";
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (visible == 0) {
+            HGBrowserFetchSession *session = gSessions[sid];
+            if (session != nil) {
+                [session dismissModalReattach:YES animated:YES completion:nil];
+            }
+            hg_bf_invoke_json_cb(cb, ctx, @{ @"ok": @YES });
+            return;
+        }
+        HGBrowserFetchSession *session = gSessions[sid];
+        if (session == nil || session.webView == nil) {
+            hg_bf_invoke_json_cb(cb, ctx, @{
+                @"ok": @NO,
+                @"error": @"error.sourceBrowserFetchUnavailable",
+            });
+            return;
+        }
+        [session showModalWithTitle:title ctx:ctx cb:cb];
+    });
+    return 1;
+}
+
+int hghubx_ios_bf_get_cookies(
+    const char *source_id,
+    const char *target_url_utf8,
+    void *ctx,
+    hghubx_ios_bf_cb cb
+) {
+    if (source_id == NULL || target_url_utf8 == NULL || cb == NULL) return 0;
+    NSString *sid = [NSString stringWithUTF8String:source_id];
+    NSString *targetUrlStr = [NSString stringWithUTF8String:target_url_utf8];
+    if (sid.length == 0 || targetUrlStr.length == 0) return 0;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        HGBrowserFetchSession *session = gSessions[sid];
+        if (session == nil || session.webView == nil) {
+            hg_bf_invoke_json_cb(cb, ctx, @{});
+            return;
+        }
+        [session getCookiesForTargetURL:targetUrlStr ctx:ctx cb:cb];
+    });
+    return 1;
+}
+
+void hghubx_ios_bf_clear(const char *source_id) {
+    BOOL clearAll = (source_id == NULL);
+    NSString *sid = clearAll ? nil : [NSString stringWithUTF8String:source_id];
+    if (!clearAll && sid.length == 0) return;
+
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gSessions == nil) return;
-        if (sid.length > 0) {
-            HGBrowserFetchSession *s = gSessions[sid];
-            [s wipeAndDestroy];
-            [gSessions removeObjectForKey:sid];
-        } else {
-            for (HGBrowserFetchSession *s in [gSessions allValues]) {
+        if (clearAll) {
+            NSArray<HGBrowserFetchSession *> *all = [gSessions allValues];
+            [gSessions removeAllObjects];
+            for (HGBrowserFetchSession *s in all) {
                 [s wipeAndDestroy];
             }
-            [gSessions removeAllObjects];
+        } else {
+            HGBrowserFetchSession *s = gSessions[sid];
+            if (s != nil) {
+                [gSessions removeObjectForKey:sid];
+                [s wipeAndDestroy];
+            }
         }
     });
 }
