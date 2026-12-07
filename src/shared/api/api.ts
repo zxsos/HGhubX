@@ -809,9 +809,10 @@ export type BrowserFetchBridgeResult = {
   ok: boolean;
   status: number;
   url: string;
-  html: string;
+  value?: string;
+  loadSeq?: number;
+  userCancelled?: boolean;
   cookies: Record<string, string>;
-  oversized: boolean;
   error?: string;
 };
 
