@@ -173,18 +173,35 @@ function PictureEnhancementProbe() {
     const origPerfNow = performance.now.bind(performance);
     performance.now = () => origPerfNow() + perfOffset;
 
-    const activeIntervals = new Set<number>();
+    const activeIntervals = new Set<string>();
     const origSetInterval = window.setInterval.bind(window);
     const origClearInterval = window.clearInterval.bind(window);
+    const origSetTimeout = window.setTimeout.bind(window);
+    const origClearTimeout = window.clearTimeout.bind(window);
     window.setInterval = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
       const id = origSetInterval(fn, delay, ...args);
-      if (delay === 50) activeIntervals.add(id);
+      if (delay === 50) activeIntervals.add(`i:${id}`);
       return id;
     }) as typeof window.setInterval;
     window.clearInterval = ((id?: number) => {
-      if (id !== undefined) activeIntervals.delete(id);
+      if (id !== undefined) activeIntervals.delete(`i:${id}`);
       return origClearInterval(id);
     }) as typeof window.clearInterval;
+    window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      const isWatchdog = typeof fn === "function" && typeof delay === "number" && delay >= 50 && delay <= 400;
+      if (!isWatchdog) return origSetTimeout(fn, delay, ...args);
+      let id = 0;
+      id = origSetTimeout((...cbArgs: unknown[]) => {
+        activeIntervals.delete(`t:${id}`);
+        (fn as (...a: unknown[]) => void)(...cbArgs);
+      }, delay, ...args);
+      activeIntervals.add(`t:${id}`);
+      return id;
+    }) as typeof window.setTimeout;
+    window.clearTimeout = ((id?: number) => {
+      if (id !== undefined) activeIntervals.delete(`t:${id}`);
+      return origClearTimeout(id);
+    }) as typeof window.clearTimeout;
 
     let docHidden = false;
     Object.defineProperty(document, "hidden", { configurable: true, get: () => docHidden });

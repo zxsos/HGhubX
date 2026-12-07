@@ -79,12 +79,14 @@ export default function AmbientGlow({ videoRef, active }: {
     };
 
     const isPausedByHost = () => document.hidden || isNativePipActive();
+    let pausedByHost = isPausedByHost();
 
     const draw = (force = false) => {
-      if (disposed || isPausedByHost() || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-      if (!force && video.paused && rendered > 0) return;
+      if (disposed) return;
       const now = performance.now();
-      if (!force && now - lastDraw < SAMPLE_INTERVAL_MS) return;
+      if (!force && lastDraw > 0 && now - lastDraw < SAMPLE_INTERVAL_MS) return;
+      if (pausedByHost || isPausedByHost() || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      if (!force && video.paused && rendered > 0) return;
       lastDraw = now;
       try {
         if (useCanvasPreblur) {
@@ -105,22 +107,27 @@ export default function AmbientGlow({ videoRef, active }: {
     const hasRvfc = typeof video.requestVideoFrameCallback === "function";
     const syncFallback = () => {
       if (disposed || hasRvfc) return;
-      if (isPausedByHost() || video.paused || video.ended) {
+      if (pausedByHost || isPausedByHost() || video.paused || video.ended) {
         stopFallback();
       } else if (!fallbackTimer) {
         fallbackTimer = window.setInterval(() => draw(), SAMPLE_INTERVAL_MS);
       }
     };
 
+    const onFrame: VideoFrameCallback = () => {
+      frameHandle = 0;
+      if (disposed || pausedByHost) return;
+      draw();
+      if (!disposed && !pausedByHost) {
+        frameHandle = video.requestVideoFrameCallback!(onFrame);
+      }
+    };
+
     const schedule = () => {
-      if (disposed || isPausedByHost()) return;
+      if (disposed || pausedByHost || isPausedByHost()) return;
       if (hasRvfc) {
         if (frameHandle) return;
-        frameHandle = video.requestVideoFrameCallback!(() => {
-          frameHandle = 0;
-          draw();
-          schedule();
-        });
+        frameHandle = video.requestVideoFrameCallback!(onFrame);
         return;
       }
       syncFallback();
@@ -132,7 +139,8 @@ export default function AmbientGlow({ videoRef, active }: {
       else syncFallback();
     };
     const onVisibility = () => {
-      if (isPausedByHost()) {
+      pausedByHost = isPausedByHost();
+      if (pausedByHost) {
         if (frameHandle && video.cancelVideoFrameCallback) {
           video.cancelVideoFrameCallback(frameHandle);
           frameHandle = 0;

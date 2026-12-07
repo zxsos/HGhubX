@@ -2557,8 +2557,12 @@ pub async fn lan_sync_state(
 }
 
 #[tauri::command]
-pub fn lan_update_local_snapshot(snapshot: LanSyncPayload) -> Result<(), String> {
-    global_runtime().set_local_sync_snapshot(snapshot);
+pub async fn lan_update_local_snapshot(snapshot: LanSyncPayload) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        global_runtime().set_local_sync_snapshot(snapshot);
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e.to_string()))?;
     Ok(())
 }
 
@@ -2583,10 +2587,14 @@ pub fn lan_list_peers() -> Result<Vec<LanPairedPeerSummary>, String> {
 }
 
 #[tauri::command]
-pub fn lan_unpair_peer(pair_id: String) -> Result<(), String> {
-    let rt = global_runtime();
-    let _ = rt.peer_store.remove(&pair_id)?;
-    rt.emit_peers_changed();
+pub async fn lan_unpair_peer(pair_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = global_runtime().peer_store.remove(&pair_id)?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e.to_string()))??;
+    global_runtime().emit_peers_changed();
     Ok(())
 }
 

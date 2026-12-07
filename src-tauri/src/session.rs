@@ -68,12 +68,19 @@ struct SessionDiskV2 {
     legacy: Option<Session>,
 }
 
+struct PersistSnapshot {
+    path: PathBuf,
+    seq: u64,
+    disk: SessionDiskV2,
+}
+
 struct SessionState {
     file: Option<PathBuf>,
     sessions: BTreeMap<String, Session>,
     legacy: Option<Session>,
     revisions: HashMap<String, u64>,
     next_revision: u64,
+    write_seq: u64,
 }
 
 impl SessionState {
@@ -84,6 +91,7 @@ impl SessionState {
             legacy: None,
             revisions: HashMap::new(),
             next_revision: 1,
+            write_seq: 0,
         }
     }
 
@@ -97,10 +105,25 @@ impl SessionState {
         self.revisions.insert(source_id.to_string(), rev);
         rev
     }
+
+    fn prepare_persist(&mut self) -> Option<PersistSnapshot> {
+        let path = self.file.clone()?;
+        self.write_seq = self.write_seq.saturating_add(1);
+        Some(PersistSnapshot {
+            path,
+            seq: self.write_seq,
+            disk: SessionDiskV2 {
+                version: SESSION_SCHEMA_VERSION,
+                sessions: self.sessions.clone(),
+                legacy: self.legacy.clone(),
+            },
+        })
+    }
 }
 
 pub struct SessionStore {
     state: Mutex<SessionState>,
+    persist_lock: Mutex<u64>,
 }
 
 impl Default for SessionStore {
@@ -139,6 +162,7 @@ impl SessionStore {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(SessionState::new()),
+            persist_lock: Mutex::new(0),
         }
     }
 
@@ -254,7 +278,9 @@ impl SessionStore {
                 // Ambiguous (>= 2 installed sources share the same fixed origin): fail closed.
             }
         }
-        Self::persist_locked(&state);
+        let snapshot = state.prepare_persist();
+        drop(state);
+        self.persist_snapshot(snapshot);
     }
 
     pub fn claim_legacy_for_source(&self, source_id: &str, origins: &[String]) -> bool {
@@ -262,29 +288,32 @@ impl SessionStore {
         if sid.is_empty() {
             return false;
         }
-        let mut state = lock(&self.state);
-        if state
-            .sessions
-            .get(sid)
-            .is_some_and(|s| !s.token.is_empty() && !s.origin.is_empty())
-        {
-            return false;
-        }
-        let matches = state.legacy.as_ref().is_some_and(|leg| {
-            !leg.origin.is_empty()
-                && !leg.token.is_empty()
-                && origins_contain(origins, &leg.origin)
-        });
-        if !matches {
-            return false;
-        }
-        let Some(mut leg) = state.legacy.take() else {
-            return false;
+        let snapshot = {
+            let mut state = lock(&self.state);
+            if state
+                .sessions
+                .get(sid)
+                .is_some_and(|s| !s.token.is_empty() && !s.origin.is_empty())
+            {
+                return false;
+            }
+            let matches = state.legacy.as_ref().is_some_and(|leg| {
+                !leg.origin.is_empty()
+                    && !leg.token.is_empty()
+                    && origins_contain(origins, &leg.origin)
+            });
+            if !matches {
+                return false;
+            }
+            let Some(mut leg) = state.legacy.take() else {
+                return false;
+            };
+            leg.source_id = sid.to_string();
+            leg.revision = state.bump_revision(sid);
+            state.sessions.insert(sid.to_string(), leg);
+            state.prepare_persist()
         };
-        leg.source_id = sid.to_string();
-        leg.revision = state.bump_revision(sid);
-        state.sessions.insert(sid.to_string(), leg);
-        Self::persist_locked(&state);
+        self.persist_snapshot(snapshot);
         true
     }
 
@@ -359,25 +388,28 @@ impl SessionStore {
         if source_id.is_empty() || new_origin.is_empty() {
             return false;
         }
-        let mut state = lock(&self.state);
-        let Some(existing) = state.sessions.get(source_id) else {
-            return false;
+        let snapshot = {
+            let mut state = lock(&self.state);
+            let Some(existing) = state.sessions.get(source_id) else {
+                return false;
+            };
+            if existing.token.is_empty() || existing.origin.is_empty() {
+                return false;
+            }
+            if !trusted(&existing.origin) || !trusted(new_origin) {
+                return false;
+            }
+            if existing.origin == new_origin {
+                return true;
+            }
+            let new_rev = state.bump_revision(source_id);
+            if let Some(cur) = state.sessions.get_mut(source_id) {
+                cur.origin = new_origin.to_string();
+                cur.revision = new_rev;
+            }
+            state.prepare_persist()
         };
-        if existing.token.is_empty() || existing.origin.is_empty() {
-            return false;
-        }
-        if !trusted(&existing.origin) || !trusted(new_origin) {
-            return false;
-        }
-        if existing.origin == new_origin {
-            return true;
-        }
-        let new_rev = state.bump_revision(source_id);
-        if let Some(cur) = state.sessions.get_mut(source_id) {
-            cur.origin = new_origin.to_string();
-            cur.revision = new_rev;
-        }
-        Self::persist_locked(&state);
+        self.persist_snapshot(snapshot);
         true
     }
 
@@ -491,22 +523,25 @@ impl SessionStore {
         if source_id.is_empty() || origin.is_empty() || token.is_empty() {
             return false;
         }
-        let mut state = lock(&self.state);
-        if state.revision_of(source_id) != expected_revision {
-            return false;
-        }
-        let rev = state.bump_revision(source_id);
-        state.sessions.insert(
-            source_id.to_string(),
-            Session {
-                origin: origin.to_string(),
-                token,
-                user,
-                source_id: source_id.to_string(),
-                revision: rev,
-            },
-        );
-        Self::persist_locked(&state);
+        let snapshot = {
+            let mut state = lock(&self.state);
+            if state.revision_of(source_id) != expected_revision {
+                return false;
+            }
+            let rev = state.bump_revision(source_id);
+            state.sessions.insert(
+                source_id.to_string(),
+                Session {
+                    origin: origin.to_string(),
+                    token,
+                    user,
+                    source_id: source_id.to_string(),
+                    revision: rev,
+                },
+            );
+            state.prepare_persist()
+        };
+        self.persist_snapshot(snapshot);
         true
     }
 
@@ -534,15 +569,21 @@ impl SessionStore {
         if expected.source_id.is_empty() {
             return false;
         }
-        let mut state = lock(&self.state);
-        let Some(cur) = state.sessions.get_mut(&expected.source_id) else {
-            return false;
+        let snapshot = {
+            let mut state = lock(&self.state);
+            let Some(cur) = state.sessions.get_mut(&expected.source_id) else {
+                return false;
+            };
+            if !Self::same_identity(cur, expected) || user.get("id") != expected.user.get("id") {
+                return false;
+            }
+            if cur.user == user {
+                return true;
+            }
+            cur.user = user;
+            state.prepare_persist()
         };
-        if !Self::same_identity(cur, expected) || user.get("id") != expected.user.get("id") {
-            return false;
-        }
-        cur.user = user;
-        Self::persist_locked(&state);
+        self.persist_snapshot(snapshot);
         true
     }
 
@@ -550,75 +591,94 @@ impl SessionStore {
         if expected.source_id.is_empty() {
             return false;
         }
-        let mut state = lock(&self.state);
-        let matches = state
-            .sessions
-            .get(&expected.source_id)
-            .is_some_and(|cur| Self::same_identity(cur, expected));
-        if !matches {
-            return false;
-        }
-        state.sessions.remove(&expected.source_id);
-        state.bump_revision(&expected.source_id);
-        Self::persist_locked(&state);
+        let snapshot = {
+            let mut state = lock(&self.state);
+            let matches = state
+                .sessions
+                .get(&expected.source_id)
+                .is_some_and(|cur| Self::same_identity(cur, expected));
+            if !matches {
+                return false;
+            }
+            state.sessions.remove(&expected.source_id);
+            state.bump_revision(&expected.source_id);
+            state.prepare_persist()
+        };
+        self.persist_snapshot(snapshot);
         true
     }
 
     #[cfg(test)]
     pub fn set(&self, source_id: &str, origin: &str, token: String, user: serde_json::Value) {
-        let mut state = lock(&self.state);
-        let rev = state.bump_revision(source_id);
-        state.sessions.insert(
-            source_id.to_string(),
-            Session {
-                origin: origin.to_string(),
-                token,
-                user,
-                source_id: source_id.to_string(),
-                revision: rev,
-            },
-        );
-        Self::persist_locked(&state);
+        let snapshot = {
+            let mut state = lock(&self.state);
+            let rev = state.bump_revision(source_id);
+            state.sessions.insert(
+                source_id.to_string(),
+                Session {
+                    origin: origin.to_string(),
+                    token,
+                    user,
+                    source_id: source_id.to_string(),
+                    revision: rev,
+                },
+            );
+            state.prepare_persist()
+        };
+        self.persist_snapshot(snapshot);
     }
 
     pub fn clear_source(&self, source_id: &str) {
         if source_id.is_empty() {
             return;
         }
-        let mut state = lock(&self.state);
-        state.sessions.remove(source_id);
-        state.bump_revision(source_id);
-        Self::persist_locked(&state);
+        let snapshot = {
+            let mut state = lock(&self.state);
+            let removed = state.sessions.remove(source_id).is_some();
+            state.bump_revision(source_id);
+            if removed {
+                state.prepare_persist()
+            } else {
+                None
+            }
+        };
+        self.persist_snapshot(snapshot);
     }
 
     pub fn remove_source(&self, source_id: &str) {
         self.clear_source(source_id);
     }
 
-    fn persist_locked(state: &SessionState) {
-        // Keep state locked through the write so a slower earlier writer cannot persist over a new login.
-        let Some(path) = state.file.as_ref() else {
+    fn persist_snapshot(&self, snapshot: Option<PersistSnapshot>) {
+        let Some(snapshot) = snapshot else {
             return;
         };
-        let disk = SessionDiskV2 {
-            version: SESSION_SCHEMA_VERSION,
-            sessions: state.sessions.clone(),
-            legacy: state.legacy.clone(),
+        // Format JSON outside the state mutex so readers (`token`, `user`, `snapshot`,
+        // `is_current`) are never stalled by serialization or disk `fsync`.
+        let Ok(text) = serde_json::to_string_pretty(&snapshot.disk) else {
+            return;
         };
-        if let Ok(text) = serde_json::to_string_pretty(&disk) {
-            let temp = path.with_extension("json.tmp");
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
+        // Serialize disk writes separately and drop out-of-order stale snapshots so a slower
+        // earlier writer can never overwrite a newer login or logout.
+        let mut last_persisted = lock(&self.persist_lock);
+        if snapshot.seq <= *last_persisted {
+            return;
+        }
+        let temp = snapshot.path.with_extension("json.tmp");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(&temp) {
+            use std::io::Write;
+            if file.write_all(text.as_bytes()).is_ok()
+                && file.sync_all().is_ok()
+                && std::fs::rename(&temp, &snapshot.path).is_ok()
             {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            if let Ok(mut file) = options.open(&temp) {
-                use std::io::Write;
-                if file.write_all(text.as_bytes()).is_ok() && file.sync_all().is_ok() {
-                    let _ = std::fs::rename(&temp, path);
-                }
+                *last_persisted = snapshot.seq;
             }
         }
     }

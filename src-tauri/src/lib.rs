@@ -513,16 +513,19 @@ pub fn run() {
                 .get("Origin")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            if playback_log::enabled() {
-                let resource = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-                    .find(|(key, _)| key == "u")
-                    .map(|(_, value)| playback_log::resource_id(&value));
-                let route = match request.uri().path() { "/hls" => "playlist", "/seg" => "segment_or_key", "/img" => "image", _ => "unknown" };
-                let range = request.headers().get("Range").and_then(|v| v.to_str().ok())
-                    .filter(|v| v.len() <= 100 && v.bytes().all(|b| b.is_ascii_digit() || b"bytes=,- ".contains(&b)));
-                let origin_kind = match request_origin.as_deref() { None => "missing", Some("null") => "null", Some(origin) if allowed_frontend_origin(origin) => "app", _ => "other" };
-                playback_log::record("protocol.request", serde_json::json!({"resource": resource, "route": route, "method": request.method().as_str(), "range": range, "origin_kind": origin_kind}));
-            }
+            let log_req = playback_log::enabled().then(|| {
+                let method = request.method().as_str().to_owned();
+                let raw_range = request
+                    .headers()
+                    .get("Range")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|v| {
+                        v.len() <= 100
+                            && v.bytes().all(|b| b.is_ascii_digit() || b"bytes=,- ".contains(&b))
+                    })
+                    .map(str::to_owned);
+                (method, raw_range)
+            });
             // 部分 Android WebView 在拦截 http://<scheme>.localhost 时给不出 Origin（或给空串），
             // 严格模式下会被误判成外部来源直接 403 —— 这就是「接口通了、m3u8 却立刻 networkError」。
             // 这条通道只通向 media::handle 的 /img /hls /seg，后端仍按严格模式做 SSRF 校验，
@@ -554,6 +557,14 @@ pub fn run() {
             // （Windows/Android 是 http://<scheme>.localhost，macOS/iOS/Linux 是 <scheme>://localhost）。
             // 它同时是 m3u8 分片/key 改写用的前缀，必须与前端 src/shared/api/api.ts 的 LOCAL 一致。
             tauri::async_runtime::spawn(async move {
+                if let Some((method, log_range)) = log_req {
+                    let resource = url::form_urlencoded::parse(query.as_bytes())
+                        .find(|(key, _)| key == "u")
+                        .map(|(_, value)| playback_log::resource_id(&value));
+                    let route = match path.as_str() { "/hls" => "playlist", "/seg" => "segment_or_key", "/img" => "image", _ => "unknown" };
+                    let origin_kind = match request_origin.as_deref() { None => "missing", Some("null") => "null", Some(origin) if allowed_frontend_origin(origin) => "app", _ => "other" };
+                    playback_log::record("protocol.request", serde_json::json!({"resource": resource, "route": route, "method": method, "range": log_range, "origin_kind": origin_kind}));
+                }
                 let mut resp = media::handle(&path, &query, media::LOCAL_ORIGIN, range.as_deref()).await;
                 if let Some(origin) =
                     request_origin.and_then(|s| tauri::http::HeaderValue::from_str(&s).ok())

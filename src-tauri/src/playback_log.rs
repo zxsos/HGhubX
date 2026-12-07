@@ -7,6 +7,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::logging::{
     clear_debug_files, debug_used_bytes, log_file_limits, normalize_log_limit_mb,
@@ -18,6 +19,7 @@ use tauri::Manager;
 // 文件分享/导出通道按文件保留最新尾部保护上限（兼容大上限与无上限模式，防止异常大文件撑爆内存）。
 const MAX_FULL_PLAYBACK_FILE: usize = 32 * 1024 * 1024;
 const MAX_FULL_DEBUG: usize = 8 * 1024 * 1024;
+const RECORD_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static LOG: Lazy<Mutex<Journal>> = Lazy::new(|| Mutex::new(Journal::default()));
@@ -32,6 +34,7 @@ struct Journal {
     writer: Option<BufWriter<File>>,
     writer_path: Option<PathBuf>,
     writer_bytes: u64,
+    last_flush: Instant,
 }
 
 impl Default for Journal {
@@ -46,6 +49,7 @@ impl Default for Journal {
             writer: None,
             writer_path: None,
             writer_bytes: 0,
+            last_flush: Instant::now(),
         }
     }
 }
@@ -271,6 +275,7 @@ impl Journal {
         if let Some(writer) = self.writer.as_mut() {
             let _ = writer.flush();
         }
+        self.last_flush = Instant::now();
     }
 
     fn close_writer(&mut self) {
@@ -330,6 +335,16 @@ impl Journal {
         self.append_inner(event, data, limit, true)
     }
 
+    fn append_buffered(
+        &mut self,
+        event: &str,
+        data: Value,
+        limit: Option<u64>,
+    ) -> Result<(), String> {
+        let flush_now = self.last_flush.elapsed() >= RECORD_FLUSH_INTERVAL;
+        self.append_inner(event, data, limit, flush_now)
+    }
+
     fn append_inner(
         &mut self,
         event: &str,
@@ -368,6 +383,7 @@ impl Journal {
                 writer
                     .flush()
                     .map_err(|_| "error.logWriteFailed".to_string())?;
+                self.last_flush = Instant::now();
             }
         }
         self.writer_bytes = self.writer_bytes.saturating_add(line_len);
@@ -501,7 +517,7 @@ pub fn record(event: &str, data: Value) {
     if let Ok(mut log) = LOG.lock() {
         if log.enabled {
             let limit = log.playback_file_limit();
-            if let Err(e) = log.append(event, data, limit) {
+            if let Err(e) = log.append_buffered(event, data, limit) {
                 log.error = Some(e);
             }
         }
@@ -509,30 +525,46 @@ pub fn record(event: &str, data: Value) {
 }
 
 #[tauri::command]
-pub fn playback_log_status() -> Result<Status, String> {
-    Ok(LOG.lock().map_err(|_| "error.logLockFailed")?.status())
+pub async fn playback_log_status() -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(LOG.lock().map_err(|_| "error.logLockFailed")?.status())
+    })
+    .await
+    .map_err(|_| "error.logLockFailed".to_string())?
 }
 
 #[tauri::command]
-pub fn playback_log_set(enabled: bool) -> Result<Status, String> {
-    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
-    let result = log.set(enabled);
-    ENABLED.store(log.enabled, Ordering::Relaxed);
-    result?;
-    Ok(log.status())
+pub async fn playback_log_set(enabled: bool) -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
+        let result = log.set(enabled);
+        ENABLED.store(log.enabled, Ordering::Relaxed);
+        result?;
+        Ok(log.status())
+    })
+    .await
+    .map_err(|_| "error.logLockFailed".to_string())?
 }
 
 #[tauri::command]
-pub fn playback_log_set_limit(limit_mb: u64) -> Result<Status, String> {
-    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
-    log.set_limit_mb(limit_mb)?;
-    Ok(log.status())
+pub async fn playback_log_set_limit(limit_mb: u64) -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
+        log.set_limit_mb(limit_mb)?;
+        Ok(log.status())
+    })
+    .await
+    .map_err(|_| "error.logLockFailed".to_string())?
 }
 
 #[tauri::command]
-pub fn playback_log_clear() -> Result<ClearReport, String> {
-    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
-    log.clear_logs()
+pub async fn playback_log_clear() -> Result<ClearReport, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
+        log.clear_logs()
+    })
+    .await
+    .map_err(|_| "error.logLockFailed".to_string())?
 }
 
 pub fn flush() {
@@ -542,33 +574,37 @@ pub fn flush() {
 }
 
 #[tauri::command]
-pub fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
+pub async fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
     if !enabled() {
         return Ok(());
     }
     if entries.len() > 128 {
         return Err("error.logBatchTooLarge".into());
     }
-    let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
-    if !log.enabled {
-        return Ok(());
-    }
-    let limit = log.playback_file_limit();
-    for entry in entries {
-        if entry.event.len() > 80
-            || !entry
-                .event
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            || entry.data.to_string().len() > 8192
-        {
-            log.flush_writer();
-            return Err("error.logEntryInvalid".into());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
+        if !log.enabled {
+            return Ok(());
         }
-        log.append_inner(&format!("web.{}", entry.event), entry.data, limit, false)?;
-    }
-    log.flush_writer();
-    Ok(())
+        let limit = log.playback_file_limit();
+        for entry in entries {
+            if entry.event.len() > 80
+                || !entry
+                    .event
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                || entry.data.to_string().len() > 8192
+            {
+                log.flush_writer();
+                return Err("error.logEntryInvalid".into());
+            }
+            log.append_inner(&format!("web.{}", entry.event), entry.data, limit, false)?;
+        }
+        log.flush_writer();
+        Ok(())
+    })
+    .await
+    .map_err(|_| "error.logLockFailed".to_string())?
 }
 
 #[tauri::command]
@@ -577,15 +613,15 @@ pub async fn playback_log_export_full(
     reveal: Option<bool>,
     title: Option<String>,
 ) -> Result<FullExport, String> {
-    let dir = {
-        let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
-        log.flush_writer();
-        log.dir.clone().ok_or("error.logDirUninitialized")?
-    };
     let filename = export_filename();
     let app_io = app.clone();
     let filename_io = filename.clone();
-    let (content, line_count, truncated, saved) = tokio::task::spawn_blocking(move || {
+    let (content, line_count, truncated, saved) = tauri::async_runtime::spawn_blocking(move || {
+        let dir = {
+            let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
+            log.flush_writer();
+            log.dir.clone().ok_or("error.logDirUninitialized")?
+        };
         let (content, line_count, truncated) = export_full(&dir)?;
         let saved = write_export_file(&app_io, &dir, &filename_io, &content);
         Ok::<_, String>((content, line_count, truncated, saved))
@@ -620,10 +656,23 @@ pub async fn playback_log_export_full(
     } else {
         (false, None, None)
     };
+    let ipc_content = if reveal.unwrap_or(false)
+        && (native_opened || native_outcome.as_deref() == Some("cancelled"))
+        && !content.is_empty()
+    {
+        // Native reveal/share already handled the exported file on disk; return only the compact
+        // env header line so the frontend's non-empty check succeeds without echoing up to ~80 MiB.
+        match content.find('\n') {
+            Some(pos) => content[..=pos].to_string(),
+            None => content.chars().take(256).collect(),
+        }
+    } else {
+        content
+    };
     Ok(FullExport {
         filename,
         path: saved.map(|p| p.to_string_lossy().into_owned()),
-        content,
+        content: ipc_content,
         bytes,
         line_count,
         truncated,
@@ -1080,8 +1129,8 @@ mod tests {
         assert_eq!(error_kind("HTTP 403 Forbidden"), "http_error");
     }
 
-    #[test]
-    fn commands_stop_writes_when_disabled_and_read_retained_logs() {
+    #[tokio::test]
+    async fn commands_stop_writes_when_disabled_and_read_retained_logs() {
         let dir = std::env::temp_dir().join(format!(
             "hghubx-playback-commands-{}-{}",
             std::process::id(),
@@ -1089,21 +1138,23 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         bind(&dir);
-        assert!(!playback_log_status().unwrap().enabled);
+        assert!(!playback_log_status().await.unwrap().enabled);
         record("test.off", json!({"n": 1}));
         assert!(!dir.join("playback.log").exists());
-        playback_log_set(true).unwrap();
+        playback_log_set(true).await.unwrap();
         playback_log_write(vec![Entry {
             event: "seek.request".into(),
             data: json!({"player": "p1", "seek": 1, "target": 30}),
         }])
+        .await
         .unwrap();
-        playback_log_set(false).unwrap();
+        playback_log_set(false).await.unwrap();
         let size = fs::metadata(dir.join("playback.log")).unwrap().len();
         playback_log_write(vec![Entry {
             event: "seek.request".into(),
             data: json!({"seek": 2}),
         }])
+        .await
         .unwrap();
         record("test.off", json!({"n": 2}));
         assert_eq!(fs::metadata(dir.join("playback.log")).unwrap().len(), size);

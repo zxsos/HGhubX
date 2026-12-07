@@ -687,10 +687,14 @@ pub async fn tv_peer_start(
 }
 
 #[tauri::command]
-pub fn tv_peer_update_snapshot(snapshot: TvSyncData) -> Result<(), String> {
-    let rt = global_runtime();
-    let clean = sanitize_legacy_sync_data(snapshot, &rt.source_store);
-    rt.set_legacy_tv_snapshot(clean);
+pub async fn tv_peer_update_snapshot(snapshot: TvSyncData) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let rt = global_runtime();
+        let clean = sanitize_legacy_sync_data(snapshot, &rt.source_store);
+        rt.set_legacy_tv_snapshot(clean);
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e.to_string()))?;
     Ok(())
 }
 
@@ -823,8 +827,10 @@ pub fn tv_peer_list() -> Vec<PairedPeerSummary> {
 }
 
 #[tauri::command]
-pub fn tv_peer_remove(pair_id: String) -> Result<Vec<PairedPeerSummary>, String> {
-    peer_store_arc().remove(&pair_id)
+pub async fn tv_peer_remove(pair_id: String) -> Result<Vec<PairedPeerSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || peer_store_arc().remove(&pair_id))
+        .await
+        .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e.to_string()))?
 }
 
 fn validate_lan_push_target(raw: &str) -> Result<(Ipv4Addr, u16, String), String> {

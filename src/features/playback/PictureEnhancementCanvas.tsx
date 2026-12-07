@@ -226,6 +226,13 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     let listenersAttached = false;
     let unsubNativePip: (() => void) | null = null;
     let resizeObserver: ResizeObserver | null = null;
+    // Continuous per-frame `dataset.frames` DOM mutations are only needed in dev/test harnesses;
+    // production writes `dataset.frames = "1"` once on entering enhanced mode.
+    const trackFrameCounter = import.meta.env.DEV
+      || (typeof window !== "undefined" && (
+        new URLSearchParams(window.location.search).has("picture-enhancement-test")
+        || "__HG_DEBUG_FRAMES__" in window
+      ));
     let pendingAt: number | null = null;
     let enhanced = false;
     let frames = 0;
@@ -272,7 +279,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
           : Math.min(displayWidth / w, displayHeight / h);
         displayPhysicalScale = ratio * dpr;
       }
-      const scale = Math.min(1.5, Math.max(1, displayPhysicalScale), budgetScale);
+      const scale = Math.min(1.5, displayPhysicalScale, budgetScale);
       return {
         width: Math.max(1, Math.round(w * scale)),
         height: Math.max(1, Math.round(h * scale)),
@@ -298,7 +305,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         callback = undefined;
       }
       if (timer) {
-        window.clearInterval(timer);
+        window.clearTimeout(timer);
         timer = 0;
       }
     };
@@ -309,7 +316,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         completed += 1;
         if (enhanced) {
           frames += 1;
-          canvas.dataset.frames = String(frames);
+          if (trackFrameCounter) canvas.dataset.frames = String(frames);
         }
       }
       pendingAt = null;
@@ -422,7 +429,9 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         canvas.style.display = "block";
         canvas.dataset.pictureEnhancement = "enhanced";
         frames += 1;
-        canvas.dataset.frames = String(frames);
+        if (trackFrameCounter || !canvas.dataset.frames) {
+          canvas.dataset.frames = String(frames);
+        }
       } catch {
         bypass("graphics-error");
       }
@@ -444,9 +453,11 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       callback = video.requestVideoFrameCallback(drawFrame);
       const now = performance.now();
       if (!settlePending()) {
+        if (!timer) armWatchdog();
         if (!warming && ++late >= 3) bypass("missed-frame-budget");
         return;
       }
+      armWatchdog();
       if (frame.mediaTime <= previousMediaTime) return;
       previousMediaTime = frame.mediaTime;
       const rate = Math.max(0.25, video.playbackRate || 1);
@@ -548,7 +559,23 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     const drawFrame = (_: number, frame: VideoFrameCallbackMetadata) => {
       try { render(frame); } catch { bypass("graphics-error"); }
     };
+    const computeWatchdogDelayMs = (forStallFollowup = false): number => {
+      if (forStallFollowup) return 50;
+      const rate = Math.max(0.25, video.playbackRate || 1);
+      const effectiveFrameMs = frameMs || (1000 / 30 / rate);
+      const limit = warming ? WARM_UP_LIMIT_MS : Math.max(90, 3 * effectiveFrameMs);
+      return Math.max(55, Math.min(Math.round(limit * 0.8), Math.max(70, Math.round(effectiveFrameMs * 1.05))));
+    };
+    const armWatchdog = (forStallFollowup = false) => {
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = 0;
+      }
+      if (!canRun()) return;
+      timer = window.setTimeout(watchdogTick, computeWatchdogDelayMs(forStallFollowup));
+    };
     const watchdogTick = () => {
+      timer = 0;
       if (!canRun()) {
         stopTimers();
         suspendPending();
@@ -572,11 +599,18 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
       if (pendingAt !== null && now - (suspended ? resumedAt : pendingAt) > limit) {
         staleTicks = 0;
         bypass("missing-frame-completion");
+        return;
       } else if (enhanced && lastSubmissionTime > 0 && now - lastSubmissionTime > staleLimit &&
                  video.currentTime - lastSubmissionVideoTime > staleLimit * Math.max(1, rate) / 1000) {
-        if (++staleTicks >= 2) bypass("stale-frame-output");
+        if (++staleTicks >= 2) {
+          bypass("stale-frame-output");
+          return;
+        }
       } else {
         staleTicks = 0;
+      }
+      if (!stopped && canRun()) {
+        armWatchdog(true);
       }
     };
     const syncTimers = () => {
@@ -593,7 +627,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         lastSubmissionVideoTime = video.currentTime;
         staleTicks = 0;
       }
-      if (!timer) timer = window.setInterval(watchdogTick, 50);
+      if (!timer) armWatchdog();
       if (callback === undefined) callback = video.requestVideoFrameCallback(drawFrame);
     };
     const onEmptied = () => {
