@@ -5,7 +5,7 @@ use super::manifest::SourcePackage;
 use super::store::SourceStore;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
-use dom_query::Document;
+use dom_query::{Document, NodeId, NodeRef};
 use once_cell::sync::Lazy;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
@@ -17,8 +17,21 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+struct CancelOnDrop {
+    flag: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.flag.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
 
 const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STACK_BYTES: usize = 512 * 1024;
@@ -716,7 +729,7 @@ fn fast_html_hash(bytes: &[u8]) -> (u64, u64) {
 }
 
 struct HtmlDocCache {
-    entries: Vec<((u64, u64), usize, Document)>,
+    entries: Vec<((u64, u64), usize, Rc<Document>)>,
     total_bytes: usize,
 }
 
@@ -728,7 +741,7 @@ impl HtmlDocCache {
         }
     }
 
-    fn get_or_parse(&mut self, html: &str) -> &Document {
+    fn get_or_parse(&mut self, html: &str) -> Rc<Document> {
         let hash = fast_html_hash(html.as_bytes());
         let bytes = html.len();
         if let Some(idx) = self
@@ -738,7 +751,7 @@ impl HtmlDocCache {
         {
             let entry = self.entries.remove(idx);
             self.entries.push(entry);
-            return &self.entries[self.entries.len() - 1].2;
+            return Rc::clone(&self.entries[self.entries.len() - 1].2);
         }
         while !self.entries.is_empty()
             && (self.entries.len() >= MAX_CACHED_HTML_DOCS
@@ -747,10 +760,10 @@ impl HtmlDocCache {
             let (_, evicted_bytes, _) = self.entries.remove(0);
             self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
         }
-        let doc = Document::from(html);
+        let doc = Rc::new(Document::from(html));
         self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.push((hash, bytes, doc));
-        &self.entries[self.entries.len() - 1].2
+        self.entries.push((hash, bytes, Rc::clone(&doc)));
+        doc
     }
 }
 
@@ -772,23 +785,50 @@ fn run_html_query_js<'js>(
     if selector.trim().is_empty() || selector.len() > 256 {
         return host_error_obj(ctx, "SRC_RUNTIME: invalid CSS selector".into());
     }
-    let mut cache_guard = cache.borrow_mut();
-    let doc = cache_guard.get_or_parse(html);
+    let doc = cache.borrow_mut().get_or_parse(html);
     let arr = Array::new(ctx.clone())?;
+    let mut lazy_indices: Vec<usize> = Vec::new();
+    let mut lazy_node_ids: Vec<NodeId> = Vec::new();
     for (idx, node) in doc.select(selector).iter().take(MAX_HTML_RESULTS).enumerate() {
         let item = Object::new(ctx.clone())?;
         let attrs = Object::new(ctx.clone())?;
+        let mut lazy_id = None;
         if let Some(el) = node.nodes().first() {
             for attr in el.attrs() {
                 attrs.set(&*attr.name.local, &*attr.value)?;
             }
+            if el.children_it(false).next().is_some() {
+                lazy_id = Some(el.id);
+            }
         }
         item.set("text", &*node.text())?;
-        item.set("html", &*node.inner_html())?;
+        item.set("html", "")?;
         item.set("attrs", attrs)?;
+        if let Some(node_id) = lazy_id {
+            lazy_indices.push(idx);
+            lazy_node_ids.push(node_id);
+        }
         arr.set(idx, item)?;
     }
-    Ok(arr.into_value())
+    if lazy_node_ids.is_empty() {
+        return Ok(arr.into_value());
+    }
+    let indices_arr = Array::new(ctx.clone())?;
+    for (slot, item_idx) in lazy_indices.into_iter().enumerate() {
+        indices_arr.set(slot, item_idx as u32)?;
+    }
+    let doc_for_reader = Rc::clone(&doc);
+    let read_html = Function::new(ctx.clone(), move |slot: usize| -> String {
+        lazy_node_ids
+            .get(slot)
+            .map(|&id| NodeRef::new(id, &doc_for_reader.tree).inner_html().to_string())
+            .unwrap_or_default()
+    })?;
+    let wrapper = Object::new(ctx.clone())?;
+    wrapper.set("__lazyHtmlItems", arr)?;
+    wrapper.set("__lazyHtmlIndices", indices_arr)?;
+    wrapper.set("__lazyHtmlRead", read_html)?;
+    Ok(wrapper.into_value())
 }
 
 fn make_fetch_fn<'js>(
@@ -797,10 +837,15 @@ fn make_fetch_fn<'js>(
     cookie_origins: Rc<Vec<String>>,
     fetch_handle: tokio::runtime::Handle,
     deadline: Instant,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
 ) -> rquickjs::Result<Function<'js>> {
     Function::new(
         ctx,
         move |ctx: Ctx<'js>, req_json: String| -> rquickjs::Result<rquickjs::Value<'js>> {
+            if cancel_flag.load(Ordering::Acquire) {
+                return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
+            }
             let parsed: Value = match serde_json::from_str(&req_json) {
                 Ok(v) => v,
                 Err(e) => return host_error_obj(&ctx, format!("SRC_RUNTIME: invalid fetch options: {e}")),
@@ -830,7 +875,7 @@ fn make_fetch_fn<'js>(
                 Err(e) => return host_error_obj(&ctx, e),
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            if remaining.is_zero() || cancel_flag.load(Ordering::Acquire) {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
             let req_timeout_secs = (timeout_ms / 1000).clamp(2, 20).min(remaining.as_secs().max(1));
@@ -850,9 +895,19 @@ fn make_fetch_fn<'js>(
                 as_base64,
             );
             let result = fetch_handle.block_on(async {
-                match tokio::time::timeout(remaining, request).await {
-                    Ok(res) => res,
-                    Err(_) => Err("NET_TIMEOUT".to_string()),
+                let notified = cancel_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if cancel_flag.load(Ordering::Acquire) {
+                    return Err("NET_TIMEOUT".to_string());
+                }
+                tokio::select! {
+                    biased;
+                    _ = &mut notified => Err("NET_TIMEOUT".to_string()),
+                    res = tokio::time::timeout(remaining, request) => match res {
+                        Ok(r) => r,
+                        Err(_) => Err("NET_TIMEOUT".to_string()),
+                    }
                 }
             });
             match result {
@@ -1135,6 +1190,40 @@ fn run_crypto_op(vault: &RefCell<CryptoVault>, req: &Value) -> Result<Value, Str
 const HOST_SHIM_JS: &str = r#"
 (function() {
   const raw = globalThis.__HOST_BRIDGE__;
+  const defineProp = Object.defineProperty;
+  const htmlRefs = new WeakMap();
+  const wmGet = WeakMap.prototype.get;
+  const wmSet = WeakMap.prototype.set;
+  const wmDelete = WeakMap.prototype.delete;
+  function readLazyHtml() {
+    const ref = wmGet.call(htmlRefs, this);
+    const val = ref ? ref[0](ref[1]) : "";
+    try {
+      defineProp(this, "html", {
+        value: val,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      wmDelete.call(htmlRefs, this);
+    } catch (_) {}
+    return val;
+  }
+  function writeLazyHtml(v) {
+    wmDelete.call(htmlRefs, this);
+    defineProp(this, "html", {
+      value: v,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  const LAZY_HTML_DESC = {
+    get: readLazyHtml,
+    set: writeLazyHtml,
+    enumerable: true,
+    configurable: true,
+  };
   function unwrapObj(res) {
     if (res && !Array.isArray(res) && res.__hostError) {
       const err = new Error(String(res.__hostError));
@@ -1153,7 +1242,19 @@ const HOST_SHIM_JS: &str = r#"
       return unwrapObj(raw.fetch(JSON.stringify(req || {})));
     },
     htmlQuery(html, selector) {
-      return unwrapObj(raw.htmlQuery(String(html ?? ""), String(selector ?? "")));
+      const res = unwrapObj(raw.htmlQuery(String(html ?? ""), String(selector ?? "")));
+      if (res && !Array.isArray(res) && res.__lazyHtmlItems) {
+        const items = res.__lazyHtmlItems;
+        const indices = res.__lazyHtmlIndices;
+        const reader = res.__lazyHtmlRead;
+        for (let i = 0; i < indices.length; i++) {
+          const item = items[indices[i]];
+          wmSet.call(htmlRefs, item, [reader, i]);
+          defineProp(item, "html", LAZY_HTML_DESC);
+        }
+        return items;
+      }
+      return res;
     },
     crypto: Object.freeze({
       sha256Hex(text) { return unwrap(raw.crypto(JSON.stringify({ op: "sha256Hex", text: String(text ?? "") }))).hex; },
@@ -1396,13 +1497,26 @@ async fn invoke_source_in_scope(
         .map_err(|_| "SRC_TIMEOUT".to_string())?
         .map_err(|_| "SRC_RUNTIME: sandbox semaphore closed".to_string())?;
 
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_notify = Arc::new(tokio::sync::Notify::new());
+    let _cancel_guard = CancelOnDrop {
+        flag: Arc::clone(&cancel_flag),
+        notify: Arc::clone(&cancel_notify),
+    };
+
     tokio::task::spawn_blocking(move || {
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err("SRC_TIMEOUT".to_string());
+        }
         let rt = Runtime::new()
             .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS runtime: {e}"))?;
         rt.set_memory_limit(MAX_MEMORY_BYTES);
         rt.set_max_stack_size(MAX_STACK_BYTES);
         let deadline = Instant::now() + Duration::from_secs(timeout);
-        rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+        let cancel_int = Arc::clone(&cancel_flag);
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            cancel_int.load(Ordering::Acquire) || Instant::now() >= deadline
+        })));
 
         let ctx = Context::full(&rt)
             .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS context: {e}"))?;
@@ -1496,6 +1610,8 @@ async fn invoke_source_in_scope(
                 Rc::clone(&cookie_rc),
                 handle.clone(),
                 deadline,
+                Arc::clone(&cancel_flag),
+                Arc::clone(&cancel_notify),
             )
             .map_err(|e| format!("SRC_RUNTIME: failed to create host.fetch: {e}"))?;
             bridge
@@ -1642,7 +1758,7 @@ async fn invoke_source_in_scope(
             Some(json_str) => json_str,
             None => {
                 loop {
-                    if Instant::now() >= deadline {
+                    if cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
                         return Err("SRC_TIMEOUT".to_string());
                     }
                     match rt.execute_pending_job() {
@@ -1661,7 +1777,7 @@ async fn invoke_source_in_scope(
                     match ctx.globals().get::<_, Option<String>>("__CALL_RESULT__") {
                         Ok(Some(json_str)) => Ok(json_str),
                         Ok(None) => {
-                            if Instant::now() >= deadline {
+                            if cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
                                 Err("SRC_TIMEOUT".to_string())
                             } else {
                                 Err("SRC_RUNTIME: async method returned an unresolved Promise"
@@ -1692,7 +1808,9 @@ async fn invoke_source_in_scope(
             return Err(format!("SRC_RUNTIME: {app_err}"));
         }
         if let Some(source_err) = parsed.get("__sourceError").and_then(Value::as_str) {
-            if source_err.contains("interrupted") && Instant::now() >= deadline {
+            if source_err.contains("interrupted")
+                && (cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline)
+            {
                 return Err("SRC_TIMEOUT".to_string());
             }
             if source_err.starts_with("SRC_PARSE")

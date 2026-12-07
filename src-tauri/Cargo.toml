@@ -129,3 +129,26 @@ codegen-units = 1
 lto = true
 opt-level = "z"
 strip = true
+
+# Keep global opt-level = "z" for small installers, while compiling CPU-bound script,
+# HTML/JSON parsing, compression, and AES cover decryption crates at opt-level = 3.
+[profile.release.package.rquickjs-sys]
+opt-level = 3
+
+[profile.release.package.dom_query]
+opt-level = 3
+
+[profile.release.package.html5ever]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3

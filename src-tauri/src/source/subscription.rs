@@ -8,13 +8,14 @@ use super::manifest::{
     is_safe_id, validate_package, CatalogCapabilities, CatalogChannel, DetailCapabilities,
     PlaybackCapabilities, SourceCapabilities, SourceCatalogConfig, SourceManifest, SourceNetwork,
     SourcePackage, SourceRuntime, CURRENT_SCHEMA_VERSION, MAX_IMPORT_PAYLOAD_BYTES,
-    MAX_PACKAGE_JSON_BYTES, SUPPORTED_API_VERSION,
+    SUPPORTED_API_VERSION,
 };
 use super::runtime::host_http_request;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use url::Url;
@@ -22,7 +23,19 @@ use url::Url;
 pub const MAX_SUBSCRIPTION_ITEMS: usize = 200;
 const MAX_PROBED_CHANNELS: usize = 24;
 const MAX_PROBE_BYTES: usize = 256 * 1024;
+const MAX_BASE58_DECODED_BYTES: usize = 512 * 1024;
+const MAX_BASE58_INPUT_BYTES: usize = 768 * 1024;
+const MAX_BASE64_INPUT_BYTES: usize = MAX_IMPORT_PAYLOAD_BYTES.div_ceil(3) * 4;
 const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE58_DECODE_TABLE: [u8; 128] = {
+    let mut table = [255u8; 128];
+    let mut i = 0;
+    while i < BASE58_ALPHABET.len() {
+        table[BASE58_ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -73,38 +86,163 @@ fn sha256_short_hex(text: &str) -> String {
     out
 }
 
-pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
-    const CHUNK_DIGITS: usize = 10;
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err(crate::i18n_err::key("error.subscriptionBase58Empty"));
+fn trim_limbs(limbs: &[u64]) -> &[u64] {
+    let mut len = limbs.len();
+    while len > 0 && limbs[len - 1] == 0 {
+        len -= 1;
     }
-    if trimmed.len() > MAX_PACKAGE_JSON_BYTES * 2 {
-        return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
+    &limbs[..len]
+}
+
+fn trim_limbs_vec(limbs: &mut Vec<u64>) {
+    while limbs.last() == Some(&0) {
+        limbs.pop();
     }
-    let mut table = [255u8; 128];
-    for (idx, &ch) in BASE58_ALPHABET.iter().enumerate() {
-        table[ch as usize] = idx as u8;
+}
+
+fn limbs_add(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let len = a.len().max(b.len());
+    let mut out = Vec::with_capacity(len + 1);
+    let mut carry = 0u128;
+    for i in 0..len {
+        let sum = (*a.get(i).unwrap_or(&0) as u128) + (*b.get(i).unwrap_or(&0) as u128) + carry;
+        out.push(sum as u64);
+        carry = sum >> 64;
     }
-    let mut leading_zeros = 0usize;
-    for b in trimmed.bytes() {
-        if b == b'1' {
-            leading_zeros += 1;
-        } else {
+    if carry > 0 {
+        out.push(carry as u64);
+    }
+    out
+}
+
+fn limbs_add_at(dst: &mut Vec<u64>, src: &[u64], offset: usize) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.len() < offset + src.len() {
+        dst.resize(offset + src.len(), 0);
+    }
+    let mut carry = 0u128;
+    for (i, &val) in src.iter().enumerate() {
+        let sum = (dst[offset + i] as u128) + (val as u128) + carry;
+        dst[offset + i] = sum as u64;
+        carry = sum >> 64;
+    }
+    let mut idx = offset + src.len();
+    while carry > 0 {
+        if idx == dst.len() {
+            dst.push(carry as u64);
             break;
         }
+        let sum = (dst[idx] as u128) + carry;
+        dst[idx] = sum as u64;
+        carry = sum >> 64;
+        idx += 1;
     }
-    if leading_zeros > MAX_PACKAGE_JSON_BYTES {
-        return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
+}
+
+fn limbs_sub_assign(dst: &mut Vec<u64>, src: &[u64]) {
+    let mut borrow = 0u128;
+    for (i, &val) in src.iter().enumerate() {
+        let cur = dst[i] as u128;
+        let sub = (val as u128) + borrow;
+        if cur >= sub {
+            dst[i] = (cur - sub) as u64;
+            borrow = 0;
+        } else {
+            dst[i] = ((1u128 << 64) + cur - sub) as u64;
+            borrow = 1;
+        }
     }
-    // Fold up to 10 Base58 digits per pass into little-endian base-2^64 limbs (58^10 < 2^59,
-    // so limb * mult + carry < 2^123 < u128::MAX) to avoid O(N²) front-insertions.
-    let mut limbs: Vec<u64> = Vec::with_capacity(trimmed.len() / 10 + 1);
-    let mut chunk_val = 0u128;
-    let mut chunk_mult = 1u128;
-    let mut chunk_len = 0usize;
-    let flush_chunk = |limbs: &mut Vec<u64>, mult: u128, add: u128| -> Result<(), String> {
-        let mut carry = add;
+    let mut idx = src.len();
+    while borrow > 0 && idx < dst.len() {
+        if dst[idx] > 0 {
+            dst[idx] -= 1;
+            borrow = 0;
+        } else {
+            dst[idx] = u64::MAX;
+            idx += 1;
+        }
+    }
+    trim_limbs_vec(dst);
+}
+
+fn limbs_mul_schoolbook(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut out = vec![0u64; a.len() + b.len()];
+    for (i, &av) in a.iter().enumerate() {
+        if av == 0 {
+            continue;
+        }
+        let mut carry = 0u128;
+        for (j, &bv) in b.iter().enumerate() {
+            let acc = (out[i + j] as u128) + (av as u128) * (bv as u128) + carry;
+            out[i + j] = acc as u64;
+            carry = acc >> 64;
+        }
+        out[i + b.len()] = carry as u64;
+    }
+    trim_limbs_vec(&mut out);
+    out
+}
+
+fn limbs_mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let a = trim_limbs(a);
+    let b = trim_limbs(b);
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    if a.len().min(b.len()) <= 32 {
+        return limbs_mul_schoolbook(a, b);
+    }
+    let m = a.len().max(b.len()) / 2;
+    let (a_lo, a_hi) = if a.len() > m {
+        (trim_limbs(&a[..m]), trim_limbs(&a[m..]))
+    } else {
+        (a, &[][..])
+    };
+    let (b_lo, b_hi) = if b.len() > m {
+        (trim_limbs(&b[..m]), trim_limbs(&b[m..]))
+    } else {
+        (b, &[][..])
+    };
+    let mut out = vec![0u64; a.len() + b.len()];
+    if a_hi.is_empty() {
+        let lo = limbs_mul(a_lo, b_lo);
+        let hi = limbs_mul(a_lo, b_hi);
+        limbs_add_at(&mut out, &lo, 0);
+        limbs_add_at(&mut out, &hi, m);
+    } else if b_hi.is_empty() {
+        let lo = limbs_mul(a_lo, b_lo);
+        let hi = limbs_mul(a_hi, b_lo);
+        limbs_add_at(&mut out, &lo, 0);
+        limbs_add_at(&mut out, &hi, m);
+    } else {
+        let z0 = limbs_mul(a_lo, b_lo);
+        let z2 = limbs_mul(a_hi, b_hi);
+        let a_sum = limbs_add(a_lo, a_hi);
+        let b_sum = limbs_add(b_lo, b_hi);
+        let mut z1 = limbs_mul(&a_sum, &b_sum);
+        limbs_sub_assign(&mut z1, &z0);
+        limbs_sub_assign(&mut z1, &z2);
+        limbs_add_at(&mut out, &z0, 0);
+        limbs_add_at(&mut out, &z1, m);
+        limbs_add_at(&mut out, &z2, m * 2);
+    }
+    trim_limbs_vec(&mut out);
+    out
+}
+
+fn base58_horner_limbs(digits: &[u8]) -> Vec<u64> {
+    const CHUNK_DIGITS: usize = 10;
+    let mut limbs: Vec<u64> = Vec::with_capacity(digits.len() / 10 + 1);
+    for chunk in digits.chunks(CHUNK_DIGITS) {
+        let mut val = 0u128;
+        let mut mult = 1u128;
+        for &d in chunk {
+            val = val * 58 + d as u128;
+            mult *= 58;
+        }
+        let mut carry = val;
         for limb in limbs.iter_mut() {
             let acc = (*limb as u128) * mult + carry;
             *limb = acc as u64;
@@ -113,14 +251,36 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
         if carry > 0 {
             limbs.push(carry as u64);
         }
-        if let Some(&top) = limbs.last() {
-            let byte_len = (limbs.len() - 1) * 8 + (8 - (top.leading_zeros() as usize / 8));
-            if byte_len + leading_zeros > MAX_PACKAGE_JSON_BYTES {
-                return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
-            }
+    }
+    trim_limbs_vec(&mut limbs);
+    limbs
+}
+
+fn base58_pow_limbs(mut exp: usize) -> Vec<u64> {
+    let mut base = vec![58u64];
+    let mut res = vec![1u64];
+    while exp > 0 {
+        if exp & 1 == 1 {
+            res = limbs_mul(&res, &base);
         }
-        Ok(())
-    };
+        exp >>= 1;
+        if exp > 0 {
+            base = limbs_mul(&base, &base);
+        }
+    }
+    res
+}
+
+pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
+    const LEAF_DIGITS: usize = 256;
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(crate::i18n_err::key("error.subscriptionBase58Empty"));
+    }
+    // Single-pass O(N) validation & whitespace stripping rejects invalid/oversized payloads upfront.
+    let mut leading_zeros = 0usize;
+    let mut saw_nonzero = false;
+    let mut digits = Vec::with_capacity(trimmed.len().min(MAX_BASE58_INPUT_BYTES));
     for b in trimmed.bytes() {
         if b.is_ascii_whitespace() {
             continue;
@@ -128,26 +288,70 @@ pub(crate) fn decode_base58(input: &str) -> Result<Vec<u8>, String> {
         if b >= 128 {
             return Err(crate::i18n_err::key("error.subscriptionBase58InvalidChar"));
         }
-        let digit = table[b as usize];
+        let digit = BASE58_DECODE_TABLE[b as usize];
         if digit == 255 {
             return Err(crate::i18n_err::key("error.subscriptionBase58InvalidChar"));
         }
-        chunk_val = chunk_val * 58 + digit as u128;
-        chunk_mult *= 58;
-        chunk_len += 1;
-        if chunk_len == CHUNK_DIGITS {
-            flush_chunk(&mut limbs, chunk_mult, chunk_val)?;
-            chunk_val = 0;
-            chunk_mult = 1;
-            chunk_len = 0;
+        if !saw_nonzero {
+            if digit == 0 {
+                leading_zeros += 1;
+                if leading_zeros > MAX_BASE58_DECODED_BYTES {
+                    return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
+                }
+                continue;
+            }
+            saw_nonzero = true;
         }
+        if digits.len() >= MAX_BASE58_INPUT_BYTES {
+            return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
+        }
+        digits.push(digit);
     }
-    if chunk_len > 0 {
-        flush_chunk(&mut limbs, chunk_mult, chunk_val)?;
+    if digits.is_empty() {
+        return Ok(vec![0u8; leading_zeros]);
     }
+    let min_decoded = leading_zeros + (digits.len().saturating_sub(1) * 732) / 1000;
+    if min_decoded >= MAX_BASE58_DECODED_BYTES {
+        return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
+    }
+
+    // Divide-and-conquer binary-tree radix conversion with Karatsuba multiplication avoids O(N²) stalls.
+    let limbs = if digits.len() <= LEAF_DIGITS {
+        base58_horner_limbs(&digits)
+    } else {
+        let mut chunks: Vec<Vec<u64>> = digits
+            .rchunks(LEAF_DIGITS)
+            .map(base58_horner_limbs)
+            .collect();
+        let mut pow = base58_pow_limbs(LEAF_DIGITS);
+        while chunks.len() > 1 {
+            let mut next = Vec::with_capacity(chunks.len().div_ceil(2));
+            let mut iter = chunks.into_iter();
+            while let Some(lo) = iter.next() {
+                if let Some(hi) = iter.next() {
+                    let mut combined = limbs_mul(&hi, &pow);
+                    limbs_add_at(&mut combined, &lo, 0);
+                    trim_limbs_vec(&mut combined);
+                    next.push(combined);
+                } else {
+                    next.push(lo);
+                }
+            }
+            chunks = next;
+            if chunks.len() > 1 {
+                pow = limbs_mul(&pow, &pow);
+            }
+        }
+        chunks.pop().unwrap_or_default()
+    };
+    drop(digits);
+
     let payload_bytes = limbs
         .last()
         .map_or(0, |&top| (limbs.len() - 1) * 8 + (8 - (top.leading_zeros() as usize / 8)));
+    if leading_zeros + payload_bytes > MAX_BASE58_DECODED_BYTES {
+        return Err(crate::i18n_err::key("error.subscriptionSizeExceeded"));
+    }
     let mut out = Vec::with_capacity(leading_zeros + payload_bytes);
     out.resize(leading_zeros, 0);
     if let Some((&top, rest)) = limbs.split_last() {
@@ -204,27 +408,44 @@ fn decode_subscription_json(raw: &str) -> Option<Value> {
     if trimmed.starts_with('{') {
         return None;
     }
-    // 2. Base64 / Base64URL
-    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.len() >= 16 && compact.len() <= MAX_IMPORT_PAYLOAD_BYTES * 2 {
-        for decoded in [
-            B64_STD.decode(compact.as_bytes()).ok(),
-            B64_URL.decode(compact.trim_end_matches('=').as_bytes()).ok(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(val) = try_parse_json_bytes(&decoded) {
-                return Some(val);
+    // 2. Base64 / Base64URL (short-circuit: only try URL-safe when standard decode fails;
+    // avoid allocating `compact` when the input already contains no whitespace).
+    let compact: Cow<'_, str> = if !trimmed.chars().any(char::is_whitespace) {
+        if trimmed.len() < 16 || trimmed.len() > MAX_BASE64_INPUT_BYTES {
+            return None;
+        }
+        Cow::Borrowed(trimmed)
+    } else {
+        let mut buf = String::with_capacity(trimmed.len().min(MAX_BASE64_INPUT_BYTES + 1));
+        for ch in trimmed.chars() {
+            if !ch.is_whitespace() {
+                if buf.len() + ch.len_utf8() > MAX_BASE64_INPUT_BYTES {
+                    return None;
+                }
+                buf.push(ch);
             }
         }
-        // 3. Base58 (e.g. MoonTV / LunaTV `format=2`; capped at MAX_PACKAGE_JSON_BYTES to avoid O(N²) stalls)
-        if compact.len() <= MAX_PACKAGE_JSON_BYTES * 2 {
-            if let Ok(decoded) = decode_base58(&compact) {
-                if let Some(val) = try_parse_json_bytes(&decoded) {
-                    return Some(val);
-                }
-            }
+        if buf.len() < 16 {
+            return None;
+        }
+        Cow::Owned(buf)
+    };
+    let b64_decoded = B64_STD
+        .decode(compact.as_bytes())
+        .or_else(|_| B64_URL.decode(compact.trim_end_matches('=').as_bytes()));
+    if let Ok(decoded) = b64_decoded {
+        let parsed = try_parse_json_bytes(&decoded);
+        drop(decoded);
+        if parsed.is_some() {
+            return parsed;
+        }
+    }
+    // 3. Base58 (e.g. MoonTV / LunaTV `format=2`; capped at MAX_BASE58_DECODED_BYTES).
+    if compact.len() <= MAX_BASE58_INPUT_BYTES {
+        let decoded = decode_base58(&compact);
+        drop(compact);
+        if let Ok(decoded) = decoded {
+            return try_parse_json_bytes(&decoded);
         }
     }
     None
@@ -890,9 +1111,9 @@ function buildTags(v) {
   return out;
 }
 
-function mapVideoCard(v) {
+function mapVideoCard(v, parsedEps) {
   const id = Number(v.vod_id) || 0;
-  const eps = parseEpisodes(v);
+  const eps = Array.isArray(parsedEps) ? parsedEps : parseEpisodes(v);
   const total = eps.length || Number(v.vod_total) || 1;
   const remarks = String(v.vod_remarks || "").trim();
   const isFinished =
@@ -921,7 +1142,7 @@ function mapVideoCard(v) {
 
 function mapPaged(data, reqPage, reqSize) {
   const rawList = Array.isArray(data && data.list) ? data.list : [];
-  const items = rawList.map(mapVideoCard).filter((x) => x.id > 0);
+  const items = rawList.map((v) => mapVideoCard(v)).filter((x) => x.id > 0);
   const page = Number(data && data.page) || reqPage || 1;
   const pages = Number(data && data.pagecount) || 1;
   const size = Number(data && data.limit) || reqSize || items.length || 20;
@@ -1009,8 +1230,8 @@ module.exports = {
     const rawList = Array.isArray(data && data.list) ? data.list : [];
     const v = rawList[0];
     if (!v) throw new Error("error.maccmsVideoNotFound");
-    const card = mapVideoCard(v);
     const eps = parseEpisodes(v);
+    const card = mapVideoCard(v, eps);
     writeEpCache(card.id, card.title, eps);
     const actor = String(v.vod_actor || v.vod_director || "").trim();
     return {

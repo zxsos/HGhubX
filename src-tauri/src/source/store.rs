@@ -25,7 +25,8 @@ pub(crate) fn code_sha256_hex(code: &str) -> String {
     let d = digest(&SHA256, code.as_bytes());
     let mut out = String::with_capacity(d.as_ref().len() * 2);
     for b in d.as_ref() {
-        out.push_str(&format!("{b:02x}"));
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
     }
     out
 }
@@ -110,6 +111,8 @@ struct StoredRecord {
     links: Option<SourceLinksConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<SourceAccountConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code_sha256: Option<String>,
     update_urls: Vec<String>,
     signature: SignatureInfo,
     installed_at: u64,
@@ -266,6 +269,9 @@ impl SourceStore {
                 if let Some(pkg) = read_package_from_disk(&root, &rec.id, &rec.version) {
                     if rec.account.is_none() && pkg.manifest.account.is_some() {
                         rec.account = pkg.manifest.account.clone();
+                    }
+                    if rec.code_sha256.is_none() {
+                        rec.code_sha256 = Some(pkg.code_sha256().to_string());
                     }
                     packages.insert((rec.id.clone(), rec.version.clone()), pkg);
                 }
@@ -551,33 +557,148 @@ impl SourceStore {
     }
 
     pub fn catalog_records(&self) -> Vec<CatalogSourceRecord> {
-        let entries: Vec<(String, String, String, bool)> = {
+        struct PendingEntry {
+            id: String,
+            name: String,
+            version: String,
+            active: bool,
+            sha: Option<String>,
+            disk_path: Option<PathBuf>,
+        }
+
+        let entries: Vec<PendingEntry> = {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
             let active_id = g.registry.active_source_id.as_deref();
             g.registry
                 .records
                 .values()
                 .map(|rec| {
-                    (
-                        rec.id.clone(),
-                        rec.name.clone(),
-                        rec.version.clone(),
-                        active_id == Some(rec.id.as_str()),
-                    )
+                    let sha = rec.code_sha256.clone().or_else(|| {
+                        g.packages
+                            .get(&(rec.id.clone(), rec.version.clone()))
+                            .map(|pkg| pkg.code_sha256().to_string())
+                    });
+                    let disk_path = if sha.is_none() {
+                        g.root.as_ref().map(|root| {
+                            root.join(&rec.id)
+                                .join("releases")
+                                .join(&rec.version)
+                                .join("package.json")
+                        })
+                    } else {
+                        None
+                    };
+                    PendingEntry {
+                        id: rec.id.clone(),
+                        name: rec.name.clone(),
+                        version: rec.version.clone(),
+                        active: active_id == Some(rec.id.as_str()),
+                        sha,
+                        disk_path,
+                    }
                 })
                 .collect()
         };
+
+        let missing: Vec<(usize, PathBuf)> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| e.disk_path.as_ref().map(|p| (idx, p.clone())))
+            .collect();
+
+        let resolved_missing: Vec<(usize, Option<String>)> = if missing.is_empty() {
+            Vec::new()
+        } else {
+            let read_sha = |path: &Path| -> Option<String> {
+                let bytes = fs::read(path).ok()?;
+                let pkg = serde_json::from_slice::<SourcePackage>(&bytes).ok()?;
+                Some(pkg.code_sha256().to_string())
+            };
+            let load_all = || -> Vec<(usize, Option<String>)> {
+                if missing.len() < 8 {
+                    return missing
+                        .iter()
+                        .map(|(idx, path)| (*idx, read_sha(path)))
+                        .collect();
+                }
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .clamp(2, 8)
+                    .min(missing.len());
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                let slots: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; missing.len()]);
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        let missing_ref = &missing;
+                        let next_ref = &next_idx;
+                        let slots_ref = &slots;
+                        scope.spawn(move || loop {
+                            let i = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= missing_ref.len() {
+                                break;
+                            }
+                            let sha = read_sha(&missing_ref[i].1);
+                            if let Ok(mut guard) = slots_ref.lock() {
+                                guard[i] = sha;
+                            }
+                        });
+                    }
+                });
+                slots
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, sha)| (missing[i].0, sha))
+                    .collect()
+            };
+            let on_multi_thread_tokio = tokio::runtime::Handle::try_current()
+                .ok()
+                .is_some_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+            if on_multi_thread_tokio {
+                tokio::task::block_in_place(load_all)
+            } else {
+                load_all()
+            }
+        };
+
+        let mut entries = entries;
+        if !resolved_missing.is_empty() {
+            let mut backfills: Vec<(String, String, String)> = Vec::new();
+            for (idx, sha_opt) in resolved_missing {
+                if let Some(sha) = sha_opt {
+                    entries[idx].sha = Some(sha.clone());
+                    backfills.push((
+                        entries[idx].id.clone(),
+                        entries[idx].version.clone(),
+                        sha,
+                    ));
+                }
+            }
+            if !backfills.is_empty() {
+                let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+                for (id, version, sha) in backfills {
+                    if let Some(rec) = g.registry.records.get_mut(&id) {
+                        if rec.version == version && rec.code_sha256.is_none() {
+                            rec.code_sha256 = Some(sha);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut items: Vec<CatalogSourceRecord> = entries
             .into_iter()
-            .filter_map(|(id, name, version, active)| {
-                let pkg = self.load_or_get_package(&id, &version)?;
-                let is_demo = id == DEMO_OFFLINE_SOURCE_ID;
+            .filter_map(|e| {
+                let code_sha256 = e.sha?;
+                let is_demo = e.id == DEMO_OFFLINE_SOURCE_ID;
                 Some(CatalogSourceRecord {
-                    id,
-                    name,
-                    version,
-                    code_sha256: pkg.code_sha256().to_string(),
-                    active,
+                    id: e.id,
+                    name: e.name,
+                    version: e.version,
+                    code_sha256,
+                    active: e.active,
                     is_demo,
                 })
             })
@@ -624,6 +745,7 @@ impl SourceStore {
             catalog: pkg.manifest.catalog.clone(),
             links: pkg.manifest.links.clone(),
             account: pkg.manifest.account.clone(),
+            code_sha256: Some(pkg.code_sha256().to_string()),
             update_urls: pkg.update_urls.clone(),
             signature,
             installed_at: unix_secs(),
@@ -662,6 +784,7 @@ impl SourceStore {
             if !is_safe_id(&pkg.manifest.id) {
                 return Err(crate::i18n_err::key("error.sourceInvalidId"));
             }
+            let _ = pkg.code_sha256();
             if let Some(ref root_dir) = root {
                 Self::save_package_file_at(root_dir, pkg)?;
             }
@@ -738,6 +861,7 @@ impl SourceStore {
                 catalog: pkg.manifest.catalog.clone(),
                 links: pkg.manifest.links.clone(),
                 account: pkg.manifest.account.clone(),
+                code_sha256: Some(pkg.code_sha256().to_string()),
                 update_urls: pkg.update_urls.clone(),
                 signature,
                 installed_at: unix_secs(),
@@ -863,6 +987,7 @@ impl SourceStore {
             catalog: prev_pkg.manifest.catalog.clone(),
             links: prev_pkg.manifest.links.clone(),
             account: prev_pkg.manifest.account.clone(),
+            code_sha256: Some(prev_pkg.code_sha256().to_string()),
             update_urls: prev_pkg.update_urls.clone(),
             signature: rec.signature,
             installed_at: unix_secs(),
@@ -916,14 +1041,39 @@ impl SourceStore {
                 g.registry.active_source_id = None;
             }
         }
+        let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
+        g.packages.retain(|(k, _), _| !removed_set.contains(k.as_str()));
         for id in &removed {
-            g.packages.retain(|(k, _), _| k != id);
             g.kv.remove(id);
             g.kv_loaded.remove(id);
             g.kv_dirty.remove(id);
             g.kv_flush_scheduled.remove(id);
-            if let Some(root) = &g.root {
-                let _ = fs::remove_dir_all(root.join(id));
+        }
+        if let Some(root) = &g.root {
+            if removed.len() >= 16 {
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .clamp(2, 8)
+                    .min(removed.len());
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        let removed_ref = &removed;
+                        let next_ref = &next_idx;
+                        scope.spawn(move || loop {
+                            let i = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= removed_ref.len() {
+                                break;
+                            }
+                            let _ = fs::remove_dir_all(root.join(&removed_ref[i]));
+                        });
+                    }
+                });
+            } else {
+                for id in &removed {
+                    let _ = fs::remove_dir_all(root.join(id));
+                }
             }
         }
         Self::save_registry(&g)?;

@@ -32,15 +32,21 @@ fn aes_cbc_decrypt(mut data: Vec<u8>, key: &[u8; 16], iv: &[u8; 16]) -> Option<V
     }
     let cipher = Aes128::new_from_slice(key).ok()?;
     let mut prev = *iv;
-    for chunk in data.chunks_exact_mut(16) {
-        let mut ct = [0u8; 16];
-        ct.copy_from_slice(chunk);
-        let mut block = ct;
-        cipher.decrypt_block((&mut block).into());
-        for i in 0..16 {
-            chunk[i] = block[i] ^ prev[i];
+    let mut blocks = [aes::Block::default(); 16];
+    for group in data.chunks_mut(16 * 16) {
+        let (chunks, _) = group.as_chunks_mut::<16>();
+        let count = chunks.len();
+        for (i, chunk) in chunks.iter().enumerate() {
+            blocks[i].copy_from_slice(chunk);
         }
-        prev = ct;
+        cipher.decrypt_blocks(&mut blocks[..count]);
+        for (i, chunk) in chunks.iter_mut().enumerate() {
+            let ct = *chunk;
+            for j in 0..16 {
+                chunk[j] = blocks[i][j] ^ prev[j];
+            }
+            prev = ct;
+        }
     }
     Some(data)
 }
