@@ -170,6 +170,16 @@ export function useFeedViewport({
   const pendingGoRef = useRef<{ target: number; id: number; el: HTMLDivElement; height: number; deadline: number } | null>(null);
   const scrollAnimRef = useRef<{ raf: number; target: number; id: number; el: HTMLDivElement; height: number } | null>(null);
   const draggingRef = useRef(false);
+  const dragRafRef = useRef(0);
+  const dragHeightRef = useRef(0);
+  const dragPendingRef = useRef<{ el: HTMLDivElement; top: number } | null>(null);
+  const cancelDragRaf = useCallback(() => {
+    if (dragRafRef.current) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = 0;
+    }
+    dragPendingRef.current = null;
+  }, []);
   const clearGoSettle = useCallback(() => {
     window.clearTimeout(goSettleTimer.current);
     goSettleTimer.current = 0;
@@ -178,8 +188,10 @@ export function useFeedViewport({
       window.cancelAnimationFrame(scrollAnimRef.current.raf);
       scrollAnimRef.current = null;
     }
+    cancelDragRaf();
+    dragHeightRef.current = 0;
     draggingRef.current = false;
-  }, []);
+  }, [cancelDragRaf]);
   const suppressScroll = useCallback((ms = 450) => {
     window.clearTimeout(swipeTimer.current);
     clearGoSettle();
@@ -416,12 +428,19 @@ export function useFeedViewport({
     if (isDesktop || !activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
       || scrollAnimRef.current || performance.now() < suppressScrollUntilRef.current) return;
     const el = boxRef.current;
-    if (!el || el.clientHeight <= 0) return;
-    const h = el.clientHeight;
+    if (!el) return;
+    let h = draggingRef.current && dragHeightRef.current > 0 ? dragHeightRef.current : 0;
+    if (h <= 0) {
+      h = el.clientHeight;
+      if (h <= 0) return;
+      if (dy !== 0) dragHeightRef.current = h;
+    }
     const baseIdx = idxRef.current;
     const maxIdx = Math.max(0, idsRef.current.length - 1);
     const baseTop = baseIdx * h;
     if (dy === 0) {
+      cancelDragRaf();
+      dragHeightRef.current = 0;
       draggingRef.current = false;
       if (Math.abs(el.scrollTop - baseTop) > 0.5) {
         anchoredScroll.current = baseTop;
@@ -433,13 +452,38 @@ export function useFeedViewport({
     window.clearTimeout(swipeTimer.current);
     const clampedOffset = Math.max(-h * 0.92, Math.min(h * 0.92, -dy));
     const nextTop = Math.max(0, Math.min(maxIdx * h, baseTop + clampedOffset));
-    anchoredScroll.current = nextTop;
-    el.scrollTop = nextTop;
-  }, [boxRef, isDesktop, pinchRef]);
+    if (typeof window.requestAnimationFrame !== "function") {
+      anchoredScroll.current = nextTop;
+      el.scrollTop = nextTop;
+      return;
+    }
+    dragPendingRef.current = { el, top: nextTop };
+    if (!dragRafRef.current) {
+      dragRafRef.current = window.requestAnimationFrame(() => {
+        dragRafRef.current = 0;
+        const pending = dragPendingRef.current;
+        dragPendingRef.current = null;
+        if (!pending || !draggingRef.current || !activeRef.current || fsRef.current || fullscreenRef.current
+          || pinchRef.current || scrollAnimRef.current || performance.now() < suppressScrollUntilRef.current
+          || boxRef.current !== pending.el) return;
+        anchoredScroll.current = pending.top;
+        pending.el.scrollTop = pending.top;
+      });
+    }
+  }, [boxRef, isDesktop, pinchRef, cancelDragRaf]);
 
   const settleDrag = useCallback((dir: -1 | 0 | 1) => {
+    const pending = dragPendingRef.current;
+    cancelDragRaf();
+    dragHeightRef.current = 0;
     draggingRef.current = false;
     if (dir !== 0) {
+      if (pending && !isDesktop && activeRef.current && !fsRef.current && !fullscreenRef.current
+        && !pinchRef.current && !scrollAnimRef.current && performance.now() >= suppressScrollUntilRef.current
+        && boxRef.current === pending.el) {
+        anchoredScroll.current = pending.top;
+        pending.el.scrollTop = pending.top;
+      }
       go(dir);
       return;
     }
@@ -451,7 +495,7 @@ export function useFeedViewport({
     if (Math.abs(el.scrollTop - curIdx * el.clientHeight) > 0.5) {
       animateMobileScroll(el, curIdx, curId, 160);
     }
-  }, [boxRef, isDesktop, go, animateMobileScroll]);
+  }, [boxRef, isDesktop, pinchRef, cancelDragRaf, go, animateMobileScroll]);
 
   const resolveDesktopStep = useCallback((dir: number, inFullscreen: boolean): DesktopStep => {
     // Fullscreen on desktop has always kept a multi-episode video in its series.
