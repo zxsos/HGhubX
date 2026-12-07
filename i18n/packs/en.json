@@ -1537,6 +1537,8 @@
     "settings.diagnosticsFinishedCopyFailedRetryFrom": "Diagnostics finished; copy failed, retry from the report dialog",
     "settings.dynamicColor": "Material You Dynamic Color",
     "settings.dynamicColorDesc": "Match app colors to your system wallpaper theme",
+    "settings.dynamicColorSpec": "Color spec",
+    "settings.dynamicColorStyle": "Color style",
     "settings.enabled": "Enabled: {0}",
     "settings.enabledByDefaultSoEveryLaunch": "Enabled by default so every launch starts muted; when off, remembers last mute state on next launch.",
     "settings.enterAUniqueGroupName": "Enter a unique group name",

@@ -1537,6 +1537,8 @@
     "settings.diagnosticsFinishedCopyFailedRetryFrom": "診斷已完成，複製失敗，可在報告中重試",
     "settings.dynamicColor": "Material You 動態取色",
     "settings.dynamicColorDesc": "開啟後介面配色跟隨系統桌布主題",
+    "settings.dynamicColorSpec": "色彩標準",
+    "settings.dynamicColorStyle": "色彩風格",
     "settings.enabled": "已啟用：{0}",
     "settings.enabledByDefaultSoEveryLaunch": "預設開啟，每次啟動均靜音；關閉後記住上次靜音狀態。下次啟動生效。",
     "settings.enterAUniqueGroupName": "請輸入不重複的分組名稱",

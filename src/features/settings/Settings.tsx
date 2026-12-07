@@ -22,6 +22,12 @@ import { clearPlaybackLog, exportPlaybackLog, formatLogSize, initPlaybackLog, LO
 import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagReport";
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
+import {
+  DYNAMIC_COLOR_SPECS,
+  DYNAMIC_COLOR_STYLES,
+  type DynamicColorSpec,
+  type DynamicColorStyle,
+} from "../../shared/lib/dynamicColor";
 import { isAmbientGlowSupported } from "../playback/AmbientGlow";
 import { isBalanceVolumeSupported } from "../playback/balanceVolume";
 import { requestAndroidNotificationPermission } from "../playback/mediaSession";
@@ -31,9 +37,10 @@ import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, N_, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
+import { SourceSelect } from "./SourceSelect";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
 const LinePicker = lazy(() => import("./LinePicker"));
@@ -41,6 +48,12 @@ const ProxySettings = lazy(() => import("./ProxySettings"));
 const SourceManager = lazy(() => import("./SourceManager"));
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
+const DYNAMIC_COLOR_STYLE_GROUPS = [{
+  options: DYNAMIC_COLOR_STYLES.map((style) => ({ value: style, label: style })),
+}] as const;
+const DYNAMIC_COLOR_SPEC_GROUPS = [{
+  options: DYNAMIC_COLOR_SPECS.map((spec) => ({ value: spec, label: spec })),
+}] as const;
 
 function useDelayedUnmount(open: boolean): boolean {
   const [rendered, setRendered] = useState(open);
@@ -113,6 +126,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const {
     theme, themePreference, setTheme,
     dynamicColor, dynamicColorSupported, setDynamicColor,
+    dynamicColorStyle, setDynamicColorStyle,
+    dynamicColorSpec, setDynamicColorSpec,
     muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
     hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay, autoPip, setAutoPip,
@@ -597,6 +612,38 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={dynamicColor} onChange={setDynamicColor} label={tr("settings.dynamicColor")} />
             </div>}
+            {dynamicColorSupported && dynamicColor && <>
+              <div className="ios-settings-row">
+                <span className="ios-setting-icon"><ISwatchBook size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("settings.dynamicColorStyle")}</div>
+                </div>
+                <SourceSelect
+                  inline
+                  mode="menu"
+                  align="end"
+                  label={tr("settings.dynamicColorStyle")}
+                  value={dynamicColorStyle}
+                  groups={DYNAMIC_COLOR_STYLE_GROUPS}
+                  onChange={(next) => setDynamicColorStyle(next as DynamicColorStyle)}
+                />
+              </div>
+              <div className="ios-settings-row">
+                <span className="ios-setting-icon"><IDesignSpec size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("settings.dynamicColorSpec")}</div>
+                </div>
+                <SourceSelect
+                  inline
+                  mode="menu"
+                  align="end"
+                  label={tr("settings.dynamicColorSpec")}
+                  value={dynamicColorSpec}
+                  groups={DYNAMIC_COLOR_SPEC_GROUPS}
+                  onChange={(next) => setDynamicColorSpec(next as DynamicColorSpec)}
+                />
+              </div>
+            </>}
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">

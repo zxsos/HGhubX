@@ -25,6 +25,10 @@ type SourceSelectProps = {
   groups: readonly ChoiceGroup[];
   onChange: (value: string) => void;
   className?: string;
+  /** `"auto"` uses bottom Sheet on mobile and anchored menu on desktop; `"menu"` keeps the anchored dropdown menu on all viewports. */
+  mode?: "auto" | "menu";
+  align?: "start" | "end";
+  inline?: boolean;
 };
 
 type MenuPlacement = {
@@ -83,8 +87,9 @@ function MobileChoiceList({ label, value, groups, onPick }: Pick<SourceSelectPro
 }
 
 export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(function SourceSelect({
-  id, labelledBy, label, value, groups, onChange, className = "",
+  id, labelledBy, label, value, groups, onChange, className = "", mode = "auto", align = "start", inline = false,
 }, ref) {
+  const useSheet = isMobile && mode !== "menu";
   const [picker, setPicker] = useState({ open: false, revision: 0 });
   const { open, revision } = picker;
   const [placement, setPlacement] = useState<MenuPlacement>({ top: 0, left: 0, width: 220, maxHeight: 320, side: "bottom", ready: false });
@@ -143,19 +148,25 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       close(false);
       return;
     }
-    const width = Math.min(Math.max(Math.round(triggerRect.width), 200), Math.max(180, vw - VIEWPORT_MARGIN * 2));
-    const left = Math.max(VIEWPORT_MARGIN, Math.min(triggerRect.left, vw - width - VIEWPORT_MARGIN));
+    const rootStyle = getComputedStyle(document.documentElement);
+    const safeTop = Math.max(VIEWPORT_MARGIN, (parseFloat(rootStyle.getPropertyValue("--sat")) || 0) + 8);
+    const safeBottom = Math.max(VIEWPORT_MARGIN, (parseFloat(rootStyle.getPropertyValue("--sab")) || 0) + 8);
+    const minWidth = inline ? 184 : 200;
+    const width = Math.min(Math.max(Math.round(triggerRect.width), minWidth), Math.max(172, vw - VIEWPORT_MARGIN * 2));
+    const preferredLeft = align === "end" ? triggerRect.right - width : triggerRect.left;
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(preferredLeft, vw - width - VIEWPORT_MARGIN));
+    const maxCap = mode === "menu" ? 440 : 360;
     const listHeight = (listRef.current?.scrollHeight ?? menu.scrollHeight) || 240;
-    const menuHeight = Math.min(listHeight + 2, 360);
-    const spaceBelow = vh - triggerRect.bottom - MENU_GAP - VIEWPORT_MARGIN;
-    const spaceAbove = triggerRect.top - MENU_GAP - VIEWPORT_MARGIN;
+    const menuHeight = Math.min(listHeight + 2, maxCap);
+    const spaceBelow = vh - triggerRect.bottom - MENU_GAP - safeBottom;
+    const spaceAbove = triggerRect.top - MENU_GAP - safeTop;
     const openBelow = spaceBelow >= menuHeight || spaceBelow >= spaceAbove;
     const side: "bottom" | "top" = openBelow ? "bottom" : "top";
-    const maxHeight = Math.max(120, Math.min(360, Math.floor(openBelow ? spaceBelow : spaceAbove)));
+    const maxHeight = Math.max(120, Math.min(maxCap, Math.floor(openBelow ? spaceBelow : spaceAbove)));
     const actualHeight = Math.min(menuHeight, maxHeight);
     const top = openBelow
-      ? Math.max(VIEWPORT_MARGIN, triggerRect.bottom + MENU_GAP)
-      : Math.max(VIEWPORT_MARGIN, triggerRect.top - MENU_GAP - actualHeight);
+      ? Math.max(safeTop, triggerRect.bottom + MENU_GAP)
+      : Math.max(safeTop, triggerRect.top - MENU_GAP - actualHeight);
     setPlacement(previous =>
       previous.ready
       && Math.abs(previous.top - top) < 0.5
@@ -166,7 +177,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
         ? previous
         : { top, left, width, maxHeight, side, ready: true },
     );
-  }, [close]);
+  }, [align, close, inline, mode]);
 
   const revealOptionInList = useCallback((optionEl: HTMLElement | null) => {
     const list = listRef.current;
@@ -178,7 +189,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   }, []);
 
   useLayoutEffect(() => {
-    if (isMobile) return;
+    if (useSheet) return;
     if (!open) {
       focusedRevisionRef.current = -1;
       setPlacement(previous => (previous.ready ? { ...previous, ready: false } : previous));
@@ -195,10 +206,10 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       window.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
     };
-  }, [open, revision, syncPosition]);
+  }, [open, revision, syncPosition, useSheet]);
 
   useLayoutEffect(() => {
-    if (isMobile || !open || !placement.ready) return;
+    if (useSheet || !open || !placement.ready) return;
     if (focusedRevisionRef.current === revision) return;
     focusedRevisionRef.current = revision;
     const list = listRef.current;
@@ -207,10 +218,10 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       ?? null;
     revealOptionInList(target);
     (target ?? list)?.focus({ preventScroll: true });
-  }, [open, placement.ready, revision, activeOptionId, revealOptionInList]);
+  }, [open, placement.ready, revision, activeOptionId, revealOptionInList, useSheet]);
 
   useEffect(() => {
-    if (isMobile || !open) return;
+    if (useSheet || !open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -236,7 +247,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onEscape, true);
     };
-  }, [open, close]);
+  }, [open, close, useSheet]);
 
   const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
@@ -247,7 +258,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       }
       return;
     }
-    if (!isMobile && event.key === "Escape") {
+    if (!useSheet && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       close(true);
@@ -298,7 +309,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
     </div>
   );
 
-  const portalHost = !isMobile && open
+  const portalHost = !useSheet && open
     ? (triggerRef.current?.closest<HTMLElement>(".ios-overlay") ?? getFullscreenElement() ?? document.body)
     : null;
   const menuStyle: CSSProperties = {
@@ -311,18 +322,18 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   const ariaLabelledBy = [labelledBy, labelId, current ? valueId : null].filter(Boolean).join(" ");
 
   return (
-    <div ref={wrapRef} className={`min-w-0 ${className}`}>
+    <div ref={wrapRef} className={`min-w-0 ${inline ? "source-select-inline" : ""} ${className}`}>
       <Button
         ref={setTriggerNode}
         id={id}
         type="button"
         className="ios-input source-select-trigger"
         aria-labelledby={ariaLabelledBy}
-        aria-haspopup={isMobile ? "dialog" : "listbox"}
+        aria-haspopup={useSheet ? "dialog" : "listbox"}
         aria-expanded={open}
-        aria-controls={!isMobile && open ? listboxId : undefined}
+        aria-controls={!useSheet && open ? listboxId : undefined}
         onClick={event => {
-          if (!isMobile && open) {
+          if (!useSheet && open) {
             close(true);
             return;
           }
@@ -333,9 +344,9 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
       >
         <span id={labelId} className="sr-only">{label}</span>
         <span id={valueId} className="truncate">{current?.label ?? label}</span>
-        <IChevronDown size={16} aria-hidden="true" className={`text-mut transition-transform duration-150 ${!isMobile && open ? "rotate-180" : ""}`} />
+        <IChevronDown size={16} aria-hidden="true" className={`text-mut transition-transform duration-150 ${!useSheet && open ? "rotate-180" : ""}`} />
       </Button>
-      {isMobile ? (
+      {useSheet ? (
         <Sheet open={open} onClose={() => close()} label={label} avoidNativeKeyboard>{mobileBody}</Sheet>
       ) : (
         open && portalHost && createPortal(
@@ -343,7 +354,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
             ref={menuRef}
             data-overlay-popup=""
             data-side={placement.side}
-            className="fixed z-[290] rounded-(--r-md) border border-[var(--ios-edge)] bg-s2 elev-3 overflow-hidden"
+            className="source-select-menu fixed z-[290] rounded-(--r-md) border border-[var(--ios-edge)] bg-s2 elev-3 overflow-hidden"
             style={menuStyle}
           >
             <div
@@ -362,6 +373,9 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
                   {group.options.map(option => {
                     const isSelected = option.value === value;
                     const isFocused = keyboardNav && option.value === activeValue;
+                    const optionSize = isMobile
+                      ? "!min-h-[44px] !py-2 !px-3 !text-[14px]"
+                      : "!min-h-[36px] !py-1.5 !px-2.5 !text-[13.5px]";
                     return (
                       <Button
                         key={option.value}
@@ -371,7 +385,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
                         aria-selected={isSelected}
                         disabled={option.disabled}
                         tabIndex={option.value === activeValue ? 0 : -1}
-                        className={`source-select-option !min-h-[36px] !py-1.5 !px-2.5 !text-[13.5px] ${isFocused && !isSelected ? "bg-s3 ring-2 ring-inset ring-primary/60" : isFocused ? "ring-2 ring-inset ring-primary/60" : ""}`}
+                        className={`source-select-option ${optionSize} ${isFocused && !isSelected ? "bg-s3 ring-2 ring-inset ring-primary/60" : isFocused ? "ring-2 ring-inset ring-primary/60" : ""}`}
                         onFocus={() => setFocusedValue(option.value)}
                         onClick={() => pick(option.value)}
                       >

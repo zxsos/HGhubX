@@ -1537,6 +1537,8 @@
     "settings.diagnosticsFinishedCopyFailedRetryFrom": "诊断已完成，复制失败，可在报告中重试",
     "settings.dynamicColor": "Material You 动态取色",
     "settings.dynamicColorDesc": "开启后界面配色跟随系统壁纸主题",
+    "settings.dynamicColorSpec": "色彩标准",
+    "settings.dynamicColorStyle": "色彩风格",
     "settings.enabled": "已启用：{0}",
     "settings.enabledByDefaultSoEveryLaunch": "默认开启，每次启动均静音；关闭后记住上次静音状态。下次启动生效。",
     "settings.enterAUniqueGroupName": "分组名称不能为空或重复",

@@ -146,3 +146,18 @@ export const IHeadphones = S(
     <rect x="17" y="13.5" width="3.5" height="6" rx="1.5" />
   </>,
 );
+export const ISwatchBook = S(
+  <>
+    <rect x="4" y="4" width="7" height="16" rx="1.8" />
+    <path d="M11 6.2 15.2 4.6a1.6 1.6 0 0 1 2.06.95l2.3 6.2a1.6 1.6 0 0 1-.95 2.06L11 16.6" />
+    <path d="M11 12.8 18.4 13a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6H7.5" />
+    <circle cx="7.5" cy="16.5" r="1" fill="currentColor" stroke="none" />
+  </>,
+);
+export const IDesignSpec = S(
+  <>
+    <path d="M15.6 4.4 19.6 8.4 8.8 19.2 4.4 19.6 4.8 15.2Z" />
+    <path d="M4.6 8.2 8.2 4.6 11.4 7.8M16.2 12.6 19.4 15.8 15.8 19.4 12.6 16.2" />
+    <path d="M13.5 6.5 17.5 10.5" />
+  </>,
+);
