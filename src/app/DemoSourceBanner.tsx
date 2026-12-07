@@ -40,9 +40,10 @@ export default function DemoSourceBanner() {
     >
       <span className="text-dim truncate">{tr("source.offlineDemo")}</span>
       <Button
+        variant={isMobile ? "secondary" : undefined}
         disabled={busy}
         onClick={() => void removeDemo()}
-        className={`shrink-0 ${isMobile ? "min-h-11 px-3.5 rounded-(--r-ctl) text-[12px]" : "h-7 min-h-0 px-2.5 rounded-(--r-sm) text-[11px]"} bg-s3 font-medium text-on pressable disabled:opacity-50`}
+        className={isMobile ? "shrink-0 min-h-11 px-3.5 rounded-(--r-ctl) text-[12px] font-medium pressable disabled:opacity-50" : "shrink-0 h-7 min-h-0 px-2.5 rounded-(--r-sm) text-[11px] bg-s3 font-medium text-on pressable disabled:opacity-50"}
       >
         {tr("source.removeDemo")}
       </Button>

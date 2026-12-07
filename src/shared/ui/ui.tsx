@@ -328,6 +328,7 @@ export type ConfirmDialogProps = {
   open: boolean;
   onClose: () => void;
   title: string;
+  label?: string;
   body: React.ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
@@ -339,12 +340,12 @@ export type ConfirmDialogProps = {
 };
 
 export function ConfirmDialog({
-  open, onClose, title, body, confirmLabel, cancelLabel, danger = true, busy = false, error, onConfirm, width = 420,
+  open, onClose, title, label, body, confirmLabel, cancelLabel, danger = true, busy = false, error, onConfirm, width = 420,
 }: ConfirmDialogProps) {
   const titleId = useId();
   const bodyId = useId();
   return (
-    <Modal open={open} onClose={onClose} width={width} label={title} labelledBy={titleId} describedBy={bodyId} dismissible={!busy} confirmDialog>
+    <Modal open={open} onClose={onClose} width={width} label={label ?? title} labelledBy={label ? "" : titleId} describedBy={bodyId} dismissible={!busy} confirmDialog>
       <DialogHeader id={titleId} title={title} onClose={onClose} closeDisabled={busy} />
       <div id={bodyId} className="ios-confirm-body">
         {body}

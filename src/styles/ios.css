@@ -949,14 +949,14 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
   html.theme-dynamic .ios-button-primary:not(:disabled):hover,
   html.theme-dynamic .ios-icon-button.ios-button-primary:not(:disabled):hover {
     background-color:var(--p-primary);
-    background-color:color-mix(in srgb,var(--p-on-primary) 8%,var(--p-primary));
+    background-color:color-mix(in srgb,var(--p-primary) 92%,var(--p-on-primary));
     color:var(--p-on-primary);
     border-color:transparent;
     filter:none;
   }
   html.theme-dynamic .ios-button-danger:not(:disabled):hover {
     background-color:var(--p-danger);
-    background-color:color-mix(in srgb,var(--p-on-danger) 8%,var(--p-danger));
+    background-color:color-mix(in srgb,var(--p-danger) 92%,var(--p-on-danger));
     color:var(--p-on-danger);
   }
   html.theme-dynamic .ios-button-secondary:not(:disabled):hover,

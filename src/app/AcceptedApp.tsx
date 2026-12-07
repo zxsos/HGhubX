@@ -237,9 +237,9 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
             <LiveSourceTransferProgress kind="import" active={busy} />
             <div className="flex gap-2 pt-1">
-              <Button disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on pressable">{file ? tr("common.close") : tr("common.cancel")}</Button>
+              <Button variant="secondary" disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) text-[13px] pressable">{file ? tr("common.close") : tr("common.cancel")}</Button>
               {(!file || canImportFile) && (
-                <Button disabled={busy || !!readError || (!canImportFile && !input)} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
+                <Button variant="primary" disabled={busy || !!readError || (!canImportFile && !input)} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
                   {busy ? (
                     <span className="inline-flex items-center justify-center gap-1.5">
                       <SourceTransferSpinner size="sm" tone="on-primary" />

@@ -1122,9 +1122,10 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           {!managing && !checks.busy && !subscription && installed.length >= 2 && failedSources.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                variant="danger"
                 disabled={sourceActionsBusy}
                 onClick={manageFailedSources}
-                className={`${SOURCE_ACTION} px-3 bg-danger/15 text-danger`}
+                className={`${SOURCE_ACTION} px-3`}
               >
                 {tr("source.cleanUpFailed", failedSources.length)}
               </Button>
@@ -1248,9 +1249,10 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                   ) : tr("source.shareSelected", selectedSources.length)}
                 </Button>
                 <Button
+                  variant="danger"
                   disabled={sourceActionsBusy || selectedSources.length === 0}
                   onClick={() => setConfirmBatch(true)}
-                  className={`${SOURCE_ACTION} px-3 bg-danger/15 text-danger`}
+                  className={`${SOURCE_ACTION} px-3`}
                 >
                   {tr("source.removeSelected", selectedSources.length)}
                 </Button>

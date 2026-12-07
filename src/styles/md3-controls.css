@@ -200,11 +200,24 @@
     box-shadow: none;
   }
 
-  /* Secondary / Filled Tonal Button (removes iOS hairline border) */
+  /* Secondary / Filled Tonal Button (subtle outline-variant edge in light mode prevents
+     blending on elevated tonal containers; switches to MD3 Outlined Button inside s3 dialogs/prompts) */
   html.theme-md3 .ios-button-secondary {
     background-color: var(--md-sys-color-secondary-container, var(--p-sec));
     color: var(--md-sys-color-on-secondary-container, var(--p-on-sec));
     border: 0;
+    box-shadow: none;
+  }
+
+  html.theme-md3.theme-light .ios-button-secondary {
+    border: 1px solid var(--md-sys-color-outline-variant, var(--p-outline-variant, var(--ios-edge)));
+  }
+
+  html.theme-md3 .ios-dialog:not([data-confirm-dialog="true"]) .ios-button-secondary,
+  html.theme-md3 .hg-upd-prompt .ios-button-secondary {
+    background-color: transparent;
+    color: var(--md-sys-color-primary, var(--p-primary));
+    border: 1px solid var(--md-sys-color-outline, var(--p-outline, var(--ios-edge)));
     box-shadow: none;
   }
 
@@ -216,17 +229,14 @@
     box-shadow: none;
   }
 
-  /* Danger / Error Tonal Button (solid error fill for destructive primary submit) */
-  html.theme-md3 .ios-button-danger {
-    background-color: var(--md-sys-color-error-container, var(--p-danger-c, var(--p-danger)));
-    color: var(--md-sys-color-on-error-container, var(--p-on-danger-c, var(--p-on-danger)));
-    border: 0;
-    box-shadow: none;
-  }
-
+  /* Danger / Destructive Filled Button (uses semantic error / on-error consistently across
+     SPEC_2025 & SPEC_2021 light/dark themes instead of saturated light error-container) */
+  html.theme-md3 .ios-button-danger,
   html.theme-md3 .ios-button-danger.ios-auth-submit {
     background-color: var(--md-sys-color-error, var(--p-danger));
     color: var(--md-sys-color-on-error, var(--p-on-danger));
+    border: 0;
+    box-shadow: none;
   }
 
   html.theme-md3 .ios-auth-submit {
@@ -771,6 +781,18 @@
       background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover)));
     }
 
+    html.theme-md3.theme-light .ios-button-secondary:not(:disabled):hover {
+      border-color: var(--md-sys-color-outline-variant, var(--p-outline-variant, var(--ios-edge)));
+    }
+
+    html.theme-md3 .ios-dialog:not([data-confirm-dialog="true"]) .ios-button-secondary:not(:disabled):hover,
+    html.theme-md3 .hg-upd-prompt .ios-button-secondary:not(:disabled):hover {
+      background-color: transparent;
+      color: var(--md-sys-color-primary, var(--p-primary));
+      border-color: var(--md-sys-color-outline, var(--p-outline, var(--ios-edge)));
+      background-image: linear-gradient(var(--md3-state-primary-hover, var(--p-tint)), var(--md3-state-primary-hover, var(--p-tint)));
+    }
+
     html.theme-md3 .ios-button-ghost[data-explicit-variant="ghost"]:not(.src-card-more):not(.ios-icon-button):not(:disabled):hover {
       background-color: transparent;
       color: var(--md-sys-color-primary, var(--p-primary));
@@ -778,9 +800,10 @@
     }
 
     html.theme-md3 .ios-button-danger:not(:disabled):hover {
-      background-color: var(--md-sys-color-error-container, var(--p-danger-c, var(--p-danger)));
-      color: var(--md-sys-color-on-error-container, var(--p-on-danger-c, var(--p-on-danger)));
-      background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover)));
+      background-color: var(--md-sys-color-error, var(--p-danger));
+      color: var(--md-sys-color-on-error, var(--p-on-danger));
+      border-color: transparent;
+      background-image: linear-gradient(var(--md3-state-on-error-hover, rgba(255, 255, 255, 0.08)), var(--md3-state-on-error-hover, rgba(255, 255, 255, 0.08)));
     }
 
     html.theme-md3 .ios-search-shortcut.ios-icon-button:not(.ios-button-primary):not(.ios-dialog-header-close):not(.ios-inline-search-clear):not(.ios-search-clear):not(:disabled):hover {
@@ -981,5 +1004,72 @@
       outline-offset: 2px;
       box-shadow: none;
     }
+
+    html.theme-md3 .ios-button-primary,
+    html.theme-md3 .ios-icon-button.ios-button-primary {
+      background: Highlight;
+      color: HighlightText;
+      border: 1px solid Highlight;
+    }
+
+    html.theme-md3 .ios-button-secondary,
+    html.theme-md3 .ios-button-danger {
+      background: ButtonFace;
+      color: ButtonText;
+      border: 1px solid ButtonText;
+    }
+
+    html.theme-md3 .ios-button-primary:disabled,
+    html.theme-md3 .ios-button-secondary:disabled,
+    html.theme-md3 .ios-button-danger:disabled,
+    html.theme-md3 .ios-auth-submit:disabled {
+      background: ButtonFace;
+      color: GrayText;
+      border: 1px solid GrayText;
+      opacity: 1;
+    }
+  }
+}
+
+@layer utilities {
+  /* Official MD3 disabled state tokens (12% on-surface container + 38% on-surface content).
+     Placed in @layer utilities so it cleanly outranks Tailwind disabled:opacity-50 without double-fading. */
+  html.theme-md3 .ios-button-primary:disabled:not([aria-busy="true"]),
+  html.theme-md3 .ios-icon-button.ios-button-primary:disabled:not([aria-busy="true"]),
+  html.theme-md3 .ios-button-secondary:disabled:not([aria-busy="true"]),
+  html.theme-md3 .ios-button-danger:disabled:not([aria-busy="true"]),
+  html.theme-md3 .ios-auth-submit:disabled:not([aria-busy="true"]),
+  html.theme-md3 .hg-agreement-actions button.hg-agreement-accept:disabled {
+    background-color: var(--md3-state-disabled-container, rgba(128, 128, 128, 0.12));
+    background-image: none;
+    color: var(--md3-state-disabled-content, rgba(128, 128, 128, 0.38));
+    border-color: transparent;
+    box-shadow: none;
+    opacity: 1;
+  }
+
+  html.theme-md3 .ios-dialog:not([data-confirm-dialog="true"]) .ios-button-secondary:disabled:not([aria-busy="true"]),
+  html.theme-md3 .hg-upd-prompt .ios-button-secondary:disabled:not([aria-busy="true"]) {
+    background-color: transparent;
+    border-color: var(--md3-state-disabled-container, rgba(128, 128, 128, 0.12));
+    color: var(--md3-state-disabled-content, rgba(128, 128, 128, 0.38));
+    opacity: 1;
+  }
+
+  html.theme-md3 .ios-button-ghost[data-explicit-variant="ghost"]:not(.src-card-more):not(.ios-icon-button):disabled:not([aria-busy="true"]),
+  html.theme-md3 .ios-dialog[data-confirm-dialog="true"] .ios-confirm-actions > .ios-button:disabled:not([aria-busy="true"]),
+  html.theme-md3 .ios-confirm-actions[data-confirm-dialog="true"] > .ios-button:disabled:not([aria-busy="true"]) {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    color: var(--md3-state-disabled-content, rgba(128, 128, 128, 0.38));
+    opacity: 1;
+  }
+
+  html.theme-md3 .ios-button-primary:disabled[aria-busy="true"],
+  html.theme-md3 .ios-button-secondary:disabled[aria-busy="true"],
+  html.theme-md3 .ios-button-danger:disabled[aria-busy="true"],
+  html.theme-md3 .ios-auth-submit:disabled[aria-busy="true"] {
+    opacity: 0.72;
   }
 }

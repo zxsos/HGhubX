@@ -214,7 +214,12 @@ export default function SourceOnboarding({
             <span className="text-[15px] font-bold text-on">HGhubX</span>
           </div>
         )}
-        <Button onClick={onOpenSettings} aria-describedby={updateDescription} className={`${isMobile ? "min-h-11" : "h-9"} px-3.5 rounded-(--r-ctl) bg-s2 text-[13px] text-on inline-flex items-center gap-1.5 pressable`}>
+        <Button
+          variant={isMobile ? "secondary" : undefined}
+          onClick={onOpenSettings}
+          aria-describedby={updateDescription}
+          className={isMobile ? "min-h-11 px-3.5 rounded-(--r-ctl) text-[13px] inline-flex items-center gap-1.5 pressable" : "h-9 px-3.5 rounded-(--r-ctl) bg-s2 text-[13px] text-on inline-flex items-center gap-1.5 pressable"}
+        >
           <span className="relative inline-flex"><ISettings size={15} /><AppUpdateDot descriptionId={updateDescription} /></span>
           <span>{tr("nav.settings")}</span>
         </Button>

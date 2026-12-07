@@ -269,7 +269,7 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
           data-avoid-native-keyboard={avoidNativeKeyboard || undefined}
           aria-hidden={!open || undefined} inert={!open ? true : undefined}>
           {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("shared.closeDialog")} onClick={() => { if (dismissible) onClose(); }} tabIndex={-1} />}
-          <div role="dialog" aria-modal="true" aria-label={activeLabelledBy ? undefined : label} aria-labelledby={activeLabelledBy} aria-describedby={describedBy}
+          <div role="dialog" aria-modal="true" aria-label={activeLabelledBy ? undefined : label} aria-labelledby={activeLabelledBy || undefined} aria-describedby={describedBy}
             data-confirm-dialog={confirmDialog ? "true" : undefined}
             tabIndex={-1} className={`ios-dialog ${className ?? ""}`.trim()} onKeyDown={event => event.stopPropagation()}
             style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>

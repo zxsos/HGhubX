@@ -340,14 +340,21 @@ function androidMd3CssAssetPlugins(): Plugin[] {
       );
       const step = utilitiesDepth - componentsDepth;
       const preLayerCount = componentsDepth - 2;
-      if (step !== 1 || preLayerCount < 0) {
+      let unlayeredDepth = 0;
+      for (const match of mainCss.matchAll(/(?::not\(#\\#\))+/g)) {
+        const depth = match[0].length / 9;
+        if (depth > unlayeredDepth) unlayeredDepth = depth;
+      }
+      const postLayerCount = unlayeredDepth - (utilitiesDepth + 1);
+      if (step !== 1 || preLayerCount < 0 || postLayerCount < 0) {
         throw new Error(
-          `androidMd3CssAssetPlugins: unexpected cascade-layer depths (components=${componentsDepth}, utilities=${utilitiesDepth})`,
+          `androidMd3CssAssetPlugins: unexpected cascade-layer depths (components=${componentsDepth}, utilities=${utilitiesDepth}, unlayered=${unlayeredDepth})`,
         );
       }
 
       const preNames = Array.from({ length: preLayerCount }, (_, i) => `__hg_md3_pre_${i}`);
-      const layerOrder = [...preNames, "theme", "base", "components", "utilities"];
+      const postNames = Array.from({ length: postLayerCount }, (_, i) => `__hg_md3_post_${i}`);
+      const layerOrder = [...preNames, "theme", "base", "components", "utilities", ...postNames];
       const padScaffold = [
         `@layer ${layerOrder.join(", ")};`,
         ...preNames.map((name, i) => `@layer ${name} { .__hg-md3-pad-pre-${i} { opacity: 1; } }`),
@@ -355,6 +362,7 @@ function androidMd3CssAssetPlugins(): Plugin[] {
         `@layer base { .__hg-md3-pad-base { opacity: 1; } }`,
         `@layer components { .__hg-md3-pad-components { opacity: 1; } }`,
         `@layer utilities { .__hg-md3-pad-utilities { opacity: 1; } }`,
+        ...postNames.map((name, i) => `@layer ${name} { .__hg-md3-pad-post-${i} { opacity: 1; } }`),
       ].join("\n");
 
       const combined = md3SrcPaths.map((p) => readFileSync(p, "utf8")).join("\n");

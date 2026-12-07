@@ -554,8 +554,37 @@
   }
 
   html.theme-md3 .hg-lang-item.is-active .hg-lang-main.ios-button,
-  html.theme-md3 .hg-lang-item.is-active .hg-lang-sub {
+  html.theme-md3 .hg-lang-item.is-active .hg-lang-sub,
+  html.theme-md3 .hg-lang-item.is-active .hg-lang-active-mark {
     color: var(--md-sys-color-on-secondary-container, var(--p-on-sec)) !important;
+  }
+
+  html.theme-md3 .hg-lang-act.ios-button {
+    background: transparent !important;
+    border: 1px solid var(--md-sys-color-outline, var(--p-outline, var(--ios-edge))) !important;
+    color: var(--md-sys-color-primary, var(--p-primary)) !important;
+  }
+
+  html.theme-md3 .hg-lang-remove.ios-button {
+    background: transparent !important;
+    border: 1px solid var(--md-sys-color-error, var(--p-danger)) !important;
+    color: var(--md-sys-color-error, var(--p-danger)) !important;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    html.theme-md3 .hg-lang-act.ios-button:not(:disabled):hover {
+      background: transparent !important;
+      background-image: linear-gradient(var(--md3-state-primary-hover, var(--p-tint)), var(--md3-state-primary-hover, var(--p-tint))) !important;
+      border-color: var(--md-sys-color-outline, var(--p-outline, var(--ios-edge))) !important;
+      color: var(--md-sys-color-primary, var(--p-primary)) !important;
+    }
+
+    html.theme-md3 .hg-lang-remove.ios-button:not(:disabled):hover {
+      background: transparent !important;
+      background-image: linear-gradient(var(--md3-state-error-hover, var(--p-hover)), var(--md3-state-error-hover, var(--p-hover))) !important;
+      border-color: var(--md-sys-color-error, var(--p-danger)) !important;
+      color: var(--md-sys-color-error, var(--p-danger)) !important;
+    }
   }
 
   html.theme-md3 .hg-lang-index {
@@ -763,6 +792,35 @@
     background: var(--md-sys-color-error-container, var(--p-danger-c)) !important;
     color: var(--md-sys-color-on-error-container, var(--p-on-danger-c)) !important;
     border: 0 !important;
+  }
+
+  /* Align unlayered SourceManager card secondary buttons to MD3 Outlined Button role */
+  html.theme-md3 .src-card:not(.is-active) .src-card-btn.ios-button-secondary {
+    background: transparent !important;
+    border: 1px solid var(--md-sys-color-outline, var(--p-outline, var(--ios-edge))) !important;
+    color: var(--md-sys-color-primary, var(--p-primary)) !important;
+  }
+
+  html.theme-md3 .src-card:not(.is-active) .src-card-btn.is-deactivate.ios-button-secondary {
+    background: transparent !important;
+    border: 1px solid var(--md-sys-color-outline, var(--p-outline, var(--ios-edge))) !important;
+    color: var(--md-sys-color-on-surface-variant, var(--p-mut)) !important;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    html.theme-md3 .src-card:not(.is-active) .src-card-btn.ios-button-secondary:not(:disabled):hover {
+      background: transparent !important;
+      background-image: linear-gradient(var(--md3-state-primary-hover, var(--p-tint)), var(--md3-state-primary-hover, var(--p-tint))) !important;
+      border-color: var(--md-sys-color-outline, var(--p-outline, var(--ios-edge))) !important;
+      color: var(--md-sys-color-primary, var(--p-primary)) !important;
+    }
+
+    html.theme-md3 .src-card:not(.is-active) .src-card-btn.is-deactivate.ios-button-secondary:not(:disabled):hover {
+      background: transparent !important;
+      background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover))) !important;
+      border-color: var(--md-sys-color-outline, var(--p-outline, var(--ios-edge))) !important;
+      color: var(--md-sys-color-on-surface, var(--p-on)) !important;
+    }
   }
 
   html.theme-md3 .hg-about-hero {

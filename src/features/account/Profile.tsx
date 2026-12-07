@@ -18,7 +18,7 @@ import {
   type FavoriteSnapshotScope,
 } from "../../shared/model/favoriteDetailCache";
 import { useAccount, useAccountScope, useHistory, useNavigationActions, useSourceState, useToast, type WatchProgress } from "../../shared/model/store";
-import { Avatar, Empty, Img, Modal, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
+import { Avatar, ConfirmDialog, Empty, Img, Modal, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
@@ -2215,40 +2215,39 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         </Sheet>
       )}
-      <Modal open={clearHistoryOpen} onClose={() => { if (!clearHistoryPending.current) setClearHistoryOpen(false); }} label={tr("account.clearWatchHistory")}>
-        <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tr("account.clearWatchHistory")}</h2>
-          <p className="mt-2 text-[14px] text-mut">
+      <ConfirmDialog
+        open={clearHistoryOpen}
+        onClose={() => { if (!clearHistoryPending.current) setClearHistoryOpen(false); }}
+        title={tr("account.clearWatchHistory")}
+        body={
+          <p className="text-[14px] text-mut">
             {tr("account.clearAllWatchHistoryEntriesFavorites", history.length)}
             {user && accountFeatures.history ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
           </p>
-          {clearHistoryError && <p role="alert" className="mt-3 text-[13px] text-danger">{clearHistoryError}</p>}
-          <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={clearingHistory} onClick={() => setClearHistoryOpen(false)} className="flex-1 min-h-11">{tr("common.cancel")}</Button>
-            <Button variant="danger" disabled={clearingHistory} aria-busy={clearingHistory} onClick={() => void confirmClearHistory()} className="flex-1 min-h-11 rounded-(--r-ctl) px-3">
-              {clearingHistory ? tr("account.clearing") : tr("common.clearAll")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-      <Modal open={removeOpen} onClose={() => { if (!removalPending.current) setRemoveOpen(false); }} label={tr("account.batchRemove")}>
-        <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tab === "history" ? tr("account.deleteSelectedWatchHistory") : tr("account.unfavoriteSelectedItems")}</h2>
-          <p className="mt-2 text-[14px] text-mut">
+        }
+        confirmLabel={clearingHistory ? tr("account.clearing") : tr("common.clearAll")}
+        busy={clearingHistory}
+        error={clearHistoryError}
+        onConfirm={confirmClearHistory}
+      />
+      <ConfirmDialog
+        open={removeOpen}
+        onClose={() => { if (!removalPending.current) setRemoveOpen(false); }}
+        title={tab === "history" ? tr("account.deleteSelectedWatchHistory") : tr("account.unfavoriteSelectedItems")}
+        label={tr("account.batchRemove")}
+        body={
+          <p className="text-[14px] text-mut">
             {tab === "history"
               ? tr("account.deleteSelectedWatchHistoryItems", selectedIds.length)
               : tr("account.removeSelectedItemsFromFavoritesWatch", selectedIds.length)}
             {user && (tab === "history" ? accountFeatures.history : accountFeatures.favorites) ? tr("account.bothCloudDataAndLocalCache") : tr("account.thisActionOnlyModifiesLocalRecords")}
           </p>
-          {removeError && <p role="alert" className="mt-3 text-[13px] text-danger">{removeError}</p>}
-          <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={removing} onClick={() => setRemoveOpen(false)} className="flex-1">{tr("common.cancel")}</Button>
-            <Button variant="danger" disabled={removing || !selectedIds.length} aria-busy={removing} onClick={() => void confirmRemoveSelected()} className="flex-1 rounded-(--r-ctl) px-3">
-              {removing ? tr("account.removing") : tr("common.remove2")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+        }
+        confirmLabel={removing ? tr("account.removing") : tr("common.remove2")}
+        busy={removing}
+        error={removeError}
+        onConfirm={confirmRemoveSelected}
+      />
       <Modal open={!!blockedPrompt} onClose={() => { if (!removingBlocked) setBlockedPrompt(null); }} label={tr("account.contentBlocked")}>
         {blockedPrompt && (
           <div className="p-5">
@@ -2275,19 +2274,16 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         )}
       </Modal>
-      <Modal open={logoutOpen} onClose={() => { if (!logoutPending.current) setLogoutOpen(false); }} label={tr("account.signOut2")}>
-        <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tr("account.signOut2")}</h2>
-          <p className="mt-2 text-[14px] text-mut">{tr("account.signOutOfCurrentAccountAccount")}</p>
-          {logoutError && <p role="alert" className="mt-3 text-[13px] text-danger">{logoutError}</p>}
-          <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={logoutBusy} onClick={() => setLogoutOpen(false)} className="flex-1">{tr("common.cancel")}</Button>
-            <Button variant="danger" disabled={logoutBusy} onClick={() => void confirmLogout()} className="flex-1 rounded-(--r-ctl) px-3">
-              {logoutBusy ? tr("account.signingOut") : tr("account.signOut")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      <ConfirmDialog
+        open={logoutOpen}
+        onClose={() => { if (!logoutPending.current) setLogoutOpen(false); }}
+        title={tr("account.signOut2")}
+        body={<p className="text-[14px] text-mut">{tr("account.signOutOfCurrentAccountAccount")}</p>}
+        confirmLabel={logoutBusy ? tr("account.signingOut") : tr("account.signOut")}
+        busy={logoutBusy}
+        error={logoutError}
+        onConfirm={confirmLogout}
+      />
       {isMobile && scanOpen && (
         <Suspense fallback={null}>
           <TvQrSyncModal

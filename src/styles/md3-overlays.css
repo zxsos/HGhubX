@@ -501,7 +501,7 @@
       background-color: transparent;
       color: var(--md-sys-color-error, var(--p-danger));
       border-color: transparent;
-      background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover)));
+      background-image: linear-gradient(var(--md3-state-error-hover, var(--p-hover)), var(--md3-state-error-hover, var(--p-hover)));
     }
 
     html.theme-md3 .ios-menu [role="menuitem"]:not(:disabled):hover,
