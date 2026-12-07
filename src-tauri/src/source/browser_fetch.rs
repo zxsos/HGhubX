@@ -18,8 +18,11 @@ use super::manifest::origin_entry_matches;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(target_os = "android")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(target_os = "android")]
 use std::time::Duration;
 
 #[cfg(all(desktop, not(target_env = "ohos")))]

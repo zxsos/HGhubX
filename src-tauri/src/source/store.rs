@@ -863,6 +863,7 @@ impl SourceStore {
                 api_version: pkg.manifest.api_version.clone(),
                 runtime_kind: pkg.manifest.runtime.kind.clone(),
                 origins: pkg.manifest.network.origins.clone(),
+                network_mode: pkg.manifest.network.normalized_mode().map(str::to_string),
                 capabilities: pkg.manifest.capabilities.clone(),
                 catalog: pkg.manifest.catalog.clone(),
                 links: pkg.manifest.links.clone(),
