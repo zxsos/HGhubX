@@ -530,6 +530,7 @@ export default defineConfig(({ mode, command }) => {
           : {
               manualChunks(id) {
                 if (id.includes("node_modules/hls.js")) return "hls";
+                if (id.includes("node_modules/@material/material-color-utilities")) return "mcu";
                 return undefined;
               },
             },

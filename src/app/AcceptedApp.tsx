@@ -7,6 +7,7 @@ import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
 import { usePendingSourceFile, type PendingSourceFile } from "../shared/lib/sourceFileImport";
+import { LiveSourceTransferProgress, SourceTransferSpinner } from "../shared/ui/SourceTransferProgressCard";
 import { AppProvider, usePreferences, useSourceState, useToast } from "../shared/model/store";
 import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/appUpdater";
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
@@ -199,6 +200,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
       {subscription ? (
         <div className="p-4 space-y-3">
           {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+          <LiveSourceTransferProgress kind="import" active={busy} />
           <Suspense fallback={null}>
             <SubscriptionPicker
               preview={subscription}
@@ -223,11 +225,17 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
             </div>
             {readError && <p role="alert" className="text-[12px] text-danger break-words">{readError}</p>}
             {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+            <LiveSourceTransferProgress kind="import" active={busy} />
             <div className="flex gap-2 pt-1">
               <Button disabled={busy} onClick={close} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on pressable">{file ? tr("common.close") : tr("common.cancel")}</Button>
               {(!file || canImportFile) && (
                 <Button disabled={busy || !!readError || (!canImportFile && !input)} onClick={() => void confirmImport()} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[13px] font-semibold text-on-primary pressable disabled:opacity-50">
-                  {busy ? tr("common.importing") : file ? tr("common.retry") : tr("common.import")}
+                  {busy ? (
+                    <span className="inline-flex items-center justify-center gap-1.5">
+                      <SourceTransferSpinner size="sm" tone="on-primary" />
+                      <span>{tr("common.importing")}</span>
+                    </span>
+                  ) : file ? tr("common.retry") : tr("common.import")}
                 </Button>
               )}
             </div>

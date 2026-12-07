@@ -488,7 +488,7 @@ async fn host_http_request_raw(
     let mut active_method = method_upper;
     let mut active_body = body.map(str::to_owned);
     let mut active_headers = headers.clone();
-    let timeout = Duration::from_secs(timeout_secs.clamp(2, 20));
+    let timeout = Duration::from_secs(timeout_secs.clamp(2, 60));
     for hop in 0..=MAX_REDIRECTS {
         let host = current
             .host_str()
@@ -833,7 +833,7 @@ fn make_fetch_fn<'js>(
             if remaining.is_zero() {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
-            let req_timeout_secs = (timeout_ms / 1000).max(2).min(remaining.as_secs().max(1));
+            let req_timeout_secs = (timeout_ms / 1000).clamp(2, 20).min(remaining.as_secs().max(1));
             let origins = fetch_origins.as_slice();
             let request = host_http_request_raw(
                 method,
@@ -1317,9 +1317,19 @@ pub async fn invoke_source_with_ctx(
     timeout_secs: Option<u64>,
 ) -> Result<Value, String> {
     invoke_source_in_scope(
-        store, pkg, method, input, None, Some((auth_token, base_override)), timeout_secs,
+        store, pkg, method, input, None, Some((auth_token, base_override)), timeout_secs, true,
     )
     .await
+}
+
+/// One-shot `init()` smoke-check used during bulk bundle imports: runs the exact same
+/// QuickJS isolation sandbox without serializing bytecode or thrashing `BYTECODE_CACHE`.
+pub(super) async fn invoke_source_init_ephemeral(
+    store: Arc<SourceStore>,
+    pkg: Arc<SourcePackage>,
+    timeout_secs: Option<u64>,
+) -> Result<Value, String> {
+    invoke_source_in_scope(store, pkg, "init", json!({}), None, None, timeout_secs, false).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1342,6 +1352,7 @@ pub(super) async fn invoke_source_with_fallback(
         Some((fallback_method, fallback_input)),
         Some((auth_token, base_override)),
         timeout_secs,
+        true,
     )
     .await
 }
@@ -1353,9 +1364,10 @@ pub(super) async fn invoke_source_for_check(
     method: &str,
     input: Value,
 ) -> Result<Value, String> {
-    invoke_source_in_scope(store, pkg, method, input, None, None, Some(12)).await
+    invoke_source_in_scope(store, pkg, method, input, None, None, Some(12), true).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn invoke_source_in_scope(
     store: Arc<SourceStore>,
     pkg: Arc<SourcePackage>,
@@ -1364,6 +1376,7 @@ async fn invoke_source_in_scope(
     fallback: Option<(&str, Value)>,
     line_context: Option<(Option<String>, Option<String>)>,
     timeout_secs: Option<u64>,
+    cache_bytecode: bool,
 ) -> Result<Value, String> {
     let method_owned = method.to_string();
     let input_json = serde_json::to_string(&input)
@@ -1455,11 +1468,16 @@ async fn invoke_source_in_scope(
         let cookie_rc = Rc::new(cookie_origins);
         let crypto_vault = Rc::new(RefCell::new(CryptoVault::new()));
         let html_cache = Rc::new(RefCell::new(HtmlDocCache::new()));
-        let bc_key = bytecode_cache_key(&pkg);
-        let cached_bc = BYTECODE_CACHE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&bc_key);
+        let bc_entry = if cache_bytecode {
+            let key = bytecode_cache_key(&pkg);
+            let cached = BYTECODE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key);
+            Some((key, cached))
+        } else {
+            None
+        };
 
         let initial_result: Option<String> = ctx.with(|ctx| -> Result<Option<String>, String> {
             let globals = ctx.globals();
@@ -1554,26 +1572,32 @@ async fn invoke_source_in_scope(
                     format!("SRC_RUNTIME: failed to load source script: {e}")
                 }
             };
-            let module = if let Some(ref bc) = cached_bc {
-                // SAFETY: `bc` was serialized in-process by `Module::write` on the same QuickJS build.
-                match unsafe { Module::load(ctx.clone(), bc) }.catch(&ctx) {
-                    Ok(loaded) => loaded,
-                    Err(_) => Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
+            let module = match bc_entry {
+                Some((_, Some(ref bc))) => {
+                    // SAFETY: `bc` was serialized in-process by `Module::write` on the same QuickJS build.
+                    match unsafe { Module::load(ctx.clone(), bc) }.catch(&ctx) {
+                        Ok(loaded) => loaded,
+                        Err(_) => Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
+                            .catch(&ctx)
+                            .map_err(map_load_err)?,
+                    }
+                }
+                Some((bc_key, None)) => {
+                    let declared = Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
                         .catch(&ctx)
-                        .map_err(map_load_err)?,
+                        .map_err(map_load_err)?;
+                    if let Ok(bytes) = declared.write(WriteOptions::default()) {
+                        let len = bytes.len();
+                        BYTECODE_CACHE
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(bc_key, Arc::new(bytes), len);
+                    }
+                    declared
                 }
-            } else {
-                let declared = Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
+                None => Module::declare(ctx.clone(), "source.js", wrap_source_script(&pkg.code))
                     .catch(&ctx)
-                    .map_err(map_load_err)?;
-                if let Ok(bytes) = declared.write(WriteOptions::default()) {
-                    let len = bytes.len();
-                    BYTECODE_CACHE
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(bc_key, Arc::new(bytes), len);
-                }
-                declared
+                    .map_err(map_load_err)?,
             };
             let (_, promise) = module.eval().catch(&ctx).map_err(map_load_err)?;
             promise.finish::<()>().catch(&ctx).map_err(map_load_err)?;

@@ -175,7 +175,25 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
       parts.push(tr(N_("settings.hapticFeedback")));
     }
     if (env.hasDynamicColor) {
-      parts.push(tr(N_("settings.dynamicColor")), tr(N_("settings.dynamicColorDesc")), "Material You");
+      parts.push(
+        tr(N_("settings.dynamicColor")),
+        tr(N_("settings.dynamicColorDesc")),
+        tr(N_("settings.dynamicColorStyle")),
+        tr(N_("settings.dynamicColorSpec")),
+        "Material You",
+        "MD3",
+        "TonalSpot",
+        "Neutral",
+        "Vibrant",
+        "Expressive",
+        "Rainbow",
+        "FruitSalad",
+        "Monochrome",
+        "Fidelity",
+        "Content",
+        "SPEC_2021",
+        "SPEC_2025",
+      );
     }
   }
   if (group === "language") {

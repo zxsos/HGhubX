@@ -203,12 +203,7 @@ pub(crate) fn on_segment_access(url: &str) {
 }
 
 /// Return whether `url` belongs to an active HLS playlist indexed by lookahead prefetch.
-/// Tracked HLS segments stay on the cached/coalesced path instead of direct streaming.
-#[cfg(any(
-    all(target_os = "linux", not(target_env = "ohos")),
-    target_os = "ios",
-    test
-))]
+/// Tracked HLS segments stay on the cached/coalesced path instead of direct streaming/range passthrough.
 pub(crate) fn is_tracked_segment(url: &str) -> bool {
     INDEX
         .lock()

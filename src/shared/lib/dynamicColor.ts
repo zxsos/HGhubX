@@ -1,5 +1,31 @@
 import { useSyncExternalStore } from "react";
-import { readDynamicColorEnabled, STORAGE_KEYS, writeDynamicColorEnabled } from "../storage/storage";
+import { argbFromRgb, DynamicScheme, Hct, hexFromArgb, Variant } from "@material/material-color-utilities";
+import {
+  DEFAULT_DYNAMIC_COLOR_SPEC,
+  DEFAULT_DYNAMIC_COLOR_STYLE,
+  DYNAMIC_COLOR_SPECS,
+  DYNAMIC_COLOR_STYLES,
+  normalizeDynamicColorSpec,
+  normalizeDynamicColorStyle,
+  readDynamicColorEnabled,
+  readDynamicColorSpec,
+  readDynamicColorStyle,
+  STORAGE_KEYS,
+  writeDynamicColorEnabled,
+  writeDynamicColorSpec,
+  writeDynamicColorStyle,
+  type DynamicColorSpec,
+  type DynamicColorStyle,
+} from "../storage/storage";
+
+export {
+  DEFAULT_DYNAMIC_COLOR_SPEC,
+  DEFAULT_DYNAMIC_COLOR_STYLE,
+  DYNAMIC_COLOR_SPECS,
+  DYNAMIC_COLOR_STYLES,
+  type DynamicColorSpec,
+  type DynamicColorStyle,
+};
 
 export type DynamicColorTheme = "dark" | "light";
 
@@ -30,6 +56,9 @@ export type SemanticScheme = Partial<Record<
   | "onSurfaceVariant"
   | "outline"
   | "outlineVariant"
+  | "inverseSurface"
+  | "inverseOnSurface"
+  | "inversePrimary"
   | "error"
   | "onError"
   | "errorContainer"
@@ -40,6 +69,7 @@ export type SemanticScheme = Partial<Record<
 export type DynamicColorPalette = {
   supported: true;
   api?: number;
+  seed?: string;
   accent1: TonalPalette;
   accent2: TonalPalette;
   accent3: TonalPalette;
@@ -52,6 +82,25 @@ export type DynamicColorPalette = {
 export type DynamicColorSnapshot = {
   supported: boolean;
   enabled: boolean;
+  style: DynamicColorStyle;
+  spec: DynamicColorSpec;
+};
+
+const STYLE_TO_MCU_VARIANT: Record<DynamicColorStyle, Variant> = {
+  TonalSpot: Variant.TONAL_SPOT,
+  Neutral: Variant.NEUTRAL,
+  Vibrant: Variant.VIBRANT,
+  Expressive: Variant.EXPRESSIVE,
+  Rainbow: Variant.RAINBOW,
+  FruitSalad: Variant.FRUIT_SALAD,
+  Monochrome: Variant.MONOCHROME,
+  Fidelity: Variant.FIDELITY,
+  Content: Variant.CONTENT,
+};
+
+const SPEC_TO_MCU_VERSION: Record<DynamicColorSpec, "2021" | "2025"> = {
+  SPEC_2021: "2021",
+  SPEC_2025: "2025",
 };
 
 type Rgb = readonly [number, number, number];
@@ -207,10 +256,17 @@ type DynamicColorProp = (typeof DYNAMIC_COLOR_PROPS)[number];
 let currentPalette: DynamicColorPalette | null = null;
 let currentPaletteSignature = "";
 let currentEnabled: boolean = readDynamicColorEnabled();
+let currentStyle: DynamicColorStyle = readDynamicColorStyle();
+let currentSpec: DynamicColorSpec = readDynamicColorSpec();
 let lastAppliedSignature = "";
 let lastResolvedTheme: DynamicColorTheme | null = null;
 let initialized = false;
-let snapshot: DynamicColorSnapshot = { supported: false, enabled: currentEnabled };
+let snapshot: DynamicColorSnapshot = {
+  supported: false,
+  enabled: currentEnabled,
+  style: currentStyle,
+  spec: currentSpec,
+};
 const listeners = new Set<() => void>();
 
 function isTvEdition(): boolean {
@@ -466,11 +522,13 @@ function parsePalette(raw: unknown): DynamicColorPalette | null {
   const accent2 = sanitizeTonalPalette(obj.accent2) ?? accent1;
   const accent3 = sanitizeTonalPalette(obj.accent3) ?? accent2;
   const neutral2 = sanitizeTonalPalette(obj.neutral2) ?? neutral1;
+  const seed = parseHex(obj.seed);
   const schemeDark = sanitizeSemanticScheme(obj.schemeDark);
   const schemeLight = sanitizeSemanticScheme(obj.schemeLight);
   return {
     supported: true,
     api: typeof obj.api === "number" ? obj.api : undefined,
+    ...(seed ? { seed: toHex(seed) } : {}),
     accent1,
     accent2,
     accent3,
@@ -478,6 +536,66 @@ function parsePalette(raw: unknown): DynamicColorPalette | null {
     neutral2,
     ...(schemeDark ? { schemeDark } : {}),
     ...(schemeLight ? { schemeLight } : {}),
+  };
+}
+
+function extractSeedRgb(palette: DynamicColorPalette): Rgb | null {
+  return (
+    parseHex(palette.seed)
+    ?? parseHex(palette.accent1["500"])
+    ?? parseHex(palette.accent1["400"])
+    ?? parseHex(palette.accent1["600"])
+    ?? parseHex(palette.accent1["200"])
+  );
+}
+
+function buildMcuSemanticScheme(
+  seed: Rgb,
+  isDark: boolean,
+  style: DynamicColorStyle,
+  spec: DynamicColorSpec,
+): SemanticScheme {
+  const sourceColorHct = Hct.fromInt(argbFromRgb(clampByte(seed[0]), clampByte(seed[1]), clampByte(seed[2])));
+  const scheme = new DynamicScheme({
+    sourceColorHct,
+    variant: STYLE_TO_MCU_VARIANT[style],
+    contrastLevel: 0,
+    isDark,
+    specVersion: SPEC_TO_MCU_VERSION[spec],
+    platform: "phone",
+  });
+  return {
+    primary: hexFromArgb(scheme.primary),
+    onPrimary: hexFromArgb(scheme.onPrimary),
+    primaryContainer: hexFromArgb(scheme.primaryContainer),
+    onPrimaryContainer: hexFromArgb(scheme.onPrimaryContainer),
+    secondary: hexFromArgb(scheme.secondary),
+    onSecondary: hexFromArgb(scheme.onSecondary),
+    secondaryContainer: hexFromArgb(scheme.secondaryContainer),
+    onSecondaryContainer: hexFromArgb(scheme.onSecondaryContainer),
+    tertiary: hexFromArgb(scheme.tertiary),
+    onTertiary: hexFromArgb(scheme.onTertiary),
+    tertiaryContainer: hexFromArgb(scheme.tertiaryContainer),
+    onTertiaryContainer: hexFromArgb(scheme.onTertiaryContainer),
+    surface: hexFromArgb(scheme.surface),
+    surfaceDim: hexFromArgb(scheme.surfaceDim),
+    surfaceBright: hexFromArgb(scheme.surfaceBright),
+    surfaceContainerLowest: hexFromArgb(scheme.surfaceContainerLowest),
+    surfaceContainerLow: hexFromArgb(scheme.surfaceContainerLow),
+    surfaceContainer: hexFromArgb(scheme.surfaceContainer),
+    surfaceContainerHigh: hexFromArgb(scheme.surfaceContainerHigh),
+    surfaceContainerHighest: hexFromArgb(scheme.surfaceContainerHighest),
+    onSurface: hexFromArgb(scheme.onSurface),
+    onSurfaceVariant: hexFromArgb(scheme.onSurfaceVariant),
+    outline: hexFromArgb(scheme.outline),
+    outlineVariant: hexFromArgb(scheme.outlineVariant),
+    inverseSurface: hexFromArgb(scheme.inverseSurface),
+    inverseOnSurface: hexFromArgb(scheme.inverseOnSurface),
+    inversePrimary: hexFromArgb(scheme.inversePrimary),
+    error: hexFromArgb(scheme.error),
+    onError: hexFromArgb(scheme.onError),
+    errorContainer: hexFromArgb(scheme.errorContainer),
+    onErrorContainer: hexFromArgb(scheme.onErrorContainer),
   };
 }
 
@@ -492,8 +610,14 @@ function pickScheme(scheme: SemanticScheme | undefined, role: keyof SemanticSche
 export function computeDynamicColorTokens(
   palette: DynamicColorPalette,
   theme: DynamicColorTheme,
+  options?: { style?: DynamicColorStyle; spec?: DynamicColorSpec },
 ): { vars: Record<DynamicColorProp, string>; themeColor: string } {
-  const { accent1, accent2, accent3, neutral1, neutral2, schemeDark, schemeLight } = palette;
+  const style = normalizeDynamicColorStyle(options?.style ?? DEFAULT_DYNAMIC_COLOR_STYLE);
+  const spec = normalizeDynamicColorSpec(options?.spec ?? DEFAULT_DYNAMIC_COLOR_SPEC);
+  const { accent1, accent2, accent3, neutral1, neutral2 } = palette;
+  const seed = extractSeedRgb(palette);
+  const schemeDark = seed ? buildMcuSemanticScheme(seed, true, style, spec) : palette.schemeDark;
+  const schemeLight = seed ? buildMcuSemanticScheme(seed, false, style, spec) : palette.schemeLight;
 
   const a1_10 = pickTone(accent1, "10", [247, 250, 255]);
   const a1_50 = pickTone(accent1, "50", [235, 243, 255]);
@@ -648,15 +772,19 @@ export function computeDynamicColorTokens(
     7.0,
     relativeLuminance(darkDangerC) < 0.18,
   );
-  const darkInvSurface = pickScheme(schemeLight, "surfaceContainerHighest", n1_100);
+  const darkInvSurface = pickScheme(
+    schemeDark,
+    "inverseSurface",
+    pickScheme(schemeLight, "surfaceContainerHighest", n1_100),
+  );
   const darkInvOnSurface = ensureContrast(
-    pickScheme(schemeDark, "surfaceContainerLow", n1_800),
+    pickScheme(schemeDark, "inverseOnSurface", pickScheme(schemeDark, "surfaceContainerLow", n1_800)),
     darkInvSurface,
     7.0,
     relativeLuminance(darkInvSurface) < 0.18,
   );
   const darkInvPrimary = ensureContrast(
-    pickScheme(schemeLight, "primary", a1_600),
+    pickScheme(schemeDark, "inversePrimary", pickScheme(schemeLight, "primary", a1_600)),
     darkInvSurface,
     4.8,
     relativeLuminance(darkInvSurface) < 0.18,
@@ -745,7 +873,7 @@ export function computeDynamicColorTokens(
       ...MD3_MOTION_VARS,
       ...MD3_DARK_ELEVATION_VARS,
       "--ios-edge": darkEdge,
-      "--ios-highlight": rgba(n1_50, 0.14),
+      "--ios-highlight": rgba(darkOn, 0.14),
       "--glass-bg": rgba(darkS1, 0.80),
       "--glass-bg-strong": rgba(darkS1, 0.94),
       "--ios-glass": toHex(darkS1),
@@ -892,15 +1020,19 @@ export function computeDynamicColorTokens(
     7.0,
     relativeLuminance(lightDangerC) < 0.18,
   );
-  const lightInvSurface = pickScheme(schemeDark, "surfaceContainerHigh", n1_800);
+  const lightInvSurface = pickScheme(
+    schemeLight,
+    "inverseSurface",
+    pickScheme(schemeDark, "surfaceContainerHigh", n1_800),
+  );
   const lightInvOnSurface = ensureContrast(
-    pickScheme(schemeLight, "surfaceContainerLow", n1_10),
+    pickScheme(schemeLight, "inverseOnSurface", pickScheme(schemeLight, "surfaceContainerLow", n1_10)),
     lightInvSurface,
     7.0,
     relativeLuminance(lightInvSurface) < 0.18,
   );
   const lightInvPrimary = ensureContrast(
-    darkPrimary,
+    pickScheme(schemeLight, "inversePrimary", darkPrimary),
     lightInvSurface,
     4.8,
     relativeLuminance(lightInvSurface) < 0.18,
@@ -978,8 +1110,20 @@ export function computeDynamicColorTokens(
 
 function updateSnapshotAndNotify(): void {
   const nextSupported = Boolean(currentPalette?.supported) && !isTvEdition();
-  if (snapshot.supported === nextSupported && snapshot.enabled === currentEnabled) return;
-  snapshot = { supported: nextSupported, enabled: currentEnabled };
+  if (
+    snapshot.supported === nextSupported
+    && snapshot.enabled === currentEnabled
+    && snapshot.style === currentStyle
+    && snapshot.spec === currentSpec
+  ) {
+    return;
+  }
+  snapshot = {
+    supported: nextSupported,
+    enabled: currentEnabled,
+    style: currentStyle,
+    spec: currentSpec,
+  };
   listeners.forEach((fn) => fn());
 }
 
@@ -1021,7 +1165,10 @@ function pullPaletteFromNative(): void {
 
 export function resolveThemeColorMeta(theme: DynamicColorTheme): string {
   if (!isTvEdition() && currentEnabled && currentPalette) {
-    return computeDynamicColorTokens(currentPalette, theme).themeColor;
+    return computeDynamicColorTokens(currentPalette, theme, {
+      style: currentStyle,
+      spec: currentSpec,
+    }).themeColor;
   }
   return theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
 }
@@ -1034,17 +1181,23 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
 
   if (active && currentPalette) {
-    const { vars, themeColor } = computeDynamicColorTokens(currentPalette, theme);
-    const sig = `${theme}:${currentPaletteSignature}`;
-    if (!root.classList.contains("theme-dynamic") || lastAppliedSignature !== sig) {
+    const sig = `${theme}:${currentStyle}:${currentSpec}:${currentPaletteSignature}`;
+    const needUpdate = !root.classList.contains("theme-dynamic") || lastAppliedSignature !== sig;
+    if (needUpdate) {
+      const { vars, themeColor } = computeDynamicColorTokens(currentPalette, theme, {
+        style: currentStyle,
+        spec: currentSpec,
+      });
       root.classList.add("theme-dynamic");
       for (const prop of DYNAMIC_COLOR_PROPS) {
         root.style.setProperty(prop, vars[prop]);
       }
       lastAppliedSignature = sig;
-    }
-    if (meta && !root.hasAttribute("data-hg-launching")) {
-      meta.content = themeColor;
+      if (meta && !root.hasAttribute("data-hg-launching")) {
+        meta.content = themeColor;
+      }
+    } else if (meta && !root.hasAttribute("data-hg-launching")) {
+      meta.content = root.style.getPropertyValue("--p-bg") || resolveThemeColorMeta(theme);
     }
     return;
   }
@@ -1074,10 +1227,21 @@ export function initDynamicColor(): void {
   });
 
   window.addEventListener("storage", (event) => {
-    if (event.key !== null && event.key !== STORAGE_KEYS.dynamicColor) return;
-    const next = readDynamicColorEnabled();
-    if (next === currentEnabled) return;
-    currentEnabled = next;
+    if (
+      event.key !== null
+      && event.key !== STORAGE_KEYS.dynamicColor
+      && event.key !== STORAGE_KEYS.dynamicColorStyle
+      && event.key !== STORAGE_KEYS.dynamicColorSpec
+    ) {
+      return;
+    }
+    const nextEnabled = readDynamicColorEnabled();
+    const nextStyle = readDynamicColorStyle();
+    const nextSpec = readDynamicColorSpec();
+    if (nextEnabled === currentEnabled && nextStyle === currentStyle && nextSpec === currentSpec) return;
+    currentEnabled = nextEnabled;
+    currentStyle = nextStyle;
+    currentSpec = nextSpec;
     updateSnapshotAndNotify();
     applyDynamicColor(currentDomTheme());
   });
@@ -1113,6 +1277,38 @@ export function setDynamicColorEnabled(enabled: boolean): void {
   writeDynamicColorEnabled(next);
   if (currentEnabled !== next) {
     currentEnabled = next;
+    updateSnapshotAndNotify();
+  }
+  applyDynamicColor(currentDomTheme());
+}
+
+export function getDynamicColorStyle(): DynamicColorStyle {
+  return currentStyle;
+}
+
+export function setDynamicColorStyle(style: DynamicColorStyle): void {
+  initDynamicColor();
+  if (!currentPalette) pullPaletteFromNative();
+  const next = normalizeDynamicColorStyle(style);
+  writeDynamicColorStyle(next);
+  if (currentStyle !== next) {
+    currentStyle = next;
+    updateSnapshotAndNotify();
+  }
+  applyDynamicColor(currentDomTheme());
+}
+
+export function getDynamicColorSpec(): DynamicColorSpec {
+  return currentSpec;
+}
+
+export function setDynamicColorSpec(spec: DynamicColorSpec): void {
+  initDynamicColor();
+  if (!currentPalette) pullPaletteFromNative();
+  const next = normalizeDynamicColorSpec(spec);
+  writeDynamicColorSpec(next);
+  if (currentSpec !== next) {
+    currentSpec = next;
     updateSnapshotAndNotify();
   }
   applyDynamicColor(currentDomTheme());

@@ -15,7 +15,11 @@ import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "..
 import {
   applyDynamicColor,
   setDynamicColorEnabled,
+  setDynamicColorSpec as setDynamicColorSpecPref,
+  setDynamicColorStyle as setDynamicColorStylePref,
   useDynamicColorState,
+  type DynamicColorSpec,
+  type DynamicColorStyle,
 } from "../lib/dynamicColor";
 import {
   claimSystemThemeOwner,
@@ -342,6 +346,8 @@ type Store = {
   platform: Platform;
   theme: Theme; themePreference: ThemePreference; setTheme: (t: ThemePreference) => void;
   dynamicColor: boolean; dynamicColorSupported: boolean; setDynamicColor: (on: boolean) => void;
+  dynamicColorStyle: DynamicColorStyle; setDynamicColorStyle: (style: DynamicColorStyle) => void;
+  dynamicColorSpec: DynamicColorSpec; setDynamicColorSpec: (spec: DynamicColorSpec) => void;
   tab: Tab; setTab: (t: Tab) => void;
   stack: Page[]; push: (p: PageInput) => void; openRootPage: (p: PageInput) => void; pop: () => void;
   user: User | null; setUser: (u: User | null, origin?: string) => void;
@@ -508,6 +514,8 @@ export type PreferencesState = Pick<
   Store,
   | "theme" | "themePreference" | "setTheme"
   | "dynamicColor" | "dynamicColorSupported" | "setDynamicColor"
+  | "dynamicColorStyle" | "setDynamicColorStyle"
+  | "dynamicColorSpec" | "setDynamicColorSpec"
   | "muteOnStartup" | "setMuteOnStartup"
   | "swipeEp" | "setSwipeEp"
   | "preferHevc" | "setPreferHevc"
@@ -985,6 +993,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDynamicColorEnabled(next);
   }, [dynamicColorState.enabled, dynamicColorState.supported]);
 
+  const setDynamicColorStyle = useCallback((style: DynamicColorStyle) => {
+    if (style !== dynamicColorState.style && dynamicColorState.supported && dynamicColorState.enabled) {
+      beginThemeTransition();
+    }
+    setDynamicColorStylePref(style);
+  }, [dynamicColorState.style, dynamicColorState.supported, dynamicColorState.enabled]);
+
+  const setDynamicColorSpec = useCallback((spec: DynamicColorSpec) => {
+    if (spec !== dynamicColorState.spec && dynamicColorState.supported && dynamicColorState.enabled) {
+      beginThemeTransition();
+    }
+    setDynamicColorSpecPref(spec);
+  }, [dynamicColorState.spec, dynamicColorState.supported, dynamicColorState.enabled]);
+
   useEffect(() => {
     if (initialWriteNeededRef.current) {
       initialWriteNeededRef.current = false;
@@ -1324,6 +1346,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     dynamicColor: dynamicColorState.enabled,
     dynamicColorSupported: dynamicColorState.supported,
     setDynamicColor,
+    dynamicColorStyle: dynamicColorState.style,
+    setDynamicColorStyle,
+    dynamicColorSpec: dynamicColorState.spec,
+    setDynamicColorSpec,
     muteOnStartup: p.muteOnStartup, setMuteOnStartup,
     swipeEp: p.swipeEp, setSwipeEp,
     preferHevc: p.preferHevc, setPreferHevc,
@@ -1352,6 +1378,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }), [
     theme, themePreference, setTheme,
     dynamicColorState.enabled, dynamicColorState.supported, setDynamicColor,
+    dynamicColorState.style, setDynamicColorStyle,
+    dynamicColorState.spec, setDynamicColorSpec,
     p.muteOnStartup, setMuteOnStartup,
     p.swipeEp, setSwipeEp,
     p.preferHevc, setPreferHevc,

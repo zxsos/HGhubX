@@ -11,13 +11,16 @@ use std::io::{Read, Write};
 pub const SHARE_CODE_PREFIX: &str = "hghubx-src://";
 pub const SHARE_BUNDLE_PREFIX: &str = "hghubx-bundle://";
 pub const SHARE_BUNDLE_VERSION: u32 = 1;
+pub const SHARE_BUNDLE_INDEX_VERSION: u32 = 2;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const SUPPORTED_API_VERSION: &str = "1";
 pub const MAX_SHARE_CODE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_IMPORT_PAYLOAD_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_SHARE_LINK_PAYLOAD_BYTES: usize = MAX_IMPORT_PAYLOAD_BYTES;
-pub const MAX_SHARE_BUNDLE_SOURCES: usize = 64;
-pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = MAX_IMPORT_PAYLOAD_BYTES;
+pub const SHARE_LINK_CHUNK_MAX_COMPRESSED_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_SHARE_BUNDLE_SOURCES: usize = 1000;
+pub const MAX_SHARE_BUNDLE_PARTS: usize = 32;
+pub const MAX_SHARE_BUNDLE_JSON_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PACKAGE_JSON_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CODE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ORIGINS: usize = 64;
@@ -115,9 +118,51 @@ pub struct ImageDecryptConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct HlsUnwrapConfig {
+    pub kind: String,
+    pub chunk: String,
+    pub encoding: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HlsUnwrapEncoding {
+    /// Byte 0 is compression flag (`0x00` raw, `0x01` zlib); remainder is payload.
+    FlagZlib,
+    /// Entire chunk payload is raw HLS playlist or segment bytes.
+    Raw,
+    /// Entire chunk payload is zlib-compressed HLS playlist or segment bytes.
+    Zlib,
+}
+
+impl HlsUnwrapEncoding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FlagZlib => "flag-zlib",
+            Self::Raw => "raw",
+            Self::Zlib => "zlib",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlsUnwrapSpec {
+    pub chunk: [u8; 4],
+    pub encoding: HlsUnwrapEncoding,
+}
+
+impl HlsUnwrapSpec {
+    pub fn chunk_str(&self) -> &str {
+        std::str::from_utf8(&self.chunk).unwrap_or("????")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceMediaConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_decrypt: Option<ImageDecryptConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hls_unwrap: Option<HlsUnwrapConfig>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -390,20 +435,25 @@ impl SourcePackage {
     }
 }
 
-/// Encode a `SourcePackage` as a Legado-style clipboard share code (`hghubx-src://<gzip+b64url>`).
-pub fn encode_share_code(pkg: &SourcePackage) -> Result<String, String> {
-    let raw = serde_json::to_vec(pkg)
-        .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
+/// Encode pre-serialized compact `SourcePackage` JSON bytes as `hghubx-src://<gzip+b64url>`.
+pub fn encode_share_code_from_raw_json(raw: &[u8]) -> Result<String, String> {
     if raw.len() > MAX_PACKAGE_JSON_BYTES {
         return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
     }
-    let mut enc = GzEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&raw)
+    let mut enc = GzEncoder::new(Vec::new(), Compression::new(3));
+    enc.write_all(raw)
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     let gz = enc
         .finish()
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     Ok(format!("{SHARE_CODE_PREFIX}{}", B64_URL.encode(gz)))
+}
+
+/// Encode a `SourcePackage` as a Legado-style clipboard share code (`hghubx-src://<gzip+b64url>`).
+pub fn encode_share_code(pkg: &SourcePackage) -> Result<String, String> {
+    let raw = serde_json::to_vec(pkg)
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
+    encode_share_code_from_raw_json(&raw)
 }
 
 /// Decode either a `hghubx-src://` share code or raw JSON text into a `SourcePackage`.
@@ -449,39 +499,230 @@ pub struct SourceShareBundle {
     pub sources: Vec<SourcePackage>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct SourceShareBundleRef<'a> {
-    bundle_version: u32,
-    sources: &'a [&'a SourcePackage],
+pub struct ShareBundleIndex {
+    pub bundle_version: u32,
+    pub parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_sources: Option<usize>,
 }
 
-/// Encode multiple `SourcePackage` entries as a compressed share bundle (`hghubx-bundle://<gzip+b64url>`).
-pub fn encode_share_bundle(pkgs: &[&SourcePackage]) -> Result<String, String> {
-    if pkgs.is_empty() {
-        return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
-    }
-    if pkgs.len() > MAX_SHARE_BUNDLE_SOURCES {
-        return Err(crate::i18n_err::fmt1(
-            "error.sourceShareLimitExceeded",
-            MAX_SHARE_BUNDLE_SOURCES,
-        ));
-    }
-    let raw = serde_json::to_vec(&SourceShareBundleRef {
-        bundle_version: SHARE_BUNDLE_VERSION,
-        sources: pkgs,
-    })
-    .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
-    if raw.len() > MAX_SHARE_BUNDLE_JSON_BYTES {
-        return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
-    }
-    let mut enc = GzEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&raw)
+#[derive(Debug, Clone)]
+pub enum DecodedShareBundle {
+    Sources(Vec<SourcePackage>),
+    Index(ShareBundleIndex),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareBundleVersionProbe {
+    bundle_version: u32,
+}
+
+const BUNDLE_V1_PREFIX: &[u8] = b"{\"bundleVersion\":1,\"sources\":[";
+const BUNDLE_V1_SUFFIX: &[u8] = b"]}";
+
+fn compress_share_bundle_json(raw: &[u8]) -> Result<String, String> {
+    let mut enc = GzEncoder::new(Vec::new(), Compression::new(3));
+    enc.write_all(raw)
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     let gz = enc
         .finish()
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     Ok(format!("{SHARE_BUNDLE_PREFIX}{}", B64_URL.encode(gz)))
+}
+
+fn assemble_bundle_v1_json(serialized_pkgs: &[Vec<u8>]) -> Vec<u8> {
+    let inner_bytes: usize = serialized_pkgs.iter().map(Vec::len).sum();
+    let commas = serialized_pkgs.len().saturating_sub(1);
+    let mut raw = Vec::with_capacity(
+        BUNDLE_V1_PREFIX.len() + inner_bytes + commas + BUNDLE_V1_SUFFIX.len(),
+    );
+    raw.extend_from_slice(BUNDLE_V1_PREFIX);
+    for (idx, item) in serialized_pkgs.iter().enumerate() {
+        if idx > 0 {
+            raw.push(b',');
+        }
+        raw.extend_from_slice(item);
+    }
+    raw.extend_from_slice(BUNDLE_V1_SUFFIX);
+    raw
+}
+
+fn encode_json_range_chunks(slice: &[Vec<u8>]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < slice.len() {
+        let end = slice.len();
+        let full_raw = assemble_bundle_v1_json(&slice[start..end]);
+        let full_encoded = compress_share_bundle_json(&full_raw)?;
+        let (chosen_end, chosen_payload) =
+            if full_encoded.len() <= SHARE_LINK_CHUNK_MAX_COMPRESSED_BYTES {
+                (end, full_encoded)
+            } else if end - start == 1 {
+                if full_encoded.len() > MAX_SHARE_LINK_PAYLOAD_BYTES {
+                    return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+                }
+                (end, full_encoded)
+            } else {
+                let mut best_end = start + 1;
+                let mut best_payload =
+                    compress_share_bundle_json(&assemble_bundle_v1_json(&slice[start..best_end]))?;
+                if best_payload.len() > MAX_SHARE_LINK_PAYLOAD_BYTES {
+                    return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+                }
+                let mut lo = start + 2;
+                let mut hi = end - 1;
+                while lo <= hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let cand =
+                        compress_share_bundle_json(&assemble_bundle_v1_json(&slice[start..mid]))?;
+                    if cand.len() <= SHARE_LINK_CHUNK_MAX_COMPRESSED_BYTES {
+                        best_end = mid;
+                        best_payload = cand;
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                (best_end, best_payload)
+            };
+        out.push(chosen_payload);
+        if out.len() > MAX_SHARE_BUNDLE_PARTS {
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+        }
+        start = chosen_end;
+    }
+    Ok(out)
+}
+
+/// Pack pre-serialized `SourcePackage` JSON buffers into one or more compressed `hghubx-bundle://`
+/// (`bundleVersion: 1`) chunks, compressing independent JSON-budget slices in parallel.
+pub fn encode_share_bundle_chunks_from_raw_with_progress<F>(
+    serialized: &[Vec<u8>],
+    on_progress: F,
+) -> Result<Vec<String>, String>
+where
+    F: Fn(usize, usize, u8) + Sync,
+{
+    if serialized.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
+    }
+    if serialized.len() > MAX_SHARE_BUNDLE_SOURCES {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceShareLimitExceeded",
+            MAX_SHARE_BUNDLE_SOURCES,
+        ));
+    }
+    for bytes in serialized {
+        if bytes.len() > MAX_PACKAGE_JSON_BYTES {
+            return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
+        }
+    }
+
+    let total = serialized.len();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    while start < total {
+        let mut end = start;
+        let mut json_len = BUNDLE_V1_PREFIX.len() + BUNDLE_V1_SUFFIX.len();
+        while end < total {
+            let extra = serialized[end].len() + usize::from(end > start);
+            if end > start && json_len + extra > MAX_SHARE_BUNDLE_JSON_BYTES {
+                break;
+            }
+            json_len += extra;
+            end += 1;
+        }
+        ranges.push((start, end));
+        if ranges.len() > MAX_SHARE_BUNDLE_PARTS {
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+        }
+        start = end;
+    }
+
+    if ranges.len() == 1 {
+        let chunks = encode_json_range_chunks(serialized)?;
+        on_progress(total, total, 25);
+        return Ok(chunks);
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .min(ranges.len())
+        .min(6);
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let packed_sources = std::sync::atomic::AtomicUsize::new(0);
+    type ChunkSlot = Option<Result<Vec<String>, String>>;
+    let results: std::sync::Mutex<Vec<ChunkSlot>> =
+        std::sync::Mutex::new(vec![None; ranges.len()]);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let ranges_ref = &ranges;
+            let next_ref = &next_idx;
+            let packed_ref = &packed_sources;
+            let results_ref = &results;
+            let prog_ref = &on_progress;
+            scope.spawn(move || loop {
+                let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= ranges_ref.len() {
+                    break;
+                }
+                let (s, e) = ranges_ref[idx];
+                let res = encode_json_range_chunks(&serialized[s..e]);
+                let ok = res.is_ok();
+                if let Ok(mut guard) = results_ref.lock() {
+                    guard[idx] = Some(res);
+                }
+                if ok {
+                    let done = packed_ref
+                        .fetch_add(e - s, std::sync::atomic::Ordering::Relaxed)
+                        + (e - s);
+                    let pct = 15 + ((done * 10) / total) as u8;
+                    prog_ref(done.min(total), total, pct.min(25));
+                }
+            });
+        }
+    });
+
+    let mut chunks = Vec::new();
+    let slots = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    for slot in slots {
+        let part_chunks = slot.unwrap_or_else(|| Err(crate::i18n_err::key("error.sourceShareBundleEmpty")))?;
+        chunks.extend(part_chunks);
+        if chunks.len() > MAX_SHARE_BUNDLE_PARTS {
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+        }
+    }
+    on_progress(total, total, 25);
+    Ok(chunks)
+}
+
+/// Encode a `bundleVersion: 2` multi-part share index referencing validated `shz.al` part links.
+pub fn encode_share_bundle_index(parts: &[String], total_sources: usize) -> Result<String, String> {
+    if parts.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
+    }
+    if parts.len() > MAX_SHARE_BUNDLE_PARTS {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceShareBundleTooManyParts",
+            MAX_SHARE_BUNDLE_PARTS,
+        ));
+    }
+    let mut validated = Vec::with_capacity(parts.len());
+    for part in parts {
+        validated.push(super::share_link::validate_share_part_url(part)?);
+    }
+    let raw = serde_json::to_vec(&ShareBundleIndex {
+        bundle_version: SHARE_BUNDLE_INDEX_VERSION,
+        parts: validated,
+        total_sources: Some(total_sources),
+    })
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
+    compress_share_bundle_json(&raw)
 }
 
 fn validate_share_bundle(bundle: SourceShareBundle) -> Result<Vec<SourcePackage>, String> {
@@ -502,9 +743,69 @@ fn validate_share_bundle(bundle: SourceShareBundle) -> Result<Vec<SourcePackage>
     Ok(bundle.sources)
 }
 
-/// Decode a multi-source share bundle (`hghubx-bundle://` or bundle JSON), returning `Ok(None)`
-/// when the input is not a bundle so callers can continue single-package decoding.
-pub fn decode_share_bundle(raw: &str) -> Result<Option<Vec<SourcePackage>>, String> {
+fn validate_share_bundle_index(index: ShareBundleIndex) -> Result<ShareBundleIndex, String> {
+    if index.bundle_version != SHARE_BUNDLE_INDEX_VERSION {
+        return Err(crate::i18n_err::key(
+            "error.sourceShareBundleUnsupportedVersion",
+        ));
+    }
+    if index.parts.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
+    }
+    if index.parts.len() > MAX_SHARE_BUNDLE_PARTS {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceShareBundleTooManyParts",
+            MAX_SHARE_BUNDLE_PARTS,
+        ));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(index.parts.len());
+    let mut validated = Vec::with_capacity(index.parts.len());
+    for part in &index.parts {
+        let safe = super::share_link::validate_share_part_url(part)?;
+        if seen.insert(safe.clone()) {
+            validated.push(safe);
+        }
+    }
+    if validated.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
+    }
+    Ok(ShareBundleIndex {
+        bundle_version: index.bundle_version,
+        parts: validated,
+        total_sources: index.total_sources,
+    })
+}
+
+fn decode_bundle_json_with_version(
+    bytes: &[u8],
+    bundle_version: u32,
+) -> Result<DecodedShareBundle, String> {
+    match bundle_version {
+        SHARE_BUNDLE_VERSION => {
+            let bundle = serde_json::from_slice::<SourceShareBundle>(bytes)
+                .map_err(|e| crate::i18n_err::fmt1("error.sourceShareCodeInvalidContent", e))?;
+            validate_share_bundle(bundle).map(DecodedShareBundle::Sources)
+        }
+        SHARE_BUNDLE_INDEX_VERSION => {
+            let index = serde_json::from_slice::<ShareBundleIndex>(bytes)
+                .map_err(|e| crate::i18n_err::fmt1("error.sourceShareCodeInvalidContent", e))?;
+            validate_share_bundle_index(index).map(DecodedShareBundle::Index)
+        }
+        _ => Err(crate::i18n_err::key(
+            "error.sourceShareBundleUnsupportedVersion",
+        )),
+    }
+}
+
+fn decode_bundle_json_slice(bytes: &[u8]) -> Result<DecodedShareBundle, String> {
+    let probe = serde_json::from_slice::<ShareBundleVersionProbe>(bytes)
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceShareCodeInvalidContent", e))?;
+    decode_bundle_json_with_version(bytes, probe.bundle_version)
+}
+
+/// Decode a multi-source share bundle (`hghubx-bundle://` or bundle JSON, v1 sources or v2 index),
+/// returning `Ok(None)` when the input is not a bundle so callers can continue single-package decoding.
+pub fn decode_share_bundle_entry(raw: &str) -> Result<Option<DecodedShareBundle>, String> {
     let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if let Some(rest) = trimmed.strip_prefix(SHARE_BUNDLE_PREFIX) {
         if trimmed.len() > MAX_IMPORT_PAYLOAD_BYTES {
@@ -523,17 +824,16 @@ pub fn decode_share_bundle(raw: &str) -> Result<Option<Vec<SourcePackage>>, Stri
         if out.len() > MAX_SHARE_BUNDLE_JSON_BYTES {
             return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
         }
-        let bundle = serde_json::from_slice::<SourceShareBundle>(&out)
-            .map_err(|e| crate::i18n_err::fmt1("error.sourceShareCodeInvalidContent", e))?;
-        return validate_share_bundle(bundle).map(Some);
+        return decode_bundle_json_slice(&out).map(Some);
     }
     if trimmed.starts_with('{')
         && trimmed.len() <= MAX_SHARE_BUNDLE_JSON_BYTES
         && trimmed.contains("\"bundleVersion\"")
-        && trimmed.contains("\"sources\"")
+        && (trimmed.contains("\"sources\"") || trimmed.contains("\"parts\""))
     {
-        if let Ok(bundle) = serde_json::from_str::<SourceShareBundle>(trimmed) {
-            return validate_share_bundle(bundle).map(Some);
+        if let Ok(probe) = serde_json::from_str::<ShareBundleVersionProbe>(trimmed) {
+            return decode_bundle_json_with_version(trimmed.as_bytes(), probe.bundle_version)
+                .map(Some);
         }
     }
     Ok(None)
@@ -1111,6 +1411,9 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     if let Some(dec) = pkg.manifest.media.as_ref().and_then(|m| m.image_decrypt.as_ref()) {
         parse_image_decrypt_bytes(dec)?;
     }
+    if let Some(unwrap) = pkg.manifest.media.as_ref().and_then(|m| m.hls_unwrap.as_ref()) {
+        parse_hls_unwrap(unwrap)?;
+    }
     if let Some(cat) = pkg.manifest.catalog.as_ref() {
         if cat.sorts.len() > 16
             || cat.sorts.iter().any(|sort| !sort.is_valid())
@@ -1268,6 +1571,41 @@ pub fn parse_image_decrypt_bytes(cfg: &ImageDecryptConfig) -> Result<([u8; 16], 
         ));
     }
     Ok((decode_16_bytes(&cfg.key)?, decode_16_bytes(&cfg.iv)?))
+}
+
+pub fn parse_hls_unwrap(cfg: &HlsUnwrapConfig) -> Result<HlsUnwrapSpec, String> {
+    if !cfg.kind.eq_ignore_ascii_case("png-chunk") {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.hlsUnwrap.kind",
+        ));
+    }
+    let chunk_bytes = cfg.chunk.as_bytes();
+    if chunk_bytes.len() != 4
+        || !chunk_bytes[0].is_ascii_lowercase()
+        || !chunk_bytes.iter().all(u8::is_ascii_alphabetic)
+    {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.hlsUnwrap.chunk",
+        ));
+    }
+    let chunk: [u8; 4] = chunk_bytes
+        .try_into()
+        .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", "media.hlsUnwrap.chunk"))?;
+    let encoding = if cfg.encoding.eq_ignore_ascii_case("flag-zlib") {
+        HlsUnwrapEncoding::FlagZlib
+    } else if cfg.encoding.eq_ignore_ascii_case("raw") {
+        HlsUnwrapEncoding::Raw
+    } else if cfg.encoding.eq_ignore_ascii_case("zlib") {
+        HlsUnwrapEncoding::Zlib
+    } else {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.hlsUnwrap.encoding",
+        ));
+    };
+    Ok(HlsUnwrapSpec { chunk, encoding })
 }
 
 #[cfg(test)]

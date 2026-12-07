@@ -30,18 +30,21 @@ const SEG_CACHE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 struct SegmentScope {
     request: crate::net::RequestScope,
     cache_generation: u64,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
 }
 
 fn segment_scope() -> SegmentScope {
     SegmentScope {
         request: crate::net::request_scope(),
         cache_generation: SEG_CACHE_GENERATION.load(Ordering::Acquire),
+        hls_unwrap: crate::source::active_hls_unwrap(),
     }
 }
 
 fn segment_cache_key(scope: SegmentScope, url: &str) -> String {
+    let unwrap_tag = crate::media_unwrap::scope_tag(scope.hls_unwrap);
     format!(
-        "{}:{}:{}:{url}",
+        "{}:{}:{}:{unwrap_tag}:{url}",
         u8::from(scope.request.strict),
         scope.request.generation,
         scope.cache_generation
@@ -162,27 +165,11 @@ async fn download_segment(url: &str, scope: SegmentScope) -> SegmentResult {
     if let Some((ctype, hit)) = cached_segment(scope, url) {
         return Ok((Some(ctype), hit));
     }
-    let (ctype, bytes) = fetch_bytes(url).await?;
-    let mime = ctype.clone().unwrap_or_else(|| {
-        let p = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-        if p.ends_with(".ts") {
-            "video/mp2t".to_string()
-        } else if p.ends_with(".m4s") || p.ends_with(".mp4") {
-            "video/mp4".to_string()
-        } else {
-            "application/octet-stream".to_string()
-        }
-    });
+    let (ctype, raw_bytes) = fetch_bytes(url).await?;
+    let (bytes, mime) = crate::media_unwrap::decode_segment_response(url, ctype, raw_bytes, scope.hls_unwrap).await?;
     let len = bytes.len();
     let arc = Arc::new(bytes);
-    store_segment_for_scope(
-        scope,
-        segment_scope(),
-        url,
-        mime.clone(),
-        arc.clone(),
-        len,
-    );
+    store_segment_for_scope(scope, segment_scope(), url, mime.clone(), arc.clone(), len);
     Ok((Some(mime), arc))
 }
 
@@ -256,6 +243,7 @@ mod tests {
                 generation: 11,
             },
             cache_generation: 3,
+            hls_unwrap: None,
         };
         let key = segment_cache_key(base, "https://cdn.example/seg.ts");
         assert_eq!(key, segment_cache_key(base, "https://cdn.example/seg.ts"));
@@ -310,6 +298,7 @@ mod tests {
                 generation: 20,
             },
             cache_generation: 8,
+            hls_unwrap: None,
         };
         let new = SegmentScope {
             request: crate::net::RequestScope {
@@ -317,6 +306,7 @@ mod tests {
                 generation: 21,
             },
             cache_generation: 9,
+            hls_unwrap: None,
         };
         let bytes = Arc::new(vec![0x5a; 70_000]);
 

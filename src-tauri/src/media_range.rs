@@ -254,6 +254,29 @@ fn is_playlist_mime(ctype: Option<&str>) -> bool {
     ctype.is_some_and(|v| v.to_ascii_lowercase().contains("mpegurl"))
 }
 
+fn looks_like_png_url(url: &str) -> bool {
+    let path = url::Url::parse(url)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_else(|_| url.split('?').next().unwrap_or(url).to_ascii_lowercase());
+    path.ends_with(".png")
+}
+
+fn is_png_mime(ctype: Option<&str>) -> bool {
+    ctype.is_some_and(|v| v.to_ascii_lowercase().contains("image/png"))
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+fn is_direct_video_mime(ctype: Option<&str>) -> bool {
+    ctype.is_some_and(|v| {
+        let lower = v.trim().to_ascii_lowercase();
+        lower.starts_with("video/") || lower.starts_with("audio/")
+    })
+}
+
 fn infer_mime(url: &str, ctype: Option<&str>) -> String {
     if let Some(value) = ctype
         .map(str::trim)
@@ -459,6 +482,7 @@ async fn fetch_range_once(
     req_range: &UpstreamRange,
     attempt: u32,
     public_dns: bool,
+    unwrap_active: bool,
     deadline: Instant,
 ) -> Result<RangeOutcome, RangeError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -536,7 +560,7 @@ async fn fetch_range_once(
     }
 
     if status == 206 {
-        if is_playlist_mime(ctype.as_deref()) {
+        if is_playlist_mime(ctype.as_deref()) || (unwrap_active && is_png_mime(ctype.as_deref())) {
             return Ok(RangeOutcome::FallbackToSegment);
         }
         let Some(content_range) = resp
@@ -573,7 +597,10 @@ async fn fetch_range_once(
         if bytes.len() as u64 != expected_len {
             return Err(RangeError::Retryable("incomplete range response".into()));
         }
-        if req_range.starts_at_zero && looks_like_playlist_prefix(&bytes) {
+        if req_range.starts_at_zero
+            && (looks_like_playlist_prefix(&bytes)
+                || (unwrap_active && crate::media_unwrap::looks_like_png_prefix(&bytes)))
+        {
             return Ok(RangeOutcome::FallbackToSegment);
         }
         return Ok(RangeOutcome::Partial {
@@ -584,7 +611,7 @@ async fn fetch_range_once(
     }
 
     if status == 200 {
-        if is_playlist_mime(ctype.as_deref()) {
+        if is_playlist_mime(ctype.as_deref()) || (unwrap_active && is_png_mime(ctype.as_deref())) {
             return Ok(RangeOutcome::FallbackToSegment);
         }
         if resp
@@ -613,6 +640,9 @@ async fn fetch_range_once(
         })
         .await
         .map_err(|_| RangeError::Retryable("NET_TIMEOUT".into()))??;
+        if unwrap_active && crate::media_unwrap::is_png(&bytes) {
+            return Ok(RangeOutcome::FallbackToSegment);
+        }
         return Ok(RangeOutcome::FullBody { ctype, bytes });
     }
 
@@ -646,7 +676,11 @@ fn build_unsatisfiable_response(content_range: &str) -> Response<Vec<u8>> {
 
 async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Response<Vec<u8>>> {
     let raw_range = range?;
-    if looks_like_playlist_url(url) {
+    let unwrap_active = crate::source::active_hls_unwrap().is_some();
+    if looks_like_playlist_url(url)
+        || (unwrap_active
+            && (looks_like_png_url(url) || crate::media_prefetch::is_tracked_segment(url)))
+    {
         return None;
     }
     let req_range = parse_and_clamp_range(raw_range)?;
@@ -669,6 +703,7 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
             &req_range,
             attempt + 1,
             using_public_dns,
+            unwrap_active,
             deadline,
         )
         .await
@@ -783,12 +818,22 @@ pub(crate) async fn serve_segment(
                             PROXIED_MEDIA_CACHE_CONTROL,
                         )
                     }
-                    Err(_) => respond_body(
-                        502,
-                        "text/plain",
-                        MediaBody::Owned(b"invalid playlist encoding".to_vec()),
-                        "no-store",
-                    ),
+                    Err(_) => {
+                        let msg = crate::media_unwrap::playlist_error(
+                            "segment_or_key",
+                            url,
+                            "invalid_utf8",
+                            "invalid playlist encoding",
+                            ctype.as_deref(),
+                            &bytes,
+                        );
+                        respond_body(
+                            502,
+                            "text/plain",
+                            MediaBody::Owned(msg.into_bytes()),
+                            "no-store",
+                        )
+                    }
                 };
             }
             if preheat {
@@ -986,6 +1031,7 @@ async fn open_stream_once(
     head: bool,
     attempt: u32,
     public_dns: bool,
+    unwrap_active: bool,
     deadline: Instant,
 ) -> Result<StreamOpenOutcome, RangeError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1074,7 +1120,9 @@ async fn open_stream_once(
 
     if head {
         if status == 200 {
-            if is_playlist_mime(ctype.as_deref()) {
+            if is_playlist_mime(ctype.as_deref())
+                || (unwrap_active && !is_direct_video_mime(ctype.as_deref()))
+            {
                 return Ok(StreamOpenOutcome::FallbackToBuffered);
             }
             return Ok(StreamOpenOutcome::Stream(StreamedSegment {
@@ -1114,7 +1162,7 @@ async fn open_stream_once(
     }
 
     if status == 206 {
-        if is_playlist_mime(ctype.as_deref()) {
+        if is_playlist_mime(ctype.as_deref()) || (unwrap_active && is_png_mime(ctype.as_deref())) {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
         let Some(content_range) = resp
@@ -1129,7 +1177,10 @@ async fn open_stream_once(
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         };
         let first_chunk = read_first_chunk(&mut resp, deadline).await?;
-        if req_range.is_some_and(|r| r.starts_at_zero) && looks_like_playlist_prefix(&first_chunk) {
+        if req_range.is_some_and(|r| r.starts_at_zero)
+            && (looks_like_playlist_prefix(&first_chunk)
+                || (unwrap_active && crate::media_unwrap::looks_like_png_prefix(&first_chunk)))
+        {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
         if first_chunk.len() as u64 > expected_len {
@@ -1150,13 +1201,18 @@ async fn open_stream_once(
     }
 
     if status == 200 {
-        if is_playlist_mime(ctype.as_deref()) || req_range.is_some() {
+        if is_playlist_mime(ctype.as_deref())
+            || req_range.is_some()
+            || (unwrap_active && is_png_mime(ctype.as_deref()))
+        {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
         let content_length = header_content_length(&resp).or_else(|| resp.content_length());
         let accept_ranges = upstream_accepts_ranges(&resp);
         let first_chunk = read_first_chunk(&mut resp, deadline).await?;
-        if looks_like_playlist_prefix(&first_chunk) {
+        if looks_like_playlist_prefix(&first_chunk)
+            || (unwrap_active && crate::media_unwrap::looks_like_png_prefix(&first_chunk))
+        {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
         crate::media_stats::record_rx(first_chunk.len() as u64);
@@ -1203,9 +1259,11 @@ pub(crate) async fn open_stream_segment(
     if target.is_empty() || query.split('&').any(|kv| kv == "preheat=1") {
         return StreamDecision::FallbackToBuffered;
     }
+    let unwrap_active = crate::source::active_hls_unwrap().is_some();
     if get_cached_segment(&target).is_some()
         || looks_like_playlist_url(&target)
         || crate::media_prefetch::is_tracked_segment(&target)
+        || (unwrap_active && looks_like_png_url(&target))
     {
         return StreamDecision::FallbackToBuffered;
     }
@@ -1236,6 +1294,7 @@ pub(crate) async fn open_stream_segment(
             head,
             attempt + 1,
             using_public_dns,
+            unwrap_active,
             deadline,
         )
         .await

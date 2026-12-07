@@ -77,21 +77,25 @@ fn rewrite_uri_attr(line: &str, prefix: &str) -> String {
 
 /// 取 m3u8 并把 key / 分片地址改写到本地协议。
 pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc<String>, String> {
-    // 缓存 key 要带请求作用域与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
+    // 缓存 key 要带请求作用域、解包声明与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
     let req_scope = crate::net::request_scope();
     let generation = PL_CACHE_GENERATION.load(Ordering::Acquire);
-    let cache_key = format!("{}:{}:{generation}:{prefix}|{url}", u8::from(req_scope.strict), req_scope.generation);
+    let hls_unwrap = crate::source::active_hls_unwrap();
+    let unwrap_tag = crate::media_unwrap::scope_tag(hls_unwrap);
+    let cache_key = format!("{}:{}:{generation}:{unwrap_tag}:{prefix}|{url}", u8::from(req_scope.strict), req_scope.generation);
     if let Some(hit) = super::lock(&PL_CACHE).get(&cache_key) { return Ok(hit); }
     let key = cache_key.clone();
     super::segment::coalesce(&PL_LOADING, cache_key, move || async move {
         if let Some(hit) = super::lock(&PL_CACHE).get(&key) { return Ok(hit); }
-        let (final_url, _, bytes) = fetch_bytes_with_url(url).await?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| "playlist is not valid UTF-8")?;
-        if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") { return Err("response is not an HLS playlist".into()); }
-        crate::media_prefetch::on_playlist(&final_url, text, preheat);
-        let arc = Arc::new(rewrite_playlist(&final_url, text, prefix));
+        let (final_url, ctype, raw_bytes) = fetch_bytes_with_url(url).await?;
+        let text = crate::media_unwrap::decode_playlist_response(&final_url, ctype.as_deref(), raw_bytes, hls_unwrap).await?;
+        crate::media_prefetch::on_playlist(&final_url, &text, preheat);
+        let arc = Arc::new(rewrite_playlist(&final_url, &text, prefix));
         let mut cache = super::lock(&PL_CACHE);
-        if PL_CACHE_GENERATION.load(Ordering::Acquire) == generation && crate::net::request_scope() == req_scope {
+        if PL_CACHE_GENERATION.load(Ordering::Acquire) == generation
+            && crate::net::request_scope() == req_scope
+            && crate::source::active_hls_unwrap() == hls_unwrap
+        {
             cache.insert(key, arc.clone(), arc.len());
         }
         Ok(arc)
