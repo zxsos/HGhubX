@@ -26,6 +26,7 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.ResultReceiver
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -363,6 +364,11 @@ internal class BrowserFetchClient(
   private var binding = false
   private var showSeq = 0L
 
+  private val interactiveHidePauseRunnable = Runnable {
+    if (destroyed || interactiveVisible) return@Runnable
+    onInteractiveHidden?.invoke()
+  }
+
   private val bindTimeoutRunnable = Runnable {
     if (destroyed || !binding || serviceMessenger != null) return@Runnable
     binding = false
@@ -392,7 +398,10 @@ internal class BrowserFetchClient(
       serviceMessenger = null
       bound = false
       binding = false
-      interactiveVisible = false
+      if (interactiveVisible) {
+        interactiveVisible = false
+        scheduleInteractiveHideCallback()
+      }
       unbindQuietly()
       failInFlightRequests("error.sourceBrowserFetchUnavailable")
     }
@@ -402,7 +411,10 @@ internal class BrowserFetchClient(
       serviceMessenger = null
       bound = false
       binding = false
-      interactiveVisible = false
+      if (interactiveVisible) {
+        interactiveVisible = false
+        scheduleInteractiveHideCallback()
+      }
       unbindQuietly()
       failInFlightRequests("error.sourceBrowserFetchUnavailable")
       failPendingCommands("error.sourceBrowserFetchUnavailable")
@@ -413,16 +425,26 @@ internal class BrowserFetchClient(
       serviceMessenger = null
       bound = false
       binding = false
-      interactiveVisible = false
+      if (interactiveVisible) {
+        interactiveVisible = false
+        scheduleInteractiveHideCallback()
+      }
       unbindQuietly()
       failPendingCommands("error.sourceBrowserFetchUnavailable")
     }
+  }
+
+  private fun scheduleInteractiveHideCallback() {
+    if (onInteractiveHidden == null || destroyed) return
+    mainHandler.removeCallbacks(interactiveHidePauseRunnable)
+    mainHandler.postDelayed(interactiveHidePauseRunnable, INTERACTIVE_HIDE_PAUSE_DELAY_MS)
   }
 
   fun isInteractiveVisible(): Boolean = interactiveVisible
 
   fun onHostResumed() {
     interactiveVisible = false
+    mainHandler.removeCallbacks(interactiveHidePauseRunnable)
   }
 
   fun browserFetch(payloadJson: String): Boolean {
@@ -446,7 +468,7 @@ internal class BrowserFetchClient(
       if (destroyed) return@post
       val wasInteractive = interactiveVisible
       interactiveVisible = false
-      if (wasInteractive) onInteractiveHidden?.invoke()
+      if (wasInteractive) scheduleInteractiveHideCallback()
       val hideToken = showSeq
       val data = Bundle().apply {
         putString(SourceBrowserFetchService.EXTRA_SOURCE_ID, cleanSourceId)
@@ -459,6 +481,7 @@ internal class BrowserFetchClient(
   fun destroy() {
     destroyed = true
     interactiveVisible = false
+    mainHandler.removeCallbacks(interactiveHidePauseRunnable)
     mainHandler.removeCallbacks(bindTimeoutRunnable)
     pendingQueue.clear()
     inFlightRequestIds.clear()
@@ -502,7 +525,9 @@ internal class BrowserFetchClient(
           )
           return
         }
-        val token = ++showSeq
+        val token = maxOf(showSeq + 1L, SystemClock.elapsedRealtimeNanos())
+        showSeq = token
+        mainHandler.removeCallbacks(interactiveHidePauseRunnable)
         interactiveVisible = true
         val intent = Intent(act, SourceBrowserFetchActivity::class.java).apply {
           addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -528,7 +553,7 @@ internal class BrowserFetchClient(
       // visible == false: close interactive host in `:source_browser_fetch`.
       val wasInteractive = interactiveVisible
       interactiveVisible = false
-      if (wasInteractive) onInteractiveHidden?.invoke()
+      if (wasInteractive) scheduleInteractiveHideCallback()
       val hideToken = showSeq
       if (serviceMessenger == null && !bound && !binding) {
         deliverToJs(requestId, BrowserFetchPolicy.buildResultJson(ok = true))
@@ -737,6 +762,7 @@ internal class BrowserFetchClient(
 
   companion object {
     private const val BIND_TIMEOUT_MS = 5000L
+    private const val INTERACTIVE_HIDE_PAUSE_DELAY_MS = 350L
     private const val MAX_PENDING_COMMANDS = 64
   }
 }
@@ -952,6 +978,7 @@ internal object BrowserFetchSessionPool {
   }
 
   fun destroyAllSessionsOnly() {
+    hiddenUpToToken = 0L
     activeActivity?.detachAndFinish(markCancelled = false)
     val all = ArrayList(sessions.values)
     sessions.clear()
