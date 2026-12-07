@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { tr, trDynamic } from "../../shared/i18n";
 import type { LanDeviceKind, LanDiscoveredPeer } from "../../shared/lan/types";
 
@@ -113,12 +113,20 @@ type Props = {
 
 export default function LanSpace({ peers, offline, selfName, selfIp, isConnected, onPeer, onSelf, busy }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(false);
   const [metrics, setMetrics] = useState<StageMetrics>({ w: 600, h: 356, rem: 24 });
+  const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
 
   const dense = peers.length > ARC_MAX;
   const empty = peers.length === 0;
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    const syncVisibility = () => setDocHidden(document.hidden);
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
+
+  const measure = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
     const w = Math.floor(el.clientWidth);
@@ -127,19 +135,12 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
     if (w > 0 && h > 0) {
       setMetrics((prev) => (prev.w === w && prev.h === h && Math.abs(prev.rem - rem) < 0.1 ? prev : { w, h, rem }));
     }
-  });
+  }, []);
 
   useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return undefined;
-    const measure = () => {
-      const w = Math.floor(el.clientWidth);
-      const h = Math.floor(el.clientHeight);
-      const rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 24;
-      if (w > 0 && h > 0) {
-        setMetrics((prev) => (prev.w === w && prev.h === h && Math.abs(prev.rem - rem) < 0.1 ? prev : { w, h, rem }));
-      }
-    };
+    measure();
     window.addEventListener("resize", measure);
     if (typeof ResizeObserver === "undefined") {
       return () => window.removeEventListener("resize", measure);
@@ -150,7 +151,15 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
       window.removeEventListener("resize", measure);
       ro.disconnect();
     };
-  }, []);
+  }, [measure]);
+
+  useLayoutEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    measure();
+  }, [empty, dense, measure]);
 
   const geom = computeTvCircleLayout(metrics, peers.length, empty, dense);
   const connectedIndex = dense ? -1 : peers.findIndex(isConnected);
@@ -181,7 +190,7 @@ export default function LanSpace({ peers, offline, selfName, selfIp, isConnected
   };
 
   return (
-    <div className={`tv-lan-space${empty ? " is-empty" : ""}${dense ? " is-dense" : ""}`}>
+    <div className={`tv-lan-space${empty ? " is-empty" : ""}${dense ? " is-dense" : ""}${docHidden ? " is-paused" : ""}`}>
       <div ref={stageRef} className="tv-lan-stage">
         <svg
           className="tv-lan-orbits"

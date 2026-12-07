@@ -1434,6 +1434,10 @@ html[data-app-edition="tv"] .hg-agreement [tabindex="0"]:focus-visible {
 .tv-lan-space.is-empty .tv-lan-orbits {
   animation: tv-lan-breathe 6s ease-in-out infinite;
 }
+.tv-lan-space.is-empty.is-paused .tv-lan-orbits,
+[hidden] .tv-lan-space.is-empty .tv-lan-orbits {
+  animation-play-state: paused;
+}
 @keyframes tv-lan-breathe {
   0%, 100% { opacity: .5; }
   50% { opacity: 1; }

@@ -116,10 +116,28 @@ function filterCheckpointChannels(origin: string, cp: CatalogCheckpoint): Catalo
   const complete = channels.length === 0 ? (!opts.videos && !opts.posts) : channels.every(c => c.complete);
   return { ...cp, channels, complete };
 }
+function cancelScheduled() {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+}
+function needsSync(origin: string) {
+  if (!origin) return false;
+  const current = snapshot(origin);
+  if (!current.initialized || current.error) return false;
+  const opts = optionsFor(origin);
+  if (!opts.videos && !opts.posts) return false;
+  if (current.complete && Date.now() - current.updatedAt < DAY) return false;
+  return true;
+}
 function schedule(delay = 1200) {
-  clearTimeout(timer);
-  if (!initialized) return;
-  timer = setTimeout(() => { void sync(); }, delay);
+  cancelScheduled();
+  if (!canRun() || !needsSync(source)) return;
+  timer = setTimeout(() => {
+    timer = undefined;
+    void sync();
+  }, delay);
 }
 const canRun = () => !!source && initialized && !paused && document.visibilityState !== "hidden";
 function stale(token: number, origin: string) { return token !== generation || origin !== source; }
@@ -127,14 +145,16 @@ function stale(token: number, origin: string) { return token !== generation || o
 /** The provider calls this on boot and on every source/proxy generation change. */
 export function setCatalogSource(origin: string) {
   if (source !== origin) {
+    cancelScheduled();
     if (source) publish(source, { syncing: false });
     activate(origin);
     if (initialized && origin) void loadStatus(origin, generation);
   }
 }
-/** An in-flight page may finish, but no new page is requested while playing. */
+/** An in-flight page may finish, but no new page is requested while paused or away from search. */
 export function setCatalogPaused(value: boolean) {
   paused = value;
+  if (value) cancelScheduled();
   if (source) publish(source, { paused: value || document.visibilityState === "hidden" });
   if (!value) {
     const opts = source ? optionsFor(source) : null;
@@ -185,10 +205,13 @@ function installLifecycle() {
   document.addEventListener("focusin", activity);
   document.addEventListener("pointerdown", activity, { passive: true });
   document.addEventListener("visibilitychange", () => {
-    if (source) publish(source, { paused: paused || document.visibilityState === "hidden" });
-    if (document.visibilityState !== "hidden") schedule();
+    const hidden = document.visibilityState === "hidden";
+    if (hidden) cancelScheduled();
+    if (source) publish(source, { paused: paused || hidden });
+    if (!hidden) schedule();
   });
   const invalidate = () => {
+    cancelScheduled();
     const previous = source;
     activate(""); // Re-enable only after the provider has read the new actual origin.
     if (previous) publish(previous, { syncing: false });
@@ -246,16 +269,17 @@ async function sync() {
     }
     return;
   }
-  if (current.complete && Date.now() - current.updatedAt < DAY) { schedule(60_000); return; }
+  if (current.complete && Date.now() - current.updatedAt < DAY) return;
   if (current.complete && Date.now() - lastInteraction < 30_000) { schedule(5000); return; }
   let next = current.complete ? fresh(origin) : checkpoint(origin);
   if (!next.channels.length) next = fresh(origin);
   running = true;
+  let publishedSettled = false;
   publish(origin, { ...next, syncing: true, paused: false });
   try {
     const channelIndex = next.channels.findIndex(channel => !channel.complete);
     const channel = next.channels[channelIndex];
-    if (!channel) { schedule(60_000); return; }
+    if (!channel) return;
     const page = channel.nextPage;
     // There is one global runner, including source switches: never overlap pages.
     const response = channel.kind === "video" ? await api.feed(page, 50) : await api.posts(page, 50);
@@ -316,16 +340,20 @@ async function sync() {
       rollback();
       throw saveError;
     }
-    if (!stale(token, origin)) publish(origin, { ...saved, syncing: false });
+    if (!stale(token, origin)) {
+      publishedSettled = true;
+      publish(origin, { ...saved, syncing: false });
+    }
   } catch (error) {
     if (!stale(token, origin)) {
       const failed = { ...checkpoint(origin), complete: false, error: message(error) };
+      publishedSettled = true;
       publish(origin, { ...failed, syncing: false });
       try { await request({ type: "save", source: origin, generation: token, checkpoint: failed, items: [] }); } catch { /* The visible error remains. */ }
     }
   } finally {
     running = false;
-    if (!stale(token, origin)) publish(origin, { syncing: false });
+    if (!publishedSettled && !stale(token, origin)) publish(origin, { syncing: false });
     schedule();
   }
 }

@@ -1159,6 +1159,7 @@ const MEDIA_ACTION_EVENT_TYPE = 'hghubx.media.ActionEvent';
 const MEDIA_ACK_TYPE = 'hghubx.media.AckResponse';
 const MAX_ARTWORK_BASE64_CHARS = 180000;
 const BG_PAUSE_GRACE_MS = 4000;
+const PAUSE_DEACTIVATE_GRACE_MS = 10000;
 
 interface MediaSyncRequest {
   title: string;
@@ -1223,7 +1224,10 @@ export class MediaBridgePlugin extends AsyncPluginBase {
   private nextBound: boolean = false;
   private seekBound: boolean = false;
   private bgRunning: boolean = false;
+  private bgStarting: boolean = false;
   private bgStopTimer: number | undefined = undefined;
+  private sessionDeactivateTimer: number | undefined = undefined;
+  private pauseDeactivateGen: number = 0;
   private inBackground: boolean = false;
   private appStateCallback: ApplicationStateChangeCallback | null = null;
   private registeredAppContext: common.ApplicationContext | null = null;
@@ -1309,6 +1313,23 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     }
   }
 
+  private clearSessionDeactivateTimer(): void {
+    this.pauseDeactivateGen += 1;
+    if (this.sessionDeactivateTimer !== undefined) {
+      clearTimeout(this.sessionDeactivateTimer);
+      this.sessionDeactivateTimer = undefined;
+    }
+  }
+
+  private shouldHoldBackgroundTask(): boolean {
+    return (
+      !this.disposed &&
+      this.lastBackgroundPlay &&
+      this.lastPlaying &&
+      (this.inBackground || this.appStateCallback === null)
+    );
+  }
+
   private ensureAppStateListener(abilityContext: common.UIAbilityContext): void {
     this.lastAbilityContext = abilityContext;
     if (this.appStateCallback !== null) {
@@ -1321,7 +1342,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
           this.inBackground = false;
           this.clearBgStopTimer();
           const ctx: common.UIAbilityContext | null = this.lastAbilityContext;
-          if (!this.disposed && this.bgRunning && ctx !== null) {
+          if (!this.disposed && (this.bgRunning || this.bgStarting) && ctx !== null) {
             void this.enqueue(async (): Promise<void> => {
               if (!this.disposed && !this.inBackground) {
                 await this.stopBackgroundTask(ctx);
@@ -1516,12 +1537,13 @@ export class MediaBridgePlugin extends AsyncPluginBase {
 
   private async startBackgroundTask(abilityContext: common.UIAbilityContext): Promise<void> {
     this.clearBgStopTimer();
-    if (this.bgRunning) {
+    if (this.bgRunning || !this.shouldHoldBackgroundTask()) {
       return;
     }
+    this.bgStarting = true;
     try {
       const agent: WantAgent | null = await this.buildLaunchWantAgent(abilityContext);
-      if (agent === null || this.disposed) {
+      if (agent === null || !this.shouldHoldBackgroundTask()) {
         return;
       }
       await backgroundTaskManager.startBackgroundRunning(
@@ -1530,8 +1552,13 @@ export class MediaBridgePlugin extends AsyncPluginBase {
         agent,
       );
       this.bgRunning = true;
+      if (!this.shouldHoldBackgroundTask()) {
+        await this.stopBackgroundTask(abilityContext);
+      }
     } catch (_err) {
       // HarmonyOS 2in1/PC or restricted environments may reject continuous tasks.
+    } finally {
+      this.bgStarting = false;
     }
   }
 
@@ -1566,7 +1593,41 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     }, BG_PAUSE_GRACE_MS);
   }
 
+  private async deactivateSession(): Promise<void> {
+    this.clearSessionDeactivateTimer();
+    const active: avSession.AVSession | null = this.session;
+    if (active === null || !this.sessionActivated) {
+      return;
+    }
+    this.sessionActivated = false;
+    try {
+      await active.deactivate();
+    } catch (_err) {
+      // Ignore deactivation errors if the system already deactivated the session.
+    }
+  }
+
+  private scheduleSessionDeactivate(): void {
+    if (this.sessionDeactivateTimer !== undefined || !this.sessionActivated || this.session === null) {
+      return;
+    }
+    const gen: number = this.pauseDeactivateGen;
+    this.sessionDeactivateTimer = setTimeout((): void => {
+      this.sessionDeactivateTimer = undefined;
+      if (this.disposed || this.lastPlaying || gen !== this.pauseDeactivateGen) {
+        return;
+      }
+      void this.enqueue(async (): Promise<void> => {
+        if (this.disposed || this.lastPlaying || gen !== this.pauseDeactivateGen) {
+          return;
+        }
+        await this.deactivateSession();
+      });
+    }, PAUSE_DEACTIVATE_GRACE_MS);
+  }
+
   private async destroySession(): Promise<void> {
+    this.clearSessionDeactivateTimer();
     const active: avSession.AVSession | null = this.session;
     this.session = null;
     const wasActivated: boolean = this.sessionActivated;
@@ -1764,6 +1825,12 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.lastBackgroundPlay = backgroundPlay;
     this.lastPlaying = playing;
 
+    if (playing) {
+      this.clearSessionDeactivateTimer();
+    } else if (this.sessionActivated) {
+      this.scheduleSessionDeactivate();
+    }
+
     // Only hold a continuous AUDIO_PLAYBACK background task when background continuity
     // is actually needed (or when applicationStateChange listener is unavailable).
     const needsBackgroundTask: boolean =
@@ -1783,6 +1850,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.disposed = true;
     this.opToken += 1;
     this.clearBgStopTimer();
+    this.clearSessionDeactivateTimer();
     this.unregisterAppStateListener();
     this.pendingArtworkKey = '';
     this.pendingArtworkBase64 = undefined;
@@ -1792,6 +1860,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.disposed = true;
     this.opToken += 1;
     this.clearBgStopTimer();
+    this.clearSessionDeactivateTimer();
     this.unregisterAppStateListener();
     this.pendingArtworkKey = '';
     this.pendingArtworkBase64 = undefined;
@@ -1818,6 +1887,9 @@ export class MediaBridgePlugin extends AsyncPluginBase {
         throw new Error(\`hghubx.media.sync requires bridge type \${MEDIA_SYNC_REQUEST_TYPE}\`);
       }
       const req = payload.value as MediaSyncRequest;
+      if (req.playing === true) {
+        this.clearSessionDeactivateTimer();
+      }
       const artKey: string = typeof req.artworkKey === 'string' ? req.artworkKey : '';
       if (
         artKey.length > 0 &&
@@ -1851,6 +1923,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
       }
       this.opToken += 1;
       this.clearBgStopTimer();
+      this.clearSessionDeactivateTimer();
       this.pendingArtworkKey = '';
       this.pendingArtworkBase64 = undefined;
       await this.enqueue(async (): Promise<void> => {

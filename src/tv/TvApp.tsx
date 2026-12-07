@@ -205,7 +205,8 @@ export default function TvApp(){
   },[enabledNav,tab,defaultTab]);
   const current=stack[stack.length-1],playing=current?.kind==="player";
   const page=current?`${current.kind}:${contentKey(current.content)}`:tab;
-  useEffect(()=>{setCatalogPaused(playing);return()=>setCatalogPaused(false);},[playing]);
+  const searchActive=!needsSource&&!current&&tab==="search";
+  useEffect(()=>{setCatalogPaused(!searchActive);return()=>setCatalogPaused(true);},[searchActive]);
   const updateReady=tv.ready&&sourceState!==null;
   useEffect(()=>{
     if(updateReady)return watchUpdateChecks(()=>checkTvUpdate(false));

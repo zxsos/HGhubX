@@ -12,6 +12,7 @@ import "./search/search.css";
 const KEYS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".split("");
 const SEARCH_GRID_COLUMNS = 3;
 const SEARCH_WINDOW_SIZE = 36;
+const CATALOG_REFRESH_THROTTLE_MS = 4000;
 const EMPTY_ITEMS: TvContent[] = [];
 type Results = { identity: string; items: TvContent[]; offset: number; hasMore: boolean; total: number; retryable: number; loading: boolean; error: string };
 const initial = (identity: string): Results => ({ identity, items: EMPTY_ITEMS, offset: 0, hasMore: false, total: 0, retryable: 0, loading: false, error: "" });
@@ -177,6 +178,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
   const sequence = useRef(0);
   const busy = useRef(false);
   const loadedCount = useRef(-1);
+  const lastCatalogRefreshAt = useRef(0);
   const pendingRevealEndRef = useRef(false);
   const [revealTick, setRevealTick] = useState(0);
 
@@ -261,16 +263,35 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
       setResults(initial(identity));
     }
     loadedCount.current = status.count;
+    lastCatalogRefreshAt.current = Date.now();
     void load();
     return () => { sequence.current++; busy.current = false; };
   }, [load]);
 
   useEffect(() => {
-    if (searchOnly || !status.initialized || busy.current || loadedCount.current === status.count) return;
-    loadedCount.current = status.count;
-    // Metadata updates only replace results; they never move the keyboard focus.
-    void load();
-  }, [searchOnly, status.count, status.initialized, results.loading, load]);
+    if (searchOnly || paused || !status.initialized || busy.current || loadedCount.current === status.count) return;
+    const sameIdentity = state.current.identity === identity;
+    const hasItems = sameIdentity && state.current.items.length > 0;
+    // Once a full unfiltered first page is already rendered, wait for catalog completion
+    // instead of re-scanning the entire IndexedDB store on every 1.2s crawl page.
+    if (!status.complete && hasItems && !term.trim() && state.current.items.length >= 20) {
+      return;
+    }
+    const refreshNow = () => {
+      if (busy.current || context.current.paused || context.current.identity !== identity) return;
+      loadedCount.current = status.count;
+      lastCatalogRefreshAt.current = Date.now();
+      // Metadata updates only replace results; they never move the keyboard focus.
+      void load();
+    };
+    const elapsed = Date.now() - lastCatalogRefreshAt.current;
+    if (status.complete || !hasItems || elapsed >= CATALOG_REFRESH_THROTTLE_MS) {
+      refreshNow();
+      return;
+    }
+    const timer = setTimeout(refreshNow, CATALOG_REFRESH_THROTTLE_MS - elapsed);
+    return () => clearTimeout(timer);
+  }, [searchOnly, paused, status.count, status.complete, status.initialized, term, identity, results.loading, load]);
 
   const visible = results.identity === identity ? results : initial(identity);
   const rawItems = results.identity === identity ? results.items : EMPTY_ITEMS;

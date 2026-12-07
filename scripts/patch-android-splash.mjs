@@ -451,7 +451,8 @@ class HgUpdateFileProvider : FileProvider()
 class MainActivity : TauriActivity() {
   private var barsStyle = ""
   private var imeBottom = 0
-  private var webViewHooked = false
+  private var hookedWebView: WebView? = null
+  private var insetsRetriesScheduledFor: WebView? = null
   private var lastPushedInsetsScript = ""
   private var lastPushedInsetsWebView: WebView? = null
   @Volatile private var pendingDeepLink: String? = null
@@ -527,23 +528,41 @@ class MainActivity : TauriActivity() {
   private fun dispatchPipEvent(active: Boolean, dismissed: Boolean) {
     runOnUiThread {
       if (isFinishing || isDestroyed) return@runOnUiThread
-      val wv = currentWebView() ?: return@runOnUiThread
+      val wv = currentWebView()
+      if (wv == null) {
+        if (!active && !inNativePip) {
+          webViewKeptResumedForPip = false
+        }
+        return@runOnUiThread
+      }
       if (active) {
         webViewKeptResumedForPip = true
         try { wv.onResume() } catch (_: Throwable) {}
+      } else if (!inNativePip && (backgroundPlayActive || !dismissed)) {
+        webViewKeptResumedForPip = false
       }
       val detail = JSONObject().put("active", active).put("dismissed", dismissed)
       val script = "(function(){window.__HG_NATIVE_PIP__=" + (if (active) "true" else "false") +
         ";window.dispatchEvent(new CustomEvent('hg:native-pip',{detail:" + detail.toString() + "}));})();"
       try {
         wv.evaluateJavascript(script) {
-          if (dismissed && !active && !inNativePip && !backgroundPlayActive && !isFinishing && !isDestroyed &&
-              !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          if (!active && !inNativePip) {
             webViewKeptResumedForPip = false
+            if (dismissed && !backgroundPlayActive && !isFinishing && !isDestroyed &&
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+              try { wv.onPause() } catch (_: Throwable) {}
+            }
+          }
+        }
+      } catch (_: Throwable) {
+        if (!active && !inNativePip) {
+          webViewKeptResumedForPip = false
+          if (dismissed && !backgroundPlayActive && !isFinishing && !isDestroyed &&
+              !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             try { wv.onPause() } catch (_: Throwable) {}
           }
         }
-      } catch (_: Throwable) {}
+      }
     }
   }
 
@@ -1013,18 +1032,25 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  override fun onWebViewCreate(webView: WebView) {
-    super.onWebViewCreate(webView)
-    backWebView = webView
-    lastPushedInsetsScript = ""
-    lastPushedInsetsWebView = null
+  private fun attachWebViewBridges(webView: WebView) {
+    if (hookedWebView === webView) return
+    hookedWebView = webView
     try {
       webView.addJavascriptInterface(HapticBridge(applicationContext), "__HG_HAPTIC__")
       webView.addJavascriptInterface(CacheBridge(webView), "__HG_CACHE__")
       webView.addJavascriptInterface(AppBridge(), "__HG_ANDROID__")
       SourceFileImports.attach(webView)
-      DynamicColorBridge.pushToWebView(this, webView)
+      DynamicColorBridge.pushToWebView(this, webView, force = true)
     } catch (_: Throwable) {}
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    backWebView = webView
+    lastPushedInsetsScript = ""
+    lastPushedInsetsWebView = null
+    insetsRetriesScheduledFor = null
+    attachWebViewBridges(webView)
   }
 
   private fun findWebView(view: View?): WebView? {
@@ -1123,19 +1149,13 @@ class MainActivity : TauriActivity() {
     if (pendingDeepLink != null) {
       deliverDeepLink(content)
     }
-    if (!webViewHooked) {
-      webViewHooked = true
-      try {
-        wv.addJavascriptInterface(HapticBridge(applicationContext), "__HG_HAPTIC__")
-        wv.addJavascriptInterface(CacheBridge(wv), "__HG_CACHE__")
-        wv.addJavascriptInterface(AppBridge(), "__HG_ANDROID__")
-        SourceFileImports.attach(wv)
-        DynamicColorBridge.pushToWebView(this, wv)
-      } catch (_: Throwable) {}
+    attachWebViewBridges(wv)
+    if (insetsRetriesScheduledFor !== wv) {
+      insetsRetriesScheduledFor = wv
       for (delay in longArrayOf(150L, 600L, 1500L)) {
         wv.postDelayed({
+          if (isFinishing || isDestroyed || hookedWebView !== wv) return@postDelayed
           pushInsets(content, force = true)
-          pushDynamicColor(content)
         }, delay)
       }
     }
@@ -1225,10 +1245,14 @@ class MainActivity : TauriActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
       }
     }
+    DynamicColorBridge.invalidateCache()
     if (inNativePip || pipNotifiedActive || pipExitedAwaitingResume) {
       inNativePip = false
       pipNotifiedActive = false
       pipExitedAwaitingResume = false
+      if (backgroundPlayActive) {
+        webViewKeptResumedForPip = false
+      }
       dispatchPipEvent(active = false, dismissed = true)
     } else if (webViewKeptResumedForPip) {
       webViewKeptResumedForPip = false
@@ -1250,6 +1274,9 @@ class MainActivity : TauriActivity() {
     ++deepLinkGen
     portraitWaitPending = false
     stopPortraitWaiter()
+    DynamicColorBridge.clearWebViewCache(backWebView)
+    hookedWebView = null
+    insetsRetriesScheduledFor = null
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
     backgroundPlayActive = false
@@ -1269,6 +1296,7 @@ class MainActivity : TauriActivity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+    DynamicColorBridge.invalidateCache()
     DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
     val content = findViewById<View>(android.R.id.content) ?: return
     ViewCompat.requestApplyInsets(content)
@@ -1277,7 +1305,6 @@ class MainActivity : TauriActivity() {
     content.postDelayed({
       DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
       pushInsets(content)
-      pushDynamicColor(content)
     }, 80L)
   }
 
@@ -1324,10 +1351,9 @@ class MainActivity : TauriActivity() {
       insets
     }
     content.viewTreeObserver.addOnGlobalLayoutListener {
-      if (!webViewHooked || imeBottom > 0) pushInsets(content)
+      if (insetsRetriesScheduledFor == null || imeBottom > 0) pushInsets(content)
     }
     ViewCompat.requestApplyInsets(content)
-    content.post { pushDynamicColor(content) }
   }
 }
 `;
@@ -1396,6 +1422,7 @@ class MainActivity : TauriActivity() {
     "a59e0a93d10119357e2da4c9ce0db403830feab4a1547ab26b22828124493221",
     "8338da44e902d394776f29b5d5c47a2f6bd003baa33c70d11411c6556c4e4148",
     "011c301be7c78470d05e65c2c1574eb486bccced975e6acdf008b075f5f607b7",
+    "79cc6dd3f3ed92b788195596c6e96acb52650199c73001846eda1f5efbc5eac2",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

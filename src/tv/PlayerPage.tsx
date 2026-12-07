@@ -253,6 +253,7 @@ export default function PlayerPage({
     }
   };
   const lastSaved = useRef(0);
+  const lastPersistedRef = useRef<{ key: string; part: string; seconds: number; duration: number; flushedPeer: boolean } | null>(null);
   const loadedDetailRef = useRef<CachedVideoDetail | null>(null);
   const prefetched = useRef(new Map<string, { streams: TvStreams; at: number }>());
   const preheated = useRef(new Set<string>());
@@ -272,13 +273,32 @@ export default function PlayerPage({
   const persist = (flushPeer = false) => {
     const current = clock.current;
     if (!current.ready) return;
-    const progress: TvProgress = { key: current.key, content: current.content, part: current.part, seconds: finiteSeconds(current.seconds), duration: finiteSeconds(current.duration), updatedAt: Date.now() };
+    const seconds = finiteSeconds(current.seconds);
+    const curDuration = finiteSeconds(current.duration);
+    const prev = lastPersistedRef.current;
+    if (
+      prev
+      && prev.key === current.key
+      && prev.part === current.part
+      && (flushPeer
+        ? (prev.flushedPeer && prev.seconds === seconds && prev.duration === curDuration)
+        : (Math.abs(prev.seconds - seconds) < 0.5 && Math.abs(prev.duration - curDuration) < 0.5))
+    ) {
+      return;
+    }
+    const nextPersisted = { key: current.key, part: current.part, seconds, duration: curDuration, flushedPeer: flushPeer };
+    const progress: TvProgress = { key: current.key, content: current.content, part: current.part, seconds, duration: curDuration, updatedAt: Date.now() };
     lastSaved.current = Date.now();
+    lastPersistedRef.current = nextPersisted;
     try {
       Promise.resolve(latest.current.onProgress(progress, flushPeer ? { flushPeer: true } : undefined)).then(() => { if (mounted.current) setSaveError(""); }).catch(cause => {
+        if (lastPersistedRef.current === nextPersisted) lastPersistedRef.current = null;
         if (mounted.current) setSaveError(cleanFailure(cause, tr("tv.failedToSaveWatchProgressPlease")));
       });
-    } catch (cause) { if (mounted.current) setSaveError(cleanFailure(cause, tr("tv.failedToSaveWatchProgressPlease"))); }
+    } catch (cause) {
+      if (lastPersistedRef.current === nextPersisted) lastPersistedRef.current = null;
+      if (mounted.current) setSaveError(cleanFailure(cause, tr("tv.failedToSaveWatchProgressPlease")));
+    }
   };
   const persistRef = useRef(persist); persistRef.current = persist;
   useLayoutEffect(() => registerModalElement(playerRootRef.current), []);
@@ -306,7 +326,7 @@ export default function PlayerPage({
     };
     const pagehide = () => persistRef.current(true);
     const sourceChanged = () => {
-      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(true); transportEpoch.current++; loadedDetailRef.current = null; prefetched.current.clear(); pendingNotice.current = ""; setPrepared(null); setDenied(null);
+      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(true); lastPersistedRef.current = null; transportEpoch.current++; loadedDetailRef.current = null; prefetched.current.clear(); pendingNotice.current = ""; setPrepared(null); setDenied(null);
       setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setModal(null); setSeek(null); setControls(true);
     };
     document.addEventListener("visibilitychange", visibility);
@@ -314,7 +334,6 @@ export default function PlayerPage({
     window.addEventListener("hg:line-changed", sourceChanged);
     window.addEventListener("hg:proxy-changed", sourceChanged);
     window.addEventListener("hg:source-changed", sourceChanged);
-    const timer = window.setInterval(() => { if (!document.hidden) persistRef.current(false); }, 5000);
     return () => {
       cancelPreheat(); clearSeekTimer(); persistRef.current(true); mounted.current = false;
       document.removeEventListener("visibilitychange", visibility);
@@ -322,9 +341,18 @@ export default function PlayerPage({
       window.removeEventListener("hg:line-changed", sourceChanged);
       window.removeEventListener("hg:proxy-changed", sourceChanged);
       window.removeEventListener("hg:source-changed", sourceChanged);
-      window.clearInterval(timer);
     };
   }, []);
+
+  useEffect(() => {
+    if (!playing || !foreground) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && Date.now() - lastSaved.current >= 4500) {
+        persistRef.current(false);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [playing, foreground]);
 
   useEffect(() => {
     let alive = true;
@@ -403,7 +431,7 @@ export default function PlayerPage({
     return () => { alive = false; };
   }, [request]);
 
-  useEffect(() => { loadedDetailRef.current = null; prefetched.current.clear(); }, [sourceKey, key, preferences.revision]);
+  useEffect(() => { lastPersistedRef.current = null; loadedDetailRef.current = null; prefetched.current.clear(); }, [sourceKey, key, preferences.revision]);
 
   useEffect(() => {
     if (!playing || !foreground || !loaded || blocked || content.kind !== "video") return;
@@ -419,7 +447,7 @@ export default function PlayerPage({
         prefetched.current.clear();
         prefetched.current.set(cacheKey, { streams: playStreams(info, content.id, next.id), at: Date.now() });
       }).catch(() => { /* The current episode is unaffected; selecting next retries normally. */ });
-    }, 1200);
+    }, 3500);
     return () => { alive = false; window.clearTimeout(timer); };
   }, [playing, foreground, session, blocked]);
 
@@ -571,11 +599,18 @@ export default function PlayerPage({
       const minDurForIntro = skipIntroSecs + (hasNextPart && autoNext ? skipOutroSecs : 0) + 15;
       const shouldSkipIntro = resumeTarget <= 0 && content.kind === "video" && skipIntroSecs > 0 && value > minDurForIntro;
       const target = shouldSkipIntro ? Math.min(skipIntroSecs, Math.max(0, value - .15)) : resumeTarget;
+      const curElTime = video.current?.el()?.currentTime ?? 0;
+      const prestarted = target > 0 && curElTime > 0.5 && Math.abs(curElTime - target) <= 1.5;
       if (target > 0) {
-        video.current?.seek(target, shouldSkipIntro ? "tv_skip_intro" : "tv_resume");
+        if (!prestarted) {
+          video.current?.seek(target, shouldSkipIntro ? "tv_skip_intro" : "tv_resume");
+        }
         if (shouldSkipIntro) setFallbackNotice(tr("player.skippedIntroS", skipIntroSecs));
+      } else if (curElTime > 1) {
+        video.current?.seek(0, "tv_resume");
       }
-      clock.current.seconds = target; playbackClock.publish(target); restoredSession.current = token; setWaiting(false);
+      const settledTime = prestarted ? finiteSeconds(curElTime) : target;
+      clock.current.seconds = settledTime; playbackClock.publish(settledTime); restoredSession.current = token; setWaiting(false);
       if (!wanted.current) video.current?.pause();
     } catch { /* Loaded-data/time callbacks may retry while the media is still attaching. */ }
   };
@@ -670,6 +705,10 @@ export default function PlayerPage({
     [content.kind, content.id, part, loadedSerial],
   );
 
+  const initialStartTime = pendingRestore.current > 1
+    ? pendingRestore.current
+    : (content.kind === "video" && skipIntroSecs > 0 ? skipIntroSecs : undefined);
+
   return (
     <section ref={playerRootRef} className="tv-player" data-tv-modal={`player:${key}`} aria-label={tr("tv.player", item.title)}>
       {!blocked && loaded && mediaSrc && (
@@ -682,6 +721,8 @@ export default function PlayerPage({
             active={foreground}
             autoPlay={wanted.current}
             rate={rate}
+            initialStartTime={initialStartTime}
+            initialStartKey={session}
             measurementKey={session}
             pictureEnhancement={enhancementProp}
             diagnosticContext={diagnosticContextProp}
