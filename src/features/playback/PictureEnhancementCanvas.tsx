@@ -197,14 +197,20 @@ type Props = {
   videoRef: RefObject<HTMLVideoElement | null>;
   fit: "contain" | "cover";
   strength: EnhanceStrength;
+  active?: boolean;
   session: PictureEnhancementSession;
   onStatus: (data: Record<string, unknown>) => void;
 };
 
-export default function PictureEnhancementCanvas({ videoRef, fit, strength, session, onStatus }: Props) {
+export default function PictureEnhancementCanvas({ videoRef, fit, strength, active = true, session, onStatus }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const options = useRef({ fit, strength, onStatus });
-  options.current = { fit, strength, onStatus };
+  const options = useRef({ fit, strength, active, onStatus });
+  options.current = { fit, strength, active, onStatus };
+  const syncHostActivityRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    syncHostActivityRef.current?.();
+  }, [active]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -285,7 +291,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         height: Math.max(1, Math.round(h * scale)),
       };
     };
-    const isPausedByHost = () => document.hidden || isNativePipActive();
+    const isPausedByHost = () => !options.current.active || document.hidden || isNativePipActive();
     const canRun = () =>
       !stopped && !isPausedByHost() && !video.paused && !video.ended && !video.seeking
       && video.readyState >= 3 && video.videoWidth > 0 && video.videoHeight > 0 && !isZeroSized();
@@ -358,6 +364,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     const stop = () => {
       if (stopped) return;
       stopped = true;
+      syncHostActivityRef.current = null;
       pendingPausedDraw = false;
       hide();
       stopTimers();
@@ -745,6 +752,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
     video.addEventListener("resize", onVideoResize);
     document.addEventListener("visibilitychange", onVisibilityChange);
     unsubNativePip = subscribeNativePip(onVisibilityChange);
+    syncHostActivityRef.current = onVisibilityChange;
     listenersAttached = true;
     syncTimers();
     return stop;

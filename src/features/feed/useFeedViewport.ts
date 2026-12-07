@@ -197,6 +197,24 @@ export function useFeedViewport({
     clearGoSettle();
     suppressScrollUntilRef.current = Math.max(suppressScrollUntilRef.current, performance.now() + ms);
   }, [clearGoSettle]);
+  const lastAnchorRef = useRef<{
+    box: HTMLDivElement | null;
+    index: number;
+    fs: boolean;
+    fullscreen: boolean;
+    vpLandscape: boolean;
+    pose: ViewportLayout["pose"];
+    orientTransition: "idle" | "enter-landscape" | "settling";
+    allowed: boolean;
+  } | null>(null);
+  const needsReanchorRef = useRef(true);
+  const anchorVerifyRafRef = useRef(0);
+  useEffect(() => () => {
+    if (anchorVerifyRafRef.current) {
+      window.cancelAnimationFrame(anchorVerifyRafRef.current);
+      anchorVerifyRafRef.current = 0;
+    }
+  }, []);
   useLayoutEffect(() => {
     const id = effectiveVideoIds[index];
     if (id !== undefined && (position.id !== id || position.index !== index)) {
@@ -204,17 +222,53 @@ export function useFeedViewport({
       setRenderIndex(index);
     }
     clearGoSettle();
+    if (!active) return;
+    const box = boxRef.current;
+    if (!box) return;
+    const prev = lastAnchorRef.current;
+    const geometryUnchanged = Boolean(
+      !needsReanchorRef.current
+      && prev
+      && prev.box === box
+      && prev.index === index
+      && prev.fs === fs
+      && prev.fullscreen === fullscreen
+      && prev.vpLandscape === vpLandscape
+      && prev.pose === duo.pose
+      && prev.orientTransition === orientTransition
+      && prev.allowed === allowed
+      && lastBoxHeightRef.current > 0,
+    );
+    const anchorNow = (targetBox: HTMLDivElement) => {
+      const h = targetBox.clientHeight || 1;
+      if (targetBox.clientHeight > 0) lastBoxHeightRef.current = targetBox.clientHeight;
+      const top = (fsRef.current || fullscreenRef.current) ? 0 : idxRef.current * h;
+      if (Math.abs(targetBox.scrollTop - top) > 1) {
+        anchoredScroll.current = top;
+        targetBox.scrollTop = top;
+      }
+    };
+    if (geometryUnchanged) {
+      // Returning to an unchanged warm tab must not trigger a synchronous reflow inside commitLayoutEffects;
+      // verify scrollTop asynchronously on the next frame in case the browser reset scroll while hibernated.
+      if (!anchorVerifyRafRef.current && typeof window.requestAnimationFrame === "function") {
+        anchorVerifyRafRef.current = window.requestAnimationFrame(() => {
+          anchorVerifyRafRef.current = 0;
+          if (!activeRef.current || boxRef.current !== box) return;
+          anchorNow(box);
+        });
+      }
+      return;
+    }
+    if (anchorVerifyRafRef.current) {
+      window.cancelAnimationFrame(anchorVerifyRafRef.current);
+      anchorVerifyRafRef.current = 0;
+    }
+    needsReanchorRef.current = false;
+    lastAnchorRef.current = { box, index, fs, fullscreen, vpLandscape, pose: duo.pose, orientTransition, allowed };
     // The scroll container is recreated after the tag gate/one-time prompt.
     // Anchor by content ID before paint, including a nonzero starting position.
-    if (boxRef.current) {
-      const h = boxRef.current.clientHeight || 1;
-      if (boxRef.current.clientHeight > 0) lastBoxHeightRef.current = boxRef.current.clientHeight;
-      const top = (fs || fullscreen) ? 0 : index * h;
-      if (Math.abs(boxRef.current.scrollTop - top) > 1) {
-        anchoredScroll.current = top;
-        boxRef.current.scrollTop = top;
-      }
-    }
+    anchorNow(box);
   }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen, vpLandscape, duo.pose, orientTransition, clearGoSettle]);
 
   /* 容器高度变化（横竖屏旋转、进出全屏、地址栏/分屏缩放）时立刻按当前 index 重锚 scrollTop，
@@ -222,8 +276,11 @@ export function useFeedViewport({
   useEffect(() => {
     const el = boxRef.current;
     if (!el || typeof ResizeObserver === "undefined") return undefined;
-    if (el.clientHeight > 0) lastBoxHeightRef.current = el.clientHeight;
     const ro = new ResizeObserver(() => {
+      if (!activeRef.current) {
+        needsReanchorRef.current = true;
+        return;
+      }
       syncViewportIfChanged();
       const box = boxRef.current;
       if (!box || box.clientHeight <= 0) return;
@@ -239,7 +296,7 @@ export function useFeedViewport({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [boxRef, syncViewportIfChanged, suppressScroll, allowed, active]);
+  }, [boxRef, syncViewportIfChanged, suppressScroll, allowed]);
 
   const resolveSwipe = useCallback((target: number) => {
     const prev = idxRef.current;

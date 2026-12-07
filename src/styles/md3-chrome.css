@@ -24,9 +24,8 @@
     border: 0;
     border-radius: 0;
     box-shadow: none;
-    transition:
-      background-color 200ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
-      opacity 250ms ease;
+    contain: layout style paint;
+    transition: opacity 250ms ease;
   }
 
   html.theme-md3 .hg-tabbar.ios-mobile-nav .hg-glass,
@@ -83,7 +82,6 @@
     scale: 1;
     transform: none;
     color: var(--md-sys-color-on-surface-variant, var(--p-mut));
-    transition: color 180ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
   }
 
   /* Suppress Button-level ripple on nav items; ripple lives strictly inside .md3-nav-indicator */
@@ -109,7 +107,6 @@
     overflow: hidden;
     flex-shrink: 0;
     color: var(--md-sys-color-on-surface-variant, var(--p-mut));
-    transition: color 180ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
   }
 
   html.theme-md3 .hg-tabbar.ios-mobile-nav .md3-nav-indicator::before {
@@ -167,7 +164,6 @@
     letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03em);
     font-weight: var(--md-sys-typescale-label-medium-weight, 500);
     color: var(--md-sys-color-on-surface-variant, var(--p-mut));
-    transition: color 180ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
   }
 
   html.theme-md3 .hg-tabbar.ios-mobile-nav .ios-mobile-nav-item[aria-current="page"] .md3-nav-label,

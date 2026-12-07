@@ -578,7 +578,7 @@ export default function Feed({
       data-duo-docked={duoDocked || undefined}
       data-duo-seated={duoSeated || undefined}
       data-orient-transition={orientTransition !== "idle" ? orientTransition : undefined}
-      inert={!active || undefined}
+      inert={mode === "home" ? undefined : (!active || undefined)}
       aria-hidden={!active || undefined}
       {...stageProps}>
       <div className="absolute inset-0" inert={controlsLocked}>

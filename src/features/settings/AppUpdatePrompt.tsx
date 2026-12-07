@@ -9,7 +9,7 @@ import {
   useAppUpdateDialog,
   useAppUpdatePromptVisible,
 } from "../../shared/model/appUpdater";
-import { useNavigation, useToast } from "../../shared/model/store";
+import { useNavigationStack, useToast } from "../../shared/model/store";
 import { IClose, Logo } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import "./update-about.css";
@@ -39,7 +39,7 @@ function extractUpdateSummary(notes?: string): string {
 export default function AppUpdatePrompt({ suppressed = false }: { suppressed?: boolean }) {
   useLocale();
   const toast = useToast();
-  const { stack } = useNavigation();
+  const { stack } = useNavigationStack();
   const info = useAppUpdate();
   const visible = useAppUpdatePromptVisible();
   const dialogOpen = useAppUpdateDialog() !== null;

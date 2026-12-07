@@ -77,6 +77,15 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
   const focusedRef = useRef(false);
   const engagedRef = useRef(false);
   const lastScrollTopRef = useRef(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const dirtyRef = useRef(true);
+  const boundRef = useRef<{
+    el: HTMLElement;
+    scheduleMeasure: () => void;
+    cancelRafs: () => void;
+    dispose: () => void;
+  } | null>(null);
 
   const clearHideTimer = useCallback(() => {
     lastArmAtRef.current = 0;
@@ -116,8 +125,18 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     setEngaged(next);
   }, []);
 
+  const disposeBound = useCallback(() => {
+    const bound = boundRef.current;
+    if (!bound) return;
+    boundRef.current = null;
+    bound.dispose();
+  }, []);
+
+  useEffect(() => disposeBound, [disposeBound]);
+
   useEffect(() => {
     if (!active) {
+      boundRef.current?.cancelRafs();
       clearHideTimer();
       hoveredRef.current = false;
       focusedRef.current = false;
@@ -128,19 +147,50 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     }
 
     const el = target.current;
-    if (!el) return;
+    if (!el) {
+      disposeBound();
+      return;
+    }
 
-    lastScrollTopRef.current = el.scrollTop;
+    // Reuse listeners and observers across tab switches while the scroll container stays mounted.
+    if (boundRef.current && boundRef.current.el === el) {
+      if (dirtyRef.current) boundRef.current.scheduleMeasure();
+      return;
+    }
+
+    disposeBound();
+    dirtyRef.current = true;
     let measureRafId: number | null = null;
     let scrollRafId: number | null = null;
 
+    const cancelRafs = () => {
+      if (measureRafId !== null) {
+        window.cancelAnimationFrame(measureRafId);
+        measureRafId = null;
+      }
+      if (scrollRafId !== null) {
+        window.cancelAnimationFrame(scrollRafId);
+        scrollRafId = null;
+      }
+    };
+
     const updateMetrics = () => {
+      if (!activeRef.current) {
+        dirtyRef.current = true;
+        return EMPTY_METRICS;
+      }
       const next = measureEdges(el);
+      lastScrollTopRef.current = el.scrollTop;
+      dirtyRef.current = el.clientHeight <= 0;
       setMetrics((prev) => (sameMetrics(prev, next) ? prev : next));
       return next;
     };
 
     const scheduleMeasure = () => {
+      if (!activeRef.current) {
+        dirtyRef.current = true;
+        return;
+      }
       if (measureRafId !== null) return;
       measureRafId = window.requestAnimationFrame(() => {
         measureRafId = null;
@@ -148,12 +198,11 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
       });
     };
 
-    updateMetrics();
-
     const onScroll = () => {
-      if (scrollRafId !== null) return;
+      if (!activeRef.current || scrollRafId !== null) return;
       scrollRafId = window.requestAnimationFrame(() => {
         scrollRafId = null;
+        if (!activeRef.current) return;
         const top = el.scrollTop;
         const moved = Math.abs(top - lastScrollTopRef.current) >= 1;
         lastScrollTopRef.current = top;
@@ -190,7 +239,10 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
       }
     };
     if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(scheduleMeasure);
+      resizeObserver = new ResizeObserver(() => {
+        dirtyRef.current = true;
+        scheduleMeasure();
+      });
       resizeObserver.observe(el);
       syncObservedChildren();
     }
@@ -200,21 +252,26 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     if (typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver(() => {
         syncObservedChildren();
+        dirtyRef.current = true;
         scheduleMeasure();
       });
       mutationObserver.observe(el, { childList: true });
     }
 
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      if (measureRafId !== null) window.cancelAnimationFrame(measureRafId);
-      if (scrollRafId !== null) window.cancelAnimationFrame(scrollRafId);
-      resizeObserver?.disconnect();
-      observedChildren.clear();
-      mutationObserver?.disconnect();
-      clearHideTimer();
+    boundRef.current = {
+      el,
+      scheduleMeasure,
+      cancelRafs,
+      dispose: () => {
+        el.removeEventListener("scroll", onScroll);
+        cancelRafs();
+        resizeObserver?.disconnect();
+        observedChildren.clear();
+        mutationObserver?.disconnect();
+      },
     };
-  }, [active, target, armHideTimer, clearHideTimer]);
+    scheduleMeasure();
+  }, [active, target, armHideTimer, clearHideTimer, disposeBound]);
 
   const showTop = metrics.scrollable && metrics.canTop;
   const showBottom = metrics.scrollable && metrics.canBottom;

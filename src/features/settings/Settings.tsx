@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
-import { useAccount, useHistory, useNavigation, usePreferences, useSourceState, useToast } from "../../shared/model/store";
+import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -137,7 +137,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const { favs } = useAccount();
   const history = useHistory(true);
   const { capabilities, activeSource } = useSourceState();
-  const { stack } = useNavigation();
+  const { stack } = useNavigationStack();
   const toast = useToast();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);

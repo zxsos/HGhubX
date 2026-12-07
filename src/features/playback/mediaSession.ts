@@ -114,6 +114,7 @@ const POSITION_DRIFT_RESYNC_SECS = 1.5;
 const VOLUME_MUTE_EPSILON = 0.001;
 const VOLUME_DEBOUNCE_MS = 120;
 const BG_PAUSE_GRACE_MS = 4500;
+const INACTIVE_RELEASE_GRACE_MS = 300;
 const IOS_RECENT_PLAYING_WINDOW_MS = 2000;
 const IOS_UNMUTE_SYNC_TIMEOUT_MS = 150;
 const DEFAULT_SEEK_STEP_SECS = 10;
@@ -1107,6 +1108,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const [bgKeepAlive, setBgKeepAlive] = useState(false);
   const bgKeepAliveRef = useRef(false);
   const bgPauseTimerRef = useRef<number | null>(null);
+  const releaseGraceTimerRef = useRef<number | null>(null);
   const stoppedHiddenRef = useRef(false);
   const recentPlayingAtRef = useRef(0);
   const artworkRef = useRef<{
@@ -1327,7 +1329,26 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
 
   // Claim ownership and sync metadata/playback state when active or metadata changes.
   useEffect(() => {
+    if (releaseGraceTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(releaseGraceTimerRef.current);
+      releaseGraceTimerRef.current = null;
+    }
     if (!sessionEnabled) {
+      // Short foreground tab switches defer tearing down native MediaSession / PiP / artwork
+      // so rapid Home <-> Category bounces do not thrash JNI/IPC; backgrounding or unmount releases immediately.
+      if (
+        typeof window !== "undefined"
+        && typeof document !== "undefined"
+        && !document.hidden
+        && !options.active
+        && activeOwner?.ownerId === ownerId
+      ) {
+        releaseGraceTimerRef.current = window.setTimeout(() => {
+          releaseGraceTimerRef.current = null;
+          releaseMediaSession(ownerId);
+        }, INACTIVE_RELEASE_GRACE_MS);
+        return;
+      }
       releaseMediaSession(ownerId);
       return;
     }
@@ -1413,6 +1434,10 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
           publishOwner(next, true);
         }
       }
+      return undefined;
+    }
+    if (artworkRef.current.fromPoster && artworkRef.current.art) {
+      artworkRef.current.posterPending = false;
       return undefined;
     }
     const signal = { cancelled: false };
@@ -1588,6 +1613,10 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
 
   // Always release ownership cleanly on unmount.
   useEffect(() => () => {
+    if (releaseGraceTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(releaseGraceTimerRef.current);
+      releaseGraceTimerRef.current = null;
+    }
     clearBgPauseTimer();
     releaseMediaSession(ownerId);
   }, [ownerId]);

@@ -1,7 +1,7 @@
 import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
 import { Button } from "../shared/ui/ios/controls";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useAccount, useLoginModal, useNavigation, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
+import { useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
 import { closeQuickOverlay, openSourceSwitcher as requestOpenSourceSwitcher, useQuickOverlay } from "../shared/model/quickOverlays";
 import { ActiveSourcePill } from "../shared/ui/ActiveSourcePill";
@@ -39,6 +39,7 @@ import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
 import { IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "../shared/ui/icons";
 import { useAndroidMd3Enabled } from "../shared/lib/dynamicColor";
+import { isNativePipActive, subscribeNativePip } from "../features/playback/nativePip";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
 import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
 import { useAppUpdateDialog } from "../shared/model/appUpdater";
@@ -159,6 +160,9 @@ type TabSwipeBridge = {
 
 const TAB_SWIPE_SETTLE_MS = 280;
 const TAB_SWIPE_SETTLE_TRANSITION = `transform ${TAB_SWIPE_SETTLE_MS}ms cubic-bezier(.22, 1, .36, 1)`;
+const TAB_WARM_STANDBY_MS = 4000;
+const EMPTY_WARM_TABS: ReadonlySet<Tab> = new Set();
+const DARK_SYSTEM_BAR_TAB_DEBOUNCE_MS = 120;
 
 function applyTabEdgeRubberBand(raw: number, maxIndex: number): number {
   if (maxIndex <= 0) return 0;
@@ -751,6 +755,73 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   const availableTabsRef = useRef(availableTabs);
   availableTabsRef.current = availableTabs;
   const availableTabsKey = availableTabs.join(",");
+  const localPaneElsRef = useRef<Partial<Record<Tab, HTMLDivElement | null>>>({});
+
+  // Two-stage tab hiding: keep recently-left tabs layout/paint-warm off-screen via
+  // pure composited transform for rapid back-and-forth switches, then hibernate to
+  // content-visibility:hidden + inert after TAB_WARM_STANDBY_MS (or immediately on
+  // stack cover, document.hidden, native PiP, or keyboard Tab navigation).
+  const [warmState, setWarmState] = useState<{ lastTab: Tab; tabs: ReadonlySet<Tab> }>(() => ({
+    lastTab: tab,
+    tabs: EMPTY_WARM_TABS,
+  }));
+  let effectiveWarmTabs = warmState.tabs;
+  if (covered || !pageActive) {
+    effectiveWarmTabs = EMPTY_WARM_TABS;
+    if (warmState.tabs.size > 0 || warmState.lastTab !== tab) {
+      setWarmState({ lastTab: tab, tabs: EMPTY_WARM_TABS });
+    }
+  } else if (warmState.lastTab !== tab) {
+    const prev = warmState.lastTab;
+    const nextTabs = new Set(warmState.tabs);
+    nextTabs.delete(tab);
+    if (visited.has(prev) && availableTabs.includes(prev) && !isNativePipActive()) {
+      nextTabs.add(prev);
+    }
+    effectiveWarmTabs = nextTabs;
+    setWarmState({ lastTab: tab, tabs: nextTabs });
+  }
+
+  useLayoutEffect(() => {
+    if (!effectiveWarmTabs.size || typeof document === "undefined") return;
+    const activeEl = document.activeElement;
+    if (!(activeEl instanceof HTMLElement)) return;
+    for (const key of effectiveWarmTabs) {
+      if (localPaneElsRef.current[key]?.contains(activeEl)) {
+        activeEl.blur();
+        break;
+      }
+    }
+  }, [tab, effectiveWarmTabs]);
+
+  useEffect(() => {
+    setWarmState(prev => (prev.tabs.size > 0 ? { lastTab: prev.lastTab, tabs: EMPTY_WARM_TABS } : prev));
+  }, [sourceScope]);
+
+  useEffect(() => {
+    if (!warmState.tabs.size) return undefined;
+    const hibernate = () => {
+      setWarmState(prev => (prev.tabs.size > 0 ? { lastTab: prev.lastTab, tabs: EMPTY_WARM_TABS } : prev));
+    };
+    const timer = window.setTimeout(hibernate, TAB_WARM_STANDBY_MS);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") hibernate();
+    };
+    const onVisibility = () => {
+      if (document.hidden) hibernate();
+    };
+    const unsubPip = subscribeNativePip(({ active }) => {
+      if (active) hibernate();
+    });
+    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("visibilitychange", onVisibility);
+      unsubPip();
+    };
+  }, [warmState.tabs]);
 
   const wasCoveredRef = useRef(covered);
   const [restoredTab, setRestoredTab] = useState<Tab | null>(null);
@@ -810,37 +881,41 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   }, [swipeVisual, covered, availableTabsKey]);
 
   const paneRefs = useMemo<Record<Tab, (node: HTMLDivElement | null) => void>>(() => ({
-    home: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.home = node; },
-    search: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.search = node; },
-    category: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.category = node; },
-    profile: (node) => { if (swipeRef.current) swipeRef.current.panesRef.current.profile = node; },
+    home: (node) => { localPaneElsRef.current.home = node; if (swipeRef.current) swipeRef.current.panesRef.current.home = node; },
+    search: (node) => { localPaneElsRef.current.search = node; if (swipeRef.current) swipeRef.current.panesRef.current.search = node; },
+    category: (node) => { localPaneElsRef.current.category = node; if (swipeRef.current) swipeRef.current.panesRef.current.category = node; },
+    profile: (node) => { localPaneElsRef.current.profile = node; if (swipeRef.current) swipeRef.current.panesRef.current.profile = node; },
   }), []);
 
   const inSwipeView = (key: Tab) => swiping && swipeVisual.visibleTabs.includes(key);
+  const isWarmPane = (key: Tab) => !covered && tab !== key && !inSwipeView(key) && effectiveWarmTabs.has(key);
   const mounted = (key: Tab) => availableTabs.includes(key)
     && (visited.has(key) || (pageActive && tab === key) || inSwipeView(key));
   const paneClass = (key: Tab) => {
-    const isVisible = tab === key || inSwipeView(key);
-    if (!isVisible) return "absolute inset-0 ios-tab-pane-hidden";
+    const isActivePane = tab === key;
+    const isSwipeVisible = inSwipeView(key);
+    const warm = isWarmPane(key);
+    if (!isActivePane && !isSwipeVisible && !warm) return "absolute inset-0 ios-tab-pane-hidden";
     const bgClass = key === "home" ? "bg-black overflow-hidden" : "bg-bg overflow-hidden";
     const activeClass = key === "home" ? "" : "ios-tab-active";
+    if (warm) return `absolute inset-0 ${activeClass} ${bgClass} ios-tab-pane-warm`.trim();
     const suppressAnim = swipeVisual.suppressAnimTab === key || restoredTab === key || (wasCoveredRef.current && !covered);
     const swipeClass = swiping
       ? "ios-tab-pane-swiping"
       : suppressAnim
         ? "ios-tab-pane-settled"
         : "";
-    const pointerClass = swiping || tab !== key ? "pointer-events-none" : "";
+    const pointerClass = swiping || !isActivePane ? "pointer-events-none" : "";
     return `absolute inset-0 ${activeClass} ${bgClass} ${swipeClass} ${pointerClass}`.trim();
   };
   // First visits mount on demand; subsequent switches preserve queries, scroll and playback state.
   // DialogFrame's syncBackground() owns modal inertness so portals inside fullscreenElement never inherit ancestor inert.
   return (
     <LayerBox hidden={covered} inert={covered} ariaHidden={covered} className="absolute inset-0">
-      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || tab !== "home"} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || tab !== "search"} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || tab !== "category"} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || tab !== "profile"} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || (tab !== "home" && !isWarmPane("home"))} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || (tab !== "search" && !isWarmPane("search"))} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || (tab !== "category" && !isWarmPane("category"))} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || (tab !== "profile" && !isWarmPane("profile"))} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
     </LayerBox>
   );
 });
@@ -1116,6 +1191,16 @@ const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromp
   );
 });
 
+const DesktopQuickLanguageBar = memo(function DesktopQuickLanguageBar({ baseSuppressed }: { baseSuppressed: boolean }) {
+  const { tab, stack } = useNavigation();
+  const suppressed = baseSuppressed || (tab === "home" && stack.length === 0);
+  return (
+    <Suspense fallback={null}>
+      <QuickLanguageBar surface="launch" suppressed={suppressed} />
+    </Suspense>
+  );
+});
+
 const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }: {
   collapsed: boolean;
   theater: boolean;
@@ -1123,7 +1208,8 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { stack, pop, setTab, openRootPage } = useNavigation();
+  const { stack, pop, openRootPage } = useNavigationStack();
+  const { setTab } = useNavigationActions();
   const { fs, setFs, setTheater, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
   const { activeSource, capabilities } = useSourceState();
@@ -1210,9 +1296,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
             );
           })}
         </div>
-        <Suspense fallback={null}>
-          <QuickLanguageBar surface="launch" suppressed={langBarSuppressed || theater} />
-        </Suspense>
+        <DesktopQuickLanguageBar baseSuppressed={langBarSuppressed || theater} />
       </div>
     </div>
   );
@@ -1529,16 +1613,139 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
   return null;
 });
 
+/** Zero-UI tab side-effect bridge so root App() never subscribes to `tab` changes. */
+const TabEffectsBridge = memo(function TabEffectsBridge({
+  availableTabs,
+  defaultTab,
+  tabRef,
+  loginOpen,
+  rootOverlayOpen,
+  incomingHandoffActive,
+  fs,
+  canHome,
+}: {
+  availableTabs: readonly Tab[];
+  defaultTab: Tab;
+  tabRef: { current: Tab };
+  loginOpen: boolean;
+  rootOverlayOpen: boolean;
+  incomingHandoffActive: boolean;
+  fs: boolean;
+  canHome: boolean;
+}) {
+  const { tab, setTab, stack } = useNavigation();
+  tabRef.current = tab;
+  const topStackKind = stack[stack.length - 1]?.kind;
+  const hasBackConsumer = useHasBackConsumer();
+  const canConsumeBack = hasBackConsumer || rootOverlayOpen || incomingHandoffActive || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
+
+  const immediateDarkBar = isMobile && (fs || topStackKind === "feed");
+  const homeDarkBar = isMobile && tab === "home" && canHome && stack.length === 0;
+  const desiredDarkBar = immediateDarkBar || homeDarkBar;
+  const releaseDarkBarRef = useRef<(() => void) | null>(null);
+  const darkBarTimerRef = useRef(0);
+  const darkBarInitializedRef = useRef(false);
+  useEffect(() => {
+    window.clearTimeout(darkBarTimerRef.current);
+    darkBarTimerRef.current = 0;
+    const apply = () => {
+      if (desiredDarkBar) {
+        if (!releaseDarkBarRef.current) releaseDarkBarRef.current = retainDarkSystemBarSurface();
+      } else if (releaseDarkBarRef.current) {
+        releaseDarkBarRef.current();
+        releaseDarkBarRef.current = null;
+      }
+    };
+    const isInitial = !darkBarInitializedRef.current;
+    darkBarInitializedRef.current = true;
+    // Initial mount, fullscreen, and feed stack transitions sync immediately; rapid root-tab
+    // toggles debounce so repeated Home <-> Category taps avoid synchronous JNI / decor thrash.
+    if (isInitial || immediateDarkBar || stack.length > 0) {
+      apply();
+    } else if ((desiredDarkBar && !releaseDarkBarRef.current) || (!desiredDarkBar && releaseDarkBarRef.current)) {
+      darkBarTimerRef.current = window.setTimeout(() => {
+        darkBarTimerRef.current = 0;
+        apply();
+      }, DARK_SYSTEM_BAR_TAB_DEBOUNCE_MS);
+    }
+    return () => {
+      window.clearTimeout(darkBarTimerRef.current);
+      darkBarTimerRef.current = 0;
+    };
+  }, [desiredDarkBar, immediateDarkBar, stack.length]);
+  useEffect(() => () => {
+    window.clearTimeout(darkBarTimerRef.current);
+    releaseDarkBarRef.current?.();
+    releaseDarkBarRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!availableTabs.includes(tab)) setTab(defaultTab);
+  }, [availableTabs, tab, defaultTab, setTab]);
+  useEffect(() => {
+    tracePlayback("navigation.change", { tab, stack: stack.map(p => ({ page: p.kind, key: p.key })), login_open: loginOpen });
+  }, [tab, stack, loginOpen]);
+  useEffect(() => {
+    syncOhosBackIntercept(platform, canConsumeBack);
+  }, [canConsumeBack]);
+  return null;
+});
+
+const AppToastHost = memo(function AppToastHost() {
+  const { tab, stack } = useNavigation();
+  const { fs, clean, locked } = usePlaybackChrome();
+  const bottomOffset = isMobile && tab === "home" && stack.length === 0 && !fs && !clean && !locked ? 148 : 96;
+  return <ToastHost bottomOffset={bottomOffset} />;
+});
+
+const DesktopShortcutsHost = memo(function DesktopShortcutsHost({
+  open,
+  onClose,
+  canPlay,
+  canSearch,
+  canComments,
+  canEpisodes,
+}: {
+  open: boolean;
+  onClose: () => void;
+  canPlay: boolean;
+  canSearch: boolean;
+  canComments: boolean;
+  canEpisodes: boolean;
+}) {
+  const { tab, stack } = useNavigation();
+  const topStack = stack[stack.length - 1];
+  const topStackKind = topStack?.kind;
+  return (
+    <Suspense fallback={null}>
+      <KeyboardShortcutsModal
+        open={open}
+        onClose={onClose}
+        isDesktop
+        mode={topStackKind === "feed" ? "context" : (tab === "home" && stack.length === 0) ? "home" : "global"}
+        kind={topStack?.kind === "feed" ? (topStack.feedKind || "video") : "video"}
+        hasVideoUrl
+        canPlay={canPlay}
+        canSearch={canSearch}
+        canComments={canComments}
+        canEpisodes={canEpisodes}
+      />
+    </Suspense>
+  );
+});
+
 /* ============ 入口 ============ */
 export default function App() {
   useLocale();
-  const { tab, setTab, stack, push, pop } = useNavigation();
+  const { stack, push, pop } = useNavigationStack();
+  const { setTab } = useNavigationActions();
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
   const { capabilities, sourceStateStatus, activeSource, refreshSourceState } = useSourceState();
   const toast = useToast();
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
+  const tabRef = useRef<Tab>(defaultTab);
   const sourceSwitchAvailable = sourceStateStatus === "ready";
   const quickOverlay = useQuickOverlay();
   const [sourceSwitcherVisited, setSourceSwitcherVisited] = useState(false);
@@ -1700,23 +1907,8 @@ export default function App() {
     isMobile ||
     updatePromptSuppressed ||
     updateDialogOpen ||
-    (tab === "home" && stack.length === 0) ||
     topStackKind === "feed" ||
     topStackKind === "post";
-  const toastBottomOffset =
-    isMobile && tab === "home" && stack.length === 0 && !fs && !clean && !locked ? 148 : 96;
-  const darkSystemBarSurface =
-    isMobile && (fs || (tab === "home" && capabilities.home && stack.length === 0) || topStackKind === "feed");
-  useLayoutEffect(() => {
-    if (!darkSystemBarSurface) return;
-    return retainDarkSystemBarSurface();
-  }, [darkSystemBarSurface]);
-  useEffect(() => {
-    if (!availableTabs.includes(tab)) setTab(defaultTab);
-  }, [availableTabs, tab, defaultTab, setTab]);
-  useEffect(() => {
-    tracePlayback("navigation.change", { tab, stack: stack.map(p => ({ page: p.kind, key: p.key })), login_open: loginOpen });
-  }, [tab, stack, loginOpen]);
 
   /* iOS keeps player gestures free of selection handles while inputs and reading text
      retain native selection/copy. Pointer targeting also handles non-focusable articles. */
@@ -1749,8 +1941,6 @@ export default function App() {
   /* —— 安卓 / 鸿蒙硬件与系统边缘返回 ——
      层级：面板/弹层 → 全屏 → 登录框 → 页面栈 → 回首页 → 退出/退后台。
      不注册这个监听，Android 会直接 webView.goBack() 或退出，HarmonyOS 则被原生默认拦截吞掉。 */
-  const hasBackConsumer = useHasBackConsumer();
-  const canConsumeBack = hasBackConsumer || rootOverlayOpen || Boolean(incomingHandoff) || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
   const backRef = useRef<() => void>(() => {});
   backRef.current = () => {
     if (runBack()) return;                                  // 最上层弹窗/播放器面板
@@ -1760,12 +1950,11 @@ export default function App() {
     if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; }
     if (loginOpen) { setLoginOpen(false); return; }
     if (stack.length) { pop(); return; }
-    if (tab !== defaultTab) { setTab(defaultTab); return; }
+    if (tabRef.current !== defaultTab) { setTab(defaultTab); return; }
     if (platform === "android") exitApp().catch(() => {});
   };
 
   useEffect(() => subscribeNativeBack(platform, () => backRef.current()), [platform]);
-  useEffect(() => { syncOhosBackIntercept(platform, canConsumeBack); }, [platform, canConsumeBack]);
 
   useEffect(() => {
     const prevent = (e: Event) => { if (!isSelectableText(e.target)) e.preventDefault(); };
@@ -1818,21 +2007,25 @@ export default function App() {
         </Suspense>
       )}
       {!isMobile && (shortcutsVisited || shortcutsOpen) && (
-        <Suspense fallback={null}>
-          <KeyboardShortcutsModal
-            open={shortcutsOpen}
-            onClose={() => setShortcutsOpen(false)}
-            isDesktop
-            mode={topStackKind === "feed" ? "context" : (tab === "home" && stack.length === 0) ? "home" : "global"}
-            kind={topStack?.kind === "feed" ? (topStack.feedKind || "video") : "video"}
-            hasVideoUrl
-            canPlay={capabilities.playback.hls || capabilities.playback.mp4}
-            canSearch={capabilities.search}
-            canComments={capabilities.detail.comments}
-            canEpisodes={capabilities.detail.episodes}
-          />
-        </Suspense>
+        <DesktopShortcutsHost
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+          canPlay={capabilities.playback.hls || capabilities.playback.mp4}
+          canSearch={capabilities.search}
+          canComments={capabilities.detail.comments}
+          canEpisodes={capabilities.detail.episodes}
+        />
       )}
+      <TabEffectsBridge
+        availableTabs={availableTabs}
+        defaultTab={defaultTab}
+        tabRef={tabRef}
+        loginOpen={loginOpen}
+        rootOverlayOpen={rootOverlayOpen}
+        incomingHandoffActive={Boolean(incomingHandoff)}
+        fs={fs}
+        canHome={capabilities.home}
+      />
       <LanBackgroundSyncBridge onIncomingHandoff={setIncomingHandoff} />
       {lanOpen && (
         <Suspense fallback={null}>
@@ -1859,7 +2052,7 @@ export default function App() {
           />
         </Suspense>
       )}
-      <ToastHost bottomOffset={toastBottomOffset} />
+      <AppToastHost />
     </>
   );
 }

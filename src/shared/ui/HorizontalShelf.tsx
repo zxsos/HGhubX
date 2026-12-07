@@ -100,17 +100,29 @@ export function HorizontalShelf({
 }: HorizontalShelfProps) {
   const railRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const dirtyRef = useRef(true);
   const [fade, setFade] = useState({ left: false, right: false });
 
   const sync = useCallback(() => {
     const el = railRef.current;
-    if (!el) return;
+    if (!el || !activeRef.current) return;
+    if (el.clientWidth <= 0) {
+      dirtyRef.current = true;
+      return;
+    }
+    dirtyRef.current = false;
     const left = el.scrollLeft > 4;
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
     setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
   const scheduleSync = useCallback(() => {
+    if (!activeRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = window.requestAnimationFrame(() => {
       scrollRafRef.current = null;
@@ -125,24 +137,37 @@ export function HorizontalShelf({
     }
   }, []);
 
+  // Attach observers once per mounted shelf so tab switching does not churn ResizeObserver/MutationObserver.
   useEffect(() => {
-    if (!active) return;
-    sync();
     const el = railRef.current;
     if (!el) return;
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+    const onLayoutChange = () => {
+      dirtyRef.current = true;
+      scheduleSync();
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onLayoutChange) : null;
     ro?.observe(el);
-    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(scheduleSync) : null;
+    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(onLayoutChange) : null;
     mo?.observe(el, { childList: true });
     return () => {
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [sync, scheduleSync, active]);
+  }, [scheduleSync]);
 
   useEffect(() => {
-    if (active) sync();
-  }, [sync, active, itemCount]);
+    dirtyRef.current = true;
+    if (activeRef.current) scheduleSync();
+  }, [itemCount, scheduleSync]);
+
+  useEffect(() => {
+    if (active) {
+      if (dirtyRef.current) scheduleSync();
+    } else if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, [active, scheduleSync]);
 
   useEffect(() => {
     const el = railRef.current;

@@ -1280,8 +1280,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   return (
     <div ref={hostRef} data-hg-video-surface="1" className="relative isolate h-full w-full" style={{ position: "relative", isolation: "isolate", width: "100%", height: "100%", zIndex: 0 }}>
       {ambientGlowMounted && <AmbientGlow videoRef={videoRef} active={active} />}
-      {PictureEnhancementCanvas && showEnhancement && active && !suspended && (
-        <PictureEnhancementCanvas key={effectiveEnhancementKey} videoRef={videoRef} fit={fit} strength={enhanceStrength}
+      {PictureEnhancementCanvas && showEnhancement && !suspended && (
+        <PictureEnhancementCanvas key={effectiveEnhancementKey} videoRef={videoRef} fit={fit} strength={enhanceStrength} active={active}
           session={enhancementSession.current} onStatus={data => trace("picture_enhancement.mode", data)} />
       )}
       {SuperResolutionCanvas && querySuperResolution && active && !suspended && (

@@ -557,6 +557,7 @@ function readTestFaceMask(): SuperResolutionTestFaceMask {
 }
 
 export type NavigationActions = Pick<Store, "setTab" | "push" | "openRootPage" | "pop">;
+export type NavigationStackState = Pick<Store, "stack" | "push" | "openRootPage" | "pop">;
 export type NavigationState = Pick<Store, "tab" | "stack" | "setTab" | "push" | "openRootPage" | "pop">;
 export type PlaybackChromeState = Pick<Store, "theater" | "setTheater" | "fs" | "setFs" | "clean" | "setClean" | "locked" | "setLocked">;
 export type PlaybackAudioState = Pick<Store, "muted" | "setMuted" | "volume" | "setVolume">;
@@ -615,6 +616,7 @@ export type SourceStateValue = Pick<
 
 const Ctx = createContext<Store>(null as unknown as Store);
 const NavigationActionsCtx = createContext<NavigationActions>(null as unknown as NavigationActions);
+const NavigationStackCtx = createContext<NavigationStackState>(null as unknown as NavigationStackState);
 const NavigationCtx = createContext<NavigationState>(null as unknown as NavigationState);
 const PlaybackChromeCtx = createContext<PlaybackChromeState>(null as unknown as PlaybackChromeState);
 const PlaybackAudioCtx = createContext<PlaybackAudioState>(null as unknown as PlaybackAudioState);
@@ -626,6 +628,7 @@ const SourceStateCtx = createContext<SourceStateValue>(null as unknown as Source
 
 export const useStore = () => useContext(Ctx);
 export const useNavigationActions = () => useContext(NavigationActionsCtx);
+export const useNavigationStack = () => useContext(NavigationStackCtx);
 export const useNavigation = () => useContext(NavigationCtx);
 export const usePlaybackChrome = () => useContext(PlaybackChromeCtx);
 export const usePlaybackAudio = () => useContext(PlaybackAudioCtx);
@@ -1235,7 +1238,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTabRaw(t);
     setStack(s => s.length ? [] : s);
   }, [exitNativeFs]);
-  useEffect(() => { if (tab === "profile") void accountRef.current.syncAccount().catch(() => {}); }, [tab]);
+  const lastProfileAutoSyncRef = useRef<{ scope: string; at: number }>({ scope: "", at: 0 });
+  useEffect(() => {
+    if (tab !== "profile") return;
+    const acc = accountRef.current;
+    const scope = `${acc.accountScope}:${lineEpoch}`;
+    const now = Date.now();
+    const needsSync = !acc.accountSync.favoritesKnown || Boolean(acc.accountSync.error) || Boolean(acc.accountSync.authError);
+    if (!needsSync && lastProfileAutoSyncRef.current.scope === scope && now - lastProfileAutoSyncRef.current.at < 20_000) {
+      return;
+    }
+    lastProfileAutoSyncRef.current = { scope, at: now };
+    void acc.syncAccount().catch(() => {});
+  }, [tab, lineEpoch]);
   const push = useCallback((pg: PageInput) => {
     exitNativeFs();
     setFsState(false);
@@ -1380,6 +1395,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTab, push, openRootPage, pop,
   }), [setTab, push, openRootPage, pop]);
 
+  const navigationStackValue = useMemo<NavigationStackState>(() => ({
+    stack, push, openRootPage, pop,
+  }), [stack, push, openRootPage, pop]);
+
   const navigationValue = useMemo<NavigationState>(() => ({
     tab, setTab, stack, push, openRootPage, pop,
   }), [tab, setTab, stack, push, openRootPage, pop]);
@@ -1495,7 +1514,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <SourceStateCtx.Provider value={sourceStateValue}>
       <NavigationActionsCtx.Provider value={navigationActionsValue}>
-        <NavigationCtx.Provider value={navigationValue}>
+        <NavigationStackCtx.Provider value={navigationStackValue}>
+          <NavigationCtx.Provider value={navigationValue}>
           <PlaybackChromeCtx.Provider value={playbackChromeValue}>
             <PlaybackAudioCtx.Provider value={playbackAudioValue}>
               <LoginModalCtx.Provider value={loginModalValue}>
@@ -1509,7 +1529,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               </LoginModalCtx.Provider>
             </PlaybackAudioCtx.Provider>
           </PlaybackChromeCtx.Provider>
-        </NavigationCtx.Provider>
+          </NavigationCtx.Provider>
+        </NavigationStackCtx.Provider>
       </NavigationActionsCtx.Provider>
     </SourceStateCtx.Provider>
   );

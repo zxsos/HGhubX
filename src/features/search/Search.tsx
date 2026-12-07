@@ -3,7 +3,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api/types";
-import { useAccountScope, useNavigation, useNavigationActions, usePreferences, useSourceState } from "../../shared/model/store";
+import { useAccountScope, useNavigationActions, useNavigationStack, usePreferences, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { MediaCard, Masonry, RankRow, type RankRowItem } from "../../shared/ui/cards";
@@ -371,7 +371,7 @@ const RankGrid = memo(function RankGrid({ visible, metricMax, title, push }: {
   visible: RankItem[];
   metricMax: number;
   title: string;
-  push: ReturnType<typeof useNavigation>["push"];
+  push: ReturnType<typeof useNavigationStack>["push"];
 }) {
   const latestRef = useRef({ visible, title, push });
   latestRef.current = { visible, title, push };
@@ -394,7 +394,7 @@ const RankGrid = memo(function RankGrid({ visible, metricMax, title, push }: {
 });
 
 export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, stack } = useNavigation();
+  const { push, stack } = useNavigationStack();
   const { lineEpoch } = useSourceState();
   const showBack = isMobile || stack.length > 1;
   type RankKind = typeof RANK_TABS[number]["k"];

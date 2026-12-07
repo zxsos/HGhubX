@@ -498,6 +498,7 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
 .a-rise { animation:motion-rise .28s var(--motion-glide) both; }
 .a-page-in,.win-page-in { animation:motion-page-in .18s var(--motion-glide) both; will-change:transform,opacity; }
 .ios-tab-active { animation:motion-tab-in .16s var(--motion-glide) both; }
+.ios-tab-pane-warm { animation:none!important; transform:translate3d(-200%,0,0); contain:strict; z-index:0; }
 .ios-tab-pane-hidden,
 .ios-layer-hidden { visibility:hidden; content-visibility:hidden; contain:strict; pointer-events:none; z-index:0; }
 .ios-layer-hidden[data-edge-reveal] { visibility:visible; content-visibility:visible; contain:layout paint; }
@@ -1733,6 +1734,7 @@ html.native-pip [data-tab-pane],
 html.native-pip .a-page-in,
 html.native-pip .win-page-in,
 html.native-pip .ios-tab-pane-swiping,
+html.native-pip .ios-tab-pane-warm,
 html.native-pip .post-detail-scroll,
 html.native-pip .post-detail-media,
 html.native-pip .post-player-slot,
