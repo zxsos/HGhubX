@@ -162,7 +162,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     if (lineOpen) setLineVisited(true);
   }, [lineOpen]);
   const [pairedCount, setPairedCount] = useState(0);
-  const [sourceHint, setSourceHint] = useState("");
   const [lineBase, setLineBase] = useState("");
   const [lineLoaded, setLineLoaded] = useState(false);
   const [autoLineOn, setAutoLineOn] = useState(autoLineEnabled);
@@ -286,13 +285,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   useEffect(() => { void initPlaybackLog(); }, []);
 
+  const sourceHint = activeSource ? `${activeSource.name} v${activeSource.version}` : "";
   const readLine = () => { api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo"))); };
-  const readSource = () => {
-    api.sourceState().then((s) => {
-      const active = s.sources.find((x) => x.active);
-      setSourceHint(active ? `${active.name} v${active.version}` : tr("common.notSet"));
-    }).catch(() => setSourceHint(""));
-  };
   const refreshPeers = () => {
     void api.lanListPeers().then((list) => setPairedCount(list.length)).catch(() => {
       void api.tvPeerList().then((list) => setPairedCount(list.length)).catch(() => {});
@@ -315,15 +309,20 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     : 128;
   const cacheUnlimited = cacheLimitMb === 0;
   useEffect(() => {
-    const sync = () => { if (capabilities.lines) readLine(); readSource(); refreshPeers(); void readCache(); setAutoLineOn(autoLineEnabled()); };
-    sync();
-    window.addEventListener("hg:line-changed", sync);
-    window.addEventListener("hg:auto-line-changed", sync);
-    window.addEventListener("hg:source-changed", sync);
+    refreshPeers();
+    void readCache();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    const syncNetwork = () => { if (capabilities.lines) readLine(); setAutoLineOn(autoLineEnabled()); };
+    syncNetwork();
+    window.addEventListener("hg:line-changed", syncNetwork);
+    window.addEventListener("hg:auto-line-changed", syncNetwork);
+    window.addEventListener("hg:source-changed", syncNetwork);
     return () => {
-      window.removeEventListener("hg:line-changed", sync);
-      window.removeEventListener("hg:auto-line-changed", sync);
-      window.removeEventListener("hg:source-changed", sync);
+      window.removeEventListener("hg:line-changed", syncNetwork);
+      window.removeEventListener("hg:auto-line-changed", syncNetwork);
+      window.removeEventListener("hg:source-changed", syncNetwork);
     };
   }, [capabilities.lines]);
 
@@ -794,7 +793,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           {section("sources", sourceSummary, wideDesktop ? (
             (sourcesGroupVisited || sourcesVisible) ? (
               <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
-                <SourceManager embedded open={sourcesVisible} onClose={readSource} />
+                <SourceManager embedded open={sourcesVisible} onClose={() => {}} />
               </Suspense>
             ) : null
           ) : (
@@ -813,7 +812,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               embedded
               open={isGroupVisible("lan")}
               onClose={refreshPeers}
-              onSourcesChanged={() => { readSource(); refreshPeers(); }}
+              onSourcesChanged={refreshPeers}
             />
           ) : (
             <Button onClick={() => setLanOpen(true)} className="ios-settings-row text-left pressable">
@@ -1106,14 +1105,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       )}
       {!wideDesktop && sourceMounted && (
         <Suspense fallback={null}>
-          <SourceManager open={sourceOpen} onClose={() => { setSourceOpen(false); readSource(); }} />
+          <SourceManager open={sourceOpen} onClose={() => setSourceOpen(false)} />
         </Suspense>
       )}
       {!wideDesktop && lanOpen && (
         <LanInterconnect
           open={lanOpen}
-          onClose={() => { setLanOpen(false); readSource(); refreshPeers(); }}
-          onSourcesChanged={() => { readSource(); refreshPeers(); }}
+          onClose={() => { setLanOpen(false); refreshPeers(); }}
+          onSourcesChanged={refreshPeers}
         />
       )}
 

@@ -328,11 +328,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     };
     window.addEventListener("hg:line-changed", invalidateNetwork);
     window.addEventListener("hg:proxy-changed", invalidateNetwork);
+    window.addEventListener("hg:source-changed", invalidateNetwork);
     return () => {
       mounted.current = false;
       invalidateAction();
       window.removeEventListener("hg:line-changed", invalidateNetwork);
       window.removeEventListener("hg:proxy-changed", invalidateNetwork);
+      window.removeEventListener("hg:source-changed", invalidateNetwork);
     };
   }, []);
 

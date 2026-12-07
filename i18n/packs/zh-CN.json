@@ -928,6 +928,7 @@
     "error.sourceStorageValueTooLarge": "本地存储值超出上限（32 KB）",
     "error.sourceStoreIoFailed": "保存视频源数据失败：{0}",
     "error.sourceSubscriptionNotSupportedDirect": "这是订阅清单，暂不支持在此直接导入；请在手机/电脑端「视频源管理」中导入订阅后，再推送或同步到电视",
+    "error.sourceSwitchedRequestCanceled": "视频源已切换，旧请求已取消",
     "error.sourceUnrecognizedFormat": "无法识别的格式：请粘贴 hghubx-src:// 口令、JSON 文本或 https:// 链接",
     "error.sourceUnsupportedRuntime": "不支持的运行环境：{0}（当前版本仅支持 quickjs）",
     "error.sourceUnsupportedSchemaVersion": "不支持的视频源格式版本（schemaVersion={0}，当前支持 {1}）",

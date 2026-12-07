@@ -10,6 +10,7 @@ export type ApiErrorCode =
   | "NET_CONN"
   | "NET_REDIRECT"
   | "SEC_POLICY"
+  | "SRC_CANCELLED"
   | "SRC_TIMEOUT"
   | "SRC_UNSUPPORTED"
   | "SRC_PARSE"
@@ -44,6 +45,7 @@ const WRAPPED_SRC_PREFIX_RE = /^(?:(?:视频源执行失败：|SRC_RUNTIME:)\s*)
 const HTTP_STATUS_RE = /^(?:(?:视频源执行失败：|SRC_RUNTIME:)\s*)?(?:Error:\s*)?HTTP\s+(\d{3})\b/i;
 
 // Structured Category-2 codes emitted by Rust (evaluated BEFORE legacy Chinese regexes).
+const STRUCTURED_SRC_CANCELLED_RE = /\bSRC_CANCELLED\b/;
 const STRUCTURED_SRC_TIMEOUT_RE = /\bSRC_TIMEOUT\b/;
 const STRUCTURED_CROSS_ORIGIN_REDIRECT_RE = /\bNET_REDIRECT_CROSS_ORIGIN(?::|\b)/;
 const STRUCTURED_SEC_POLICY_RE =
@@ -180,6 +182,8 @@ export function formatApiErrorReason(reasonCode: string): string | null {
       return formatErrorWithCode(tr("error.secureConnectionHandshakeFailedCheck"), "NET_TLS");
     case "NET_CONN":
       return formatErrorWithCode(tr("error.networkConnectionFailedCheckYour"), "NET_CONN");
+    case "SRC_CANCELLED":
+      return tr("error.sourceSwitchedRequestCanceled");
     case "SRC_TIMEOUT":
       return formatErrorWithCode(tr("error.videoSourceScriptTimedOutPlease"), "SRC_TIMEOUT");
     case "SRC_UNSUPPORTED":
@@ -201,6 +205,16 @@ export function formatApiErrorReason(reasonCode: string): string | null {
 }
 
 function classifyStructuredCode(sanitized: string, logSummary: string): ClassifiedApiError | null {
+  if (STRUCTURED_SRC_CANCELLED_RE.test(sanitized)) {
+    return {
+      code: "SRC_CANCELLED",
+      reasonCode: "SRC_CANCELLED",
+      message: formatApiErrorReason("SRC_CANCELLED")!,
+      networkish: false,
+      status: null,
+      logSummary,
+    };
+  }
   if (STRUCTURED_SRC_TIMEOUT_RE.test(sanitized)) {
     return {
       code: "SRC_TIMEOUT",

@@ -16,7 +16,8 @@ import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../shared/i
 import { Button } from "../shared/ui/ios/controls";
 import { DialogHeader, Modal, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
-import { initAutoLine } from "../shared/network/autoLine";
+import { notifySourceChanged } from "../shared/lib/sourceEvents";
+import { initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
 
 const DesktopWindowBar = lazy(() => import("./shell/DesktopWindowBar").then((module) => ({ default: module.DesktopWindowBar })));
 const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
@@ -133,8 +134,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
           return;
         }
         close();
-        window.dispatchEvent(new CustomEvent("hg:line-changed"));
-        window.dispatchEvent(new CustomEvent("hg:source-changed"));
+        notifySourceChanged();
         toast(
           res.failed.length > 0
             ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
@@ -145,8 +145,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
         return;
       }
       close();
-      window.dispatchEvent(new CustomEvent("hg:line-changed"));
-      window.dispatchEvent(new CustomEvent("hg:source-changed"));
+      notifySourceChanged();
       toast(tr("common.importedV", res.summary.name, res.summary.version), "ok");
       onImported();
     } catch (e) {
@@ -188,8 +187,7 @@ function SourceImportPrompt({ input, file, onClose, onImported }: {
         return;
       }
       close();
-      window.dispatchEvent(new CustomEvent("hg:line-changed"));
-      window.dispatchEvent(new CustomEvent("hg:source-changed"));
+      notifySourceChanged();
       toast(
         res.failed.length > 0
           ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
@@ -302,11 +300,15 @@ function SourceGate() {
     (sourceState !== null && Boolean(sourceState.activeSourceId));
   const showPreSource = sourceState !== null && sourceState !== "unsupported" && (!readyForApp || settingsOpen);
 
+  const autoLineSupported =
+    readyForApp && (sourceState === "unsupported" || Boolean(activeSource?.capabilities.lines));
+
   useEffect(() => {
-    if (readyForApp && (sourceState === "unsupported" || activeSource?.capabilities.lines)) {
+    setAutoLineSupported(autoLineSupported);
+    if (autoLineSupported) {
       initAutoLine();
     }
-  }, [readyForApp, sourceState, activeSource?.capabilities.lines]);
+  }, [autoLineSupported]);
 
   const hasBackConsumer = useHasBackConsumer();
   const settingsLayerRef = useRef<HTMLDivElement>(null);

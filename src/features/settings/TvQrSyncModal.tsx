@@ -13,6 +13,7 @@ import {
 import { formatSourceImportError } from "../../shared/api/errorFormat";
 import { decodeQrFromFile, decodeQrFromVideo, hasNativeBarcodeDetector, parseLanQrTarget, parseTvLanTarget } from "../../shared/lib/qrDecode";
 import { registerOverlayBack } from "../../shared/lib/back";
+import { notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { retainDarkSystemBarSurface } from "../../shared/lib/systemTheme";
 import { useContentPreferences, mergeContentPreferences } from "../../shared/model/contentPreferences";
 import { useAccount, useHistory, usePreferences, useToast } from "../../shared/model/store";
@@ -25,11 +26,6 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { Modal, Sheet } from "../../shared/ui/ui";
 import { LiveSourceTransferProgress } from "../../shared/ui/SourceTransferProgressCard";
 import "./tv-qr-sync.css";
-
-function notifySourceChanged() {
-  window.dispatchEvent(new CustomEvent("hg:line-changed"));
-  window.dispatchEvent(new CustomEvent("hg:source-changed"));
-}
 
 function defaultPhoneName() {
   if (platform === "ios") return "iPhone";

@@ -8,16 +8,12 @@ import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
+import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import {
   EMPTY_ORGANIZATION, filterOrganizedSources, organizationEntry, readSourceOrganization,
 } from "./sourceOrganization";
 import { readSourceChecks, sourceCheckFor, type SourceCheckSnapshot } from "./useSourceChecks";
-
-function notifySourceChanged() {
-  window.dispatchEvent(new CustomEvent("hg:line-changed"));
-  window.dispatchEvent(new CustomEvent("hg:source-changed"));
-}
 
 export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   open: boolean;
@@ -84,7 +80,17 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     const refreshChecks = () => {
       try { setChecks(readSourceChecks()); } catch { /* 忽略损坏的检测缓存，绝不发网络探测 */ }
     };
-    const onSourceChanged = () => { void load(false); };
+    const onSourceChanged = (event: Event) => {
+      const snapshot = extractSourceChangedSnapshot(event);
+      if (snapshot) {
+        loadSeqRef.current += 1;
+        setState(snapshot);
+        setLoading(false);
+        setError("");
+        return;
+      }
+      void load(false);
+    };
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEYS.sourceOrganization || event.key === null) refreshOrg();
       if (event.key === STORAGE_KEYS.sourceChecks || event.key === null) refreshChecks();
@@ -160,7 +166,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     try {
       const next = await api.sourceActivate(id);
       setState(next);
-      notifySourceChanged();
+      notifySourceChanged(next);
       toast(tr("settings.enabled", name), "ok");
       onClose();
     } catch (e) {

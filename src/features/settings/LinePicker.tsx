@@ -112,7 +112,11 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
     if (!open) return;
     const sync = () => readState();
     window.addEventListener("hg:line-changed", sync);
-    return () => window.removeEventListener("hg:line-changed", sync);
+    window.addEventListener("hg:source-changed", sync);
+    return () => {
+      window.removeEventListener("hg:line-changed", sync);
+      window.removeEventListener("hg:source-changed", sync);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 

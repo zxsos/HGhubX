@@ -109,6 +109,16 @@ const notifyNet = (r: Parameters<NetObserver>[0]) => {
   try { netObserver?.(r); } catch { /* 观察者不能影响请求本身 */ }
 };
 
+let sourceChangeEpoch = 0;
+export function bumpSourceChangeEpoch(): number {
+  return ++sourceChangeEpoch;
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("hg:source-changed", () => {
+    sourceChangeEpoch++;
+  });
+}
+
 function makeApiError(classified: ClassifiedApiError): ApiCallError {
   const err = new Error(classified.message) as ApiCallError;
   err.code = classified.code;
@@ -118,6 +128,7 @@ function makeApiError(classified: ClassifiedApiError): ApiCallError {
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const startSourceEpoch = sourceChangeEpoch;
   const once = () => invoke(cmd, args) as Promise<T>;
   try {
     const r = await once();
@@ -125,15 +136,24 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     return r;
   } catch (e) {
     const first = classifyApiError(e);
+    if (first.code === "SRC_CANCELLED") {
+      throw makeApiError(first);
+    }
+    const switchedMidCall = sourceChangeEpoch !== startSourceEpoch;
     // 完整底层原因写入 debug.log；诊断日志记录代号与脱敏摘要；界面统一展示代号与原因
     logLine(`[api] ${cmd} [${first.code}] → ${typeof e === "string" ? e : first.logSummary}`);
     tracePlayback("api.fail", { cmd, code: first.code, err: first.logSummary, status: first.status, networkish: first.networkish });
-    notifyNet({ ok: false, cmd, msg: first.message, networkish: first.networkish || first.status === "403" });
+    if (!switchedMidCall) {
+      notifyNet({ ok: false, cmd, msg: first.message, networkish: first.networkish || first.status === "403" });
+    }
     // 线路可能正被自动切走：给切换留一点时间，只读请求重试一次，用户就不用看见这条错误
-    if (first.networkish && READ_ONLY.has(cmd)) {
+    if (first.networkish && READ_ONLY.has(cmd) && !switchedMidCall) {
       logLine(`[api] ${cmd} [${first.code}] transient network error, retrying once in 1.2s`);
       tracePlayback("api.retry", { cmd, code: first.code, err: first.logSummary });
       await new Promise((r) => setTimeout(r, 1200));
+      if (sourceChangeEpoch !== startSourceEpoch) {
+        throw makeApiError(classifyApiError("SRC_CANCELLED"));
+      }
       try {
         const r = await once();
         logLine(`[api] ${cmd} retry succeeded`);
@@ -142,6 +162,9 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
         return r;
       } catch (e2) {
         const second = classifyApiError(e2 ?? e);
+        if (second.code === "SRC_CANCELLED") {
+          throw makeApiError(second);
+        }
         logLine(`[api] ${cmd} [${second.code}] retry failed → ${typeof e2 === "string" ? e2 : second.logSummary}`);
         tracePlayback("api.retry_failed", { cmd, code: second.code, err: second.logSummary, status: second.status });
         throw makeApiError(second);
@@ -369,7 +392,10 @@ export const api = {
     call<SubscriptionImportOutcome>("source_import_subscription", { items, activateFirst }),
   sourceProbeSubscription: (items: SubscriptionSiteInput[]) =>
     call<SubscriptionProbeResult[]>("source_probe_subscription", { items }),
-  sourceActivate: (id: string | null) => call<SourceStateSnapshot>("source_activate", { id }),
+  sourceActivate: (id: string | null) => {
+    bumpSourceChangeEpoch();
+    return call<SourceStateSnapshot>("source_activate", { id });
+  },
   sourceRollback: (id: string) => call<InstalledSourceSummary>("source_rollback", { id }),
   sourceRemove: (id: string) => call<SourceStateSnapshot>("source_remove", { id }),
   sourceRemoveMany: (ids: string[]) => call<SourceStateSnapshot>("source_remove_many", { ids }),

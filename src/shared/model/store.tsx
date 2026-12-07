@@ -11,6 +11,7 @@ import {
 } from "../api/api";
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
+import { extractSourceChangedSnapshot, isSourceStateSnapshot } from "../lib/sourceEvents";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
   applyDynamicColor,
@@ -862,6 +863,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const applySourceSnapshot = useCallback((snap: SourceStateSnapshot | "unsupported", bumpEpoch: boolean) => {
+    if (bumpEpoch) pendingEpochBumpRef.current = true;
+    const markSourceReady = () => {
+      resolveSourceReadyRef.current?.();
+      resolveSourceReadyRef.current = null;
+    };
+    if (snap !== "unsupported" && isSourceStateSnapshot(snap)) {
+      const nextSource =
+        snap.sources.find((s) => s.active) ??
+        (snap.activeSourceId
+          ? snap.sources.find((s) => s.id === snap.activeSourceId) ?? null
+          : null);
+      const nextSourceId = nextSource?.id ?? null;
+      const prevSourceId = loadedSourceIdRef.current;
+      loadedSourceIdRef.current = nextSourceId;
+      const sourceChanged = prevSourceId !== undefined && prevSourceId !== nextSourceId;
+      const shouldBump = pendingEpochBumpRef.current || sourceChanged;
+      pendingEpochBumpRef.current = false;
+      accountRef.current.setGuestSource(nextSourceId);
+      accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
+      accountRef.current.setAccountFeatures(resolveAccountFeatures(nextSource));
+      accountRef.current.setSilentReloginEnabled(canSilentReloginForSource(nextSource));
+      markSourceReady();
+      setSourceState(snap);
+      if (shouldBump) {
+        setLineEpoch((n) => n + 1);
+      }
+    } else {
+      pendingEpochBumpRef.current = false;
+      accountRef.current.setGuestSource(null);
+      accountRef.current.setAccountEnabled(true);
+      accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
+      accountRef.current.setSilentReloginEnabled(true);
+      markSourceReady();
+      setSourceState("unsupported");
+    }
+  }, []);
+
   const loadSourceState = useCallback((bumpEpoch = false) => {
     if (bumpEpoch === true) pendingEpochBumpRef.current = true;
     const req = ++sourceReqRef.current;
@@ -870,64 +909,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         resolveSourceReadyRef.current = resolve;
       });
     }
-    const markSourceReady = () => {
-      resolveSourceReadyRef.current?.();
-      resolveSourceReadyRef.current = null;
-    };
     void api.sourceState()
       .then((snap) => {
         if (!mountedRef.current || req !== sourceReqRef.current) return;
-        if (snap && typeof snap === "object" && Array.isArray(snap.sources)) {
-          const nextSource =
-            snap.sources.find((s) => s.active) ??
-            (snap.activeSourceId
-              ? snap.sources.find((s) => s.id === snap.activeSourceId) ?? null
-              : null);
-          const nextSourceId = nextSource?.id ?? null;
-          const prevSourceId = loadedSourceIdRef.current;
-          loadedSourceIdRef.current = nextSourceId;
-          const sourceChanged = prevSourceId !== undefined && prevSourceId !== nextSourceId;
-          const shouldBump = pendingEpochBumpRef.current || sourceChanged;
-          pendingEpochBumpRef.current = false;
-          accountRef.current.setGuestSource(nextSourceId);
-          accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
-          accountRef.current.setAccountFeatures(resolveAccountFeatures(nextSource));
-          accountRef.current.setSilentReloginEnabled(canSilentReloginForSource(nextSource));
-          markSourceReady();
-          setSourceState(snap);
-          if (shouldBump) {
-            setLineEpoch((n) => n + 1);
-          }
-        } else {
-          pendingEpochBumpRef.current = false;
-          accountRef.current.setGuestSource(null);
-          accountRef.current.setAccountEnabled(true);
-          accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
-          accountRef.current.setSilentReloginEnabled(true);
-          markSourceReady();
-          setSourceState("unsupported");
-        }
+        applySourceSnapshot(isSourceStateSnapshot(snap) ? snap : "unsupported", false);
       })
       .catch(() => {
         if (!mountedRef.current || req !== sourceReqRef.current) return;
-        pendingEpochBumpRef.current = false;
-        accountRef.current.setGuestSource(null);
-        accountRef.current.setAccountEnabled(true);
-        accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
-        accountRef.current.setSilentReloginEnabled(true);
-        markSourceReady();
-        setSourceState("unsupported");
+        applySourceSnapshot("unsupported", false);
       });
-  }, []);
+  }, [applySourceSnapshot]);
 
   const refreshSourceState = useCallback(() => loadSourceState(false), [loadSourceState]);
 
   useEffect(() => {
     loadSourceState(false);
-    const onSourceChanged = () => loadSourceState(true);
+    const onSourceChanged = (event: Event) => {
+      const snapshot = extractSourceChangedSnapshot(event);
+      if (snapshot) {
+        sourceReqRef.current += 1;
+        applySourceSnapshot(snapshot, true);
+        return;
+      }
+      loadSourceState(true);
+    };
     window.addEventListener("hg:source-changed", onSourceChanged);
     return () => window.removeEventListener("hg:source-changed", onSourceChanged);
-  }, [loadSourceState]);
+  }, [applySourceSnapshot, loadSourceState]);
 
   const sourceStateRef = useRef(sourceState);
   sourceStateRef.current = sourceState;
@@ -1004,7 +1012,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const prevSourceIdRef = useRef<string | null | undefined>(undefined);
+  const prevSourceSigRef = useRef<string | undefined>(undefined);
   const readBootRef = useRef<() => void>(() => {});
+  const activeSourceSig = activeSource
+    ? `${activeSource.id}@${activeSource.version}@${activeSource.origins.join(",")}`
+    : "";
   useLayoutEffect(() => {
     accountRef.current.setGuestSource(activeSource?.id ?? null);
     accountRef.current.setAccountEnabled(capabilities.account);
@@ -1014,17 +1026,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (sourceState === null) return;
     const nextId = activeSource?.id ?? null;
-    if (prevSourceIdRef.current !== undefined && prevSourceIdRef.current !== nextId) {
+    const idChanged = prevSourceIdRef.current !== undefined && prevSourceIdRef.current !== nextId;
+    const sigChanged = prevSourceSigRef.current !== undefined && prevSourceSigRef.current !== activeSourceSig;
+    if (idChanged) {
       setStack((s) => {
         const kept = s.filter((p) => p.kind === "settings");
         return kept.length === s.length ? s : kept;
       });
+    }
+    if (idChanged || sigChanged) {
       // Run app_boot AFTER useLayoutEffect has updated guestSourceId & generation,
       // so setGuestSource cannot invalidate restoreSession when switching back to a logged-in source.
       readBootRef.current();
     }
     prevSourceIdRef.current = nextId;
-  }, [sourceState, activeSource?.id]);
+    prevSourceSigRef.current = activeSourceSig;
+  }, [sourceState, activeSource?.id, activeSourceSig]);
 
   useEffect(() => claimSystemThemeOwner(), []);
 

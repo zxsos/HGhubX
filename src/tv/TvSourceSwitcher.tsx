@@ -3,7 +3,8 @@ import { api, type SourceStateSnapshot } from "../shared/api/api";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr } from "../shared/i18n";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
-import { useTvActions, useTvSource } from "./TvProvider";
+import { extractSourceChangedSnapshot, notifySourceChanged } from "../shared/lib/sourceEvents";
+import { useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
 
 export default function TvSourceSwitcher({ onClose, onManage }: {
@@ -11,7 +12,6 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
   onManage: () => void;
 }) {
   const { sourceState } = useTvSource();
-  const { refreshSourceState } = useTvActions();
   const initialState = sourceState && sourceState !== "unsupported" ? sourceState : null;
   const [state, setState] = useState<SourceStateSnapshot | null>(initialState);
   const [loading, setLoading] = useState(true);
@@ -39,7 +39,16 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
         if (alive && showError) setLoading(false);
       }
     };
-    const onSourceChanged = () => { void load(false); };
+    const onSourceChanged = (event: Event) => {
+      const snapshot = extractSourceChangedSnapshot(event);
+      if (snapshot) {
+        setState(snapshot);
+        setLoading(false);
+        setError("");
+        return;
+      }
+      void load(false);
+    };
     void load(true);
     window.addEventListener("hg:source-changed", onSourceChanged);
     return () => {
@@ -62,9 +71,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
     try {
       const next = await api.sourceActivate(id);
       setState(next);
-      window.dispatchEvent(new Event("hg:line-changed"));
-      window.dispatchEvent(new Event("hg:source-changed"));
-      refreshSourceState();
+      notifySourceChanged(next);
       onClose();
     } catch (e) {
       setError(formatUserError(e, N_("network.switchFailed")));

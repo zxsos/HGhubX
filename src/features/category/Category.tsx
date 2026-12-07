@@ -211,7 +211,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   }, [previewScope]);
 
   useEffect(() => {
-    if ((!active && !lastLoadedScope.current) || lastLoadedScope.current === previewScope) return;
+    if (!active || lastLoadedScope.current === previewScope) return;
     lastLoadedScope.current = previewScope;
     channels.forEach((c) => { void loadPreview(c.id, c); });
     if (showDefaultPosts) void loadPreview("__posts__");

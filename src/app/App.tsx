@@ -744,10 +744,27 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const goDefaultTab = useCallback(() => setTab(defaultTab), [setTab, defaultTab]);
-  const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set());
+  const [visitedState, setVisitedState] = useState<{ scope: string; tabs: ReadonlySet<Tab> }>(() => ({
+    scope: sourceScope,
+    tabs: new Set(),
+  }));
+  let visited = visitedState.tabs;
+  if (visitedState.scope !== sourceScope) {
+    const nextTabs = new Set<Tab>();
+    if (pageActive && availableTabs.includes(tab)) nextTabs.add(tab);
+    visited = nextTabs;
+    setVisitedState({ scope: sourceScope, tabs: nextTabs });
+  }
   useEffect(() => {
-    if (pageActive && availableTabs.includes(tab)) setVisited(previous => previous.has(tab) ? previous : new Set([...previous, tab]));
-  }, [tab, pageActive, availableTabs]);
+    if (pageActive && availableTabs.includes(tab)) {
+      setVisitedState((previous) => {
+        if (previous.scope === sourceScope && previous.tabs.has(tab)) return previous;
+        const nextTabs = previous.scope === sourceScope ? new Set(previous.tabs) : new Set<Tab>();
+        nextTabs.add(tab);
+        return { scope: sourceScope, tabs: nextTabs };
+      });
+    }
+  }, [sourceScope, tab, pageActive, availableTabs]);
   const swipeVisual = swipe?.visual ?? IDLE_TAB_SWIPE;
   const swiping = !covered && swipeVisual.phase !== "idle";
   const swipeRef = useRef(swipe);

@@ -10,6 +10,7 @@ import {
 import { classifyApiError, formatSourceImportError } from "../shared/api/errorFormat";
 import { tr, trDynamic } from "../shared/i18n";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../shared/lib/demoSource";
+import { notifySourceChanged } from "../shared/lib/sourceEvents";
 import { pickLine, setAutoLine } from "../shared/network/autoLine";
 import { focusElement, useRemoteScope } from "./remote";
 import { TvModal } from "./ui";
@@ -207,9 +208,9 @@ export default function SettingsSourcesPanel({
                 disabled={busy}
                 onClick={() => void run(async () => {
                   await api.sourceImport(buildDemoOfflinePackageJson(), true);
-                  setSources(await api.sourceState());
-                  window.dispatchEvent(new Event("hg:line-changed"));
-                  window.dispatchEvent(new Event("hg:source-changed"));
+                  const next = await api.sourceState();
+                  setSources(next);
+                  notifySourceChanged(next);
                 }, tr("source.offlineDemoSourceEnabled"))}
               >
                 {tr("source.tryOfflineDemoSource")}
@@ -273,9 +274,9 @@ export default function SettingsSourcesPanel({
                     data-tv-focus={`src-off-${src.id}`}
                     disabled={busy}
                     onClick={() => void run(async () => {
-                      setSources(await api.sourceActivate(null));
-                      window.dispatchEvent(new Event("hg:line-changed"));
-                      window.dispatchEvent(new Event("hg:source-changed"));
+                      const next = await api.sourceActivate(null);
+                      setSources(next);
+                      notifySourceChanged(next);
                     }, tr("source.disabled"))}
                   >
                     {tr("common.disable")}
@@ -285,9 +286,9 @@ export default function SettingsSourcesPanel({
                     data-tv-focus={`src-act-${src.id}`}
                     disabled={busy}
                     onClick={() => void run(async () => {
-                      setSources(await api.sourceActivate(src.id));
-                      window.dispatchEvent(new Event("hg:line-changed"));
-                      window.dispatchEvent(new Event("hg:source-changed"));
+                      const next = await api.sourceActivate(src.id);
+                      setSources(next);
+                      notifySourceChanged(next);
                     }, tr("tv.enabled", src.name))}
                   >
                     {tr("common.enable")}
@@ -321,10 +322,10 @@ export default function SettingsSourcesPanel({
                     onClick={() => void run(async () => {
                       try {
                         const r = await api.sourceCheckUpdate(src.id);
-                        setSources(await api.sourceState());
+                        const next = await api.sourceState();
+                        setSources(next);
                         if (r.updated) {
-                          window.dispatchEvent(new Event("hg:line-changed"));
-                          window.dispatchEvent(new Event("hg:source-changed"));
+                          notifySourceChanged(next);
                         }
                         const text = r.updated
                           ? tr("source.updatedToV", r.toVersion)
@@ -348,9 +349,9 @@ export default function SettingsSourcesPanel({
                     disabled={busy}
                     onClick={() => void run(async () => {
                       const r = await api.sourceRollback(src.id);
-                      setSources(await api.sourceState());
-                      window.dispatchEvent(new Event("hg:line-changed"));
-                      window.dispatchEvent(new Event("hg:source-changed"));
+                      const next = await api.sourceState();
+                      setSources(next);
+                      notifySourceChanged(next);
                       const text = tr("source.rolledBackToV", r.version);
                       setCardStatus(src.id, { text, isError: false });
                       showInfo(text);
@@ -477,8 +478,7 @@ export default function SettingsSourcesPanel({
                   setSources(next);
                   clearCardStatuses([target.id]);
                   setPendingRemoveSource(null);
-                  window.dispatchEvent(new Event("hg:line-changed"));
-                  window.dispatchEvent(new Event("hg:source-changed"));
+                  notifySourceChanged(next);
                 }, tr("common.removed"));
               }}
             >
@@ -526,8 +526,7 @@ export default function SettingsSourcesPanel({
                 setSources(next);
                 clearCardStatuses(ids);
                 resetBatchState();
-                window.dispatchEvent(new Event("hg:line-changed"));
-                window.dispatchEvent(new Event("hg:source-changed"));
+                notifySourceChanged(next);
                 showInfo(tr("source.removedVideoSources", ids.length));
               }, "")}
             >

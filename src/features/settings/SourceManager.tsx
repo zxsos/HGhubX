@@ -16,6 +16,7 @@ import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { hasBrowsableSourceOrigin, openSourceBrowser } from "../../shared/lib/sourceBrowser";
+import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
@@ -132,11 +133,6 @@ type MenuPosition = {
   above: boolean;
 };
 
-function notifySourceChanged() {
-  window.dispatchEvent(new CustomEvent("hg:line-changed"));
-  window.dispatchEvent(new CustomEvent("hg:source-changed"));
-}
-
 type OrganizationView =
   | { kind: "groups" }
   | { kind: "source"; id: string; name: string }
@@ -149,6 +145,17 @@ export default function SourceManager({ open, onClose, embedded = false }: {
   embedded?: boolean;
 }) {
   const locale = useLocale();
+  const checkedAtFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+    }),
+    [locale],
+  );
   const toast = useToast();
   const [state, setState] = useState<SourceStateSnapshot | null>(null);
   const [draft, setDraft] = useState("");
@@ -209,12 +216,15 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setMenuPos(null);
   }, []);
 
-  const load = async (showError = true) => {
+  const load = async (showError = true): Promise<SourceStateSnapshot | null> => {
     try {
-      setState(await api.sourceState());
+      const next = await api.sourceState();
+      setState(next);
       if (showError) setError("");
+      return next;
     } catch (e) {
       if (showError) setError(e instanceof Error ? e.message : String(e || tr("common.loadFailed")));
+      return null;
     }
   };
 
@@ -241,7 +251,14 @@ export default function SourceManager({ open, onClose, embedded = false }: {
 
   useEffect(() => {
     if (!open) return;
-    const onSourceChanged = () => { void load(false); };
+    const onSourceChanged = (event: Event) => {
+      const snapshot = extractSourceChangedSnapshot(event);
+      if (snapshot) {
+        setState(snapshot);
+        return;
+      }
+      void load(false);
+    };
     window.addEventListener("hg:source-changed", onSourceChanged);
     return () => window.removeEventListener("hg:source-changed", onSourceChanged);
   }, [open]);
@@ -336,8 +353,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         }
         assignImportedToGroup(res.imported.map((s) => s.id), targetGroupId);
         if (!fromOverride) setDraft("");
-        await load();
-        notifySourceChanged();
+        notifySourceChanged(await load());
         if (failedNote) setError(failedNote);
         toast(
           res.failed.length > 0
@@ -349,8 +365,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       }
       assignImportedToGroup([res.summary.id], targetGroupId);
       if (!fromOverride) setDraft("");
-      await load();
-      notifySourceChanged();
+      notifySourceChanged(await load());
       toast(tr("common.importedV", res.summary.name, res.summary.version), "ok");
     } catch (e) {
       setError(formatSourceImportError(e).message);
@@ -381,8 +396,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       assignImportedToGroup(res.imported.map((s) => s.id), targetGroupId);
       setSubscription(null);
       setDraft("");
-      await load();
-      notifySourceChanged();
+      notifySourceChanged(await load());
       if (failedNote) setError(failedNote);
       toast(
         res.failed.length > 0
@@ -416,8 +430,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setError("");
     try {
       await api.sourceImport(buildDemoOfflinePackageJson(), true);
-      await load();
-      notifySourceChanged();
+      notifySourceChanged(await load());
       toast(tr("source.offlineDemoSourceEnabled"), "ok");
     } catch (e) {
       setError(formatUserError(e, N_("common.failed")));
@@ -467,8 +480,9 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setActionId(id ?? "__off__");
     setError("");
     try {
-      setState(await api.sourceActivate(id));
-      notifySourceChanged();
+      const next = await api.sourceActivate(id);
+      setState(next);
+      notifySourceChanged(next);
       toast(id ? tr("settings.enabled", name || id) : tr("source.disabled"), "ok");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -481,9 +495,9 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setActionId(`upd:${id}`);
     try {
       const res = await api.sourceCheckUpdate(id);
-      await load();
+      const next = await load();
       if (res.updated) {
-        notifySourceChanged();
+        notifySourceChanged(next);
         toast(tr("source.updatedToV", res.toVersion), "ok");
       } else {
         toast(tr("source.upToDateV", res.fromVersion), "ok");
@@ -499,8 +513,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setActionId(`rb:${id}`);
     try {
       const res = await api.sourceRollback(id);
-      await load();
-      notifySourceChanged();
+      notifySourceChanged(await load());
       toast(tr("source.rolledBackToV", res.version), "ok");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -578,7 +591,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       if (activeFilter === "check-failed" && nextState.sources.length > 0 && !nextState.sources.some((s) => isSourceCheckFailed(checks.resultFor(s)))) {
         setSourceFilter("all");
       }
-      notifySourceChanged();
+      notifySourceChanged(nextState);
       toast(tr("common.removed"), "ok");
       return true;
     } catch (e) {
@@ -668,7 +681,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       if (activeFilter === "check-failed" && nextState.sources.length > 0 && !nextState.sources.some((s) => isSourceCheckFailed(checks.resultFor(s)))) {
         setSourceFilter("all");
       }
-      notifySourceChanged();
+      notifySourceChanged(nextState);
       toast(tr("source.removedVideoSources", ids.length), "ok");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1373,7 +1386,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                           : result.result === "unreachable" ? tr("settings.couldNotConnectThisTime") : tr("settings.checkDidNotPass")}
                       </span>
                       <time className="src-card-result-time" dateTime={new Date(result.checkedAt).toISOString()}>
-                        {new Date(result.checkedAt).toLocaleString(locale)}
+                        {checkedAtFormatter.format(result.checkedAt)}
                       </time>
                     </div>
                     {(() => {

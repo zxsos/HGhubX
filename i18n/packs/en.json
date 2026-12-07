@@ -928,6 +928,7 @@
     "error.sourceStorageValueTooLarge": "Storage value exceeds limit (32 KB)",
     "error.sourceStoreIoFailed": "Failed to save source data: {0}",
     "error.sourceSubscriptionNotSupportedDirect": "This is a subscription list and cannot be imported directly here; import it under Sources on mobile or desktop, then sync to TV",
+    "error.sourceSwitchedRequestCanceled": "Video source changed; previous request canceled",
     "error.sourceUnrecognizedFormat": "Unrecognized format: paste an hghubx-src:// share code, JSON text, or https:// URL",
     "error.sourceUnsupportedRuntime": "Unsupported runtime: {0} (only quickjs is supported)",
     "error.sourceUnsupportedSchemaVersion": "Unsupported source schema version (schemaVersion={0}, supported: {1})",

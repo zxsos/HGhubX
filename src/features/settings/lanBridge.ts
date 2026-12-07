@@ -2,6 +2,7 @@ import { api, isMobile, platform } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { applyIncomingSourceOrganization } from "../../shared/lan/merge";
 import type { LanDeviceKind, LanSyncPayload } from "../../shared/lan/types";
+import { notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { mergeContentPreferences } from "../../shared/model/contentPreferences";
 import type { AccountState } from "../../shared/model/store";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
@@ -35,8 +36,7 @@ export function defaultStandardDeviceName(): string {
 }
 
 export function notifyLanSourceChanged(): void {
-  window.dispatchEvent(new CustomEvent("hg:line-changed"));
-  window.dispatchEvent(new CustomEvent("hg:source-changed"));
+  notifySourceChanged();
 }
 
 export type StandardLanSyncContext = {

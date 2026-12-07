@@ -12,6 +12,7 @@ import { ILink, IScan, ISettings, Logo } from "../../shared/ui/icons";
 import { formatI18nList, formatNamedError, N_, tr } from "../../shared/i18n";
 import { pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson } from "../../shared/lib/demoSource";
+import { notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 
 const DIRECT_PASTE_IMPORT_BYTES = 64 * 1024;
@@ -42,8 +43,7 @@ export default function SourceOnboarding({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const notify = () => {
-    window.dispatchEvent(new CustomEvent("hg:line-changed"));
-    window.dispatchEvent(new CustomEvent("hg:source-changed"));
+    notifySourceChanged();
     onChanged();
   };
 

@@ -11,8 +11,9 @@ import {
   type LanSyncReceivedEvent,
 } from "../shared/lan/types";
 import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
+import { extractSourceChangedSnapshot, notifySourceChanged } from "../shared/lib/sourceEvents";
 import { useContentPreferences } from "../shared/model/contentPreferences";
-import { autoLineEnabled, initAutoLine } from "../shared/network/autoLine";
+import { autoLineEnabled, initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
 import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
 import {
   clearHistory as clearLocalHistory,
@@ -398,14 +399,22 @@ export function TvProvider({ children }: { children: ReactNode }) {
   // and scopes its single cold-start listLibrary() scan directly to the active source.
   useEffect(() => {
     void fetchSourceState();
-    const onSource = () => { void fetchSourceState(); };
+    const onSource = (event: Event) => {
+      const snapshot = extractSourceChangedSnapshot(event);
+      if (snapshot) {
+        sourceStateGeneration.current++;
+        sourceStatePromiseRef.current = Promise.resolve(snapshot);
+        setSourceState(snapshot);
+        setSourceStateSynced(true);
+        return;
+      }
+      void fetchSourceState();
+    };
     window.addEventListener("hg:source-changed", onSource);
-    window.addEventListener("hg:line-changed", onSource);
     return () => {
       sourceStateGeneration.current++;
       sourceStatePromiseRef.current = null;
       window.removeEventListener("hg:source-changed", onSource);
-      window.removeEventListener("hg:line-changed", onSource);
     };
   }, [fetchSourceState]);
 
@@ -582,11 +591,15 @@ export function TvProvider({ children }: { children: ReactNode }) {
     });
   }, [ready, sourceStateSynced, activeSource?.id, commitLibrary, reload, reportError]);
 
+  const tvAutoLineSupported =
+    ready && Boolean(effectiveSource) && (sourceState === "unsupported" || Boolean(activeSource?.capabilities.lines));
+
   useEffect(() => {
-    if (ready && effectiveSource && (sourceState === "unsupported" || activeSource?.capabilities.lines)) {
+    setAutoLineSupported(tvAutoLineSupported);
+    if (tvAutoLineSupported) {
       initAutoLine();
     }
-  }, [ready, effectiveSource, sourceState, activeSource?.capabilities.lines]);
+  }, [tvAutoLineSupported]);
 
   useEffect(() => subscribeLibrary((change: LibraryChange) => {
     if (!readyRef.current) return;
@@ -644,8 +657,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
         await reload();
         if (disposed) return;
         clearError();
-        window.dispatchEvent(new Event("hg:line-changed"));
-        window.dispatchEvent(new Event("hg:source-changed"));
+        notifySourceChanged();
         window.dispatchEvent(new CustomEvent("hg:tv-sync-applied", { detail: { env, summary } }));
         const msg = env.peerName ? `${trDynamic(env.peerName)} · ${summary}` : summary;
         notifySyncNotice(msg);
@@ -672,9 +684,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       if (lanUiActiveRef.current) return;
       const importedCount = Array.isArray(ev.imported) ? ev.imported.length : 0;
       if (importedCount <= 0) return;
-      window.dispatchEvent(new Event("hg:line-changed"));
-      window.dispatchEvent(new Event("hg:source-changed"));
-      refreshSourceState();
+      notifySourceChanged();
       const summary = tr("lan.sourcesImported", importedCount);
       notifySyncNotice(ev.fromName ? `${trDynamic(ev.fromName)} · ${summary}` : summary);
     });

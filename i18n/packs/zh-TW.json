@@ -928,6 +928,7 @@
     "error.sourceStorageValueTooLarge": "本機儲存值超出上限（32 KB）",
     "error.sourceStoreIoFailed": "儲存影片來源資料失敗：{0}",
     "error.sourceSubscriptionNotSupportedDirect": "這是訂閱清單，暫不支援在此直接匯入；請在手機/電腦端「影片來源管理」中匯入訂閱後，再推送或同步到電視",
+    "error.sourceSwitchedRequestCanceled": "影片來源已切換，舊請求已取消",
     "error.sourceUnrecognizedFormat": "無法識別的格式：請貼上 hghubx-src:// 口令、JSON 文字或 https:// 連結",
     "error.sourceUnsupportedRuntime": "不支援的執行環境：{0}（目前版本僅支援 quickjs）",
     "error.sourceUnsupportedSchemaVersion": "不支援的影片來源格式版本（schemaVersion={0}，目前支援 {1}）",

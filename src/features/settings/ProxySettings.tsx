@@ -68,10 +68,12 @@ export function ProxySettingsOverlay({
     void read();
     const invalidateProbe = () => { probeGeneration.current++; setProbe(null); };
     window.addEventListener("hg:line-changed", invalidateProbe);
+    window.addEventListener("hg:source-changed", invalidateProbe);
     return () => {
       request.current++;
       probeGeneration.current++;
       window.removeEventListener("hg:line-changed", invalidateProbe);
+      window.removeEventListener("hg:source-changed", invalidateProbe);
     };
   }, [open]);
 

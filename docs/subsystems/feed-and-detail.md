@@ -41,7 +41,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 暴露的 `accountGeneration` 与
   [`src/shared/model/accountData.ts`](../../src/shared/model/accountData.ts) 的 `generation`；
   [`src/shared/model/contentPreferences.ts`](../../src/shared/model/contentPreferences.ts) 的 `blockReason`。
-- 切换视频源时，`lineEpoch` 在 `api.sourceState()` 返回新快照后与 `sourceState` 同批推进；`MainTabs` 以活动源 id 作为首页、搜索、分类与「我的」（`Home`/`Search`/`Category`/`Profile`）的 `key`，切源后重新挂载。
+- 切换视频源时，所有入口统一经 [`sourceEvents.ts`](../../src/shared/lib/sourceEvents.ts) 派发 `hg:source-changed`（不再前置派发 `hg:line-changed`）；`lineEpoch` 与 `sourceState` 同批推进（携带快照时免重查 `api.sourceState()`），同源更新/回滚若变更版本或 `origins` 亦同步重跑 `app_boot`；`MainTabs` 以活动源 id 作为首页、搜索、分类与「我的」（`Home`/`Search`/`Category`/`Profile`）的 `key`，并在 `sourceScope` 变化时重置 `visited` 仅保留当前可见页（设置页覆盖时清空后台页签），切源后不再同时后台重挂未访问页签。
 - 后端读取：[`src-tauri/src/api/feed.rs`](../../src-tauri/src/api/feed.rs)、
   [`src-tauri/src/api/video.rs`](../../src-tauri/src/api/video.rs)、
   [`src-tauri/src/api/interact.rs`](../../src-tauri/src/api/interact.rs)、
@@ -135,7 +135,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   声明的帖子分区仍用原路由，只可改预览数量。「更多」按钮文案、频道页标题、频道目标分别由
   `moreLabel`、`moreName`、`moreCate` 提供，缺省回退「全部」、频道名称及频道 ID；`moreKind: "ranks"`
   只在源支持排行榜时进入热播榜。各源仍由自身决定栏目和顺序，当前分类快捷入口、布局、帖子入口与 TV 界面不变。
-  预览请求按账号标识及代次、线路代次、频道声明去重，旧作用域结果不回写。
+  预览请求仅在 `active` 为真时按账号标识及代次、线路代次、频道声明去重触发（切至后台或被覆盖时不因作用域变更发起隐蔽预览请求），旧作用域结果不回写。
 - 分类总览的每个频道区块标题行只有右侧「更多」或「全部」按钮可点击；图标、标题和空白区域不响应指针事件，避免纵向滚动时误触进入频道页。
 - 频道页（非 `__feed__`）与标签结果页支持指标排序（`VideoSortMenu` / `sortVideosByMetric`）：未声明 `catalog.sorts` 的源，频道页的分类/排序胶囊条（`.ios-channel-tab-strip`）保持单行横向滚动、右侧固定 `VideoSortMenu` 不跟随滚动，按实时滚动位置动态切换 `data-fade-left`/`data-fade-right` 边缘渐隐（滚到端头立即取消遮罩），选中项自动居中且兼容 `prefers-reduced-motion` 与无 `ResizeObserver`/`scrollTo` 的旧版 WebView，桌面端（`!isMobile`）额外提供悬停滚轮横滚与左右步进按钮；标签页在「视频 N」标题行右侧显示排序入口；默认态只显示排序图标，选择后控件变为「指标 + 方向箭头」胶囊（↓ 从多到少、↑ 从少到多），菜单保留「默认排序」项用于恢复；再次点击当前指标会反转方向，菜单保持展开。切换到指标排序时通过 `api_category` 的 `jsonOnly` 选项交给激活源跳过耗时解析（若源实现区分），以每页 100 条抓取完整结果（最多 30 页），按列表返回的 `like_count` / `collect_count` / `hot` / `score` 先按所选方向稳定排序再以 20 条渐进渲染；在频道 tab 间切换时保留当前指标并按新 tab 重新排序。声明 `catalog.sorts` 的源，频道页漏斗菜单改显示声明的选项（当前项打勾、无方向箭头，触发按钮始终显示当前选项名），点选后向服务端重新拉列表，不再走本地指标排序。指标排序只作用于视频列表，不影响标签页图文帖子。
 - 排行榜读取（`api_rank`）直接委托激活源插件的 `rank` 方法，受 `capabilities.catalog.rankings` 门控，保持 `{ type, items: RankItem[] }` 契约不变。

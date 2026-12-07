@@ -2,6 +2,7 @@
  * when every candidate is unavailable. */
 import { api, hostOf, logLine, setNetObserver } from "../api/api";
 import { tracePlayback } from "../diagnostics/playbackDiagnostics";
+import { extractSourceChangedSnapshot } from "../lib/sourceEvents";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
 
 const HEALTH_STEPS = [60_000, 120_000, 300_000];
@@ -19,6 +20,7 @@ export const autoLineEnabled = (): boolean => {
 
 let started = false;
 let attached = false;
+let linesSupported = true;
 let picking = false;
 let checking = false;
 let pendingOnlinePick = false;
@@ -53,16 +55,40 @@ function isPageHidden(): boolean {
 
 function schedule(delay: number) {
   stopTimer();
-  if (!autoLineEnabled() || isPageHidden()) return;
+  if (!linesSupported || !autoLineEnabled() || isPageHidden()) return;
   timer = window.setTimeout(() => {
     timer = 0;
-    if (!autoLineEnabled() || isPageHidden()) return;
+    if (!linesSupported || !autoLineEnabled() || isPageHidden()) return;
     if (navigator.onLine === false) {
       schedule(OFFLINE_RETRY_MS);
     } else {
       void check("timer");
     }
   }, delay);
+}
+
+export function setAutoLineSupported(supported: boolean): void {
+  if (linesSupported === supported) return;
+  linesSupported = supported;
+  if (!supported) {
+    stopTimer();
+    clearVisibleCheckTimer();
+    pendingOnlinePick = false;
+    failStreak = 0;
+    downStreak = 0;
+    allDownStreak = 0;
+    step = 0;
+    return;
+  }
+  if (started && autoLineEnabled()) {
+    if (!attached) attach();
+    failStreak = 0;
+    downStreak = 0;
+    allDownStreak = 0;
+    step = 0;
+    lastPickAt = null;
+    void pickLine("source-changed", true);
+  }
 }
 
 export const setAutoLine = (on: boolean): Promise<void> => {
@@ -81,13 +107,13 @@ export const setAutoLine = (on: boolean): Promise<void> => {
   }
   if (started && !attached) attach();
   allDownStreak = 0;
-  if (started) void pickLine("manual", true);
+  if (started && linesSupported) void pickLine("manual", true);
   window.dispatchEvent(new Event("hg:auto-line-changed"));
   return Promise.resolve();
 };
 
 export async function pickLine(reason: string, force = false): Promise<boolean> {
-  if (!autoLineEnabled() || picking || (!force && document.visibilityState !== "visible")) return false;
+  if (!linesSupported || !autoLineEnabled() || picking || (!force && document.visibilityState !== "visible")) return false;
   if (!force && lastPickAt !== null && Date.now() - lastPickAt < PICK_COOLDOWN_MS) return false;
   picking = true;
   const run = (async (): Promise<boolean> => {
@@ -95,9 +121,9 @@ export async function pickLine(reason: string, force = false): Promise<boolean> 
     let nextDownDelay = DOWN_RETRY_STEPS[0];
     try {
       await cancellation;
-      if (!autoLineEnabled()) return false;
+      if (!linesSupported || !autoLineEnabled()) return false;
       const result = await api.lineAuto();
-      if (result.cancelled || !autoLineEnabled()) return false;
+      if (result.cancelled || !linesSupported || !autoLineEnabled()) return false;
       lastPickAt = Date.now();
       downStreak = 0;
       failStreak = 0;
@@ -142,13 +168,13 @@ export async function pickLine(reason: string, force = false): Promise<boolean> 
 }
 
 async function tryMain(reason: string): Promise<void> {
-  if (!autoLineEnabled() || picking) return;
+  if (!linesSupported || !autoLineEnabled() || picking) return;
   picking = true;
   try {
     await cancellation;
-    if (!autoLineEnabled()) return;
+    if (!linesSupported || !autoLineEnabled()) return;
     const result = await api.lineTryMain();
-    if (result.cancelled || !autoLineEnabled()) return;
+    if (result.cancelled || !linesSupported || !autoLineEnabled()) return;
     logLine(`[line] main(${reason}) ok=${result.probe.ok} ms=${result.probe.ms} switched=${result.switched}`);
     if (result.switched) {
       window.dispatchEvent(new CustomEvent("hg:line", {
@@ -164,7 +190,7 @@ async function tryMain(reason: string): Promise<void> {
 }
 
 async function check(reason: string): Promise<void> {
-  if (!autoLineEnabled() || checking) return;
+  if (!linesSupported || !autoLineEnabled() || checking) return;
   if (picking) {
     schedule(HEALTH_STEPS[step]);
     return;
@@ -210,7 +236,7 @@ function attach() {
   if (attached) return;
   attached = true;
   setNetObserver((result) => {
-    if (!autoLineEnabled()) return;
+    if (!linesSupported || !autoLineEnabled()) return;
     if (!result.cmd.startsWith("api_")) return;
     if (result.ok) { failStreak = 0; return; }
     if (!result.networkish || ++failStreak < 2) return;
@@ -218,7 +244,7 @@ function attach() {
     void check("api-fail");
   });
   window.addEventListener("online", () => {
-    if (!autoLineEnabled()) return;
+    if (!linesSupported || !autoLineEnabled()) return;
     failStreak = 0;
     downStreak = 0;
     allDownStreak = 0;
@@ -232,13 +258,14 @@ function attach() {
     }
   });
   window.addEventListener("offline", () => {
-    if (isPageHidden()) {
+    if (!linesSupported || isPageHidden()) {
       stopTimer();
       return;
     }
     schedule(OFFLINE_RETRY_MS);
   });
   window.addEventListener("hg:proxy-changed", () => {
+    if (!linesSupported) return;
     // Backend invalidates outstanding selections on save. Keep the selected
     // line and let a fresh health check evaluate the new route after settling.
     failStreak = 0;
@@ -248,8 +275,28 @@ function attach() {
     lastPickAt = null;
     schedule(RECHECK_MS);
   });
-  window.addEventListener("hg:source-changed", () => {
-    if (!autoLineEnabled()) return;
+  window.addEventListener("hg:source-changed", (event: Event) => {
+    const snapshot = extractSourceChangedSnapshot(event);
+    if (snapshot) {
+      const active =
+        snapshot.sources.find((s) => s.active) ??
+        (snapshot.activeSourceId
+          ? snapshot.sources.find((s) => s.id === snapshot.activeSourceId) ?? null
+          : null);
+      const nextSupported = Boolean(active?.capabilities.lines);
+      linesSupported = nextSupported;
+      if (!nextSupported) {
+        stopTimer();
+        clearVisibleCheckTimer();
+        pendingOnlinePick = false;
+        failStreak = 0;
+        downStreak = 0;
+        allDownStreak = 0;
+        step = 0;
+        return;
+      }
+    }
+    if (!linesSupported || !autoLineEnabled()) return;
     failStreak = 0;
     downStreak = 0;
     allDownStreak = 0;
@@ -259,7 +306,7 @@ function attach() {
   });
   document.addEventListener("visibilitychange", () => {
     clearVisibleCheckTimer();
-    if (isPageHidden()) {
+    if (!linesSupported || isPageHidden()) {
       stopTimer();
       return;
     }
@@ -278,7 +325,7 @@ function attach() {
     }
     visibleCheckTimer = window.setTimeout(() => {
       visibleCheckTimer = 0;
-      if (!autoLineEnabled() || isPageHidden()) return;
+      if (!linesSupported || !autoLineEnabled() || isPageHidden()) return;
       const now = Date.now();
       if (now - lastVisibleCheckAt < VISIBLE_CHECK_COOLDOWN_MS) {
         if (!timer) schedule(HEALTH_STEPS[step]);

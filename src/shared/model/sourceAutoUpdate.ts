@@ -1,4 +1,5 @@
 import { api, type SourceStateSnapshot } from "../api/api";
+import { notifySourceChanged } from "../lib/sourceEvents";
 
 const RESUME_COOLDOWN_MS = 60_000;
 
@@ -29,28 +30,20 @@ export async function runSilentSourceUpdate(
   inFlight = true;
   lastCheckedAt = now;
   let anyUpdated = false;
-  let activeOriginsChanged = false;
 
   try {
     for (const src of candidates) {
-      const prevOrigins = JSON.stringify(src.origins ?? []);
       try {
         const res = await api.sourceCheckUpdate(src.id);
         if (res?.updated) {
           anyUpdated = true;
-          if (src.active && JSON.stringify(res.summary?.origins ?? []) !== prevOrigins) {
-            activeOriginsChanged = true;
-          }
         }
       } catch {
         // Silent auto-update must never interrupt startup/resume on offline or transient errors.
       }
     }
-    if (activeOriginsChanged) {
-      window.dispatchEvent(new CustomEvent("hg:line-changed"));
-    }
     if (anyUpdated) {
-      window.dispatchEvent(new CustomEvent("hg:source-changed"));
+      notifySourceChanged();
     }
   } finally {
     inFlight = false;

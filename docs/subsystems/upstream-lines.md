@@ -38,7 +38,7 @@
   `line_probe`、`line_auto`、`line_try_main`、`line_health`；命令注册在
   [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 的 `generate_handler!`。
 - 前端自动选线：[`src/shared/network/autoLine.ts`](../../src/shared/network/autoLine.ts) 的 `autoLineEnabled()`、
-  `pickLine()`、`check()`、`attach()`、`initAutoLine()`、`setAutoLine()`。
+  `setAutoLineSupported()`、`pickLine()`、`check()`、`attach()`、`initAutoLine()`、`setAutoLine()`。
 - 线路 UI：[`src/features/settings/LinePicker.tsx`](../../src/features/settings/LinePicker.tsx) 的
   `readState()`、`readMirrors()`、`probe()`、`applyLine()`、`saveCustom()`。
 - 已安装视频源检测：[`src-tauri/src/source/commands.rs`](../../src-tauri/src/source/commands.rs) 的
@@ -69,7 +69,7 @@
    地址变化时 `line_set` 仅对当前激活源 `source_id` 调用 `rebase_or_clear()`（两端都是当前源的固定/可信镜像则保留该源会话，否则仅清该源槽位）；
    `line_custom_set` 对当前激活源调用 `state.session.clear_source()` 永远清空该源会话——自定义站点不参与可信 rebase，
    即使旧 origin 可信也不能把 token 带过去，且二者均不影响其他视频源的会话槽。
-5. 自动选线由 `autoLine.ts` 驱动（仅当当前激活源 `capabilities.lines` 为 `true` 且已配置可用线路时启用）：
+5. 自动选线由 `autoLine.ts` 驱动（仅当当前激活源 `capabilities.lines` 为 `true` 且已配置可用线路时启用；`AcceptedApp.tsx`、`TvProvider.tsx` 与 `hg:source-changed` 快照监听器同步维护 `setAutoLineSupported()`，切到 `capabilities.lines === false` 的源时立即停掉定时器并跳过 `line_auto`/`line_health`，切回支持切线的源时再恢复选线）：
    启动、上线、页面重新可见、`api_*` 连续两次网络失败或手动开启都会触发体检；其中页面重新可见触发的体检经
    300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线。`line_health`
    只探当前线路；连续两次失败才 `line_auto`，每 15 秒最多主动选一次，定时体检按 60/120/300 秒退避。

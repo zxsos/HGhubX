@@ -30,6 +30,7 @@ import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
 import TvErrorBoundary from "./TvErrorBoundary";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
+import { notifySourceChanged } from "../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress } from "../shared/ui/SourceTransferProgressCard";
 import {
   buildDemoOfflinePackageJson,
@@ -271,9 +272,7 @@ export default function TvApp(){
     setDemoBusy(true);setDemoErr("");
     try{
       await api.sourceImport(buildDemoOfflinePackageJson(),true);
-      window.dispatchEvent(new Event("hg:line-changed"));
-      window.dispatchEvent(new Event("hg:source-changed"));
-      refreshSourceState();
+      notifySourceChanged();
     }catch(e){
       setDemoErr(formatUserError(e,N_("common.failed")));
     }finally{
@@ -284,10 +283,8 @@ export default function TvApp(){
     if(demoBusy)return;
     setDemoBusy(true);setDemoErr("");
     try{
-      await api.sourceRemove(DEMO_OFFLINE_SOURCE_ID);
-      window.dispatchEvent(new Event("hg:line-changed"));
-      window.dispatchEvent(new Event("hg:source-changed"));
-      refreshSourceState();
+      const next=await api.sourceRemove(DEMO_OFFLINE_SOURCE_ID);
+      notifySourceChanged(next);
     }catch(e){
       setDemoErr(formatUserError(e,N_("common.failed")));
     }finally{
@@ -366,7 +363,7 @@ export default function TvApp(){
       {deepErr&&<p role="alert" style={{color:"#f87171",marginBottom:10}}>{deepErr}</p>}
       <div className="tv-options">
         <button data-tv-focus="dl-cancel" disabled={deepBusy} onClick={()=>{setDeepErr("");clearDeepLink();}}>{tr("common.cancel")}</button>
-        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceResolveImport(deepLink,true).then(res=>{if(res.kind==="subscription")throw new Error(tr("error.sourceSubscriptionNotSupportedDirect"));if(res.kind==="bundleImported"&&!res.imported.length)throw new Error(res.failed[0]?formatSourceImportError(res.failed[0].error).message:tr("common.failed"));window.dispatchEvent(new Event("hg:line-changed"));window.dispatchEvent(new Event("hg:source-changed"));clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
+        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceResolveImport(deepLink,true).then(res=>{if(res.kind==="subscription")throw new Error(tr("error.sourceSubscriptionNotSupportedDirect"));if(res.kind==="bundleImported"&&!res.imported.length)throw new Error(res.failed[0]?formatSourceImportError(res.failed[0].error).message:tr("common.failed"));notifySourceChanged();clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
       </div>
     </TvModal>}
     {incomingHandoff&&(()=>{
@@ -390,10 +387,8 @@ export default function TvApp(){
         setHandoffBusy(true);
         pendingHandoffRef.current=payload;
         try{
-          await api.sourceActivate(payload.sourceId);
-          window.dispatchEvent(new Event("hg:line-changed"));
-          window.dispatchEvent(new Event("hg:source-changed"));
-          refreshSourceState();
+          const next=await api.sourceActivate(payload.sourceId);
+          notifySourceChanged(next);
           clearIncomingHandoff();
         }catch(e){
           pendingHandoffRef.current=null;
