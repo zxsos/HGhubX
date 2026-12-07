@@ -13,6 +13,7 @@ import { ConfirmDialog, DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
 import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
+import { registerOverlayBack } from "../../shared/lib/back";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { hasBrowsableSourceOrigin, openSourceBrowser } from "../../shared/lib/sourceBrowser";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
@@ -221,6 +222,8 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     if (open) void load();
     else {
       setScanOpen(false);
+      setLanOpen(false);
+      setLanTarget(null);
       setSubscription(null);
       setSourceQuery("");
       setSourceFilter("all");
@@ -283,7 +286,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     organizationTrigger.current = trigger;
     setOrganizationView(view);
   };
-  const leaveOrganization = () => {
+  const leaveOrganization = useCallback(() => {
     const trigger = organizationTrigger.current;
     organizationTrigger.current = null;
     setOrganizationView(null);
@@ -292,7 +295,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         organizationTitle.current?.focus({ preventScroll: true });
       } else trigger.focus({ preventScroll: true });
     });
-  };
+  }, []);
 
   const activeFilter = sourceFilter.startsWith("group-") && !organization.groups.some(group => group.id === sourceFilter)
     ? "all" : sourceFilter;
@@ -758,7 +761,17 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
-  }, [embedded, open, openMenu, organizationView, closeMenu]);
+  }, [embedded, open, openMenu, organizationView, closeMenu, leaveOrganization]);
+
+  useEffect(() => {
+    if (!embedded || !open || !organizationView) return undefined;
+    const isVisible = () => Boolean(panelRootRef.current && !panelRootRef.current.closest("[inert], [hidden]"));
+    return registerOverlayBack(() => {
+      if (!isVisible()) return false;
+      leaveOrganization();
+      return true;
+    }, isVisible);
+  }, [embedded, open, organizationView, leaveOrganization]);
 
   useEffect(() => {
     if (isMobile || !openMenu || !activeMenuSource) return;
@@ -783,7 +796,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       return;
     }
     if (event.key === "Tab") {
-      closeMenu(false);
+      if (!isMobile) closeMenu(false);
       return;
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -1048,7 +1061,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
               />
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
               <LiveSourceTransferProgress kind="import" active={busy} />
-              <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className={`${embedded ? "w-auto min-w-[148px] min-h-9" : `w-full ${isMobile ? "min-h-11" : "min-h-10"}`} px-5 text-[13px] font-semibold`}>
+              <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className={`${embedded ? `w-auto min-w-[148px] ${isMobile ? "min-h-11" : "min-h-9"}` : `w-full ${isMobile ? "min-h-11" : "min-h-10"}`} px-5 text-[13px] font-semibold`}>
                 {busy ? (
                   <span className="inline-flex items-center justify-center gap-2">
                     <SourceTransferSpinner size="sm" tone="on-primary" />
@@ -1438,21 +1451,75 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     />
   );
 
-  const lanDialog = lanOpen ? (
+  const lanDialog = open && lanOpen ? (
     <LanInterconnect
-      open={lanOpen}
+      open={open && lanOpen}
       initialTarget={lanTarget}
       onClose={() => { setLanOpen(false); setLanTarget(null); void load(); }}
       onSourcesChanged={() => { void load(); }}
     />
   ) : null;
 
+  const mobileActionSheet = isMobile ? (
+    <Sheet
+      open={open && !scanOpen && !lanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
+      onClose={() => closeMenu(true)}
+      label={activeMenuSource ? `${activeMenuSource.name} · ${tr("source.moreActions")}` : tr("source.moreActions")}
+    >
+      {activeMenuSource && activeMenuEntry && (
+        <div data-sheet-body="" className="src-action-sheet flex flex-col min-h-0 max-h-full">
+          <div className="src-action-sheet-head shrink-0 flex items-center justify-between gap-3 px-4 pt-2 pb-3 border-b border-s3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[15px] font-bold text-on truncate">{activeMenuSource.name}</div>
+              <div className="text-[12px] text-mut font-mono truncate">v{activeMenuSource.version}</div>
+            </div>
+            <Button onClick={() => closeMenu(true)} aria-label={tr("common.close")} className="ios-icon-button">
+              <IClose size={18} />
+            </Button>
+          </div>
+          <div
+            ref={menuRef}
+            id={menuId}
+            role="menu"
+            aria-label={tr("source.moreActions")}
+            className="src-action-sheet-list flex-1 min-h-0 overflow-y-auto p-2.5"
+            onKeyDown={onMenuKeyDown}
+          >
+            {menuItems}
+          </div>
+        </div>
+      )}
+    </Sheet>
+  ) : null;
+
+  const mobileScanModal = isMobile && (scanOpen || scanRendered) ? (
+    <Suspense fallback={null}>
+      <TvQrSyncModal
+        open={open && scanOpen}
+        initialView="scan"
+        onClose={() => setScanOpen(false)}
+        onLanTarget={(raw) => {
+          setScanOpen(false);
+          setLanTarget(raw);
+          setLanOpen(true);
+        }}
+        onSuccess={(importedIds) => {
+          if (importedIds?.length) assignImportedToGroup(importedIds, selectedGroup?.id ?? null);
+          void load();
+        }}
+        onSubscription={(p) => { setError(""); setSubscription(p); }}
+      />
+    </Suspense>
+  ) : null;
+
   if (embedded) {
     return (
       <>
         {body}
+        {mobileActionSheet}
         {removeConfirmDialog}
         {lanDialog}
+        {mobileScanModal}
       </>
     );
   }
@@ -1462,58 +1529,10 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       {isMobile
         ? <Sheet open={open && !scanOpen && !lanOpen} onClose={closePanel} label={panelTitle} avoidNativeKeyboard>{body}</Sheet>
         : <Modal open={open && !scanOpen && !lanOpen} onClose={closePanel} label={panelTitle} width={720}>{body}</Modal>}
-      {isMobile && (
-        <Sheet
-          open={open && !scanOpen && !lanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
-          onClose={() => closeMenu(true)}
-          label={activeMenuSource ? `${activeMenuSource.name} · ${tr("source.moreActions")}` : tr("source.moreActions")}
-        >
-          {activeMenuSource && activeMenuEntry && (
-            <div data-sheet-body="" className="src-action-sheet flex flex-col min-h-0 max-h-full">
-              <div className="src-action-sheet-head shrink-0 flex items-center justify-between gap-3 px-4 pt-2 pb-3 border-b border-s3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[15px] font-bold text-on truncate">{activeMenuSource.name}</div>
-                  <div className="text-[12px] text-mut font-mono truncate">v{activeMenuSource.version}</div>
-                </div>
-                <Button onClick={() => closeMenu(true)} aria-label={tr("common.close")} className="ios-icon-button">
-                  <IClose size={18} />
-                </Button>
-              </div>
-              <div
-                ref={menuRef}
-                id={menuId}
-                role="menu"
-                aria-label={tr("source.moreActions")}
-                className="src-action-sheet-list flex-1 min-h-0 overflow-y-auto p-2.5"
-                onKeyDown={onMenuKeyDown}
-              >
-                {menuItems}
-              </div>
-            </div>
-          )}
-        </Sheet>
-      )}
+      {mobileActionSheet}
       {removeConfirmDialog}
       {lanDialog}
-      {isMobile && (scanOpen || scanRendered) && (
-        <Suspense fallback={null}>
-          <TvQrSyncModal
-            open={scanOpen}
-            initialView="scan"
-            onClose={() => setScanOpen(false)}
-            onLanTarget={(raw) => {
-              setScanOpen(false);
-              setLanTarget(raw);
-              setLanOpen(true);
-            }}
-            onSuccess={(importedIds) => {
-              if (importedIds?.length) assignImportedToGroup(importedIds, selectedGroup?.id ?? null);
-              void load();
-            }}
-            onSubscription={(p) => { setError(""); setSubscription(p); }}
-          />
-        </Suspense>
-      )}
+      {mobileScanModal}
     </>
   );
 }
