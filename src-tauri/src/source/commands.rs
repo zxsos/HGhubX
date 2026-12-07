@@ -882,6 +882,12 @@ pub(crate) fn active_image_decrypt() -> Option<([u8; 16], [u8; 16])> {
     super::manifest::parse_image_decrypt_bytes(cfg).ok()
 }
 
+pub(crate) fn active_hls_unwrap() -> Option<super::manifest::HlsUnwrapSpec> {
+    let pkg = store_arc().active_package()?;
+    let cfg = pkg.manifest.media.as_ref()?.hls_unwrap.as_ref()?;
+    super::manifest::parse_hls_unwrap(cfg).ok()
+}
+
 pub(crate) async fn invoke_active(
     method: &str,
     input: Value,

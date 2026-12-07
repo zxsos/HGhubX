@@ -28,23 +28,25 @@ function canonicalPayload(pkg) {
   const net = m.network || {};
   const d = m.media?.imageDecrypt;
   const imgdec = d ? `${d.algorithm}:${d.key}:${d.iv}` : "";
-  return Buffer.from(
-    [
-      "hghubx-source-v1",
-      `id=${m.id}`,
-      `version=${m.version}`,
-      `api=${m.apiVersion}`,
-      `runtime=${m.runtime.kind}`,
-      `origins=${(net.origins || []).join(",")}`,
-      `media=${(net.mediaOrigins || []).join(",")}`,
-      `publish=${(net.publishOrigins || []).join(",")}`,
-      `updates=${(pkg.updateUrls || []).join(",")}`,
-      `imgdec=${imgdec}`,
-      `code_sha256=${sha256Hex(pkg.code)}`,
-      "",
-    ].join("\n"),
-    "utf8",
-  );
+  const u = m.media?.hlsUnwrap;
+  const lines = [
+    "hghubx-source-v1",
+    `id=${m.id}`,
+    `version=${m.version}`,
+    `api=${m.apiVersion}`,
+    `runtime=${m.runtime.kind}`,
+    `origins=${(net.origins || []).join(",")}`,
+    `media=${(net.mediaOrigins || []).join(",")}`,
+    `publish=${(net.publishOrigins || []).join(",")}`,
+    `updates=${(pkg.updateUrls || []).join(",")}`,
+    `imgdec=${imgdec}`,
+    `code_sha256=${sha256Hex(pkg.code)}`,
+  ];
+  if (u) {
+    lines.push(`hlsunwrap=${u.kind}:${u.chunk}:${u.encoding}`);
+  }
+  lines.push("");
+  return Buffer.from(lines.join("\n"), "utf8");
 }
 
 function encodeShareCode(pkg) {

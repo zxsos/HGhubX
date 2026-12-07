@@ -27,6 +27,7 @@ mod media_prefetch;
 mod media_range;
 mod media_referer;
 mod media_stats;
+mod media_unwrap;
 mod net;
 mod net_diag;
 mod net_pool;

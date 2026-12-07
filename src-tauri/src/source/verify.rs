@@ -49,7 +49,7 @@ pub fn canonical_payload(pkg: &SourcePackage) -> Vec<u8> {
         .and_then(|media| media.image_decrypt.as_ref())
         .map(|d| format!("{}:{}:{}", d.algorithm, d.key, d.iv))
         .unwrap_or_default();
-    format!(
+    let mut payload = format!(
         "hghubx-source-v1\nid={}\nversion={}\napi={}\nruntime={}\norigins={}\nmedia={}\npublish={}\nupdates={}\nimgdec={}\ncode_sha256={}\n",
         m.id,
         m.version,
@@ -61,8 +61,12 @@ pub fn canonical_payload(pkg: &SourcePackage) -> Vec<u8> {
         pkg.update_urls.join(","),
         img_dec,
         sha256_hex(pkg.code.as_bytes()),
-    )
-    .into_bytes()
+    );
+    if let Some(u) = m.media.as_ref().and_then(|media| media.hls_unwrap.as_ref()) {
+        use std::fmt::Write as _;
+        let _ = writeln!(payload, "hlsunwrap={}:{}:{}", u.kind, u.chunk, u.encoding);
+    }
+    payload.into_bytes()
 }
 
 fn verify_ed25519(raw_pub: &[u8], payload: &[u8], sig_b64url: &str) -> Result<(), String> {

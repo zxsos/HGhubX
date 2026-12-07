@@ -424,6 +424,20 @@ export function validateSourcePackage(pkg) {
       imageMaterial(decrypt.key, "manifest.media.imageDecrypt.key");
       imageMaterial(decrypt.iv, "manifest.media.imageDecrypt.iv");
     }
+    if (!absent(media.hlsUnwrap)) {
+      const unwrap = object(media.hlsUnwrap, "manifest.media.hlsUnwrap");
+      if (string(unwrap.kind, "manifest.media.hlsUnwrap.kind").toLowerCase() !== "png-chunk") {
+        fail("manifest.media.hlsUnwrap.kind", "必须是 png-chunk");
+      }
+      const chunk = string(unwrap.chunk, "manifest.media.hlsUnwrap.chunk");
+      if (!/^[a-z][A-Za-z]{3}$/u.test(chunk)) {
+        fail("manifest.media.hlsUnwrap.chunk", "必须是 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 名");
+      }
+      const encoding = string(unwrap.encoding, "manifest.media.hlsUnwrap.encoding").toLowerCase();
+      if (!["flag-zlib", "raw", "zlib"].includes(encoding)) {
+        fail("manifest.media.hlsUnwrap.encoding", "必须是 flag-zlib、raw 或 zlib");
+      }
+    }
   }
   if (!absent(manifest.catalog)) {
     const catalog = object(manifest.catalog, "manifest.catalog");

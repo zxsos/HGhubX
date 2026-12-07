@@ -115,9 +115,51 @@ pub struct ImageDecryptConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct HlsUnwrapConfig {
+    pub kind: String,
+    pub chunk: String,
+    pub encoding: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HlsUnwrapEncoding {
+    /// Byte 0 is compression flag (`0x00` raw, `0x01` zlib); remainder is payload.
+    FlagZlib,
+    /// Entire chunk payload is raw HLS playlist or segment bytes.
+    Raw,
+    /// Entire chunk payload is zlib-compressed HLS playlist or segment bytes.
+    Zlib,
+}
+
+impl HlsUnwrapEncoding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FlagZlib => "flag-zlib",
+            Self::Raw => "raw",
+            Self::Zlib => "zlib",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlsUnwrapSpec {
+    pub chunk: [u8; 4],
+    pub encoding: HlsUnwrapEncoding,
+}
+
+impl HlsUnwrapSpec {
+    pub fn chunk_str(&self) -> &str {
+        std::str::from_utf8(&self.chunk).unwrap_or("????")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceMediaConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_decrypt: Option<ImageDecryptConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hls_unwrap: Option<HlsUnwrapConfig>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1111,6 +1153,9 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     if let Some(dec) = pkg.manifest.media.as_ref().and_then(|m| m.image_decrypt.as_ref()) {
         parse_image_decrypt_bytes(dec)?;
     }
+    if let Some(unwrap) = pkg.manifest.media.as_ref().and_then(|m| m.hls_unwrap.as_ref()) {
+        parse_hls_unwrap(unwrap)?;
+    }
     if let Some(cat) = pkg.manifest.catalog.as_ref() {
         if cat.sorts.len() > 16
             || cat.sorts.iter().any(|sort| !sort.is_valid())
@@ -1268,6 +1313,41 @@ pub fn parse_image_decrypt_bytes(cfg: &ImageDecryptConfig) -> Result<([u8; 16], 
         ));
     }
     Ok((decode_16_bytes(&cfg.key)?, decode_16_bytes(&cfg.iv)?))
+}
+
+pub fn parse_hls_unwrap(cfg: &HlsUnwrapConfig) -> Result<HlsUnwrapSpec, String> {
+    if !cfg.kind.eq_ignore_ascii_case("png-chunk") {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.hlsUnwrap.kind",
+        ));
+    }
+    let chunk_bytes = cfg.chunk.as_bytes();
+    if chunk_bytes.len() != 4
+        || !chunk_bytes[0].is_ascii_lowercase()
+        || !chunk_bytes.iter().all(u8::is_ascii_alphabetic)
+    {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.hlsUnwrap.chunk",
+        ));
+    }
+    let chunk: [u8; 4] = chunk_bytes
+        .try_into()
+        .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", "media.hlsUnwrap.chunk"))?;
+    let encoding = if cfg.encoding.eq_ignore_ascii_case("flag-zlib") {
+        HlsUnwrapEncoding::FlagZlib
+    } else if cfg.encoding.eq_ignore_ascii_case("raw") {
+        HlsUnwrapEncoding::Raw
+    } else if cfg.encoding.eq_ignore_ascii_case("zlib") {
+        HlsUnwrapEncoding::Zlib
+    } else {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.hlsUnwrap.encoding",
+        ));
+    };
+    Ok(HlsUnwrapSpec { chunk, encoding })
 }
 
 #[cfg(test)]

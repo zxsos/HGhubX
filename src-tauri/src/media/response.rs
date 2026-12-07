@@ -115,12 +115,10 @@ pub(crate) fn segment_response(
                 crate::media_prefetch::on_playlist(target, text, false);
                 respond(200, "application/vnd.apple.mpegurl", rewrite_playlist(target, text, origin).into_bytes(), PROXIED_MEDIA_CACHE_CONTROL)
             }
-            Err(_) => respond(
-                502,
-                "text/plain",
-                b"invalid playlist encoding".to_vec(),
-                "no-store",
-            ),
+            Err(_) => {
+                let msg = crate::media_unwrap::playlist_error("segment_or_key", target, "invalid_utf8", "invalid playlist encoding", ctype, &bytes);
+                respond(502, "text/plain", msg.into_bytes(), "no-store")
+            }
         };
     }
     respond(

@@ -3,6 +3,17 @@
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+export type HlsUnwrapEncoding = "flag-zlib" | "raw" | "zlib";
+
+export interface HlsUnwrapConfig {
+  /** 从 PNG 响应的自定义辅助 chunk 提取 HLS 播放列表或分片字节。 */
+  kind: "png-chunk";
+  /** 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 类型名（如 `hlSd`）。 */
+  chunk: string;
+  /** chunk 载荷编码：`flag-zlib`（首字节 0x00 原文 / 0x01 zlib）、`raw` 或 `zlib`。 */
+  encoding: HlsUnwrapEncoding;
+}
+
 export interface SourceManifest {
   schemaVersion: 1;
   /** 发布后保留此 ID；同 ID 更新会继承源的本地状态。 */
@@ -22,7 +33,11 @@ export interface SourceManifest {
     publishOrigins?: string[];
   };
   capabilities: SourceCapabilities;
-  media?: { imageDecrypt?: { algorithm: "aes-128-cbc"; key: string; iv: string } };
+  media?: {
+    imageDecrypt?: { algorithm: "aes-128-cbc"; key: string; iv: string };
+    /** 可选；仅在 HLS 播放列表或分片封装在 PNG 辅助 chunk 时声明。 */
+    hlsUnwrap?: HlsUnwrapConfig;
+  };
   /** List sort options for the channel sort menu (see `catalogSortDefaultKey`). */
   catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[]; sorts?: CatalogSort[] };
   links?: { videoIdPathPattern?: string };
