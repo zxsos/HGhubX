@@ -143,6 +143,8 @@ export default function TvLanPushPanel({
             </div>
           ) : startError && !session?.url ? (
             <div role="alert" className="tv-lan-error">{startError}</div>
+          ) : session && !session.url ? (
+            <div role="status" className="tv-lan-error">{tr("lan.noLanIpHint")}</div>
           ) : (
             <div className="tv-connect-status" role="status">
               <span className="tv-connect-dot" aria-hidden="true" />
@@ -151,7 +153,7 @@ export default function TvLanPushPanel({
             </div>
           )}
 
-          {startError && !session?.url && (
+          {!synced && ((startError && !session?.url) || (session && !session.url)) && (
             <div className="tv-options tv-connect-actions" data-tv-region="source-import" data-tv-columns="1">
               <button data-tv-focus="source-retry-lan" onClick={() => setRetryTick((n) => n + 1)}>
                 {tr("common.retry")}

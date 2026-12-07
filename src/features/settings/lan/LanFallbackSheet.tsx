@@ -21,11 +21,12 @@ export type LanFallbackSheetProps = {
   onPickImage: (file: File | undefined) => Promise<void>;
   onScanCamera?: () => void;
   onCopyAddress: () => void;
+  onRefresh?: () => void;
 };
 
 /** "Can't find a device?": QR, connection code, address and manual entry, kept out of the main view. */
 export default function LanFallbackSheet({
-  open, onClose, sessionInfo, busy, onManualConnect, onPickImage, onScanCamera, onCopyAddress,
+  open, onClose, sessionInfo, busy, onManualConnect, onPickImage, onScanCamera, onCopyAddress, onRefresh,
 }: LanFallbackSheetProps) {
   const [address, setAddress] = useState("");
   const [code, setCode] = useState("");
@@ -46,11 +47,13 @@ export default function LanFallbackSheet({
     <div className="lan-fallback" data-sheet-body="">
       <DialogHeader title={tr("lan.cannotFindDevice")} onClose={onClose} />
       <div className="lan-fallback-body">
-        {sessionInfo?.qrUrl && (
+        {sessionInfo && (sessionInfo.qrUrl || sessionInfo.pairCode || sessionInfo.port > 0) && (
           <div className="lan-fallback-qr">
-            <div className="lan-qr-pad">
-              <QrCode value={sessionInfo.qrUrl} size={156} quietZone={2} ariaLabel={tr("lan.myQrCode")} />
-            </div>
+            {sessionInfo.qrUrl && (
+              <div className="lan-qr-pad">
+                <QrCode value={sessionInfo.qrUrl} size={156} quietZone={2} ariaLabel={tr("lan.myQrCode")} />
+              </div>
+            )}
             <div className="lan-fallback-ident">
               {sessionInfo.pairCode && (
                 <div className="lan-fallback-code">
@@ -58,7 +61,7 @@ export default function LanFallbackSheet({
                   <span className="lan-fallback-code-digits">{formatDigits(sessionInfo.pairCode)}</span>
                 </div>
               )}
-              {shortAddress && (
+              {shortAddress ? (
                 <button
                   type="button"
                   className="lan-fallback-address"
@@ -68,8 +71,20 @@ export default function LanFallbackSheet({
                 >
                   {shortAddress}
                 </button>
-              )}
+              ) : sessionInfo.port > 0 ? (
+                <span className="lan-fallback-port">{tr("lan.portOnlyLabel", sessionInfo.port)}</span>
+              ) : null}
             </div>
+            {!sessionInfo.qrUrl && (
+              <>
+                <p className="lan-fallback-note" role="status">{tr("lan.noLanIpHint")}</p>
+                {onRefresh && (
+                  <Button type="button" variant="secondary" disabled={busy} onClick={onRefresh} className="lan-btn-compact">
+                    {tr("lan.refresh")}
+                  </Button>
+                )}
+              </>
+            )}
           </div>
         )}
 

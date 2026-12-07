@@ -122,6 +122,8 @@ pub(crate) fn is_excluded_nic_name(raw: &str) -> bool {
         "anpi",
         "bridge",
         "lo",
+        "ppp",
+        "dummy",
         "vethernet",
     ];
     if EXCLUDED_PREFIXES.iter().any(|p| lower.starts_with(p)) {
@@ -169,7 +171,109 @@ pub(crate) fn compute_broadcast(ip: Ipv4Addr, netmask: Ipv4Addr) -> Ipv4Addr {
 }
 
 #[cfg(unix)]
-fn enumerate_native_interfaces() -> Vec<LanInterface> {
+fn iface_flags_allow_lan(flags: i64) -> bool {
+    // On Android 11+ (targetSdk >= 30), SELinux denies `RTM_GETLINK`, so Bionic's
+    // `getifaddrs()` may return `AF_INET` entries with `ifa_flags == 0`. When flags
+    // are unavailable even after `SIOCGIFFLAGS`, keep the entry and rely on RFC1918
+    // + loopback + virtual-NIC name filtering instead of dropping `wlan0`/`eth0`.
+    if flags == 0 {
+        return true;
+    }
+    let is_up = (flags & (libc::IFF_UP as i64)) != 0;
+    let is_loopback = (flags & (libc::IFF_LOOPBACK as i64)) != 0;
+    let is_p2p = (flags & (libc::IFF_POINTOPOINT as i64)) != 0;
+    is_up && !is_loopback && !is_p2p
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct OwnedRawFd(libc::c_int);
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl OwnedRawFd {
+    fn open_inet_dgram() -> Option<Self> {
+        // SAFETY: creating an AF_INET UDP socket for read-only interface ioctls.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+        if fd >= 0 {
+            Some(Self(fd))
+        } else {
+            None
+        }
+    }
+
+    fn as_raw(&self) -> libc::c_int {
+        self.0
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Drop for OwnedRawFd {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            // SAFETY: `self.0` is an owned file descriptor.
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::unnecessary_cast)]
+fn make_ifreq(name: &str) -> Option<libc::ifreq> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() >= libc::IFNAMSIZ {
+        return None;
+    }
+    // SAFETY: `libc::ifreq` is a plain C struct; zero-initialization is valid.
+    let mut ifr: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (idx, &b) in bytes.iter().enumerate() {
+        ifr.ifr_name[idx] = b as libc::c_char;
+    }
+    Some(ifr)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::unnecessary_cast)]
+fn query_iface_flags(fd: libc::c_int, name: &str) -> Option<i64> {
+    let mut ifr = make_ifreq(name)?;
+    // SAFETY: `fd` is a valid AF_INET socket and `ifr` is a NUL-terminated `ifreq`.
+    if unsafe { libc::ioctl(fd, libc::SIOCGIFFLAGS as libc::Ioctl, &mut ifr) } == 0 {
+        // SAFETY: kernel wrote `ifru_flags` on `SIOCGIFFLAGS` success.
+        Some(unsafe { ifr.ifr_ifru.ifru_flags as i64 })
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::unnecessary_cast)]
+fn query_iface_netmask(fd: libc::c_int, name: &str) -> Option<Ipv4Addr> {
+    let mut ifr = make_ifreq(name)?;
+    // SAFETY: `fd` is a valid AF_INET socket and `ifr` is a NUL-terminated `ifreq`.
+    if unsafe { libc::ioctl(fd, libc::SIOCGIFNETMASK as libc::Ioctl, &mut ifr) } != 0 {
+        return None;
+    }
+    // SAFETY: kernel wrote `ifru_netmask` on `SIOCGIFNETMASK` success.
+    let sa = unsafe { ifr.ifr_ifru.ifru_netmask };
+    if sa.sa_family as i32 != libc::AF_INET {
+        return None;
+    }
+    // SAFETY: `sa_family == AF_INET`, so `sa` holds a `sockaddr_in`.
+    let sa_in = unsafe { *(&sa as *const libc::sockaddr as *const libc::sockaddr_in) };
+    Some(Ipv4Addr::from(u32::from_be(sa_in.sin_addr.s_addr)))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn prefix_len_to_netmask(prefix: u8) -> Ipv4Addr {
+    if prefix == 0 || prefix > 32 {
+        Ipv4Addr::new(255, 255, 255, 0)
+    } else {
+        Ipv4Addr::from((!0u32).checked_shl(32 - prefix as u32).unwrap_or(0))
+    }
+}
+
+#[cfg(unix)]
+fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
     use std::ffi::CStr;
 
     let mut out = Vec::new();
@@ -179,20 +283,15 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
         return out;
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let mut ioctl_sock: Option<OwnedRawFd> = None;
+
     let mut cur = ifap;
     while !cur.is_null() {
         // SAFETY: `cur` walks the valid linked list returned by `getifaddrs`.
         let ifa = unsafe { &*cur };
         cur = ifa.ifa_next;
 
-        let flags = ifa.ifa_flags as i64;
-        let is_up = (flags & (libc::IFF_UP as i64)) != 0;
-        let is_loopback = (flags & (libc::IFF_LOOPBACK as i64)) != 0;
-        let has_broadcast = (flags & (libc::IFF_BROADCAST as i64)) != 0;
-        let is_p2p = (flags & (libc::IFF_POINTOPOINT as i64)) != 0;
-        if !is_up || is_loopback || !has_broadcast || is_p2p {
-            continue;
-        }
         if ifa.ifa_addr.is_null() || ifa.ifa_name.is_null() {
             continue;
         }
@@ -212,7 +311,33 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
         // SAFETY: `sa_family == AF_INET`, so `ifa_addr` points to a `sockaddr_in`.
         let sa_in = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
         let ip = Ipv4Addr::from(u32::from_be(sa_in.sin_addr.s_addr));
-        if !is_rfc1918_ipv4(ip) || is_fake_ip_v4(ip) || is_cgnat_v4(ip) || is_link_local_v4(ip) {
+        if ip.is_loopback()
+            || !is_rfc1918_ipv4(ip)
+            || is_fake_ip_v4(ip)
+            || is_cgnat_v4(ip)
+            || is_link_local_v4(ip)
+        {
+            continue;
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let flags = {
+            let raw_flags = ifa.ifa_flags as i64;
+            if raw_flags == 0 {
+                if ioctl_sock.is_none() {
+                    ioctl_sock = OwnedRawFd::open_inet_dgram();
+                }
+                ioctl_sock
+                    .as_ref()
+                    .and_then(|sock| query_iface_flags(sock.as_raw(), &name))
+                    .unwrap_or(0)
+            } else {
+                raw_flags
+            }
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let flags = ifa.ifa_flags as i64;
+        if !iface_flags_allow_lan(flags) {
             continue;
         }
 
@@ -236,6 +361,330 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
     // SAFETY: frees the linked list allocated by `getifaddrs`.
     unsafe { libc::freeifaddrs(ifap) };
     out
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::unnecessary_cast)]
+fn enumerate_siocgifconf_interfaces() -> Vec<LanInterface> {
+    let mut out = Vec::new();
+    let Some(sock) = OwnedRawFd::open_inet_dgram() else {
+        return out;
+    };
+    let mut cap = 32usize;
+    let ifreq_size = std::mem::size_of::<libc::ifreq>();
+    if ifreq_size == 0 {
+        return out;
+    }
+    let (buf, count) = loop {
+        // SAFETY: zeroed `libc::ifreq` elements are valid for kernel writes.
+        let mut buf: Vec<libc::ifreq> = (0..cap).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let byte_len = (cap * ifreq_size).min(libc::c_int::MAX as usize) as libc::c_int;
+        let mut ifc = libc::ifconf {
+            ifc_len: byte_len,
+            ifc_ifcu: libc::__c_anonymous_ifc_ifcu {
+                ifcu_req: buf.as_mut_ptr(),
+            },
+        };
+        // SAFETY: `buf` is valid for `byte_len` bytes.
+        if unsafe { libc::ioctl(sock.as_raw(), libc::SIOCGIFCONF as libc::Ioctl, &mut ifc) } != 0 {
+            return out;
+        }
+        let written = ifc.ifc_len.max(0) as usize;
+        if written + ifreq_size >= byte_len as usize && cap < 512 {
+            cap *= 2;
+            continue;
+        }
+        let count = (written / ifreq_size).min(buf.len());
+        break (buf, count);
+    };
+
+    for ifr in &buf[..count] {
+        // SAFETY: kernel populated `ifru_addr` for each returned entry.
+        let sa = unsafe { ifr.ifr_ifru.ifru_addr };
+        if sa.sa_family as i32 != libc::AF_INET {
+            continue;
+        }
+        let raw_name = &ifr.ifr_name;
+        let name_len = raw_name.iter().position(|&c| c == 0).unwrap_or(raw_name.len());
+        let name_bytes: Vec<u8> = raw_name[..name_len].iter().map(|&c| c as u8).collect();
+        let name = String::from_utf8_lossy(&name_bytes).into_owned();
+        if name.is_empty() || is_excluded_nic_name(&name) {
+            continue;
+        }
+        // SAFETY: `sa_family == AF_INET`, so `sa` holds a `sockaddr_in`.
+        let sa_in = unsafe { *(&sa as *const libc::sockaddr as *const libc::sockaddr_in) };
+        let ip = Ipv4Addr::from(u32::from_be(sa_in.sin_addr.s_addr));
+        if ip.is_loopback()
+            || !is_rfc1918_ipv4(ip)
+            || is_fake_ip_v4(ip)
+            || is_cgnat_v4(ip)
+            || is_link_local_v4(ip)
+        {
+            continue;
+        }
+        let flags = query_iface_flags(sock.as_raw(), &name).unwrap_or(0);
+        if !iface_flags_allow_lan(flags) {
+            continue;
+        }
+        let netmask =
+            query_iface_netmask(sock.as_raw(), &name).unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
+        let broadcast = compute_broadcast(ip, netmask);
+        out.push(LanInterface {
+            name,
+            ip,
+            netmask,
+            broadcast,
+        });
+    }
+    out
+}
+
+/// Netlink `RTM_GETADDR`-only IPv4 fallback: avoids `RTM_GETLINK` (blocked by Android 11+
+/// SELinux for `targetSdk >= 30`) so physical Wi-Fi/Ethernet addresses remain discoverable
+/// even on ROMs where both `getifaddrs()` and `SIOCGIFCONF` are restricted.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn enumerate_netlink_rtm_getaddr_interfaces() -> Vec<LanInterface> {
+    #[repr(C)]
+    struct NlAddrReq {
+        nlmsg_len: u32,
+        nlmsg_type: u16,
+        nlmsg_flags: u16,
+        nlmsg_seq: u32,
+        nlmsg_pid: u32,
+        ifa_family: u8,
+        ifa_prefixlen: u8,
+        ifa_flags: u8,
+        ifa_scope: u8,
+        ifa_index: u32,
+    }
+
+    #[repr(C)]
+    struct SockAddrNl {
+        nl_family: u16,
+        nl_pad: u16,
+        nl_pid: u32,
+        nl_groups: u32,
+    }
+
+    const NETLINK_ROUTE_PROTO: libc::c_int = 0;
+    const NLM_F_REQUEST_FLAG: u16 = 0x0001;
+    const NLM_F_DUMP_FLAG: u16 = 0x0100 | 0x0200;
+    const RTM_NEWADDR_TYPE: u16 = 20;
+    const RTM_GETADDR_TYPE: u16 = 22;
+    const NLMSG_ERROR_TYPE: u16 = 2;
+    const NLMSG_DONE_TYPE: u16 = 3;
+    const IFA_ADDRESS_TYPE: u16 = 1;
+    const IFA_LOCAL_TYPE: u16 = 2;
+    const IFA_LABEL_TYPE: u16 = 3;
+
+    let mut out = Vec::new();
+    // SAFETY: creating a NETLINK_ROUTE socket for read-only `RTM_GETADDR`.
+    let raw_fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            NETLINK_ROUTE_PROTO,
+        )
+    };
+    if raw_fd < 0 {
+        return out;
+    }
+    let nl_sock = OwnedRawFd(raw_fd);
+    let tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 150_000,
+    };
+    // SAFETY: setting a bounded receive timeout on our owned socket.
+    unsafe {
+        libc::setsockopt(
+            nl_sock.as_raw(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            &tv as *const libc::timeval as *const libc::c_void,
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
+
+    let req = NlAddrReq {
+        nlmsg_len: std::mem::size_of::<NlAddrReq>() as u32,
+        nlmsg_type: RTM_GETADDR_TYPE,
+        nlmsg_flags: NLM_F_REQUEST_FLAG | NLM_F_DUMP_FLAG,
+        nlmsg_seq: 1,
+        nlmsg_pid: 0,
+        ifa_family: libc::AF_INET as u8,
+        ifa_prefixlen: 0,
+        ifa_flags: 0,
+        ifa_scope: 0,
+        ifa_index: 0,
+    };
+    let dst = SockAddrNl {
+        nl_family: libc::AF_NETLINK as u16,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: 0,
+    };
+    // SAFETY: `req` and `dst` are valid C-layout structs with matching lengths.
+    let sent = unsafe {
+        libc::sendto(
+            nl_sock.as_raw(),
+            &req as *const NlAddrReq as *const libc::c_void,
+            std::mem::size_of::<NlAddrReq>(),
+            0,
+            &dst as *const SockAddrNl as *const libc::sockaddr,
+            std::mem::size_of::<SockAddrNl>() as libc::socklen_t,
+        )
+    };
+    if sent < 0 {
+        return out;
+    }
+
+    let ioctl_sock = OwnedRawFd::open_inet_dgram();
+    let mut buf = [0u8; 8192];
+    for _ in 0..32 {
+        // SAFETY: `buf` is a valid writable byte array of length 8192.
+        let n = unsafe {
+            libc::recv(
+                nl_sock.as_raw(),
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len(),
+                0,
+            )
+        };
+        if n <= 0 {
+            break;
+        }
+        let data = &buf[..(n as usize).min(buf.len())];
+        let mut offset = 0usize;
+        let mut done = false;
+        while offset + 16 <= data.len() {
+            let nlmsg_len = u32::from_ne_bytes([
+                data[offset],
+                data[offset + 1],
+                data[offset + 2],
+                data[offset + 3],
+            ]) as usize;
+            let nlmsg_type = u16::from_ne_bytes([data[offset + 4], data[offset + 5]]);
+            if nlmsg_len < 16 || offset + nlmsg_len > data.len() {
+                done = true;
+                break;
+            }
+            if nlmsg_type == NLMSG_DONE_TYPE || nlmsg_type == NLMSG_ERROR_TYPE {
+                done = true;
+                break;
+            }
+            if nlmsg_type == RTM_NEWADDR_TYPE && nlmsg_len >= 24 {
+                let payload = &data[offset + 16..offset + nlmsg_len];
+                let ifa_family = payload[0] as i32;
+                let ifa_prefixlen = payload[1];
+                let ifa_index = u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                if ifa_family == libc::AF_INET {
+                    let mut local_ip: Option<Ipv4Addr> = None;
+                    let mut addr_ip: Option<Ipv4Addr> = None;
+                    let mut label: Option<String> = None;
+                    let mut attr_off = 8usize;
+                    while attr_off + 4 <= payload.len() {
+                        let rta_len = u16::from_ne_bytes([payload[attr_off], payload[attr_off + 1]]) as usize;
+                        let rta_type = u16::from_ne_bytes([payload[attr_off + 2], payload[attr_off + 3]]) & 0x3fff;
+                        if rta_len < 4 || attr_off + rta_len > payload.len() {
+                            break;
+                        }
+                        let val = &payload[attr_off + 4..attr_off + rta_len];
+                        match rta_type {
+                            IFA_LOCAL_TYPE if val.len() >= 4 => {
+                                local_ip = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]));
+                            }
+                            IFA_ADDRESS_TYPE if val.len() >= 4 => {
+                                addr_ip = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]));
+                            }
+                            IFA_LABEL_TYPE => {
+                                let nul = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                                let s = String::from_utf8_lossy(&val[..nul]).into_owned();
+                                if !s.is_empty() {
+                                    label = Some(s);
+                                }
+                            }
+                            _ => {}
+                        }
+                        let aligned = (rta_len + 3) & !3;
+                        if aligned == 0 {
+                            break;
+                        }
+                        attr_off = attr_off.saturating_add(aligned);
+                    }
+
+                    if let Some(ip) = local_ip.or(addr_ip) {
+                        if !ip.is_loopback()
+                            && is_rfc1918_ipv4(ip)
+                            && !is_fake_ip_v4(ip)
+                            && !is_cgnat_v4(ip)
+                            && !is_link_local_v4(ip)
+                        {
+                            let name = label.unwrap_or_else(|| {
+                                let mut name_buf = [0; libc::IFNAMSIZ];
+                                // SAFETY: `name_buf` has size `IFNAMSIZ` as required by `if_indextoname`.
+                                let ptr = unsafe {
+                                    libc::if_indextoname(ifa_index, name_buf.as_mut_ptr())
+                                };
+                                if ptr.is_null() {
+                                    String::new()
+                                } else {
+                                    // SAFETY: `if_indextoname` NUL-terminates `name_buf` on success.
+                                    unsafe { std::ffi::CStr::from_ptr(ptr) }
+                                        .to_string_lossy()
+                                        .into_owned()
+                                }
+                            });
+                            if !is_excluded_nic_name(&name) {
+                                let flags = ioctl_sock
+                                    .as_ref()
+                                    .and_then(|s| query_iface_flags(s.as_raw(), &name))
+                                    .unwrap_or(0);
+                                if iface_flags_allow_lan(flags) {
+                                    let netmask = prefix_len_to_netmask(ifa_prefixlen);
+                                    let broadcast = compute_broadcast(ip, netmask);
+                                    out.push(LanInterface {
+                                        name: if name.is_empty() { "lan".into() } else { name },
+                                        ip,
+                                        netmask,
+                                        broadcast,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let aligned = (nlmsg_len + 3) & !3;
+            if aligned == 0 {
+                break;
+            }
+            offset = offset.saturating_add(aligned);
+        }
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn enumerate_native_interfaces() -> Vec<LanInterface> {
+    let list = enumerate_getifaddrs_interfaces();
+    if !list.is_empty() {
+        return list;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let list = enumerate_siocgifconf_interfaces();
+        if !list.is_empty() {
+            return list;
+        }
+        let list = enumerate_netlink_rtm_getaddr_interfaces();
+        if !list.is_empty() {
+            return list;
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(target_os = "windows")]
@@ -351,7 +800,18 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
 fn fallback_rfc1918_interfaces() -> Vec<LanInterface> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for target in ["192.168.1.1:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+    for target in [
+        "192.168.1.1:80",
+        "192.168.0.1:80",
+        "192.168.31.1:80",
+        "192.168.50.1:80",
+        "192.168.2.1:80",
+        "192.168.10.1:80",
+        "192.168.100.1:80",
+        "192.168.123.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ] {
         if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
             if sock.connect(target).is_ok() {
                 if let Ok(addr) = sock.local_addr() {
@@ -407,10 +867,7 @@ pub(crate) fn detect_lan_ipv4s() -> Vec<String> {
 }
 
 pub(crate) fn detect_lan_ipv4() -> String {
-    detect_lan_ipv4s()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Ipv4Addr::LOCALHOST.to_string())
+    detect_lan_ipv4s().into_iter().next().unwrap_or_default()
 }
 
 pub(crate) fn encode_v2_beacon(packet: &LanBeaconPacket) -> Result<Vec<u8>, String> {

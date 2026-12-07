@@ -761,15 +761,37 @@ export default function TvLanInterconnect({
           <strong className="tv-lan-code" aria-live="polite">
             {pairCode ? formatCodeDigits(pairCode) : "– – – –"}
           </strong>
-          {localAddress && <span className="tv-lan-addr">{localAddress}</span>}
+          {localAddress ? (
+            <span className="tv-lan-addr">{localAddress}</span>
+          ) : lan.sessionInfo?.port ? (
+            <span className="tv-lan-addr">{tr("lan.portOnlyLabel", lan.sessionInfo.port)}</span>
+          ) : null}
           {qrUrl ? (
-            <span className="tv-lan-qr">
-              <QrCode value={qrUrl} size={160} quietZone={2} ariaLabel={tr("lan.myQrCode")} />
-            </span>
+            <>
+              <span className="tv-lan-qr">
+                <QrCode value={qrUrl} size={160} quietZone={2} ariaLabel={tr("lan.myQrCode")} />
+              </span>
+              <p className="tv-lan-browser-hint">{tr("lan.browserPushHint")}</p>
+            </>
+          ) : !lan.sessionInfo ? (
+            <>
+              <span className="tv-lan-qr is-pending" role="status">{tr("common.loadingPending")}</span>
+              <p className="tv-lan-browser-hint">{tr("lan.browserPushHint")}</p>
+            </>
           ) : (
-            <span className="tv-lan-qr is-pending" role="status">{tr("common.loadingPending")}</span>
+            <>
+              <p className="tv-lan-browser-hint is-missing-ip" role="status">{tr("lan.noLanIpHint")}</p>
+              <button
+                type="button"
+                className="tv-lan-retry-btn"
+                data-tv-focus="lan-qr-refresh"
+                disabled={refreshing || lan.busy}
+                onClick={() => void handleRefresh()}
+              >
+                {tr("lan.refresh")}
+              </button>
+            </>
           )}
-          <p className="tv-lan-browser-hint">{tr("lan.browserPushHint")}</p>
           <button
             type="button"
             className="tv-lan-manual-btn"

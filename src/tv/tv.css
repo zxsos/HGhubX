@@ -1774,6 +1774,11 @@ html[data-app-edition="tv"] .hg-agreement [tabindex="0"]:focus-visible {
   color: var(--tv-muted);
   text-wrap: balance;
 }
+.tv-lan-connect .tv-lan-browser-hint.is-missing-ip {
+  margin-top: .55rem;
+  color: #f1dcb2;
+}
+.tv-lan-retry-btn,
 .tv-lan-manual-btn {
   width: 100%;
   margin: auto 0 0 !important;
@@ -1781,7 +1786,9 @@ html[data-app-edition="tv"] .hg-agreement [tabindex="0"]:focus-visible {
   padding: .3rem .6rem;
   font-size: .74rem;
 }
+.tv-lan-browser-hint + .tv-lan-retry-btn,
 .tv-lan-browser-hint + .tv-lan-manual-btn { margin-top: .5rem !important; }
+.tv-lan-retry-btn + .tv-lan-manual-btn { margin-top: .38rem !important; }
 
 /* Only after discovery stays empty: network hint with a retry */
 .tv-lan-quiet {

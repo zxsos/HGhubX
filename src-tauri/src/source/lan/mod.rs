@@ -550,7 +550,7 @@ impl LanRuntime {
         } else {
             cfg.primary_ip
         };
-        let url = if active {
+        let url = if active && !ip.is_empty() {
             pairing_win
                 .as_ref()
                 .map(|s| format!("http://{ip}:{}/?t={}", cfg.tcp_port, s.token))
@@ -1249,10 +1249,7 @@ impl LanRuntime {
         } else {
             detect_lan_ipv4s()
         };
-        let primary_ip = ips
-            .first()
-            .cloned()
-            .unwrap_or_else(|| Ipv4Addr::LOCALHOST.to_string());
+        let primary_ip = ips.first().cloned().unwrap_or_default();
 
         {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -1280,7 +1277,8 @@ impl LanRuntime {
                 .expires_at
                 .saturating_duration_since(Instant::now())
                 .as_secs();
-            let qr_url = format!("http://{primary_ip}:{port}/?t={}&v=2", win.token);
+            let qr_url = (!primary_ip.is_empty())
+                .then(|| format!("http://{primary_ip}:{port}/?t={}&v=2", win.token));
             return Ok(LanSessionInfo {
                 device_id: self.peer_store.device_id(),
                 device_name: self.peer_store.effective_device_name(&clean_edition),
@@ -1291,7 +1289,7 @@ impl LanRuntime {
                 ip: primary_ip,
                 ips,
                 port,
-                qr_url: Some(qr_url),
+                qr_url,
                 pair_code: Some(win.code),
                 expires_in_sec: Some(expires_in_sec),
                 local_network_error: local_err,
@@ -1405,10 +1403,7 @@ impl LanRuntime {
                 .await;
         }
         let ips = detect_lan_ipv4s();
-        let ip = ips
-            .first()
-            .cloned()
-            .unwrap_or_else(|| Ipv4Addr::LOCALHOST.to_string());
+        let ip = ips.first().cloned().unwrap_or_default();
         {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.device_kind = "tv".into();
@@ -1436,7 +1431,7 @@ impl LanRuntime {
             }
         };
 
-        let url = if token.is_empty() {
+        let url = if token.is_empty() || ip.is_empty() {
             String::new()
         } else {
             format!("http://{ip}:{port}/?t={token}")

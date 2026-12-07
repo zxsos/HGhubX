@@ -432,7 +432,8 @@ export default function LanInterconnect({
   const selfStatus = selfIp ? `${tr("lan.statusOnline")} · ${selfIp}` : tr("lan.statusOnline");
   const localNetworkError = trDynamic(lan.sessionInfo?.localNetworkError || "");
   const visibleError = lan.error && lan.error !== localNetworkError ? trDynamic(lan.error) : "";
-  const showIsolationHint = !localNetworkError && discoveryStale && nothingFound;
+  const showMissingIpHint = !localNetworkError && sessionReady && !selfIp;
+  const showIsolationHint = !localNetworkError && !showMissingIpHint && discoveryStale && nothingFound;
   const activeMenuPeer = useMemo(() => {
     if (!menuPeer) return null;
     const key = lanPeerKey(menuPeer);
@@ -472,6 +473,21 @@ export default function LanInterconnect({
               className="lan-btn-compact shrink-0"
             >
               {tr("lan.qrAndManual")}
+            </Button>
+          </div>
+        )}
+
+        {showMissingIpHint && (
+          <div role="status" className="lan-banner is-warn">
+            <span className="min-w-0">{tr("lan.noLanIpHint")}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={refreshing || lan.busy}
+              onClick={() => void handleRefresh()}
+              className="lan-btn-compact shrink-0"
+            >
+              {tr("lan.refresh")}
             </Button>
           </div>
         )}
@@ -570,6 +586,7 @@ export default function LanInterconnect({
         onPickImage={handleQrImagePick}
         onScanCamera={isMobile ? () => { setFallbackOpen(false); setCameraScanOpen(true); } : undefined}
         onCopyAddress={() => void handleCopyAddress()}
+        onRefresh={() => void handleRefresh()}
       />
 
       <LanPeerMenu

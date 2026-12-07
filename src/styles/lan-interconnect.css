@@ -1076,7 +1076,8 @@ html.native-pip .lan-space-stage.is-idle .lan-space-orbits {
   white-space: nowrap;
 }
 
-.lan-fallback-address {
+.lan-fallback-address,
+.lan-fallback-port {
   min-height: 34px;
   padding: 6px 12px;
   border-radius: var(--r-ctl);
@@ -1087,7 +1088,24 @@ html.native-pip .lan-space-stage.is-idle .lan-space-orbits {
   font-size: 13px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.lan-fallback-address {
   cursor: copy;
+}
+
+.lan-fallback-port {
+  display: inline-flex;
+  align-items: center;
+}
+
+.lan-fallback-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--p-mut);
+  text-align: center;
+  text-wrap: balance;
 }
 
 .lan-fallback-actions {
