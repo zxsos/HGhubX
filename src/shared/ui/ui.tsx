@@ -12,6 +12,7 @@ ensureIosDuoStyles();
 import { Loader } from "./ios/effects";
 import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
+import { isAndroidMd3Enabled } from "../lib/dynamicColor";
 import { getCachedWideCover, recordCoverDimensions } from "./coverFit";
 
 /* ——— 头像 ——— */
@@ -37,13 +38,14 @@ export function Avatar({ hue = 250, icon, name, size = 40, ring = false, classNa
 export function Toggle({ on, onChange, label, disabled = false }: {
   on: boolean; onChange: (b: boolean) => void; label?: string; disabled?: boolean; desktop?: boolean;
 }) {
+  const md3 = isAndroidMd3Enabled();
   return (
     <Button disabled={disabled} onClick={() => onChange(!on)} role="switch" aria-checked={on} aria-label={label}
       className="ios-switch" data-state={on ? "on" : "off"}>
       <span className="ios-switch-track" aria-hidden="true">
         <span className="ios-switch-thumb">
-          <ICheck size={14} className="ios-switch-mark is-on" />
-          <IMinus size={14} className="ios-switch-mark is-off" />
+          <ICheck size={md3 ? 16 : 14} className="ios-switch-mark is-on" />
+          {!md3 && <IMinus size={14} className="ios-switch-mark is-off" />}
         </span>
       </span>
     </Button>

@@ -1,4 +1,5 @@
 import React, { useId } from "react";
+import { isAndroidMd3Enabled } from "../lib/dynamicColor";
 
 type P = { size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number };
 const S = (d: React.ReactNode, fill = false) =>
@@ -16,6 +17,13 @@ export const IVertSwap = S(<><path d="M7 8 12 4l5 4" /><path d="M7 16l5 4 5-4" /
 export const IHome = S(<><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V21h5v-6h4v6h5V9.5" /></>);
 export const IHomeF = S(<path d="M12 2.6 2.8 10.2a1 1 0 0 0 .64 1.77H4v8.2A1.8 1.8 0 0 0 5.8 22H9.4v-5.6a2.6 2.6 0 0 1 5.2 0V22h3.6a1.8 1.8 0 0 0 1.8-1.8V12h.56a1 1 0 0 0 .64-1.77Z" />, true);
 export const ISearch = S(<><circle cx="11" cy="11" r="7" /><path d="m20.4 20.4-3.2-3.2" /></>);
+export const ISearchF = S(
+  <>
+    <path fillRule="evenodd" clipRule="evenodd" d="M10.5 2.9a7.6 7.6 0 1 0 0 15.2 7.6 7.6 0 0 0 0-15.2Zm0 2.9a4.7 4.7 0 1 1 0 9.4 4.7 4.7 0 0 1 0-9.4Z" />
+    <path d="M16.66 14.54 21.16 19.04a1.5 1.5 0 0 1-2.12 2.12l-4.5-4.5Z" />
+  </>,
+  true,
+);
 const grid = <><rect x="3.5" y="3.5" width="7.2" height="7.2" rx="2.2" /><rect x="13.3" y="3.5" width="7.2" height="7.2" rx="2.2" /><rect x="3.5" y="13.3" width="7.2" height="7.2" rx="2.2" /><rect x="13.3" y="13.3" width="7.2" height="7.2" rx="2.2" /></>;
 export const IGrid = S(grid);
 export const IGridF = S(<><rect x="3" y="3" width="8" height="8" rx="2.4" /><rect x="13" y="3" width="8" height="8" rx="2.4" /><rect x="3" y="13" width="8" height="8" rx="2.4" /><rect x="13" y="13" width="8" height="8" rx="2.4" /></>, true);
@@ -29,13 +37,29 @@ export const IComment = S(<path d="M12 2.8c5.4 0 9.8 3.9 9.8 8.8s-4.4 8.8-9.8 8.
 export const ICommentF = S(<path d="M12 2.8c5.4 0 9.8 3.9 9.8 8.8s-4.4 8.8-9.8 8.8c-.9 0-1.8-.1-2.6-.3-1.2 1-2.9 1.8-5 1.9-.5 0-.8-.5-.5-.9.8-1.1 1.3-2.3 1.4-3.5C3.4 16 2.2 13.9 2.2 11.6c0-4.9 4.4-8.8 9.8-8.8Z" />, true);
 export const IExpand = S(<><path d="M8.5 3.5H3.5v5" /><path d="M15.5 3.5h5v5" /><path d="M8.5 20.5h-5v-5" /><path d="M15.5 20.5h5v-5" /></>);
 export const ICompress = S(<><path d="M3.5 8.5h5v-5" /><path d="M20.5 8.5h-5v-5" /><path d="M3.5 15.5h5v5" /><path d="M20.5 15.5h-5v5" /></>);
-export const IBack = S(<path d="m14.5 5-7 7 7 7" strokeWidth={2.4} />);
+const IBackChevron = S(<path d="m14.5 5-7 7 7 7" strokeWidth={2.4} />);
+const IBackArrow = S(
+  <path d="M19 11H7.83l4.88-4.88c.39-.39.39-1.03 0-1.42-.39-.39-1.02-.39-1.41 0l-6.59 6.59c-.39.39-.39 1.02 0 1.41l6.59 6.59c.39.39 1.02.39 1.41 0 .39-.39.39-1.02 0-1.41L7.83 13H19c.55 0 1-.45 1-1s-.45-1-1-1z" />,
+  true,
+);
+export function IBack(props: P) {
+  return isAndroidMd3Enabled() ? <IBackArrow {...props} /> : <IBackChevron {...props} />;
+}
+export const IChevL = S(<path d="m14.5 5-7 7 7 7" />);
 export const IChevR = S(<path d="m9.5 5 7 7-7 7" />);
 export const IPlayF = S(<path d="M7.5 4.3c0-1 1.1-1.6 2-1.1l11 6.7c.9.5.9 1.7 0 2.2l-11 6.7c-.9.5-2-.1-2-1.1Z" />, true);
 export const IPauseF = S(<><rect x="5.5" y="3.5" width="4.6" height="17" rx="1.6" /><rect x="13.9" y="3.5" width="4.6" height="17" rx="1.6" /></>, true);
 export const ICheck = S(<path d="m4.5 12.5 5 5 10-11" />);
 export const IClose = S(<><path d="m6 6 12 12" /><path d="M18 6 6 18" /></>);
 export const ITrophy = S(<><path d="M8 4h8v6a4 4 0 0 1-8 0Z" /><path d="M8 5H4.5v1.5A3.5 3.5 0 0 0 8 10" /><path d="M16 5h3.5v1.5A3.5 3.5 0 0 1 16 10" /><path d="M12 14v3.5" /><path d="M8 20.5h8" /><path d="M9.5 17.5h5v3h-5Z" /></>);
+export const ITrophyF = S(
+  <>
+    <path d="M7.2 3.2A1.2 1.2 0 0 0 6 4.4V9a6 6 0 0 0 5 5.92V17H9.2a1.2 1.2 0 0 0-1.2 1.2v1.3H6.8a1 1 0 1 0 0 2h10.4a1 1 0 1 0 0-2H16v-1.3A1.2 1.2 0 0 0 14.8 17H13v-2.08A6 6 0 0 0 18 9V4.4a1.2 1.2 0 0 0-1.2-1.2H7.2Z" />
+    <path d="M6.5 5.2H4.2a1 1 0 0 0-1 1v.8A4.2 4.2 0 0 0 7.4 11.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M17.5 5.2h2.3a1 1 0 0 1 1 1v.8a4.2 4.2 0 0 1-4.2 4.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </>,
+  true,
+);
 export const IFireF = S(<path d="M12.6 2.6c.3-.3.9-.1.9.4.1 1.7.6 3.4 2 4.9 1.7 1.8 3.5 3.7 3.5 6.6 0 4-3.1 7-7 7s-7-3-7-7c0-2.3 1.1-4.2 2.4-5.6.3-.3.9-.1 1 .3.2.8.5 1.5 1.1 2 .1-3.1 1.2-6.5 3.1-8.6Z" />, true);
 export const IMore = S(<><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none" /></>);
 export const IEye = S(<><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.8" /></>);

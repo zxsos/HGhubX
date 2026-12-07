@@ -1,0 +1,286 @@
+/* ===================================================================
+   Android 原生 Material Design 3 + M3 Expressive (2025) 系统令牌层
+   严格限定于 `html.theme-md3`（标准版 Android），零影响非 Android 与 TV。
+   =================================================================== */
+
+@layer components {
+  html.theme-md3 {
+    /* ── Shape Scale (Google Material 3 v34.0.21 + M3 Expressive) ── */
+    --md-sys-shape-corner-none: 0px;
+    --md-sys-shape-corner-extra-small: 4px;
+    --md-sys-shape-corner-small: 8px;
+    --md-sys-shape-corner-medium: 12px;
+    --md-sys-shape-corner-large: 16px;
+    --md-sys-shape-corner-large-increased: 20px;
+    --md-sys-shape-corner-extra-large: 28px;
+    --md-sys-shape-corner-extra-large-increased: 32px;
+    --md-sys-shape-corner-extra-extra-large: 48px;
+    --md-sys-shape-corner-full: 9999px;
+
+    /* ── Typeface Reference (Android Roboto + CJK 系统无衬线) ── */
+    --md-ref-typeface-brand: Roboto, "Noto Sans CJK SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    --md-ref-typeface-plain: Roboto, "Noto Sans CJK SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+
+    /* ── Typography Scale (Google MD3 15 级语义字阶) ── */
+    --md-sys-typescale-display-large-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-display-large-size: 3.5625rem;
+    --md-sys-typescale-display-large-line-height: 4rem;
+    --md-sys-typescale-display-large-weight: 400;
+    --md-sys-typescale-display-large-tracking: -0.015625rem;
+
+    --md-sys-typescale-display-medium-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-display-medium-size: 2.8125rem;
+    --md-sys-typescale-display-medium-line-height: 3.25rem;
+    --md-sys-typescale-display-medium-weight: 400;
+    --md-sys-typescale-display-medium-tracking: 0rem;
+
+    --md-sys-typescale-display-small-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-display-small-size: 2.25rem;
+    --md-sys-typescale-display-small-line-height: 2.75rem;
+    --md-sys-typescale-display-small-weight: 400;
+    --md-sys-typescale-display-small-tracking: 0rem;
+
+    --md-sys-typescale-headline-large-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-headline-large-size: 2rem;
+    --md-sys-typescale-headline-large-line-height: 2.5rem;
+    --md-sys-typescale-headline-large-weight: 400;
+    --md-sys-typescale-headline-large-tracking: 0rem;
+
+    --md-sys-typescale-headline-medium-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-headline-medium-size: 1.75rem;
+    --md-sys-typescale-headline-medium-line-height: 2.25rem;
+    --md-sys-typescale-headline-medium-weight: 400;
+    --md-sys-typescale-headline-medium-tracking: 0rem;
+
+    --md-sys-typescale-headline-small-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-headline-small-size: 1.5rem;
+    --md-sys-typescale-headline-small-line-height: 2rem;
+    --md-sys-typescale-headline-small-weight: 400;
+    --md-sys-typescale-headline-small-tracking: 0rem;
+
+    --md-sys-typescale-title-large-font: var(--md-ref-typeface-brand);
+    --md-sys-typescale-title-large-size: 1.375rem;
+    --md-sys-typescale-title-large-line-height: 1.75rem;
+    --md-sys-typescale-title-large-weight: 400;
+    --md-sys-typescale-title-large-tracking: 0rem;
+
+    --md-sys-typescale-title-medium-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-title-medium-size: 1rem;
+    --md-sys-typescale-title-medium-line-height: 1.5rem;
+    --md-sys-typescale-title-medium-weight: 500;
+    --md-sys-typescale-title-medium-tracking: 0.009375rem;
+
+    --md-sys-typescale-title-small-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-title-small-size: 0.875rem;
+    --md-sys-typescale-title-small-line-height: 1.25rem;
+    --md-sys-typescale-title-small-weight: 500;
+    --md-sys-typescale-title-small-tracking: 0.00625rem;
+
+    --md-sys-typescale-body-large-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-body-large-size: 1rem;
+    --md-sys-typescale-body-large-line-height: 1.5rem;
+    --md-sys-typescale-body-large-weight: 400;
+    --md-sys-typescale-body-large-tracking: 0.03125rem;
+
+    --md-sys-typescale-body-medium-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-body-medium-size: 0.875rem;
+    --md-sys-typescale-body-medium-line-height: 1.25rem;
+    --md-sys-typescale-body-medium-weight: 400;
+    --md-sys-typescale-body-medium-tracking: 0.015625rem;
+
+    --md-sys-typescale-body-small-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-body-small-size: 0.75rem;
+    --md-sys-typescale-body-small-line-height: 1rem;
+    --md-sys-typescale-body-small-weight: 400;
+    --md-sys-typescale-body-small-tracking: 0.025rem;
+
+    --md-sys-typescale-label-large-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-label-large-size: 0.875rem;
+    --md-sys-typescale-label-large-line-height: 1.25rem;
+    --md-sys-typescale-label-large-weight: 500;
+    --md-sys-typescale-label-large-tracking: 0.00625rem;
+
+    --md-sys-typescale-label-medium-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-label-medium-size: 0.75rem;
+    --md-sys-typescale-label-medium-line-height: 1rem;
+    --md-sys-typescale-label-medium-weight: 500;
+    --md-sys-typescale-label-medium-tracking: 0.03125rem;
+
+    --md-sys-typescale-label-small-font: var(--md-ref-typeface-plain);
+    --md-sys-typescale-label-small-size: 0.6875rem;
+    --md-sys-typescale-label-small-line-height: 1rem;
+    --md-sys-typescale-label-small-weight: 500;
+    --md-sys-typescale-label-small-tracking: 0.03125rem;
+
+    /* ── Motion Duration Scale ── */
+    --md-sys-motion-duration-short1: 50ms;
+    --md-sys-motion-duration-short2: 100ms;
+    --md-sys-motion-duration-short3: 150ms;
+    --md-sys-motion-duration-short4: 200ms;
+    --md-sys-motion-duration-medium1: 250ms;
+    --md-sys-motion-duration-medium2: 300ms;
+    --md-sys-motion-duration-medium3: 350ms;
+    --md-sys-motion-duration-medium4: 400ms;
+    --md-sys-motion-duration-long1: 450ms;
+    --md-sys-motion-duration-long2: 500ms;
+    --md-sys-motion-duration-long3: 550ms;
+    --md-sys-motion-duration-long4: 600ms;
+
+    /* ── Motion Easing (Chrome 66+ cubic-bezier 基线 + M3 Expressive 弹簧回退) ── */
+    --md-sys-motion-easing-linear: cubic-bezier(0, 0, 1, 1);
+    --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+    --md-sys-motion-easing-standard-accelerate: cubic-bezier(0.3, 0, 1, 1);
+    --md-sys-motion-easing-standard-decelerate: cubic-bezier(0, 0, 0, 1);
+    --md-sys-motion-easing-emphasized: cubic-bezier(0.3, 0, 0, 1);
+    --md-sys-motion-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+    --md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+    --md-sys-motion-easing-expressive-fast-spatial: cubic-bezier(0.38, 1.21, 0.22, 1);
+    --md-sys-motion-easing-expressive-default-spatial: cubic-bezier(0.27, 1.06, 0.18, 1);
+    --md-sys-motion-easing-expressive-fast-effects: cubic-bezier(0.31, 0.94, 0.34, 1);
+    --md-sys-motion-easing-expressive-default-effects: cubic-bezier(0.34, 0.88, 0.34, 1);
+
+    /* ── Elevation Shadows (Dark 默认，双层 Key + Ambient) ── */
+    --md-sys-elevation-level0: none;
+    --md-sys-elevation-level1: 0 1px 2px 0 rgba(0, 0, 0, 0.42), 0 1px 3px 1px rgba(0, 0, 0, 0.28);
+    --md-sys-elevation-level2: 0 1px 2px 0 rgba(0, 0, 0, 0.46), 0 2px 6px 2px rgba(0, 0, 0, 0.30);
+    --md-sys-elevation-level3: 0 1px 3px 0 rgba(0, 0, 0, 0.50), 0 4px 8px 3px rgba(0, 0, 0, 0.34);
+    --md-sys-elevation-level4: 0 2px 3px 0 rgba(0, 0, 0, 0.52), 0 6px 10px 4px rgba(0, 0, 0, 0.36);
+    --md-sys-elevation-level5: 0 4px 4px 0 rgba(0, 0, 0, 0.56), 0 8px 12px 6px rgba(0, 0, 0, 0.40);
+
+    /* ── State Layer Opacities (Google Material 3 v34.0.21) ── */
+    --md-sys-state-hover-state-layer-opacity: 0.08;
+    --md-sys-state-focus-state-layer-opacity: 0.10;
+    --md-sys-state-pressed-state-layer-opacity: 0.10;
+    --md-sys-state-dragged-state-layer-opacity: 0.16;
+    --md-sys-state-disabled-content-opacity: 0.38;
+    --md-sys-state-disabled-container-opacity: 0.12;
+  }
+
+  html.theme-md3.theme-light {
+    --md-sys-elevation-level0: none;
+    --md-sys-elevation-level1: 0 1px 2px 0 rgba(0, 0, 0, 0.22), 0 1px 3px 1px rgba(0, 0, 0, 0.12);
+    --md-sys-elevation-level2: 0 1px 2px 0 rgba(0, 0, 0, 0.24), 0 2px 6px 2px rgba(0, 0, 0, 0.13);
+    --md-sys-elevation-level3: 0 1px 3px 0 rgba(0, 0, 0, 0.26), 0 4px 8px 3px rgba(0, 0, 0, 0.14);
+    --md-sys-elevation-level4: 0 2px 3px 0 rgba(0, 0, 0, 0.28), 0 6px 10px 4px rgba(0, 0, 0, 0.15);
+    --md-sys-elevation-level5: 0 4px 4px 0 rgba(0, 0, 0, 0.30), 0 8px 12px 6px rgba(0, 0, 0, 0.16);
+  }
+
+  /* M3 Expressive 弹簧物理渐进增强（Chromium 113+ / Safari 17.2+ 启用，老 WebView 保持 cubic-bezier） */
+  @supports (animation-timing-function: linear(0, 1)) {
+    html.theme-md3 {
+      /* fast spatial: damping 0.6, stiffness 800 */
+      --md-sys-motion-easing-expressive-fast-spatial: linear(
+        0, 0.0995, 0.3174, 0.5613, 0.7754, 0.9342, 1.0338, 1.0827, 1.0947, 1.0842,
+        1.0632, 1.0401, 1.0201, 1.0054, 0.9963, 0.992, 0.991, 0.9921, 0.9942, 0.9963, 1
+      );
+      /* default spatial: damping 0.8, stiffness 380 */
+      --md-sys-motion-easing-expressive-default-spatial: linear(
+        0, 0.0913, 0.2802, 0.4832, 0.6598, 0.7958, 0.8912, 0.9526, 0.9883, 1.0066,
+        1.014, 1.0151, 1.0131, 1.0101, 1.0071, 1.0046, 1.0027, 1.0014, 1.0005, 1.0001, 1
+      );
+      /* fast effects: damping 1.0, stiffness 3800 */
+      --md-sys-motion-easing-expressive-fast-effects: linear(
+        0, 0.1147, 0.3214, 0.5172, 0.6718, 0.7837, 0.8606, 0.9117, 0.9448, 0.9658,
+        0.979, 0.9872, 0.9923, 0.9954, 0.9972, 0.9983, 1
+      );
+      /* default effects: damping 1.0, stiffness 1600 */
+      --md-sys-motion-easing-expressive-default-effects: linear(
+        0, 0.1302, 0.3554, 0.5591, 0.7127, 0.8188, 0.8883, 0.9323, 0.9596, 0.9761,
+        0.986, 0.9919, 0.9953, 0.9973, 0.9985, 0.9991, 1
+      );
+    }
+  }
+
+  /* ── Base MD3 Surface & Typography Polish（绝不覆盖 #071218 冷启动锁与 #000 视频舞台） ── */
+  html.theme-md3:not([data-hg-launching]) body {
+    background: var(--md-sys-color-surface, var(--p-canvas));
+    color: var(--md-sys-color-on-surface, var(--p-on));
+    font-family: var(--md-ref-typeface-plain);
+  }
+
+  html.theme-md3 .elev-1 {
+    box-shadow: var(--md-sys-elevation-level1, var(--md3-elev-1));
+  }
+
+  html.theme-md3 .elev-2 {
+    box-shadow: var(--md-sys-elevation-level2, var(--md3-elev-2));
+  }
+
+  html.theme-md3 .elev-3 {
+    box-shadow: var(--md-sys-elevation-level3, var(--md3-elev-3));
+  }
+
+  /* ── MD3 Pointer-Origin Touch Ripple ── */
+  html.theme-md3 .md3-ripple-host {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html.theme-md3 .md3-ripple-wave {
+    position: absolute;
+    border-radius: 9999px;
+    pointer-events: none;
+    background: radial-gradient(
+      closest-side,
+      currentColor 68%,
+      transparent 100%
+    );
+    opacity: 0;
+    transform: scale(0.18);
+    transform-origin: center center;
+    transition:
+      transform 380ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+      opacity 105ms linear;
+    will-change: transform, opacity;
+  }
+
+  html.theme-md3 .md3-ripple-wave.is-pressed {
+    opacity: var(--md-sys-state-pressed-state-layer-opacity, 0.12);
+    transform: scale(1);
+  }
+
+  html.theme-md3 .md3-ripple-wave.is-reduced {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: inherit;
+    background: currentColor;
+    transform: none;
+    transition: opacity 105ms linear;
+  }
+
+  html.theme-md3 .md3-ripple-wave.is-fading {
+    opacity: 0;
+    transition: opacity 225ms linear;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html.theme-md3 .md3-ripple-wave {
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: auto !important;
+      height: auto !important;
+      border-radius: inherit;
+      background: currentColor;
+      transform: none;
+      transition: opacity 105ms linear;
+    }
+  }
+
+  @media (forced-colors: active) {
+    html.theme-md3 .md3-ripple-host {
+      display: none;
+    }
+  }
+}

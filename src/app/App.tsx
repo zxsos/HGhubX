@@ -37,7 +37,9 @@ import { DuoSeatedDeckContext, HomeNavIdleContext, type HomeNavIdle } from "../f
 import { Empty, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
-import { IGrid, IGridF, IHome, IHomeF, ISearch, IUser, IUserF } from "../shared/ui/icons";
+import { IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "../shared/ui/icons";
+import { MdRipple } from "../shared/ui/md3/MdRipple";
+import { isAndroidMd3Enabled } from "../shared/lib/dynamicColor";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
 import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
 import { useAppUpdateDialog } from "../shared/model/appUpdater";
@@ -170,10 +172,11 @@ function sameTabList(a: readonly Tab[], b: readonly Tab[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
+const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRail = false, onOpenSourceSwitcher }: {
   swipe: TabSwipeBridge;
   homeIdle?: HomeNavIdle | null;
   duoEdge?: DuoBarEdge;
+  navRail?: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const updateDescription = useId();
@@ -181,7 +184,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpe
   const availableTabs = useAvailableTabs();
   const allItems = [
     { key: "home", label: tr("nav.home"), Icon: IHome, Active: IHomeF },
-    { key: "search", label: tr("common.search"), Icon: ISearch, Active: ISearch },
+    { key: "search", label: tr("common.search"), Icon: ISearch, Active: ISearchF },
     { key: "category", label: tr("nav.categories"), Icon: IGrid, Active: IGridF },
     { key: "profile", label: tr("nav.profile"), Icon: IUser, Active: IUserF },
   ] as const;
@@ -320,7 +323,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpe
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (duoVertical) return;
+    if (duoVertical || navRail) return;
     suppressClickRef.current = false;
     window.clearTimeout(suppressTimerRef.current);
     if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -434,11 +437,13 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpe
 
   const previewIndex = dragState.active ? dragState.previewIndex : activeIndex;
   const overVideo = tab === "home";
+  const iconSize = isAndroidMd3Enabled() ? 24 : 22;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const idlePhase = homeIdle && (keyboardFocus || dragState.active ? "visible" : homeIdle.phase);
   const hidden = idlePhase === "hidden";
 
   return <nav className="hg-tabbar ios-mobile-nav" aria-label={tr("app.mainNavigation")} data-over-video={overVideo}
+      data-md3-rail={navRail ? "true" : undefined}
       data-home-nav-idle={idlePhase || undefined} inert={hidden || undefined} aria-hidden={hidden || undefined}
       style={homeIdle ? { "--idle-controls-opacity": homeIdle.fadeOpacity } as CSSProperties : undefined}
       onPointerDownCapture={homeIdle?.onActivity}
@@ -490,15 +495,18 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpe
               setTab(key);
             }}
             aria-current={tab === key ? "page" : undefined}>
-            {key === "profile" ? (
-              <i className="relative inline-flex not-italic">
-                <Glyph size={22} />
-                <AppUpdateDot descriptionId={updateDescription} />
-              </i>
-            ) : (
-              <Glyph size={22} />
-            )}
-            <span>{label}</span>
+            <i className="md3-nav-indicator relative inline-flex items-center justify-center not-italic">
+              {key === "profile" ? (
+                <span className="relative inline-flex">
+                  <Glyph size={iconSize} />
+                  <AppUpdateDot descriptionId={updateDescription} />
+                </span>
+              ) : (
+                <Glyph size={iconSize} />
+              )}
+              <MdRipple />
+            </i>
+            <span className="md3-nav-label">{label}</span>
           </Button>;
         })}
       </div>
@@ -1006,7 +1014,13 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
   const hideSeatedTabBar = (duo.pose === "inner-seated" || duo.splitMode === "seated") && tab === "home" && homeSeatedMounted;
-  const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar ? 0 : (shortLandscape ? 56 : 78);
+  const androidNavRail = isAndroidMd3Enabled()
+    && (duo.sizeClass === "medium" || duo.sizeClass === "expanded")
+    && duo.splitMode !== "seated"
+    && duo.pose !== "inner-seated"
+    && !duoSideNav;
+  const showTabBar = !fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar;
+  const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar || androidNavRail ? 0 : (shortLandscape ? 56 : 78);
   /* 栈页（从搜索/分类/我的进入的播放页、图文页）没有底栏，
      底部只让出安全区。之前多留了 20px，视频底边会露出一条
      「底栏」似的窄缝（底部的压暗渐变到不了屏幕最底）。 */
@@ -1032,7 +1046,11 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             <ActiveSourcePill onClick={onOpenSourceSwitcher} />
           </div>
         )}
-        <div className="relative flex-1 min-h-0 overflow-hidden" style={showDemoBanner || showMobileSourceStrip ? ({ "--sat": "0px" } as CSSProperties) : undefined}>
+        <div
+          className="md3-rail-shell relative flex-1 min-h-0 overflow-hidden"
+          data-md3-rail={androidNavRail && showTabBar ? "true" : undefined}
+          style={showDemoBanner || showMobileSourceStrip ? ({ "--sat": "0px" } as CSSProperties) : undefined}
+        >
           <HomeNavIdleContext.Provider value={setHomeNavIdle}>
             <DuoSeatedDeckContext.Provider value={setHomeSeatedMounted}>
               <MainTabs wide={wide} pageActive={pageActive} covered={stack.length > 0} bottomInset={bottomInset} swipe={tabSwipe} />
@@ -1053,8 +1071,8 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             );
           })}
 
-          {!fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar &&
-            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
+          {showTabBar &&
+            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} navRail={androidNavRail} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
         </div>
       </div>
     </div>

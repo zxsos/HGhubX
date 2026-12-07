@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isTv } from "../../edition";
+import { isAndroid, isHarmony } from "../api/api";
 import {
   DEFAULT_DYNAMIC_COLOR_SPEC,
   DEFAULT_DYNAMIC_COLOR_STYLE,
@@ -36,15 +37,30 @@ export type SemanticScheme = Partial<Record<
   | "onPrimary"
   | "primaryContainer"
   | "onPrimaryContainer"
+  | "primaryFixed"
+  | "primaryFixedDim"
+  | "onPrimaryFixed"
+  | "onPrimaryFixedVariant"
   | "secondary"
   | "onSecondary"
   | "secondaryContainer"
   | "onSecondaryContainer"
+  | "secondaryFixed"
+  | "secondaryFixedDim"
+  | "onSecondaryFixed"
+  | "onSecondaryFixedVariant"
   | "tertiary"
   | "onTertiary"
   | "tertiaryContainer"
   | "onTertiaryContainer"
+  | "tertiaryFixed"
+  | "tertiaryFixedDim"
+  | "onTertiaryFixed"
+  | "onTertiaryFixedVariant"
+  | "background"
+  | "onBackground"
   | "surface"
+  | "surfaceVariant"
   | "surfaceDim"
   | "surfaceBright"
   | "surfaceContainerLowest"
@@ -52,6 +68,7 @@ export type SemanticScheme = Partial<Record<
   | "surfaceContainer"
   | "surfaceContainerHigh"
   | "surfaceContainerHighest"
+  | "surfaceTint"
   | "onSurface"
   | "onSurfaceVariant"
   | "outline"
@@ -62,7 +79,9 @@ export type SemanticScheme = Partial<Record<
   | "error"
   | "onError"
   | "errorContainer"
-  | "onErrorContainer",
+  | "onErrorContainer"
+  | "scrim"
+  | "shadow",
   string
 >>;
 
@@ -146,9 +165,130 @@ const M3_LIGHT_ERROR_CONTAINER: Rgb = [255, 218, 214];
 const M3_LIGHT_ON_ERROR_CONTAINER: Rgb = [65, 0, 2];
 const ROSE_LIKE_DARK_SEED: Rgb = [255, 118, 138];
 const ROSE_LIKE_LIGHT_SEED: Rgb = [204, 36, 72];
+const MD3_BASELINE_SEED_HEX = "#6750a4";
+const MCU_CACHE_VERSION = 2;
+const MD3_BASELINE_CACHE_KEY = `${MD3_BASELINE_SEED_HEX}:${DEFAULT_DYNAMIC_COLOR_STYLE}:${DEFAULT_DYNAMIC_COLOR_SPEC}:0:0`;
+
+// Precomputed @material/material-color-utilities DynamicScheme output for the official MD3 baseline
+// (#6750a4, TONAL_SPOT, SPEC_2025, contrastLevel: 0, platform: "phone") so Android baseline mode
+// renders synchronously on frame 0 with zero flash and never loads the lazy `mcu` chunk.
+const MD3_BASELINE_SCHEMES: CachedMcuSchemes = {
+  dark: {
+    primary: "#cdc0ec",
+    onPrimary: "#443a5f",
+    primaryContainer: "#574d72",
+    onPrimaryContainer: "#e9deff",
+    primaryFixed: "#ded0fe",
+    primaryFixedDim: "#d0c3ef",
+    onPrimaryFixed: "#3c3256",
+    onPrimaryFixedVariant: "#594e74",
+    secondary: "#cbc2db",
+    onSecondary: "#433d51",
+    secondaryContainer: "#3e384c",
+    onSecondaryContainer: "#c4bbd4",
+    secondaryFixed: "#e8def8",
+    secondaryFixedDim: "#dad0ea",
+    onSecondaryFixed: "#423c50",
+    onSecondaryFixedVariant: "#5f586e",
+    tertiary: "#ffcfef",
+    onTertiary: "#69415f",
+    tertiaryContainer: "#f4bfe3",
+    onTertiaryContainer: "#5f3956",
+    tertiaryFixed: "#f4bfe3",
+    tertiaryFixedDim: "#e5b2d5",
+    onTertiaryFixed: "#4a2642",
+    onTertiaryFixedVariant: "#694260",
+    background: "#0f0d12",
+    onBackground: "#eae3ef",
+    surface: "#0f0d12",
+    surfaceVariant: "#27242d",
+    surfaceDim: "#0f0d12",
+    surfaceBright: "#2e2b34",
+    surfaceContainerLowest: "#000000",
+    surfaceContainerLow: "#141218",
+    surfaceContainer: "#1b181f",
+    surfaceContainerHigh: "#211e26",
+    surfaceContainerHighest: "#27242d",
+    surfaceTint: "#cdc0ec",
+    onSurface: "#eae3ef",
+    onSurfaceVariant: "#aea9b4",
+    outline: "#78737e",
+    outlineVariant: "#4a4650",
+    inverseSurface: "#fdf7fe",
+    inverseOnSurface: "#575459",
+    inversePrimary: "#645980",
+    error: "#f97386",
+    onError: "#490013",
+    errorContainer: "#871c34",
+    onErrorContainer: "#ff97a3",
+    scrim: "#000000",
+    shadow: "#000000",
+  },
+  light: {
+    primary: "#655789",
+    onPrimary: "#fdf7ff",
+    primaryContainer: "#d4c3fd",
+    onPrimaryContainer: "#493c6c",
+    primaryFixed: "#d4c3fd",
+    primaryFixedDim: "#c6b6ee",
+    onPrimaryFixed: "#352857",
+    onPrimaryFixedVariant: "#524576",
+    secondary: "#625c71",
+    onSecondary: "#fdf7ff",
+    secondaryContainer: "#e8def8",
+    onSecondaryContainer: "#554f63",
+    secondaryFixed: "#e8def8",
+    secondaryFixedDim: "#dad0ea",
+    onSecondaryFixed: "#423c50",
+    onSecondaryFixedVariant: "#5f586e",
+    tertiary: "#7b5270",
+    onTertiary: "#fff7f9",
+    tertiaryContainer: "#f4bfe3",
+    onTertiaryContainer: "#5f3956",
+    tertiaryFixed: "#f4bfe3",
+    tertiaryFixedDim: "#e5b2d5",
+    onTertiaryFixed: "#4a2642",
+    onTertiaryFixedVariant: "#694260",
+    background: "#fdf7fe",
+    onBackground: "#34313a",
+    surface: "#fdf7fe",
+    surfaceVariant: "#e7e0ec",
+    surfaceDim: "#ded8e4",
+    surfaceBright: "#fdf7fe",
+    surfaceContainerLowest: "#ffffff",
+    surfaceContainerLow: "#f8f1fa",
+    surfaceContainer: "#f2ecf5",
+    surfaceContainerHigh: "#ece6f0",
+    surfaceContainerHighest: "#e7e0ec",
+    surfaceTint: "#655789",
+    onSurface: "#34313a",
+    onSurfaceVariant: "#615d68",
+    outline: "#7d7983",
+    outlineVariant: "#b5b0bb",
+    inverseSurface: "#0f0d12",
+    inverseOnSurface: "#a09ba1",
+    inversePrimary: "#d4c3fd",
+    error: "#a8364b",
+    onError: "#fff7f7",
+    errorContainer: "#f97386",
+    onErrorContainer: "#6e0523",
+    scrim: "#000000",
+    shadow: "#000000",
+  },
+};
+
+const MD3_BASELINE_PALETTE: DynamicColorPalette = {
+  supported: true,
+  seed: MD3_BASELINE_SEED_HEX,
+  accent1: {},
+  accent2: {},
+  accent3: {},
+  neutral1: {},
+  neutral2: {},
+};
 
 const MD3_MOTION_VARS = {
-  "--md3-ease-emphasized": "cubic-bezier(0.2, 0, 0, 1)",
+  "--md3-ease-emphasized": "cubic-bezier(0.3, 0, 0, 1)",
   "--md3-ease-emphasized-decel": "cubic-bezier(0.05, 0.7, 0.1, 1)",
   "--md3-ease-emphasized-accel": "cubic-bezier(0.3, 0, 0.8, 0.15)",
   "--md3-ease-standard": "cubic-bezier(0.2, 0, 0, 1)",
@@ -167,6 +307,55 @@ const MD3_LIGHT_ELEVATION_VARS = {
 } as const;
 
 const DYNAMIC_COLOR_PROPS = [
+  "--md-sys-color-primary",
+  "--md-sys-color-on-primary",
+  "--md-sys-color-primary-container",
+  "--md-sys-color-on-primary-container",
+  "--md-sys-color-primary-fixed",
+  "--md-sys-color-primary-fixed-dim",
+  "--md-sys-color-on-primary-fixed",
+  "--md-sys-color-on-primary-fixed-variant",
+  "--md-sys-color-secondary",
+  "--md-sys-color-on-secondary",
+  "--md-sys-color-secondary-container",
+  "--md-sys-color-on-secondary-container",
+  "--md-sys-color-secondary-fixed",
+  "--md-sys-color-secondary-fixed-dim",
+  "--md-sys-color-on-secondary-fixed",
+  "--md-sys-color-on-secondary-fixed-variant",
+  "--md-sys-color-tertiary",
+  "--md-sys-color-on-tertiary",
+  "--md-sys-color-tertiary-container",
+  "--md-sys-color-on-tertiary-container",
+  "--md-sys-color-tertiary-fixed",
+  "--md-sys-color-tertiary-fixed-dim",
+  "--md-sys-color-on-tertiary-fixed",
+  "--md-sys-color-on-tertiary-fixed-variant",
+  "--md-sys-color-error",
+  "--md-sys-color-on-error",
+  "--md-sys-color-error-container",
+  "--md-sys-color-on-error-container",
+  "--md-sys-color-background",
+  "--md-sys-color-on-background",
+  "--md-sys-color-surface",
+  "--md-sys-color-on-surface",
+  "--md-sys-color-surface-variant",
+  "--md-sys-color-on-surface-variant",
+  "--md-sys-color-surface-dim",
+  "--md-sys-color-surface-bright",
+  "--md-sys-color-surface-container-lowest",
+  "--md-sys-color-surface-container-low",
+  "--md-sys-color-surface-container",
+  "--md-sys-color-surface-container-high",
+  "--md-sys-color-surface-container-highest",
+  "--md-sys-color-surface-tint",
+  "--md-sys-color-outline",
+  "--md-sys-color-outline-variant",
+  "--md-sys-color-inverse-surface",
+  "--md-sys-color-inverse-on-surface",
+  "--md-sys-color-inverse-primary",
+  "--md-sys-color-scrim",
+  "--md-sys-color-shadow",
   "--p-canvas",
   "--p-bg",
   "--p-s1",
@@ -258,8 +447,12 @@ const DYNAMIC_COLOR_PROPS = [
   "--dyn-video-nav-drop-border",
   "--dyn-video-nav-item",
   "--dyn-video-nav-item-active",
+  "--dyn-video-nav-on",
+  "--dyn-video-nav-mut",
   "--dyn-video-nav-glow",
   "--dyn-video-accent",
+  "--dyn-video-accent-container",
+  "--dyn-video-on-accent-container",
   "--dyn-video-accent-soft",
   "--dyn-video-accent-glow",
   "--dyn-video-accent-ring",
@@ -287,6 +480,10 @@ const listeners = new Set<() => void>();
 
 function isTvEdition(): boolean {
   return isTv || (typeof document !== "undefined" && document.documentElement.dataset.appEdition === "tv");
+}
+
+export function isAndroidMd3Enabled(): boolean {
+  return !isTvEdition() && isAndroid && !isHarmony;
 }
 
 function clampByte(n: number): number {
@@ -565,18 +762,58 @@ function extractSeedRgb(palette: DynamicColorPalette): Rgb | null {
   );
 }
 
+function inferNativeContrastLevel(scheme: SemanticScheme | undefined): 0 | 0.5 | 1 {
+  if (!scheme) return 0;
+  const surface = parseHex(scheme.surface);
+  const onSurface = parseHex(scheme.onSurface);
+  const primary = parseHex(scheme.primary);
+  const onPrimary = parseHex(scheme.onPrimary);
+  const onSurfaceVariant = parseHex(scheme.onSurfaceVariant);
+  const outline = parseHex(scheme.outline);
+
+  const osRatio = surface && onSurface ? contrastRatio(onSurface, surface) : 0;
+  const pRatio = primary && onPrimary ? contrastRatio(primary, onPrimary) : 0;
+  const osvRatio = surface && onSurfaceVariant ? contrastRatio(onSurfaceVariant, surface) : 0;
+  const outRatio = surface && outline ? contrastRatio(outline, surface) : 0;
+
+  if (
+    pRatio >= 13.0
+    || osvRatio >= 14.2
+    || outRatio >= 9.2
+    || (osRatio >= 19.2 && pRatio >= 10.5)
+  ) {
+    return 1;
+  }
+  if (osRatio >= 17.2 || pRatio >= 8.8 || outRatio >= 6.0) {
+    return 0.5;
+  }
+  return 0;
+}
+
+function mergeNativeSemanticScheme(
+  base: SemanticScheme | undefined,
+  native: SemanticScheme,
+): SemanticScheme {
+  const merged: SemanticScheme = { ...(base ?? {}), ...native };
+  if (native.surface) merged.background = native.surface;
+  if (native.onSurface) merged.onBackground = native.onSurface;
+  if (native.primary) merged.surfaceTint = native.primary;
+  return merged;
+}
+
 function buildMcuSemanticScheme(
   mcu: McuModule,
   seed: Rgb,
   isDark: boolean,
   style: DynamicColorStyle,
   spec: DynamicColorSpec,
+  contrastLevel: number = 0,
 ): SemanticScheme {
   const sourceColorHct = mcu.Hct.fromInt(mcu.argbFromRgb(clampByte(seed[0]), clampByte(seed[1]), clampByte(seed[2])));
   const scheme = new mcu.DynamicScheme({
     sourceColorHct,
     variant: resolveMcuVariant(mcu, style),
-    contrastLevel: 0,
+    contrastLevel,
     isDark,
     specVersion: SPEC_TO_MCU_VERSION[spec],
     platform: "phone",
@@ -587,15 +824,30 @@ function buildMcuSemanticScheme(
     onPrimary: hex(scheme.onPrimary),
     primaryContainer: hex(scheme.primaryContainer),
     onPrimaryContainer: hex(scheme.onPrimaryContainer),
+    primaryFixed: hex(scheme.primaryFixed),
+    primaryFixedDim: hex(scheme.primaryFixedDim),
+    onPrimaryFixed: hex(scheme.onPrimaryFixed),
+    onPrimaryFixedVariant: hex(scheme.onPrimaryFixedVariant),
     secondary: hex(scheme.secondary),
     onSecondary: hex(scheme.onSecondary),
     secondaryContainer: hex(scheme.secondaryContainer),
     onSecondaryContainer: hex(scheme.onSecondaryContainer),
+    secondaryFixed: hex(scheme.secondaryFixed),
+    secondaryFixedDim: hex(scheme.secondaryFixedDim),
+    onSecondaryFixed: hex(scheme.onSecondaryFixed),
+    onSecondaryFixedVariant: hex(scheme.onSecondaryFixedVariant),
     tertiary: hex(scheme.tertiary),
     onTertiary: hex(scheme.onTertiary),
     tertiaryContainer: hex(scheme.tertiaryContainer),
     onTertiaryContainer: hex(scheme.onTertiaryContainer),
+    tertiaryFixed: hex(scheme.tertiaryFixed),
+    tertiaryFixedDim: hex(scheme.tertiaryFixedDim),
+    onTertiaryFixed: hex(scheme.onTertiaryFixed),
+    onTertiaryFixedVariant: hex(scheme.onTertiaryFixedVariant),
+    background: hex(scheme.background),
+    onBackground: hex(scheme.onBackground),
     surface: hex(scheme.surface),
+    surfaceVariant: hex(scheme.surfaceVariant),
     surfaceDim: hex(scheme.surfaceDim),
     surfaceBright: hex(scheme.surfaceBright),
     surfaceContainerLowest: hex(scheme.surfaceContainerLowest),
@@ -603,6 +855,7 @@ function buildMcuSemanticScheme(
     surfaceContainer: hex(scheme.surfaceContainer),
     surfaceContainerHigh: hex(scheme.surfaceContainerHigh),
     surfaceContainerHighest: hex(scheme.surfaceContainerHighest),
+    surfaceTint: hex(scheme.surfaceTint),
     onSurface: hex(scheme.onSurface),
     onSurfaceVariant: hex(scheme.onSurfaceVariant),
     outline: hex(scheme.outline),
@@ -614,11 +867,19 @@ function buildMcuSemanticScheme(
     onError: hex(scheme.onError),
     errorContainer: hex(scheme.errorContainer),
     onErrorContainer: hex(scheme.onErrorContainer),
+    scrim: hex(scheme.scrim),
+    shadow: hex(scheme.shadow),
   };
 }
 
-function mcuCacheKeyFor(seed: Rgb, style: DynamicColorStyle, spec: DynamicColorSpec): string {
-  return `${toHex(seed)}:${style}:${spec}`;
+function mcuCacheKeyFor(
+  seed: Rgb,
+  style: DynamicColorStyle,
+  spec: DynamicColorSpec,
+  darkContrast: 0 | 0.5 | 1,
+  lightContrast: 0 | 0.5 | 1,
+): string {
+  return `${toHex(seed)}:${style}:${spec}:${darkContrast}:${lightContrast}`;
 }
 
 function cacheMcuSchemesInMemory(cacheKey: string, schemes: CachedMcuSchemes): void {
@@ -636,10 +897,15 @@ function readCachedMcuSchemes(cacheKey: string): CachedMcuSchemes | null {
     const raw = localStorage.getItem(STORAGE_KEYS.dynamicColorCache);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { version?: unknown; key?: unknown; dark?: unknown; light?: unknown } | null;
-    if (!parsed || parsed.version !== 1 || parsed.key !== cacheKey) return null;
+    if (!parsed || parsed.version !== MCU_CACHE_VERSION || parsed.key !== cacheKey) return null;
     const dark = sanitizeSemanticScheme(parsed.dark);
     const light = sanitizeSemanticScheme(parsed.light);
-    if (!dark?.primary || !dark?.surface || !light?.primary || !light?.surface) return null;
+    if (
+      !dark?.primary || !dark?.surface || !dark?.primaryFixed
+      || !light?.primary || !light?.surface || !light?.primaryFixed
+    ) {
+      return null;
+    }
     lastPersistedMcuKey = cacheKey;
     return { dark, light };
   } catch {
@@ -653,7 +919,7 @@ function writeCachedMcuSchemes(cacheKey: string, schemes: CachedMcuSchemes): voi
     if (typeof localStorage === "undefined") return;
     localStorage.setItem(
       STORAGE_KEYS.dynamicColorCache,
-      JSON.stringify({ version: 1, key: cacheKey, dark: schemes.dark, light: schemes.light }),
+      JSON.stringify({ version: MCU_CACHE_VERSION, key: cacheKey, dark: schemes.dark, light: schemes.light }),
     );
     lastPersistedMcuKey = cacheKey;
   } catch { /* 存储受限时退回内存缓存 */ }
@@ -663,9 +929,14 @@ function resolveMcuSchemesSync(
   seed: Rgb,
   style: DynamicColorStyle,
   spec: DynamicColorSpec,
+  darkContrast: 0 | 0.5 | 1,
+  lightContrast: 0 | 0.5 | 1,
   persistCache = false,
 ): CachedMcuSchemes | null {
-  const cacheKey = mcuCacheKeyFor(seed, style, spec);
+  const cacheKey = mcuCacheKeyFor(seed, style, spec, darkContrast, lightContrast);
+  if (cacheKey === MD3_BASELINE_CACHE_KEY) {
+    return MD3_BASELINE_SCHEMES;
+  }
   const mem = mcuSchemeCache.get(cacheKey);
   if (mem) {
     if (persistCache) writeCachedMcuSchemes(cacheKey, mem);
@@ -678,8 +949,8 @@ function resolveMcuSchemesSync(
   }
   if (!mcuModule) return null;
   const computed: CachedMcuSchemes = {
-    dark: buildMcuSemanticScheme(mcuModule, seed, true, style, spec),
-    light: buildMcuSemanticScheme(mcuModule, seed, false, style, spec),
+    dark: buildMcuSemanticScheme(mcuModule, seed, true, style, spec, darkContrast),
+    light: buildMcuSemanticScheme(mcuModule, seed, false, style, spec, lightContrast),
   };
   cacheMcuSchemesInMemory(cacheKey, computed);
   if (persistCache) writeCachedMcuSchemes(cacheKey, computed);
@@ -687,7 +958,7 @@ function resolveMcuSchemesSync(
 }
 
 function loadMcuModule(): Promise<McuModule | null> {
-  if (isTv) return Promise.resolve(null);
+  if (isTv || !isAndroidMd3Enabled()) return Promise.resolve(null);
   if (mcuModule) return Promise.resolve(mcuModule);
   if (!mcuLoadPromise) {
     mcuLoadPromise = import("@material/material-color-utilities")
@@ -704,9 +975,9 @@ function loadMcuModule(): Promise<McuModule | null> {
 }
 
 function scheduleMcuHydration(): void {
-  if (isTv) return;
+  if (isTv || !isAndroidMd3Enabled()) return;
   void loadMcuModule().then((mod) => {
-    if (!mod || !currentEnabled || !currentPalette || isTvEdition()) return;
+    if (!mod || !isAndroidMd3Enabled() || !currentEnabled || !currentPalette) return;
     applyDynamicColor(currentDomTheme());
   });
 }
@@ -727,18 +998,31 @@ export function computeDynamicColorTokens(
   const style = normalizeDynamicColorStyle(options?.style ?? DEFAULT_DYNAMIC_COLOR_STYLE);
   const spec = normalizeDynamicColorSpec(options?.spec ?? DEFAULT_DYNAMIC_COLOR_SPEC);
   const seed = extractSeedRgb(palette);
-  const mcuSchemes = seed ? resolveMcuSchemesSync(seed, style, spec, false) : null;
-  return computeDynamicColorTokensWithSchemes(palette, theme, mcuSchemes);
+  const darkContrast = inferNativeContrastLevel(palette.schemeDark ?? palette.schemeLight);
+  const lightContrast = inferNativeContrastLevel(palette.schemeLight ?? palette.schemeDark);
+  const mcuSchemes = seed
+    ? resolveMcuSchemesSync(seed, style, spec, darkContrast, lightContrast, false)
+    : null;
+  return computeDynamicColorTokensWithSchemes(palette, theme, style, spec, mcuSchemes);
 }
 
 function computeDynamicColorTokensWithSchemes(
   palette: DynamicColorPalette,
   theme: DynamicColorTheme,
+  style: DynamicColorStyle,
+  spec: DynamicColorSpec,
   mcuSchemes: CachedMcuSchemes | null,
 ): { vars: Record<DynamicColorProp, string>; themeColor: string } {
   const { accent1, accent2, accent3, neutral1, neutral2 } = palette;
-  const schemeDark = mcuSchemes ? mcuSchemes.dark : palette.schemeDark;
-  const schemeLight = mcuSchemes ? mcuSchemes.light : palette.schemeLight;
+  const useNativeScheme = style === DEFAULT_DYNAMIC_COLOR_STYLE && spec === DEFAULT_DYNAMIC_COLOR_SPEC;
+  const mcuDark = mcuSchemes?.dark;
+  const mcuLight = mcuSchemes?.light;
+  const schemeDark = useNativeScheme && palette.schemeDark
+    ? mergeNativeSemanticScheme(mcuDark, palette.schemeDark)
+    : (mcuDark ?? palette.schemeDark);
+  const schemeLight = useNativeScheme && palette.schemeLight
+    ? mergeNativeSemanticScheme(mcuLight, palette.schemeLight)
+    : (mcuLight ?? palette.schemeLight);
 
   const a1_10 = pickTone(accent1, "10", [247, 250, 255]);
   const a1_50 = pickTone(accent1, "50", [235, 243, 255]);
@@ -783,7 +1067,7 @@ function computeDynamicColorTokensWithSchemes(
   const n2_800 = pickTone(neutral2, "800", n1_800);
 
   // Always-dark M3 Monet tokens (prefer API 34+ schemeDark) shared by dark mode and dark video/camera/seated surfaces.
-  const darkCanvas = pickScheme(
+  const darkSurfaceLowest = pickScheme(
     schemeDark,
     "surfaceContainerLowest",
     mixRgb(mixRgb(n1_1000, n1_900, 0.56), a1_900, 0.08),
@@ -805,14 +1089,15 @@ function computeDynamicColorTokensWithSchemes(
     "surfaceContainerHighest",
     mixRgb(mixRgb(n1_800, n1_700, 0.58), a2_700, 0.12),
   );
-  const darkSurfaceDim = pickScheme(schemeDark, "surfaceDim", mixRgb(darkCanvas, darkBg, 0.5));
+  const darkSurfaceDim = pickScheme(schemeDark, "surfaceDim", mixRgb(darkSurfaceLowest, darkBg, 0.5));
   const darkSurfaceBright = pickScheme(schemeDark, "surfaceBright", mixRgb(darkS4, n1_700, 0.25));
-  const darkSurfaces: readonly Rgb[] = [darkBg, darkS1, darkS2, darkS3];
+  const darkSurfaceVariant = pickScheme(schemeDark, "surfaceVariant", darkS4);
+  const darkSurfaces: readonly Rgb[] = [darkBg, darkS1, darkS2, darkS3, darkS4];
   const darkOn = ensureContrastMultiple(pickScheme(schemeDark, "onSurface", n1_50), darkSurfaces, 10.0, true);
   const darkMut = ensureContrastMultiple(pickScheme(schemeDark, "onSurfaceVariant", n2_200), darkSurfaces, 5.2, true);
   const darkOutline = ensureContrastMultiple(
     pickScheme(schemeDark, "outline", n2_500),
-    [darkBg, darkS1, darkS4],
+    darkSurfaces,
     3.1,
     true,
   );
@@ -913,8 +1198,67 @@ function computeDynamicColorTokensWithSchemes(
   const darkLike = harmonizeRoseLike(ROSE_LIKE_DARK_SEED, darkPrimary, darkSurfaces, true);
   const darkEdge = rgba(darkOutlineVariant, 0.56);
 
+  const primaryFixed = pickScheme(schemeDark, "primaryFixed", pickScheme(schemeLight, "primaryFixed", a1_100));
+  const primaryFixedDim = pickScheme(schemeDark, "primaryFixedDim", pickScheme(schemeLight, "primaryFixedDim", a1_200));
+  const onPrimaryFixed = ensureContrast(
+    pickScheme(schemeDark, "onPrimaryFixed", pickScheme(schemeLight, "onPrimaryFixed", a1_900)),
+    primaryFixed,
+    7.0,
+    relativeLuminance(primaryFixed) < 0.18,
+  );
+  const onPrimaryFixedVariant = ensureContrast(
+    pickScheme(schemeDark, "onPrimaryFixedVariant", pickScheme(schemeLight, "onPrimaryFixedVariant", a1_700)),
+    primaryFixed,
+    4.5,
+    relativeLuminance(primaryFixed) < 0.18,
+  );
+  const secondaryFixed = pickScheme(schemeDark, "secondaryFixed", pickScheme(schemeLight, "secondaryFixed", a2_100));
+  const secondaryFixedDim = pickScheme(schemeDark, "secondaryFixedDim", pickScheme(schemeLight, "secondaryFixedDim", a2_200));
+  const onSecondaryFixed = ensureContrast(
+    pickScheme(schemeDark, "onSecondaryFixed", pickScheme(schemeLight, "onSecondaryFixed", a2_900)),
+    secondaryFixed,
+    7.0,
+    relativeLuminance(secondaryFixed) < 0.18,
+  );
+  const onSecondaryFixedVariant = ensureContrast(
+    pickScheme(schemeDark, "onSecondaryFixedVariant", pickScheme(schemeLight, "onSecondaryFixedVariant", a2_700)),
+    secondaryFixed,
+    4.5,
+    relativeLuminance(secondaryFixed) < 0.18,
+  );
+  const tertiaryFixed = pickScheme(schemeDark, "tertiaryFixed", pickScheme(schemeLight, "tertiaryFixed", a3_100));
+  const tertiaryFixedDim = pickScheme(schemeDark, "tertiaryFixedDim", pickScheme(schemeLight, "tertiaryFixedDim", a3_200));
+  const onTertiaryFixed = ensureContrast(
+    pickScheme(schemeDark, "onTertiaryFixed", pickScheme(schemeLight, "onTertiaryFixed", a3_900)),
+    tertiaryFixed,
+    7.0,
+    relativeLuminance(tertiaryFixed) < 0.18,
+  );
+  const onTertiaryFixedVariant = ensureContrast(
+    pickScheme(schemeDark, "onTertiaryFixedVariant", pickScheme(schemeLight, "onTertiaryFixedVariant", a3_700)),
+    tertiaryFixed,
+    4.5,
+    relativeLuminance(tertiaryFixed) < 0.18,
+  );
+  const fixedSysColorVars = {
+    "--md-sys-color-primary-fixed": toHex(primaryFixed),
+    "--md-sys-color-primary-fixed-dim": toHex(primaryFixedDim),
+    "--md-sys-color-on-primary-fixed": toHex(onPrimaryFixed),
+    "--md-sys-color-on-primary-fixed-variant": toHex(onPrimaryFixedVariant),
+    "--md-sys-color-secondary-fixed": toHex(secondaryFixed),
+    "--md-sys-color-secondary-fixed-dim": toHex(secondaryFixedDim),
+    "--md-sys-color-on-secondary-fixed": toHex(onSecondaryFixed),
+    "--md-sys-color-on-secondary-fixed-variant": toHex(onSecondaryFixedVariant),
+    "--md-sys-color-tertiary-fixed": toHex(tertiaryFixed),
+    "--md-sys-color-tertiary-fixed-dim": toHex(tertiaryFixedDim),
+    "--md-sys-color-on-tertiary-fixed": toHex(onTertiaryFixed),
+    "--md-sys-color-on-tertiary-fixed-variant": toHex(onTertiaryFixedVariant),
+    "--md-sys-color-scrim": toHex(pickScheme(schemeDark, "scrim", BLACK)),
+    "--md-sys-color-shadow": toHex(pickScheme(schemeDark, "shadow", BLACK)),
+  };
+
   const videoVars = {
-    "--dyn-video-canvas": toHex(darkCanvas),
+    "--dyn-video-canvas": toHex(darkSurfaceLowest),
     "--dyn-video-bg": toHex(darkBg),
     "--dyn-video-s1": toHex(darkS1),
     "--dyn-video-s2": toHex(darkS2),
@@ -938,8 +1282,12 @@ function computeDynamicColorTokensWithSchemes(
     "--dyn-video-nav-drop-border": rgba(darkPrimary, 0.38),
     "--dyn-video-nav-item": rgba(darkOn, 0.74),
     "--dyn-video-nav-item-active": toHex(darkOnPc),
+    "--dyn-video-nav-on": toHex(darkOn),
+    "--dyn-video-nav-mut": toHex(darkMut),
     "--dyn-video-nav-glow": rgba(darkPrimary, 0.26),
     "--dyn-video-accent": toHex(darkPrimary),
+    "--dyn-video-accent-container": toHex(darkSec),
+    "--dyn-video-on-accent-container": toHex(darkOnSec),
     "--dyn-video-accent-soft": rgba(darkPrimary, 0.86),
     "--dyn-video-accent-glow": rgba(darkPrimary, 0.50),
     "--dyn-video-accent-ring": rgba(darkPrimary, 0.28),
@@ -949,7 +1297,43 @@ function computeDynamicColorTokensWithSchemes(
 
   if (theme === "dark") {
     const vars: Record<DynamicColorProp, string> = {
-      "--p-canvas": toHex(darkCanvas),
+      "--md-sys-color-primary": toHex(darkPrimary),
+      "--md-sys-color-on-primary": toHex(darkOnPrimary),
+      "--md-sys-color-primary-container": toHex(darkPc),
+      "--md-sys-color-on-primary-container": toHex(darkOnPc),
+      "--md-sys-color-secondary": toHex(darkSecondary),
+      "--md-sys-color-on-secondary": toHex(darkOnSecondary),
+      "--md-sys-color-secondary-container": toHex(darkSec),
+      "--md-sys-color-on-secondary-container": toHex(darkOnSec),
+      "--md-sys-color-tertiary": toHex(darkTertiary),
+      "--md-sys-color-on-tertiary": toHex(darkOnTertiary),
+      "--md-sys-color-tertiary-container": toHex(darkTc),
+      "--md-sys-color-on-tertiary-container": toHex(darkOnTc),
+      "--md-sys-color-error": toHex(darkDanger),
+      "--md-sys-color-on-error": toHex(darkOnDanger),
+      "--md-sys-color-error-container": toHex(darkDangerC),
+      "--md-sys-color-on-error-container": toHex(darkOnDangerC),
+      "--md-sys-color-background": toHex(darkBg),
+      "--md-sys-color-on-background": toHex(darkOn),
+      "--md-sys-color-surface": toHex(darkBg),
+      "--md-sys-color-on-surface": toHex(darkOn),
+      "--md-sys-color-surface-variant": toHex(darkSurfaceVariant),
+      "--md-sys-color-on-surface-variant": toHex(darkMut),
+      "--md-sys-color-surface-dim": toHex(darkSurfaceDim),
+      "--md-sys-color-surface-bright": toHex(darkSurfaceBright),
+      "--md-sys-color-surface-container-lowest": toHex(darkSurfaceLowest),
+      "--md-sys-color-surface-container-low": toHex(darkS1),
+      "--md-sys-color-surface-container": toHex(darkS2),
+      "--md-sys-color-surface-container-high": toHex(darkS3),
+      "--md-sys-color-surface-container-highest": toHex(darkS4),
+      "--md-sys-color-surface-tint": toHex(darkPrimary),
+      "--md-sys-color-outline": toHex(darkOutline),
+      "--md-sys-color-outline-variant": toHex(darkOutlineVariant),
+      "--md-sys-color-inverse-surface": toHex(darkInvSurface),
+      "--md-sys-color-inverse-on-surface": toHex(darkInvOnSurface),
+      "--md-sys-color-inverse-primary": toHex(darkInvPrimary),
+      ...fixedSysColorVars,
+      "--p-canvas": toHex(darkBg),
       "--p-bg": toHex(darkBg),
       "--p-s1": toHex(darkS1),
       "--p-s2": toHex(darkS2),
@@ -987,10 +1371,10 @@ function computeDynamicColorTokensWithSchemes(
       "--p-hover": rgba(darkOn, 0.08),
       "--p-tint": rgba(darkAccent, 0.18),
       "--md3-state-hover": rgba(darkOn, 0.08),
-      "--md3-state-pressed": rgba(darkOn, 0.12),
+      "--md3-state-pressed": rgba(darkOn, 0.10),
       "--md3-state-primary-hover": rgba(darkPrimary, 0.08),
-      "--md3-state-primary-pressed": rgba(darkPrimary, 0.12),
-      "--md3-state-on-primary-pressed": rgba(darkOnPrimary, 0.12),
+      "--md3-state-primary-pressed": rgba(darkPrimary, 0.10),
+      "--md3-state-on-primary-pressed": rgba(darkOnPrimary, 0.10),
       ...MD3_MOTION_VARS,
       ...MD3_DARK_ELEVATION_VARS,
       "--ios-edge": darkEdge,
@@ -1016,23 +1400,22 @@ function computeDynamicColorTokensWithSchemes(
     return { vars, themeColor: toHex(darkBg) };
   }
 
-  // Light M3 surface hierarchy: lifted card (s1 = surfaceContainerLowest) over page (bg = surfaceContainerLow),
-  // with recessed inner containers (s2 = surfaceContainer), chips/inputs (s3 = surfaceContainerHigh), and tracks (s4).
+  // Light MD3 tonal surface hierarchy: page canvas/bg = surface, s1..s4 = surfaceContainerLow..Highest.
+  const lightSurfaceLowest = pickScheme(schemeLight, "surfaceContainerLowest", WHITE);
   const lightBg = pickScheme(
     schemeLight,
-    "surfaceContainerLow",
-    mixRgb(mixRgb(n1_50, n2_50, 0.48), a1_50, 0.08),
+    "surface",
+    mixRgb(mixRgb(n1_10, n1_50, 0.24), a1_10, 0.06),
   );
-  const lightS1 = pickScheme(schemeLight, "surfaceContainerLowest", mixRgb(n1_10, a1_10, 0.16));
+  const lightS1 = pickScheme(
+    schemeLight,
+    "surfaceContainerLow",
+    mixRgb(mixRgb(n1_50, n2_50, 0.42), a1_50, 0.06),
+  );
   const lightS2 = pickScheme(
     schemeLight,
     "surfaceContainer",
-    mixRgb(mixRgb(n1_50, n1_10, 0.45), a1_50, 0.08),
-  );
-  const lightCanvas = pickScheme(
-    schemeLight,
-    "surfaceContainer",
-    mixRgb(mixRgb(n1_100, n1_50, 0.42), a1_100, 0.08),
+    mixRgb(mixRgb(n1_50, n1_100, 0.48), a1_50, 0.08),
   );
   const lightS3 = pickScheme(
     schemeLight,
@@ -1042,13 +1425,14 @@ function computeDynamicColorTokensWithSchemes(
   const lightS4 = pickScheme(schemeLight, "surfaceContainerHighest", mixRgb(n2_200, n1_200, 0.50));
   const lightSurfaceDim = pickScheme(schemeLight, "surfaceDim", mixRgb(lightS4, n1_200, 0.25));
   const lightSurfaceBright = pickScheme(schemeLight, "surfaceBright", mixRgb(n1_10, WHITE, 0.4));
+  const lightSurfaceVariant = pickScheme(schemeLight, "surfaceVariant", lightS4);
 
-  const lightSurfaces: readonly Rgb[] = [lightBg, lightS1, lightS2, lightS3];
+  const lightSurfaces: readonly Rgb[] = [lightBg, lightS1, lightS2, lightS3, lightS4];
   const lightOn = ensureContrastMultiple(pickScheme(schemeLight, "onSurface", n1_900), lightSurfaces, 10.0, false);
   const lightMut = ensureContrastMultiple(pickScheme(schemeLight, "onSurfaceVariant", n2_700), lightSurfaces, 5.2, false);
   const lightOutline = ensureContrastMultiple(
     pickScheme(schemeLight, "outline", n2_600),
-    [lightBg, lightS1, lightS4],
+    lightSurfaces,
     3.1,
     false,
   );
@@ -1060,7 +1444,7 @@ function computeDynamicColorTokensWithSchemes(
 
   const lightPrimary = ensureContrastMultiple(
     pickScheme(schemeLight, "primary", a1_600),
-    [lightBg, lightS1, WHITE],
+    [...lightSurfaces, WHITE],
     4.8,
     false,
   );
@@ -1162,7 +1546,43 @@ function computeDynamicColorTokensWithSchemes(
   const lightEdge = rgba(lightOutlineVariant, 0.72);
 
   const vars: Record<DynamicColorProp, string> = {
-    "--p-canvas": toHex(lightCanvas),
+    "--md-sys-color-primary": toHex(lightPrimary),
+    "--md-sys-color-on-primary": toHex(lightOnPrimary),
+    "--md-sys-color-primary-container": toHex(lightPc),
+    "--md-sys-color-on-primary-container": toHex(lightOnPc),
+    "--md-sys-color-secondary": toHex(lightSecondary),
+    "--md-sys-color-on-secondary": toHex(lightOnSecondary),
+    "--md-sys-color-secondary-container": toHex(lightSec),
+    "--md-sys-color-on-secondary-container": toHex(lightOnSec),
+    "--md-sys-color-tertiary": toHex(lightTertiary),
+    "--md-sys-color-on-tertiary": toHex(lightOnTertiary),
+    "--md-sys-color-tertiary-container": toHex(lightTc),
+    "--md-sys-color-on-tertiary-container": toHex(lightOnTc),
+    "--md-sys-color-error": toHex(lightDanger),
+    "--md-sys-color-on-error": toHex(lightOnDanger),
+    "--md-sys-color-error-container": toHex(lightDangerC),
+    "--md-sys-color-on-error-container": toHex(lightOnDangerC),
+    "--md-sys-color-background": toHex(lightBg),
+    "--md-sys-color-on-background": toHex(lightOn),
+    "--md-sys-color-surface": toHex(lightBg),
+    "--md-sys-color-on-surface": toHex(lightOn),
+    "--md-sys-color-surface-variant": toHex(lightSurfaceVariant),
+    "--md-sys-color-on-surface-variant": toHex(lightMut),
+    "--md-sys-color-surface-dim": toHex(lightSurfaceDim),
+    "--md-sys-color-surface-bright": toHex(lightSurfaceBright),
+    "--md-sys-color-surface-container-lowest": toHex(lightSurfaceLowest),
+    "--md-sys-color-surface-container-low": toHex(lightS1),
+    "--md-sys-color-surface-container": toHex(lightS2),
+    "--md-sys-color-surface-container-high": toHex(lightS3),
+    "--md-sys-color-surface-container-highest": toHex(lightS4),
+    "--md-sys-color-surface-tint": toHex(lightPrimary),
+    "--md-sys-color-outline": toHex(lightOutline),
+    "--md-sys-color-outline-variant": toHex(lightOutlineVariant),
+    "--md-sys-color-inverse-surface": toHex(lightInvSurface),
+    "--md-sys-color-inverse-on-surface": toHex(lightInvOnSurface),
+    "--md-sys-color-inverse-primary": toHex(lightInvPrimary),
+    ...fixedSysColorVars,
+    "--p-canvas": toHex(lightBg),
     "--p-bg": toHex(lightBg),
     "--p-s1": toHex(lightS1),
     "--p-s2": toHex(lightS2),
@@ -1200,10 +1620,10 @@ function computeDynamicColorTokensWithSchemes(
     "--p-hover": rgba(lightOn, 0.06),
     "--p-tint": rgba(lightAccent, 0.15),
     "--md3-state-hover": rgba(lightOn, 0.08),
-    "--md3-state-pressed": rgba(lightOn, 0.12),
+    "--md3-state-pressed": rgba(lightOn, 0.10),
     "--md3-state-primary-hover": rgba(lightPrimary, 0.08),
-    "--md3-state-primary-pressed": rgba(lightPrimary, 0.12),
-    "--md3-state-on-primary-pressed": rgba(lightOnPrimary, 0.12),
+    "--md3-state-primary-pressed": rgba(lightPrimary, 0.10),
+    "--md3-state-on-primary-pressed": rgba(lightOnPrimary, 0.10),
     ...MD3_MOTION_VARS,
     ...MD3_LIGHT_ELEVATION_VARS,
     "--ios-edge": lightEdge,
@@ -1230,7 +1650,7 @@ function computeDynamicColorTokensWithSchemes(
 }
 
 function updateSnapshotAndNotify(): void {
-  const nextSupported = Boolean(currentPalette?.supported) && !isTvEdition();
+  const nextSupported = isAndroidMd3Enabled() && Boolean(currentPalette?.supported);
   if (
     snapshot.supported === nextSupported
     && snapshot.enabled === currentEnabled
@@ -1257,7 +1677,7 @@ function currentDomTheme(): DynamicColorTheme {
 }
 
 function acceptPalettePayload(raw: unknown): boolean {
-  if (isTvEdition()) return false;
+  if (!isAndroidMd3Enabled()) return false;
   const parsed = parsePalette(raw);
   const sig = parsed ? JSON.stringify(parsed) : "";
   if (sig === currentPaletteSignature) return false;
@@ -1269,7 +1689,7 @@ function acceptPalettePayload(raw: unknown): boolean {
 }
 
 function pullPaletteFromNative(): void {
-  if (typeof window === "undefined" || isTvEdition()) return;
+  if (typeof window === "undefined" || !isAndroidMd3Enabled()) return;
   const win = window as DynamicColorWindow;
   if (win.__HG_DYNAMIC_COLOR__ !== undefined) {
     acceptPalettePayload(win.__HG_DYNAMIC_COLOR__);
@@ -1286,10 +1706,16 @@ function pullPaletteFromNative(): void {
 
 export function resolveThemeColorMeta(theme: DynamicColorTheme): string {
   if (isTv) return theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
-  if (!isTvEdition() && currentEnabled && currentPalette) {
-    return computeDynamicColorTokens(currentPalette, theme, {
-      style: currentStyle,
-      spec: currentSpec,
+  if (isAndroidMd3Enabled()) {
+    if (currentEnabled && currentPalette) {
+      return computeDynamicColorTokens(currentPalette, theme, {
+        style: currentStyle,
+        spec: currentSpec,
+      }).themeColor;
+    }
+    return computeDynamicColorTokens(MD3_BASELINE_PALETTE, theme, {
+      style: DEFAULT_DYNAMIC_COLOR_STYLE,
+      spec: DEFAULT_DYNAMIC_COLOR_SPEC,
     }).themeColor;
   }
   return theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
@@ -1297,20 +1723,41 @@ export function resolveThemeColorMeta(theme: DynamicColorTheme): string {
 
 export function applyDynamicColor(theme: DynamicColorTheme): void {
   lastResolvedTheme = theme;
-  if (typeof document === "undefined" || isTvEdition()) return;
+  if (typeof document === "undefined" || isTv) return;
   const root = document.documentElement;
-  const active = currentEnabled && currentPalette !== null;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
 
-  if (active && currentPalette) {
-    const seed = extractSeedRgb(currentPalette);
-    const mcuSchemes = seed ? resolveMcuSchemesSync(seed, currentStyle, currentSpec, true) : null;
+  if (isAndroidMd3Enabled()) {
+    const useWallpaper = currentEnabled && currentPalette !== null;
+    const activePalette = useWallpaper && currentPalette ? currentPalette : MD3_BASELINE_PALETTE;
+    const activeStyle = useWallpaper ? currentStyle : DEFAULT_DYNAMIC_COLOR_STYLE;
+    const activeSpec = useWallpaper ? currentSpec : DEFAULT_DYNAMIC_COLOR_SPEC;
+    const mode: "wallpaper" | "baseline" = useWallpaper ? "wallpaper" : "baseline";
+    const seed = extractSeedRgb(activePalette);
+    const darkContrast = inferNativeContrastLevel(activePalette.schemeDark ?? activePalette.schemeLight);
+    const lightContrast = inferNativeContrastLevel(activePalette.schemeLight ?? activePalette.schemeDark);
+    const mcuSchemes = seed
+      ? resolveMcuSchemesSync(seed, activeStyle, activeSpec, darkContrast, lightContrast, useWallpaper)
+      : null;
     const modeTag = mcuSchemes ? "mcu" : "fallback";
-    const sig = `${theme}:${currentStyle}:${currentSpec}:${modeTag}:${currentPaletteSignature}`;
-    const needUpdate = !root.classList.contains("theme-dynamic") || lastAppliedSignature !== sig;
+    const sig = useWallpaper
+      ? `wallpaper:${theme}:${activeStyle}:${activeSpec}:${modeTag}:${currentPaletteSignature}`
+      : `baseline:${theme}:${activeStyle}:${activeSpec}:${modeTag}:${MD3_BASELINE_SEED_HEX}`;
+    const needUpdate =
+      !root.classList.contains("theme-md3")
+      || !root.classList.contains("theme-dynamic")
+      || root.dataset.md3Color !== mode
+      || lastAppliedSignature !== sig;
     if (needUpdate) {
-      const { vars, themeColor } = computeDynamicColorTokensWithSchemes(currentPalette, theme, mcuSchemes);
-      root.classList.add("theme-dynamic");
+      const { vars, themeColor } = computeDynamicColorTokensWithSchemes(
+        activePalette,
+        theme,
+        activeStyle,
+        activeSpec,
+        mcuSchemes,
+      );
+      root.classList.add("theme-md3", "theme-dynamic");
+      root.dataset.md3Color = mode;
       for (const prop of DYNAMIC_COLOR_PROPS) {
         root.style.setProperty(prop, vars[prop]);
       }
@@ -1321,14 +1768,20 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
     } else if (meta && !root.hasAttribute("data-hg-launching")) {
       meta.content = root.style.getPropertyValue("--p-bg") || resolveThemeColorMeta(theme);
     }
-    if (seed && !mcuSchemes) {
+    if (useWallpaper && seed && !mcuSchemes) {
       scheduleMcuHydration();
     }
     return;
   }
 
-  if (root.classList.contains("theme-dynamic") || lastAppliedSignature !== "") {
-    root.classList.remove("theme-dynamic");
+  if (
+    root.classList.contains("theme-md3")
+    || root.classList.contains("theme-dynamic")
+    || root.dataset.md3Color !== undefined
+    || lastAppliedSignature !== ""
+  ) {
+    root.classList.remove("theme-md3", "theme-dynamic");
+    delete root.dataset.md3Color;
     for (const prop of DYNAMIC_COLOR_PROPS) {
       root.style.removeProperty(prop);
     }
@@ -1340,7 +1793,7 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
 }
 
 export function initDynamicColor(): void {
-  if (initialized || typeof window === "undefined" || isTvEdition()) return;
+  if (initialized || typeof window === "undefined" || !isAndroidMd3Enabled()) return;
   initialized = true;
   pullPaletteFromNative();
   applyDynamicColor(currentDomTheme());

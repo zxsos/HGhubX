@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "./ios/controls";
-import { IBack, IChevR } from "./icons";
+import { IChevL, IChevR } from "./icons";
 import { tr } from "../i18n";
 
 /* Track mounted shelves so a single non-passive wheel listener is bound ONLY while Shift is held,
@@ -181,7 +181,7 @@ export function HorizontalShelf({
         tabIndex={fade.left ? 0 : -1}
         className={`ios-icon-button ios-shelf-arrow is-prev ${fade.left ? "is-visible" : ""}`}
       >
-        <IBack size={16} />
+        <IChevL size={16} />
       </Button>
       <Button
         type="button"

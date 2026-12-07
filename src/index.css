@@ -5,6 +5,9 @@
 @source not "./tv";
 @source "../index.html";
 @import "./styles/ios.css";
+@import "./styles/md3-tokens.css";
+@import "./styles/md3-chrome.css";
+@import "./styles/md3-controls.css";
 @import "./styles/viewport-layout.css";
 
 /* ===================================================================
