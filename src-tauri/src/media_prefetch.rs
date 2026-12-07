@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
+use tokio::task::AbortHandle;
 
 const MAX_TRACKED_PLAYLISTS: usize = 16;
 pub(crate) const MAX_SEGMENTS_PER_PLAYLIST: usize = 2048;
@@ -121,7 +122,38 @@ impl PlaylistIndex {
     }
 }
 
+struct InFlightEntry {
+    id: u64,
+    group_id: u64,
+    playlist_epoch: Option<Arc<AtomicU64>>,
+    expected_epoch: Arc<AtomicU64>,
+    abort: AbortHandle,
+}
+
+#[derive(Default)]
+struct InFlightTasks {
+    next_id: u64,
+    by_url: HashMap<String, InFlightEntry>,
+}
+
+struct InFlightGuard {
+    url: String,
+    id: u64,
+    done: Arc<AtomicBool>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if g.by_url.get(&self.url).is_some_and(|e| e.id == self.id) {
+            g.by_url.remove(&self.url);
+        }
+    }
+}
+
 static INDEX: Lazy<Mutex<PlaylistIndex>> = Lazy::new(|| Mutex::new(PlaylistIndex::default()));
+static IN_FLIGHT: Lazy<Mutex<InFlightTasks>> = Lazy::new(|| Mutex::new(InFlightTasks::default()));
 static CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_GROUP: AtomicU64 = AtomicU64::new(0);
 static HAS_OVERSIZED_PLAYLIST: AtomicBool = AtomicBool::new(false);
@@ -257,6 +289,73 @@ fn parse_playlist(base_url: &str, text: &str) -> ParsedPlaylist {
     }
 }
 
+/// Abort every in-flight prefetch task belonging to a different stream group.
+fn abort_other_groups(active_group_id: u64) {
+    let mut to_abort = Vec::new();
+    {
+        let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::take(&mut g.by_url);
+        for (url, entry) in old {
+            if entry.abort.is_finished() {
+                continue;
+            }
+            if entry.group_id == active_group_id {
+                g.by_url.insert(url, entry);
+            } else {
+                to_abort.push(entry.abort);
+            }
+        }
+    }
+    for handle in to_abort {
+        handle.abort();
+    }
+}
+
+/// Abort out-of-window in-flight tasks belonging strictly to `playlist_epoch` (preserving
+/// sibling tracks and group init/key tasks) and bump surviving overlapping tasks' expected epoch.
+fn abort_playlist_except(playlist_epoch: &Arc<AtomicU64>, keep_urls: &[&str], new_epoch: u64) {
+    let mut to_abort = Vec::new();
+    {
+        let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::take(&mut g.by_url);
+        for (url, entry) in old {
+            if entry.abort.is_finished() {
+                continue;
+            }
+            let same_playlist = entry
+                .playlist_epoch
+                .as_ref()
+                .is_some_and(|ep| Arc::ptr_eq(ep, playlist_epoch));
+            if !same_playlist {
+                g.by_url.insert(url, entry);
+            } else if keep_urls.contains(&url.as_str()) {
+                entry.expected_epoch.store(new_epoch, Ordering::Release);
+                g.by_url.insert(url, entry);
+            } else {
+                to_abort.push(entry.abort);
+            }
+        }
+    }
+    for handle in to_abort {
+        handle.abort();
+    }
+}
+
+/// Abort all in-flight background prefetch tasks across every group (used on cache clear).
+fn abort_all_in_flight() {
+    let to_abort: Vec<AbortHandle> = {
+        let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut g.by_url)
+            .into_values()
+            .filter(|e| !e.abort.is_finished())
+            .map(|e| e.abort)
+            .collect()
+    };
+    for handle in to_abort {
+        handle.abort();
+    }
+}
+
 fn schedule_urls(
     urls: Vec<String>,
     clear_epoch: u64,
@@ -275,9 +374,39 @@ fn schedule_urls(
         if crate::media::is_cached_segment(&url) || is_url_uncacheable(&url, limit) {
             continue;
         }
+        let task_id = {
+            let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            let already_active = g.by_url.get(&url).is_some_and(|e| {
+                !e.abort.is_finished()
+                    && e.group_id == group_id
+                    && match (&e.playlist_epoch, &playlist_guard) {
+                        (Some(existing), Some((target, _))) => Arc::ptr_eq(existing, target),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            });
+            if already_active {
+                continue;
+            }
+            g.next_id = g.next_id.wrapping_add(1);
+            g.next_id
+        };
         let sem = Arc::clone(&SEM);
-        let guard = playlist_guard.as_ref().map(|(ep, val)| (Arc::clone(ep), *val));
-        handle.spawn(async move {
+        let task_url = url.clone();
+        let playlist_epoch = playlist_guard.as_ref().map(|(ep, _)| Arc::clone(ep));
+        let playlist_epoch_run = playlist_epoch.as_ref().map(Arc::clone);
+        let expected_epoch = Arc::new(AtomicU64::new(
+            playlist_guard.as_ref().map_or(0, |(_, val)| *val),
+        ));
+        let expected_epoch_run = Arc::clone(&expected_epoch);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_run = Arc::clone(&done);
+        let join = handle.spawn(async move {
+            let _guard = InFlightGuard {
+                url: task_url.clone(),
+                id: task_id,
+                done: done_run,
+            };
             let Ok(_permit) = sem.acquire_owned().await else {
                 return;
             };
@@ -287,17 +416,49 @@ fn schedule_urls(
             {
                 return;
             }
-            if let Some((ref ep, expected)) = guard {
-                if ep.load(Ordering::Acquire) != expected {
+            if let Some(ref ep) = playlist_epoch_run {
+                if ep.load(Ordering::Acquire) != expected_epoch_run.load(Ordering::Acquire) {
                     return;
                 }
             }
             let cur_limit = crate::cache::max_segment_item_bytes();
-            if cur_limit == 0 || is_url_uncacheable(&url, cur_limit) || crate::media::is_cached_segment(&url) {
+            if cur_limit == 0
+                || is_url_uncacheable(&task_url, cur_limit)
+                || crate::media::is_cached_segment(&task_url)
+            {
                 return;
             }
-            let _ = crate::media::load_segment_raw(&url).await;
+            let _ = crate::media::load_segment_raw(&task_url).await;
         });
+        let abort = join.abort_handle();
+        let mut stale_to_abort: Option<AbortHandle> = None;
+        {
+            let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            let superseded = CLEAR_EPOCH.load(Ordering::Acquire) != clear_epoch
+                || ACTIVE_GROUP.load(Ordering::Acquire) != group_id
+                || playlist_epoch.as_ref().is_some_and(|ep| {
+                    ep.load(Ordering::Acquire) != expected_epoch.load(Ordering::Acquire)
+                });
+            if done.load(Ordering::Acquire) {
+                // Already finished and cleaned up before registration.
+            } else if superseded {
+                stale_to_abort = Some(abort);
+            } else if let Some(prev) = g.by_url.insert(
+                url,
+                InFlightEntry {
+                    id: task_id,
+                    group_id,
+                    playlist_epoch,
+                    expected_epoch,
+                    abort,
+                },
+            ) {
+                stale_to_abort = Some(prev.abort);
+            }
+        }
+        if let Some(h) = stale_to_abort {
+            h.abort();
+        }
     }
 }
 
@@ -335,6 +496,10 @@ pub(crate) fn on_parsed_playlist(
             }
             if !preheat {
                 ACTIVE_GROUP.store(group_id, Ordering::Release);
+            }
+            drop(idx);
+            if !preheat {
+                abort_other_groups(group_id);
             }
             return;
         }
@@ -428,6 +593,14 @@ pub(crate) fn on_parsed_playlist(
     };
     drop(evicted);
 
+    if !preheat {
+        abort_other_groups(group_id);
+        if let Some((ref ep_arc, ep_val)) = playlist_guard {
+            let keep_refs: Vec<&str> = initial_segs.iter().map(String::as_str).collect();
+            abort_playlist_except(ep_arc, &keep_refs, ep_val);
+        }
+    }
+
     if !init_urls.is_empty() {
         schedule_urls(init_urls, clear_epoch, group_id, None);
     }
@@ -447,36 +620,48 @@ pub(crate) fn on_playlist(base_url: &str, text: &str, preheat: bool) {
 
 /// Promote a previously preheated playlist's stream group on a non-preheat `PL_CACHE` hit.
 pub(crate) fn activate_playlist(url: &str) {
-    let Ok(idx) = INDEX.lock() else {
-        return;
+    let group_id = {
+        let Ok(idx) = INDEX.lock() else {
+            return;
+        };
+        idx.by_playlist_url
+            .get(url)
+            .and_then(|id| idx.playlists.get(id))
+            .map(|e| e.group_id)
+            .or_else(|| idx.variant_groups.get(url).copied())
     };
-    let group_id = idx
-        .by_playlist_url
-        .get(url)
-        .and_then(|id| idx.playlists.get(id))
-        .map(|e| e.group_id)
-        .or_else(|| idx.variant_groups.get(url).copied());
     if let Some(gid) = group_id {
         ACTIVE_GROUP.store(gid, Ordering::Release);
+        abort_other_groups(gid);
     }
 }
 
 /// Record that `url` exceeded `limit` (`max_segment_item_bytes()`) so lookahead
 /// skips it and pauses prefetch for its playlist while `max_segment_item_bytes() <= limit`.
 pub(crate) fn mark_oversized(url: &str, limit: usize) {
-    let mut idx = INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    idx.record_uncacheable(Arc::from(url), limit);
-    if let Some(&(playlist_id, _)) = idx.by_segment.get(url) {
-        if let Some(entry) = idx.playlists.get_mut(&playlist_id) {
-            entry.oversized_at_limit = Some(
-                entry
-                    .oversized_at_limit
-                    .map_or(limit, |prev| prev.max(limit)),
-            );
-            // Cancel still-queued lookahead tasks for this oversized playlist immediately.
-            entry.epoch.fetch_add(1, Ordering::AcqRel);
-            HAS_OVERSIZED_PLAYLIST.store(true, Ordering::Release);
+    let paused_epoch = {
+        let mut idx = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        idx.record_uncacheable(Arc::from(url), limit);
+        if let Some(&(playlist_id, _)) = idx.by_segment.get(url) {
+            if let Some(entry) = idx.playlists.get_mut(&playlist_id) {
+                entry.oversized_at_limit = Some(
+                    entry
+                        .oversized_at_limit
+                        .map_or(limit, |prev| prev.max(limit)),
+                );
+                // Cancel queued and in-flight lookahead tasks for this oversized playlist immediately.
+                entry.epoch.fetch_add(1, Ordering::AcqRel);
+                HAS_OVERSIZED_PLAYLIST.store(true, Ordering::Release);
+                Some(Arc::clone(&entry.epoch))
+            } else {
+                None
+            }
+        } else {
+            None
         }
+    };
+    if let Some(ep_arc) = paused_epoch {
+        abort_playlist_except(&ep_arc, &[], 0);
     }
 }
 
@@ -498,15 +683,16 @@ pub(crate) fn mark_cached(url: &str) {
     }
 }
 
-/// When the player requests segment N, prefetch segments N+1..=N+2 concurrently
-/// using only this playlist's epoch so sibling audio/video tracks are never cancelled.
+/// When the player requests segment N, abort stale out-of-window tasks on this
+/// playlist and prefetch segments N+1..=N+2 concurrently using only this
+/// playlist's epoch so sibling audio/video tracks are never cancelled.
 pub(crate) fn on_segment_access(url: &str) {
     let cur_limit = crate::cache::max_segment_item_bytes();
     if cur_limit == 0 {
         return;
     }
     let clear_epoch = CLEAR_EPOCH.load(Ordering::Acquire);
-    let (group_id, epoch_arc, next_urls) = {
+    let (group_id, epoch_arc, paused, next_urls) = {
         let Ok(idx) = INDEX.lock() else {
             return;
         };
@@ -517,26 +703,35 @@ pub(crate) fn on_segment_access(url: &str) {
             return;
         };
         ACTIVE_GROUP.store(entry.group_id, Ordering::Release);
-        if entry.oversized_at_limit.is_some_and(|lim| cur_limit <= lim) {
-            return;
-        }
-        let next_urls: Vec<String> = entry
-            .segments
-            .get(pos + 1..)
-            .map(|tail| {
-                tail.iter()
-                    .take(LOOKAHEAD_SEGMENTS)
-                    .filter(|s| !idx.is_uncacheable(s.as_ref(), cur_limit))
-                    .map(|s| s.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        (entry.group_id, Arc::clone(&entry.epoch), next_urls)
+        let paused = entry.oversized_at_limit.is_some_and(|lim| cur_limit <= lim);
+        let next_urls: Vec<String> = if paused {
+            Vec::new()
+        } else {
+            entry
+                .segments
+                .get(pos + 1..)
+                .map(|tail| {
+                    tail.iter()
+                        .take(LOOKAHEAD_SEGMENTS)
+                        .filter(|s| !idx.is_uncacheable(s.as_ref(), cur_limit))
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        (entry.group_id, Arc::clone(&entry.epoch), paused, next_urls)
     };
-    if next_urls.is_empty() {
+    abort_other_groups(group_id);
+    if paused {
         return;
     }
     let ep = epoch_arc.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let mut keep_refs: Vec<&str> = next_urls.iter().map(String::as_str).collect();
+    keep_refs.push(url);
+    abort_playlist_except(&epoch_arc, &keep_refs, ep);
+    if next_urls.is_empty() {
+        return;
+    }
     schedule_urls(next_urls, clear_epoch, group_id, Some((epoch_arc, ep)));
 }
 
@@ -549,11 +744,12 @@ pub(crate) fn is_tracked_segment(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Discard tracked playlists and cancel queued background prefetches on cache clear.
+/// Discard tracked playlists and abort all in-flight background prefetches on cache clear.
 pub(crate) fn clear() {
     CLEAR_EPOCH.fetch_add(1, Ordering::AcqRel);
     ACTIVE_GROUP.store(0, Ordering::Release);
     HAS_OVERSIZED_PLAYLIST.store(false, Ordering::Release);
+    abort_all_in_flight();
     let dropped = INDEX
         .lock()
         .ok()

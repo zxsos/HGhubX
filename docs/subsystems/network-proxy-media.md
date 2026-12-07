@@ -35,7 +35,7 @@
   `bind()`、`set()`、`normalize_proxy()`、`write_atomic()`；系统探测在
   [`src-tauri/src/net/proxy_env.rs`](../../src-tauri/src/net/proxy_env.rs) 的
   `proxy_override()`、`system_explicit_proxy()`、`gnome_proxy()`（委托 `net_pool.rs` 单飞 SWR
-  `gsettings list-recursively org.gnome.system.proxy`，非 GNOME 缺失 `gsettings` 时永久缓存 `NotFound`）、
+  `gsettings list-recursively org.gnome.system.proxy`，`XDG_CURRENT_DESKTOP`/`DESKTOP_SESSION` 明确为非 GNOME/GTK 桌面时直接跳过，缺失 `gsettings` 时永久缓存 `NotFound`）、
   `windows_proxy_enabled()`、`macos_proxy_enabled()`（设置页 `proxy_state` 与诊断 `diagnose` 经 `spawn_blocking`
   在后台线程池执行 `scutil --proxy`/系统代理探测，保持 `env_proxy` 与 `system_proxy` 语义分离）。
 - 公网 DNS 回退：[`src-tauri/src/media_dns.rs`](../../src-tauri/src/media_dns.rs) 的 `HOST`、
@@ -55,7 +55,9 @@
   内存缓存 O(1) LRU 淘汰：[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的 `LruCache`（双向链表槽位数组）；
   跨源媒体 Referer 回退与白名单流请求头缓存：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`resolve_media_headers()`、`sanitize_play_headers()`、`register_play_info_headers()`、`propagate_redirect_headers()`、`HlsHeaderPropagator`、`propagate_hls_headers()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
   HLS 并发预读：[`src-tauri/src/media_prefetch.rs`](../../src-tauri/src/media_prefetch.rs) 的
-  `on_playlist()`、`on_parsed_playlist()`、`activate_playlist()`、`mark_oversized()`、`mark_cached()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`。
+  `on_playlist()`、`on_parsed_playlist()`、`activate_playlist()`、`mark_oversized()`、`mark_cached()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`（按 `AbortHandle` 追踪并及时中止跨组、跳转、超限与清缓存后的过期在途预读任务）。
+- Linux 混合显卡解码器优先级：[`src-tauri/src/main.rs`](../../src-tauri/src/main.rs) 的
+  `linux_gpu::configure_optimus_decoder_ranks()`。
 - 诊断、脱敏与错误层：[`src-tauri/src/net_diag.rs`](../../src-tauri/src/net_diag.rs) 的
   `diagnose()`、`proxy_state()`、`test_proxy()`；
   [`src-tauri/src/net/redact.rs`](../../src-tauri/src/net/redact.rs) 的
@@ -91,7 +93,7 @@
    普通连接/超时/DNS/TLS/`InvalidContentType` 故障从错误链提取失败主机（`media_range.rs` 直接传入当前主机），经按主机 3 秒节流的 `net_pool::heal_host_dns()` 仅失效该主机的 `DnsPinCache` 与在途 `DNS_FLIGHTS`，不清空全局 `CLIENT_POOL`、`DOH_CLIENT`、`MEDIA_DNS_ROUTES` 或在播 `STREAM_HEADERS_*`；
    仅在 `is_proxy_error()` 命中真实代理/隧道/SOCKS 错误（优先检查 `" ← "` 后的错误链，避免 URL 中的 `proxy`/`tunnel` 路径字样误判）时，在 3 秒节流内经 `heal_proxy_transport()` 仅清空 `proxy_active` 代理池（`net_pool::clear_proxy_pools()`）、按需重置代理态 `DOH_CLIENT` 并异步离线程刷新代理缓存与媒体作用域，同样保留健康直连池与在播 `STREAM_HEADERS_*`。
 3. `client_for_dns()` 先做零额外域名堆分配的 `parse_target_with_mode()`，在 `Mode::System` 下经 `net_pool::ensure_proxy_caches_warm()`
-   对系统代理匹配器与 GNOME `gsettings` 探针做单飞 `spawn_blocking` 预热/stale-while-revalidate 后台刷新（10 秒 TTL；
+   对系统代理匹配器与 GNOME `gsettings` 探针做单飞 `spawn_blocking` 预热/stale-while-revalidate 后台刷新（60 秒 TTL，Linux 非 GNOME/GTK 桌面跳过 `gsettings`；
    `clear_proxy_caches()` 置 `force_refresh` 标记，使异步 `ensure_proxy_caches_warm()` 必定等待最新后台探测，而保留既有缓存快照供 Tokio 同步调用方退避读取，避免异步工作线程直接阻塞于 `gsettings`/`SCDynamicStore`/注册表探测；`refresh_client()` 与 `seed_transport_fingerprint_if_unset()` 在 Tokio 运行时内同样将系统代理指纹探测移入后台 `spawn_blocking`），再按 `PoolKey(strict, public_dns, proxy_active, route_fingerprint, generation)`
    复用于 `net_pool::CLIENT_POOL`（上限 32 槽 LRU）中按需单飞构建的共享 `reqwest::Client`：
    `Mode::System` 下命中 `NO_PROXY` 的目标归入 `proxy_active=false` 池并强制 `.no_proxy()`，走代理的目标归入
@@ -116,7 +118,7 @@
    明文 JPEG/PNG/GIF/WebP 直接透传；未声明解密参数且非图片魔数时直接报错，不在壳内内置默认密钥。
    当激活源声明 `manifest.media.hlsUnwrap`（`kind: "png-chunk"`、首字母小写 4 字节辅助 chunk 名及 `flag-zlib`/`raw`/`zlib` 编码）时，`/hls` 与 `/seg` 在 `spawn_blocking` 中对 PNG 响应执行边界受检的 chunk 提取与有界 zlib 解压（播放列表上限 8 MiB、分片上限 64 MiB，防解压炸弹），解包分片按内容魔数识别 `application/vnd.apple.mpegurl`/`video/mp2t`/`video/mp4`/`video/webm` 并写入带解包作用域标签的缓存（非 PNG 或未含目标 chunk 的分片仍原样透传，嵌套子清单继续走改写）；播放列表解包失败、缺目标 chunk、非合法 UTF-8 或非 `#EXTM3U` 时，`/hls` 与 `/seg` 嵌套清单统一在 HTTP 502 文本与 `playback.log`（`proxy.playlist_invalid`，分片解包失败记 `proxy.segment_unwrap_failed`）中输出经清洗的上游 `Content-Type`、前 8 字节十六进制魔数与字节数（不含 URL 或凭据）。
    `/hls` 拉清单与 `/seg` 遇到嵌套子清单时，均统一经 `media_range::rewrite_playlist_core()` 在单遍扫描中完成一次基础 `Url` 解析、本地 `LOCAL_ORIGIN` 改写、流请求头主机传播（`HlsHeaderPropagator`）与预读/字节范围提取，并将改写结果共享缓存进 `PL_CACHE`（以零拷贝 `MediaBody::SharedStr` 返回；异步拉取前后严格核对预捕获的 `playlist_cache_scope()`，防止清缓存或切配置后的旧响应回写 `PL_CACHE` 或 `media_prefetch` 索引）。
-   `media_prefetch::on_parsed_playlist()` 通过全局 `CLEAR_EPOCH`、按主清单归组音画分轨的 `ACTIVE_GROUP`（`variant_groups`）与每份清单独立的 `Arc<AtomicU64>` 代次隔离预读任务：启动期首个非 `NONE` Key/Map 预热按 `(clear_epoch, group_id)` 守卫，播放器经 `/seg` 请求第 `N` 片触发 `on_segment_access()` 仅推进当前清单代次并并发滑窗预读 `N+1`、`N+2`（复用 `load_segment_raw()`、`coalesce` 单飞去重与全局 3 路并发信号量），不再误取消同流音频/视频轨道或启动密钥预热；`PlaylistIndex` 使用 `Arc<str>` 键与按淘汰清单定向清理（`remove_entry()`）取代整表 `retain()`，并在锁外释放被淘汰对象。
+   `media_prefetch::on_parsed_playlist()` 通过全局 `CLEAR_EPOCH`、按主清单归组音画分轨的 `ACTIVE_GROUP`（`variant_groups`）、每份清单独立的 `Arc<AtomicU64>` 代次与 `AbortHandle` 在途任务表隔离预读任务：启动期首个非 `NONE` Key/Map 预热按 `(clear_epoch, group_id)` 守卫，播放器经 `/seg` 请求第 `N` 片触发 `on_segment_access()` 仅推进当前清单代次、立即 `abort()` 该清单滑窗外的过期在途预读并并发滑窗预读 `N+1`、`N+2`（保留顺序重叠分片及当前请求分片不重复拉取，复用 `load_segment_raw()`、`coalesce` 单飞去重与全局 3 路并发信号量），不再误取消同流音频/视频轨道或启动密钥预热；切流、清缓存或命中超限分片时同步中止对应过期在途任务；`PlaylistIndex` 使用 `Arc<str>` 键与按淘汰清单定向清理（`remove_entry()`）取代整表 `retain()`，并在锁外释放被淘汰对象。
    对 `#EXT-X-BYTERANGE:` 分片与带 `BYTERANGE=` 的 `#EXT-X-MAP`，解析阶段直接排除出 `by_segment`（`is_tracked_segment()` 为 `false`）并记入永久跳过集合（`usize::MAX`），避免无 `Range` 预读触发整文件重复下载；对单分片体积超过 `max_segment_item_bytes()` 的分片，`segment.rs` 在释放缓存锁后调用 `media_prefetch::mark_oversized(url, limit)`（按 `max(prev, limit)` 向上记录已观察阈值），跳过该分片并立即取消/暂停所属清单的后续滑窗预读，待后续分片重新命中缓存（`mark_cached()`）或用户调高缓存上限后自动恢复。
    当前端下一集/下一视频预热（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）携带 `&preheat=1` 请求 `/hls` 与 `/seg` 时，仍走完全相同的严格 SSRF/origin/媒体校验并写入 `PL_CACHE`/`KEY_CACHE`/`SEG_CACHE`，仅索引清单与归组而不切换 `ACTIVE_GROUP`（不中断当前活跃播放的滑窗预读）；当正式播放命中已预热的 `PL_CACHE` 时，由 `activate_playlist()` 切活目标流组；预热命中的二进制 `/seg` 资源在入缓存后直接返回空体 `204 No Content`（嵌套子清单仍返回改写后的 `200 OK`），省去 1–4 MiB IPC 拷贝。在 Apple 平台（`ios`、`macos`）上，[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 中 `hg://` 异步协议处理器在 `tauri::async_runtime::spawn` 完成 `media::handle()` 后通过 `app.run_on_main_thread(...)` 把 `responder.respond(resp)` 派发回主线程执行，确保 `WKURLSchemeTask` 的 `didReceiveResponse`/`didReceiveData`/`didFinish` 回调与 WebKit 主线程 `webView:stopURLSchemeTask:` 严格串行，避免快速切滑取消请求时跨线程竞态导致 WKWebView 僵死。
 7. `/seg` 在 `media_range::serve_segment()` 中先做单次 `get_cached_segment()` 命中检查（命中直接走 `serve_cached_body()`，避免先判缓存再 `load_segment()` 的重复查表与加锁）；未命中且收到无条件单段 `Range`、路径非 `.m3u8`/`.m3u` 时，由
@@ -141,6 +143,7 @@
    通过 `probe_proxy_origin()` 对当前激活 origin 发起 `GET {origin}/`（尊重 `strict` 校验并跟进最多 5 跳
    `301|302|303` 重定向）；未导入源或 `base()` 为空时直接返回明确提示。代理地址只保留协议/主机/端口，
    `NO_PROXY` 只报“已配置”，错误链中的 userinfo 替换成 `[redacted]@`。
+9. Linux 混合显卡解码选路（[`src-tauri/src/main.rs`](../../src-tauri/src/main.rs)）：仅在未显式设置 `GST_PLUGIN_FEATURE_RANK`、检测到 Intel（`0x8086`）或 AMD（`0x1002`）核显与 NVIDIA（`/sys/module/nvidia`）共存且零子进程核验本机存在对应核显 VA-API 驱动（`iHD`/`i965`/`radeonsi`/`r600`，`LIBVA_DRIVER_NAME=nvidia` 除外）与 GStreamer VA 插件（优先 `libgstva.so`，回退 `libgstvaapi.so`）时，才写入 `GST_PLUGIN_FEATURE_RANK` 降级 `nvh264dec`/`nvh265dec`/`nvvp9dec`/`nvvp8dec`/`nvav1dec`（含旧版 `nv*sldec`）并提升对应核显 VA 解码器（`va*dec:MAX` 或 `vaapi*dec:MAX`），避免缺少 VA-API 时静默退回 CPU 软解；在无硬件 AV1 解码的旧核显（如 Intel TigerLake-H）上仍降级 `nvav1dec:0`，宁可以轻量 CPU 软解处理罕见 AV1 流也不唤醒高功耗独显与跨卡拷贝。
 
 ## 状态转换
 

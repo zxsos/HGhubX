@@ -15,9 +15,9 @@ const MAX_DNS_PINS: usize = 128;
 const MAX_POOLED_CLIENTS: usize = 32;
 const MAX_HOST_HEAL_ENTRIES: usize = 64;
 const HOST_HEAL_COOLDOWN: Duration = Duration::from_secs(3);
-const SYSTEM_PROXY_TTL: Duration = Duration::from_secs(10);
+const SYSTEM_PROXY_TTL: Duration = Duration::from_secs(60);
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-const GNOME_PROXY_TTL: Duration = Duration::from_secs(10);
+const GNOME_PROXY_TTL: Duration = Duration::from_secs(60);
 
 /* ───────────────────── System proxy matcher (SWR + single-flight) ───────────────────── */
 
@@ -189,6 +189,12 @@ mod gnome {
     }
 
     static GSETTINGS_MISSING: AtomicBool = AtomicBool::new(false);
+    static GNOME_DESKTOP_ENABLED: Lazy<bool> = Lazy::new(|| {
+        should_probe_gnome_gsettings(
+            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+            std::env::var("DESKTOP_SESSION").ok().as_deref(),
+        )
+    });
     static GNOME_STATE: Lazy<Mutex<GnomeState>> = Lazy::new(|| {
         Mutex::new(GnomeState {
             value: None,
@@ -256,8 +262,57 @@ mod gnome {
         None
     }
 
+    fn is_gnome_gsettings_token(token: &str) -> bool {
+        let t = token.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            return false;
+        }
+        const PREFIXES: &[&str] = &[
+            "gnome",
+            "ubuntu",
+            "cinnamon",
+            "x-cinnamon",
+            "mate",
+            "budgie",
+            "unity",
+            "pantheon",
+        ];
+        PREFIXES.iter().any(|p| {
+            t == *p
+                || t.strip_prefix(p)
+                    .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('_'))
+        })
+    }
+
+    /// Skip spawning `gsettings` when `XDG_CURRENT_DESKTOP` / `DESKTOP_SESSION` is set and clearly
+    /// identifies a non-GNOME/GTK desktop (e.g. KDE/Plasma, Sway, Hyprland, XFCE, LXQt).
+    /// When neither variable is set, retain fallback probing for minimal sessions.
+    fn should_probe_gnome_gsettings(
+        xdg_current_desktop: Option<&str>,
+        desktop_session: Option<&str>,
+    ) -> bool {
+        let mut any_set = false;
+        for raw in [xdg_current_desktop, desktop_session].into_iter().flatten() {
+            for token in raw.split(':') {
+                let trimmed = token.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                any_set = true;
+                if is_gnome_gsettings_token(trimmed) {
+                    return true;
+                }
+            }
+        }
+        !any_set
+    }
+
+    fn gsettings_disabled() -> bool {
+        !*GNOME_DESKTOP_ENABLED || GSETTINGS_MISSING.load(Ordering::Relaxed)
+    }
+
     fn probe_gnome_proxy() -> Option<String> {
-        if GSETTINGS_MISSING.load(Ordering::Relaxed) {
+        if gsettings_disabled() {
             return None;
         }
         match std::process::Command::new("gsettings")
@@ -294,7 +349,7 @@ mod gnome {
     }
 
     pub(super) async fn ensure_warm() {
-        if GSETTINGS_MISSING.load(Ordering::Relaxed) {
+        if gsettings_disabled() {
             return;
         }
         let cold_epoch = {
@@ -348,7 +403,7 @@ mod gnome {
     }
 
     pub(super) fn get() -> Option<String> {
-        if GSETTINGS_MISSING.load(Ordering::Relaxed) {
+        if gsettings_disabled() {
             return None;
         }
         let now = Instant::now();

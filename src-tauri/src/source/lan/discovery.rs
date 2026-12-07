@@ -478,12 +478,16 @@ pub(crate) fn classify_local_network_error(err: &std::io::Error) -> Option<Strin
 /// - Non-iOS: per-NIC RFC1918 directed broadcast (bypassing VPN default route) + 255.255.255.255
 /// - All platforms: unicast to known paired peers' `last_ip:17655`
 /// - iOS: rate-limited `/24` unicast UDP sweep on active physical Wi-Fi interface (TN3179 compliant)
+///   when `ios_subnet_sweep` is true (skipped on rapid follow-up bursts to avoid back-to-back 253-host sweeps).
 pub(crate) async fn send_discovery_pulse(
     udp: &TokioUdpSocket,
     v2_probe: &[u8],
     known_peer_ips: &[Ipv4Addr],
     include_v1_probe: bool,
+    ios_subnet_sweep: bool,
 ) -> Option<String> {
+    #[cfg(not(target_os = "ios"))]
+    let _ = ios_subnet_sweep;
     let nics = enumerate_lan_interfaces();
     let mut local_net_err: Option<String> = None;
 
@@ -538,7 +542,7 @@ pub(crate) async fn send_discovery_pulse(
 
     // Tier (b2): iOS rate-limited /24 unicast sweep on active physical Wi-Fi NIC (~300ms for 254 hosts).
     #[cfg(target_os = "ios")]
-    {
+    if ios_subnet_sweep {
         if let Some(primary) = nics.first() {
             let [a, b, c, self_d] = primary.ip.octets();
             let mut batch_count = 0u32;

@@ -369,15 +369,25 @@ impl PeerStore {
         edition: &str,
     ) -> Result<LanDeviceConfig, String> {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
         if let Some(raw_name) = device_name {
             let cleaned = clean_device_name(&raw_name, "");
-            guard.device_name = if cleaned.is_empty() { None } else { Some(cleaned) };
+            let next_name = if cleaned.is_empty() { None } else { Some(cleaned) };
+            if guard.device_name != next_name {
+                guard.device_name = next_name;
+                changed = true;
+            }
         }
         if let Some(bg) = allow_background {
-            guard.allow_background_sync = bg;
+            if guard.allow_background_sync != bg {
+                guard.allow_background_sync = bg;
+                changed = true;
+            }
         }
-        if let Some(path) = guard.path.clone() {
-            save_file(&path, &guard)?;
+        if changed {
+            if let Some(path) = guard.path.clone() {
+                save_file(&path, &guard)?;
+            }
         }
         let name = guard
             .device_name
