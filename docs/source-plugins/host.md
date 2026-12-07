@@ -41,6 +41,7 @@
 | `network.origins` | 业务 API 固定线路与受限子域通配符（`https://*.example.com`），最多 64 项；首个非通配符项是默认地址。通配符项仅用于 `host.fetch` / 诊断白名单匹配，不作为固定线路展示、默认 `baseUrl` 或 `trusted_auth_origin`。正常业务应读取 `host.info.baseUrl`，不要在脚本里覆盖用户的线路选择 |
 | `network.mediaOrigins` | 声明封面、媒体及播放链所使用的 HTTPS origin 或受限子域通配符（`https://*.example.com`），最多 64 项，参与清单校验、离线源判定、签名载荷和 `host.info.mediaOrigins`；**不会加入 `host.fetch` 白名单**，当前客户端本地媒体路由也不以此字段拦截媒体域名 |
 | `network.publishOrigins` | `discoverMirrors` 读取发布页所需的精确 HTTPS origin（最多 16 项，不支持通配符）；另可使用 `origins` 中的地址 |
+| `network.mode` | 可选；`"http"`（默认）或 `"browser"`。设为 `"browser"` 后，插件内常规 `GET` 文本类 `host.fetch`（非 `publishOrigins`、`responseType: "text"`、`redirect: "follow"` 且无 `body`）自动改走应用内隔离 WebView 取页面；`POST`/`PUT`/`DELETE`/`HEAD`、`base64` 或 `manual` 重定向仍走纯 HTTP |
 | `updateUrls` | 独立的包更新地址（最多 8 项，不支持通配符）；不自动加入业务请求白名单 |
 
 `network.origins` 与 `network.mediaOrigins` 各自最多 64 项，`network.publishOrigins` 最多 16 项；精确项用 HTTPS origin 声明域名和可选端口，不把路径或凭据写进 origin。通配符项仅允许 `https://*.<domain>.<tld>` 形式（严格 HTTPS、通配符后至少两级合法域名标签，拒绝 `https://*`、`https://*.com`、嵌套 `*`、端口、路径、查询串、认证信息、IP 字面量与本机/保留域），且运行期每次请求仍须经宿主 `network_policy`、DNS 固定与私网/SSRF 检查。重定向也必须经过宿主的地址与网络校验。登录凭据只用于所属且获授权的线路；不要自行把凭据转发给发布页、第三方媒体域或其他镜像。详见[线路子系统](../subsystems/upstream-lines.md)。
@@ -52,9 +53,10 @@
 
 | 接口 | 入参、返回及边界 |
 | --- | --- |
-| `host.info` | 只读对象：`sourceId`、`name`、`version`、`baseUrl`、三类地址清单和 `limits`（`maxHtmlBytes` 与 `maxResponseBytes` 单位为字节，`timeoutMs` 为毫秒） |
+| `host.info` | 只读对象：`sourceId`、`name`、`version`、`baseUrl`、三类地址清单、`networkMode`（`"http"` 或 `"browser"`）和 `limits`（`maxHtmlBytes` 与 `maxResponseBytes` 单位为字节，`timeoutMs` 为毫秒） |
 | `host.auth.token` | 当前调用受授权时的令牌，否则为 `null`；不要持久化，不要把它写入错误与返回数据 |
 | `host.fetch(req)` | 同步；`req: { url, method?, headers?, cookies?, body?, timeoutMs?, redirect?, responseType? }`；支持 GET、POST、HEAD、PUT、DELETE，默认 GET（`body` 仅在 POST/PUT/DELETE 时发送）；`cookies` 支持 `Record<string, string \| null>` 或 `"k=v; ..."` 串（`headers.Cookie` 也会走同一校验管道）；`redirect` 默认 `"follow"`，设为 `"manual"` 时直接返回 3xx 响应；`responseType` 默认 `"text"`，设为 `"base64"` 时对原始响应字节做标准 Base64 编码写入 `bodyBase64` 并将 `text` 置空（同样受 2 MiB 与网络策略约束）；返回 `{ ok, status, url, headers, cookies, cookieHeader, text, bodyBase64? }`；非 2xx 要检查 `ok`，网络和策略错误会抛出异常 |
+| `host.browserFetch(req)` | 同步；`req: { url, headers?, cookies?, timeoutMs?, waitForSelector?, waitMs?, interactive? }`；仅支持 GET；经应用内零 IPC 隔离 WebView 加载白名单 HTTPS 页面，返回 `{ ok, status, url, headers, cookies, cookieHeader, text }`（响应体上限 2 MiB，后台静默超时默认 15000 ms 夹紧至 5000～30000 ms，`waitMs` 夹紧至 0～5000 ms，`waitForSelector` 最多 256 字节）；页面停留在交互验证页且 `interactive !== false` 时弹出该源隔离 WebView 由用户完成验证（最长 90 秒，同源隔离会话在切源/删源/清缓存前复用；`source_test`/线路探测与 Android TV 下不弹窗）；Cookie 仍严格遵守授权业务域同源隔离边界 |
 | `host.htmlQuery(html, selector)` | 同步；返回 `{ text, html, attrs }[]`；输入最多 2 MiB，CSS 选择器最多 256 字节，最多返回 200 项 |
 | `host.crypto` | 摘要、随机数（`len` 夹紧至 1～256 字节）、Base64、临时 ECDH（单次调用最多 16 个密钥，`ecdhP256Derive` 限 1～8 项 `infos` 且一次性消费 `handle`）、AES-GCM、HMAC；参数和返回见[类型声明](../../sdk/source-plugin/v1/index.d.ts) |
 | `host.storage.get(key)` | 返回字符串或 `null` |
@@ -80,5 +82,5 @@ Cookie 须通过单次请求的 `cookies`（对象或 `"k=v; ..."` 串，`header
 
 v1 自签使用 Ed25519。公钥为无填充 Base64URL 的 32 字节原始公钥，签名是同样编码的 64 字节签名。
 [签名代码](../../src-tauri/src/source/verify.rs)定义被签名的字段：源 ID、版本、API 版本、运行时类型、
-三类网络地址、更新地址、封面解密参数、脚本摘要及可选的 HLS 解包参数（未声明 `manifest.media.hlsUnwrap` 时省略该行，与既有 v1 签名载荷逐字节兼容）；**不是整个清单**。当前客户端没有内置受信任公钥；
+三类网络地址、更新地址、封面解密参数、脚本摘要、可选的 HLS 解包参数（未声明 `manifest.media.hlsUnwrap` 时省略该行）及可选的网络模式（仅当 `manifest.network.mode == "browser"` 时追加 `netmode=browser`，缺省或 `"http"` 时省略，与既有 v1 签名载荷逐字节兼容）；**不是整个清单**。当前客户端没有内置受信任公钥；
 附带公钥且签名匹配代表自签完整性，不代表官方认证，不要仅凭 `keyId` 识别发布者。

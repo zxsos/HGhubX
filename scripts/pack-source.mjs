@@ -45,6 +45,9 @@ function canonicalPayload(pkg) {
   if (u) {
     lines.push(`hlsunwrap=${u.kind}:${u.chunk}:${u.encoding}`);
   }
+  if (typeof net.mode === "string" && net.mode.trim().toLowerCase() === "browser") {
+    lines.push("netmode=browser");
+  }
   lines.push("");
   return Buffer.from(lines.join("\n"), "utf8");
 }

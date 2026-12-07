@@ -884,12 +884,18 @@ fn run_html_query_js<'js>(
 struct ActiveCallState {
     store: Arc<SourceStore>,
     source_id: String,
+    source_name: String,
     auth_token: Option<String>,
     timeout_ms: u64,
+    network_mode_browser: bool,
+    allow_interactive_browser: bool,
     allowed_origins: Rc<Vec<String>>,
+    navigation_origins: Rc<Vec<String>>,
+    publish_origins: Rc<Vec<String>>,
     cookie_origins: Rc<Vec<String>>,
     fetch_handle: tokio::runtime::Handle,
     deadline: Instant,
+    deadline_extra_ms: Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
     crypto_vault: CryptoVault,
@@ -1203,6 +1209,101 @@ fn read_opt_js_u64<'js>(obj: &Object<'js>, key: &str) -> rquickjs::Result<Option
     }
 }
 
+fn read_opt_js_bool<'js>(obj: &Object<'js>, key: &str) -> rquickjs::Result<Option<bool>> {
+    let val: rquickjs::Value<'js> = obj.get(key)?;
+    match val.type_of() {
+        Type::Bool => Ok(val.as_bool()),
+        _ => Ok(None),
+    }
+}
+
+fn is_publish_only_url(
+    raw_url: &str,
+    publish_origins: &[String],
+    business_origins: &[String],
+) -> bool {
+    if publish_origins.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    origin_allowed(&parsed, publish_origins) && !origin_allowed(&parsed, business_origins)
+}
+
+const MAX_BROWSER_FETCH_DEADLINE_EXT_MS: u64 = 240_000;
+
+fn browser_fetch_response_to_js<'js>(
+    ctx: &Ctx<'js>,
+    resp: super::browser_fetch::BrowserFetchResponse,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let obj = Object::new(ctx.clone())?;
+    obj.set("ok", resp.ok)?;
+    obj.set("status", resp.status)?;
+    obj.set("url", resp.url)?;
+    let hdrs = Object::new(ctx.clone())?;
+    for (k, v) in resp.headers {
+        hdrs.set(k, v)?;
+    }
+    obj.set("headers", hdrs)?;
+    let cookies = Object::new(ctx.clone())?;
+    for (k, v) in resp.cookies {
+        cookies.set(k, v)?;
+    }
+    obj.set("cookies", cookies)?;
+    obj.set("cookieHeader", resp.cookie_header)?;
+    obj.set("text", resp.text)?;
+    Ok(obj.into_value())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_browser_fetch_for_call<'js>(
+    ctx: &Ctx<'js>,
+    source_id: String,
+    source_name: String,
+    url: String,
+    headers: HashMap<String, String>,
+    request_cookies: BTreeMap<String, String>,
+    allowed_origins: Vec<String>,
+    navigation_origins: Vec<String>,
+    cookie_origins: Vec<String>,
+    timeout_ms: u64,
+    wait_for_selector: Option<String>,
+    wait_ms: u64,
+    allow_interactive: bool,
+    fetch_handle: &tokio::runtime::Handle,
+    deadline_extra_ms: &Arc<AtomicU64>,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let started = Instant::now();
+    let bf_req = super::browser_fetch::BrowserFetchRequest {
+        source_id,
+        source_name,
+        url,
+        headers,
+        request_cookies,
+        allowed_origins,
+        navigation_origins,
+        cookie_origins,
+        timeout_ms,
+        wait_for_selector,
+        wait_ms,
+        allow_interactive,
+        cancel_flag,
+        cancel_notify,
+    };
+    let result = fetch_handle.block_on(super::browser_fetch::execute(bf_req));
+    let elapsed_ms = started.elapsed().as_millis().min(125_000) as u64;
+    let prev = deadline_extra_ms.load(Ordering::Acquire);
+    let next = prev.saturating_add(elapsed_ms).min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
+    deadline_extra_ms.store(next, Ordering::Release);
+    match result {
+        Ok(resp) => browser_fetch_response_to_js(ctx, resp),
+        Err(e) => host_error_obj(ctx, e),
+    }
+}
+
 fn parse_fetch_response_type_js(val: &rquickjs::Value<'_>) -> Result<bool, String> {
     match val.type_of() {
         Type::Undefined | Type::Null | Type::Uninitialized => Ok(false),
@@ -1234,17 +1335,38 @@ fn make_fetch_fn<'js>(
     Function::new(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
-            let (fetch_origins, cookie_origins, fetch_handle, deadline, cancel_flag, cancel_notify) = {
+            let (
+                source_id,
+                source_name,
+                network_mode_browser,
+                allow_interactive_browser,
+                fetch_origins,
+                navigation_origins,
+                publish_origins,
+                cookie_origins,
+                fetch_handle,
+                deadline,
+                deadline_extra_ms,
+                cancel_flag,
+                cancel_notify,
+            ) = {
                 let borrow = call_state.borrow();
                 let Some(st) = borrow.as_ref() else {
                     drop(borrow);
                     return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
                 };
                 (
+                    st.source_id.clone(),
+                    st.source_name.clone(),
+                    st.network_mode_browser,
+                    st.allow_interactive_browser,
                     Rc::clone(&st.allowed_origins),
+                    Rc::clone(&st.navigation_origins),
+                    Rc::clone(&st.publish_origins),
                     Rc::clone(&st.cookie_origins),
                     st.fetch_handle.clone(),
                     st.deadline,
+                    Arc::clone(&st.deadline_extra_ms),
                     Arc::clone(&st.cancel_flag),
                     Arc::clone(&st.cancel_notify),
                 )
@@ -1321,7 +1443,36 @@ fn make_fetch_fn<'js>(
                 Ok(map) => map,
                 Err(e) => return host_error_obj(&ctx, e),
             };
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let route_via_browser = network_mode_browser
+                && method.trim().eq_ignore_ascii_case("GET")
+                && !as_base64
+                && follow_redirects
+                && body.is_none()
+                && !is_publish_only_url(&url, publish_origins.as_slice(), cookie_origins.as_slice());
+            if route_via_browser {
+                return run_browser_fetch_for_call(
+                    &ctx,
+                    source_id,
+                    source_name,
+                    url,
+                    headers,
+                    request_cookies,
+                    fetch_origins.as_ref().clone(),
+                    navigation_origins.as_ref().clone(),
+                    cookie_origins.as_ref().clone(),
+                    timeout_ms,
+                    None,
+                    0,
+                    allow_interactive_browser,
+                    &fetch_handle,
+                    &deadline_extra_ms,
+                    cancel_flag,
+                    cancel_notify,
+                );
+            }
+            let effective_deadline =
+                deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+            let remaining = effective_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || cancel_flag.load(Ordering::Acquire) {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
@@ -1382,6 +1533,137 @@ fn make_fetch_fn<'js>(
                 }
                 Err(e) => host_error_obj(&ctx, e),
             }
+        },
+    )
+}
+
+fn make_browser_fetch_fn<'js>(
+    ctx: Ctx<'js>,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx,
+        move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
+            let (
+                source_id,
+                source_name,
+                allow_interactive_browser,
+                fetch_origins,
+                navigation_origins,
+                cookie_origins,
+                fetch_handle,
+                deadline_extra_ms,
+                cancel_flag,
+                cancel_notify,
+            ) = {
+                let borrow = call_state.borrow();
+                let Some(st) = borrow.as_ref() else {
+                    drop(borrow);
+                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                };
+                (
+                    st.source_id.clone(),
+                    st.source_name.clone(),
+                    st.allow_interactive_browser,
+                    Rc::clone(&st.allowed_origins),
+                    Rc::clone(&st.navigation_origins),
+                    Rc::clone(&st.cookie_origins),
+                    st.fetch_handle.clone(),
+                    Arc::clone(&st.deadline_extra_ms),
+                    Arc::clone(&st.cancel_flag),
+                    Arc::clone(&st.cancel_notify),
+                )
+            };
+            if cancel_flag.load(Ordering::Acquire) {
+                return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
+            }
+            let mut url = String::new();
+            let mut timeout_ms: u64 = super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS;
+            let mut wait_for_selector: Option<String> = None;
+            let mut wait_ms: u64 = 0;
+            let mut req_interactive: Option<bool> = None;
+            let mut headers = HashMap::new();
+            let mut cookies_val: Option<Value> = None;
+
+            if let Some(obj) = as_plain_js_object(&req) {
+                if let Some(u) = read_opt_js_string(obj, "url")? {
+                    url = u;
+                }
+                if let Some(m) = read_opt_js_string(obj, "method")? {
+                    if !m.trim().is_empty() && !m.trim().eq_ignore_ascii_case("GET") {
+                        return host_error_obj(
+                            &ctx,
+                            "SRC_RUNTIME: browserFetch only supports GET".into(),
+                        );
+                    }
+                }
+                if let Some(ms) = read_opt_js_u64(obj, "timeoutMs")? {
+                    timeout_ms = ms;
+                }
+                wait_for_selector = read_opt_js_string(obj, "waitForSelector")?;
+                if let Some(ms) = read_opt_js_u64(obj, "waitMs")? {
+                    wait_ms = ms;
+                }
+                req_interactive = read_opt_js_bool(obj, "interactive")?;
+                let hdrs_val: rquickjs::Value<'js> = obj.get("headers")?;
+                if let Some(hdrs_obj) = as_plain_js_object(&hdrs_val) {
+                    let mut seen_headers = 0usize;
+                    for entry in hdrs_obj.props::<String, rquickjs::Value<'js>>() {
+                        seen_headers += 1;
+                        if seen_headers > MAX_FETCH_HEADERS {
+                            return host_error_obj(
+                                &ctx,
+                                "SRC_RUNTIME: fetch header count limit exceeded".into(),
+                            );
+                        }
+                        let (k, v) = entry?;
+                        if let Some(s) = v.as_string().and_then(|s| s.to_string().ok()) {
+                            headers.insert(k, s);
+                        }
+                    }
+                }
+                let raw_cookies: rquickjs::Value<'js> = obj.get("cookies")?;
+                if !matches!(
+                    raw_cookies.type_of(),
+                    Type::Undefined | Type::Null | Type::Uninitialized
+                ) {
+                    let mut budget = MAX_SIMPLE_JS_NODES;
+                    match simple_js_to_serde(&raw_cookies, 0, &mut budget) {
+                        Ok(val) => cookies_val = Some(val),
+                        Err(SimpleJsConvertErr::Js(e)) => return Err(e),
+                        Err(SimpleJsConvertErr::Limit) => {
+                            return host_error_obj(
+                                &ctx,
+                                "SRC_RUNTIME: fetch cookies payload too large".into(),
+                            );
+                        }
+                    }
+                }
+            }
+            let request_cookies = match parse_request_cookies(&headers, cookies_val.as_ref()) {
+                Ok(map) => map,
+                Err(e) => return host_error_obj(&ctx, e),
+            };
+            let allow_interactive = allow_interactive_browser && req_interactive.unwrap_or(true);
+            run_browser_fetch_for_call(
+                &ctx,
+                source_id,
+                source_name,
+                url,
+                headers,
+                request_cookies,
+                fetch_origins.as_ref().clone(),
+                navigation_origins.as_ref().clone(),
+                cookie_origins.as_ref().clone(),
+                timeout_ms,
+                wait_for_selector,
+                wait_ms,
+                allow_interactive,
+                &fetch_handle,
+                &deadline_extra_ms,
+                cancel_flag,
+                cancel_notify,
+            )
         },
     )
 }
@@ -1737,6 +2019,9 @@ const HOST_SHIM_JS: &str = r#"
     fetch(req) {
       return unwrapObj(raw.fetch(req));
     },
+    browserFetch(req) {
+      return unwrapObj(raw.browserFetch(req));
+    },
     htmlQuery(html, selector) {
       const res = unwrapObj(raw.htmlQuery(String(html ?? ""), String(selector ?? "")));
       if (res && !Array.isArray(res) && res.__lazyHtmlItems) {
@@ -2042,7 +2327,10 @@ fn manifest_info_digest(pkg: &SourcePackage) -> [u8; 32] {
     feed_slice(&mut hasher, &pkg.manifest.network.origins);
     feed_slice(&mut hasher, &pkg.manifest.network.media_origins);
     feed_slice(&mut hasher, &pkg.manifest.network.publish_origins);
-    hasher.update(&[u8::from(pkg.manifest.capabilities.lines)]);
+    hasher.update(&[
+        u8::from(pkg.manifest.capabilities.lines),
+        u8::from(pkg.manifest.network.is_browser_mode()),
+    ]);
     let digest = hasher.finish();
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
@@ -2125,7 +2413,10 @@ struct SandboxJob {
     auth_token: Option<String>,
     base_url: String,
     allowed_origins: Vec<String>,
+    navigation_origins: Vec<String>,
+    publish_origins: Vec<String>,
     cookie_origins: Vec<String>,
+    allow_interactive_browser: bool,
     handle: tokio::runtime::Handle,
     timeout_secs: u64,
     cancel_flag: Arc<AtomicBool>,
@@ -2297,16 +2588,26 @@ fn decode_js_return_value<'js>(
     }
 }
 
-fn build_active_call_state(job: &SandboxJob, deadline: Instant) -> ActiveCallState {
+fn build_active_call_state(
+    job: &SandboxJob,
+    deadline: Instant,
+    deadline_extra_ms: Arc<AtomicU64>,
+) -> ActiveCallState {
     ActiveCallState {
         store: Arc::clone(&job.store),
         source_id: job.pkg.manifest.id.clone(),
+        source_name: job.pkg.manifest.name.clone(),
         auth_token: job.auth_token.clone(),
         timeout_ms: job.timeout_secs * 1000,
+        network_mode_browser: job.pkg.manifest.network.is_browser_mode(),
+        allow_interactive_browser: job.allow_interactive_browser,
         allowed_origins: Rc::new(job.allowed_origins.clone()),
+        navigation_origins: Rc::new(job.navigation_origins.clone()),
+        publish_origins: Rc::new(job.publish_origins.clone()),
         cookie_origins: Rc::new(job.cookie_origins.clone()),
         fetch_handle: job.handle.clone(),
         deadline,
+        deadline_extra_ms,
         cancel_flag: Arc::clone(&job.cancel_flag),
         cancel_notify: Arc::clone(&job.cancel_notify),
         crypto_vault: CryptoVault::new(),
@@ -2339,7 +2640,11 @@ impl WarmRuntime {
         let ctx = Context::full(&rt)
             .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS context: {e}"))?;
         let call_state = Rc::new(RefCell::new(None));
-        let _state_guard = CallStateGuard::install(&call_state, build_active_call_state(job, deadline));
+        let init_extra_ms = Arc::new(AtomicU64::new(0));
+        let _state_guard = CallStateGuard::install(
+            &call_state,
+            build_active_call_state(job, deadline, init_extra_ms),
+        );
 
         let info_val = json!({
             "sourceId": job.pkg.manifest.id,
@@ -2349,6 +2654,7 @@ impl WarmRuntime {
             "origins": job.pkg.manifest.network.origins,
             "mediaOrigins": job.pkg.manifest.network.media_origins,
             "publishOrigins": job.pkg.manifest.network.publish_origins,
+            "networkMode": if job.pkg.manifest.network.is_browser_mode() { "browser" } else { "http" },
             "limits": {
                 "maxHtmlBytes": MAX_HTML_BYTES,
                 "maxResponseBytes": MAX_RESPONSE_BYTES,
@@ -2405,6 +2711,12 @@ impl WarmRuntime {
             bridge
                 .set("fetch", fetch_fn)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind host.fetch: {e}"))?;
+
+            let browser_fetch_fn = make_browser_fetch_fn(ctx.clone(), Rc::clone(&call_state))
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host.browserFetch: {e}"))?;
+            bridge
+                .set("browserFetch", browser_fetch_fn)
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind host.browserFetch: {e}"))?;
 
             let html_fn = make_html_fn(ctx.clone(), Rc::clone(&call_state))
                 .map_err(|e| format!("SRC_RUNTIME: failed to create host.htmlQuery: {e}"))?;
@@ -2552,13 +2864,16 @@ impl WarmRuntime {
 
     fn execute_call(&mut self, job: &SandboxJob, deadline: Instant) -> (Result<Value, String>, bool) {
         let cancel_int = Arc::clone(&job.cancel_flag);
+        let deadline_extra_ms = Arc::new(AtomicU64::new(0));
+        let extra_int = Arc::clone(&deadline_extra_ms);
         self.rt.set_interrupt_handler(Some(Box::new(move || {
-            cancel_int.load(Ordering::Acquire) || Instant::now() >= deadline
+            let eff = deadline + Duration::from_millis(extra_int.load(Ordering::Acquire));
+            cancel_int.load(Ordering::Acquire) || Instant::now() >= eff
         })));
         let _int_guard = InterruptGuard { rt: &self.rt };
         let state_guard = CallStateGuard::install(
             &self.call_state,
-            build_active_call_state(job, deadline),
+            build_active_call_state(job, deadline, Arc::clone(&deadline_extra_ms)),
         );
 
         let Some(handles) = self.handles.as_ref() else {
@@ -2619,15 +2934,19 @@ impl WarmRuntime {
                 .get("error")
                 .map_err(|e| format!("SRC_RUNTIME: failed to read source error: {e}"))?;
             if let Some(err_obj) = err_val.as_object() {
+                let eff_deadline =
+                    deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
                 return Ok(Some(Err(map_error_object(
                     err_obj,
                     &job.cancel_flag,
-                    deadline,
+                    eff_deadline,
                 ))));
             }
             let value_js: rquickjs::Value<'_> = outcome
                 .get("value")
                 .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
+            let eff_deadline =
+                deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
             Ok(Some(decode_js_return_value(
                 &ctx,
                 value_js,
@@ -2635,7 +2954,7 @@ impl WarmRuntime {
                 &stringify,
                 &encode_error,
                 &job.cancel_flag,
-                deadline,
+                eff_deadline,
             )))
         });
 
@@ -2645,7 +2964,9 @@ impl WarmRuntime {
             Ok(None) => {
                 let mut job_err_msg = None;
                 loop {
-                    if job.cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    let eff_deadline =
+                        deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+                    if job.cancel_flag.load(Ordering::Acquire) || Instant::now() >= eff_deadline {
                         job_err_msg = Some("SRC_TIMEOUT".to_string());
                         break;
                     }
@@ -2694,8 +3015,12 @@ impl WarmRuntime {
                         let done: bool = outcome
                             .get("done")
                             .map_err(|e| format!("SRC_RUNTIME: failed to read source result: {e}"))?;
+                        let eff_deadline = deadline
+                            + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
                         if !done {
-                            if job.cancel_flag.load(Ordering::Acquire) || Instant::now() >= deadline {
+                            if job.cancel_flag.load(Ordering::Acquire)
+                                || Instant::now() >= eff_deadline
+                            {
                                 return Err("SRC_TIMEOUT".to_string());
                             }
                             return Err("SRC_RUNTIME: async method returned an unresolved Promise"
@@ -2705,7 +3030,11 @@ impl WarmRuntime {
                             .get("error")
                             .map_err(|e| format!("SRC_RUNTIME: failed to read source error: {e}"))?;
                         if let Some(err_obj) = err_val.as_object() {
-                            return Err(map_error_object(err_obj, &job.cancel_flag, deadline));
+                            return Err(map_error_object(
+                                err_obj,
+                                &job.cancel_flag,
+                                eff_deadline,
+                            ));
                         }
                         let value_js: rquickjs::Value<'_> = outcome
                             .get("value")
@@ -2717,7 +3046,7 @@ impl WarmRuntime {
                             &stringify,
                             &encode_error,
                             &job.cancel_flag,
-                            deadline,
+                            eff_deadline,
                         )
                     })
                 }
@@ -3017,6 +3346,9 @@ async fn invoke_source_in_scope(
 
     let has_line_context = line_context.is_some();
     let mut allowed_origins = pkg.manifest.network.origins.clone();
+    let mut navigation_origins = pkg.manifest.network.origins.clone();
+    navigation_origins.extend(pkg.manifest.network.media_origins.clone());
+    let publish_origins = pkg.manifest.network.publish_origins.clone();
     let mut cookie_origins = if has_line_context {
         pkg.manifest.network.origins.clone()
     } else {
@@ -3027,6 +3359,7 @@ async fn invoke_source_in_scope(
         Some((auth_token, base_override)) => {
             let mirrors = crate::lines::trusted_mirrors_snapshot();
             allowed_origins.extend(mirrors.iter().cloned());
+            navigation_origins.extend(mirrors.iter().cloned());
             cookie_origins.extend(mirrors);
             let active_line = base_override.unwrap_or_else(crate::net::base);
             if pkg.manifest.capabilities.lines && !active_line.is_empty() {
@@ -3035,6 +3368,12 @@ async fn invoke_source_in_scope(
                     .any(|o| o.eq_ignore_ascii_case(&active_line))
                 {
                     allowed_origins.push(active_line.clone());
+                }
+                if !navigation_origins
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(&active_line))
+                {
+                    navigation_origins.push(active_line.clone());
                 }
                 if !cookie_origins
                     .iter()
@@ -3047,6 +3386,8 @@ async fn invoke_source_in_scope(
         }
         None => (None, String::new()),
     };
+    let allow_interactive_browser = has_line_context
+        && !matches!(method, "init" | "discoverMirrors" | "probeLine");
     let base_url = if !active_line.is_empty()
         && url::Url::parse(&active_line)
             .ok()
@@ -3101,7 +3442,10 @@ async fn invoke_source_in_scope(
         auth_token,
         base_url,
         allowed_origins,
+        navigation_origins,
+        publish_origins,
         cookie_origins,
+        allow_interactive_browser,
         handle,
         timeout_secs: timeout,
         cancel_flag,

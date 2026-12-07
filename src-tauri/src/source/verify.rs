@@ -66,6 +66,9 @@ pub fn canonical_payload(pkg: &SourcePackage) -> Vec<u8> {
         use std::fmt::Write as _;
         let _ = writeln!(payload, "hlsunwrap={}:{}:{}", u.kind, u.chunk, u.encoding);
     }
+    if m.network.is_browser_mode() {
+        payload.push_str("netmode=browser\n");
+    }
     payload.into_bytes()
 }
 

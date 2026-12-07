@@ -5,6 +5,8 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 
 export type HlsUnwrapEncoding = "flag-zlib" | "raw" | "zlib";
 
+export type SourceNetworkMode = "http" | "browser";
+
 export interface HlsUnwrapConfig {
   /** 从 PNG 响应的自定义辅助 chunk 提取 HLS 播放列表或分片字节。 */
   kind: "png-chunk";
@@ -31,6 +33,8 @@ export interface SourceManifest {
     mediaOrigins?: string[];
     /** 镜像发布页精确 HTTPS origin（不支持通配符）；最多 16 项。 */
     publishOrigins?: string[];
+    /** 可选请求模式：默认 "http"；设为 "browser" 时常规 GET 文本类 host.fetch 自动经应用内隔离 WebView 取页。 */
+    mode?: SourceNetworkMode;
   };
   capabilities: SourceCapabilities;
   media?: {
@@ -179,6 +183,21 @@ export interface HostFetchResponse {
   bodyBase64?: string;
 }
 
+export interface HostBrowserFetchRequest {
+  url: string;
+  headers?: Record<string, string>;
+  /** 仅向允许发送凭据的同源业务域附带的 Cookie（对象键值对或 "a=1; b=2" 串）。 */
+  cookies?: Record<string, string | null> | string;
+  /** 后台静默加载超时毫秒数，默认 15000，夹紧至 5000~30000。 */
+  timeoutMs?: number;
+  /** 可选 CSS 选择器：页面加载后额外等待该元素出现（最多 256 字节）。 */
+  waitForSelector?: string;
+  /** 页面加载完成后额外等待渲染的毫秒数（夹紧至 0~5000）。 */
+  waitMs?: number;
+  /** 遇到人机验证等交互页时是否允许弹出隔离 WebView 由用户完成验证；默认 true（source_test / 线路探测与 Android TV 下强制 false）。 */
+  interactive?: boolean;
+}
+
 export interface HostInfo {
   readonly sourceId: string;
   readonly name: string;
@@ -187,6 +206,7 @@ export interface HostInfo {
   readonly origins: readonly string[];
   readonly mediaOrigins: readonly string[];
   readonly publishOrigins: readonly string[];
+  readonly networkMode: SourceNetworkMode;
   readonly limits: { maxHtmlBytes: number; maxResponseBytes: number; timeoutMs: number };
 }
 
@@ -195,6 +215,8 @@ export interface SourceHost {
   readonly auth: { readonly token: string | null };
   /** 同步；timeoutMs 默认 10000 且转秒后夹紧至 2~20 秒；body 仅 POST/PUT/DELETE 发送；HTTP 非 2xx 仍返回响应，网络或策略错误会抛出。 */
   fetch(input: HostFetchRequest): HostFetchResponse;
+  /** 同步；经应用内隔离 WebView 以 GET 方式加载白名单 HTTPS 页面并返回渲染后 HTML 与同源 Cookie（响应体上限 2 MiB）。 */
+  browserFetch(input: HostBrowserFetchRequest): HostFetchResponse;
   htmlQuery(html: string, selector: string): { text: string; html: string; attrs: Record<string, string> }[];
   readonly crypto: {
     sha256Hex(text: string): string;

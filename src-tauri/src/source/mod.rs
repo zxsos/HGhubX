@@ -2,6 +2,9 @@
 
 pub(crate) mod auth;
 pub(crate) mod browser;
+pub(crate) mod browser_fetch;
+#[cfg(all(desktop, not(target_env = "ohos")))]
+pub(crate) mod browser_fetch_desktop;
 pub(crate) mod commands;
 pub(crate) mod file_import;
 pub(crate) mod lan;
@@ -91,6 +94,7 @@ mod tests {
                     origins: vec!["https://example.com".into()],
                     media_origins: vec!["https://cdn.example.com".into()],
                     publish_origins: vec![],
+                    mode: None,
                 },
                 capabilities: SourceCapabilities {
                     home: true,
@@ -330,5 +334,102 @@ module.exports = {
         assert_eq!(h["items"].as_array().unwrap().len(), 2);
         let s = invoke_source(store.clone(), ex, "search", json!({ "q": "示例", "page": 1, "size": 10 }), Some(5)).await.unwrap();
         assert_eq!(s["items"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn network_mode_validation_and_signing_backcompat() {
+        use super::verify::canonical_payload;
+
+        let mut pkg_none = sample_pkg("1.0.0", "module.exports = { init() { return { ok: true }; } };");
+        validate_package(&pkg_none).unwrap();
+
+        let mut pkg_http = pkg_none.clone();
+        pkg_http.manifest.network.mode = Some("http".into());
+        validate_package(&pkg_http).unwrap();
+        assert_eq!(
+            canonical_payload(&pkg_none),
+            canonical_payload(&pkg_http),
+            "omitted mode and explicit http mode must produce byte-identical signing payloads"
+        );
+
+        let mut pkg_browser = pkg_none.clone();
+        pkg_browser.manifest.network.mode = Some("browser".into());
+        validate_package(&pkg_browser).unwrap();
+        let browser_payload = String::from_utf8(canonical_payload(&pkg_browser)).unwrap();
+        assert!(browser_payload.ends_with("netmode=browser\n"));
+
+        let (pkcs8, pub_b64) = ephemeral_keypair();
+        let trusted = [("test-ephemeral", pub_b64.as_str())];
+        sign_for_test(&mut pkg_browser, &pkcs8, "test-ephemeral", true);
+        assert_eq!(
+            verify_package_with_keys(&pkg_browser, false, &trusted).unwrap().status,
+            "trusted"
+        );
+
+        // Tampering network.mode after signing must invalidate the signature.
+        pkg_browser.manifest.network.mode = Some("http".into());
+        assert!(verify_package_with_keys(&pkg_browser, false, &trusted).is_err());
+
+        // Unsupported mode values are rejected during manifest validation.
+        pkg_none.manifest.network.mode = Some("websocket".into());
+        assert!(validate_package(&pkg_none).is_err());
+    }
+
+    #[tokio::test]
+    async fn quickjs_browser_fetch_contract_and_allowlist() {
+        let store = Arc::new(SourceStore::new());
+        let mut pkg = sample_pkg(
+            "1.0.0",
+            r#"
+module.exports = {
+  init() {
+    return {
+      hasBrowserFetch: typeof host.browserFetch === "function",
+      mode: host.info.networkMode
+    };
+  },
+  badMethod() {
+    return host.browserFetch({ url: "https://example.com/", method: "POST" });
+  },
+  badOrigin() {
+    return host.browserFetch({ url: "https://evil.invalid/steal" });
+  },
+  badAutoOrigin() {
+    return host.fetch({ url: "https://evil.invalid/steal" });
+  }
+};
+"#,
+        );
+        pkg.manifest.network.mode = Some("browser".into());
+
+        let init_res = invoke_source(store.clone(), pkg.clone(), "init", json!({}), Some(5))
+            .await
+            .unwrap();
+        assert_eq!(init_res["hasBrowserFetch"], true);
+        assert_eq!(init_res["mode"], "browser");
+
+        let err_method = invoke_source(store.clone(), pkg.clone(), "badMethod", json!({}), Some(5))
+            .await
+            .unwrap_err();
+        assert!(
+            err_method.contains("browserFetch only supports GET"),
+            "unexpected err: {err_method}"
+        );
+
+        let err_origin = invoke_source(store.clone(), pkg.clone(), "badOrigin", json!({}), Some(5))
+            .await
+            .unwrap_err();
+        assert!(
+            err_origin.contains("SEC_POLICY_ALLOWLIST"),
+            "unexpected err: {err_origin}"
+        );
+
+        let err_auto = invoke_source(store, pkg, "badAutoOrigin", json!({}), Some(5))
+            .await
+            .unwrap_err();
+        assert!(
+            err_auto.contains("SEC_POLICY_ALLOWLIST"),
+            "unexpected err: {err_auto}"
+        );
     }
 }

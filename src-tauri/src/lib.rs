@@ -6,6 +6,8 @@ mod env;
 pub(crate) mod i18n_err;
 mod i18n_packs;
 #[cfg(target_os = "ios")]
+mod ios_browser_fetch;
+#[cfg(target_os = "ios")]
 mod ios_layout;
 #[cfg(any(target_os = "ios", test))]
 mod ios_media_http;
@@ -364,6 +366,12 @@ pub fn run() {
         .manage(std::sync::Arc::clone(&session_store))
         .manage(Api::with_session(session_store))
         .on_page_load(|webview, payload| {
+            #[cfg(all(desktop, not(target_env = "ohos")))]
+            if source::browser_fetch::is_browser_fetch_label(webview.label())
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                source::browser_fetch::on_page_load_finished(webview.label(), payload.url());
+            }
             #[cfg(target_os = "ios")]
             if webview.label() == "main" {
                 let finished = payload.event() == tauri::webview::PageLoadEvent::Finished;
@@ -381,12 +389,21 @@ pub fn run() {
                     });
                 }
             }
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios", all(desktop, not(target_env = "ohos")))))]
             let _ = (webview, payload);
         })
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                source::browser::unregister_window(window.label());
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if source::browser_fetch::on_window_close_requested(window.label()) {
+                        api.prevent_close();
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    source::browser::unregister_window(window.label());
+                    source::browser_fetch::on_window_destroyed(window.label());
+                }
+                _ => {}
             }
             #[cfg(target_env = "ohos")]
             if let tauri::WindowEvent::ThemeChanged(theme) = event {
@@ -399,6 +416,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            source::browser_fetch::bind_app(app.handle().clone());
             #[cfg(all(desktop, not(target_env = "ohos")))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -518,6 +536,9 @@ pub fn run() {
                 .on_navigation(|webview, url| {
                     if source::browser::is_source_browser_label(webview.label()) {
                         return source::browser::allow_webview_navigation(webview.label(), url);
+                    }
+                    if source::browser_fetch::is_browser_fetch_label(webview.label()) {
+                        return source::browser_fetch::allow_webview_navigation(webview.label(), url);
                     }
                     let host = url.host_str().unwrap_or("");
                     (url.scheme() == "tauri" && host == "localhost")
@@ -725,6 +746,7 @@ pub fn run() {
             source::commands::source_test,
             source::commands::source_take_deep_link,
             source::browser::source_open_browser,
+            source::browser_fetch::source_browser_fetch_complete,
             source::file_import::source_peek_file_import,
             source::file_import::source_ack_file_import,
             source::lan::legacy::source_lan_push_start,

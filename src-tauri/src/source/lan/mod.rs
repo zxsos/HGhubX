@@ -2808,6 +2808,7 @@ mod tests {
                     origins: vec!["https://allowed.example.com".into()],
                     media_origins: vec![],
                     publish_origins: vec![],
+                    mode: None,
                 },
                 capabilities: SourceCapabilities {
                     home: true,

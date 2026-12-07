@@ -118,6 +118,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
 ] }
+# WebView2 零 IPC 脚本求值（两者已在 Cargo.lock 中由 wry 引入）。
+webview2-com = "0.39"
+windows-core = "0.62"
 
 # rquickjs-sys 只预置了桌面平台绑定；Android / iOS / OHOS 交叉编译需启用 bindgen 生成对应 ABI 绑定。
 [target.'cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))'.dependencies]

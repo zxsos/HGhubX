@@ -48,6 +48,26 @@ pub struct SourceNetwork {
     pub media_origins: Vec<String>,
     #[serde(default)]
     pub publish_origins: Vec<String>,
+    /// Optional fetch mode: `"http"` (default) or `"browser"` (WebView-backed GET fetching).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl SourceNetwork {
+    pub fn is_browser_mode(&self) -> bool {
+        self.mode
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|m| m.eq_ignore_ascii_case("browser"))
+    }
+
+    pub fn normalized_mode(&self) -> Option<&'static str> {
+        if self.is_browser_mode() {
+            Some("browser")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1403,6 +1423,15 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     }
     if pkg.code.len() > MAX_CODE_BYTES {
         return Err(crate::i18n_err::key("error.sourceCodeSizeExceeded"));
+    }
+    if let Some(raw_mode) = pkg.manifest.network.mode.as_deref() {
+        let mode = raw_mode.trim();
+        if !mode.eq_ignore_ascii_case("http") && !mode.eq_ignore_ascii_case("browser") {
+            return Err(crate::i18n_err::fmt1(
+                "error.sourceManifestInvalidField",
+                "network.mode",
+            ));
+        }
     }
     validate_origin_list("network.origins", &pkg.manifest.network.origins, MAX_ORIGINS, true)?;
     validate_origin_list("network.mediaOrigins", &pkg.manifest.network.media_origins, MAX_ORIGINS, true)?;

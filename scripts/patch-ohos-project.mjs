@@ -758,6 +758,465 @@ export async function openSourceBrowserModal(
 }
 `;
 
+const BROWSER_FETCH_SHEET_ETS = `import { ComponentContent, UIContext } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
+import window from '@ohos.window';
+
+export interface BrowserFetchPayload {
+  sourceId: string;
+  title: string;
+  url: string;
+  allowedOrigins: string[];
+  cookiesJson: string;
+  snapshotScript: string;
+  timeoutMs: number;
+  waitMs: number;
+  autoSettleGraceMs: number;
+  interactiveMaxWaitMs: number;
+  interactive: boolean;
+}
+
+interface ParsedUrl {
+  scheme: string;
+  host: string;
+  port: number;
+}
+
+function bfParseUrl(raw: string): ParsedUrl | null {
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):\\/\\/([^\\/?#\\s]+)/.exec(raw.trim());
+  if (m === null) return null;
+  const scheme = m[1].toLowerCase();
+  const authority = m[2];
+  if (authority.includes('@') || authority.includes('[')) return null;
+  const idx = authority.lastIndexOf(':');
+  let host = authority;
+  let port = scheme === 'https' ? 443 : 80;
+  if (idx > 0) {
+    host = authority.slice(0, idx);
+    const p = Number.parseInt(authority.slice(idx + 1), 10);
+    if (!Number.isFinite(p) || p <= 0 || p > 65535) return null;
+    port = p;
+  }
+  host = host.toLowerCase().replace(/\\.+$/, '');
+  if (host.length === 0) return null;
+  return { scheme, host, port };
+}
+
+function bfIsBlockedHost(host: string): boolean {
+  if (
+    host === 'localhost' || host.endsWith('.localhost') ||
+    host === 'local' || host.endsWith('.local') ||
+    host === 'internal' || host.endsWith('.internal') ||
+    host === 'home.arpa' || host.endsWith('.home.arpa') ||
+    host.includes(':')
+  ) {
+    return true;
+  }
+  const parts = host.split('.');
+  if (parts.length === 4 && parts.every((p: string): boolean => /^\\d{1,3}$/.test(p))) {
+    const o = parts.map((p: string): number => Number.parseInt(p, 10));
+    if (o.some((n: number): boolean => n < 0 || n > 255)) return true;
+    if (o[0] === 198 && (o[1] === 18 || o[1] === 19)) return false;
+    if (o[0] === 0 || o[0] === 10 || o[0] === 127) return true;
+    if (o[0] === 169 && o[1] === 254) return true;
+    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;
+    if (o[0] === 192 && o[1] === 168) return true;
+    if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return true;
+    if (o[0] >= 224) return true;
+  }
+  return false;
+}
+
+function bfOriginMatches(target: ParsedUrl, entry: string): boolean {
+  const trimmed = entry.trim().replace(/\\/+$/, '');
+  if (trimmed.length === 0) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('https://*.')) {
+    if (target.port !== 443) return false;
+    const base = lower.slice(10).replace(/\\.+$/, '');
+    if (base.length === 0) return false;
+    const suffix = '.' + base;
+    if (target.host.length <= suffix.length || !target.host.endsWith(suffix)) return false;
+    const sub = target.host.slice(0, target.host.length - suffix.length);
+    return sub.length > 0 && !sub.startsWith('.') && !sub.endsWith('.');
+  }
+  const allowed = bfParseUrl(trimmed);
+  if (allowed === null || allowed.scheme !== 'https') return false;
+  return target.host === allowed.host && target.port === allowed.port;
+}
+
+function bfUrlAllowed(rawUrl: string, allowedOrigins: string[], isMainFrame: boolean): boolean {
+  if (rawUrl === 'about:blank') return true;
+  const parsed = bfParseUrl(rawUrl);
+  if (parsed === null || parsed.scheme !== 'https') return false;
+  if (bfIsBlockedHost(parsed.host)) return false;
+  if (!isMainFrame && parsed.host === 'challenges.cloudflare.com' && parsed.port === 443) {
+    return true;
+  }
+  for (let i = 0; i < allowedOrigins.length; i++) {
+    if (bfOriginMatches(parsed, allowedOrigins[i])) return true;
+  }
+  return false;
+}
+
+function bfLooksLikeChallenge(status: number, title: string, html: string): boolean {
+  const t = title.trim().toLowerCase();
+  if (
+    t.includes('just a moment') || t.includes('attention required') ||
+    t.includes('checking your browser') || t.includes('请稍候') ||
+    t.includes('安全检查') || t.includes('ddos-guard')
+  ) {
+    return true;
+  }
+  const h = html.slice(0, 32768).toLowerCase();
+  if (
+    h.includes('__cf_chl_opt') || h.includes('cf-browser-verification') ||
+    h.includes('cf_chl_prog') || h.includes('cdn-cgi/challenge-platform') ||
+    h.includes('challenges.cloudflare.com/turnstile') ||
+    h.includes('id="challenge-running"') || h.includes('id="challenge-stage"') ||
+    h.includes('id="cf-challenge-running"')
+  ) {
+    return true;
+  }
+  if (
+    (status === 403 || status === 429 || status === 503) &&
+    (h.includes('verify you are human') ||
+      h.includes('enable javascript and cookies to continue') ||
+      h.includes('cf-turnstile') || h.includes('h-captcha') || h.includes('g-recaptcha'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+class BrowserFetchDialogParams {
+  title: string;
+  url: string;
+  allowedOrigins: string[];
+  controller: webview.WebviewController;
+  visibleInteractive: boolean = false;
+  onPageEnd: () => void;
+  onHttpError: (status: number) => void;
+  onUserClose: () => void;
+
+  constructor(
+    title: string,
+    url: string,
+    allowedOrigins: string[],
+    controller: webview.WebviewController,
+    onPageEnd: () => void,
+    onHttpError: (status: number) => void,
+    onUserClose: () => void,
+  ) {
+    this.title = title;
+    this.url = url;
+    this.allowedOrigins = allowedOrigins;
+    this.controller = controller;
+    this.onPageEnd = onPageEnd;
+    this.onHttpError = onHttpError;
+    this.onUserClose = onUserClose;
+  }
+}
+
+@Component
+struct BrowserFetchDialogView {
+  @Prop params: BrowserFetchDialogParams;
+  @State interactiveShown: boolean = false;
+
+  build() {
+    Column() {
+      if (this.params.visibleInteractive) {
+        Row() {
+          Text(this.params.title)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .maxLines(1)
+            .layoutWeight(1)
+            .padding({ left: 12 })
+          Button('✕')
+            .fontSize(15)
+            .fontColor('#FFFFFF')
+            .backgroundColor(Color.Transparent)
+            .width(40)
+            .height(40)
+            .onClick((): void => {
+              this.params.onUserClose();
+            })
+        }
+        .width('100%')
+        .height(48)
+        .backgroundColor('#171C24')
+        .alignItems(VerticalAlign.Center)
+      }
+
+      Web({ src: this.params.url, controller: this.params.controller, incognitoMode: true })
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+        .multiWindowAccess(false)
+        .fileAccess(false)
+        .geolocationAccess(false)
+        .width(this.params.visibleInteractive ? '100%' : 1)
+        .height(this.params.visibleInteractive ? '100%' : 1)
+        .layoutWeight(this.params.visibleInteractive ? 1 : 0)
+        .onLoadIntercept((event): boolean => {
+          const reqUrl = event.data.getRequestUrl();
+          const isMain = event.data.isMainFrame();
+          return !bfUrlAllowed(reqUrl, this.params.allowedOrigins, isMain);
+        })
+        .onHttpErrorReceive((event): void => {
+          if (event && event.request.isMainFrame()) {
+            this.params.onHttpError(event.response.getResponseCode());
+          }
+        })
+        .onPageEnd((): void => {
+          this.params.onPageEnd();
+        })
+    }
+    .width(this.params.visibleInteractive ? '100%' : 1)
+    .height(this.params.visibleInteractive ? '100%' : 1)
+    .backgroundColor(this.params.visibleInteractive ? '#12141C' : Color.Transparent)
+  }
+}
+
+@Builder
+function buildBrowserFetchDialog(params: BrowserFetchDialogParams) {
+  BrowserFetchDialogView({ params: params })
+}
+
+let activeFetchContent: ComponentContent<BrowserFetchDialogParams> | null = null;
+let activeFetchUi: UIContext | null = null;
+
+export async function clearOhosBrowserFetch(_sourceId: string): Promise<void> {
+  try {
+    webview.WebCookieManager.clearAllCookiesSync(true);
+  } catch (_err) {
+    // Ignore cookie clear error when no incognito store initialized.
+  }
+  if (activeFetchContent !== null && activeFetchUi !== null) {
+    const content = activeFetchContent;
+    const ui = activeFetchUi;
+    activeFetchContent = null;
+    activeFetchUi = null;
+    try {
+      await ui.getPromptAction().closeCustomDialog(content);
+    } catch (_err) {
+      // Ignore close race.
+    }
+    try {
+      content.dispose();
+    } catch (_err) {
+      // Ignore dispose race.
+    }
+  }
+}
+
+function parseCookiePairs(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  const parts = raw.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const item = parts[i].trim();
+    const eq = item.indexOf('=');
+    if (eq <= 0) continue;
+    const name = item.slice(0, eq).trim();
+    const val = item.slice(eq + 1).trim();
+    if (name.length > 0 && val.length > 0) {
+      out[name] = val;
+    }
+  }
+  return out;
+}
+
+export async function runOhosBrowserFetch(
+  win: window.Window,
+  payload: BrowserFetchPayload,
+): Promise<string> {
+  if (!bfUrlAllowed(payload.url, payload.allowedOrigins, true)) {
+    return JSON.stringify({
+      ok: false, status: 0, url: payload.url, html: '', cookies: {}, oversized: false,
+      error: 'error.sourceBrowserFetchFailed',
+    });
+  }
+
+  try {
+    const reqCookies = JSON.parse(payload.cookiesJson || '{}') as Record<string, string>;
+    const keys = Object.keys(reqCookies);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = reqCookies[k];
+      if (typeof v === 'string' && v.length > 0) {
+        webview.WebCookieManager.configCookieSync(payload.url, k + '=' + v + '; Path=/; Secure', true);
+      }
+    }
+  } catch (_cookieErr) {
+    // Ignore optional pre-set cookie failure.
+  }
+
+  return new Promise<string>((resolve): void => {
+    let settled = false;
+    let lastStatus = 0;
+    let loadFinished = false;
+    let challengeFirstSeen = 0;
+    const startMs = Date.now();
+    let deadlineMs = startMs + (payload.timeoutMs || 15000);
+    const uiContext: UIContext = win.getUIContext();
+    const controller: webview.WebviewController = new webview.WebviewController();
+    let timerId: number = -1;
+    let content: ComponentContent<BrowserFetchDialogParams> | null = null;
+
+    const finish = (obj: Record<string, Object>): void => {
+      if (settled) return;
+      settled = true;
+      if (timerId >= 0) {
+        clearInterval(timerId);
+        timerId = -1;
+      }
+      const c = content;
+      content = null;
+      if (activeFetchContent === c) {
+        activeFetchContent = null;
+        activeFetchUi = null;
+      }
+      if (c !== null) {
+        uiContext.getPromptAction().closeCustomDialog(c).catch((): void => {}).finally((): void => {
+          try { c.dispose(); } catch (_e) {}
+        });
+      }
+      resolve(JSON.stringify(obj));
+    };
+
+    const params = new BrowserFetchDialogParams(
+      payload.title,
+      payload.url,
+      payload.allowedOrigins,
+      controller,
+      (): void => {
+        loadFinished = true;
+      },
+      (code: number): void => {
+        lastStatus = code;
+      },
+      (): void => {
+        finish({
+          ok: false, status: 0, url: payload.url, html: '', cookies: {}, oversized: false,
+          error: 'error.sourceBrowserFetchCancelled',
+        });
+      },
+    );
+
+    content = new ComponentContent<BrowserFetchDialogParams>(
+      uiContext,
+      wrapBuilder(buildBrowserFetchDialog),
+      params,
+    );
+    activeFetchContent = content;
+    activeFetchUi = uiContext;
+
+    uiContext.getPromptAction().openCustomDialog(content, {
+      alignment: DialogAlignment.Center,
+      isModal: false,
+      autoCancel: false,
+      maskColor: Color.Transparent,
+      onWillDismiss: (action: DismissDialogAction): void => {
+        action.dismiss();
+        finish({
+          ok: false, status: 0, url: payload.url, html: '', cookies: {}, oversized: false,
+          error: 'error.sourceBrowserFetchCancelled',
+        });
+      },
+    }).catch((): void => {
+      finish({
+        ok: false, status: 0, url: payload.url, html: '', cookies: {}, oversized: false,
+        error: 'error.sourceBrowserFetchFailed',
+      });
+    });
+
+    timerId = setInterval((): void => {
+      if (settled) return;
+      const now = Date.now();
+      if (now >= deadlineMs) {
+        finish({
+          ok: false, status: lastStatus, url: payload.url, html: '', cookies: {}, oversized: false,
+          error: 'error.sourceBrowserFetchTimeout',
+        });
+        return;
+      }
+      if (!loadFinished && (now - startMs) < 1500) return;
+
+      controller.runJavaScript(payload.snapshotScript).then((rawRes: string): void => {
+        if (settled || !rawRes) return;
+        let jsonText = rawRes;
+        try {
+          const parsedOnce = JSON.parse(rawRes) as Object;
+          if (typeof parsedOnce === 'string') {
+            jsonText = parsedOnce;
+          }
+        } catch (_e) {}
+        let snap: Record<string, Object>;
+        try {
+          snap = JSON.parse(jsonText) as Record<string, Object>;
+        } catch (_e) {
+          return;
+        }
+        const oversized = snap['oversized'] === true;
+        const urlStr = typeof snap['url'] === 'string' ? snap['url'] as string : '';
+        const title = typeof snap['title'] === 'string' ? snap['title'] as string : '';
+        const ready = typeof snap['readyState'] === 'string' ? snap['readyState'] as string : '';
+        const html = typeof snap['html'] === 'string' ? snap['html'] as string : '';
+        const selectorFound = snap['selectorFound'] === true;
+
+        if (oversized) {
+          finish({
+            ok: false, status: lastStatus > 0 ? lastStatus : 200, url: urlStr, html: '', cookies: {}, oversized: true,
+          });
+          return;
+        }
+        if (!urlStr || urlStr === 'about:blank') return;
+        if (ready !== 'complete' && ready !== 'interactive') return;
+
+        if (bfLooksLikeChallenge(lastStatus, title, html)) {
+          if (challengeFirstSeen === 0) {
+            challengeFirstSeen = Date.now();
+          } else if (!params.visibleInteractive && (Date.now() - challengeFirstSeen) >= (payload.autoSettleGraceMs || 2500)) {
+            if (!payload.interactive) {
+              finish({
+                ok: false, status: lastStatus, url: urlStr, html: '', cookies: {}, oversized: false,
+                error: 'error.sourceBrowserFetchTimeout',
+              });
+              return;
+            }
+            params.visibleInteractive = true;
+            deadlineMs = Date.now() + (payload.interactiveMaxWaitMs || 90000);
+            if (content !== null) {
+              content.update(params);
+            }
+          }
+          return;
+        }
+
+        if (!selectorFound) return;
+
+        let cookies: Record<string, string> = {};
+        try {
+          const rawCookie = webview.WebCookieManager.fetchCookieSync(urlStr, true);
+          cookies = parseCookiePairs(rawCookie);
+        } catch (_ce) {}
+
+        finish({
+          ok: true,
+          status: lastStatus > 0 ? lastStatus : 200,
+          url: urlStr,
+          html: html,
+          cookies: cookies,
+          oversized: false,
+        });
+      }).catch((): void => {});
+    }, 450);
+  });
+}
+`;
+
 const WINDOW_PLUGIN_ETS = `import {
   AsyncPluginBase,
   BridgeCallContext,
@@ -771,12 +1230,20 @@ import {
   openSourceBrowserModal,
   SourceBrowserOpenPayload,
 } from './SourceBrowserSheet';
+import {
+  BrowserFetchPayload,
+  clearOhosBrowserFetch,
+  runOhosBrowserFetch,
+} from './BrowserFetchSheet';
 
 const ORIENTATION_REQUEST_TYPE = 'hghubx.window.OrientationRequest';
 const IMMERSIVE_REQUEST_TYPE = 'hghubx.window.ImmersiveRequest';
 const SYSTEM_BAR_THEME_REQUEST_TYPE = 'hghubx.window.SystemBarThemeRequest';
 const SOURCE_BROWSER_OPEN_REQUEST_TYPE = 'hghubx.window.SourceBrowserOpenRequest';
 const SOURCE_BROWSER_CLOSE_REQUEST_TYPE = 'hghubx.window.SourceBrowserCloseRequest';
+const BROWSER_FETCH_REQUEST_TYPE = 'hghubx.window.BrowserFetchRequest';
+const BROWSER_FETCH_RESPONSE_TYPE = 'hghubx.window.BrowserFetchResponse';
+const BROWSER_FETCH_CLEAR_REQUEST_TYPE = 'hghubx.window.BrowserFetchClearRequest';
 const WINDOW_ACK_TYPE = 'hghubx.window.AckResponse';
 
 interface OrientationRequest {
@@ -800,6 +1267,18 @@ class WindowAckResponse {
 
   constructor(ok: boolean) {
     this.ok = ok;
+  }
+}
+
+interface BrowserFetchClearRequest {
+  sourceId: string;
+}
+
+class BrowserFetchResponse {
+  readonly resultJson: string;
+
+  constructor(resultJson: string) {
+    this.resultJson = resultJson;
   }
 }
 
@@ -1007,6 +1486,45 @@ export class WindowBridgePlugin extends AsyncPluginBase {
       const _req = payload.value as SourceBrowserCloseRequest;
       try {
         await closeSourceBrowserModal();
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
+      } catch (_err) {
+        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
+      }
+    }
+
+    if (action === 'browser-fetch') {
+      if (
+        payload.typeName !== BROWSER_FETCH_REQUEST_TYPE ||
+        payload.value === null ||
+        typeof payload.value !== 'object'
+      ) {
+        throw new Error(\`hghubx.window.browser-fetch requires bridge type \${BROWSER_FETCH_REQUEST_TYPE}\`);
+      }
+      const req = payload.value as BrowserFetchPayload;
+      try {
+        const win = await window.getLastWindow(context.abilityContext);
+        const resultJson: string = await runOhosBrowserFetch(win, req);
+        return { typeName: BROWSER_FETCH_RESPONSE_TYPE, value: new BrowserFetchResponse(resultJson) };
+      } catch (_err) {
+        const fallback = JSON.stringify({
+          ok: false, status: 0, url: req.url, html: '', cookies: {}, oversized: false,
+          error: 'error.sourceBrowserFetchFailed',
+        });
+        return { typeName: BROWSER_FETCH_RESPONSE_TYPE, value: new BrowserFetchResponse(fallback) };
+      }
+    }
+
+    if (action === 'clear-browser-fetch') {
+      if (
+        payload.typeName !== BROWSER_FETCH_CLEAR_REQUEST_TYPE ||
+        payload.value === null ||
+        typeof payload.value !== 'object'
+      ) {
+        throw new Error(\`hghubx.window.clear-browser-fetch requires bridge type \${BROWSER_FETCH_CLEAR_REQUEST_TYPE}\`);
+      }
+      const req = payload.value as BrowserFetchClearRequest;
+      try {
+        await clearOhosBrowserFetch(req.sourceId || '');
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
       } catch (_err) {
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
@@ -2249,6 +2767,7 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
     registerPluginInEntryAbility(entryAbilityPath, plugin.className, plugin.fileStem);
   }
   fs.writeFileSync(path.join(abilityDir, "SourceBrowserSheet.ets"), SOURCE_BROWSER_SHEET_ETS);
+  fs.writeFileSync(path.join(abilityDir, "BrowserFetchSheet.ets"), BROWSER_FETCH_SHEET_ETS);
   if (patchEntryAbilityTheme(entryAbilityPath)) {
     themePatchCount += 1;
   }

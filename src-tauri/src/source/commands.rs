@@ -718,6 +718,7 @@ pub async fn source_activate(
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
+    super::browser_fetch::clear_all(Some(&app));
     sync_active_source_side_effects();
     Ok(snap)
 }
@@ -739,6 +740,7 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
     let session = app
         .try_state::<Arc<crate::session::SessionStore>>()
         .map(|s| Arc::clone(&*s));
+    let removed_id = id.clone();
     let (snap, removed) = tokio::task::spawn_blocking(move || -> Result<(SourceStateSnapshot, bool), String> {
         let snap = store.remove(&id)?;
         let removed = !snap.sources.iter().any(|s| s.id == id);
@@ -753,6 +755,7 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     if removed {
         super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
+        super::browser_fetch::clear_for_source(Some(&app), &removed_id);
     }
     sync_active_source_side_effects();
     Ok(snap)
@@ -768,6 +771,7 @@ pub async fn source_remove_many(
     let session = app
         .try_state::<Arc<crate::session::SessionStore>>()
         .map(|s| Arc::clone(&*s));
+    let removed_ids = ids.clone();
     let snap = tokio::task::spawn_blocking(move || -> Result<SourceStateSnapshot, String> {
         let mut before_ids: HashSet<String> = store
             .snapshot()
@@ -789,6 +793,9 @@ pub async fn source_remove_many(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
+    for removed_id in &removed_ids {
+        super::browser_fetch::clear_for_source(Some(&app), removed_id);
+    }
     sync_active_source_side_effects();
     Ok(snap)
 }

@@ -50,6 +50,8 @@ pub struct InstalledSourceSummary {
     pub api_version: String,
     pub runtime_kind: String,
     pub origins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_mode: Option<String>,
     pub capabilities: SourceCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<SourceCatalogConfig>,
@@ -104,6 +106,8 @@ struct StoredRecord {
     api_version: String,
     runtime_kind: String,
     origins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_mode: Option<String>,
     capabilities: SourceCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog: Option<SourceCatalogConfig>,
@@ -327,6 +331,7 @@ impl SourceStore {
             api_version: rec.api_version.clone(),
             runtime_kind: rec.runtime_kind.clone(),
             origins: rec.origins.clone(),
+            network_mode: rec.network_mode.clone(),
             capabilities: rec.capabilities.clone(),
             catalog: rec.catalog.clone(),
             links: rec.links.clone(),
@@ -741,6 +746,7 @@ impl SourceStore {
             api_version: pkg.manifest.api_version.clone(),
             runtime_kind: pkg.manifest.runtime.kind.clone(),
             origins: pkg.manifest.network.origins.clone(),
+            network_mode: pkg.manifest.network.normalized_mode().map(str::to_string),
             capabilities: pkg.manifest.capabilities.clone(),
             catalog: pkg.manifest.catalog.clone(),
             links: pkg.manifest.links.clone(),
@@ -983,6 +989,7 @@ impl SourceStore {
             api_version: prev_pkg.manifest.api_version.clone(),
             runtime_kind: prev_pkg.manifest.runtime.kind.clone(),
             origins: prev_pkg.manifest.network.origins.clone(),
+            network_mode: prev_pkg.manifest.network.normalized_mode().map(str::to_string),
             capabilities: prev_pkg.manifest.capabilities.clone(),
             catalog: prev_pkg.manifest.catalog.clone(),
             links: prev_pkg.manifest.links.clone(),

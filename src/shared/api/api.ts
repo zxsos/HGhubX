@@ -382,6 +382,8 @@ export const api = {
   sourceTakeDeepLink: () => call<string | null>("source_take_deep_link"),
   sourceOpenBrowser: (sourceId: string, labels: SourceBrowserLabels) =>
     call<SourceBrowserLaunch>("source_open_browser", { sourceId, labels }),
+  sourceBrowserFetchComplete: (requestId: string, token: string, result: BrowserFetchBridgeResult) =>
+    call<void>("source_browser_fetch_complete", { requestId, token, result }),
   sourceLanPushStart: () => call<LanPushSession>("source_lan_push_start"),
   sourceLanPushStop: () => call<void>("source_lan_push_stop"),
   sourceLanPushStatus: () => call<LanPushStatus>("source_lan_push_status"),
@@ -773,6 +775,7 @@ export type InstalledSourceSummary = {
   apiVersion: string;
   runtimeKind: string;
   origins: string[];
+  networkMode?: "http" | "browser";
   capabilities: SourceCapabilities;
   catalog?: SourceCatalogConfig;
   links?: SourceLinksConfig;
@@ -800,6 +803,16 @@ export type SourceBrowserLaunch = {
   url?: string;
   title?: string;
   allowedOrigins?: string[];
+};
+
+export type BrowserFetchBridgeResult = {
+  ok: boolean;
+  status: number;
+  url: string;
+  html: string;
+  cookies: Record<string, string>;
+  oversized: boolean;
+  error?: string;
 };
 
 export type SourceUpdateOutcome = {

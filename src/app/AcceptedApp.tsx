@@ -6,6 +6,7 @@ import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
+import { installAndroidBrowserFetchBridge } from "../shared/lib/sourceBrowserFetch";
 import { usePendingSourceFile, type PendingSourceFile } from "../shared/lib/sourceFileImport";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../shared/ui/SourceTransferProgressCard";
 import { AppProvider, usePreferences, useSourceState, useToast } from "../shared/model/store";
@@ -287,6 +288,8 @@ function SourceGate() {
   const [pendingSourceFile, clearPendingSourceFile] = usePendingSourceFile();
 
   useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
+
+  useEffect(() => installAndroidBrowserFetchBridge(), []);
 
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth >= 600);

@@ -1333,6 +1333,7 @@ pub(crate) fn build_maccms_package(
                 origins: vec![origin],
                 media_origins: vec![],
                 publish_origins: vec![],
+                mode: None,
             },
             capabilities: SourceCapabilities {
                 home: true,

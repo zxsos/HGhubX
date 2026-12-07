@@ -28,6 +28,7 @@ import {
 import { contentKey, type TvContent, type TvLibraryEntry, type TvProgress } from "./model";
 import { usePlaybackPreferences } from "./preferences";
 import { runSilentSourceUpdate } from "../shared/model/sourceAutoUpdate";
+import { installAndroidBrowserFetchBridge } from "../shared/lib/sourceBrowserFetch";
 import { setCatalogSource } from "./search/catalog";
 import { applyTvLanSyncPayload, applyTvSyncEnvelope } from "./tvSync";
 
@@ -531,6 +532,8 @@ export function TvProvider({ children }: { children: ReactNode }) {
     notifySyncNotice(msg);
     return result.summary;
   }, [reload, clearError, notifySyncNotice]);
+
+  useEffect(() => installAndroidBrowserFetchBridge(), []);
 
   useEffect(() => {
     if (!tvSourceReady) return;

@@ -392,6 +392,12 @@ export function validateSourcePackage(pkg) {
   }
 
   const network = manifest.network === undefined ? {} : object(manifest.network, "manifest.network");
+  if (!absent(network.mode)) {
+    const mode = trim(string(network.mode, "manifest.network.mode")).toLowerCase();
+    if (mode !== "http" && mode !== "browser") {
+      fail("manifest.network.mode", "必须是 http 或 browser");
+    }
+  }
   const hasNetwork = [
     ["origins", 64, true],
     ["mediaOrigins", 64, true],
