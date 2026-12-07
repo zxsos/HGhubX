@@ -116,12 +116,13 @@ pub async fn api_register(
 }
 
 #[tauri::command]
-pub async fn api_logout(state: State<'_, Api>, expected_user_id: Option<i64>, expected_origin: Option<String>, expected_source_id: Option<String>) -> Result<Value, String> {
+pub async fn api_logout(app: tauri::AppHandle, state: State<'_, Api>, expected_user_id: Option<i64>, expected_origin: Option<String>, expected_source_id: Option<String>) -> Result<Value, String> {
     let session = state.account_session(expected_user_id, expected_origin.as_deref(), expected_source_id.as_deref())?;
     let _ = crate::source::invoke_active("logout", json!({}), Some(session.token.clone()), Some(session.origin.clone())).await;
     if !state.session.clear_if_current(&session) {
         return Err("error.accountStateChanged".into());
     }
+    crate::source::browser_fetch::clear_all(Some(&app));
     Ok(json!({ "ok": true }))
 }
 

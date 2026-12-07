@@ -1270,6 +1270,7 @@ fn run_browser_fetch_for_call<'js>(
     timeout_ms: u64,
     wait_for_selector: Option<String>,
     wait_ms: u64,
+    render: bool,
     allow_interactive: bool,
     fetch_handle: &tokio::runtime::Handle,
     deadline_extra_ms: &Arc<AtomicU64>,
@@ -1289,6 +1290,7 @@ fn run_browser_fetch_for_call<'js>(
         timeout_ms,
         wait_for_selector,
         wait_ms,
+        render,
         allow_interactive,
         cancel_flag,
         cancel_notify,
@@ -1463,6 +1465,7 @@ fn make_fetch_fn<'js>(
                     timeout_ms,
                     None,
                     0,
+                    false,
                     allow_interactive_browser,
                     &fetch_handle,
                     &deadline_extra_ms,
@@ -1581,6 +1584,7 @@ fn make_browser_fetch_fn<'js>(
             let mut timeout_ms: u64 = super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS;
             let mut wait_for_selector: Option<String> = None;
             let mut wait_ms: u64 = 0;
+            let mut req_render: bool = false;
             let mut req_interactive: Option<bool> = None;
             let mut headers = HashMap::new();
             let mut cookies_val: Option<Value> = None;
@@ -1603,6 +1607,9 @@ fn make_browser_fetch_fn<'js>(
                 wait_for_selector = read_opt_js_string(obj, "waitForSelector")?;
                 if let Some(ms) = read_opt_js_u64(obj, "waitMs")? {
                     wait_ms = ms;
+                }
+                if let Some(r) = read_opt_js_bool(obj, "render")? {
+                    req_render = r;
                 }
                 req_interactive = read_opt_js_bool(obj, "interactive")?;
                 let hdrs_val: rquickjs::Value<'js> = obj.get("headers")?;
@@ -1645,6 +1652,11 @@ fn make_browser_fetch_fn<'js>(
                 Err(e) => return host_error_obj(&ctx, e),
             };
             let allow_interactive = allow_interactive_browser && req_interactive.unwrap_or(true);
+            let effective_render = req_render
+                || wait_for_selector
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || wait_ms > 0;
             run_browser_fetch_for_call(
                 &ctx,
                 source_id,
@@ -1658,6 +1670,7 @@ fn make_browser_fetch_fn<'js>(
                 timeout_ms,
                 wait_for_selector,
                 wait_ms,
+                effective_render,
                 allow_interactive,
                 &fetch_handle,
                 &deadline_extra_ms,
@@ -2862,7 +2875,11 @@ impl WarmRuntime {
         })
     }
 
-    fn execute_call(&mut self, job: &SandboxJob, deadline: Instant) -> (Result<Value, String>, bool) {
+    fn execute_call(
+        &mut self,
+        job: &SandboxJob,
+        deadline: Instant,
+    ) -> (Result<Value, String>, bool, Instant) {
         let cancel_int = Arc::clone(&job.cancel_flag);
         let deadline_extra_ms = Arc::new(AtomicU64::new(0));
         let extra_int = Arc::clone(&deadline_extra_ms);
@@ -2878,7 +2895,11 @@ impl WarmRuntime {
 
         let Some(handles) = self.handles.as_ref() else {
             let used_html = state_guard.take_used_html_query();
-            return (Err("SRC_RUNTIME: missing invoker handle".to_string()), used_html);
+            return (
+                Err("SRC_RUNTIME: missing invoker handle".to_string()),
+                used_html,
+                deadline,
+            );
         };
 
         let initial_outcome: Result<Option<Result<Value, String>>, String> = self.ctx.with(|ctx| {
@@ -3062,15 +3083,23 @@ impl WarmRuntime {
         }
 
         let used_html = state_guard.take_used_html_query();
+        let effective_deadline =
+            deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
         drop(state_guard);
         drop(_int_guard);
-        (result, used_html)
+        (result, used_html, effective_deadline)
     }
 
-    fn should_retain(&self, succeeded: bool, used_html: bool, job: &SandboxJob, deadline: Instant) -> bool {
+    fn should_retain(
+        &self,
+        succeeded: bool,
+        used_html: bool,
+        job: &SandboxJob,
+        effective_deadline: Instant,
+    ) -> bool {
         if !succeeded
             || job.cancel_flag.load(Ordering::Acquire)
-            || Instant::now() >= deadline
+            || Instant::now() >= effective_deadline
             || AUTH_SESSION_EPOCH.load(Ordering::Acquire) != self.key.session_epoch
             || self.rt.is_job_pending()
             || self.calls >= WARM_MAX_CALLS_PER_SLOT
@@ -3093,7 +3122,7 @@ fn run_ephemeral_sandbox_job(job: SandboxJob) -> Result<Value, String> {
     }
     let deadline = Instant::now() + Duration::from_secs(job.timeout_secs);
     let mut rt = WarmRuntime::initialize(&job, deadline)?;
-    let (res, _) = rt.execute_call(&job, deadline);
+    let (res, _, _) = rt.execute_call(&job, deadline);
     drop(rt);
     res
 }
@@ -3132,14 +3161,14 @@ fn execute_on_warm_worker(
         }
     }
 
-    let (result, used_html) = {
+    let (result, used_html, effective_deadline) = {
         let slot = warm_slot.as_mut().expect("warm slot initialized");
         slot.execute_call(&job, deadline)
     };
     let succeeded = result.is_ok();
     let retain = warm_slot
         .as_ref()
-        .is_some_and(|slot| slot.should_retain(succeeded, used_html, &job, deadline));
+        .is_some_and(|slot| slot.should_retain(succeeded, used_html, &job, effective_deadline));
     let retained = if retain {
         warm_slot
             .as_ref()

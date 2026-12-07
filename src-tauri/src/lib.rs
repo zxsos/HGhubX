@@ -395,11 +395,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if source::browser_fetch::on_window_close_requested(window.label()) {
+                    if window.label() == "main" {
+                        source::browser_fetch::clear_all(Some(window.app_handle()));
+                        source::browser::close_for_removed_or_switched(window.app_handle(), None);
+                    } else if source::browser_fetch::on_window_close_requested(window.label()) {
                         api.prevent_close();
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
+                    if window.label() == "main" {
+                        source::browser_fetch::clear_all(Some(window.app_handle()));
+                        source::browser::close_for_removed_or_switched(window.app_handle(), None);
+                    }
                     source::browser::unregister_window(window.label());
                     source::browser_fetch::on_window_destroyed(window.label());
                 }

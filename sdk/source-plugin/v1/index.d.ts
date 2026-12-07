@@ -33,7 +33,7 @@ export interface SourceManifest {
     mediaOrigins?: string[];
     /** 镜像发布页精确 HTTPS origin（不支持通配符）；最多 16 项。 */
     publishOrigins?: string[];
-    /** 可选请求模式：默认 "http"；设为 "browser" 时常规 GET 文本类 host.fetch 自动经应用内隔离 WebView 取页。 */
+    /** 可选请求模式：默认 "http"；设为 "browser" 时常规 GET 文本类 host.fetch 自动经应用内隔离 WebView 取页（首次预热会话后同源走并发 window.fetch() 快路径，保留原始 JSON/HTML 与安全请求头，遇验证页自动升级全页协作）。 */
     mode?: SourceNetworkMode;
   };
   capabilities: SourceCapabilities;
@@ -190,11 +190,13 @@ export interface HostBrowserFetchRequest {
   cookies?: Record<string, string | null> | string;
   /** 后台静默加载超时毫秒数，默认 15000，夹紧至 5000~30000。 */
   timeoutMs?: number;
-  /** 可选 CSS 选择器：页面加载后额外等待该元素出现（最多 256 字节）。 */
+  /** 可选 CSS 选择器：页面加载后额外等待该元素出现（最多 256 字节）；传入时自动按 render=true 走完整页面渲染。 */
   waitForSelector?: string;
-  /** 页面加载完成后额外等待渲染的毫秒数（夹紧至 0~5000）。 */
+  /** 页面加载完成后额外等待渲染的毫秒数（夹紧至 0~5000）；大于 0 时自动按 render=true 走完整页面渲染。 */
   waitMs?: number;
-  /** 遇到人机验证等交互页时是否允许弹出隔离 WebView 由用户完成验证；默认 true（source_test / 线路探测与 Android TV 下强制 false）。 */
+  /** 是否强制走完整页面导航与 DOM 渲染；默认 false（会话预热后同源请求优先走隔离 WebView 内并发 window.fetch() 快路径以保留原始 JSON/HTML 与安全请求头；传 waitForSelector 或 waitMs > 0 时自动视为 true）。 */
+  render?: boolean;
+  /** 遇到人机验证等交互页时是否允许弹出隔离 WebView 由用户完成验证；默认 true（source_test / 线路探测与 Android TV 下强制 false；Android TV 仍支持后台静默取页）。 */
   interactive?: boolean;
 }
 
@@ -215,7 +217,7 @@ export interface SourceHost {
   readonly auth: { readonly token: string | null };
   /** 同步；timeoutMs 默认 10000 且转秒后夹紧至 2~20 秒；body 仅 POST/PUT/DELETE 发送；HTTP 非 2xx 仍返回响应，网络或策略错误会抛出。 */
   fetch(input: HostFetchRequest): HostFetchResponse;
-  /** 同步；经应用内隔离 WebView 以 GET 方式加载白名单 HTTPS 页面并返回渲染后 HTML 与同源 Cookie（响应体上限 2 MiB）。 */
+  /** 同步；经应用内隔离 WebView 以 GET 方式获取白名单 HTTPS 响应与同源 Cookie（响应体上限 2 MiB UTF-8；默认在同源会话预热后优先走并发 window.fetch() 快路径保留原始 JSON/HTML，需 DOM 渲染时传 render: true 或 waitForSelector/waitMs）。 */
   browserFetch(input: HostBrowserFetchRequest): HostFetchResponse;
   htmlQuery(html: string, selector: string): { text: string; html: string; attrs: Record<string, string> }[];
   readonly crypto: {
