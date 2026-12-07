@@ -2,8 +2,9 @@
 //! supplies the tag it showed the user, never download or integrity metadata.
 
 use super::{
-    is_newer, parse_sha256_digest, stable_version, standard_release_version, standard_version, stream_apk, ApkTransfer,
-    DownloadControl, MAX_APK_BYTES, REPO,
+    apk_cache_filename, is_newer, parse_sha256_digest, remove_stale_apks, stable_version,
+    standard_release_version, standard_version, stream_apk, ApkTransfer, DownloadControl,
+    MAX_APK_BYTES, REPO,
 };
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
@@ -11,7 +12,7 @@ use std::{path::PathBuf, sync::Mutex, time::Duration};
 use tauri::Manager;
 use url::Url;
 
-const APK_FILE: &str = "hghubx-android-update.apk";
+const APK_PREFIX: &str = "hghubx-android-update";
 const APK_PART: &str = "hghubx-android-update.apk.part";
 const CATALOG_HOST: &str = "api.github.com";
 const RELEASE_HOST: &str = "github.com";
@@ -23,6 +24,7 @@ static SINGLE_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 static PUBLISH_LOCK: Mutex<()> = Mutex::new(());
 
 struct OfficialAsset {
+    version: String,
     url: Url,
     size: u64,
     sha256: String,
@@ -111,7 +113,7 @@ async fn latest_asset(expected_tag: &str) -> Result<OfficialAsset, String> {
     let sha256 = asset.get("digest").and_then(Value::as_str).and_then(parse_sha256_digest)
         .ok_or_else(|| crate::i18n_err::key("error.updateInvalidDigest"))?;
     let url = Url::parse(&canonical).map_err(|_| crate::i18n_err::key("error.updateInvalidAssetUrl"))?;
-    Ok(OfficialAsset { url, size, sha256 })
+    Ok(OfficialAsset { version: version.to_string(), url, size, sha256 })
 }
 
 async fn fetch_apk(url: Url) -> Result<reqwest::Response, String> {
@@ -185,11 +187,13 @@ pub(super) async fn download(
     let part = PartialApk(dir.join(APK_PART));
     let response = transfer.connect(fetch_apk(asset.url)).await?;
     let (bytes, sha256) = stream_apk(&transfer, response, &part.0, "error.updateWriteStorageFailed").await?;
+    let final_name = apk_cache_filename(APK_PREFIX, &asset.version, &sha256);
     {
         let _guard = PUBLISH_LOCK.lock()
             .map_err(|_| crate::i18n_err::key("error.updateCacheUnavailable"))?;
         DOWNLOAD.ensure_active(seq)?;
-        std::fs::rename(&part.0, dir.join(APK_FILE))
+        remove_stale_apks(&dir);
+        std::fs::rename(&part.0, dir.join(&final_name))
             .map_err(|_| crate::i18n_err::key("error.updatePreparePackageFailed"))?;
     }
     transfer.progress("ready", bytes, Some(bytes), Some(100));

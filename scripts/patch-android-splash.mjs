@@ -772,12 +772,27 @@ class MainActivity : TauriActivity() {
     return null
   }
 
+  private fun cachedUpdateFile(): File? {
+    val canonicalDir = File(cacheDir.canonicalFile, "updates").canonicalFile
+    if (!canonicalDir.isDirectory) return null
+    val candidates = canonicalDir.listFiles { entry ->
+      entry.isFile &&
+        entry.name.startsWith("hghubx-android-update") &&
+        entry.name.endsWith(".apk")
+    } ?: return null
+    return candidates
+      .map { it.canonicalFile }
+      .filter { it.parentFile == canonicalDir && it.isFile }
+      .sortedByDescending { it.lastModified() }
+      .firstOrNull()
+  }
+
   // Only a system installation UI receives a read grant for the private cached APK.
   @Suppress("DEPRECATION")
   private fun installUpdateOnUiThread(allowPermissionRequest: Boolean, deadline: Long): String {
     if (isFinishing || isDestroyed || SystemClock.elapsedRealtime() >= deadline) return "failed"
     return try {
-      val file = File(cacheDir.canonicalFile, "updates/hghubx-android-update.apk")
+      val file = cachedUpdateFile() ?: return "missing"
       updatePackageStatus(file)?.let { return it }
       if (SystemClock.elapsedRealtime() >= deadline) return "failed"
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
@@ -791,12 +806,15 @@ class MainActivity : TauriActivity() {
       val uri = FileProvider.getUriForFile(this, "$packageName.hghubx_updates", file)
       val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/vnd.android.package-archive")
-        clipData = ClipData.newRawUri("HGhubX", uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = ClipData.newRawUri(file.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       val systemInstaller = packageManager.queryIntentActivities(
         intent, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
       ).firstOrNull { it.activityInfo?.exported == true }?.activityInfo ?: return "failed"
+      try {
+        grantUriPermission(systemInstaller.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      } catch (_: SecurityException) {}
       intent.setClassName(systemInstaller.packageName, systemInstaller.name)
       startActivity(intent)
       "launched"
@@ -1533,6 +1551,7 @@ class MainActivity : TauriActivity() {
     "79cc6dd3f3ed92b788195596c6e96acb52650199c73001846eda1f5efbc5eac2",
     "10d1a148c3c4723548ba40573d065030786b97411f37f34e1967a61fa310c24d",
     "3366bb51ecb75cac5d8bf29708efd7a3fe8993caba694d966ed6c2aefed229e1",
+    "5e400ef489248a82c39fe34a8e8f09ea5ba979672c323577edf3bd5434084257",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

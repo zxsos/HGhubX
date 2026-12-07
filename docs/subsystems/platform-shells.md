@@ -230,11 +230,11 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
 9. Android 标准版应用内更新：[`updater/android.rs`](../../src-tauri/src/updater/android.rs)
    承接 [`updater.rs`](../../src-tauri/src/updater.rs) 的 `download_android_update`；命令仅接收界面已展示的标签和进度通道；后台重新从官方 GitHub 获取正式
    Release，在标签仍相同且高于当前版本时匹配本机 ABI。元数据必须含有效大小和 SHA-256，下载只访问
-   GitHub 官方资产及其受限的 HTTPS 重定向目标。校验通过后原子写入私有缓存
-   `updates/hghubx-android-update.apk`；支持取消，启动和清缓存时清除旧包。
+   GitHub 官方资产及其受限的 HTTPS 重定向目标。校验通过后清理 `updates/` 内旧 `.apk` 并原子写入带版本与短摘要的私有缓存
+   `updates/hghubx-android-update-<ver>-<sha8>.apk`（避免小米 HyperOS/MIUI 等系统安装器复用固定同名 URI 缓存）；支持取消，启动和清缓存时清除旧包。
    [`patch-android-splash.mjs`](../../scripts/patch-android-splash.mjs) 配置独立且不导出的
-   `FileProvider`；仅通过无参 `installCachedUpdate()` 检查这个固定文件的包名、签名与更高版本号，
-   将单个 URI 以只读授权交给系统安装器。首次授权后返回应用会重新检查；用户仍须确认安装。
+   `FileProvider`；仅通过无参 `installCachedUpdate()` 定位 `updates/` 内最新的 `hghubx-android-update*.apk` 并检查包名、签名与更高版本号，
+   附带 `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK`、显式 `grantUriPermission` 与对应文件名 `ClipData` 将单个 URI 交给系统安装器。首次授权后返回应用会重新检查；用户仍须确认安装。
    `com.hghubx.app` 和 `com.hghubx.tv` 的安装包不能互用。
 10. Android TV 版应用内一键更新：[`src-tauri/src/updater.rs`](../../src-tauri/src/updater.rs) 与
    [`src-tauri/src/api/update.rs`](../../src-tauri/src/api/update.rs) 提供 `check_update`
@@ -242,11 +242,11 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    APK 及提取 `size`/`sha256`）、`download_tv_update` 与 `cancel_tv_update`。下载目标固定限制为
    `https://github.com/zxsos/HGhubX/releases/download/<tag>/HGhubX-TV_*.apk`，仅内置 2 个精简加速前缀
    （`gh-proxy.com`、`ghfast.top`）与官方 `github.com` 互为自动回退，流式校验 ZIP/APK 魔数、预期字节数
-   与 SHA-256 摘要后原子写入 `<app_cache_dir>/updates/hghubx-tv-update.apk`（启动与清理缓存时自动清除旧包）。
+   与 SHA-256 摘要后清理旧 `.apk` 并原子写入 `<app_cache_dir>/updates/hghubx-tv-update-<ver>-<sha8>.apk`（启动与清理缓存时自动清除旧包）。
    [`scripts/patch-android-tv.mjs`](../../scripts/patch-android-tv.mjs) 写入 `REQUEST_INSTALL_PACKAGES`
    与仅暴露 `cacheDir/updates/` 的 `FileProvider`（[`hghubx_tv_file_paths.xml`](../../src-tauri/tv/android/res/xml/hghubx_tv_file_paths.xml)）；
    [`src-tauri/tv/android/MainActivity.kt`](../../src-tauri/tv/android/MainActivity.kt) 在 WebView 上注入无参桥接
-   `HGhubXTvInstaller.installCachedUpdate()`，Android 8.0+ 未授权时跳转 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`
+   `HGhubXTvInstaller.installCachedUpdate()`（定位 `updates/` 内最新的 `hghubx-tv-update*.apk`，附带 `ClipData`、显式 `grantUriPermission` 与 `FLAG_ACTIVITY_NEW_TASK` 调起系统安装器），Android 8.0+ 未授权时跳转 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`
    并在 `onResume` 返回后自动调起系统安装器。前端状态与交互见 [`src/tv/updater.ts`](../../src/tv/updater.ts)、
    [`src/tv/TvApp.tsx`](../../src/tv/TvApp.tsx) 与 [`src/tv/SettingsPage.tsx`](../../src/tv/SettingsPage.tsx)「关于」分组。
 11. Android 标准版从文件管理器接收 JSON 视频源或订阅文件：Manifest 声明 `application/json`、
