@@ -36,19 +36,23 @@ import Home from "../features/feed/Home";
 import { DuoSeatedDeckContext, HomeNavIdleContext, type HomeNavIdle } from "../features/feed/fsIdle";
 import { Empty, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
-import { DesktopRail, DesktopTitleBar } from "./shell/DesktopChrome";
-import ResizeHandles from "./shell/ResizeHandles";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
 import { IGrid, IGridF, IHome, IHomeF, ISearch, IUser, IUserF } from "../shared/ui/icons";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
 import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
-import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { useAppUpdateDialog } from "../shared/model/appUpdater";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, useLocale } from "../shared/i18n";
 import DemoSourceBanner from "./DemoSourceBanner";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
 import { useViewportLayout, useViewportRootSync, type DuoBarEdge } from "../shared/lib/viewportLayout";
+
+// Desktop-only window chrome and launch language bar load lazily on desktop, never fetched on mobile cold start.
+const loadDesktopChrome = () => import("./shell/DesktopChrome");
+const DesktopTitleBar = lazy(() => loadDesktopChrome().then(module => ({ default: module.DesktopTitleBar })));
+const DesktopRail = lazy(() => loadDesktopChrome().then(module => ({ default: module.DesktopRail })));
+const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
+const QuickLanguageBar = lazy(() => import("../shared/ui/QuickLanguageBar"));
 
 // Local chunks load on first visit; visited tabs stay mounted as before.
 // Feed (+ hls.js) is separated from the initial shell so cold start mounts chrome and
@@ -1075,13 +1079,19 @@ const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromp
   const { theater } = usePlaybackChrome();
   return (
     <div className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${platform}`}>
-      <DesktopTitleBar collapsed={collapsed} onToggle={toggleCollapsed} />
+      <Suspense fallback={<div className="win-titlebar shrink-0 w-full" aria-hidden />}>
+        <DesktopTitleBar collapsed={collapsed} onToggle={toggleCollapsed} />
+      </Suspense>
       <div className="relative flex-1 min-h-0">
         <ShellInner collapsed={collapsed || theater} theater={theater} sourceOverlayOpen={sourceOverlayOpen} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
       <AppUpdatePrompt suppressed={updatePromptSuppressed} />
       {/* 边缘缩放热区只对无边框窗口（Windows / Linux）有效，macOS 走原生窗口边框 */}
-      {(platform === "windows" || platform === "linux") && <ResizeHandles />}
+      {(platform === "windows" || platform === "linux") && (
+        <Suspense fallback={null}>
+          <ResizeHandles />
+        </Suspense>
+      )}
     </div>
   );
 });
@@ -1159,7 +1169,11 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
 
   return (
     <div className={`absolute inset-0 flex bg-canvas plat-${platform}`}>
-      {!theater && <DesktopRail collapsed={collapsed} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
+      {!theater && (
+        <Suspense fallback={null}>
+          <DesktopRail collapsed={collapsed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
+        </Suspense>
+      )}
       <div ref={mainRef} className={`relative flex-1 min-w-0 overflow-hidden win-main flex flex-col ${theater ? "is-theater-main" : ""}`}>
         {showDemoBanner && <DemoSourceBanner />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
@@ -1176,7 +1190,9 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
             );
           })}
         </div>
-        <QuickLanguageBar surface="launch" suppressed={langBarSuppressed || theater} />
+        <Suspense fallback={null}>
+          <QuickLanguageBar surface="launch" suppressed={langBarSuppressed || theater} />
+        </Suspense>
       </div>
     </div>
   );
@@ -1318,15 +1334,54 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
 
   useEffect(() => {
     let alive = true;
-    void api.lanGetConfig().then((cfg) => {
-      if (!alive) return;
-      writeLanBgSync(cfg.allowBackground);
-      setLanBgEnabled(cfg.allowBackground);
-    }).catch(() => {});
+    let configTouched = false;
+    let rafId = 0;
+    let delayTimer = 0;
+    let idleId = 0;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const cancelScheduled = () => {
+      if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
+      if (delayTimer) { window.clearTimeout(delayTimer); delayTimer = 0; }
+      if (idleId && typeof win.cancelIdleCallback === "function") {
+        win.cancelIdleCallback(idleId);
+        idleId = 0;
+      }
+    };
+    const syncConfig = () => {
+      if (!alive || configTouched) return;
+      void api.lanGetConfig().then((cfg) => {
+        if (!alive || configTouched) return;
+        if (cfg.allowBackground !== readLanBgSync()) writeLanBgSync(cfg.allowBackground);
+        setLanBgEnabled((prev) => (prev === cfg.allowBackground ? prev : cfg.allowBackground));
+      }).catch(() => {});
+    };
+    // Defer non-critical LAN config reconciliation until after first paint and idle;
+    // localStorage (readLanBgSync) already provides the initial toggle state synchronously.
+    rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      if (!alive || configTouched) return;
+      delayTimer = window.setTimeout(() => {
+        delayTimer = 0;
+        if (!alive || configTouched) return;
+        if (typeof win.requestIdleCallback === "function") {
+          idleId = win.requestIdleCallback(() => {
+            idleId = 0;
+            syncConfig();
+          }, { timeout: 2000 });
+        } else {
+          syncConfig();
+        }
+      }, 1200);
+    });
 
     const onBgToggle = (ev: Event) => {
       const detail = (ev as CustomEvent<{ allowBackground?: boolean }>).detail;
       if (typeof detail?.allowBackground === "boolean") {
+        configTouched = true;
+        cancelScheduled();
         writeLanBgSync(detail.allowBackground);
         setLanBgEnabled(detail.allowBackground);
       }
@@ -1334,6 +1389,7 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     window.addEventListener("hg:lan-bg-config-changed", onBgToggle);
     return () => {
       alive = false;
+      cancelScheduled();
       window.removeEventListener("hg:lan-bg-config-changed", onBgToggle);
     };
   }, []);

@@ -19,6 +19,7 @@ export const STORAGE_KEYS = {
   dynamicColor: "hghubx_dynamic_color_v1",
   dynamicColorStyle: "hghubx_dynamic_color_style_v1",
   dynamicColorSpec: "hghubx_dynamic_color_spec_v1",
+  dynamicColorCache: "hghubx_dynamic_color_cache_v1",
   backgroundPlay: "hghubx_bg_play_v1",
   autoPip: "hghubx_auto_pip_v1",
 } as const;
@@ -33,6 +34,8 @@ const LEGACY_KEYS: Partial<Record<StorageKey, string>> = {
   hghubx_auto_line: "hg.autoLine",
 };
 
+const cleanedLegacyKeys = new Set<string>();
+
 /** 新键优先；确认旧数据已写入新键后才删除旧键。存储写入失败仍可读取旧数据。 */
 export function readStorage(key: StorageKey): string | null {
   try {
@@ -40,14 +43,28 @@ export function readStorage(key: StorageKey): string | null {
     const current = localStorage.getItem(key);
     if (!legacyKey) return current;
     if (current !== null) {
-      try { localStorage.removeItem(legacyKey); } catch { /* 下次启动重试清理 */ }
+      if (!cleanedLegacyKeys.has(legacyKey)) {
+        try {
+          if (localStorage.getItem(legacyKey) !== null) {
+            localStorage.removeItem(legacyKey);
+          }
+          cleanedLegacyKeys.add(legacyKey);
+        } catch { /* 下次启动重试清理 */ }
+      }
       return current;
     }
+    if (cleanedLegacyKeys.has(legacyKey)) return null;
     const legacy = localStorage.getItem(legacyKey);
-    if (legacy === null) return null;
+    if (legacy === null) {
+      cleanedLegacyKeys.add(legacyKey);
+      return null;
+    }
     try {
       localStorage.setItem(key, legacy);
-      if (localStorage.getItem(key) === legacy) localStorage.removeItem(legacyKey);
+      if (localStorage.getItem(key) === legacy) {
+        localStorage.removeItem(legacyKey);
+        cleanedLegacyKeys.add(legacyKey);
+      }
     } catch { /* 配额不足或禁止写入时保留旧数据，下次启动重试 */ }
     return legacy;
   } catch {

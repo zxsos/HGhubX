@@ -15,10 +15,11 @@ import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../shared/i
 import { Button } from "../shared/ui/ios/controls";
 import { DialogHeader, Modal, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
-import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { initAutoLine } from "../shared/network/autoLine";
-import { DesktopWindowBar, ResizeHandles } from "./shell/DesktopChrome";
 
+const DesktopWindowBar = lazy(() => import("./shell/DesktopWindowBar").then((module) => ({ default: module.DesktopWindowBar })));
+const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
+const QuickLanguageBar = lazy(() => import("../shared/ui/QuickLanguageBar"));
 const Settings = lazy(() => import("../features/settings/Settings"));
 const SourceOnboarding = lazy(() => import("./startup/SourceOnboarding"));
 const SubscriptionPicker = lazy(() => import("../features/settings/SubscriptionPicker"));
@@ -46,9 +47,19 @@ function preSourceShellStyle(): CSSProperties | undefined {
 
 type ImportRequest = { kind: "link"; input: string } | { kind: "file"; file: PendingSourceFile };
 
-function DeepLinkImportPrompt({ onImported }: { onImported: () => void }) {
-  const [link, clearLink] = usePendingDeepLink();
-  const [file, clearFile] = usePendingSourceFile();
+function DeepLinkImportPrompt({
+  link,
+  clearLink,
+  file,
+  clearFile,
+  onImported,
+}: {
+  link: string | null;
+  clearLink: () => void;
+  file: PendingSourceFile | null;
+  clearFile: (id: string) => void;
+  onImported: () => void;
+}) {
   const [request, setRequest] = useState<ImportRequest | null>(null);
   useEffect(() => {
     if (request) return;
@@ -272,8 +283,8 @@ function SourceGate() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [wide, setWide] = useState(() => window.innerWidth >= 600);
   const updateDialogOpen = useAppUpdateDialog() !== null;
-  const [pendingDeepLink] = usePendingDeepLink();
-  const [pendingSourceFile] = usePendingSourceFile();
+  const [pendingDeepLink, clearPendingDeepLink] = usePendingDeepLink();
+  const [pendingSourceFile, clearPendingSourceFile] = usePendingSourceFile();
 
   useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
 
@@ -342,7 +353,11 @@ function SourceGate() {
     <>
       {showPreSource ? (
         <div className={`fixed inset-0 ${isMobile ? "bg-bg" : "flex flex-col bg-canvas win-root"} plat-${platform}`} style={preSourceShellStyle()}>
-          {!isMobile && <DesktopWindowBar />}
+          {!isMobile && (
+            <Suspense fallback={<div className="win-titlebar shrink-0 w-full" aria-hidden />}>
+              <DesktopWindowBar />
+            </Suspense>
+          )}
           <div className={isMobile ? "absolute inset-0" : "relative flex-1 min-h-0 overflow-hidden bg-bg"}>
             {!readyForApp && (
               <div
@@ -366,13 +381,19 @@ function SourceGate() {
                 </Suspense>
               </div>
             )}
-            <QuickLanguageBar
-              surface="launch"
-              suppressed={settingsOpen || updateDialogOpen || Boolean(pendingDeepLink || pendingSourceFile)}
-            />
+            <Suspense fallback={null}>
+              <QuickLanguageBar
+                surface="launch"
+                suppressed={settingsOpen || updateDialogOpen || Boolean(pendingDeepLink || pendingSourceFile)}
+              />
+            </Suspense>
             <ToastHost />
           </div>
-          {!isMobile && (platform === "windows" || platform === "linux") && <ResizeHandles />}
+          {!isMobile && (platform === "windows" || platform === "linux") && (
+            <Suspense fallback={null}>
+              <ResizeHandles />
+            </Suspense>
+          )}
         </div>
       ) : (
         <ErrorBoundary name="app-shell" edition="standard">
@@ -380,7 +401,13 @@ function SourceGate() {
         </ErrorBoundary>
       )}
       <LazyUpdateDialogHost />
-      <DeepLinkImportPrompt onImported={refreshSourceState} />
+      <DeepLinkImportPrompt
+        link={pendingDeepLink}
+        clearLink={clearPendingDeepLink}
+        file={pendingSourceFile}
+        clearFile={clearPendingSourceFile}
+        onImported={refreshSourceState}
+      />
       <LazyOledBurnInGuard />
     </>
   );

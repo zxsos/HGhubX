@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { argbFromRgb, DynamicScheme, Hct, hexFromArgb, Variant } from "@material/material-color-utilities";
+import { isTv } from "../../edition";
 import {
   DEFAULT_DYNAMIC_COLOR_SPEC,
   DEFAULT_DYNAMIC_COLOR_STYLE,
@@ -86,22 +86,38 @@ export type DynamicColorSnapshot = {
   spec: DynamicColorSpec;
 };
 
-const STYLE_TO_MCU_VARIANT: Record<DynamicColorStyle, Variant> = {
-  TonalSpot: Variant.TONAL_SPOT,
-  Neutral: Variant.NEUTRAL,
-  Vibrant: Variant.VIBRANT,
-  Expressive: Variant.EXPRESSIVE,
-  Rainbow: Variant.RAINBOW,
-  FruitSalad: Variant.FRUIT_SALAD,
-  Monochrome: Variant.MONOCHROME,
-  Fidelity: Variant.FIDELITY,
-  Content: Variant.CONTENT,
+type McuModule = typeof import("@material/material-color-utilities");
+type CachedMcuSchemes = {
+  dark: SemanticScheme;
+  light: SemanticScheme;
 };
+
+const MAX_MEMORY_MCU_SCHEMES = 24;
+const mcuSchemeCache = new Map<string, CachedMcuSchemes>();
+let mcuModule: McuModule | null = null;
+let mcuLoadPromise: Promise<McuModule | null> | null = null;
+let lastPersistedMcuKey = "";
 
 const SPEC_TO_MCU_VERSION: Record<DynamicColorSpec, "2021" | "2025"> = {
   SPEC_2021: "2021",
   SPEC_2025: "2025",
 };
+
+function resolveMcuVariant(mcu: McuModule, style: DynamicColorStyle) {
+  switch (style) {
+    case "Neutral": return mcu.Variant.NEUTRAL;
+    case "Vibrant": return mcu.Variant.VIBRANT;
+    case "Expressive": return mcu.Variant.EXPRESSIVE;
+    case "Rainbow": return mcu.Variant.RAINBOW;
+    case "FruitSalad": return mcu.Variant.FRUIT_SALAD;
+    case "Monochrome": return mcu.Variant.MONOCHROME;
+    case "Fidelity": return mcu.Variant.FIDELITY;
+    case "Content": return mcu.Variant.CONTENT;
+    case "TonalSpot":
+    default:
+      return mcu.Variant.TONAL_SPOT;
+  }
+}
 
 type Rgb = readonly [number, number, number];
 type Oklab = readonly [number, number, number];
@@ -270,7 +286,7 @@ let snapshot: DynamicColorSnapshot = {
 const listeners = new Set<() => void>();
 
 function isTvEdition(): boolean {
-  return typeof document !== "undefined" && document.documentElement.dataset.appEdition === "tv";
+  return isTv || (typeof document !== "undefined" && document.documentElement.dataset.appEdition === "tv");
 }
 
 function clampByte(n: number): number {
@@ -550,53 +566,149 @@ function extractSeedRgb(palette: DynamicColorPalette): Rgb | null {
 }
 
 function buildMcuSemanticScheme(
+  mcu: McuModule,
   seed: Rgb,
   isDark: boolean,
   style: DynamicColorStyle,
   spec: DynamicColorSpec,
 ): SemanticScheme {
-  const sourceColorHct = Hct.fromInt(argbFromRgb(clampByte(seed[0]), clampByte(seed[1]), clampByte(seed[2])));
-  const scheme = new DynamicScheme({
+  const sourceColorHct = mcu.Hct.fromInt(mcu.argbFromRgb(clampByte(seed[0]), clampByte(seed[1]), clampByte(seed[2])));
+  const scheme = new mcu.DynamicScheme({
     sourceColorHct,
-    variant: STYLE_TO_MCU_VARIANT[style],
+    variant: resolveMcuVariant(mcu, style),
     contrastLevel: 0,
     isDark,
     specVersion: SPEC_TO_MCU_VERSION[spec],
     platform: "phone",
   });
+  const hex = mcu.hexFromArgb;
   return {
-    primary: hexFromArgb(scheme.primary),
-    onPrimary: hexFromArgb(scheme.onPrimary),
-    primaryContainer: hexFromArgb(scheme.primaryContainer),
-    onPrimaryContainer: hexFromArgb(scheme.onPrimaryContainer),
-    secondary: hexFromArgb(scheme.secondary),
-    onSecondary: hexFromArgb(scheme.onSecondary),
-    secondaryContainer: hexFromArgb(scheme.secondaryContainer),
-    onSecondaryContainer: hexFromArgb(scheme.onSecondaryContainer),
-    tertiary: hexFromArgb(scheme.tertiary),
-    onTertiary: hexFromArgb(scheme.onTertiary),
-    tertiaryContainer: hexFromArgb(scheme.tertiaryContainer),
-    onTertiaryContainer: hexFromArgb(scheme.onTertiaryContainer),
-    surface: hexFromArgb(scheme.surface),
-    surfaceDim: hexFromArgb(scheme.surfaceDim),
-    surfaceBright: hexFromArgb(scheme.surfaceBright),
-    surfaceContainerLowest: hexFromArgb(scheme.surfaceContainerLowest),
-    surfaceContainerLow: hexFromArgb(scheme.surfaceContainerLow),
-    surfaceContainer: hexFromArgb(scheme.surfaceContainer),
-    surfaceContainerHigh: hexFromArgb(scheme.surfaceContainerHigh),
-    surfaceContainerHighest: hexFromArgb(scheme.surfaceContainerHighest),
-    onSurface: hexFromArgb(scheme.onSurface),
-    onSurfaceVariant: hexFromArgb(scheme.onSurfaceVariant),
-    outline: hexFromArgb(scheme.outline),
-    outlineVariant: hexFromArgb(scheme.outlineVariant),
-    inverseSurface: hexFromArgb(scheme.inverseSurface),
-    inverseOnSurface: hexFromArgb(scheme.inverseOnSurface),
-    inversePrimary: hexFromArgb(scheme.inversePrimary),
-    error: hexFromArgb(scheme.error),
-    onError: hexFromArgb(scheme.onError),
-    errorContainer: hexFromArgb(scheme.errorContainer),
-    onErrorContainer: hexFromArgb(scheme.onErrorContainer),
+    primary: hex(scheme.primary),
+    onPrimary: hex(scheme.onPrimary),
+    primaryContainer: hex(scheme.primaryContainer),
+    onPrimaryContainer: hex(scheme.onPrimaryContainer),
+    secondary: hex(scheme.secondary),
+    onSecondary: hex(scheme.onSecondary),
+    secondaryContainer: hex(scheme.secondaryContainer),
+    onSecondaryContainer: hex(scheme.onSecondaryContainer),
+    tertiary: hex(scheme.tertiary),
+    onTertiary: hex(scheme.onTertiary),
+    tertiaryContainer: hex(scheme.tertiaryContainer),
+    onTertiaryContainer: hex(scheme.onTertiaryContainer),
+    surface: hex(scheme.surface),
+    surfaceDim: hex(scheme.surfaceDim),
+    surfaceBright: hex(scheme.surfaceBright),
+    surfaceContainerLowest: hex(scheme.surfaceContainerLowest),
+    surfaceContainerLow: hex(scheme.surfaceContainerLow),
+    surfaceContainer: hex(scheme.surfaceContainer),
+    surfaceContainerHigh: hex(scheme.surfaceContainerHigh),
+    surfaceContainerHighest: hex(scheme.surfaceContainerHighest),
+    onSurface: hex(scheme.onSurface),
+    onSurfaceVariant: hex(scheme.onSurfaceVariant),
+    outline: hex(scheme.outline),
+    outlineVariant: hex(scheme.outlineVariant),
+    inverseSurface: hex(scheme.inverseSurface),
+    inverseOnSurface: hex(scheme.inverseOnSurface),
+    inversePrimary: hex(scheme.inversePrimary),
+    error: hex(scheme.error),
+    onError: hex(scheme.onError),
+    errorContainer: hex(scheme.errorContainer),
+    onErrorContainer: hex(scheme.onErrorContainer),
   };
+}
+
+function mcuCacheKeyFor(seed: Rgb, style: DynamicColorStyle, spec: DynamicColorSpec): string {
+  return `${toHex(seed)}:${style}:${spec}`;
+}
+
+function cacheMcuSchemesInMemory(cacheKey: string, schemes: CachedMcuSchemes): void {
+  if (mcuSchemeCache.has(cacheKey)) mcuSchemeCache.delete(cacheKey);
+  mcuSchemeCache.set(cacheKey, schemes);
+  if (mcuSchemeCache.size > MAX_MEMORY_MCU_SCHEMES) {
+    const oldest = mcuSchemeCache.keys().next().value;
+    if (oldest !== undefined) mcuSchemeCache.delete(oldest);
+  }
+}
+
+function readCachedMcuSchemes(cacheKey: string): CachedMcuSchemes | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(STORAGE_KEYS.dynamicColorCache);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { version?: unknown; key?: unknown; dark?: unknown; light?: unknown } | null;
+    if (!parsed || parsed.version !== 1 || parsed.key !== cacheKey) return null;
+    const dark = sanitizeSemanticScheme(parsed.dark);
+    const light = sanitizeSemanticScheme(parsed.light);
+    if (!dark?.primary || !dark?.surface || !light?.primary || !light?.surface) return null;
+    lastPersistedMcuKey = cacheKey;
+    return { dark, light };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedMcuSchemes(cacheKey: string, schemes: CachedMcuSchemes): void {
+  if (lastPersistedMcuKey === cacheKey) return;
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(
+      STORAGE_KEYS.dynamicColorCache,
+      JSON.stringify({ version: 1, key: cacheKey, dark: schemes.dark, light: schemes.light }),
+    );
+    lastPersistedMcuKey = cacheKey;
+  } catch { /* 存储受限时退回内存缓存 */ }
+}
+
+function resolveMcuSchemesSync(
+  seed: Rgb,
+  style: DynamicColorStyle,
+  spec: DynamicColorSpec,
+  persistCache = false,
+): CachedMcuSchemes | null {
+  const cacheKey = mcuCacheKeyFor(seed, style, spec);
+  const mem = mcuSchemeCache.get(cacheKey);
+  if (mem) {
+    if (persistCache) writeCachedMcuSchemes(cacheKey, mem);
+    return mem;
+  }
+  const stored = readCachedMcuSchemes(cacheKey);
+  if (stored) {
+    cacheMcuSchemesInMemory(cacheKey, stored);
+    return stored;
+  }
+  if (!mcuModule) return null;
+  const computed: CachedMcuSchemes = {
+    dark: buildMcuSemanticScheme(mcuModule, seed, true, style, spec),
+    light: buildMcuSemanticScheme(mcuModule, seed, false, style, spec),
+  };
+  cacheMcuSchemesInMemory(cacheKey, computed);
+  if (persistCache) writeCachedMcuSchemes(cacheKey, computed);
+  return computed;
+}
+
+function loadMcuModule(): Promise<McuModule | null> {
+  if (isTv) return Promise.resolve(null);
+  if (mcuModule) return Promise.resolve(mcuModule);
+  if (!mcuLoadPromise) {
+    mcuLoadPromise = import("@material/material-color-utilities")
+      .then((mod) => {
+        mcuModule = mod;
+        return mod;
+      })
+      .catch(() => {
+        mcuLoadPromise = null;
+        return null;
+      });
+  }
+  return mcuLoadPromise;
+}
+
+function scheduleMcuHydration(): void {
+  if (isTv) return;
+  void loadMcuModule().then((mod) => {
+    if (!mod || !currentEnabled || !currentPalette || isTvEdition()) return;
+    applyDynamicColor(currentDomTheme());
+  });
 }
 
 function pickTone(group: TonalPalette, stop: string, fallback: Rgb): Rgb {
@@ -614,10 +726,19 @@ export function computeDynamicColorTokens(
 ): { vars: Record<DynamicColorProp, string>; themeColor: string } {
   const style = normalizeDynamicColorStyle(options?.style ?? DEFAULT_DYNAMIC_COLOR_STYLE);
   const spec = normalizeDynamicColorSpec(options?.spec ?? DEFAULT_DYNAMIC_COLOR_SPEC);
-  const { accent1, accent2, accent3, neutral1, neutral2 } = palette;
   const seed = extractSeedRgb(palette);
-  const schemeDark = seed ? buildMcuSemanticScheme(seed, true, style, spec) : palette.schemeDark;
-  const schemeLight = seed ? buildMcuSemanticScheme(seed, false, style, spec) : palette.schemeLight;
+  const mcuSchemes = seed ? resolveMcuSchemesSync(seed, style, spec, false) : null;
+  return computeDynamicColorTokensWithSchemes(palette, theme, mcuSchemes);
+}
+
+function computeDynamicColorTokensWithSchemes(
+  palette: DynamicColorPalette,
+  theme: DynamicColorTheme,
+  mcuSchemes: CachedMcuSchemes | null,
+): { vars: Record<DynamicColorProp, string>; themeColor: string } {
+  const { accent1, accent2, accent3, neutral1, neutral2 } = palette;
+  const schemeDark = mcuSchemes ? mcuSchemes.dark : palette.schemeDark;
+  const schemeLight = mcuSchemes ? mcuSchemes.light : palette.schemeLight;
 
   const a1_10 = pickTone(accent1, "10", [247, 250, 255]);
   const a1_50 = pickTone(accent1, "50", [235, 243, 255]);
@@ -1164,6 +1285,7 @@ function pullPaletteFromNative(): void {
 }
 
 export function resolveThemeColorMeta(theme: DynamicColorTheme): string {
+  if (isTv) return theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
   if (!isTvEdition() && currentEnabled && currentPalette) {
     return computeDynamicColorTokens(currentPalette, theme, {
       style: currentStyle,
@@ -1181,13 +1303,13 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
 
   if (active && currentPalette) {
-    const sig = `${theme}:${currentStyle}:${currentSpec}:${currentPaletteSignature}`;
+    const seed = extractSeedRgb(currentPalette);
+    const mcuSchemes = seed ? resolveMcuSchemesSync(seed, currentStyle, currentSpec, true) : null;
+    const modeTag = mcuSchemes ? "mcu" : "fallback";
+    const sig = `${theme}:${currentStyle}:${currentSpec}:${modeTag}:${currentPaletteSignature}`;
     const needUpdate = !root.classList.contains("theme-dynamic") || lastAppliedSignature !== sig;
     if (needUpdate) {
-      const { vars, themeColor } = computeDynamicColorTokens(currentPalette, theme, {
-        style: currentStyle,
-        spec: currentSpec,
-      });
+      const { vars, themeColor } = computeDynamicColorTokensWithSchemes(currentPalette, theme, mcuSchemes);
       root.classList.add("theme-dynamic");
       for (const prop of DYNAMIC_COLOR_PROPS) {
         root.style.setProperty(prop, vars[prop]);
@@ -1198,6 +1320,9 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
       }
     } else if (meta && !root.hasAttribute("data-hg-launching")) {
       meta.content = root.style.getPropertyValue("--p-bg") || resolveThemeColorMeta(theme);
+    }
+    if (seed && !mcuSchemes) {
+      scheduleMcuHydration();
     }
     return;
   }

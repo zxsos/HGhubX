@@ -749,7 +749,7 @@ export default function TvQrSyncModal({
             surface="overlay"
             className="max-w-[320px]"
             fallback={(
-              <div className="w-full max-w-[300px] rounded-2xl bg-black/75 backdrop-blur-xl border border-white/15 p-6 flex flex-col items-center gap-3 text-center">
+              <div className="w-full max-w-[300px] rounded-2xl bg-black/85 border border-white/15 p-6 flex flex-col items-center gap-3 text-center">
                 <Loader />
                 <div className="text-[14px] font-medium text-white">{tr("tvSync.connectingAndSyncing")}</div>
               </div>
@@ -757,7 +757,7 @@ export default function TvQrSyncModal({
           />
 
           {status === "done" && doneBanner && (
-            <div className="w-full max-w-[320px] rounded-2xl bg-black/80 backdrop-blur-xl border border-mint/40 p-6 flex flex-col items-center gap-3 text-center">
+            <div className="w-full max-w-[320px] rounded-2xl bg-black/85 border border-mint/40 p-6 flex flex-col items-center gap-3 text-center">
               <div className="w-11 h-11 rounded-full bg-mint/20 border border-mint/50 flex items-center justify-center text-mint">
                 <ICheck size={22} />
               </div>
@@ -773,7 +773,7 @@ export default function TvQrSyncModal({
           )}
 
           {status === "error" && (
-            <div className="w-full max-w-[320px] rounded-2xl bg-black/80 backdrop-blur-xl border border-danger/40 p-5 flex flex-col items-center gap-3 text-center">
+            <div className="w-full max-w-[320px] rounded-2xl bg-black/85 border border-danger/40 p-5 flex flex-col items-center gap-3 text-center">
               <p role="alert" className="text-[13px] text-danger break-words">{error}</p>
               <Button
                 variant="primary"
@@ -786,7 +786,7 @@ export default function TvQrSyncModal({
           )}
 
           {status === "idle" && manualOpen && (
-            <div className="w-full max-w-[340px] rounded-2xl bg-black/80 backdrop-blur-xl border border-white/15 p-4 space-y-3">
+            <div className="w-full max-w-[340px] rounded-2xl bg-black/85 border border-white/15 p-4 space-y-3">
               <Input
                 aria-label={tr("common.importSource")}
                 placeholder={tr("tvSync.manualInputPlaceholder")}
@@ -817,7 +817,7 @@ export default function TvQrSyncModal({
           )}
 
           {status === "idle" && !manualOpen && codeTarget && (
-            <div className="w-full max-w-[320px] rounded-2xl bg-black/80 backdrop-blur-xl border border-white/15 p-5 space-y-3 text-center">
+            <div className="w-full max-w-[320px] rounded-2xl bg-black/85 border border-white/15 p-5 space-y-3 text-center">
               <div className="text-[15px] font-bold text-white">{codeTarget.name}</div>
               <Input
                 inputMode="numeric"
@@ -869,7 +869,7 @@ export default function TvQrSyncModal({
 
         {/* Bottom LAN discovery tray */}
         <div className="relative z-10 shrink-0 mx-auto w-full max-w-[480px] px-4 pt-2">
-          <div className="rounded-2xl bg-black/70 backdrop-blur-xl border border-white/12 p-3.5 space-y-2.5">
+          <div className="rounded-2xl bg-black/82 border border-white/12 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-semibold text-white/80">{tr("tvSync.tvsOnSameWiFi")}</span>
               <Button

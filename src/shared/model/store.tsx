@@ -204,21 +204,51 @@ function normalizeEnhanceStrength(raw: unknown): EnhanceStrength | null {
     : null;
 }
 
-/** 旧版本 history 是 number[]，读出来时升级成带进度的结构 */
-function normalizeHistory(raw: unknown): WatchProgress[] {
-  if (!Array.isArray(raw)) return [];
+const PERSIST_DEFAULT_KEYS = Object.keys(DEFAULTS) as (keyof Persist)[];
+const DROPPED_PERSIST_KEYS = [
+  "playbackWheelEnabled",
+  "playbackWheel",
+  "playbackWheelLandscape",
+  "playbackWheelSplit",
+  "playbackWheelTransparency",
+  "playbackWheelHaptics",
+  "playbackWheelSize",
+  "playbackWheelEdgeMode",
+] as const;
+
+function sameStringArray(raw: unknown, normalized: readonly string[]): boolean {
+  if (!Array.isArray(raw) || raw.length !== normalized.length) return false;
+  for (let i = 0; i < normalized.length; i++) {
+    if (raw[i] !== normalized[i]) return false;
+  }
+  return true;
+}
+
+/** 旧版本 history 是 number[]，读出来时升级成带进度的结构，并回报是否发生迁移/规范化。 */
+function normalizeHistoryWithChanged(raw: unknown): { items: WatchProgress[]; changed: boolean } {
+  if (!Array.isArray(raw)) return { items: [], changed: true };
   const out: WatchProgress[] = [];
-  raw.forEach((item, i) => {
+  let changed = false;
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
     if (typeof item === "number") {
       out.push({ id: item, ep: 1, t: 0, dur: 0, at: Date.now() - i });
-      return;
+      changed = true;
+      continue;
     }
     const h = item as Partial<WatchProgress> | null;
-    if (h && typeof h.id === "number") {
-      out.push({ id: h.id, ep: Number(h.ep) || 1, t: Number(h.t) || 0, dur: Number(h.dur) || 0, at: Number(h.at) || Date.now() - i });
+    if (h && typeof h === "object" && typeof h.id === "number") {
+      const ep = Number(h.ep) || 1;
+      const t = Number(h.t) || 0;
+      const dur = Number(h.dur) || 0;
+      const at = Number(h.at) || Date.now() - i;
+      if (h.ep !== ep || h.t !== t || h.dur !== dur || h.at !== at) changed = true;
+      out.push({ id: h.id, ep, t, dur, at });
+    } else {
+      changed = true;
     }
-  });
-  return out;
+  }
+  return { items: out, changed };
 }
 
 const PERSIST_DEBOUNCE_MS = 400;
@@ -244,7 +274,10 @@ function loadPersistWithMeta(): LoadedPersist {
       return { value: DEFAULTS, needsInitialWrite: false, initialRaw: null };
     }
     const saved = JSON.parse(raw) as Partial<Persist> | null;
-    const p = { ...DEFAULTS, ...saved };
+    const savedObj = saved && typeof saved === "object" && !Array.isArray(saved)
+      ? (saved as Record<string, unknown>)
+      : null;
+    const p = { ...DEFAULTS, ...(savedObj as Partial<Persist> | null) };
     // 只在启动时应用；本次使用中取消静音不会关闭此偏好。
     const muteOnStartup = p.muteOnStartup !== false;
     /* 1.2.9 起上下划默认就是切集。老配置里 swipeEp 存的 false 是当年的默认值，
@@ -280,6 +313,7 @@ function loadPersistWithMeta(): LoadedPersist {
       playbackWheelEdgeMode: _pwem,
       ...rest
     } = p as Persist & Record<string, unknown>;
+    const historyResult = normalizeHistoryWithChanged(p.history);
     const normalized: Persist = {
       ...rest,
       swipeEp,
@@ -297,12 +331,40 @@ function loadPersistWithMeta(): LoadedPersist {
       holdSlowEnabled,
       hiddenPlaybackButtons,
       oledGuard,
-      history: normalizeHistory(p.history),
+      history: historyResult.items,
     };
-    const serialized = JSON.stringify(normalized);
-    const rawMatches = raw === serialized
-      || (muteOnStartup && saved?.muted === false && raw === JSON.stringify({ ...normalized, muted: false }));
-    return { value: normalized, needsInitialWrite: !rawMatches, initialRaw: rawMatches ? raw : null };
+    let changed = !savedObj
+      || historyResult.changed
+      || !sameStringArray(savedObj.hiddenPlaybackButtons, hiddenPlaybackButtons);
+    if (!changed && savedObj) {
+      for (const droppedKey of DROPPED_PERSIST_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(savedObj, droppedKey)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed && savedObj) {
+      for (const key of PERSIST_DEFAULT_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(savedObj, key)) {
+          changed = true;
+          break;
+        }
+        if (key === "history" || key === "hiddenPlaybackButtons") continue;
+        if (key === "muted") {
+          if (savedObj.muted !== normalized.muted && !(muteOnStartup && savedObj.muted === false)) {
+            changed = true;
+            break;
+          }
+          continue;
+        }
+        if (!Object.is(savedObj[key], normalized[key])) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    return { value: normalized, needsInitialWrite: changed, initialRaw: changed ? null : raw };
   } catch {
     return { value: DEFAULTS, needsInitialWrite: false, initialRaw: null };
   }
@@ -680,7 +742,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   if (!initialPersistRef.current) initialPersistRef.current = loadPersistWithMeta();
   const [p, setP] = useState<Persist>(() => initialPersistRef.current!.value);
   const [themePreference, setThemePreferenceState] = useState<ThemePreference>(readThemePreference);
-  const [theme, setThemeState] = useState<Theme>(() => resolveTheme(readThemePreference()));
+  const [theme, setThemeState] = useState<Theme>(() => resolveTheme(themePreference));
   const dynamicColorState = useDynamicColorState();
   const [backgroundPlay, setBackgroundPlayState] = useState<boolean>(readBackgroundPlay);
   const [autoPip, setAutoPipState] = useState<boolean>(readAutoPip);

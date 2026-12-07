@@ -1,6 +1,6 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
@@ -36,6 +36,9 @@ import { registerOverlayBack } from "../../shared/lib/back";
 const TvQrSyncModal = lazy(() => import("../settings/TvQrSyncModal"));
 
 const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
+const SNAPSHOT_COALESCE_MS = 1000;
+const HYDRATE_UI_BATCH_SIZE = 24;
+const HYDRATE_UI_FLUSH_MS = 250;
 const FILTER_MENU_GAP = 8;
 const FILTER_MENU_MARGIN = 12;
 const PULL_REFRESHING_HEIGHT = 40;
@@ -112,11 +115,28 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
    * 合入渲染视图：卡片与重验请求同帧出现，不等任何 api_video 响应（#386）。
    * 内存态（重验结果）优先于快照旧值。 */
   const [snapshotClearTick, setSnapshotClearTick] = useState(0);
+  const mountGenerationRef = useRef(accountGeneration());
+  const pendingSnapshotRef = useRef<{ videos: Record<number, Detail>; posts: Record<number, Post>; hasData: boolean }>({
+    videos: {},
+    posts: {},
+    hasData: false,
+  });
+  const snapshotWriteTimerRef = useRef<number | undefined>(undefined);
+  const discardPendingSnapshot = useCallback(() => {
+    if (snapshotWriteTimerRef.current !== undefined) {
+      window.clearTimeout(snapshotWriteTimerRef.current);
+      snapshotWriteTimerRef.current = undefined;
+    }
+    pendingSnapshotRef.current = { videos: {}, posts: {}, hasData: false };
+  }, []);
   useEffect(() => {
-    const onCleared = () => setSnapshotClearTick((n) => n + 1);
+    const onCleared = () => {
+      discardPendingSnapshot();
+      setSnapshotClearTick((n) => n + 1);
+    };
     window.addEventListener(FAVORITE_SNAPSHOTS_CLEARED_EVENT, onCleared);
     return () => window.removeEventListener(FAVORITE_SNAPSHOTS_CLEARED_EVENT, onCleared);
-  }, []);
+  }, [discardPendingSnapshot]);
   const snapshotScope = useMemo<FavoriteSnapshotScope>(
     () => ({ sourceId: snapshotSourceId, userId: user?.id ?? null }),
     [snapshotSourceId, user?.id],
@@ -152,6 +172,70 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     videoIds: [...favsRef.current, ...historyRef.current.map(row => row.id)],
     postIds: postFavsRef.current,
   });
+  const flushCoalescedSnapshot = useCallback((flushDisk = true) => {
+    if (snapshotWriteTimerRef.current !== undefined) {
+      window.clearTimeout(snapshotWriteTimerRef.current);
+      snapshotWriteTimerRef.current = undefined;
+    }
+    const pending = pendingSnapshotRef.current;
+    const sameSession = accountGeneration() === mountGenerationRef.current;
+    if (pending.hasData) {
+      pendingSnapshotRef.current = { videos: {}, posts: {}, hasData: false };
+      if (sameSession && sourceReadyRef.current && snapshotScopeRef.current.sourceId) {
+        saveFavoriteSnapshot(
+          snapshotScopeRef.current,
+          {
+            ...(Object.keys(pending.videos).length > 0 ? { videos: pending.videos } : {}),
+            ...(Object.keys(pending.posts).length > 0 ? { posts: pending.posts } : {}),
+          },
+          keepSnapshot(),
+        );
+      }
+    }
+    if (flushDisk && sameSession) {
+      flushFavoriteSnapshot();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountGeneration]);
+  const queueSnapshotPatch = useCallback((patch: { videos?: Record<number, Detail>; posts?: Record<number, Post> }) => {
+    if (!sourceReadyRef.current || !snapshotScopeRef.current.sourceId) return;
+    if (accountGeneration() !== mountGenerationRef.current) return;
+    const pending = pendingSnapshotRef.current;
+    let added = false;
+    if (patch.videos) {
+      for (const [id, detail] of Object.entries(patch.videos)) {
+        pending.videos[Number(id)] = detail;
+        added = true;
+      }
+    }
+    if (patch.posts) {
+      for (const [id, post] of Object.entries(patch.posts)) {
+        pending.posts[Number(id)] = post;
+        added = true;
+      }
+    }
+    if (!added) return;
+    pending.hasData = true;
+    if (snapshotWriteTimerRef.current === undefined) {
+      snapshotWriteTimerRef.current = window.setTimeout(() => {
+        snapshotWriteTimerRef.current = undefined;
+        flushCoalescedSnapshot(false);
+      }, SNAPSHOT_COALESCE_MS);
+    }
+  }, [accountGeneration, flushCoalescedSnapshot]);
+  useEffect(() => {
+    const flushNow = () => flushCoalescedSnapshot(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    window.addEventListener("pagehide", flushNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      document.removeEventListener("visibilitychange", onVisibility);
+      flushCoalescedSnapshot(true);
+    };
+  }, [flushCoalescedSnapshot]);
   const fetchVideoDetail = (id: number): Promise<Detail> => {
     const existing = inFlightVideosRef.current.get(id);
     if (existing) return existing;
@@ -172,13 +256,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       videoLoadedAtRef.current.set(detail.id, Date.now());
       setVideoCache((previous) => ({ ...previous, [detail.id]: detail }));
       if (sourceReadyRef.current && snapshotScopeRef.current.sourceId) {
-        saveFavoriteSnapshot(snapshotScopeRef.current, { videos: { [detail.id]: detail } }, keepSnapshot());
+        queueSnapshotPatch({ videos: { [detail.id]: detail } });
       }
     };
     window.addEventListener(DETAIL_LOADED_EVENT, onDetailLoaded);
     return () => window.removeEventListener(DETAIL_LOADED_EVENT, onDetailLoaded);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountScope, lineEpoch]);
+  }, [accountScope, lineEpoch, queueSnapshotPatch]);
   const initialBatch = isMobile ? 12 : 24;
   const [limits, setLimits] = useState({ favVideo: initialBatch, favPost: initialBatch, history: initialBatch });
   const limitsRef = useRef(limits);
@@ -294,37 +378,57 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         if (!current() || !result) return;
         videoLoadedAtRef.current.set(continueId, Date.now());
         setVideoCache((previous) => ({ ...previous, [continueId]: result }));
-        saveFavoriteSnapshot(snapshotScopeRef.current, { videos: { [continueId]: result } }, keepSnapshot());
+        queueSnapshotPatch({ videos: { [continueId]: result } });
       };
       if (tabRef.current === "history") {
         const targets = historyRef.current.slice(0, limitsRef.current.history).map((row) => row.id);
         const targetSet = new Set(targets);
         const failedList: number[] = [];
+        let bufferedVideos: Record<number, Detail> = {};
+        let bufferedCount = 0;
+        let lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const flushUiVideos = (urgent: boolean) => {
+          if (bufferedCount === 0) return;
+          const patch = bufferedVideos;
+          bufferedVideos = {};
+          bufferedCount = 0;
+          lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+          const apply = () => setVideoCache((previous) => ({ ...previous, ...patch }));
+          if (urgent) apply();
+          else startTransition(apply);
+        };
         for (let offset = 0; offset < targets.length; offset += 6) {
           const batch = targets.slice(offset, offset + 6);
           const results = await Promise.allSettled(batch.map((id) => fetchVideoDetail(id)));
           if (!current()) return;
           const loaded: Record<number, Detail> = {};
+          let hasUncached = false;
           results.forEach((result, index) => {
             const id = batch[index];
             if (result.status === "fulfilled" && result.value) {
+              if (!viewVideoCacheRef.current[id]) hasUncached = true;
               loaded[id] = result.value;
+              bufferedVideos[id] = result.value;
+              bufferedCount += 1;
               videoLoadedAtRef.current.set(id, Date.now());
             } else if (!viewVideoCacheRef.current[id]) {
               failedList.push(id);
             }
           });
           if (Object.keys(loaded).length > 0) {
-            setVideoCache((previous) => ({ ...previous, ...loaded }));
-            saveFavoriteSnapshot(snapshotScopeRef.current, { videos: loaded }, keepSnapshot());
+            queueSnapshotPatch({ videos: loaded });
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (hasUncached) flushUiVideos(true);
+            else if (bufferedCount >= HYDRATE_UI_BATCH_SIZE || now - lastUiFlushAt >= HYDRATE_UI_FLUSH_MS) flushUiVideos(false);
           }
         }
+        flushUiVideos(true);
         if (continueId !== null && !targetSet.has(continueId)) {
           await refreshContinueOutsideTargets();
-          flushFavoriteSnapshot();
+          flushCoalescedSnapshot(true);
           if (!current()) return;
         } else {
-          flushFavoriteSnapshot();
+          flushCoalescedSnapshot(true);
         }
         setFailedIds(failedList);
         toast(tr("account.watchHistoryRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
@@ -343,27 +447,45 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           });
         }
         setPostCache((previous) => ({ ...previous, ...loaded }));
-        saveFavoriteSnapshot(snapshotScope, { posts: loaded }, keepSnapshot());
+        queueSnapshotPatch({ posts: loaded });
         await refreshContinueOutsideTargets();
-        flushFavoriteSnapshot();
+        flushCoalescedSnapshot(true);
         if (!current()) return;
         setFailedIds(failedList);
         toast(tr("account.favoritesRefreshed"), "ok", FAVORITE_REFRESH_TOAST_TAG);
       } else {
         const targets = [...favsRef.current];
         const targetSet = new Set(targets);
+        const visibleSlice = new Set(targets.slice(0, limitsRef.current.favVideo));
         let updatedShows = 0;
         let addedEpisodes = 0;
         const failedList: number[] = [];
+        let bufferedVideos: Record<number, Detail> = {};
+        let bufferedCount = 0;
+        let lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const flushUiVideos = (urgent: boolean) => {
+          if (bufferedCount === 0) return;
+          const patch = bufferedVideos;
+          bufferedVideos = {};
+          bufferedCount = 0;
+          lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+          const apply = () => setVideoCache((previous) => ({ ...previous, ...patch }));
+          if (urgent) apply();
+          else startTransition(apply);
+        };
         for (let offset = 0; offset < targets.length; offset += 6) {
           const batch = targets.slice(offset, offset + 6);
           const results = await Promise.allSettled(batch.map((id) => fetchVideoDetail(id)));
           if (!current()) return;
           const loaded: Record<number, Detail> = {};
+          let hasUncachedVisible = false;
           results.forEach((result, index) => {
             const id = batch[index];
             if (result.status === "fulfilled" && result.value) {
+              if (!viewVideoCacheRef.current[id] && visibleSlice.has(id)) hasUncachedVisible = true;
               loaded[id] = result.value;
+              bufferedVideos[id] = result.value;
+              bufferedCount += 1;
               videoLoadedAtRef.current.set(id, Date.now());
               refreshedFavorites.current.add(id);
               const before = beforeCounts.get(id) ?? 0;
@@ -377,16 +499,19 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             }
           });
           if (Object.keys(loaded).length > 0) {
-            setVideoCache((previous) => ({ ...previous, ...loaded }));
-            saveFavoriteSnapshot(snapshotScope, { videos: loaded }, keepSnapshot());
+            queueSnapshotPatch({ videos: loaded });
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (hasUncachedVisible) flushUiVideos(true);
+            else if (bufferedCount >= HYDRATE_UI_BATCH_SIZE || now - lastUiFlushAt >= HYDRATE_UI_FLUSH_MS) flushUiVideos(false);
           }
         }
+        flushUiVideos(true);
         if (continueId !== null && !targetSet.has(continueId)) {
           await refreshContinueOutsideTargets();
-          flushFavoriteSnapshot();
+          flushCoalescedSnapshot(true);
           if (!current()) return;
         } else {
-          flushFavoriteSnapshot();
+          flushCoalescedSnapshot(true);
         }
         setFailedIds(failedList);
         if (updatedShows > 0) {
@@ -992,7 +1117,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         if (!mounted.current || accountGeneration() !== generation || networkRevision.current !== netRev || !detail) return;
         videoLoadedAtRef.current.set(id, Date.now());
         setVideoCache((previous) => ({ ...previous, [id]: detail }));
-        saveFavoriteSnapshot(snapshotScopeRef.current, { videos: { [id]: detail } }, keepSnapshot());
+        queueSnapshotPatch({ videos: { [id]: detail } });
       })
       .catch(() => { /* 保持简洁播放占位 */ });
   };
@@ -1014,7 +1139,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         if (!alive || !mounted.current || accountGeneration() !== generation || networkRevision.current !== netRev || !detail) return;
         videoLoadedAtRef.current.set(continueWatchingId, Date.now());
         setVideoCache((previous) => ({ ...previous, [continueWatchingId]: detail }));
-        saveFavoriteSnapshot(snapshotScopeRef.current, { videos: { [continueWatchingId]: detail } }, keepSnapshot());
+        queueSnapshotPatch({ videos: { [continueWatchingId]: detail } });
       })
       .catch(() => {
         if (alive) continueHydrateFailedRef.current.add(continueWatchingId);
@@ -1047,55 +1172,106 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const missing = showingPosts
       ? targetIds.filter(id => !postCacheRef.current[id])
       : targetIds.filter(id => !videoCacheRef.current[id] || (refreshFavorites && !refreshedFavorites.current.has(id)));
+    const generation = accountGeneration();
+    const netRev = networkRevision.current;
+    const canCommit = () => mounted.current && accountGeneration() === generation && networkRevision.current === netRev;
+    const visibleSlice = new Set(targetIds.slice(0, limitsRef.current[limitKey]));
     setFailedIds([]);
     if (!missing.length) { setLoading(false); return; }
     setLoading(true);
     if (showingPosts) {
       void (async () => {
         const failedList: number[] = [];
+        let bufferedPosts: Record<number, Post> = {};
+        let bufferedCount = 0;
+        let lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const flushUiPosts = (urgent: boolean) => {
+          if (bufferedCount === 0) return;
+          const patch = bufferedPosts;
+          bufferedPosts = {};
+          bufferedCount = 0;
+          lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+          const apply = () => setPostCache(previous => ({ ...previous, ...patch }));
+          if (urgent) apply();
+          else startTransition(apply);
+        };
         for (let offset = 0; offset < missing.length; offset += 6) {
           const batch = missing.slice(offset, offset + 6);
           const results = await Promise.allSettled(batch.map(id => api.post(id)));
-          if (!alive) return;
+          if (!alive) {
+            if (canCommit()) flushUiPosts(false);
+            return;
+          }
           const loaded: Record<number, Post> = {};
+          let hasUncachedVisible = false;
           results.forEach((result, index) => {
             const id = batch[index];
-            if (result.status === "fulfilled" && result.value) loaded[id] = result.value;
-            else if (!viewPostCacheRef.current[id]) failedList.push(id);
+            if (result.status === "fulfilled" && result.value) {
+              if (!viewPostCacheRef.current[id] && visibleSlice.has(id)) hasUncachedVisible = true;
+              loaded[id] = result.value;
+              bufferedPosts[id] = result.value;
+              bufferedCount += 1;
+            } else if (!viewPostCacheRef.current[id]) failedList.push(id);
           });
           if (Object.keys(loaded).length > 0) {
-            setPostCache(previous => ({ ...previous, ...loaded }));
-            saveFavoriteSnapshot(snapshotScope, { posts: loaded }, keepSnapshot());
+            queueSnapshotPatch({ posts: loaded });
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (hasUncachedVisible) flushUiPosts(true);
+            else if (bufferedCount >= HYDRATE_UI_BATCH_SIZE || now - lastUiFlushAt >= HYDRATE_UI_FLUSH_MS) flushUiPosts(false);
           }
         }
-        flushFavoriteSnapshot();
+        flushUiPosts(true);
+        flushCoalescedSnapshot(true);
         setFailedIds(failedList);
         setLoading(false);
       })();
     } else {
       void (async () => {
         const failedList: number[] = [];
-        // Keep existing cards visible while revalidating. Limit concurrent reads
-        // when returning to a list that had already loaded several pages.
+        let bufferedVideos: Record<number, Detail> = {};
+        let bufferedCount = 0;
+        let lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const flushUiVideos = (urgent: boolean) => {
+          if (bufferedCount === 0) return;
+          const patch = bufferedVideos;
+          bufferedVideos = {};
+          bufferedCount = 0;
+          lastUiFlushAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+          const apply = () => setVideoCache(previous => ({ ...previous, ...patch }));
+          if (urgent) apply();
+          else startTransition(apply);
+        };
+        // Keep existing cards visible while revalidating. Coalesce offscreen/revalidation
+        // batches into low-priority transitions and debounced snapshot writes to avoid stutter.
         for (let offset = 0; offset < missing.length; offset += 6) {
           const batch = missing.slice(offset, offset + 6);
           const results = await Promise.allSettled(batch.map(id => fetchVideoDetail(id)));
-          if (!alive) return;
+          if (!alive) {
+            if (canCommit()) flushUiVideos(false);
+            return;
+          }
           const loaded: Record<number, Detail> = {};
+          let hasUncachedVisible = false;
           results.forEach((result, index) => {
             const id = batch[index];
             if (result.status === "fulfilled" && result.value) {
+              if (!viewVideoCacheRef.current[id] && visibleSlice.has(id)) hasUncachedVisible = true;
               loaded[id] = result.value;
+              bufferedVideos[id] = result.value;
+              bufferedCount += 1;
               videoLoadedAtRef.current.set(id, Date.now());
               if (refreshFavorites) refreshedFavorites.current.add(id);
             } else if (!viewVideoCacheRef.current[id]) failedList.push(id);
           });
           if (Object.keys(loaded).length > 0) {
-            setVideoCache(previous => ({ ...previous, ...loaded }));
-            saveFavoriteSnapshot(snapshotScope, { videos: loaded }, keepSnapshot());
+            queueSnapshotPatch({ videos: loaded });
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (hasUncachedVisible) flushUiVideos(true);
+            else if (bufferedCount >= HYDRATE_UI_BATCH_SIZE || now - lastUiFlushAt >= HYDRATE_UI_FLUSH_MS) flushUiVideos(false);
           }
         }
-        flushFavoriteSnapshot();
+        flushUiVideos(true);
+        flushCoalescedSnapshot(true);
         setFailedIds(failedList);
         setLoading(false);
       })();

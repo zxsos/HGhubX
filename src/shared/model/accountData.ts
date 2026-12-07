@@ -86,6 +86,16 @@ const empty = (): AccountData => ({ likes: [], favs: [], follows: [], history: [
 const hasGuestData = (data: GuestData): boolean =>
   data.likes.length > 0 || data.favs.length > 0 || data.follows.length > 0 || data.history.length > 0
   || (data.postLikes?.length ?? 0) > 0 || (data.postFavs?.length ?? 0) > 0;
+const hasRawGuestData = (raw: unknown): boolean => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const data = raw as Record<string, unknown>;
+  return (Array.isArray(data.likes) && data.likes.length > 0)
+    || (Array.isArray(data.favs) && data.favs.length > 0)
+    || (Array.isArray(data.follows) && data.follows.length > 0)
+    || (Array.isArray(data.history) && data.history.length > 0)
+    || (Array.isArray(data.postLikes) && data.postLikes.length > 0)
+    || (Array.isArray(data.postFavs) && data.postFavs.length > 0);
+};
 const guestKeyFor = (sourceId: string | null): string => (sourceId ? `guest:${sourceId}` : "guest");
 const ids = (value: unknown): number[] => Array.isArray(value)
   ? [...new Set(value.filter((id): id is number => Number.isSafeInteger(id) && id > 0))] : [];
@@ -286,37 +296,89 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const saveGuestRef = useRef(saveGuest); saveGuestRef.current = saveGuest;
   const state = useRef<{ user: User | null; origin: string; sourceId: string | null; key: string; generation: number; data: AccountData; sync: SyncState } | null>(null);
   const accounts = useRef<Record<string, AccountData>>({});
+  const rawAccounts = useRef<Record<string, unknown>>({});
   const sourceBuckets = useRef<Record<string, AccountData>>({});
+  const rawSourceBuckets = useRef<Record<string, unknown>>({});
   const legacyClaimedBy = useRef<string | null>(null);
   const guestSourceId = useRef<string | null>(null);
   const guest = useRef(sanitize(initialGuest));
   if (!state.current) {
     try {
-      const saved = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || "{}");
-      if (saved.version === 1 && saved.accounts && typeof saved.accounts === "object") {
-        accounts.current = Object.fromEntries(Object.entries(saved.accounts).map(([key, data]) => [key, sanitize(data as AccountData)]));
+      const savedAccountRaw = localStorage.getItem(ACCOUNT_KEY);
+      if (savedAccountRaw) {
+        const saved = JSON.parse(savedAccountRaw) as { version?: unknown; accounts?: unknown } | null;
+        if (saved?.version === 1 && saved.accounts && typeof saved.accounts === "object" && !Array.isArray(saved.accounts)) {
+          rawAccounts.current = { ...(saved.accounts as Record<string, unknown>) };
+        }
       }
     } catch { /* A damaged account cache must not erase legacy guest records. */ }
     try {
-      const savedSources = JSON.parse(localStorage.getItem(SOURCE_LIBRARY_KEY) || "{}");
-      if (savedSources.version === 1 && savedSources.buckets && typeof savedSources.buckets === "object") {
-        sourceBuckets.current = Object.fromEntries(
-          Object.entries(savedSources.buckets).map(([key, data]) => [key, sanitize(data as AccountData)]),
-        );
-        if (typeof savedSources.legacyClaimedBy === "string" && savedSources.legacyClaimedBy.trim()) {
-          legacyClaimedBy.current = savedSources.legacyClaimedBy.trim();
+      const savedSourceRaw = localStorage.getItem(SOURCE_LIBRARY_KEY);
+      if (savedSourceRaw) {
+        const savedSources = JSON.parse(savedSourceRaw) as { version?: unknown; buckets?: unknown; legacyClaimedBy?: unknown } | null;
+        if (savedSources?.version === 1 && savedSources.buckets && typeof savedSources.buckets === "object" && !Array.isArray(savedSources.buckets)) {
+          rawSourceBuckets.current = { ...(savedSources.buckets as Record<string, unknown>) };
+          if (typeof savedSources.legacyClaimedBy === "string" && savedSources.legacyClaimedBy.trim()) {
+            legacyClaimedBy.current = savedSources.legacyClaimedBy.trim();
+          }
         }
       }
     } catch { /* A damaged per-source cache must not block startup or erase legacy data. */ }
     state.current = { user: null, origin: "", sourceId: null, key: "guest", generation: 0, data: guest.current, sync: { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false } };
     publishHistorySnapshot(guest.current.history, false);
   }
+  const getAccountBucket = (key: string): AccountData | undefined => {
+    if (Object.prototype.hasOwnProperty.call(accounts.current, key)) {
+      return accounts.current[key];
+    }
+    if (Object.prototype.hasOwnProperty.call(rawAccounts.current, key)) {
+      const sanitized = sanitize(rawAccounts.current[key] as Partial<AccountData> | null | undefined);
+      delete rawAccounts.current[key];
+      accounts.current[key] = sanitized;
+      return sanitized;
+    }
+    return undefined;
+  };
+  const hasAccountBucket = (key: string): boolean =>
+    Object.prototype.hasOwnProperty.call(accounts.current, key)
+    || Object.prototype.hasOwnProperty.call(rawAccounts.current, key);
+  const setAccountBucket = (key: string, data: AccountData) => {
+    delete rawAccounts.current[key];
+    accounts.current[key] = data;
+  };
+  const deleteAccountBucket = (key: string) => {
+    delete accounts.current[key];
+    delete rawAccounts.current[key];
+  };
+  const persistAccountsStore = () => {
+    const combined: Record<string, unknown> = { ...rawAccounts.current, ...accounts.current };
+    localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ version: 1, accounts: combined }));
+  };
+  const getSourceBucket = (sourceId: string): AccountData | undefined => {
+    if (Object.prototype.hasOwnProperty.call(sourceBuckets.current, sourceId)) {
+      return sourceBuckets.current[sourceId];
+    }
+    if (Object.prototype.hasOwnProperty.call(rawSourceBuckets.current, sourceId)) {
+      const sanitized = sanitize(rawSourceBuckets.current[sourceId] as Partial<AccountData> | null | undefined);
+      delete rawSourceBuckets.current[sourceId];
+      sourceBuckets.current[sourceId] = sanitized;
+      return sanitized;
+    }
+    return undefined;
+  };
+  const setSourceBucket = (sourceId: string, data: AccountData) => {
+    delete rawSourceBuckets.current[sourceId];
+    sourceBuckets.current[sourceId] = data;
+  };
   const saveSourceBuckets = () => {
-    const buckets = Object.fromEntries(
-      Object.entries(sourceBuckets.current)
-        .filter(([, bucket]) => hasGuestData(bucket))
-        .map(([id, bucket]) => [id, pickGuestData(bucket)]),
-    );
+    const buckets: Record<string, unknown> = {};
+    for (const [id, raw] of Object.entries(rawSourceBuckets.current)) {
+      if (Object.prototype.hasOwnProperty.call(sourceBuckets.current, id)) continue;
+      if (hasRawGuestData(raw)) buckets[id] = raw;
+    }
+    for (const [id, bucket] of Object.entries(sourceBuckets.current)) {
+      if (hasGuestData(bucket)) buckets[id] = pickGuestData(bucket);
+    }
     localStorage.setItem(
       SOURCE_LIBRARY_KEY,
       JSON.stringify({
@@ -328,17 +390,17 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   };
   const resolveGuestData = (sourceId: string | null): AccountData => {
     if (!sourceId) return guest.current;
-    const existing = sourceBuckets.current[sourceId];
+    const existing = getSourceBucket(sourceId);
     if (existing) return existing;
     if (!legacyClaimedBy.current && hasGuestData(guest.current)) {
       const claimed = sanitize(guest.current);
-      sourceBuckets.current[sourceId] = claimed;
+      setSourceBucket(sourceId, claimed);
       legacyClaimedBy.current = sourceId;
       try { saveSourceBuckets(); } catch { /* Keep in-memory bucket; legacy guest remains untouched. */ }
       return claimed;
     }
     const fresh = empty();
-    sourceBuckets.current[sourceId] = fresh;
+    setSourceBucket(sourceId, fresh);
     return fresh;
   };
   const pending = useRef(new Map<string, Promise<void>>());
@@ -380,7 +442,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         saveGuestRef.current(pickGuestData(data), { quiet: options?.quietGuest, flush: options?.flushGuest });
         return false;
       }
-      sourceBuckets.current[sid] = data;
+      setSourceBucket(sid, data);
       try {
         saveSourceBuckets();
         storageError.current = "";
@@ -391,9 +453,9 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         return true;
       }
     }
-    accounts.current[s.key] = data;
+    setAccountBucket(s.key, data);
     try {
-      localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ version: 1, accounts: accounts.current }));
+      persistAccountsStore();
       storageError.current = "";
       return false;
     } catch {
@@ -430,10 +492,10 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
           guest.current = data;
           saveGuestRef.current(pickGuestData(data), { quiet: true, flush: false });
         } else {
-          sourceBuckets.current[sid] = data;
+          setSourceBucket(sid, data);
         }
       } else {
-        accounts.current[s.key] = data;
+        setAccountBucket(s.key, data);
       }
       persistDirty.current = true;
       if (persistTimer.current !== undefined) window.clearTimeout(persistTimer.current);
@@ -715,18 +777,18 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       s.key !== key &&
       !s.key.startsWith("guest")
     ) {
-      const previous = accounts.current[s.key];
-      if (previous && !accounts.current[key]) accounts.current[key] = previous;
-      delete accounts.current[s.key];
+      const previous = getAccountBucket(s.key);
+      if (previous && !hasAccountBucket(key)) setAccountBucket(key, previous);
+      deleteAccountBucket(s.key);
       // 迁移后的桶要立刻落盘：同步完成前刷新/退出也不丢 dirtyHistory。
-      try { localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ version: 1, accounts: accounts.current })); } catch { /* 后续 persist 会再报存储错误 */ }
+      try { persistAccountsStore(); } catch { /* 后续 persist 会再报存储错误 */ }
     }
     window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
     window.clearTimeout(syncTimer.current);
     window.clearTimeout(refreshTimer.current); refreshTimer.current = undefined;
     s.generation++; mutation.current++; historyMutation.current++;
     s.user = next; s.origin = nextOrigin; s.sourceId = nextSourceId; s.key = key;
-    s.data = next ? accounts.current[key] || applyInteractions(empty(), next.interactions) : resolveGuestData(nextSourceId);
+    s.data = next ? getAccountBucket(key) || applyInteractions(empty(), next.interactions) : resolveGuestData(nextSourceId);
     publishHistorySnapshot(s.data.history);
     s.sync = { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false };
     sentHistory.current.clear(); pending.current.clear(); needsResync.current = false; storageError.current = ""; authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false; lastAutoSyncAt.current = 0;
@@ -1095,7 +1157,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
 
     // Non-active sourceId: write strictly into its isolated guest bucket in hghubx_source_library_v1.
     if (targetSourceId !== null && targetSourceId !== activeSid) {
-      const existing = sourceBuckets.current[targetSourceId] ?? empty();
+      const existing = getSourceBucket(targetSourceId) ?? empty();
       const merged = mergeSourceLibraryBucket(
         {
           favoritesKnown: true,
@@ -1110,13 +1172,13 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       }
       const localOnly = new Set(existing.localHistory);
       for (const row of merged.updatedHistory) localOnly.add(row.id);
-      sourceBuckets.current[targetSourceId] = sanitize({
+      setSourceBucket(targetSourceId, sanitize({
         ...existing,
         favs: merged.bucket.favs,
         postFavs: merged.bucket.postFavs,
         history: merged.bucket.history,
         localHistory: [...localOnly],
-      });
+      }));
       try {
         saveSourceBuckets();
         storageError.current = "";
@@ -1258,10 +1320,15 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         .slice(0, MAX_LAN_HISTORY_ITEMS)
         .map((h) => ({ id: h.id, ep: h.ep, t: h.t, dur: h.dur, at: h.at }));
 
-    for (const [rawId, bucket] of Object.entries(sourceBuckets.current)) {
+    const knownSourceIds = new Set([
+      ...Object.keys(rawSourceBuckets.current),
+      ...Object.keys(sourceBuckets.current),
+    ]);
+    for (const rawId of knownSourceIds) {
       const sid = rawId.trim();
       if (!sid || sid === activeSid || (allowed && !allowed.has(sid))) continue;
-      if (!bucket.favs.length && !bucket.postFavs.length && !bucket.history.length) continue;
+      const bucket = getSourceBucket(rawId);
+      if (!bucket || (!bucket.favs.length && !bucket.postFavs.length && !bucket.history.length)) continue;
       out[sid] = {
         favoritesKnown: true,
         favs: [...bucket.favs],
