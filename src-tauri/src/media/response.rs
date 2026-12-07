@@ -4,16 +4,18 @@ use tauri::http::{header, HeaderValue, Response, StatusCode};
 
 use super::hls::rewrite_playlist;
 
-// Linux can selectively clear WebKit's durable cache, so proxied media must not
-// regrow it without bound. Other platforms lack that safe clearing path here;
-// keep the original WebKit disk-cache fallback for native HLS and seeks.
+// Linux can selectively clear WebKit's memory and disk caches without touching
+// account storage (`cache.rs::linux::clear`), so covers can stay cached in
+// WebKitGTK (`private, max-age=3600`) to avoid re-fetching and CPU re-decoding
+// on every scroll, while `/seg` stays `no-store` to keep large media segments
+// out of WebKit's unbounded disk cache.
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(crate) const PROXIED_MEDIA_CACHE_CONTROL: &str = "no-store";
 #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) const PROXIED_MEDIA_CACHE_CONTROL: &str = "public, max-age=3600";
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-pub(super) const PROXIED_IMAGE_CACHE_CONTROL: &str = "no-store";
+pub(super) const PROXIED_IMAGE_CACHE_CONTROL: &str = "private, max-age=3600";
 #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
 pub(super) const PROXIED_IMAGE_CACHE_CONTROL: &str = "public, max-age=86400";
 
@@ -281,7 +283,7 @@ mod tests {
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             assert_eq!(PROXIED_MEDIA_CACHE_CONTROL, "no-store");
-            assert_eq!(PROXIED_IMAGE_CACHE_CONTROL, "no-store");
+            assert_eq!(PROXIED_IMAGE_CACHE_CONTROL, "private, max-age=3600");
         }
         #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         {

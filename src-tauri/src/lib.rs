@@ -296,10 +296,35 @@ fn deliver_desktop_deep_link(app: &tauri::AppHandle, raw: &str) {
     }
 }
 
+fn init_bounded_tokio_runtime() {
+    static TOKIO_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+        std::sync::OnceLock::new();
+    if TOKIO_RUNTIME.get().is_some() {
+        return;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(2)
+        .clamp(2, 4);
+    if let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(32)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
+        .enable_all()
+        .build()
+    {
+        let handle = rt.handle().clone();
+        if TOKIO_RUNTIME.set(rt).is_ok() {
+            tauri::async_runtime::set(handle);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]
 pub fn run() {
     logging::install_panic_hook(net::redact_error_proxy_auth);
+    init_bounded_tokio_runtime();
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
     let builder = if let Some(public_key) = updater::desktop::public_key() {
@@ -536,7 +561,9 @@ pub fn run() {
                 Some(origin) => allowed_frontend_origin(origin),
             };
             if !origin_ok {
-                playback_log::record("security.origin_denied", serde_json::json!({"origin_null": request_origin.as_deref() == Some("null")}));
+                if playback_log::enabled() {
+                    playback_log::record("security.origin_denied", serde_json::json!({"origin_null": request_origin.as_deref() == Some("null")}));
+                }
                 responder.respond(media::respond(403, "text/plain", b"origin denied".to_vec(), "no-store"));
                 return;
             }
@@ -746,6 +773,9 @@ pub fn run() {
         ) {
             #[cfg(target_os = "ios")]
             ios_media_session::clear();
+            if let Some(session) = app_handle.try_state::<std::sync::Arc<session::SessionStore>>() {
+                session.flush_persist_sync();
+            }
             source::flush_kv();
             playback_log::flush();
         }

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 
 const SESSION_SCHEMA_VERSION: u32 = 2;
 
@@ -121,9 +121,47 @@ impl SessionState {
     }
 }
 
+struct PersistQueue {
+    last_persisted: u64,
+    pending: Option<PersistSnapshot>,
+    running: bool,
+}
+
+struct PersistCoordinator {
+    queue: Mutex<PersistQueue>,
+    idle: Condvar,
+    done_tx: tokio::sync::watch::Sender<u64>,
+}
+
+impl PersistCoordinator {
+    fn new() -> Self {
+        let (done_tx, _rx) = tokio::sync::watch::channel(0u64);
+        Self {
+            queue: Mutex::new(PersistQueue {
+                last_persisted: 0,
+                pending: None,
+                running: false,
+            }),
+            idle: Condvar::new(),
+            done_tx,
+        }
+    }
+
+    fn mark_done(&self, seq: u64) {
+        self.done_tx.send_if_modified(|done| {
+            if seq > *done {
+                *done = seq;
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
 pub struct SessionStore {
     state: Mutex<SessionState>,
-    persist_lock: Mutex<u64>,
+    persist: Arc<PersistCoordinator>,
 }
 
 impl Default for SessionStore {
@@ -162,7 +200,7 @@ impl SessionStore {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(SessionState::new()),
-            persist_lock: Mutex::new(0),
+            persist: Arc::new(PersistCoordinator::new()),
         }
     }
 
@@ -649,37 +687,150 @@ impl SessionStore {
         self.clear_source(source_id);
     }
 
+    /// Wait until any in-flight/queued background `session.json` writes have completed
+    /// (used on graceful app exit so no recent login/logout is lost).
+    pub fn flush_persist_sync(&self) {
+        let mut q = lock(&self.persist.queue);
+        while q.running || q.pending.is_some() {
+            if !q.running {
+                q.running = true;
+                drop(q);
+                drain_persist_queue(Arc::clone(&self.persist));
+                return;
+            }
+            q = self
+                .persist
+                .idle
+                .wait(q)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    #[cfg(test)]
+    pub async fn flush_persist(&self) {
+        let target = lock(&self.state).write_seq;
+        let mut rx = self.persist.done_tx.subscribe();
+        while *rx.borrow_and_update() < target {
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
     fn persist_snapshot(&self, snapshot: Option<PersistSnapshot>) {
         let Some(snapshot) = snapshot else {
             return;
         };
-        // Format JSON outside the state mutex so readers (`token`, `user`, `snapshot`,
-        // `is_current`) are never stalled by serialization or disk `fsync`.
-        let Ok(text) = serde_json::to_string_pretty(&snapshot.disk) else {
-            return;
-        };
-        // Serialize disk writes separately and drop out-of-order stale snapshots so a slower
-        // earlier writer can never overwrite a newer login or logout.
-        let mut last_persisted = lock(&self.persist_lock);
-        if snapshot.seq <= *last_persisted {
-            return;
-        }
-        let temp = snapshot.path.with_extension("json.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        if let Ok(mut file) = options.open(&temp) {
-            use std::io::Write;
-            if file.write_all(text.as_bytes()).is_ok()
-                && file.sync_all().is_ok()
-                && std::fs::rename(&temp, &snapshot.path).is_ok()
-            {
-                *last_persisted = snapshot.seq;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let should_spawn = {
+                let mut q = lock(&self.persist.queue);
+                if snapshot.seq <= q.last_persisted {
+                    self.persist.mark_done(snapshot.seq);
+                    return;
+                }
+                if q.pending.as_ref().is_none_or(|p| snapshot.seq > p.seq) {
+                    q.pending = Some(snapshot);
+                }
+                if q.running {
+                    false
+                } else {
+                    q.running = true;
+                    true
+                }
+            };
+            if should_spawn {
+                let coord = Arc::clone(&self.persist);
+                handle.spawn_blocking(move || drain_persist_queue(coord));
             }
+            return;
+        }
+        // Outside a Tokio runtime (early boot migration or sync unit tests), serialize
+        // directly on the caller thread while keeping monotonic `write_seq` ordering.
+        let mut q = lock(&self.persist.queue);
+        if snapshot.seq <= q.last_persisted {
+            self.persist.mark_done(snapshot.seq);
+            return;
+        }
+        if q.pending.as_ref().is_none_or(|p| snapshot.seq > p.seq) {
+            q.pending = Some(snapshot);
+        }
+        if !q.running {
+            q.running = true;
+            drop(q);
+            drain_persist_queue(Arc::clone(&self.persist));
+        } else {
+            while q.running || q.pending.is_some() {
+                q = self
+                    .persist
+                    .idle
+                    .wait(q)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+}
+
+struct PersistDrainGuard<'a> {
+    coord: &'a PersistCoordinator,
+}
+
+impl Drop for PersistDrainGuard<'_> {
+    fn drop(&mut self) {
+        let mut q = lock(&self.coord.queue);
+        q.running = false;
+        self.coord.idle.notify_all();
+    }
+}
+
+fn write_snapshot_file(snapshot: &PersistSnapshot) -> bool {
+    // Format JSON outside the state mutex so readers (`token`, `user`, `snapshot`,
+    // `is_current`) are never stalled by serialization or disk `fsync`.
+    let Ok(text) = serde_json::to_string_pretty(&snapshot.disk) else {
+        return false;
+    };
+    let temp = snapshot.path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut file) = options.open(&temp) {
+        use std::io::Write;
+        if file.write_all(text.as_bytes()).is_ok()
+            && file.sync_all().is_ok()
+            && std::fs::rename(&temp, &snapshot.path).is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn drain_persist_queue(coord: Arc<PersistCoordinator>) {
+    let _guard = PersistDrainGuard { coord: &coord };
+    loop {
+        let snapshot = {
+            let mut q = lock(&coord.queue);
+            let Some(next) = q.pending.take() else {
+                q.running = false;
+                coord.idle.notify_all();
+                return;
+            };
+            if next.seq <= q.last_persisted {
+                coord.mark_done(next.seq);
+                continue;
+            }
+            next
+        };
+        let ok = write_snapshot_file(&snapshot);
+        {
+            let mut q = lock(&coord.queue);
+            if ok && snapshot.seq > q.last_persisted {
+                q.last_persisted = snapshot.seq;
+            }
+            coord.mark_done(snapshot.seq);
         }
     }
 }
@@ -1008,6 +1159,7 @@ mod tests {
 
         // Re-login SRC_B and verify persistence round-trip reloads both slots independently.
         store.set(SRC_B, "https://b.example", "tok-b2".into(), json!({"id": 12}));
+        store.flush_persist().await;
         let reloaded = SessionStore::new();
         reloaded.bind(dir.clone());
         assert_eq!(reloaded.token(SRC_A, "https://primary.example").as_deref(), Some("tok-a"));
@@ -1018,6 +1170,7 @@ mod tests {
 
         // Removing SRC_B deletes only SRC_B on disk while preserving SRC_A.
         reloaded.remove_source(SRC_B);
+        reloaded.flush_persist().await;
         let after_remove = SessionStore::new();
         after_remove.bind(dir.clone());
         assert_eq!(after_remove.token(SRC_A, "https://primary.example").as_deref(), Some("tok-a"));

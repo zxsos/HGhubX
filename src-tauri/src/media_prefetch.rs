@@ -36,6 +36,7 @@ struct PlaylistEntry {
     urls: Vec<Arc<str>>,
     epoch: Arc<AtomicU64>,
     oversized_at_limit: Option<usize>,
+    init_urls: Vec<Arc<str>>,
     segments: Vec<Arc<str>>,
 }
 
@@ -47,6 +48,7 @@ struct PlaylistIndex {
     playlists: HashMap<u64, PlaylistEntry>,
     by_playlist_url: HashMap<Arc<str>, u64>,
     by_segment: HashMap<Arc<str>, (u64, usize)>,
+    by_init: HashMap<Arc<str>, usize>,
     variant_groups: HashMap<Arc<str>, u64>,
     variant_group_order: VecDeque<Arc<str>>,
     /// URLs that must not be prefetched: `usize::MAX` for `#EXT-X-BYTERANGE`
@@ -108,6 +110,15 @@ impl PlaylistIndex {
                 self.by_segment.remove(seg.as_ref());
             }
         }
+        for init in &old.init_urls {
+            if let Some(count) = self.by_init.get_mut(init.as_ref()) {
+                if *count > 1 {
+                    *count -= 1;
+                } else {
+                    self.by_init.remove(init.as_ref());
+                }
+            }
+        }
         for u in &old.urls {
             if self.by_playlist_url.get(u.as_ref()).copied() == Some(old.id) {
                 self.by_playlist_url.remove(u.as_ref());
@@ -127,6 +138,7 @@ struct InFlightEntry {
     group_id: u64,
     playlist_epoch: Option<Arc<AtomicU64>>,
     expected_epoch: Arc<AtomicU64>,
+    deferred_abort: bool,
     abort: AbortHandle,
 }
 
@@ -134,6 +146,52 @@ struct InFlightEntry {
 struct InFlightTasks {
     next_id: u64,
     by_url: HashMap<String, InFlightEntry>,
+    player_waiters: HashMap<String, usize>,
+}
+
+pub(crate) struct PlayerWaitGuard {
+    url: String,
+}
+
+impl Drop for PlayerWaitGuard {
+    fn drop(&mut self) {
+        let deferred = {
+            let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut still_waiting = false;
+            if let Some(count) = g.player_waiters.get_mut(&self.url) {
+                if *count > 1 {
+                    *count -= 1;
+                    still_waiting = true;
+                } else {
+                    g.player_waiters.remove(&self.url);
+                }
+            }
+            if !still_waiting
+                && g.by_url
+                    .get(&self.url)
+                    .is_some_and(|e| e.deferred_abort && !e.abort.is_finished())
+            {
+                g.by_url.remove(&self.url).map(|e| e.abort)
+            } else {
+                None
+            }
+        };
+        if let Some(handle) = deferred {
+            handle.abort();
+        }
+    }
+}
+
+/// Mark `url` as having an active player waiter sharing `segment::coalesce` so
+/// lookahead cancellation never aborts an in-flight `OnceCell` download out from
+/// under the player.
+pub(crate) fn enter_player_wait(url: &str) -> PlayerWaitGuard {
+    let owned = url.to_owned();
+    {
+        let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        *g.player_waiters.entry(owned.clone()).or_insert(0) += 1;
+    }
+    PlayerWaitGuard { url: owned }
 }
 
 struct InFlightGuard {
@@ -289,22 +347,31 @@ fn parse_playlist(base_url: &str, text: &str) -> ParsedPlaylist {
     }
 }
 
-/// Abort every in-flight prefetch task belonging to a different stream group.
+/// Abort every in-flight prefetch task belonging to a different stream group,
+/// deferring any task currently shared with an active player waiter.
 fn abort_other_groups(active_group_id: u64) {
     let mut to_abort = Vec::new();
     {
         let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        let old = std::mem::take(&mut g.by_url);
-        for (url, entry) in old {
+        let InFlightTasks {
+            by_url,
+            player_waiters,
+            ..
+        } = &mut *g;
+        by_url.retain(|url, entry| {
             if entry.abort.is_finished() {
-                continue;
+                return false;
             }
             if entry.group_id == active_group_id {
-                g.by_url.insert(url, entry);
-            } else {
-                to_abort.push(entry.abort);
+                return true;
             }
-        }
+            if player_waiters.contains_key(url) {
+                entry.deferred_abort = true;
+                return true;
+            }
+            to_abort.push(entry.abort.clone());
+            false
+        });
     }
     for handle in to_abort {
         handle.abort();
@@ -312,45 +379,69 @@ fn abort_other_groups(active_group_id: u64) {
 }
 
 /// Abort out-of-window in-flight tasks belonging strictly to `playlist_epoch` (preserving
-/// sibling tracks and group init/key tasks) and bump surviving overlapping tasks' expected epoch.
+/// sibling tracks, group init/key tasks, and any task currently shared with a player waiter)
+/// and bump surviving overlapping tasks' expected epoch.
 fn abort_playlist_except(playlist_epoch: &Arc<AtomicU64>, keep_urls: &[&str], new_epoch: u64) {
     let mut to_abort = Vec::new();
     {
         let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        let old = std::mem::take(&mut g.by_url);
-        for (url, entry) in old {
+        let InFlightTasks {
+            by_url,
+            player_waiters,
+            ..
+        } = &mut *g;
+        by_url.retain(|url, entry| {
             if entry.abort.is_finished() {
-                continue;
+                return false;
             }
             let same_playlist = entry
                 .playlist_epoch
                 .as_ref()
                 .is_some_and(|ep| Arc::ptr_eq(ep, playlist_epoch));
             if !same_playlist {
-                g.by_url.insert(url, entry);
-            } else if keep_urls.contains(&url.as_str()) {
-                entry.expected_epoch.store(new_epoch, Ordering::Release);
-                g.by_url.insert(url, entry);
-            } else {
-                to_abort.push(entry.abort);
+                return true;
             }
-        }
+            if keep_urls.contains(&url.as_str()) {
+                entry.expected_epoch.store(new_epoch, Ordering::Release);
+                entry.deferred_abort = false;
+                return true;
+            }
+            if player_waiters.contains_key(url) {
+                entry.deferred_abort = true;
+                return true;
+            }
+            to_abort.push(entry.abort.clone());
+            false
+        });
     }
     for handle in to_abort {
         handle.abort();
     }
 }
 
-/// Abort all in-flight background prefetch tasks across every group (used on cache clear).
+/// Abort all in-flight background prefetch tasks across every group (used on cache clear),
+/// deferring any task currently shared with an active player waiter.
 fn abort_all_in_flight() {
-    let to_abort: Vec<AbortHandle> = {
+    let mut to_abort = Vec::new();
+    {
         let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut g.by_url)
-            .into_values()
-            .filter(|e| !e.abort.is_finished())
-            .map(|e| e.abort)
-            .collect()
-    };
+        let InFlightTasks {
+            by_url,
+            player_waiters,
+            ..
+        } = &mut *g;
+        by_url.retain(|url, entry| {
+            if entry.abort.is_finished() {
+                return false;
+            }
+            if player_waiters.contains_key(url) {
+                entry.deferred_abort = true;
+                return true;
+            }
+            to_abort.push(entry.abort.clone());
+            false
+        });
+    }
     for handle in to_abort {
         handle.abort();
     }
@@ -376,6 +467,9 @@ fn schedule_urls(
         }
         let task_id = {
             let mut g = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            if g.player_waiters.contains_key(&url) {
+                continue;
+            }
             let already_active = g.by_url.get(&url).is_some_and(|e| {
                 !e.abort.is_finished()
                     && e.group_id == group_id
@@ -441,7 +535,12 @@ fn schedule_urls(
                 });
             if done.load(Ordering::Acquire) {
                 // Already finished and cleaned up before registration.
-            } else if superseded {
+            } else if superseded
+                || (g.player_waiters.contains_key(&url)
+                    && g.by_url
+                        .get(&url)
+                        .is_some_and(|prev| !prev.abort.is_finished()))
+            {
                 stale_to_abort = Some(abort);
             } else if let Some(prev) = g.by_url.insert(
                 url,
@@ -450,10 +549,13 @@ fn schedule_urls(
                     group_id,
                     playlist_epoch,
                     expected_epoch,
+                    deferred_abort: false,
                     abort,
                 },
             ) {
-                stale_to_abort = Some(prev.abort);
+                if !prev.abort.is_finished() {
+                    stale_to_abort = Some(prev.abort);
+                }
             }
         }
         if let Some(h) = stale_to_abort {
@@ -540,6 +642,14 @@ pub(crate) fn on_parsed_playlist(
             for (pos, seg) in parsed.segments.iter().enumerate() {
                 idx.by_segment.insert(Arc::clone(seg), (id, pos));
             }
+            let init_arcs: Vec<Arc<str>> = parsed
+                .init_urls
+                .iter()
+                .map(|u| Arc::from(u.as_str()))
+                .collect();
+            for init in &init_arcs {
+                *idx.by_init.entry(Arc::clone(init)).or_insert(0) += 1;
+            }
             let mut urls = Vec::with_capacity(2);
             let req_arc: Arc<str> = Arc::from(request_url);
             idx.by_playlist_url.insert(Arc::clone(&req_arc), id);
@@ -570,6 +680,7 @@ pub(crate) fn on_parsed_playlist(
                     urls,
                     epoch: Arc::clone(&epoch_arc),
                     oversized_at_limit,
+                    init_urls: init_arcs,
                     segments: parsed.segments,
                 },
             );
@@ -735,12 +846,17 @@ pub(crate) fn on_segment_access(url: &str) {
     schedule_urls(next_urls, clear_epoch, group_id, Some((epoch_arc, ep)));
 }
 
-/// Return whether `url` belongs to an active HLS playlist indexed by lookahead prefetch.
-/// Tracked HLS segments stay on the cached/coalesced path instead of direct streaming/range passthrough.
+/// Return whether `url` belongs to an active HLS playlist (segment, key/init map, or
+/// nested variant playlist) indexed by lookahead prefetch. Tracked HLS assets stay on the
+/// cached/coalesced path instead of direct streaming/range passthrough.
 pub(crate) fn is_tracked_segment(url: &str) -> bool {
     INDEX
         .lock()
-        .map(|idx| idx.by_segment.contains_key(url))
+        .map(|idx| {
+            idx.by_segment.contains_key(url)
+                || idx.by_init.contains_key(url)
+                || idx.variant_groups.contains_key(url)
+        })
         .unwrap_or(false)
 }
 

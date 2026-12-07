@@ -357,6 +357,10 @@ impl<V> LruCache<V> {
         }
     }
 
+    pub fn contains(&self, key: &str) -> bool {
+        self.index.contains_key(key)
+    }
+
     pub fn get(&mut self, key: &str) -> Option<V>
     where
         V: Clone,

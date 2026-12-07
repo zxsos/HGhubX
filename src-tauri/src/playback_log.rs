@@ -318,14 +318,6 @@ impl Journal {
         self.last_flush = Some(Instant::now());
     }
 
-    fn should_flush(&self, event: &str) -> bool {
-        if self.buffered_bytes >= FLUSH_BUFFER_BYTES || is_urgent_event(event) {
-            return true;
-        }
-        self.last_flush
-            .is_some_and(|last| last.elapsed() >= FLUSH_INTERVAL)
-    }
-
     fn close_writer(&mut self) {
         self.flush_writer();
         self.writer = None;
@@ -663,7 +655,7 @@ pub async fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
             }
             log.append_inner(&format!("web.{}", entry.event), entry.data, limit, false)?;
         }
-        if log.buffered_bytes > 0 && log.should_flush("") {
+        if log.buffered_bytes > 0 {
             log.flush_writer();
         }
         Ok(())

@@ -2434,7 +2434,7 @@ pub(crate) async fn open_stream_segment(
     }
     if looks_like_playlist_url(&target)
         || crate::media_prefetch::is_tracked_segment(&target)
-        || (unwrap_active && looks_like_png_url(&target))
+        || unwrap_active
     {
         return StreamDecision::FallbackToBuffered;
     }

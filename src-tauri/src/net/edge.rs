@@ -31,7 +31,16 @@ pub(super) fn retryable_error(error: &str) -> bool {
     )
 }
 
-pub(super) async fn with_retry<F, Fut, T>(retry: bool, mut f: F) -> Result<T, String>
+#[cfg(test)]
+pub(super) async fn with_retry<F, Fut, T>(retry: bool, f: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    with_retry_for_host(retry, "", f).await
+}
+
+async fn with_retry_for_host<F, Fut, T>(retry: bool, host: &str, mut f: F) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
@@ -46,7 +55,11 @@ where
                 if !retryable_error(&last) {
                     return Err(last);
                 }
-                heal_client(&last);
+                if super::redact::is_proxy_error(&last) {
+                    heal_client(&last);
+                } else {
+                    crate::net_pool::heal_host_for_error(&last, host);
+                }
                 if attempt + 1 < attempts {
                     tokio::time::sleep(Duration::from_millis(350 * (attempt as u64 + 1))).await;
                 }
@@ -95,7 +108,7 @@ pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, 
     );
     // Keep total fetch+retry wall-clock strictly below Android wry's 30s custom-protocol channel timeout.
     let deadline = Instant::now() + Duration::from_secs(22);
-    with_retry(true, || {
+    with_retry_for_host(true, &host, || {
         attempt += 1;
         let attempt = attempt;
         let resource = resource.clone();

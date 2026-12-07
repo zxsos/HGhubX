@@ -297,6 +297,17 @@ impl LanRuntime {
         self.emit_json("hg:lan-peers-changed", &list);
     }
 
+    async fn persist_peer_store<T, F>(&self, op: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&PeerStore) -> Result<T, String> + Send + 'static,
+    {
+        let store = Arc::clone(&self.peer_store);
+        tokio::task::spawn_blocking(move || op(&store))
+            .await
+            .map_err(|e| crate::i18n_err::fmt1("error.lanPeerSaveFailed", e.to_string()))?
+    }
+
     pub(crate) fn is_discoverable(&self) -> bool {
         self.config
             .lock()
@@ -983,10 +994,16 @@ impl LanRuntime {
             if beacon.device_id == local_id {
                 return;
             }
+            let sender_paired = self.peer_store.has_peer_device_id(&beacon.device_id);
+            if !self.is_discoverable() && !sender_paired {
+                // Passive background listener ignores unpaired peers completely so
+                // it never populates `seen_peers`, emits WebView IPC, or arms the 60s sweep timer.
+                return;
+            }
             if beacon.msg_type == "bye" {
                 // A paired peer transitioning from foreground discoverable to background
                 // paired-only listening stays reachable; only unpaired peers evict it.
-                if beacon.background_only && self.peer_store.has_peer_device_id(&beacon.device_id) {
+                if beacon.background_only && sender_paired {
                     return;
                 }
                 if self.remove_seen_peer(&beacon.device_id) {
@@ -995,7 +1012,6 @@ impl LanRuntime {
                 return;
             }
             if beacon.msg_type == "hello" || beacon.msg_type == "probe" {
-                let sender_paired = self.peer_store.has_peer_device_id(&beacon.device_id);
                 if beacon.port >= 1024 {
                     let proto_ver = beacon.proto.iter().copied().max().unwrap_or(2);
                     let changed = self.record_seen_peer(SeenPeer {
@@ -1067,6 +1083,9 @@ impl LanRuntime {
                     .to_string();
                 let local_id = self.peer_store.device_id();
                 if device_id.is_empty() || device_id.len() > 64 || device_id == local_id {
+                    return;
+                }
+                if !self.is_discoverable() && !self.peer_store.has_peer_device_id(&device_id) {
                     return;
                 }
                 let Some(port) = v
@@ -1216,9 +1235,12 @@ impl LanRuntime {
                         && s != &super::peer_store::default_platform_device_name("tv"))
             });
         if name_opt.is_some() || allow_background.is_some() {
+            let edition_for_save = clean_edition.clone();
             let _ = self
-                .peer_store
-                .update_config(name_opt, allow_background, &clean_edition);
+                .persist_peer_store(move |s| {
+                    s.update_config(name_opt, allow_background, &edition_for_save)
+                })
+                .await;
         }
 
         let effective_bg = allow_background.unwrap_or_else(|| self.peer_store.allow_background_sync());
@@ -1378,7 +1400,9 @@ impl LanRuntime {
         self.set_sink(LanEventSink::Tauri(app));
         if let Some(ref name) = device_name {
             let clean = clean_device_name(name, "HGhubX TV");
-            let _ = self.peer_store.update_config(Some(clean), None, "tv");
+            let _ = self
+                .persist_peer_store(move |s| s.update_config(Some(clean), None, "tv"))
+                .await;
         }
         let ips = detect_lan_ipv4s();
         let ip = ips
@@ -1643,7 +1667,8 @@ impl LanRuntime {
         let parsed: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
         if status == 401 && parsed.get("code").and_then(Value::as_str) == Some("unpaired") {
             if let Some(ref p) = paired_rec {
-                let _ = self.peer_store.remove(&p.pair_id);
+                let pid = p.pair_id.clone();
+                let _ = self.persist_peer_store(move |s| s.remove(&pid)).await;
                 self.emit_peers_changed();
             }
             let msg = parsed
@@ -1714,15 +1739,24 @@ impl LanRuntime {
                 if !constant_time_str_eq(&expected_b, proof_b) {
                     return Err(crate::i18n_err::key("error.lanPeerVerifyFailed"));
                 }
-                let _ = self.peer_store.touch_peer_meta(
-                    &p.pair_id,
-                    &ipv4.to_string(),
-                    port,
-                    Some(&peer_ident.name),
-                    Some(&peer_ident.kind),
-                    Some(&peer_ident.edition),
-                    Some(2),
-                );
+                let pid = p.pair_id.clone();
+                let ip_str = ipv4.to_string();
+                let pname = peer_ident.name.clone();
+                let pkind = peer_ident.kind.clone();
+                let pedition = peer_ident.edition.clone();
+                let _ = self
+                    .persist_peer_store(move |s| {
+                        s.touch_peer_meta(
+                            &pid,
+                            &ip_str,
+                            port,
+                            Some(&pname),
+                            Some(&pkind),
+                            Some(&pedition),
+                            Some(2),
+                        )
+                    })
+                    .await;
             } else {
                 let accept_proof = parsed
                     .get("acceptProof")
@@ -1744,7 +1778,7 @@ impl LanRuntime {
                 if remembered && want_remember {
                     if let Some(ref pid) = resp_pair_id {
                         let now = now_secs();
-                        let _ = self.peer_store.upsert(PairedPeer {
+                        let rec = PairedPeer {
                             pair_id: pid.clone(),
                             pair_key: derived.pair_key.clone(),
                             peer_device_id: peer_ident.device_id.clone(),
@@ -1756,7 +1790,8 @@ impl LanRuntime {
                             protocol_version: 2,
                             peer_kind: peer_ident.kind.clone(),
                             peer_edition: peer_ident.edition.clone(),
-                        });
+                        };
+                        let _ = self.persist_peer_store(move |s| s.upsert(rec)).await;
                         self.emit_peers_changed();
                     }
                 }
@@ -1959,7 +1994,7 @@ impl LanRuntime {
                     if remembered && want_remember {
                         if let Some(ref pid) = resp_pair_id {
                             let now = now_secs();
-                            let _ = self.peer_store.upsert(PairedPeer {
+                            let rec = PairedPeer {
                                 pair_id: pid.clone(),
                                 pair_key: derived.pair_key.clone(),
                                 peer_device_id: peer_ident.device_id.clone(),
@@ -1971,7 +2006,8 @@ impl LanRuntime {
                                 protocol_version: 2,
                                 peer_kind: peer_ident.kind.clone(),
                                 peer_edition: peer_ident.edition.clone(),
-                            });
+                            };
+                            let _ = self.persist_peer_store(move |s| s.upsert(rec)).await;
                             self.emit_peers_changed();
                         }
                     }
@@ -2056,68 +2092,101 @@ impl LanRuntime {
         Ok(())
     }
 
-    pub(crate) fn respond_request_internal(
+    pub(crate) async fn respond_request_internal(
         &self,
         req_id: &str,
         accept: bool,
         remember: bool,
     ) -> Result<(), String> {
-        let mut guard = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pending) = guard.as_ref() else {
-            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
+        let (
+            pending_req_id,
+            session_key,
+            pair_key,
+            from_device_id,
+            from_name,
+            from_kind,
+            from_edition,
+            from_app_version,
+            from_ip,
+            from_port,
+            should_remember,
+            sas_copy,
+            outcome_tx,
+        ) = {
+            let mut guard = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pending) = guard.as_ref() else {
+                return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
+            };
+            if !constant_time_str_eq(&pending.req_id, req_id) {
+                return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
+            }
+            if pending.expires_at <= Instant::now() {
+                let _ = pending.outcome_tx.send(PendingIncomingOutcome::Cancelled);
+                *guard = None;
+                return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
+            }
+            if !matches!(*pending.outcome_rx.borrow(), PendingIncomingOutcome::Pending) {
+                return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
+            }
+            if !accept {
+                let _ = pending.outcome_tx.send(PendingIncomingOutcome::Rejected);
+                return Ok(());
+            }
+            (
+                pending.req_id.clone(),
+                pending.session_key.clone(),
+                pending.pair_key.clone(),
+                pending.from_device_id.clone(),
+                pending.from_name.clone(),
+                pending.from_kind.clone(),
+                pending.from_edition.clone(),
+                pending.from_app_version.clone(),
+                pending.from_ip,
+                pending.from_port,
+                pending.want_remember && remember,
+                pending.sas.clone(),
+                pending.outcome_tx.clone(),
+            )
         };
-        if !constant_time_str_eq(&pending.req_id, req_id) {
-            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
-        }
-        if pending.expires_at <= Instant::now() {
-            let _ = pending.outcome_tx.send(PendingIncomingOutcome::Cancelled);
-            *guard = None;
-            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
-        }
-
-        if !accept {
-            let _ = pending.outcome_tx.send(PendingIncomingOutcome::Rejected);
-            return Ok(());
-        }
 
         let session_id = random_b64url(16)?;
-        let cipher = Arc::new(SessionCipher::new_responder(&pending.session_key)?);
-        let should_remember = pending.want_remember && remember;
+        let cipher = Arc::new(SessionCipher::new_responder(&session_key)?);
         let now = now_secs();
         let pair_id = if should_remember {
             let pid = random_b64url(12)?;
-            self.peer_store.upsert(PairedPeer {
+            let rec = PairedPeer {
                 pair_id: pid.clone(),
-                pair_key: pending.pair_key.clone(),
-                peer_device_id: pending.from_device_id.clone(),
-                name: pending.from_name.clone(),
-                last_ip: pending.from_ip.to_string(),
-                last_port: pending.from_port,
+                pair_key,
+                peer_device_id: from_device_id.clone(),
+                name: from_name.clone(),
+                last_ip: from_ip.to_string(),
+                last_port: from_port,
                 paired_at: now,
                 last_synced_at: now,
                 protocol_version: 2,
-                peer_kind: pending.from_kind.clone(),
-                peer_edition: pending.from_edition.clone(),
-            })?;
+                peer_kind: from_kind.clone(),
+                peer_edition: from_edition.clone(),
+            };
+            self.persist_peer_store(move |s| s.upsert(rec)).await?;
             Some(pid)
         } else {
             None
         };
 
         let accept_proof = compute_accept_proof(
-            &pending.session_key,
-            &pending.req_id,
+            &session_key,
+            &pending_req_id,
             &session_id,
             pair_id.as_deref(),
         );
         let peer_info = LanDiscoveredPeer {
-            device_id: pending.from_device_id.clone(),
-            name: pending.from_name.clone(),
-            kind: pending.from_kind.clone(),
-            edition: pending.from_edition.clone(),
-            app_version: pending.from_app_version.clone(),
-            ip: pending.from_ip.to_string(),
-            port: pending.from_port,
+            device_id: from_device_id,
+            name: from_name,
+            kind: from_kind,
+            edition: from_edition,
+            app_version: from_app_version,
+            ip: from_ip.to_string(),
+            port: from_port,
             protocol_version: 2,
             paired: pair_id.is_some(),
             pair_id: pair_id.clone(),
@@ -2125,11 +2194,6 @@ impl LanRuntime {
             online: true,
             caps: vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()],
         };
-        let sas_copy = pending.sas.clone();
-        let outcome_tx = pending.outcome_tx.clone();
-        let from_ip = pending.from_ip;
-        let from_port = pending.from_port;
-        drop(guard);
 
         self.insert_session(ActiveLanSession {
             session_id: session_id.clone(),
@@ -2141,12 +2205,29 @@ impl LanRuntime {
             created_at: Instant::now(),
         });
 
-        let _ = outcome_tx.send(PendingIncomingOutcome::Accepted {
-            session_id: session_id.clone(),
-            pair_id: pair_id.clone(),
-            remembered: should_remember,
-            accept_proof,
-        });
+        let committed = {
+            let guard = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
+            let still_valid = guard.as_ref().is_some_and(|pending| {
+                constant_time_str_eq(&pending.req_id, &pending_req_id)
+                    && pending.expires_at > Instant::now()
+                    && matches!(*pending.outcome_rx.borrow(), PendingIncomingOutcome::Pending)
+            });
+            if still_valid {
+                let _ = outcome_tx.send(PendingIncomingOutcome::Accepted {
+                    session_id: session_id.clone(),
+                    pair_id: pair_id.clone(),
+                    remembered: should_remember,
+                    accept_proof,
+                });
+                true
+            } else {
+                false
+            }
+        };
+        if !committed {
+            let _ = self.remove_session(&session_id);
+            return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
+        }
 
         self.emit_json(
             "hg:lan-session-connected",
@@ -2533,8 +2614,8 @@ pub async fn lan_session_update_config(
         .edition
         .clone();
     let cfg = rt
-        .peer_store
-        .update_config(device_name, allow_background, &edition)?;
+        .persist_peer_store(move |s| s.update_config(device_name, allow_background, &edition))
+        .await?;
     if allow_background == Some(false) && !rt.is_discoverable() {
         rt.stop_udp(true).await;
         rt.stop_tcp_and_sessions();
@@ -2585,7 +2666,7 @@ pub fn lan_connect_cancel(req_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn lan_respond_request(
+pub async fn lan_respond_request(
     app: AppHandle,
     req_id: String,
     accept: bool,
@@ -2593,7 +2674,7 @@ pub fn lan_respond_request(
 ) -> Result<(), String> {
     let rt = global_runtime();
     rt.set_sink(LanEventSink::Tauri(app));
-    rt.respond_request_internal(&req_id, accept, remember)
+    rt.respond_request_internal(&req_id, accept, remember).await
 }
 
 #[tauri::command]
@@ -2868,7 +2949,7 @@ mod tests {
         assert_eq!(sas_a, sas_b, "Initiator and responder SAS must match exactly");
 
         // B accepts and remembers.
-        rt_b.respond_request_internal(&req_id, true, true).unwrap();
+        rt_b.respond_request_internal(&req_id, true, true).await.unwrap();
         let conn_res = connect_task.await.unwrap().unwrap();
         assert_eq!(conn_res.status, "connected");
         let session_id = conn_res.session_id.clone().unwrap();

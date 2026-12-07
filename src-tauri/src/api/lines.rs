@@ -7,13 +7,25 @@ use tauri::State;
 
 /* ───────────────────────── 线路（数据源） ───────────────────────── */
 // Network probes run without holding this lock. Manual selection/cancellation
-// invalidates older probes; applying a result is serialized with manual writes.
+// invalidates older probes; applying a result is serialized asynchronously via
+// `LINE_WRITE_LOCK` so `LINE_SELECTION` is never held across blocking disk I/O.
 static LINE_SELECTION: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static LINE_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn begin_line_selection() -> Result<u64, String> {
     let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
     *generation = generation.wrapping_add(1);
     Ok(*generation)
+}
+
+fn is_line_selection_cancelled(selection: u64) -> Result<bool, String> {
+    Ok(*LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")? != selection)
+}
+
+async fn apply_line_base(url: String, custom: bool) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || if custom { crate::net::set_custom_base(&url) } else { crate::net::set_base(&url) })
+        .await
+        .map_err(|_| "error.lineSaveFailed".to_string())?
 }
 
 #[tauri::command]
@@ -36,10 +48,10 @@ pub async fn line_state() -> Result<Value, String> {
 /// 可信↔可信切换保留会话（同一账号体系）；任一端不可信则清空。
 #[tauri::command]
 pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, String> {
-    let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
-    *generation = generation.wrapping_add(1);
+    let _write = LINE_WRITE_LOCK.lock().await;
+    begin_line_selection()?;
     let previous = base();
-    let applied = crate::net::set_base(&url)?;
+    let applied = apply_line_base(url, false).await?;
     crate::net::refresh_client();
     if previous != applied { state.session.rebase_or_clear(&crate::source::active_source_id(), &applied, crate::session::rebase_trust); }
     Ok(applied)
@@ -47,14 +59,12 @@ pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, Stri
 
 #[tauri::command]
 pub async fn line_custom_set(state: State<'_, Api>, url: String) -> Result<Value, String> {
-    let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
-    *generation = generation.wrapping_add(1);
-    let previous = base();
-    let applied = crate::net::set_custom_base(&url)?;
+    let _write = LINE_WRITE_LOCK.lock().await;
+    begin_line_selection()?;
+    let applied = apply_line_base(url, true).await?;
     crate::net::refresh_client();
     // Custom lines never join the trusted rebase: even a trusted old origin
     // must not hand its token to a user-specified site.
-    let _ = previous;
     state.session.clear_source(&crate::source::active_source_id());
     Ok(json!({ "base": applied, "custom": crate::net::is_custom_line() }))
 }
@@ -81,9 +91,11 @@ pub async fn proxy_set(mode: String, url: String) -> Result<Value, String> {
     // Serialize with line application: probes using the previous proxy must
     // never switch the line after the new proxy has been saved.
     {
-        let mut generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
-        crate::proxy::set(&mode, &url)?;
-        *generation = generation.wrapping_add(1);
+        let _write = LINE_WRITE_LOCK.lock().await;
+        tokio::task::spawn_blocking(move || crate::proxy::set(&mode, &url))
+            .await
+            .map_err(|_| "error.proxySaveFailedKeptPrevious".to_string())??;
+        begin_line_selection()?;
     }
     crate::net::refresh_client();
     let state = tokio::task::spawn_blocking(crate::net::proxy_state)
@@ -126,29 +138,20 @@ pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
     let selection = begin_line_selection()?;
     crate::net::refresh_client_if_transport_changed().await;
     let pick = crate::lines::auto_pick().await;
-    let chosen = pick
-        .get("base")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let chosen = pick.get("base").and_then(Value::as_str).unwrap_or_default().to_string();
     let mut switched = false;
-    let generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
+    let _write = LINE_WRITE_LOCK.lock().await;
     let previous = base();
-    if *generation == selection
+    let cancelled = is_line_selection_cancelled(selection)?;
+    if !cancelled
         && pick.get("reason").and_then(Value::as_str) != Some("all-down")
         && !chosen.is_empty() && chosen != previous {
-        let next = crate::net::set_base(&chosen)?;
+        let next = apply_line_base(chosen, false).await?;
         crate::net::refresh_client();
         switched = next != previous;
         if switched { state.session.rebase_or_clear(&crate::source::active_source_id(), &next, crate::session::rebase_trust); }
     }
-    Ok(json!({
-        "previous": previous,
-        "base": crate::net::base(),
-        "switched": switched,
-        "cancelled": *generation != selection,
-        "pick": pick,
-    }))
+    Ok(json!({ "previous": previous, "base": crate::net::base(), "switched": switched, "cancelled": cancelled, "pick": pick }))
 }
 
 /// 当前走的是镜像时，敲一次主站：通了就切回（可信会话保留并 rebase 到主站）。
@@ -161,24 +164,19 @@ pub async fn line_try_main(state: State<'_, Api>) -> Result<Value, String> {
     crate::net::refresh_client_if_transport_changed().await;
     let probe = crate::lines::try_main().await;
     let mut switched = false;
-    let generation = LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")?;
+    let _write = LINE_WRITE_LOCK.lock().await;
     let previous = base();
-    if *generation == selection && probe.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-        let chosen = probe.get("base").and_then(Value::as_str).unwrap_or_default();
+    let cancelled = is_line_selection_cancelled(selection)?;
+    if !cancelled && probe.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        let chosen = probe.get("base").and_then(Value::as_str).unwrap_or_default().to_string();
         if !chosen.is_empty() && chosen != previous {
-            let next = crate::net::set_base(chosen)?;
+            let next = apply_line_base(chosen, false).await?;
             crate::net::refresh_client();
             switched = next != previous;
             if switched { state.session.rebase_or_clear(&crate::source::active_source_id(), &next, crate::session::rebase_trust); }
         }
     }
-    Ok(json!({
-        "previous": previous,
-        "base": crate::net::base(),
-        "switched": switched,
-        "probe": probe,
-        "cancelled": *generation != selection,
-    }))
+    Ok(json!({ "previous": previous, "base": crate::net::base(), "switched": switched, "probe": probe, "cancelled": cancelled }))
 }
 
 /// 线路体检：调用活动源 `probeLine`（或回退 `home`）探测当前线路，和自动选线用同一个判据。

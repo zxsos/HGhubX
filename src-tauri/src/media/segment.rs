@@ -147,10 +147,14 @@ where
 }
 
 pub(crate) fn get_cached_segment(url: &str) -> Option<(String, Arc<Vec<u8>>)> { cached_segment(segment_scope(), url) }
-pub(crate) fn is_cached_segment(url: &str) -> bool { get_cached_segment(url).is_some() }
+pub(crate) fn is_cached_segment(url: &str) -> bool {
+    let key = segment_cache_key(segment_scope(), url);
+    super::lock(&KEY_CACHE).contains(&key) || super::lock(&SEG_CACHE).contains(&key)
+}
 
 /// 分片 / AES Key 带内存缓存：拖动进度条时避免重复拉取同一片造成卡顿；同时触发滑窗并发预读。
 pub async fn load_segment(url: &str) -> SegmentResult {
+    let _player_wait = crate::media_prefetch::enter_player_wait(url);
     crate::media_prefetch::on_segment_access(url);
     load_segment_raw(url).await
 }

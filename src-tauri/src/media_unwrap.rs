@@ -62,9 +62,13 @@ impl UnwrapError {
     }
 }
 
+const INLINE_UNWRAP_RAW_MAX_BYTES: usize = 4 * 1024 * 1024;
+const INLINE_UNWRAP_ZLIB_MAX_BYTES: usize = 32 * 1024;
+
 fn inflate_zlib_bounded(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, UnwrapError> {
     let decoder = ZlibDecoder::new(data);
-    let mut out = Vec::with_capacity(data.len().saturating_mul(2).min(max_bytes).min(256 * 1024));
+    let initial = data.len().saturating_mul(2).min(max_bytes).min(8 * 1024 * 1024);
+    let mut out = Vec::with_capacity(initial);
     let limit = (max_bytes as u64).saturating_add(1);
     decoder
         .take(limit)
@@ -76,48 +80,24 @@ fn inflate_zlib_bounded(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, Unwrap
     Ok(out)
 }
 
-fn decode_payload(
-    payload: &[u8],
-    encoding: HlsUnwrapEncoding,
+fn extract_in_place(
+    mut bytes: Vec<u8>,
+    start: usize,
+    end: usize,
     max_output_bytes: usize,
 ) -> Result<Vec<u8>, UnwrapError> {
-    match encoding {
-        HlsUnwrapEncoding::Raw => {
-            if payload.len() > max_output_bytes {
-                return Err(UnwrapError::LimitExceeded);
-            }
-            Ok(payload.to_vec())
-        }
-        HlsUnwrapEncoding::Zlib => inflate_zlib_bounded(payload, max_output_bytes),
-        HlsUnwrapEncoding::FlagZlib => {
-            let Some((&flag, rest)) = payload.split_first() else {
-                return Err(UnwrapError::InvalidPayload("empty chunk payload"));
-            };
-            match flag {
-                0x00 => {
-                    if rest.len() > max_output_bytes {
-                        return Err(UnwrapError::LimitExceeded);
-                    }
-                    Ok(rest.to_vec())
-                }
-                0x01 => inflate_zlib_bounded(rest, max_output_bytes),
-                _ => Err(UnwrapError::InvalidPayload("unsupported compression flag")),
-            }
-        }
+    let len = end - start;
+    if len > max_output_bytes {
+        return Err(UnwrapError::LimitExceeded);
     }
+    if start > 0 {
+        bytes.copy_within(start..end, 0);
+    }
+    bytes.truncate(len);
+    Ok(bytes)
 }
 
-/// Extract and decode `spec.chunk` from a PNG payload with checked chunk bounds and a
-/// bounded decompression cap. Non-PNG inputs or PNGs without `spec.chunk` return the
-/// original buffer inside `UnwrapResult::NoMatchingChunk` without copying.
-pub(crate) fn unwrap_png_chunk(
-    bytes: Vec<u8>,
-    spec: HlsUnwrapSpec,
-    max_output_bytes: usize,
-) -> Result<UnwrapResult, UnwrapError> {
-    if !is_png(&bytes) {
-        return Ok(UnwrapResult::NoMatchingChunk(bytes));
-    }
+fn scan_png_chunks(bytes: &[u8], target: [u8; 4]) -> Result<Vec<(usize, usize)>, UnwrapError> {
     let mut offset = PNG_SIG.len();
     let mut matched: Vec<(usize, usize)> = Vec::new();
     while offset < bytes.len() {
@@ -149,7 +129,7 @@ pub(crate) fn unwrap_png_chunk(
         if next_offset > bytes.len() {
             return Err(UnwrapError::MalformedPng("truncated PNG chunk payload"));
         }
-        if chunk_type == spec.chunk {
+        if chunk_type == target {
             matched.push((data_start, data_end));
         }
         offset = next_offset;
@@ -157,24 +137,102 @@ pub(crate) fn unwrap_png_chunk(
             break;
         }
     }
+    Ok(matched)
+}
+
+fn unwrap_scanned(
+    mut bytes: Vec<u8>,
+    matched: &[(usize, usize)],
+    encoding: HlsUnwrapEncoding,
+    max_output_bytes: usize,
+) -> Result<UnwrapResult, UnwrapError> {
+    let (start, end) = if matched.len() == 1 {
+        matched[0]
+    } else {
+        let mut write_pos = 0usize;
+        for &(s, e) in matched {
+            let len = e - s;
+            let next_pos = write_pos.checked_add(len).ok_or(UnwrapError::LimitExceeded)?;
+            bytes.copy_within(s..e, write_pos);
+            write_pos = next_pos;
+        }
+        (0, write_pos)
+    };
+    let decoded = match encoding {
+        HlsUnwrapEncoding::Raw => extract_in_place(bytes, start, end, max_output_bytes)?,
+        HlsUnwrapEncoding::Zlib => inflate_zlib_bounded(&bytes[start..end], max_output_bytes)?,
+        HlsUnwrapEncoding::FlagZlib => {
+            if start == end {
+                return Err(UnwrapError::InvalidPayload("empty chunk payload"));
+            }
+            match bytes[start] {
+                0x00 => extract_in_place(bytes, start + 1, end, max_output_bytes)?,
+                0x01 => inflate_zlib_bounded(&bytes[start + 1..end], max_output_bytes)?,
+                _ => return Err(UnwrapError::InvalidPayload("unsupported compression flag")),
+            }
+        }
+    };
+    Ok(UnwrapResult::Unwrapped(decoded))
+}
+
+fn needs_zlib_inflate(bytes: &[u8], matched: &[(usize, usize)], encoding: HlsUnwrapEncoding) -> bool {
+    match encoding {
+        HlsUnwrapEncoding::Raw => false,
+        HlsUnwrapEncoding::Zlib => true,
+        HlsUnwrapEncoding::FlagZlib => matched
+            .iter()
+            .find(|&&(s, e)| s < e)
+            .is_some_and(|&(s, _)| bytes[s] == 0x01),
+    }
+}
+
+async fn unwrap_png_chunk_async(
+    bytes: Vec<u8>,
+    spec: HlsUnwrapSpec,
+    max_output_bytes: usize,
+) -> Result<Result<UnwrapResult, UnwrapError>, tokio::task::JoinError> {
+    if !is_png(&bytes) {
+        return Ok(Ok(UnwrapResult::NoMatchingChunk(bytes)));
+    }
+    let matched = match scan_png_chunks(&bytes, spec.chunk) {
+        Ok(m) => m,
+        Err(err) => return Ok(Err(err)),
+    };
+    if matched.is_empty() {
+        return Ok(Ok(UnwrapResult::NoMatchingChunk(bytes)));
+    }
+    let uses_zlib = needs_zlib_inflate(&bytes, &matched, spec.encoding);
+    let inline_limit = if uses_zlib {
+        INLINE_UNWRAP_ZLIB_MAX_BYTES
+    } else {
+        INLINE_UNWRAP_RAW_MAX_BYTES
+    };
+    if bytes.len() <= inline_limit {
+        return Ok(unwrap_scanned(bytes, &matched, spec.encoding, max_output_bytes));
+    }
+    tokio::task::spawn_blocking(move || {
+        unwrap_scanned(bytes, &matched, spec.encoding, max_output_bytes)
+    })
+    .await
+}
+
+/// Extract and decode `spec.chunk` from a PNG payload with checked chunk bounds and a
+/// bounded decompression cap. Non-PNG inputs or PNGs without `spec.chunk` return the
+/// original buffer inside `UnwrapResult::NoMatchingChunk` without copying.
+#[allow(dead_code)]
+pub(crate) fn unwrap_png_chunk(
+    bytes: Vec<u8>,
+    spec: HlsUnwrapSpec,
+    max_output_bytes: usize,
+) -> Result<UnwrapResult, UnwrapError> {
+    if !is_png(&bytes) {
+        return Ok(UnwrapResult::NoMatchingChunk(bytes));
+    }
+    let matched = scan_png_chunks(&bytes, spec.chunk)?;
     if matched.is_empty() {
         return Ok(UnwrapResult::NoMatchingChunk(bytes));
     }
-    let decoded = if matched.len() == 1 {
-        let (start, end) = matched[0];
-        decode_payload(&bytes[start..end], spec.encoding, max_output_bytes)?
-    } else {
-        let total_len = matched
-            .iter()
-            .try_fold(0usize, |acc, &(s, e)| acc.checked_add(e - s))
-            .ok_or(UnwrapError::LimitExceeded)?;
-        let mut combined = Vec::with_capacity(total_len);
-        for (start, end) in matched {
-            combined.extend_from_slice(&bytes[start..end]);
-        }
-        decode_payload(&combined, spec.encoding, max_output_bytes)?
-    };
-    Ok(UnwrapResult::Unwrapped(decoded))
+    unwrap_scanned(bytes, &matched, spec.encoding, max_output_bytes)
 }
 
 fn looks_like_mpeg_ts(bytes: &[u8]) -> bool {
@@ -310,11 +368,9 @@ pub(crate) async fn decode_playlist_response(
     let (bytes, unwrapped) = if let Some(spec) = spec.filter(|_| is_png(&raw_bytes)) {
         let raw_len = raw_bytes.len();
         let raw_magic = magic_hex(&raw_bytes);
-        let decoded = tokio::task::spawn_blocking(move || {
-            unwrap_png_chunk(raw_bytes, spec, MAX_PLAYLIST_UNWRAP_BYTES)
-        })
-        .await
-        .map_err(|_| "playlist unwrap worker failed".to_string())?;
+        let decoded = unwrap_png_chunk_async(raw_bytes, spec, MAX_PLAYLIST_UNWRAP_BYTES)
+            .await
+            .map_err(|_| "playlist unwrap worker failed".to_string())?;
         match decoded {
             Ok(UnwrapResult::Unwrapped(data)) => (data, true),
             Ok(UnwrapResult::NoMatchingChunk(orig)) => {
@@ -408,11 +464,9 @@ pub(crate) async fn decode_segment_response(
     };
     let raw_len = raw_bytes.len();
     let raw_magic = magic_hex(&raw_bytes);
-    let decoded = tokio::task::spawn_blocking(move || {
-        unwrap_png_chunk(raw_bytes, spec, MAX_SEGMENT_UNWRAP_BYTES)
-    })
-    .await
-    .map_err(|_| "segment unwrap worker failed".to_string())?;
+    let decoded = unwrap_png_chunk_async(raw_bytes, spec, MAX_SEGMENT_UNWRAP_BYTES)
+        .await
+        .map_err(|_| "segment unwrap worker failed".to_string())?;
     match decoded {
         Ok(UnwrapResult::Unwrapped(data)) => {
             let mime = sniff_unwrapped_mime(&data).to_string();

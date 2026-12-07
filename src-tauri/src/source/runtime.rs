@@ -534,6 +534,9 @@ async fn host_http_request_raw(
         } else {
             None
         };
+        if crate::proxy::mode() == crate::proxy::Mode::System {
+            crate::net_pool::ensure_proxy_caches_warm().await;
+        }
         let proxy_active = crate::net::proxy_active(&current);
         let use_public_dns = !proxy_active && crate::net::prefers_public_dns(&host);
         let resp = match send_host_attempt(
@@ -557,7 +560,11 @@ async fn host_http_request_raw(
                 if use_public_dns {
                     crate::net::mark_public_dns(&host, false);
                 }
-                crate::net::heal_client(&first_err);
+                if crate::net::is_proxy_error(&first_err) {
+                    crate::net::heal_client(&first_err);
+                } else {
+                    crate::net_pool::heal_host_for_error(&first_err, &host);
+                }
                 let can_fallback = !proxy_active
                     && crate::media_dns::eligible(&current, &first_err)
                     && (is_idempotent || safe_pre_connect);

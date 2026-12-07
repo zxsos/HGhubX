@@ -117,17 +117,19 @@ pub(crate) fn system_proxy_matcher() -> Arc<Matcher> {
     {
         let mut st = SYSTEM_MATCHER_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(matcher) = st.matcher.clone() {
-            if !st.force_refresh && now < st.expires {
-                return matcher;
-            }
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                if !st.refreshing {
-                    st.refreshing = true;
-                    let epoch = st.epoch;
-                    drop(st);
-                    spawn_system_matcher_swr(&handle, epoch);
+            if !st.force_refresh {
+                if now < st.expires {
+                    return matcher;
                 }
-                return matcher;
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    if !st.refreshing {
+                        st.refreshing = true;
+                        let epoch = st.epoch;
+                        drop(st);
+                        spawn_system_matcher_swr(&handle, epoch);
+                    }
+                    return matcher;
+                }
             }
         }
     }
@@ -411,8 +413,8 @@ mod gnome {
         let now = Instant::now();
         {
             let mut st = GNOME_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if st.initialized {
-                if !st.force_refresh && now < st.expires {
+            if st.initialized && !st.force_refresh {
+                if now < st.expires {
                     return st.value.clone();
                 }
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -989,6 +991,7 @@ pub(crate) fn is_connectish_error(reason: &str) -> bool {
         || reason.contains("InvalidContentType")
         || reason.contains("corrupt message")
         || reason.contains("NET_TIMEOUT")
+        || reason.contains("NET_DNS_")
 }
 
 /// Extract the normalized host from a reqwest/transport error chain containing a URL.
