@@ -8,6 +8,9 @@
 @import "./styles/md3-tokens.css";
 @import "./styles/md3-chrome.css";
 @import "./styles/md3-controls.css";
+@import "./styles/md3-overlays.css";
+@import "./styles/md3-surfaces.css";
+@import "./styles/md3-feedback.css";
 @import "./styles/viewport-layout.css";
 
 /* ===================================================================

@@ -105,9 +105,9 @@ function activeLandscapeHost(): HTMLElement | null {
 
 export type SheetVariant = "companion" | "dialog";
 
-function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label, labelledBy, describedBy, z, className, avoidNativeKeyboard, dismissible = true }: {
+function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label, labelledBy, describedBy, z, className, avoidNativeKeyboard, dismissible = true, confirmDialog = false }: {
   open: boolean; onClose: () => void; children: ReactNode;
-  kind: "modal" | "sheet" | "guide"; sheetVariant?: SheetVariant; width?: number; label: string; labelledBy?: string; describedBy?: string; z?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean;
+  kind: "modal" | "sheet" | "guide"; sheetVariant?: SheetVariant; width?: number; label: string; labelledBy?: string; describedBy?: string; z?: string; className?: string; avoidNativeKeyboard?: boolean; dismissible?: boolean; confirmDialog?: boolean;
 }) {
   const [mounted, setMounted] = useState(open);
   const active = open || mounted;
@@ -270,6 +270,7 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
           aria-hidden={!open || undefined} inert={!open ? true : undefined}>
           {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("shared.closeDialog")} onClick={() => { if (dismissible) onClose(); }} tabIndex={-1} />}
           <div role="dialog" aria-modal="true" aria-label={activeLabelledBy ? undefined : label} aria-labelledby={activeLabelledBy} aria-describedby={describedBy}
+            data-confirm-dialog={confirmDialog ? "true" : undefined}
             tabIndex={-1} className={`ios-dialog ${className ?? ""}`.trim()} onKeyDown={event => event.stopPropagation()}
             style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>
             {kind === "sheet" && <div className="ios-sheet-grip" aria-hidden="true" />}
@@ -282,7 +283,7 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
 }
 
 export function Modal(props: {
-  open: boolean; onClose: () => void; children: ReactNode; width?: number; label?: string; labelledBy?: string; describedBy?: string; className?: string; dismissible?: boolean;
+  open: boolean; onClose: () => void; children: ReactNode; width?: number; label?: string; labelledBy?: string; describedBy?: string; className?: string; dismissible?: boolean; confirmDialog?: boolean;
 }) {
   return <DialogFrame {...props} kind="modal" label={props.label ?? tr("shared.dialog")} />;
 }

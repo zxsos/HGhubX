@@ -344,17 +344,17 @@ export function ConfirmDialog({
   const titleId = useId();
   const bodyId = useId();
   return (
-    <Modal open={open} onClose={onClose} width={width} label={title} labelledBy={titleId} describedBy={bodyId} dismissible={!busy}>
+    <Modal open={open} onClose={onClose} width={width} label={title} labelledBy={titleId} describedBy={bodyId} dismissible={!busy} confirmDialog>
       <DialogHeader id={titleId} title={title} onClose={onClose} closeDisabled={busy} />
       <div id={bodyId} className="ios-confirm-body">
         {body}
         {error && <p role="alert" className="mt-2.5 text-[13px] text-danger">{error}</p>}
       </div>
-      <div className="ios-confirm-actions">
-        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+      <div className="ios-confirm-actions" data-confirm-dialog="true">
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose} data-confirm-action="cancel">
           {cancelLabel ?? tr("common.cancel")}
         </Button>
-        <Button type="button" variant={danger ? "danger" : "primary"} disabled={busy} aria-busy={busy || undefined} onClick={() => void onConfirm()}>
+        <Button type="button" variant={danger ? "danger" : "primary"} disabled={busy} aria-busy={busy || undefined} onClick={() => void onConfirm()} data-confirm-action="confirm">
           {busy && <Loader className="w-4 h-4 mr-1.5" />}
           {confirmLabel}
         </Button>
