@@ -74,6 +74,18 @@ function setFeature(xml, name) {
   const start = applications[0].index;
   return xml.slice(0, start) + `<uses-feature android:name="${name}" android:required="false" />\n\n    ` + xml.slice(start);
 }
+function setBrowserFetchService(xml) {
+  const block = `<service\n            android:name=".SourceBrowserFetchService"\n            android:exported="false"\n            android:process=":source_browser_fetch" />`;
+  const services = matches(
+    xml,
+    /<service\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.hghubx\.tv\.)SourceBrowserFetchService["'][^>]*\/?>/g,
+  );
+  if (services.length > 1) fail("Manifest 重复 SourceBrowserFetchService");
+  if (services.length === 1) return replaceMatch(xml, services[0], block);
+  const closings = matches(xml, /<\/application\s*>/g);
+  if (closings.length !== 1) fail("Manifest 缺少唯一 application 结束标签");
+  return xml.slice(0, closings[0].index) + `    ${block}\n    ` + xml.slice(closings[0].index);
+}
 function setUpdateFileProvider(xml) {
   // Tauri's Android template already declares androidx.core.content.FileProvider with
   // android:authorities="${applicationId}.fileprovider". Replace it in place instead of
@@ -127,6 +139,18 @@ if (!matches(filter, /<category\b[^>]*\/>/g)
 body = replaceMatch(body, filters[0], filter);
 manifest = replaceMatch(manifest, activity, opening + body + activity[3]);
 manifest = setUpdateFileProvider(manifest);
+manifest = setBrowserFetchService(manifest);
+
+const sourceBrowserFetchSrcPath = join(root, "src-tauri", "android", "SourceBrowserFetchBridge.kt");
+if (!existsSync(sourceBrowserFetchSrcPath)) {
+  fail("缺少 src-tauri/android/SourceBrowserFetchBridge.kt");
+}
+const sourceBrowserFetchRaw = readFileSync(sourceBrowserFetchSrcPath, "utf8");
+if (!/^package com\.hghubx\.app\r?\n/.test(sourceBrowserFetchRaw)) {
+  fail("SourceBrowserFetchBridge.kt 包声明与预期不一致");
+}
+const tvSourceBrowserFetch = sourceBrowserFetchRaw.replace(/^package com\.hghubx\.app\b/, "package com.hghubx.tv");
+const tvSourceBrowserFetchPath = join(dirname(activityPath), "SourceBrowserFetchBridge.kt");
 
 const generatedActivity = readFileSync(activityPath, "utf8");
 const tvActivity = readFileSync(join(source, "MainActivity.kt"), "utf8");
@@ -143,9 +167,12 @@ class MainActivity : TauriActivity() {
 }`;
 const normalize = (text) => text.trim().replace(/\s+/g, " ");
 const normalizedGenerated = normalize(generatedActivity);
-const previousTvActivityHash = "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f";
+const previousTvActivityHashes = new Set([
+  "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f",
+  "f7098b66e46eb972a01fb90e98a47a7baddfa8cc97a6a7b3eed7e7dddce046d9",
+]);
 if (![templateActivity, tvActivity].some((expected) => normalize(expected) === normalizedGenerated) &&
-    createHash("sha256").update(normalizedGenerated).digest("hex") !== previousTvActivityHash) {
+    !previousTvActivityHashes.has(createHash("sha256").update(normalizedGenerated).digest("hex"))) {
   fail("MainActivity 与已知 Tauri 模板不同，请审阅原生改动后更新 TV patch");
 }
 
@@ -153,5 +180,6 @@ if (![templateActivity, tvActivity].some((expected) => normalize(expected) === n
 // can always be restored by regenerating the Android project from its config.
 cpSync(join(source, "res"), join(main, "res"), { recursive: true, force: true });
 writeFileSync(manifestPath, manifest);
+writeFileSync(tvSourceBrowserFetchPath, tvSourceBrowserFetch);
 writeFileSync(activityPath, tvActivity);
-console.log("[tv] HGhubX TV：独立包、Leanback 入口、应用内更新安装器、横屏 banner 与原生安全视口已写入");
+console.log("[tv] HGhubX TV：独立包、Leanback 入口、应用内更新安装器、横屏 banner、后台取页服务与原生安全视口已写入");

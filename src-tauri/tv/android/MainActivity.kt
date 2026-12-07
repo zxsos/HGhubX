@@ -22,6 +22,7 @@ class MainActivity : TauriActivity() {
   @Volatile private var pendingUpdateInstall = false
   @Volatile private var pendingDeepLink: String? = null
   private var mainWebView: WebView? = null
+  private lateinit var browserFetchClient: BrowserFetchClient
 
   private fun captureDeepLink(intent: Intent?) {
     try {
@@ -167,6 +168,18 @@ class MainActivity : TauriActivity() {
       }
       return true
     }
+
+    @JavascriptInterface
+    fun browserFetch(payloadJson: String): Boolean {
+      if (isFinishing || isDestroyed || !::browserFetchClient.isInitialized) return false
+      return browserFetchClient.browserFetch(payloadJson)
+    }
+
+    @JavascriptInterface
+    fun clearBrowserFetch(sourceId: String) {
+      if (isFinishing || isDestroyed || !::browserFetchClient.isInitialized) return
+      browserFetchClient.clearBrowserFetch(sourceId)
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -199,8 +212,21 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onDestroy() {
+    if (::browserFetchClient.isInitialized) {
+      browserFetchClient.destroy()
+    }
+    mainWebView = null
+    super.onDestroy()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    browserFetchClient = BrowserFetchClient(
+      activity = this,
+      webViewProvider = { mainWebView },
+      allowInteractive = false,
+    )
     captureDeepLink(intent)
 
     try {

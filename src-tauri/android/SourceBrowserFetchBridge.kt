@@ -1,11 +1,17 @@
 package com.hghubx.app
 
+import android.app.Activity
+import android.app.Application
 import android.app.Service
 import android.app.UiModeManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.MutableContextWrapper
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -14,6 +20,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.Parcel
+import android.os.ParcelFileDescriptor
+import android.os.Parcelable
 import android.os.ResultReceiver
 import android.text.TextUtils
 import android.util.TypedValue
@@ -21,6 +32,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -28,7 +44,6 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -37,24 +52,46 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
 internal object BrowserFetchPolicy {
-  private var suffixReady = false
+  private const val FETCH_PROCESS_SUFFIX = ":source_browser_fetch"
+  private const val FETCH_DATA_DIR_SUFFIX = "source_browser_fetch"
+  const val INLINE_RESULT_LIMIT_BYTES = 64 * 1024
+  const val MAX_FD_RESULT_BYTES = 4 * 1024 * 1024
 
-  fun ensureIsolatedDataDir() {
-    if (suffixReady) return
-    suffixReady = true
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      try {
-        WebView.setDataDirectorySuffix("source_browser")
-      } catch (_: Throwable) {
-        // Already configured in this `:source_browser` process.
+  @Volatile private var dataDirInitialized = false
+  @Volatile private var isolatedDirApplied = false
+
+  fun ensureIsolatedDataDir(): Boolean {
+    if (dataDirInitialized) return isolatedDirApplied
+    synchronized(this) {
+      if (dataDirInitialized) return isolatedDirApplied
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val procName = runCatching { Application.getProcessName() }.getOrDefault("")
+        if (procName.endsWith(FETCH_PROCESS_SUFFIX)) {
+          try {
+            WebView.setDataDirectorySuffix(FETCH_DATA_DIR_SUFFIX)
+            isolatedDirApplied = true
+          } catch (_: Throwable) {
+            isolatedDirApplied = false
+          }
+        }
       }
+      dataDirInitialized = true
+      return isolatedDirApplied
     }
   }
+
+  fun isIsolatedDirApplied(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isolatedDirApplied
 
   fun isTvDevice(context: Context): Boolean {
     val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -71,14 +108,19 @@ internal object BrowserFetchPolicy {
       host == "local" || host.endsWith(".local") ||
       host == "internal" || host.endsWith(".internal") ||
       host == "home.arpa" || host.endsWith(".home.arpa") ||
-      host.contains(":")
+      host.contains(':') || host.contains('\\') || host.any(Char::isWhitespace)
     ) {
       return true
     }
+    if (!host.contains('.')) {
+      return true
+    }
     val parts = host.split('.')
-    if (parts.size == 4 && parts.all { it.length in 1..3 && it.all(Char::isDigit) }) {
+    if (parts.size == 4 && parts.all { it.isNotEmpty() && it.length <= 4 && it.all(Char::isDigit) }) {
+      if (parts.any { it.length > 1 && it.startsWith('0') }) return true
       val o = parts.map { it.toIntOrNull() ?: return true }
       if (o.any { it !in 0..255 }) return true
+      // Allow FakeIP range (198.18.0.0/15) per Invariant 6.
       if (o[0] == 198 && (o[1] == 18 || o[1] == 19)) return false
       if (o[0] == 0 || o[0] == 10 || o[0] == 127) return true
       if (o[0] == 169 && o[1] == 254) return true
@@ -88,6 +130,24 @@ internal object BrowserFetchPolicy {
       if (o[0] >= 224) return true
     }
     return false
+  }
+
+  private fun hasBackslashInAuthority(rawUrl: String): Boolean {
+    val schemeEnd = rawUrl.indexOf("://")
+    if (schemeEnd < 0) return false
+    val rest = rawUrl.substring(schemeEnd + 3)
+    val slashIdx = rest.indexOfAny(charArrayOf('/', '?', '#'))
+    val authority = if (slashIdx >= 0) rest.substring(0, slashIdx) else rest
+    return authority.contains('\\')
+  }
+
+  fun isSafeHttpsUrl(rawUrl: String?): Boolean {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isEmpty() || hasBackslashInAuthority(trimmed)) return false
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (!uri.userInfo.isNullOrEmpty()) return false
+    return !isBlockedHost(uri.host)
   }
 
   private fun originMatches(uri: Uri, entry: String): Boolean {
@@ -117,68 +177,38 @@ internal object BrowserFetchPolicy {
   fun isUrlAllowed(rawUrl: String?, origins: List<String>, isMainFrame: Boolean): Boolean {
     val trimmed = rawUrl?.trim().orEmpty()
     if (trimmed == "about:blank") return true
+    if (hasBackslashInAuthority(trimmed)) return false
     val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
     if (!uri.scheme.equals("https", ignoreCase = true)) return false
     if (!uri.userInfo.isNullOrEmpty()) return false
     if (isBlockedHost(uri.host)) return false
-    val lowerHost = uri.host?.lowercase().orEmpty()
+    val lowerHost = uri.host?.lowercase()?.trimEnd('.').orEmpty()
     if (!isMainFrame && lowerHost == "challenges.cloudflare.com" && (uri.port == -1 || uri.port == 443)) {
       return true
     }
     return origins.any { originMatches(uri, it) }
   }
 
-  fun looksLikeChallenge(status: Int, title: String, html: String): Boolean {
-    val t = title.trim().lowercase()
-    if (t.contains("just a moment") ||
-      t.contains("attention required") ||
-      t.contains("checking your browser") ||
-      t.contains("请稍候") ||
-      t.contains("安全检查") ||
-      t.contains("ddos-guard")
-    ) {
-      return true
+  fun parseOrigins(arr: JSONArray?): List<String> {
+    if (arr == null || arr.length() == 0) return emptyList()
+    val out = ArrayList<String>(arr.length())
+    for (i in 0 until arr.length()) {
+      val item = arr.optString(i, "").trim()
+      if (item.isNotEmpty()) out.add(item)
     }
-    val h = (if (html.length > 32768) html.substring(0, 32768) else html).lowercase()
-    if (h.contains("__cf_chl_opt") ||
-      h.contains("cf-browser-verification") ||
-      h.contains("cf_chl_prog") ||
-      h.contains("cdn-cgi/challenge-platform") ||
-      h.contains("challenges.cloudflare.com/turnstile") ||
-      h.contains("id=\"challenge-running\"") ||
-      h.contains("id=\"challenge-stage\"") ||
-      h.contains("id=\"cf-challenge-running\"")
-    ) {
-      return true
-    }
-    if ((status == 403 || status == 429 || status == 503) &&
-      (h.contains("verify you are human") ||
-        h.contains("enable javascript and cookies to continue") ||
-        h.contains("cf-turnstile") ||
-        h.contains("h-captcha") ||
-        h.contains("g-recaptcha"))
-    ) {
-      return true
-    }
-    return false
+    return out
   }
 
-  fun buildSnapshotScript(waitForSelector: String?): String {
-    val selJson = if (waitForSelector.isNullOrBlank()) "null" else JSONObject.quote(waitForSelector)
-    return "(function(sel){try{var d=document.documentElement;var h=d?d.outerHTML:'';var oversized=h.length>2162688;var found=!sel;if(sel){try{found=Boolean(document.querySelector(sel));}catch(_){found=false;}}return JSON.stringify({url:String(location.href||''),title:String(document.title||''),readyState:String(document.readyState||''),html:oversized?'':h,selectorFound:found,oversized:oversized});}catch(e){return JSON.stringify({url:'',title:'',readyState:'',html:'',selectorFound:false,oversized:false});}})($selJson)"
-  }
-
-  fun unwrapEvalJson(raw: String?): JSONObject? {
-    if (raw.isNullOrBlank() || raw == "null") return null
+  fun unwrapEvalValue(raw: String?): String? {
+    if (raw.isNullOrEmpty() || raw == "null" || raw == "undefined") return null
     return try {
-      val first = JSONTokener(raw).nextValue()
-      when (first) {
-        is String -> JSONObject(first)
-        is JSONObject -> first
-        else -> null
+      when (val parsed = JSONTokener(raw).nextValue()) {
+        null, JSONObject.NULL -> null
+        is String -> parsed
+        else -> raw
       }
     } catch (_: Throwable) {
-      null
+      raw
     }
   }
 
@@ -201,14 +231,17 @@ internal object BrowserFetchPolicy {
   fun injectCookies(url: String, cookiesObj: JSONObject?) {
     if (cookiesObj == null || cookiesObj.length() == 0) return
     val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+    val isHttps = runCatching { Uri.parse(url).scheme.equals("https", ignoreCase = true) }.getOrDefault(true)
+    val suffix = if (isHttps) "; Path=/; Secure" else "; Path=/"
     cm.setAcceptCookie(true)
     val keys = cookiesObj.keys()
     while (keys.hasNext()) {
       val k = keys.next()
       val v = cookiesObj.optString(k, "")
-      if (k.isNotEmpty() && v.isNotEmpty()) {
-        cm.setCookie(url, "$k=$v; Path=/; Secure")
-      }
+      if (k.isEmpty() || v.isEmpty()) continue
+      if (k.any { it == ';' || it == '=' || it == '\r' || it == '\n' }) continue
+      if (v.any { it == ';' || it == '\r' || it == '\n' }) continue
+      cm.setCookie(url, "$k=$v$suffix")
     }
     runCatching { cm.flush() }
   }
@@ -220,10 +253,13 @@ internal object BrowserFetchPolicy {
       databaseEnabled = false
       allowFileAccess = false
       allowContentAccess = false
+      setGeolocationEnabled(false)
       setSupportMultipleWindows(false)
       javaScriptCanOpenWindowsAutomatically = false
       mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
       mediaPlaybackRequiresUserGesture = true
+      useWideViewPort = true
+      loadWithOverviewMode = true
     }
     runCatching {
       CookieManager.getInstance().setAcceptCookie(true)
@@ -233,138 +269,523 @@ internal object BrowserFetchPolicy {
 
   fun buildResultJson(
     ok: Boolean,
-    status: Int,
-    url: String,
-    html: String = "",
+    status: Int = 0,
+    url: String = "",
+    value: String? = null,
+    loadSeq: Long = 0L,
+    userCancelled: Boolean = false,
     cookies: JSONObject = JSONObject(),
-    oversized: Boolean = false,
     error: String? = null,
   ): String {
     val obj = JSONObject()
     obj.put("ok", ok)
     obj.put("status", status)
     obj.put("url", url)
-    obj.put("html", html)
+    obj.put("value", value ?: JSONObject.NULL)
+    obj.put("loadSeq", loadSeq)
+    obj.put("userCancelled", userCancelled)
     obj.put("cookies", cookies)
-    obj.put("oversized", oversized)
-    if (!error.isNullOrEmpty()) obj.put("error", error)
+    obj.put("error", error ?: JSONObject.NULL)
     return obj.toString()
+  }
+
+  fun <T : Parcelable> getBundleParcelable(
+    bundle: Bundle?,
+    key: String,
+    clazz: Class<T>,
+  ): T? {
+    if (bundle == null) return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      return bundle.getParcelable(key, clazz)
+    }
+    @Suppress("DEPRECATION")
+    return bundle.getParcelable<T>(key)
+  }
+
+  fun toIpcResultReceiver(receiver: ResultReceiver): ResultReceiver {
+    val parcel = Parcel.obtain()
+    return try {
+      receiver.writeToParcel(parcel, 0)
+      parcel.setDataPosition(0)
+      ResultReceiver.CREATOR.createFromParcel(parcel)
+    } finally {
+      parcel.recycle()
+    }
+  }
+
+  fun blockedSubresourceResponse(): WebResourceResponse {
+    return WebResourceResponse(
+      "text/plain",
+      "utf-8",
+      403,
+      "Forbidden",
+      emptyMap(),
+      ByteArrayInputStream(ByteArray(0)),
+    )
   }
 }
 
-class SourceBrowserFetchService : Service() {
+internal class BrowserFetchClient(
+  activity: Activity,
+  private val webViewProvider: () -> WebView?,
+  private val allowInteractive: Boolean = true,
+  private val onInteractiveHidden: (() -> Unit)? = null,
+) {
+  private class PendingCommand(
+    val what: Int,
+    val data: Bundle,
+    val requestId: String?,
+    var retried: Boolean = false,
+  )
+
+  // Static nested ResultReceiver holding only a WeakReference so MainActivity never leaks across Binder.
+  private class BridgeResultReceiver(
+    handler: Handler,
+    private val clientRef: WeakReference<BrowserFetchClient>,
+    private val requestId: String,
+  ) : ResultReceiver(handler) {
+    override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+      clientRef.get()?.onServiceReply(requestId, resultData)
+    }
+  }
+
+  private val appContext: Context = activity.applicationContext
+  private val activityRef = WeakReference(activity)
   private val mainHandler = Handler(Looper.getMainLooper())
-  private var activeWebView: WebView? = null
-  private var activePoll: Runnable? = null
+  private val pendingQueue = ArrayDeque<PendingCommand>()
+  private val inFlightRequestIds = HashSet<String>()
 
-  override fun onCreate() {
-    BrowserFetchPolicy.ensureIsolatedDataDir()
-    super.onCreate()
+  @Volatile private var destroyed = false
+  @Volatile private var interactiveVisible = false
+
+  private var serviceMessenger: Messenger? = null
+  private var bound = false
+  private var binding = false
+  private var showSeq = 0L
+
+  private val bindTimeoutRunnable = Runnable {
+    if (destroyed || !binding || serviceMessenger != null) return@Runnable
+    binding = false
+    bound = false
+    unbindQuietly()
+    failPendingCommands("error.sourceBrowserFetchUnavailable")
   }
 
-  override fun onBind(intent: Intent?): IBinder? = null
-
-  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val action = intent?.action ?: return START_NOT_STICKY
-    if (action == ACTION_CLEAR) {
-      clearIsolatedStorage()
-      stopSelf()
-      return START_NOT_STICKY
+  private val serviceConnection = object : ServiceConnection {
+    override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+      mainHandler.removeCallbacks(bindTimeoutRunnable)
+      if (destroyed || service == null) {
+        binding = false
+        bound = false
+        serviceMessenger = null
+        unbindQuietly()
+        return
+      }
+      binding = false
+      bound = true
+      serviceMessenger = Messenger(service)
+      drainQueue()
     }
-    if (action != ACTION_FETCH) {
-      return START_NOT_STICKY
-    }
-    val payloadJson = intent.getStringExtra(EXTRA_PAYLOAD) ?: return START_NOT_STICKY
-    val receiver = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      intent.getParcelableExtra(EXTRA_RECEIVER, ResultReceiver::class.java)
-    } else {
-      @Suppress("DEPRECATION")
-      intent.getParcelableExtra(EXTRA_RECEIVER)
-    } ?: return START_NOT_STICKY
 
-    startFetch(payloadJson, receiver)
-    return START_NOT_STICKY
+    override fun onServiceDisconnected(name: ComponentName?) {
+      mainHandler.removeCallbacks(bindTimeoutRunnable)
+      serviceMessenger = null
+      bound = false
+      binding = false
+      interactiveVisible = false
+      unbindQuietly()
+      failInFlightRequests("error.sourceBrowserFetchUnavailable")
+    }
+
+    override fun onBindingDied(name: ComponentName?) {
+      mainHandler.removeCallbacks(bindTimeoutRunnable)
+      serviceMessenger = null
+      bound = false
+      binding = false
+      interactiveVisible = false
+      unbindQuietly()
+      failInFlightRequests("error.sourceBrowserFetchUnavailable")
+      failPendingCommands("error.sourceBrowserFetchUnavailable")
+    }
+
+    override fun onNullBinding(name: ComponentName?) {
+      mainHandler.removeCallbacks(bindTimeoutRunnable)
+      serviceMessenger = null
+      bound = false
+      binding = false
+      interactiveVisible = false
+      unbindQuietly()
+      failPendingCommands("error.sourceBrowserFetchUnavailable")
+    }
   }
 
-  private fun clearIsolatedStorage() {
-    activePoll?.let { mainHandler.removeCallbacks(it) }
-    activePoll = null
-    activeWebView?.let { wv ->
-      runCatching {
-        wv.stopLoading()
-        wv.clearHistory()
-        wv.clearCache(true)
-        wv.destroy()
+  fun isInteractiveVisible(): Boolean = interactiveVisible
+
+  fun onHostResumed() {
+    interactiveVisible = false
+  }
+
+  fun browserFetch(payloadJson: String): Boolean {
+    if (destroyed) return false
+    val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return false
+    val requestId = obj.optString("requestId", "").trim()
+    val op = obj.optString("op", "").trim()
+    if (requestId.isEmpty() || op.isEmpty()) return false
+    val sourceId = obj.optString("sourceId", "").trim()
+    mainHandler.post {
+      if (destroyed) return@post
+      handleOpOnMain(requestId, op, sourceId, obj, payloadJson)
+    }
+    return true
+  }
+
+  fun clearBrowserFetch(sourceId: String) {
+    if (destroyed) return
+    val cleanSourceId = sourceId.trim()
+    mainHandler.post {
+      if (destroyed) return@post
+      val wasInteractive = interactiveVisible
+      interactiveVisible = false
+      if (wasInteractive) onInteractiveHidden?.invoke()
+      val hideToken = showSeq
+      val data = Bundle().apply {
+        putString(SourceBrowserFetchService.EXTRA_SOURCE_ID, cleanSourceId)
+        putLong(SourceBrowserFetchService.EXTRA_HIDE_TOKEN, hideToken)
+      }
+      enqueueOrSend(PendingCommand(SourceBrowserFetchService.MSG_CLEAR, data, requestId = null))
+    }
+  }
+
+  fun destroy() {
+    destroyed = true
+    interactiveVisible = false
+    mainHandler.removeCallbacks(bindTimeoutRunnable)
+    pendingQueue.clear()
+    inFlightRequestIds.clear()
+    serviceMessenger = null
+    binding = false
+    if (bound) {
+      bound = false
+      unbindQuietly()
+    }
+  }
+
+  private fun handleOpOnMain(
+    requestId: String,
+    op: String,
+    sourceId: String,
+    obj: JSONObject,
+    payloadJson: String,
+  ) {
+    if (op == "setVisible") {
+      val visible = obj.optBoolean("visible", false)
+      val title = obj.optString("title", "").trim()
+      if (visible) {
+        val act = activityRef.get()
+        if (!allowInteractive || BrowserFetchPolicy.isTvDevice(act ?: appContext)) {
+          deliverToJs(
+            requestId,
+            BrowserFetchPolicy.buildResultJson(
+              ok = false,
+              error = "error.sourceBrowserFetchInteractiveUnsupportedTv",
+            ),
+          )
+          return
+        }
+        if (act == null || act.isFinishing || act.isDestroyed) {
+          deliverToJs(
+            requestId,
+            BrowserFetchPolicy.buildResultJson(
+              ok = false,
+              error = "error.sourceBrowserFetchUnavailable",
+            ),
+          )
+          return
+        }
+        val token = ++showSeq
+        interactiveVisible = true
+        val intent = Intent(act, SourceBrowserFetchActivity::class.java).apply {
+          addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+          putExtra(SourceBrowserFetchService.EXTRA_SOURCE_ID, sourceId.ifEmpty { "default" })
+          putExtra(SourceBrowserFetchService.EXTRA_TITLE, title)
+          putExtra(SourceBrowserFetchService.EXTRA_SHOW_TOKEN, token)
+        }
+        try {
+          act.startActivity(intent)
+          deliverToJs(requestId, BrowserFetchPolicy.buildResultJson(ok = true))
+        } catch (_: Throwable) {
+          interactiveVisible = false
+          deliverToJs(
+            requestId,
+            BrowserFetchPolicy.buildResultJson(
+              ok = false,
+              error = "error.sourceBrowserFetchUnavailable",
+            ),
+          )
+        }
+        return
+      }
+      // visible == false: close interactive host in `:source_browser_fetch`.
+      val wasInteractive = interactiveVisible
+      interactiveVisible = false
+      if (wasInteractive) onInteractiveHidden?.invoke()
+      val hideToken = showSeq
+      if (serviceMessenger == null && !bound && !binding) {
+        deliverToJs(requestId, BrowserFetchPolicy.buildResultJson(ok = true))
+        return
+      }
+      val receiver = BrowserFetchPolicy.toIpcResultReceiver(
+        BridgeResultReceiver(mainHandler, WeakReference(this), requestId),
+      )
+      val data = Bundle().apply {
+        putString(SourceBrowserFetchService.EXTRA_PAYLOAD, payloadJson)
+        putLong(SourceBrowserFetchService.EXTRA_HIDE_TOKEN, hideToken)
+        putParcelable(SourceBrowserFetchService.EXTRA_RECEIVER, receiver)
+      }
+      inFlightRequestIds.add(requestId)
+      enqueueOrSend(PendingCommand(SourceBrowserFetchService.MSG_OP, data, requestId))
+      return
+    }
+
+    val receiver = BrowserFetchPolicy.toIpcResultReceiver(
+      BridgeResultReceiver(mainHandler, WeakReference(this), requestId),
+    )
+    val data = Bundle().apply {
+      putString(SourceBrowserFetchService.EXTRA_PAYLOAD, payloadJson)
+      putParcelable(SourceBrowserFetchService.EXTRA_RECEIVER, receiver)
+    }
+    inFlightRequestIds.add(requestId)
+    enqueueOrSend(PendingCommand(SourceBrowserFetchService.MSG_OP, data, requestId))
+  }
+
+  private fun enqueueOrSend(cmd: PendingCommand) {
+    if (destroyed) return
+    val messenger = serviceMessenger
+    if (messenger != null) {
+      sendNow(messenger, cmd)
+      return
+    }
+    if (pendingQueue.size >= MAX_PENDING_COMMANDS) {
+      val reqId = cmd.requestId
+      if (reqId != null && inFlightRequestIds.remove(reqId)) {
+        deliverToJs(
+          reqId,
+          BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchUnavailable"),
+        )
+      }
+      return
+    }
+    pendingQueue.addLast(cmd)
+    ensureBound()
+  }
+
+  private fun ensureBound() {
+    if (destroyed || binding || serviceMessenger != null) return
+    binding = true
+    val intent = Intent(appContext, SourceBrowserFetchService::class.java)
+    val ok = try {
+      appContext.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+    } catch (_: Throwable) {
+      false
+    }
+    if (!ok) {
+      binding = false
+      bound = false
+      failPendingCommands("error.sourceBrowserFetchUnavailable")
+      return
+    }
+    bound = true
+    mainHandler.removeCallbacks(bindTimeoutRunnable)
+    mainHandler.postDelayed(bindTimeoutRunnable, BIND_TIMEOUT_MS)
+  }
+
+  private fun drainQueue() {
+    val messenger = serviceMessenger ?: return
+    while (pendingQueue.isNotEmpty() && serviceMessenger != null && !destroyed) {
+      val cmd = pendingQueue.removeFirst()
+      sendNow(messenger, cmd)
+    }
+  }
+
+  private fun sendNow(messenger: Messenger, cmd: PendingCommand) {
+    val msg = Message.obtain(null, cmd.what).apply {
+      data = Bundle(cmd.data)
+    }
+    try {
+      messenger.send(msg)
+    } catch (_: Throwable) {
+      serviceMessenger = null
+      bound = false
+      binding = false
+      unbindQuietly()
+      if (!cmd.retried && !destroyed) {
+        cmd.retried = true
+        pendingQueue.addFirst(cmd)
+        ensureBound()
+      } else {
+        val reqId = cmd.requestId
+        if (reqId != null && inFlightRequestIds.remove(reqId)) {
+          deliverToJs(
+            reqId,
+            BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchUnavailable"),
+          )
+        }
       }
     }
-    activeWebView = null
+  }
+
+  private fun failPendingCommands(errorKey: String) {
+    val snapshot = ArrayList(pendingQueue)
+    pendingQueue.clear()
+    for (cmd in snapshot) {
+      val reqId = cmd.requestId ?: continue
+      if (inFlightRequestIds.remove(reqId)) {
+        deliverToJs(reqId, BrowserFetchPolicy.buildResultJson(ok = false, error = errorKey))
+      }
+    }
+  }
+
+  private fun failInFlightRequests(errorKey: String) {
+    if (inFlightRequestIds.isEmpty()) return
+    val queuedIds = pendingQueue.mapNotNull { it.requestId }.toHashSet()
+    val deadIds = inFlightRequestIds.filterNot { queuedIds.contains(it) }
+    for (reqId in deadIds) {
+      inFlightRequestIds.remove(reqId)
+      deliverToJs(reqId, BrowserFetchPolicy.buildResultJson(ok = false, error = errorKey))
+    }
+  }
+
+  private fun unbindQuietly() {
+    try {
+      appContext.unbindService(serviceConnection)
+    } catch (_: Throwable) {}
+  }
+
+  private fun closeResultFdQuietly(resultData: Bundle?) {
+    if (resultData == null) return
     runCatching {
-      CookieManager.getInstance().removeAllCookies(null)
-      CookieManager.getInstance().flush()
+      resultData.classLoader = ParcelFileDescriptor::class.java.classLoader
+      BrowserFetchPolicy.getBundleParcelable(
+        resultData,
+        SourceBrowserFetchService.EXTRA_RESULT_FD,
+        ParcelFileDescriptor::class.java,
+      )?.close()
     }
-    runCatching { WebStorage.getInstance().deleteAllData() }
   }
 
-  private fun deliver(receiver: ResultReceiver, resultJson: String) {
-    val bundle = Bundle().apply { putString(EXTRA_RESULT_JSON, resultJson) }
-    receiver.send(RESULT_OK, bundle)
-  }
-
-  private fun startFetch(payloadJson: String, receiver: ResultReceiver) {
-    val obj = runCatching { JSONObject(payloadJson) }.getOrNull()
-    if (obj == null) {
-      deliver(receiver, BrowserFetchPolicy.buildResultJson(false, 0, "", error = "error.sourceBrowserFetchFailed"))
+  private fun onServiceReply(requestId: String, resultData: Bundle?) {
+    if (destroyed || !inFlightRequestIds.remove(requestId)) {
+      closeResultFdQuietly(resultData)
       return
     }
-    val url = obj.optString("url", "").trim()
-    val title = obj.optString("title", "").trim()
-    val originsArr = obj.optJSONArray("allowedOrigins") ?: JSONArray()
-    val origins = buildList {
-      for (i in 0 until originsArr.length()) {
-        val item = originsArr.optString(i, "").trim()
-        if (item.isNotEmpty()) add(item)
+    val resultJson = readResultFromBundle(resultData)
+    deliverToJs(requestId, resultJson)
+  }
+
+  private fun readResultFromBundle(resultData: Bundle?): String {
+    if (resultData == null) {
+      return BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed")
+    }
+    resultData.classLoader = ParcelFileDescriptor::class.java.classLoader
+    val pfd = BrowserFetchPolicy.getBundleParcelable(
+      resultData,
+      SourceBrowserFetchService.EXTRA_RESULT_FD,
+      ParcelFileDescriptor::class.java,
+    )
+    if (pfd != null) {
+      return try {
+        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+          val out = ByteArrayOutputStream()
+          val buf = ByteArray(16 * 1024)
+          var total = 0
+          while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > BrowserFetchPolicy.MAX_FD_RESULT_BYTES) {
+              return BrowserFetchPolicy.buildResultJson(
+                ok = false,
+                error = "error.sourceBrowserFetchFailed",
+              )
+            }
+            out.write(buf, 0, n)
+          }
+          String(out.toByteArray(), Charsets.UTF_8)
+        }
+      } catch (_: Throwable) {
+        BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed")
       }
     }
-    val timeoutMs = obj.optLong("timeoutMs", 15000L).coerceIn(5000L, 30000L)
-    val waitMs = obj.optLong("waitMs", 0L).coerceIn(0L, 5000L)
-    val waitForSelector = obj.optString("waitForSelector", "").trim().takeIf { it.isNotEmpty() }
-    val interactive = obj.optBoolean("interactive", true)
+    return resultData.getString(SourceBrowserFetchService.EXTRA_RESULT_JSON)
+      ?: BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed")
+  }
 
-    if (url.isEmpty() || !BrowserFetchPolicy.isUrlAllowed(url, origins, true)) {
-      deliver(receiver, BrowserFetchPolicy.buildResultJson(false, 0, url, error = "error.sourceBrowserFetchFailed"))
-      return
-    }
+  private fun deliverToJs(requestId: String, resultJson: String) {
+    if (destroyed) return
+    val act = activityRef.get()
+    if (act == null || act.isFinishing || act.isDestroyed) return
+    val wv = webViewProvider() ?: return
+    val quotedId = JSONObject.quote(requestId)
+    val quotedRes = JSONObject.quote(resultJson)
+      .replace("\u2028", "\\u2028")
+      .replace("\u2029", "\\u2029")
+    val js = "window.__HG_ANDROID_BFETCH_CB__ && window.__HG_ANDROID_BFETCH_CB__($quotedId, $quotedRes);"
+    try {
+      wv.evaluateJavascript(js, null)
+    } catch (_: Throwable) {}
+  }
 
-    activePoll?.let { mainHandler.removeCallbacks(it) }
-    activePoll = null
+  companion object {
+    private const val BIND_TIMEOUT_MS = 5000L
+    private const val MAX_PENDING_COMMANDS = 64
+  }
+}
 
-    val wv = activeWebView ?: WebView(applicationContext).also {
-      BrowserFetchPolicy.configureWebView(it)
-      activeWebView = it
-    }
-    BrowserFetchPolicy.injectCookies(url, obj.optJSONObject("cookies"))
+internal class FetchSession(
+  val sourceId: String,
+  val contextWrapper: MutableContextWrapper,
+  val webView: WebView,
+) {
+  @Volatile var allowedOrigins: List<String> = emptyList()
+  @Volatile var lastStatus: Int = 0
+  @Volatile var loadSeq: Long = 0L
+  @Volatile var loadError: String? = null
+  @Volatile var userCancelled: Boolean = false
+  @Volatile var destroyed: Boolean = false
+}
 
-    var settled = false
-    var loadFinished = false
-    var lastStatus = 0
-    var challengeFirstSeen = 0L
-    val startMs = System.currentTimeMillis()
-    val deadlineMs = startMs + timeoutMs
-    val snapshotScript = BrowserFetchPolicy.buildSnapshotScript(waitForSelector)
+internal object BrowserFetchSessionPool {
+  private const val MAX_SESSIONS = 8
+  private val sessions = LinkedHashMap<String, FetchSession>(4, 0.75f, true)
+  private var activeActivity: SourceBrowserFetchActivity? = null
+  private var hiddenUpToToken: Long = 0L
 
-    fun finish(resultJson: String) {
-      if (settled) return
-      settled = true
-      activePoll?.let { mainHandler.removeCallbacks(it) }
-      activePoll = null
-      deliver(receiver, resultJson)
-    }
+  fun get(sourceId: String): FetchSession? {
+    val key = sourceId.ifEmpty { "default" }
+    val session = sessions[key]
+    return if (session != null && !session.destroyed) session else null
+  }
 
+  fun getOrCreate(appContext: Context, sourceId: String): FetchSession {
+    val key = sourceId.ifEmpty { "default" }
+    sessions[key]?.takeIf { !it.destroyed }?.let { return it }
+
+    evictOverflowIfNeeded()
+
+    val wrapper = MutableContextWrapper(appContext.applicationContext)
+    val wv = WebView(wrapper)
+    BrowserFetchPolicy.configureWebView(wv)
+    layoutHeadlessWebView(appContext, wv)
+
+    val session = FetchSession(key, wrapper, wv)
     wv.webViewClient = object : WebViewClient() {
-      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-        val target = request?.url?.toString()
-        val isMain = request?.isForMainFrame ?: true
-        return !BrowserFetchPolicy.isUrlAllowed(target, origins, isMain)
+      override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+        session.lastStatus = 0
+        session.loadError = null
+      }
+
+      override fun onPageFinished(view: WebView?, url: String?) {
+        session.loadSeq += 1L
       }
 
       override fun onReceivedHttpError(
@@ -373,7 +794,7 @@ class SourceBrowserFetchService : Service() {
         errorResponse: WebResourceResponse?,
       ) {
         if (request?.isForMainFrame == true && errorResponse != null) {
-          lastStatus = errorResponse.statusCode
+          session.lastStatus = errorResponse.statusCode
         }
       }
 
@@ -382,203 +803,486 @@ class SourceBrowserFetchService : Service() {
         request: WebResourceRequest?,
         error: WebResourceError?,
       ) {
-        if (request?.isForMainFrame == true && lastStatus == 0) {
-          lastStatus = 502
+        if (request?.isForMainFrame == true) {
+          session.loadError = "error.sourceBrowserFetchFailed"
+          session.loadSeq += 1L
         }
       }
 
-      override fun onPageFinished(view: WebView?, finishedUrl: String?) {
-        loadFinished = true
+      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+        val target = request?.url?.toString()
+        val isMain = request?.isForMainFrame ?: true
+        return !BrowserFetchPolicy.isUrlAllowed(target, session.allowedOrigins, isMain)
       }
-    }
 
-    val poller = object : Runnable {
-      override fun run() {
-        if (settled) return
-        val now = System.currentTimeMillis()
-        if (now >= deadlineMs) {
-          finish(BrowserFetchPolicy.buildResultJson(false, lastStatus, url, error = "error.sourceBrowserFetchTimeout"))
-          return
+      @Deprecated("Deprecated in Java")
+      override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+        return !BrowserFetchPolicy.isUrlAllowed(url, session.allowedOrigins, true)
+      }
+
+      override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?,
+      ): WebResourceResponse? {
+        val uri = request?.url ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "data" || scheme == "blob" || scheme == "about") {
+          return null
         }
-        if (!loadFinished && (now - startMs) < 1500L) {
-          mainHandler.postDelayed(this, 450L)
-          return
+        if (scheme != "https") {
+          return BrowserFetchPolicy.blockedSubresourceResponse()
         }
-        wv.evaluateJavascript(snapshotScript) { raw ->
-          if (settled) return@evaluateJavascript
-          val snap = BrowserFetchPolicy.unwrapEvalJson(raw)
-          if (snap == null) {
-            mainHandler.postDelayed(this, 450L)
-            return@evaluateJavascript
-          }
-          val oversized = snap.optBoolean("oversized", false)
-          val finalUrl = snap.optString("url", "")
-          val pageTitle = snap.optString("title", "")
-          val ready = snap.optString("readyState", "")
-          val html = snap.optString("html", "")
-          val selectorFound = snap.optBoolean("selectorFound", true)
-
-          if (oversized) {
-            finish(BrowserFetchPolicy.buildResultJson(false, if (lastStatus > 0) lastStatus else 200, finalUrl, oversized = true))
-            return@evaluateJavascript
-          }
-          if (finalUrl.isEmpty() || finalUrl == "about:blank" || (ready != "complete" && ready != "interactive")) {
-            mainHandler.postDelayed(this, 450L)
-            return@evaluateJavascript
-          }
-
-          if (BrowserFetchPolicy.looksLikeChallenge(lastStatus, pageTitle, html)) {
-            val tNow = System.currentTimeMillis()
-            if (challengeFirstSeen == 0L) {
-              challengeFirstSeen = tNow
-              mainHandler.postDelayed(this, 450L)
-              return@evaluateJavascript
-            }
-            if ((tNow - challengeFirstSeen) < 2500L) {
-              mainHandler.postDelayed(this, 450L)
-              return@evaluateJavascript
-            }
-            if (!interactive) {
-              finish(BrowserFetchPolicy.buildResultJson(false, lastStatus, finalUrl, error = "error.sourceBrowserFetchTimeout"))
-              return@evaluateJavascript
-            }
-            if (BrowserFetchPolicy.isTvDevice(applicationContext)) {
-              finish(
-                BrowserFetchPolicy.buildResultJson(
-                  false,
-                  lastStatus,
-                  finalUrl,
-                  error = "error.sourceBrowserFetchInteractiveUnsupportedTv",
-                ),
-              )
-              return@evaluateJavascript
-            }
-            // Escalate to visible interactive Activity in the same `:source_browser` process so
-            // the user completes verification directly and shares the isolated CookieManager.
-            settled = true
-            activePoll?.let { mainHandler.removeCallbacks(it) }
-            activePoll = null
-            val actIntent = Intent(applicationContext, SourceBrowserFetchActivity::class.java).apply {
-              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-              putExtra(EXTRA_PAYLOAD, payloadJson)
-              putExtra(EXTRA_RECEIVER, receiver)
-              putExtra(EXTRA_TITLE, title)
-            }
-            try {
-              startActivity(actIntent)
-            } catch (_: Throwable) {
-              deliver(receiver, BrowserFetchPolicy.buildResultJson(false, lastStatus, finalUrl, error = "error.sourceBrowserFetchUnavailable"))
-            }
-            return@evaluateJavascript
-          }
-
-          if (!selectorFound) {
-            mainHandler.postDelayed(this, 450L)
-            return@evaluateJavascript
-          }
-
-          if (waitMs > 0L) {
-            mainHandler.postDelayed({
-              if (settled) return@postDelayed
-              wv.evaluateJavascript(snapshotScript) { raw2 ->
-                val s2 = BrowserFetchPolicy.unwrapEvalJson(raw2)
-                val fUrl = s2?.optString("url", finalUrl).takeUnless { it.isNullOrEmpty() } ?: finalUrl
-                val fHtml = s2?.optString("html", html) ?: html
-                val fOver = s2?.optBoolean("oversized", false) ?: false
-                val cookies = BrowserFetchPolicy.readCookiesObject(fUrl)
-                finish(BrowserFetchPolicy.buildResultJson(true, if (lastStatus > 0) lastStatus else 200, fUrl, fHtml, cookies, fOver))
-              }
-            }, waitMs)
-            return@evaluateJavascript
-          }
-
-          val cookies = BrowserFetchPolicy.readCookiesObject(finalUrl)
-          finish(BrowserFetchPolicy.buildResultJson(true, if (lastStatus > 0) lastStatus else 200, finalUrl, html, cookies, false))
+        if (!uri.userInfo.isNullOrEmpty() || BrowserFetchPolicy.isBlockedHost(uri.host)) {
+          return BrowserFetchPolicy.blockedSubresourceResponse()
         }
+        return null
       }
     }
 
-    activePoll = poller
-    wv.loadUrl(url)
-    mainHandler.postDelayed(poller, 450L)
+    wv.webChromeClient = object : WebChromeClient() {
+      override fun onJsAlert(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?,
+      ): Boolean {
+        result?.cancel()
+        return true
+      }
+
+      override fun onJsConfirm(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?,
+      ): Boolean {
+        result?.cancel()
+        return true
+      }
+
+      override fun onJsPrompt(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?,
+      ): Boolean {
+        result?.cancel()
+        return true
+      }
+
+      override fun onJsBeforeUnload(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?,
+      ): Boolean {
+        result?.cancel()
+        return true
+      }
+
+      override fun onPermissionRequest(request: PermissionRequest?) {
+        request?.deny()
+      }
+
+      override fun onGeolocationPermissionsShowPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?,
+      ) {
+        callback?.invoke(origin, false, false)
+      }
+
+      override fun onCreateWindow(
+        view: WebView?,
+        isDialog: Boolean,
+        isUserGesture: Boolean,
+        resultMsg: Message?,
+      ): Boolean {
+        return false
+      }
+    }
+
+    sessions[key] = session
+    return session
   }
 
-  override fun onDestroy() {
-    activePoll?.let { mainHandler.removeCallbacks(it) }
-    activePoll = null
-    super.onDestroy()
+  fun isShowTokenHidden(token: Long): Boolean = token > 0L && token <= hiddenUpToToken
+
+  fun attachActivity(activity: SourceBrowserFetchActivity) {
+    val previous = activeActivity
+    if (previous != null && previous !== activity) {
+      previous.detachAndFinish(markCancelled = false)
+    }
+    activeActivity = activity
   }
 
-  companion object {
-    const val ACTION_FETCH = "com.hghubx.app.action.BROWSER_FETCH"
-    const val ACTION_CLEAR = "com.hghubx.app.action.BROWSER_FETCH_CLEAR"
-    const val EXTRA_PAYLOAD = "payload"
-    const val EXTRA_RECEIVER = "receiver"
-    const val EXTRA_RESULT_JSON = "resultJson"
-    const val EXTRA_TITLE = "title"
-    const val RESULT_OK = 1
-
-    fun enqueueFetch(context: Context, payloadJson: String, receiver: ResultReceiver): Boolean {
-      return try {
-        val intent = Intent(context, SourceBrowserFetchService::class.java).apply {
-          action = ACTION_FETCH
-          putExtra(EXTRA_PAYLOAD, payloadJson)
-          putExtra(EXTRA_RECEIVER, receiver)
-        }
-        context.startService(intent) != null
-      } catch (_: Throwable) {
-        false
-      }
+  fun onActivityDetached(activity: SourceBrowserFetchActivity) {
+    if (activeActivity === activity) {
+      activeActivity = null
     }
+  }
 
-    fun clearSessions(context: Context) {
-      try {
-        val intent = Intent(context, SourceBrowserFetchService::class.java).apply {
-          action = ACTION_CLEAR
+  fun detachAndFinishActivity(sourceId: String, hideToken: Long) {
+    if (hideToken > hiddenUpToToken) {
+      hiddenUpToToken = hideToken
+    }
+    val act = activeActivity ?: return
+    if (sourceId.isEmpty() || act.currentSourceId == sourceId) {
+      act.detachAndFinish(markCancelled = false)
+    }
+  }
+
+  fun clear(sourceId: String, hideToken: Long) {
+    if (hideToken > hiddenUpToToken) {
+      hiddenUpToToken = hideToken
+    }
+    if (sourceId.isEmpty()) {
+      activeActivity?.detachAndFinish(markCancelled = false)
+      val all = ArrayList(sessions.values)
+      sessions.clear()
+      for (s in all) destroySession(s)
+    } else {
+      val act = activeActivity
+      if (act != null && act.currentSourceId == sourceId) {
+        act.detachAndFinish(markCancelled = false)
+      }
+      sessions.remove(sourceId)?.let { destroySession(it) }
+    }
+    clearIsolatedStorage()
+  }
+
+  fun destroyAllSessionsOnly() {
+    activeActivity?.detachAndFinish(markCancelled = false)
+    val all = ArrayList(sessions.values)
+    sessions.clear()
+    for (s in all) destroySession(s)
+  }
+
+  private fun evictOverflowIfNeeded() {
+    while (sessions.size >= MAX_SESSIONS) {
+      val activeId = activeActivity?.currentSourceId
+      val victimKey = sessions.keys.firstOrNull { it != activeId } ?: break
+      sessions.remove(victimKey)?.let { destroySession(it) }
+    }
+  }
+
+  private fun layoutHeadlessWebView(context: Context, wv: WebView) {
+    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val w = (390f * density).toInt().coerceAtLeast(390)
+    val h = (720f * density).toInt().coerceAtLeast(720)
+    runCatching {
+      wv.measure(
+        View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+      )
+      wv.layout(0, 0, w, h)
+    }
+  }
+
+  private fun destroySession(session: FetchSession) {
+    if (session.destroyed) return
+    session.destroyed = true
+    val wv = session.webView
+    runCatching {
+      (wv.parent as? ViewGroup)?.removeView(wv)
+      session.contextWrapper.baseContext = session.contextWrapper.applicationContext
+      wv.stopLoading()
+      wv.loadUrl("about:blank")
+      wv.clearHistory()
+      wv.clearCache(true)
+      wv.onPause()
+      wv.destroy()
+    }
+  }
+
+  private fun clearIsolatedStorage() {
+    if (BrowserFetchPolicy.isIsolatedDirApplied()) {
+      runCatching {
+        val cm = CookieManager.getInstance()
+        cm.removeAllCookies {
+          runCatching { cm.flush() }
         }
-        context.startService(intent)
-      } catch (_: Throwable) {
-        // Service not running or blocked in background.
+      }
+      runCatching { WebStorage.getInstance().deleteAllData() }
+    } else {
+      // API 24-27 shares WebView data dir with the main process: NEVER wipe WebStorage!
+      runCatching {
+        val cm = CookieManager.getInstance()
+        cm.removeSessionCookies {
+          runCatching { cm.flush() }
+        }
       }
     }
   }
 }
 
+class SourceBrowserFetchService : Service() {
+  private class IncomingHandler(
+    service: SourceBrowserFetchService,
+  ) : Handler(Looper.getMainLooper()) {
+    private val serviceRef = WeakReference(service)
+
+    override fun handleMessage(msg: Message) {
+      val svc = serviceRef.get() ?: return
+      svc.handleIncomingMessage(msg)
+    }
+  }
+
+  private lateinit var messenger: Messenger
+
+  override fun onCreate() {
+    BrowserFetchPolicy.ensureIsolatedDataDir()
+    super.onCreate()
+    messenger = Messenger(IncomingHandler(this))
+  }
+
+  override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+  override fun onDestroy() {
+    BrowserFetchSessionPool.destroyAllSessionsOnly()
+    super.onDestroy()
+  }
+
+  private fun handleIncomingMessage(msg: Message) {
+    val data = msg.data
+    when (msg.what) {
+      MSG_CLEAR -> {
+        val sourceId = data.getString(EXTRA_SOURCE_ID)?.trim().orEmpty()
+        val hideToken = data.getLong(EXTRA_HIDE_TOKEN, 0L)
+        BrowserFetchSessionPool.clear(sourceId, hideToken)
+      }
+      MSG_OP -> {
+        data.classLoader = ResultReceiver::class.java.classLoader
+        val payloadJson = data.getString(EXTRA_PAYLOAD) ?: return
+        val hideToken = data.getLong(EXTRA_HIDE_TOKEN, 0L)
+        val receiver = BrowserFetchPolicy.getBundleParcelable(
+          data,
+          EXTRA_RECEIVER,
+          ResultReceiver::class.java,
+        ) ?: return
+        handleOp(payloadJson, hideToken, receiver)
+      }
+    }
+  }
+
+  private fun handleOp(payloadJson: String, hideToken: Long, receiver: ResultReceiver) {
+    val obj = runCatching { JSONObject(payloadJson) }.getOrNull()
+    if (obj == null) {
+      deliver(receiver, BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed"))
+      return
+    }
+    val op = obj.optString("op", "").trim()
+    val sourceId = obj.optString("sourceId", "").trim().ifEmpty { "default" }
+
+    when (op) {
+      "navigate" -> {
+        val url = obj.optString("url", "").trim()
+        val origins = BrowserFetchPolicy.parseOrigins(obj.optJSONArray("allowedOrigins"))
+        if (url.isEmpty() || !BrowserFetchPolicy.isUrlAllowed(url, origins, true)) {
+          deliver(
+            receiver,
+            BrowserFetchPolicy.buildResultJson(
+              ok = false,
+              url = url,
+              error = "error.sourceBrowserFetchFailed",
+            ),
+          )
+          return
+        }
+        val session = BrowserFetchSessionPool.getOrCreate(applicationContext, sourceId)
+        val wv = session.webView
+        runCatching { wv.stopLoading() }
+        session.allowedOrigins = origins
+        session.lastStatus = 0
+        session.loadError = null
+        session.userCancelled = false
+        val seqBefore = session.loadSeq
+        BrowserFetchPolicy.injectCookies(url, obj.optJSONObject("cookies"))
+        runCatching {
+          wv.resumeTimers()
+          wv.onResume()
+        }
+        wv.loadUrl(url)
+        val nativeUrl = runCatching { wv.url.orEmpty() }.getOrDefault("")
+        deliver(
+          receiver,
+          BrowserFetchPolicy.buildResultJson(
+            ok = true,
+            status = session.lastStatus,
+            url = nativeUrl,
+            loadSeq = seqBefore,
+          ),
+        )
+      }
+
+      "eval" -> {
+        val script = obj.optString("script", "")
+        val session = BrowserFetchSessionPool.get(sourceId)
+        if (session == null || script.isEmpty()) {
+          deliver(
+            receiver,
+            BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed"),
+          )
+          return
+        }
+        try {
+          session.webView.evaluateJavascript(script) { raw ->
+            if (session.destroyed) {
+              deliver(
+                receiver,
+                BrowserFetchPolicy.buildResultJson(
+                  ok = false,
+                  error = "error.sourceBrowserFetchCancelled",
+                ),
+              )
+              return@evaluateJavascript
+            }
+            val value = BrowserFetchPolicy.unwrapEvalValue(raw)
+            val nativeUrl = runCatching { session.webView.url.orEmpty() }.getOrDefault("")
+            deliver(
+              receiver,
+              BrowserFetchPolicy.buildResultJson(
+                ok = true,
+                status = session.lastStatus,
+                url = nativeUrl,
+                value = value,
+                loadSeq = session.loadSeq,
+                userCancelled = session.userCancelled,
+                error = session.loadError,
+              ),
+            )
+          }
+        } catch (_: Throwable) {
+          deliver(
+            receiver,
+            BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed"),
+          )
+        }
+      }
+
+      "setVisible" -> {
+        val visible = obj.optBoolean("visible", false)
+        if (visible) {
+          val err = if (BrowserFetchPolicy.isTvDevice(applicationContext)) {
+            "error.sourceBrowserFetchInteractiveUnsupportedTv"
+          } else {
+            "error.sourceBrowserFetchUnavailable"
+          }
+          deliver(receiver, BrowserFetchPolicy.buildResultJson(ok = false, error = err))
+          return
+        }
+        BrowserFetchSessionPool.detachAndFinishActivity(sourceId, hideToken)
+        deliver(receiver, BrowserFetchPolicy.buildResultJson(ok = true))
+      }
+
+      "cookies" -> {
+        val url = obj.optString("url", "").trim()
+        val session = BrowserFetchSessionPool.get(sourceId)
+        val allowed = if (session != null && session.allowedOrigins.isNotEmpty()) {
+          BrowserFetchPolicy.isUrlAllowed(url, session.allowedOrigins, true)
+        } else {
+          BrowserFetchPolicy.isSafeHttpsUrl(url)
+        }
+        if (url.isEmpty() || !allowed) {
+          deliver(
+            receiver,
+            BrowserFetchPolicy.buildResultJson(
+              ok = false,
+              url = url,
+              error = "error.sourceBrowserFetchFailed",
+            ),
+          )
+          return
+        }
+        val cookies = BrowserFetchPolicy.readCookiesObject(url)
+        deliver(
+          receiver,
+          BrowserFetchPolicy.buildResultJson(ok = true, url = url, cookies = cookies),
+        )
+      }
+
+      else -> {
+        deliver(
+          receiver,
+          BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed"),
+        )
+      }
+    }
+  }
+
+  private fun deliver(receiver: ResultReceiver, resultJson: String) {
+    val bytes = resultJson.toByteArray(Charsets.UTF_8)
+    if (bytes.size <= BrowserFetchPolicy.INLINE_RESULT_LIMIT_BYTES) {
+      val bundle = Bundle().apply { putString(EXTRA_RESULT_JSON, resultJson) }
+      runCatching { receiver.send(RESULT_OK, bundle) }
+      return
+    }
+    var pfd: ParcelFileDescriptor? = null
+    var tmp: File? = null
+    try {
+      tmp = File.createTempFile("bfetch-", ".json", cacheDir)
+      FileOutputStream(tmp).use { fos ->
+        fos.write(bytes)
+        fos.flush()
+      }
+      pfd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+      tmp.delete()
+      tmp = null
+      val bundle = Bundle().apply { putParcelable(EXTRA_RESULT_FD, pfd) }
+      receiver.send(RESULT_OK, bundle)
+    } catch (_: Throwable) {
+      runCatching { tmp?.delete() }
+      val fallback = Bundle().apply {
+        putString(
+          EXTRA_RESULT_JSON,
+          BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed"),
+        )
+      }
+      runCatching { receiver.send(RESULT_OK, fallback) }
+    } finally {
+      runCatching { pfd?.close() }
+    }
+  }
+
+  companion object {
+    const val MSG_OP = 1
+    const val MSG_CLEAR = 2
+    const val EXTRA_PAYLOAD = "payload"
+    const val EXTRA_RECEIVER = "receiver"
+    const val EXTRA_RESULT_JSON = "resultJson"
+    const val EXTRA_RESULT_FD = "resultFd"
+    const val EXTRA_SOURCE_ID = "sourceId"
+    const val EXTRA_TITLE = "title"
+    const val EXTRA_SHOW_TOKEN = "showToken"
+    const val EXTRA_HIDE_TOKEN = "hideToken"
+    const val RESULT_OK = 1
+  }
+}
+
 class SourceBrowserFetchActivity : AppCompatActivity() {
-  private val handler = Handler(Looper.getMainLooper())
-  private var webView: WebView? = null
-  private var receiver: ResultReceiver? = null
-  private var settled = false
-  private var pollTask: Runnable? = null
+  internal var currentSourceId: String = ""
+    private set
+  private var attachedSession: FetchSession? = null
+  private var detached = false
+  private var column: LinearLayout? = null
+  private var titleView: TextView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     BrowserFetchPolicy.ensureIsolatedDataDir()
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
 
-    val payloadJson = intent?.getStringExtra(SourceBrowserFetchService.EXTRA_PAYLOAD).orEmpty()
-    receiver = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      intent?.getParcelableExtra(SourceBrowserFetchService.EXTRA_RECEIVER, ResultReceiver::class.java)
+    val showToken = intent?.getLongExtra(SourceBrowserFetchService.EXTRA_SHOW_TOKEN, 0L) ?: 0L
+    val sourceId = intent?.getStringExtra(SourceBrowserFetchService.EXTRA_SOURCE_ID)?.trim().orEmpty()
+    val title = intent?.getStringExtra(SourceBrowserFetchService.EXTRA_TITLE)?.trim().orEmpty()
+    val session = if (BrowserFetchSessionPool.isShowTokenHidden(showToken)) {
+      null
     } else {
-      @Suppress("DEPRECATION")
-      intent?.getParcelableExtra(SourceBrowserFetchService.EXTRA_RECEIVER)
+      BrowserFetchSessionPool.get(sourceId)
     }
-
-    val obj = runCatching { JSONObject(payloadJson) }.getOrNull()
-    val url = obj?.optString("url", "")?.trim().orEmpty()
-    val title = intent?.getStringExtra(SourceBrowserFetchService.EXTRA_TITLE)?.trim()
-      ?.takeUnless { it.isEmpty() } ?: obj?.optString("title", "")?.trim().orEmpty()
-    val originsArr = obj?.optJSONArray("allowedOrigins") ?: JSONArray()
-    val origins = buildList {
-      for (i in 0 until originsArr.length()) {
-        val item = originsArr.optString(i, "").trim()
-        if (item.isNotEmpty()) add(item)
-      }
-    }
-    val waitForSelector = obj?.optString("waitForSelector", "")?.trim()?.takeIf { it.isNotEmpty() }
-
-    if (url.isEmpty() || !BrowserFetchPolicy.isUrlAllowed(url, origins, true)) {
-      finishWithResult(BrowserFetchPolicy.buildResultJson(false, 0, url, error = "error.sourceBrowserFetchFailed"))
+    if (session == null) {
+      detached = true
+      finish()
       return
     }
 
@@ -587,7 +1291,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
       isAppearanceLightNavigationBars = false
     }
 
-    val column = LinearLayout(this).apply {
+    val rootColumn = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       setBackgroundColor(Color.parseColor("#12141C"))
       layoutParams = ViewGroup.LayoutParams(
@@ -595,6 +1299,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
     }
+    column = rootColumn
 
     val topChrome = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -616,133 +1321,140 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
       ellipsize = TextUtils.TruncateAt.END
       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
+    titleView = titleTv
+
     val closeBtn = TextView(this).apply {
       text = "✕"
+      contentDescription = getString(android.R.string.cancel)
       setTextColor(Color.WHITE)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
       gravity = Gravity.CENTER
+      minWidth = dp(44)
+      minHeight = dp(44)
       setPadding(dp(12), dp(8), dp(12), dp(8))
-      setOnClickListener {
-        finishWithResult(BrowserFetchPolicy.buildResultJson(false, 0, url, error = "error.sourceBrowserFetchCancelled"))
-      }
+      setOnClickListener { detachAndFinish(markCancelled = true) }
     }
+
     topChrome.addView(titleTv)
     topChrome.addView(closeBtn)
-    column.addView(topChrome)
+    rootColumn.addView(topChrome)
+    setContentView(rootColumn)
 
-    val wv = WebView(this).apply {
-      setBackgroundColor(Color.parseColor("#12141C"))
-      layoutParams = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT,
-        0,
-        1f,
+    ViewCompat.setOnApplyWindowInsetsListener(rootColumn) { _, insets ->
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
       )
-      BrowserFetchPolicy.configureWebView(this)
-    }
-    webView = wv
-    column.addView(wv)
-    setContentView(column)
-
-    ViewCompat.setOnApplyWindowInsetsListener(column) { _, insets ->
-      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
       topChrome.setPadding(dp(12) + bars.left, bars.top + dp(8), dp(8) + bars.right, dp(8))
-      column.setPadding(0, 0, 0, bars.bottom)
+      rootColumn.setPadding(0, 0, 0, maxOf(bars.bottom, ime.bottom))
       insets
     }
 
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        finishWithResult(BrowserFetchPolicy.buildResultJson(false, 0, url, error = "error.sourceBrowserFetchCancelled"))
+        detachAndFinish(markCancelled = true)
       }
     })
 
-    var lastStatus = 0
-    val deadlineMs = System.currentTimeMillis() + 90_000L
-    val snapshotScript = BrowserFetchPolicy.buildSnapshotScript(waitForSelector)
-
-    wv.webViewClient = object : WebViewClient() {
-      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-        val target = request?.url?.toString()
-        val isMain = request?.isForMainFrame ?: true
-        return !BrowserFetchPolicy.isUrlAllowed(target, origins, isMain)
-      }
-
-      override fun onReceivedHttpError(
-        view: WebView?,
-        request: WebResourceRequest?,
-        errorResponse: WebResourceResponse?,
-      ) {
-        if (request?.isForMainFrame == true && errorResponse != null) {
-          lastStatus = errorResponse.statusCode
-        }
-      }
-    }
-
-    val poller = object : Runnable {
-      override fun run() {
-        if (settled || isFinishing || isDestroyed) return
-        if (System.currentTimeMillis() >= deadlineMs) {
-          finishWithResult(BrowserFetchPolicy.buildResultJson(false, lastStatus, url, error = "error.sourceBrowserFetchTimeout"))
-          return
-        }
-        wv.evaluateJavascript(snapshotScript) { raw ->
-          if (settled) return@evaluateJavascript
-          val snap = BrowserFetchPolicy.unwrapEvalJson(raw)
-          if (snap != null) {
-            val oversized = snap.optBoolean("oversized", false)
-            val finalUrl = snap.optString("url", "")
-            val pageTitle = snap.optString("title", "")
-            val ready = snap.optString("readyState", "")
-            val html = snap.optString("html", "")
-            val selectorFound = snap.optBoolean("selectorFound", true)
-            if (oversized) {
-              finishWithResult(BrowserFetchPolicy.buildResultJson(false, if (lastStatus > 0) lastStatus else 200, finalUrl, oversized = true))
-              return@evaluateJavascript
-            }
-            if (finalUrl.isNotEmpty() && finalUrl != "about:blank" &&
-              (ready == "complete" || ready == "interactive") &&
-              !BrowserFetchPolicy.looksLikeChallenge(lastStatus, pageTitle, html) &&
-              selectorFound
-            ) {
-              val cookies = BrowserFetchPolicy.readCookiesObject(finalUrl)
-              finishWithResult(BrowserFetchPolicy.buildResultJson(true, if (lastStatus > 0) lastStatus else 200, finalUrl, html, cookies, false))
-              return@evaluateJavascript
-            }
-          }
-          handler.postDelayed(this, 500L)
-        }
-      }
-    }
-    pollTask = poller
-    wv.loadUrl(url)
-    handler.postDelayed(poller, 800L)
+    attachSession(session)
   }
 
-  private fun finishWithResult(resultJson: String) {
-    if (settled) return
-    settled = true
-    pollTask?.let { handler.removeCallbacks(it) }
-    pollTask = null
-    receiver?.let { r ->
-      val bundle = Bundle().apply { putString(SourceBrowserFetchService.EXTRA_RESULT_JSON, resultJson) }
-      r.send(SourceBrowserFetchService.RESULT_OK, bundle)
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    val showToken = intent.getLongExtra(SourceBrowserFetchService.EXTRA_SHOW_TOKEN, 0L)
+    if (BrowserFetchSessionPool.isShowTokenHidden(showToken)) {
+      detachAndFinish(markCancelled = false)
+      return
     }
-    receiver = null
-    finish()
+    val nextSourceId = intent.getStringExtra(SourceBrowserFetchService.EXTRA_SOURCE_ID)
+      ?.trim()
+      .orEmpty()
+      .ifEmpty { "default" }
+    val nextTitle = intent.getStringExtra(SourceBrowserFetchService.EXTRA_TITLE)?.trim().orEmpty()
+    titleView?.text = nextTitle
+    if (nextSourceId != currentSourceId) {
+      val nextSession = BrowserFetchSessionPool.get(nextSourceId)
+      if (nextSession == null) {
+        detachAndFinish(markCancelled = false)
+        return
+      }
+      detachCurrentWebView(markCancelled = false)
+      detached = false
+      attachSession(nextSession)
+    }
+  }
+
+  private fun attachSession(session: FetchSession) {
+    val container = column ?: return
+    currentSourceId = session.sourceId
+    attachedSession = session
+    BrowserFetchSessionPool.attachActivity(this)
+    val wv = session.webView
+    (wv.parent as? ViewGroup)?.removeView(wv)
+    session.contextWrapper.baseContext = this
+    wv.setBackgroundColor(Color.parseColor("#12141C"))
+    wv.layoutParams = LinearLayout.LayoutParams(
+      LinearLayout.LayoutParams.MATCH_PARENT,
+      0,
+      1f,
+    )
+    container.addView(wv)
+    runCatching {
+      wv.resumeTimers()
+      wv.onResume()
+    }
+  }
+
+  private fun detachCurrentWebView(markCancelled: Boolean) {
+    val session = attachedSession
+    attachedSession = null
+    if (session != null) {
+      if (markCancelled) {
+        session.userCancelled = true
+      }
+      if (!session.destroyed) {
+        runCatching {
+          (session.webView.parent as? ViewGroup)?.removeView(session.webView)
+          session.contextWrapper.baseContext = applicationContext
+        }
+      }
+    }
+  }
+
+  internal fun detachAndFinish(markCancelled: Boolean) {
+    if (detached) return
+    detached = true
+    detachCurrentWebView(markCancelled)
+    BrowserFetchSessionPool.onActivityDetached(this)
+    if (!isFinishing && !isDestroyed) {
+      finish()
+    }
+  }
+
+  override fun onPause() {
+    super.onPause()
+    val session = attachedSession
+    if (!detached && session != null && !session.destroyed && !isFinishing) {
+      runCatching { session.webView.onPause() }
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    val session = attachedSession
+    if (!detached && session != null && !session.destroyed) {
+      runCatching {
+        session.webView.resumeTimers()
+        session.webView.onResume()
+      }
+    }
   }
 
   override fun onDestroy() {
-    if (!settled) {
-      finishWithResult(BrowserFetchPolicy.buildResultJson(false, 0, "", error = "error.sourceBrowserFetchCancelled"))
+    if (!detached) {
+      detachAndFinish(markCancelled = !isChangingConfigurations)
     }
-    webView?.let { wv ->
-      runCatching {
-        wv.stopLoading()
-        (wv.parent as? ViewGroup)?.removeView(wv)
-        wv.destroy()
-      }
-    }
-    webView = null
     super.onDestroy()
   }
 
