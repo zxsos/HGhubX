@@ -112,7 +112,20 @@ pub(crate) fn is_excluded_nic_name(raw: &str) -> bool {
         "tun",
         "tap",
         "wg",
+        "vpn",
+        "ipsec",
+        "xfrm",
+        "iwlan",
+        "epdg",
+        "p2p",
+        "clat",
+        "v4-",
+        "sit",
+        "gre",
+        "ip6tnl",
+        "vti",
         "rmnet",
+        "seth_lte",
         "pdp_ip",
         "ccmni",
         "tailscale",
@@ -145,6 +158,9 @@ pub(crate) fn is_excluded_nic_name(raw: &str) -> bool {
         "mihomo",
         "sing-box",
         "clash",
+        "vpn",
+        "rmnet",
+        "ccmni",
     ];
     EXCLUDED_CONTAINS.iter().any(|s| lower.contains(s))
 }
@@ -158,6 +174,22 @@ fn nic_priority(name: &str) -> u8 {
     } else {
         2
     }
+}
+
+fn rfc1918_priority(ip: Ipv4Addr) -> u8 {
+    match ip.octets() {
+        [192, 168, ..] => 0,
+        [10, ..] => 1,
+        _ => 2,
+    }
+}
+
+/// Rejects `/30` (`255.255.255.252`), `/31` (`255.255.255.254`), and `/32` (`255.255.255.255`)
+/// subnets: a `/30` only holds 2 host addresses (gateway + 1 client, impossible for a multi-device
+/// LAN) and `/30`–`/32` is the standard signature of Android/desktop VPN TUN interfaces
+/// (e.g. `172.17.1.1/30`, `172.19.0.1/30`, `10.0.0.2/32`).
+pub(crate) fn is_point_to_point_netmask(netmask: Ipv4Addr) -> bool {
+    u32::from(netmask) >= 0xffff_fffc
 }
 
 pub(crate) fn compute_broadcast(ip: Ipv4Addr, netmask: Ipv4Addr) -> Ipv4Addr {
@@ -273,7 +305,7 @@ fn prefix_len_to_netmask(prefix: u8) -> Ipv4Addr {
 }
 
 #[cfg(unix)]
-fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
+fn enumerate_getifaddrs_interfaces(excluded_ips: &mut HashSet<Ipv4Addr>) -> Vec<LanInterface> {
     use std::ffi::CStr;
 
     let mut out = Vec::new();
@@ -300,14 +332,6 @@ fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
         if family != libc::AF_INET {
             continue;
         }
-        // SAFETY: `ifa_name` is a NUL-terminated C string provided by the OS.
-        let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
-            .to_string_lossy()
-            .into_owned();
-        if is_excluded_nic_name(&name) {
-            continue;
-        }
-
         // SAFETY: `sa_family == AF_INET`, so `ifa_addr` points to a `sockaddr_in`.
         let sa_in = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
         let ip = Ipv4Addr::from(u32::from_be(sa_in.sin_addr.s_addr));
@@ -317,6 +341,14 @@ fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
             || is_cgnat_v4(ip)
             || is_link_local_v4(ip)
         {
+            continue;
+        }
+        // SAFETY: `ifa_name` is a NUL-terminated C string provided by the OS.
+        let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
+        if is_excluded_nic_name(&name) {
+            excluded_ips.insert(ip);
             continue;
         }
 
@@ -338,6 +370,7 @@ fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let flags = ifa.ifa_flags as i64;
         if !iface_flags_allow_lan(flags) {
+            excluded_ips.insert(ip);
             continue;
         }
 
@@ -349,6 +382,10 @@ fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
         } else {
             Ipv4Addr::new(255, 255, 255, 0)
         };
+        if is_point_to_point_netmask(netmask) {
+            excluded_ips.insert(ip);
+            continue;
+        }
         let broadcast = compute_broadcast(ip, netmask);
         out.push(LanInterface {
             name,
@@ -365,7 +402,7 @@ fn enumerate_getifaddrs_interfaces() -> Vec<LanInterface> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::unnecessary_cast)]
-fn enumerate_siocgifconf_interfaces() -> Vec<LanInterface> {
+fn enumerate_siocgifconf_interfaces(excluded_ips: &mut HashSet<Ipv4Addr>) -> Vec<LanInterface> {
     let mut out = Vec::new();
     let Some(sock) = OwnedRawFd::open_inet_dgram() else {
         return out;
@@ -404,13 +441,6 @@ fn enumerate_siocgifconf_interfaces() -> Vec<LanInterface> {
         if sa.sa_family as i32 != libc::AF_INET {
             continue;
         }
-        let raw_name = &ifr.ifr_name;
-        let name_len = raw_name.iter().position(|&c| c == 0).unwrap_or(raw_name.len());
-        let name_bytes: Vec<u8> = raw_name[..name_len].iter().map(|&c| c as u8).collect();
-        let name = String::from_utf8_lossy(&name_bytes).into_owned();
-        if name.is_empty() || is_excluded_nic_name(&name) {
-            continue;
-        }
         // SAFETY: `sa_family == AF_INET`, so `sa` holds a `sockaddr_in`.
         let sa_in = unsafe { *(&sa as *const libc::sockaddr as *const libc::sockaddr_in) };
         let ip = Ipv4Addr::from(u32::from_be(sa_in.sin_addr.s_addr));
@@ -422,12 +452,28 @@ fn enumerate_siocgifconf_interfaces() -> Vec<LanInterface> {
         {
             continue;
         }
+        let raw_name = &ifr.ifr_name;
+        let name_len = raw_name.iter().position(|&c| c == 0).unwrap_or(raw_name.len());
+        let name_bytes: Vec<u8> = raw_name[..name_len].iter().map(|&c| c as u8).collect();
+        let name = String::from_utf8_lossy(&name_bytes).into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        if is_excluded_nic_name(&name) {
+            excluded_ips.insert(ip);
+            continue;
+        }
         let flags = query_iface_flags(sock.as_raw(), &name).unwrap_or(0);
         if !iface_flags_allow_lan(flags) {
+            excluded_ips.insert(ip);
             continue;
         }
         let netmask =
             query_iface_netmask(sock.as_raw(), &name).unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
+        if is_point_to_point_netmask(netmask) {
+            excluded_ips.insert(ip);
+            continue;
+        }
         let broadcast = compute_broadcast(ip, netmask);
         out.push(LanInterface {
             name,
@@ -443,7 +489,9 @@ fn enumerate_siocgifconf_interfaces() -> Vec<LanInterface> {
 /// SELinux for `targetSdk >= 30`) so physical Wi-Fi/Ethernet addresses remain discoverable
 /// even on ROMs where both `getifaddrs()` and `SIOCGIFCONF` are restricted.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn enumerate_netlink_rtm_getaddr_interfaces() -> Vec<LanInterface> {
+fn enumerate_netlink_rtm_getaddr_interfaces(
+    excluded_ips: &mut HashSet<Ipv4Addr>,
+) -> Vec<LanInterface> {
     #[repr(C)]
     struct NlAddrReq {
         nlmsg_len: u32,
@@ -634,13 +682,19 @@ fn enumerate_netlink_rtm_getaddr_interfaces() -> Vec<LanInterface> {
                                         .into_owned()
                                 }
                             });
-                            if !is_excluded_nic_name(&name) {
+                            if is_excluded_nic_name(&name) {
+                                excluded_ips.insert(ip);
+                            } else {
                                 let flags = ioctl_sock
                                     .as_ref()
                                     .and_then(|s| query_iface_flags(s.as_raw(), &name))
                                     .unwrap_or(0);
-                                if iface_flags_allow_lan(flags) {
-                                    let netmask = prefix_len_to_netmask(ifa_prefixlen);
+                                let netmask = prefix_len_to_netmask(ifa_prefixlen);
+                                if !iface_flags_allow_lan(flags)
+                                    || is_point_to_point_netmask(netmask)
+                                {
+                                    excluded_ips.insert(ip);
+                                } else {
                                     let broadcast = compute_broadcast(ip, netmask);
                                     out.push(LanInterface {
                                         name: if name.is_empty() { "lan".into() } else { name },
@@ -668,27 +722,28 @@ fn enumerate_netlink_rtm_getaddr_interfaces() -> Vec<LanInterface> {
 }
 
 #[cfg(unix)]
-fn enumerate_native_interfaces() -> Vec<LanInterface> {
-    let list = enumerate_getifaddrs_interfaces();
+fn enumerate_native_interfaces() -> (Vec<LanInterface>, HashSet<Ipv4Addr>) {
+    let mut excluded_ips = HashSet::new();
+    let list = enumerate_getifaddrs_interfaces(&mut excluded_ips);
     if !list.is_empty() {
-        return list;
+        return (list, excluded_ips);
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let list = enumerate_siocgifconf_interfaces();
+        let list = enumerate_siocgifconf_interfaces(&mut excluded_ips);
         if !list.is_empty() {
-            return list;
+            return (list, excluded_ips);
         }
-        let list = enumerate_netlink_rtm_getaddr_interfaces();
+        let list = enumerate_netlink_rtm_getaddr_interfaces(&mut excluded_ips);
         if !list.is_empty() {
-            return list;
+            return (list, excluded_ips);
         }
     }
-    Vec::new()
+    (Vec::new(), excluded_ips)
 }
 
 #[cfg(target_os = "windows")]
-fn enumerate_native_interfaces() -> Vec<LanInterface> {
+fn enumerate_native_interfaces() -> (Vec<LanInterface>, HashSet<Ipv4Addr>) {
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
@@ -710,6 +765,7 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
     }
 
     let mut out = Vec::new();
+    let mut excluded_ips = HashSet::new();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut buf_len: u32 = 16 * 1024;
     let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
@@ -730,7 +786,7 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
             continue;
         }
         if ret != ERROR_SUCCESS {
-            return out;
+            return (out, excluded_ips);
         }
 
         let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
@@ -739,17 +795,13 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
             let adapter = unsafe { &*cur };
             cur = adapter.Next;
 
-            if adapter.OperStatus != IfOperStatusUp {
-                continue;
-            }
-            if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK || adapter.IfType == IF_TYPE_TUNNEL {
-                continue;
-            }
             let friendly = unsafe { wide_to_string(adapter.FriendlyName) };
             let desc = unsafe { wide_to_string(adapter.Description) };
-            if is_excluded_nic_name(&friendly) || is_excluded_nic_name(&desc) {
-                continue;
-            }
+            let adapter_excluded = adapter.OperStatus != IfOperStatusUp
+                || adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK
+                || adapter.IfType == IF_TYPE_TUNNEL
+                || is_excluded_nic_name(&friendly)
+                || is_excluded_nic_name(&desc);
 
             let mut ua = adapter.FirstUnicastAddress;
             while !ua.is_null() {
@@ -778,6 +830,10 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
                     (!0u32).checked_shl(32 - prefix as u32).unwrap_or(0)
                 };
                 let netmask = Ipv4Addr::from(mask_u32);
+                if adapter_excluded || is_point_to_point_netmask(netmask) {
+                    excluded_ips.insert(ip);
+                    continue;
+                }
                 let broadcast = compute_broadcast(ip, netmask);
                 out.push(LanInterface {
                     name: if friendly.is_empty() { desc.clone() } else { friendly.clone() },
@@ -789,17 +845,51 @@ fn enumerate_native_interfaces() -> Vec<LanInterface> {
         }
         break;
     }
-    out
+    (out, excluded_ips)
 }
 
 #[cfg(not(any(unix, target_os = "windows")))]
-fn enumerate_native_interfaces() -> Vec<LanInterface> {
-    Vec::new()
+fn enumerate_native_interfaces() -> (Vec<LanInterface>, HashSet<Ipv4Addr>) {
+    (Vec::new(), HashSet::new())
 }
 
-fn fallback_rfc1918_interfaces() -> Vec<LanInterface> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+fn probe_udp_local_ipv4(target: &str) -> Option<Ipv4Addr> {
+    let sock = StdUdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect(target).ok()?;
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
+fn is_same_probe_subnet(ip: Ipv4Addr, target: &str) -> bool {
+    let Ok(sock_addr) = target.parse::<SocketAddr>() else {
+        return false;
+    };
+    let IpAddr::V4(dst) = sock_addr.ip() else {
+        return false;
+    };
+    let [ia, ib, ic, _] = ip.octets();
+    let [da, db, dc, _] = dst.octets();
+    if da == 192 && db == 168 {
+        ia == da && ib == db && ic == dc
+    } else if da == 172 && (16..=31).contains(&db) {
+        ia == da && ib == db
+    } else if da == 10 {
+        ia == da
+    } else {
+        false
+    }
+}
+
+fn fallback_rfc1918_interfaces(excluded_ips: &HashSet<Ipv4Addr>) -> Vec<LanInterface> {
+    // Pure local kernel route lookup (UDP connect sends zero packets) to identify which
+    // local IP carries the default internet route (e.g. a VPN TUN IP such as 172.17.1.1).
+    let default_route_ip = probe_udp_local_ipv4("1.1.1.1:80");
+    let mut on_link = Vec::new();
+    let mut routed = Vec::new();
+    let mut seen_on_link = HashSet::new();
+    let mut seen_routed = HashSet::new();
     for target in [
         "192.168.1.1:80",
         "192.168.0.1:80",
@@ -812,31 +902,50 @@ fn fallback_rfc1918_interfaces() -> Vec<LanInterface> {
         "10.0.0.1:80",
         "172.16.0.1:80",
     ] {
-        if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
-            if sock.connect(target).is_ok() {
-                if let Ok(addr) = sock.local_addr() {
-                    if let IpAddr::V4(ip) = addr.ip() {
-                        if is_rfc1918_ipv4(ip) && seen.insert(ip) {
-                            let netmask = Ipv4Addr::new(255, 255, 255, 0);
-                            out.push(LanInterface {
-                                name: "lan".into(),
-                                ip,
-                                netmask,
-                                broadcast: compute_broadcast(ip, netmask),
-                            });
-                        }
-                    }
-                }
+        let Some(ip) = probe_udp_local_ipv4(target) else {
+            continue;
+        };
+        if !is_rfc1918_ipv4(ip)
+            || is_fake_ip_v4(ip)
+            || is_cgnat_v4(ip)
+            || is_link_local_v4(ip)
+            || excluded_ips.contains(&ip)
+        {
+            continue;
+        }
+        let netmask = Ipv4Addr::new(255, 255, 255, 0);
+        let iface = LanInterface {
+            name: "lan".into(),
+            ip,
+            netmask,
+            broadcast: compute_broadcast(ip, netmask),
+        };
+        if is_same_probe_subnet(ip, target) {
+            if seen_on_link.insert(ip) {
+                on_link.push(iface);
             }
+        } else if seen_routed.insert(ip) {
+            routed.push(iface);
         }
     }
-    out
+    if !on_link.is_empty() {
+        let non_default_on_link: Vec<LanInterface> = on_link
+            .iter()
+            .filter(|i| default_route_ip != Some(i.ip))
+            .cloned()
+            .collect();
+        if !non_default_on_link.is_empty() {
+            return non_default_on_link;
+        }
+        return on_link;
+    }
+    routed
 }
 
 pub(crate) fn enumerate_lan_interfaces() -> Vec<LanInterface> {
-    let mut list = enumerate_native_interfaces();
+    let (mut list, excluded_ips) = enumerate_native_interfaces();
     if list.is_empty() {
-        list = fallback_rfc1918_interfaces();
+        list = fallback_rfc1918_interfaces(&excluded_ips);
     }
     filter_and_sort_interfaces(list)
 }
@@ -847,11 +956,13 @@ pub(crate) fn filter_and_sort_interfaces(mut list: Vec<LanInterface>) -> Vec<Lan
             && !is_fake_ip_v4(iface.ip)
             && !is_cgnat_v4(iface.ip)
             && !is_link_local_v4(iface.ip)
+            && !is_point_to_point_netmask(iface.netmask)
             && !is_excluded_nic_name(&iface.name)
     });
     list.sort_by(|a, b| {
         nic_priority(&a.name)
             .cmp(&nic_priority(&b.name))
+            .then_with(|| rfc1918_priority(a.ip).cmp(&rfc1918_priority(b.ip)))
             .then_with(|| a.ip.cmp(&b.ip))
     });
     let mut seen = HashSet::new();
@@ -947,14 +1058,18 @@ pub(crate) async fn send_discovery_pulse(
     let _ = ios_subnet_sweep;
     let nics = enumerate_lan_interfaces();
     let mut local_net_err: Option<String> = None;
+    let mut any_sent = false;
 
     // Tier (a): Non-iOS per-NIC directed broadcast + limited broadcast.
     #[cfg(not(target_os = "ios"))]
     {
         let global_bcast = SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_UDP_PORT));
-        if let Err(e) = udp.send_to(v2_probe, global_bcast).await {
-            if local_net_err.is_none() {
-                local_net_err = classify_local_network_error(&e);
+        match udp.send_to(v2_probe, global_bcast).await {
+            Ok(_) => any_sent = true,
+            Err(e) => {
+                if local_net_err.is_none() {
+                    local_net_err = classify_local_network_error(&e);
+                }
             }
         }
         if include_v1_probe {
@@ -970,9 +1085,12 @@ pub(crate) async fn send_discovery_pulse(
                 continue;
             }
             let dst = SocketAddr::from((nic.broadcast, DISCOVERY_UDP_PORT));
-            if let Err(e) = udp.send_to(v2_probe, dst).await {
-                if local_net_err.is_none() {
-                    local_net_err = classify_local_network_error(&e);
+            match udp.send_to(v2_probe, dst).await {
+                Ok(_) => any_sent = true,
+                Err(e) => {
+                    if local_net_err.is_none() {
+                        local_net_err = classify_local_network_error(&e);
+                    }
                 }
             }
             if include_v1_probe {
@@ -986,9 +1104,12 @@ pub(crate) async fn send_discovery_pulse(
     for &ip in known_peer_ips {
         if is_rfc1918_ipv4(ip) && probed_ips.insert(ip) {
             let dst = SocketAddr::from((ip, DISCOVERY_UDP_PORT));
-            if let Err(e) = udp.send_to(v2_probe, dst).await {
-                if local_net_err.is_none() {
-                    local_net_err = classify_local_network_error(&e);
+            match udp.send_to(v2_probe, dst).await {
+                Ok(_) => any_sent = true,
+                Err(e) => {
+                    if local_net_err.is_none() {
+                        local_net_err = classify_local_network_error(&e);
+                    }
                 }
             }
             if include_v1_probe {
@@ -1012,10 +1133,13 @@ pub(crate) async fn send_discovery_pulse(
                     continue;
                 }
                 let dst = SocketAddr::from((target_ip, DISCOVERY_UDP_PORT));
-                if let Err(e) = udp.send_to(v2_probe, dst).await {
-                    if let Some(msg) = classify_local_network_error(&e) {
-                        local_net_err = Some(msg);
-                        break;
+                match udp.send_to(v2_probe, dst).await {
+                    Ok(_) => any_sent = true,
+                    Err(e) => {
+                        if let Some(msg) = classify_local_network_error(&e) {
+                            local_net_err = Some(msg);
+                            break;
+                        }
                     }
                 }
                 batch_count += 1;
@@ -1026,7 +1150,11 @@ pub(crate) async fn send_discovery_pulse(
         }
     }
 
-    local_net_err
+    if any_sent {
+        None
+    } else {
+        local_net_err
+    }
 }
 
 pub(crate) async fn send_bye_burst(udp: &TokioUdpSocket, bye_pkt: &[u8], peer_ips: &[Ipv4Addr]) {

@@ -1208,7 +1208,7 @@
     "lan.addressCopied": "Address copied",
     "lan.addressPlaceholder": "Enter address (e.g. 192.168.1.5:17656)",
     "lan.allow": "Allow",
-    "lan.apIsolationHint": "If devices on the same Wi-Fi still cannot connect, check router client isolation or use QR / manual connect.",
+    "lan.apIsolationHint": "If devices on the same Wi-Fi still cannot connect, check that any proxy/VPN bypasses LAN and router client isolation is off, or use QR / manual connect.",
     "lan.backgroundSyncHint": "When off, this device is only discoverable while this page is open. When on, paired devices can sync or hand off playback anytime.",
     "lan.backgroundSyncTitle": "Allow paired devices to connect anytime",
     "lan.browserPushHint": "You can also open this address in a browser on another device to push a source.",

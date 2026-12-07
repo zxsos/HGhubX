@@ -1208,7 +1208,7 @@
     "lan.addressCopied": "地址已复制",
     "lan.addressPlaceholder": "输入地址（如 192.168.1.5:17656）",
     "lan.allow": "允许",
-    "lan.apIsolationHint": "若同一 Wi-Fi 下仍无法连接，请检查路由器是否开启了设备隔离，或改用扫码与手动连接",
+    "lan.apIsolationHint": "若同一 Wi-Fi 下仍无法连接，请检查代理/VPN 是否绕过局域网、路由器是否开启设备隔离，或改用扫码与手动连接",
     "lan.backgroundSyncHint": "关闭时仅打开本页可被发现和连接；开启后已配对设备可直接同步或投送播放",
     "lan.backgroundSyncTitle": "允许已配对设备随时连接",
     "lan.browserPushHint": "也可使用手机或电脑浏览器打开上方地址推送视频源",

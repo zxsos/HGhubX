@@ -1208,7 +1208,7 @@
     "lan.addressCopied": "位址已複製",
     "lan.addressPlaceholder": "輸入位址（如 192.168.1.5:17656）",
     "lan.allow": "允許",
-    "lan.apIsolationHint": "若同一 Wi-Fi 下仍無法連線，請檢查路由器是否開啟了裝置隔離，或改用掃碼與手動連線",
+    "lan.apIsolationHint": "若同一 Wi-Fi 下仍無法連線，請檢查代理/VPN 是否繞過區域網路、路由器是否開啟裝置隔離，或改用掃碼與手動連線",
     "lan.backgroundSyncHint": "關閉時僅開啟本頁可被發現和連線；開啟後已配對裝置可直接同步或投送播放",
     "lan.backgroundSyncTitle": "允許已配對裝置隨時連線",
     "lan.browserPushHint": "也可使用手機或電腦瀏覽器開啟上方位址推送影片來源",
