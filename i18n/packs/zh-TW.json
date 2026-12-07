@@ -870,6 +870,7 @@
     "error.sourceCodeSizeExceeded": "影片來源指令碼超出大小上限（最大 2 MB）",
     "error.sourceCompressFailed": "壓縮分享資料失敗：{0}",
     "error.sourceEmptyCode": "影片來源指令碼 code 不可為空",
+    "error.sourceEmptyItemsList": "影片來源未回傳任何可用內容",
     "error.sourceFetchRemoteFailed": "取得遠端影片來源失敗",
     "error.sourceFieldCountExceeded": "{0} 數量超出限制（最多 {1} 個）",
     "error.sourceFieldHttpsOnly": "{0} 必須使用 https:// 位址：{1}",

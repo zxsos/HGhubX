@@ -870,6 +870,7 @@
     "error.sourceCodeSizeExceeded": "Source script exceeds size limit (max 2 MB)",
     "error.sourceCompressFailed": "Failed to compress share payload: {0}",
     "error.sourceEmptyCode": "Source script code cannot be empty",
+    "error.sourceEmptyItemsList": "Source returned no available items",
     "error.sourceFetchRemoteFailed": "Failed to fetch remote source",
     "error.sourceFieldCountExceeded": "{0} count exceeds limit (max {1})",
     "error.sourceFieldHttpsOnly": "{0} must use an https:// URL: {1}",

@@ -870,6 +870,7 @@
     "error.sourceCodeSizeExceeded": "视频源脚本超出大小上限（最大 2 MB）",
     "error.sourceCompressFailed": "压缩分享数据失败：{0}",
     "error.sourceEmptyCode": "视频源脚本 code 不能为空",
+    "error.sourceEmptyItemsList": "视频源未返回任何可用内容",
     "error.sourceFetchRemoteFailed": "拉取远程视频源失败",
     "error.sourceFieldCountExceeded": "{0} 数量超出限制（最多 {1} 个）",
     "error.sourceFieldHttpsOnly": "{0} 必须使用 https:// 地址：{1}",

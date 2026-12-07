@@ -127,7 +127,7 @@
 - 全部线路不可用时不得返回一个“可切换”的地址；`all-down` 必须保留当前线路，避免把可用会话
   切到无效或未验证地址。
 - 单源检测只传入该安装包声明的默认地址和允许的 origin，不继承当前线路、运行期镜像或登录 token。
-  `source_test` 沿用各源已有的列表方法；返回条目数组（包括有效空数组）才算通过。
+  `source_test` 沿用各源已有的列表方法；须返回条目数组，且对非 `search` 列表方法（`home`/`posts`/`hotTags`/`rank`）须至少包含 1 条条目（返回空数组时以 `error.sourceEmptyItemsList` 判为未通过，仅 `search` 允许有效空数组）。
   沙箱执行与检测内的宿主请求共用 12 秒时限。网络错误标作「本次未连通」，其他异常标作「本次检测未通过」，
   卡片与 TV 端「测试」提示同时展示经 `classifyApiError()` 归一化后的简明原因（`useSourceChecks` 同步持久化可跨语言重译的 `reasonCode` 与兼容旧版的 `reason`）；`short_probe_error()` 优先于 `timeout`/`dns`/`响应体超出上限` 判定「重定向目标不在」为「跨域跳转」及重定向超限/缺头为「不可达」（三条片源流探测 `allowed_origins = None` 允许 CDN 重定向，不触发跨域跳转）；二者都不代表永久失效或所有线路不可用。
 - 自动选线不持久化“候选信任”。只有激活源 `discoverMirrors` 返回后才更新 `TRUSTED_MIRRORS`；
