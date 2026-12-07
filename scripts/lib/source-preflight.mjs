@@ -444,6 +444,12 @@ export function validateSourcePackage(pkg) {
         fail("manifest.media.hlsUnwrap.encoding", "必须是 flag-zlib、raw 或 zlib");
       }
     }
+    if (!absent(media.coverAspect)) {
+      const aspect = string(media.coverAspect, "manifest.media.coverAspect").toLowerCase();
+      if (!["portrait", "landscape", "square", "auto"].includes(aspect)) {
+        fail("manifest.media.coverAspect", "必须是 portrait、landscape、square 或 auto");
+      }
+    }
   }
   if (!absent(manifest.catalog)) {
     const catalog = object(manifest.catalog, "manifest.catalog");

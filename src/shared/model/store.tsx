@@ -12,6 +12,7 @@ import {
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
 import { extractSourceChangedSnapshot, isSourceStateSnapshot } from "../lib/sourceEvents";
+import { setActiveCoverAspectSource } from "../ui/coverFit";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
   applyDynamicColor,
@@ -28,6 +29,7 @@ import {
   claimSystemThemeOwner,
   resolveSystemTheme,
   subscribeSystemTheme,
+  syncNativeAppTheme,
   syncNativeSystemBarTheme,
 } from "../lib/systemTheme";
 import type { User } from "../api/types";
@@ -395,6 +397,7 @@ function applyTheme(theme: Theme) {
   root.dataset.theme = theme;
   applyDynamicColor(theme);
   syncNativeSystemBarTheme(theme);
+  syncNativeAppTheme(theme);
 }
 
 let themeTransitionTimer = 0;
@@ -885,6 +888,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
       accountRef.current.setAccountFeatures(resolveAccountFeatures(nextSource));
       accountRef.current.setSilentReloginEnabled(canSilentReloginForSource(nextSource));
+      setActiveCoverAspectSource(nextSourceId, nextSource?.coverAspect ?? null);
       markSourceReady();
       setSourceState(snap);
       if (shouldBump) {
@@ -896,6 +900,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       accountRef.current.setAccountEnabled(true);
       accountRef.current.setAccountFeatures(DEFAULT_ACCOUNT_FEATURES);
       accountRef.current.setSilentReloginEnabled(true);
+      setActiveCoverAspectSource(null, null);
       markSourceReady();
       setSourceState("unsupported");
     }

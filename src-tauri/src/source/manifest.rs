@@ -183,6 +183,25 @@ pub struct SourceMediaConfig {
     pub image_decrypt: Option<ImageDecryptConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hls_unwrap: Option<HlsUnwrapConfig>,
+    /// Optional declared cover aspect hint (`"portrait"`, `"landscape"`, `"square"`, or `"auto"`).
+    /// When omitted or `"auto"`, clients infer and cache the source's cover aspect automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_aspect: Option<String>,
+}
+
+impl SourceMediaConfig {
+    pub fn normalized_cover_aspect(&self) -> Option<&'static str> {
+        let raw = self.cover_aspect.as_deref()?.trim();
+        if raw.eq_ignore_ascii_case("portrait") {
+            Some("portrait")
+        } else if raw.eq_ignore_ascii_case("landscape") {
+            Some("landscape")
+        } else if raw.eq_ignore_ascii_case("square") {
+            Some("square")
+        } else {
+            None
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1442,6 +1461,24 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     }
     if let Some(unwrap) = pkg.manifest.media.as_ref().and_then(|m| m.hls_unwrap.as_ref()) {
         parse_hls_unwrap(unwrap)?;
+    }
+    if let Some(raw_aspect) = pkg
+        .manifest
+        .media
+        .as_ref()
+        .and_then(|m| m.cover_aspect.as_deref())
+    {
+        let aspect = raw_aspect.trim();
+        if !aspect.eq_ignore_ascii_case("portrait")
+            && !aspect.eq_ignore_ascii_case("landscape")
+            && !aspect.eq_ignore_ascii_case("square")
+            && !aspect.eq_ignore_ascii_case("auto")
+        {
+            return Err(crate::i18n_err::fmt1(
+                "error.sourceManifestInvalidField",
+                "media.coverAspect",
+            ));
+        }
     }
     if let Some(cat) = pkg.manifest.catalog.as_ref() {
         if cat.sorts.len() > 16

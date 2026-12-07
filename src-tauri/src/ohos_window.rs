@@ -109,6 +109,7 @@ pub struct BfSetVisibleRequest {
     pub source_id: String,
     pub visible: bool,
     pub title: String,
+    pub dark: bool,
 }
 
 impl_bridge_napi_type!(BfSetVisibleRequest, "hghubx.window.BfSetVisibleRequest");
@@ -349,6 +350,7 @@ pub(crate) async fn bf_set_visible(
     source_id: &str,
     visible: bool,
     title: &str,
+    dark: bool,
 ) -> Result<(), String> {
     let app = ohos_app()?;
     let bridge = app
@@ -361,6 +363,7 @@ pub(crate) async fn bf_set_visible(
                 source_id: source_id.to_string(),
                 visible,
                 title: title.to_string(),
+                dark,
             },
             BridgeCallOptions::default().with_timeout_ms(15_000),
         )

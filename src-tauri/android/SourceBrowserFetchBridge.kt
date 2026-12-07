@@ -10,10 +10,12 @@ import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -45,7 +47,9 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -175,16 +179,52 @@ internal object BrowserFetchPolicy {
     return targetPort == allowedPort
   }
 
+  private fun isAllowedAboutUrl(trimmed: String): Boolean {
+    val lower = trimmed.lowercase()
+    return lower == "about:blank" ||
+      lower.startsWith("about:blank#") ||
+      lower.startsWith("about:blank?") ||
+      lower == "about:srcdoc" ||
+      lower.startsWith("about:srcdoc#") ||
+      lower.startsWith("about:srcdoc?")
+  }
+
+  private fun isChallengeSubframeUrl(uri: Uri): Boolean {
+    if (uri.port != -1 && uri.port != 443) return false
+    val lowerHost = uri.host?.lowercase()?.trimEnd('.').orEmpty()
+    if (lowerHost == "challenges.cloudflare.com" || lowerHost.endsWith(".challenges.cloudflare.com")) {
+      return true
+    }
+    if (lowerHost == "newassets.hcaptcha.com" ||
+      lowerHost == "assets.hcaptcha.com" ||
+      lowerHost == "js.hcaptcha.com" ||
+      lowerHost == "hcaptcha.com"
+    ) {
+      return true
+    }
+    val path = uri.path.orEmpty()
+    return (lowerHost == "www.google.com" ||
+      lowerHost == "www.recaptcha.net" ||
+      lowerHost == "www.gstatic.com") &&
+      (path == "/recaptcha" || path.startsWith("/recaptcha/"))
+  }
+
   fun isUrlAllowed(rawUrl: String?, origins: List<String>, isMainFrame: Boolean): Boolean {
     val trimmed = rawUrl?.trim().orEmpty()
-    if (trimmed == "about:blank") return true
+    if (isAllowedAboutUrl(trimmed)) return true
+    if (!isMainFrame && trimmed.lowercase().startsWith("blob:")) {
+      val inner = trimmed.substring(5)
+      if (inner.startsWith("null/")) return true
+      val innerUri = runCatching { Uri.parse(inner) }.getOrNull() ?: return false
+      if (!innerUri.scheme.equals("https", ignoreCase = true)) return false
+      return isUrlAllowed(inner, origins, false)
+    }
     if (hasBackslashInAuthority(trimmed)) return false
     val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
     if (!uri.scheme.equals("https", ignoreCase = true)) return false
     if (!uri.userInfo.isNullOrEmpty()) return false
     if (isBlockedHost(uri.host)) return false
-    val lowerHost = uri.host?.lowercase()?.trimEnd('.').orEmpty()
-    if (!isMainFrame && lowerHost == "challenges.cloudflare.com" && (uri.port == -1 || uri.port == 443)) {
+    if (!isMainFrame && isChallengeSubframeUrl(uri)) {
       return true
     }
     return origins.any { originMatches(uri, it) }
@@ -275,6 +315,7 @@ internal object BrowserFetchPolicy {
     value: String? = null,
     loadSeq: Long = 0L,
     userCancelled: Boolean = false,
+    hiddenOnNav: Boolean = false,
     cookies: JSONObject = JSONObject(),
     error: String? = null,
   ): String {
@@ -285,6 +326,7 @@ internal object BrowserFetchPolicy {
     obj.put("value", value ?: JSONObject.NULL)
     obj.put("loadSeq", loadSeq)
     obj.put("userCancelled", userCancelled)
+    obj.put("hiddenOnNav", hiddenOnNav)
     obj.put("cookies", cookies)
     obj.put("error", error ?: JSONObject.NULL)
     return obj.toString()
@@ -503,6 +545,7 @@ internal class BrowserFetchClient(
     if (op == "setVisible") {
       val visible = obj.optBoolean("visible", false)
       val title = obj.optString("title", "").trim()
+      val dark = obj.optBoolean("dark", true)
       if (visible) {
         val act = activityRef.get()
         if (!allowInteractive || BrowserFetchPolicy.isTvDevice(act ?: appContext)) {
@@ -533,6 +576,7 @@ internal class BrowserFetchClient(
           addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
           putExtra(SourceBrowserFetchService.EXTRA_SOURCE_ID, sourceId.ifEmpty { "default" })
           putExtra(SourceBrowserFetchService.EXTRA_TITLE, title)
+          putExtra(SourceBrowserFetchService.EXTRA_DARK, dark)
           putExtra(SourceBrowserFetchService.EXTRA_SHOW_TOKEN, token)
         }
         try {
@@ -777,6 +821,7 @@ internal class FetchSession(
   @Volatile var loadSeq: Long = 0L
   @Volatile var loadError: String? = null
   @Volatile var userCancelled: Boolean = false
+  @Volatile var autoHiddenOnNav: Boolean = false
   @Volatile var destroyed: Boolean = false
 }
 
@@ -808,6 +853,9 @@ internal object BrowserFetchSessionPool {
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         session.lastStatus = 0
         session.loadError = null
+        if (!url.isNullOrBlank() && url != "about:blank") {
+          autoHideOnNavigation(session)
+        }
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
@@ -945,6 +993,14 @@ internal object BrowserFetchSessionPool {
   fun onActivityDetached(activity: SourceBrowserFetchActivity) {
     if (activeActivity === activity) {
       activeActivity = null
+    }
+  }
+
+  fun autoHideOnNavigation(session: FetchSession) {
+    val act = activeActivity ?: return
+    if (act.currentSourceId == session.sourceId) {
+      session.autoHiddenOnNav = true
+      act.hideSilentlyOnNavigation()
     }
   }
 
@@ -1123,6 +1179,7 @@ class SourceBrowserFetchService : Service() {
         session.lastStatus = 0
         session.loadError = null
         session.userCancelled = false
+        session.autoHiddenOnNav = false
         val seqBefore = session.loadSeq
         BrowserFetchPolicy.injectCookies(url, obj.optJSONObject("cookies"))
         runCatching {
@@ -1175,6 +1232,7 @@ class SourceBrowserFetchService : Service() {
                 value = value,
                 loadSeq = session.loadSeq,
                 userCancelled = session.userCancelled,
+                hiddenOnNav = session.autoHiddenOnNav,
                 error = session.loadError,
               ),
             )
@@ -1280,6 +1338,7 @@ class SourceBrowserFetchService : Service() {
     const val EXTRA_RESULT_FD = "resultFd"
     const val EXTRA_SOURCE_ID = "sourceId"
     const val EXTRA_TITLE = "title"
+    const val EXTRA_DARK = "dark"
     const val EXTRA_SHOW_TOKEN = "showToken"
     const val EXTRA_HIDE_TOKEN = "hideToken"
     const val RESULT_OK = 1
@@ -1291,8 +1350,45 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     private set
   private var attachedSession: FetchSession? = null
   private var detached = false
-  private var column: LinearLayout? = null
+  private var darkTheme = true
+  private var backdrop: FrameLayout? = null
+  private var card: LinearLayout? = null
+  private var topChromeView: LinearLayout? = null
+  private var headerDividerView: View? = null
   private var titleView: TextView? = null
+  private var closeButtonView: TextView? = null
+  private var webSlotView: FrameLayout? = null
+  private var webVeilView: FrameLayout? = null
+  private var veilSpinnerView: ProgressBar? = null
+
+  private fun applyTheme(dark: Boolean) {
+    darkTheme = dark
+    // Match HGhubX `--ios-scrim`, `--p-bg`, `--p-on`, `--p-mut`, `--ios-edge`.
+    val scrimColor = Color.parseColor(if (dark) "#8C000000" else "#4D1C1B18")
+    val bgColor = Color.parseColor(if (dark) "#191919" else "#EEECE7")
+    val fgColor = Color.parseColor(if (dark) "#F4F1EB" else "#25241F")
+    val mutColor = Color.parseColor(if (dark) "#9E9990" else "#6E6A62")
+    val edgeColor = Color.parseColor(if (dark) "#1FFFFFFF" else "#1F3C3830")
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+      isAppearanceLightStatusBars = !dark
+      isAppearanceLightNavigationBars = !dark
+    }
+    backdrop?.setBackgroundColor(scrimColor)
+    card?.background = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(22).toFloat()
+      setColor(bgColor)
+      setStroke(dp(1), edgeColor)
+    }
+    topChromeView?.setBackgroundColor(bgColor)
+    headerDividerView?.setBackgroundColor(edgeColor)
+    titleView?.setTextColor(fgColor)
+    closeButtonView?.setTextColor(mutColor)
+    webSlotView?.setBackgroundColor(bgColor)
+    webVeilView?.setBackgroundColor(bgColor)
+    veilSpinnerView?.indeterminateTintList = ColorStateList.valueOf(mutColor)
+    attachedSession?.webView?.setBackgroundColor(bgColor)
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     BrowserFetchPolicy.ensureIsolatedDataDir()
@@ -1302,6 +1398,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     val showToken = intent?.getLongExtra(SourceBrowserFetchService.EXTRA_SHOW_TOKEN, 0L) ?: 0L
     val sourceId = intent?.getStringExtra(SourceBrowserFetchService.EXTRA_SOURCE_ID)?.trim().orEmpty()
     val title = intent?.getStringExtra(SourceBrowserFetchService.EXTRA_TITLE)?.trim().orEmpty()
+    val initialDark = intent?.getBooleanExtra(SourceBrowserFetchService.EXTRA_DARK, true) ?: true
     val session = if (BrowserFetchSessionPool.isShowTokenHidden(showToken)) {
       null
     } else {
@@ -1313,36 +1410,40 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
       return
     }
 
-    WindowCompat.getInsetsController(window, window.decorView).apply {
-      isAppearanceLightStatusBars = false
-      isAppearanceLightNavigationBars = false
-    }
+    val dm = resources.displayMetrics
+    val cardWidth = minOf((dm.widthPixels - dp(32)).coerceAtLeast(dp(300)), dp(400))
+    val cardHeight = minOf((dm.heightPixels * 0.48f).toInt().coerceAtLeast(dp(290)), dp(340))
 
-    val rootColumn = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      setBackgroundColor(Color.parseColor("#12141C"))
+    val rootBackdrop = FrameLayout(this).apply {
       layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
     }
-    column = rootColumn
+    backdrop = rootBackdrop
+
+    val cardColumn = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      clipToOutline = true
+      elevation = dp(14).toFloat()
+      layoutParams = FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER)
+    }
+    card = cardColumn
 
     val topChrome = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setBackgroundColor(Color.parseColor("#171C24"))
-      setPadding(dp(12), dp(8), dp(8), dp(8))
+      setPadding(dp(18), dp(8), dp(6), dp(8))
       layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
       )
     }
+    topChromeView = topChrome
 
     val titleTv = TextView(this).apply {
       text = title
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
       typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
@@ -1353,27 +1454,68 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     val closeBtn = TextView(this).apply {
       text = "✕"
       contentDescription = getString(android.R.string.cancel)
-      setTextColor(Color.WHITE)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
       gravity = Gravity.CENTER
       minWidth = dp(44)
       minHeight = dp(44)
-      setPadding(dp(12), dp(8), dp(12), dp(8))
+      setPadding(dp(10), dp(8), dp(10), dp(8))
       setOnClickListener { detachAndFinish(markCancelled = true) }
     }
+    closeButtonView = closeBtn
+
+    val divider = View(this).apply {
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        dp(1),
+      )
+    }
+    headerDividerView = divider
+
+    val webSlot = FrameLayout(this).apply {
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        0,
+        1f,
+      )
+    }
+    webSlotView = webSlot
+
+    val veil = FrameLayout(this).apply {
+      visibility = View.GONE
+      layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT,
+      )
+    }
+    val spinner = ProgressBar(this).apply {
+      isIndeterminate = true
+      layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+    }
+    veil.addView(spinner)
+    webSlot.addView(veil)
+    webVeilView = veil
+    veilSpinnerView = spinner
 
     topChrome.addView(titleTv)
     topChrome.addView(closeBtn)
-    rootColumn.addView(topChrome)
-    setContentView(rootColumn)
+    cardColumn.addView(topChrome)
+    cardColumn.addView(divider)
+    cardColumn.addView(webSlot)
+    rootBackdrop.addView(cardColumn)
+    setContentView(rootBackdrop)
+    applyTheme(initialDark)
 
-    ViewCompat.setOnApplyWindowInsetsListener(rootColumn) { _, insets ->
+    ViewCompat.setOnApplyWindowInsetsListener(rootBackdrop) { _, insets ->
       val bars = insets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
       )
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-      topChrome.setPadding(dp(12) + bars.left, bars.top + dp(8), dp(8) + bars.right, dp(8))
-      rootColumn.setPadding(0, 0, 0, maxOf(bars.bottom, ime.bottom))
+      rootBackdrop.setPadding(
+        bars.left + dp(16),
+        bars.top + dp(16),
+        bars.right + dp(16),
+        maxOf(bars.bottom, ime.bottom) + dp(16),
+      )
       insets
     }
 
@@ -1399,7 +1541,9 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
       .orEmpty()
       .ifEmpty { "default" }
     val nextTitle = intent.getStringExtra(SourceBrowserFetchService.EXTRA_TITLE)?.trim().orEmpty()
+    val nextDark = intent.getBooleanExtra(SourceBrowserFetchService.EXTRA_DARK, darkTheme)
     titleView?.text = nextTitle
+    applyTheme(nextDark)
     if (nextSourceId != currentSourceId) {
       val nextSession = BrowserFetchSessionPool.get(nextSourceId)
       if (nextSession == null) {
@@ -1413,24 +1557,33 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
   }
 
   private fun attachSession(session: FetchSession) {
-    val container = column ?: return
+    val slot = webSlotView ?: return
     currentSourceId = session.sourceId
     attachedSession = session
+    session.autoHiddenOnNav = false
     BrowserFetchSessionPool.attachActivity(this)
     val wv = session.webView
     (wv.parent as? ViewGroup)?.removeView(wv)
     session.contextWrapper.baseContext = this
-    wv.setBackgroundColor(Color.parseColor("#12141C"))
-    wv.layoutParams = LinearLayout.LayoutParams(
-      LinearLayout.LayoutParams.MATCH_PARENT,
-      0,
-      1f,
+    wv.setBackgroundColor(Color.parseColor(if (darkTheme) "#191919" else "#EEECE7"))
+    wv.layoutParams = FrameLayout.LayoutParams(
+      FrameLayout.LayoutParams.MATCH_PARENT,
+      FrameLayout.LayoutParams.MATCH_PARENT,
     )
-    container.addView(wv)
+    webVeilView?.visibility = View.GONE
+    slot.addView(wv, 0)
     runCatching {
       wv.resumeTimers()
       wv.onResume()
     }
+  }
+
+  internal fun hideSilentlyOnNavigation() {
+    webVeilView?.let {
+      it.visibility = View.VISIBLE
+      it.bringToFront()
+    }
+    detachAndFinish(markCancelled = false, silent = true)
   }
 
   private fun detachCurrentWebView(markCancelled: Boolean) {
@@ -1449,13 +1602,17 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     }
   }
 
-  internal fun detachAndFinish(markCancelled: Boolean) {
+  internal fun detachAndFinish(markCancelled: Boolean, silent: Boolean = false) {
     if (detached) return
     detached = true
     detachCurrentWebView(markCancelled)
     BrowserFetchSessionPool.onActivityDetached(this)
     if (!isFinishing && !isDestroyed) {
       finish()
+      if (silent) {
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, android.R.anim.fade_out)
+      }
     }
   }
 

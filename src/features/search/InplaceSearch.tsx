@@ -182,7 +182,7 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
               {kind === "post" ? (
                 <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
                   {visible.map((post) => (
-                    <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={tr("common.views", fmt(post.hot))} onOpen={() => onOpenPost?.(post)} />
+                    <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpen={() => onOpenPost?.(post)} />
                   ))}
                 </div>}</FilteredContent>
               ) : <Masonry videos={items} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => onOpenVideo?.(v, visible, result.keyword)} />}

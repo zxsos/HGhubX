@@ -139,7 +139,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
           <FilteredContent items={items} scopeKey="posts">{visible => (
           <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
             {visible.map((p) => (
-              <MediaCard key={p.id} itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
+              <MediaCard key={p.id} itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
             ))}
           </div>
           )}</FilteredContent>
