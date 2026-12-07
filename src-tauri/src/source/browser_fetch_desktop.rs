@@ -14,12 +14,19 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
-const VERIFY_WIN_WIDTH: f64 = 460.0;
-const VERIFY_WIN_HEIGHT: f64 = 360.0;
+const VERIFY_WIN_WIDTH: f64 = 420.0;
+const VERIFY_WIN_HEIGHT: f64 = 280.0;
 const VERIFY_WIN_MIN_WIDTH: f64 = 340.0;
-const VERIFY_WIN_MIN_HEIGHT: f64 = 260.0;
+const VERIFY_WIN_MIN_HEIGHT: f64 = 240.0;
+
+fn emit_verify_ui_state(app: &tauri::AppHandle, open: bool, title: &str) {
+    let _ = app.emit(
+        "hg:browser-verify-state",
+        serde_json::json!({ "open": open, "title": title }),
+    );
+}
 
 fn theme_bg_color(dark: bool) -> tauri::window::Color {
     if dark {
@@ -146,6 +153,7 @@ struct DesktopSession {
     load_seq: Arc<AtomicU64>,
     load_notify: Arc<tokio::sync::Notify>,
     interactive_active: Arc<AtomicBool>,
+    auto_hidden_on_nav: Arc<AtomicBool>,
     user_cancelled: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
     #[cfg(target_os = "windows")]
@@ -209,6 +217,33 @@ pub(crate) fn allow_webview_navigation(label: &str, url: &url::Url) -> bool {
     url_allowed_for_navigation(url, &allowed)
 }
 
+pub(crate) fn on_page_load_started(label: &str, url: &url::Url) {
+    if !is_browser_fetch_label(label) || url.as_str() == "about:blank" {
+        return;
+    }
+    let session = {
+        let guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        guard.by_label.get(label).cloned()
+    };
+    let Some(s) = session else {
+        return;
+    };
+    // Main-frame navigation committed while interactive verification is open (e.g. Cloudflare
+    // Turnstile accepted and is redirecting to the real target URL): immediately hide the window
+    // BEFORE a single pixel of the target page renders, while keeping the hidden WebView loading.
+    if s.interactive_active.swap(false, Ordering::AcqRel) {
+        s.auto_hidden_on_nav.store(true, Ordering::Release);
+        if let Some(app) = app_handle() {
+            if let Some(win) = app.get_webview_window(label) {
+                let _ = win.hide();
+                let _ = win.set_skip_taskbar(true);
+            }
+            emit_verify_ui_state(&app, false, "");
+        }
+        s.load_notify.notify_waiters();
+    }
+}
+
 pub(crate) fn on_page_load_finished(label: &str, url: &url::Url) {
     if !is_browser_fetch_label(label) || url.as_str() == "about:blank" {
         return;
@@ -244,6 +279,7 @@ pub(crate) fn on_window_close_requested(label: &str) -> bool {
                 let _ = win.hide();
                 let _ = win.set_skip_taskbar(true);
             }
+            emit_verify_ui_state(&app, false, "");
         }
         return true;
     }
@@ -265,9 +301,14 @@ pub(crate) fn on_window_destroyed(label: &str) {
         session
     };
     if let Some(s) = removed {
-        s.interactive_active.store(false, Ordering::Release);
+        let was_active = s.interactive_active.swap(false, Ordering::AcqRel);
         s.user_cancelled.store(true, Ordering::Release);
         s.cancel_notify.notify_waiters();
+        if was_active {
+            if let Some(app) = app_handle() {
+                emit_verify_ui_state(&app, false, "");
+            }
+        }
         #[cfg(target_os = "windows")]
         if let Some(dir) = s.data_dir {
             remove_dir_best_effort(dir);
@@ -284,6 +325,43 @@ pub(crate) fn session_notifiers(
     Some((Arc::clone(&s.load_notify), Arc::clone(&s.cancel_notify)))
 }
 
+pub(crate) fn focus_active_window() {
+    let Some(app) = app_handle() else {
+        return;
+    };
+    let active_label = {
+        let guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .by_label
+            .values()
+            .find(|s| s.interactive_active.load(Ordering::Acquire))
+            .map(|s| s.label.clone())
+    };
+    if let Some(label) = active_label {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
+}
+
+pub(crate) fn cancel_active_window() {
+    let active_label = {
+        let guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .by_label
+            .values()
+            .find(|s| s.interactive_active.load(Ordering::Acquire))
+            .map(|s| s.label.clone())
+    };
+    if let Some(label) = active_label {
+        let _ = on_window_close_requested(&label);
+    } else if let Some(app) = app_handle() {
+        emit_verify_ui_state(&app, false, "");
+    }
+}
+
 pub(crate) fn clear_for_source(app: &tauri::AppHandle, source_id: &str) {
     let removed = {
         let mut guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,11 +369,14 @@ pub(crate) fn clear_for_source(app: &tauri::AppHandle, source_id: &str) {
         label.and_then(|lbl| guard.by_label.remove(&lbl))
     };
     if let Some(s) = removed {
-        s.interactive_active.store(false, Ordering::Release);
+        let was_active = s.interactive_active.swap(false, Ordering::AcqRel);
         s.user_cancelled.store(true, Ordering::Release);
         s.cancel_notify.notify_waiters();
         if let Some(win) = app.get_webview_window(&s.label) {
             let _ = win.destroy();
+        }
+        if was_active {
+            emit_verify_ui_state(app, false, "");
         }
         #[cfg(target_os = "windows")]
         if let Some(dir) = s.data_dir {
@@ -310,8 +391,11 @@ pub(crate) fn clear_all(app: &tauri::AppHandle) {
         guard.by_source.clear();
         guard.by_label.drain().map(|(_, s)| s).collect()
     };
+    let mut any_active = false;
     for s in all {
-        s.interactive_active.store(false, Ordering::Release);
+        if s.interactive_active.swap(false, Ordering::AcqRel) {
+            any_active = true;
+        }
         s.user_cancelled.store(true, Ordering::Release);
         s.cancel_notify.notify_waiters();
         if let Some(win) = app.get_webview_window(&s.label) {
@@ -321,6 +405,9 @@ pub(crate) fn clear_all(app: &tauri::AppHandle) {
         if let Some(dir) = s.data_dir {
             remove_dir_best_effort(dir);
         }
+    }
+    if any_active {
+        emit_verify_ui_state(app, false, "");
     }
     #[cfg(target_os = "windows")]
     if let Ok(cache_dir) = app.path().app_cache_dir() {
@@ -375,6 +462,7 @@ fn ensure_session_window(
         load_seq: Arc::new(AtomicU64::new(0)),
         load_notify: Arc::new(tokio::sync::Notify::new()),
         interactive_active: Arc::new(AtomicBool::new(false)),
+        auto_hidden_on_nav: Arc::new(AtomicBool::new(false)),
         user_cancelled: Arc::new(AtomicBool::new(false)),
         cancel_notify: Arc::new(tokio::sync::Notify::new()),
         #[cfg(target_os = "windows")]
@@ -576,6 +664,7 @@ pub(crate) async fn navigate(
     let (session, win) = ensure_session_window(&app, source_id, allowed_origins, title)?;
     session.user_cancelled.store(false, Ordering::Release);
     session.interactive_active.store(false, Ordering::Release);
+    session.auto_hidden_on_nav.store(false, Ordering::Release);
 
     if !cookies.is_empty() {
         let valid_host = parsed_url
@@ -735,6 +824,7 @@ pub(crate) async fn eval_js(source_id: &str, script: &str) -> Result<DriverEvalR
         value,
         load_seq: session.load_seq.load(Ordering::Acquire),
         user_cancelled: session.user_cancelled.load(Ordering::Acquire),
+        hidden_on_nav: session.auto_hidden_on_nav.load(Ordering::Acquire),
         load_error: None,
     })
 }
@@ -762,8 +852,9 @@ pub(crate) async fn set_visible(
 
     if visible {
         if !title.is_empty() {
-            let _ = win.set_title(&format!("{title} — HGhubX"));
+            let _ = win.set_title(title);
         }
+        session.auto_hidden_on_nav.store(false, Ordering::Release);
         let was_active = session.interactive_active.swap(true, Ordering::AcqRel);
         apply_window_theme(&win, dark);
         if !was_active {
@@ -776,10 +867,13 @@ pub(crate) async fn set_visible(
         let _ = win.set_skip_taskbar(false);
         let _ = win.show();
         let _ = win.set_focus();
+        emit_verify_ui_state(&app, true, title);
     } else {
         session.interactive_active.store(false, Ordering::Release);
+        session.auto_hidden_on_nav.store(false, Ordering::Release);
         let _ = win.hide();
         let _ = win.set_skip_taskbar(true);
+        emit_verify_ui_state(&app, false, "");
     }
     Ok(())
 }

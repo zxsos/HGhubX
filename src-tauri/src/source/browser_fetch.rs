@@ -54,6 +54,7 @@ const SCRUB_MARKER_ATTR: &str = "data-hg-bf-scrub=\"1\"";
 
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static APP_THEME_DARK: AtomicBool = AtomicBool::new(true);
+static APP_VERIFY_TITLE: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
 static GLOBAL_CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
 static FAST_FETCH_TICKET_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -65,6 +66,33 @@ pub(crate) fn set_app_theme_dark(dark: bool) {
     APP_THEME_DARK.store(dark, Ordering::Release);
     #[cfg(all(desktop, not(target_env = "ohos")))]
     browser_fetch_desktop::apply_theme_to_open_windows(dark);
+}
+
+pub(crate) fn set_app_verify_title(title: Option<String>) {
+    let Some(raw) = title else {
+        return;
+    };
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let bounded: String = clean.chars().take(48).collect();
+    let mut guard = APP_VERIFY_TITLE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = bounded;
+}
+
+pub(crate) fn format_verify_dialog_title(source_title: &str) -> String {
+    let prefix = APP_VERIFY_TITLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let src = source_title.trim();
+    match (prefix.is_empty(), src.is_empty()) {
+        (false, false) => format!("{prefix} · {src}"),
+        (false, true) => prefix,
+        (true, false) => src.to_string(),
+        (true, true) => String::new(),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -183,6 +211,8 @@ pub(crate) struct DriverEvalResult {
     #[serde(default)]
     pub user_cancelled: bool,
     #[serde(default)]
+    pub hidden_on_nav: bool,
+    #[serde(default)]
     pub load_error: Option<String>,
 }
 
@@ -217,6 +247,8 @@ pub struct AndroidBridgeResult {
     pub load_seq: u64,
     #[serde(default)]
     pub user_cancelled: bool,
+    #[serde(default)]
+    pub hidden_on_nav: bool,
     #[serde(default)]
     pub cookies: HashMap<String, String>,
     #[serde(default)]
@@ -739,17 +771,18 @@ pub(crate) fn looks_like_challenge_page(status: u16, title: &str, html: &str) ->
     false
 }
 
-/// Harmonizes the outer challenge shell with HGhubX's active theme and gently scrolls the
-/// verification widget into the center of the compact viewport. Never modifies, hides, wraps,
-/// or simulates clicks inside cross-origin verification iframes.
+/// Harmonizes the outer challenge shell with HGhubX's active theme, isolates ONLY the
+/// verification widget (hiding site banners/domain copy/Ray ID footers without altering
+/// cross-origin iframes or closed Shadow DOM hosts), and installs an outgoing `beforeunload`
+/// solid-background veil so target HTML never flashes during redirect.
 pub(crate) fn build_challenge_presentation_script(dark: bool) -> String {
     let (scheme, bg, fg, muted) = if dark {
-        ("dark", "#191919", "#f4f1eb", "#c2bdb5")
+        ("dark", "#191919", "#f4f1eb", "#9e9990")
     } else {
-        ("light", "#eeece7", "#25241f", "#57544d")
+        ("light", "#eeece7", "#25241f", "#6e6a62")
     };
     format!(
-        r#"(function(){{try{{var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:{scheme}!important;}}html,body{{background:{bg}!important;color:{fg}!important;margin:0!important;padding:0!important;min-height:100%!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;justify-content:center!important;}}.main-content{{margin:0 auto!important;padding:16px 20px!important;max-width:420px!important;width:100%!important;box-sizing:border-box!important;color:{fg};}}.footer,.footer *,.ray-id,.text-gray-600{{color:{muted}!important;}}';var target=document.querySelector('#challenge-stage,.cf-turnstile,iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"],#challenge-form,.main-content');if(target&&typeof target.scrollIntoView==='function'){{target.scrollIntoView({{block:'center',inline:'center'}});}}try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
+        r#"(function(){{try{{var bg='{bg}',fg='{fg}',mut='{muted}',scheme='{scheme}';window.__hg_bf_bg=bg;var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:'+scheme+'!important;}}html,body{{background:'+bg+'!important;color:'+fg+'!important;margin:0!important;padding:0!important;min-height:100vh!important;width:100%!important;overflow-x:hidden!important;}}.footer,.footer *,.ray-id,.zone-name-title,.core-msg,#challenge-fact-wrapper,.diagnostic-wrapper{{display:none!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;padding:12px!important;box-sizing:border-box!important;background:transparent!important;}}.main-content{{margin:0 auto!important;padding:0!important;width:100%!important;max-width:360px!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;color:'+fg+'!important;background:transparent!important;}}.text-gray-600{{color:'+mut+'!important;}}html[data-hg-bf-isolate="1"] body>:not([data-hg-bf-keep]):not([data-hg-bf-widget]):not(script):not(style):not(link):not(#__hg_bf_veil){{display:none!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-keep]>:not([data-hg-bf-keep]):not([data-hg-bf-widget]):not(script):not(style):not(link):not(input):not(form){{display:none!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-keep]{{display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;width:100%!important;margin:0!important;padding:0!important;background:transparent!important;border:none!important;box-shadow:none!important;}}html[data-hg-bf-isolate="1"] body>[data-hg-bf-keep]{{min-height:100vh!important;padding:12px!important;box-sizing:border-box!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-widget]{{margin:0 auto!important;max-width:100%!important;}}';var findWidget=function(){{var ifr=document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"]');if(ifr){{var p=ifr.parentElement;return (p&&p!==document.body&&p!==document.documentElement)?p:ifr;}}var inp=document.querySelector('input[name="cf-turnstile-response"],input[id^="cf-chl-widget-"]');if(inp){{var cur=inp.parentElement;while(cur&&cur!==document.body&&cur!==document.documentElement&&!cur.classList.contains('main-content')&&!cur.classList.contains('main-wrapper')){{var r=cur.getBoundingClientRect();if(r.height>=40&&r.width>=120)return cur;cur=cur.parentElement;}}}}var known=document.querySelector('#challenge-stage,.cf-turnstile,.h-captcha,.g-recaptcha,[data-sitekey],#challenge-form');if(known){{var kr=known.getBoundingClientRect();if((kr.height>=40&&kr.width>=120)||known.querySelector('iframe,input[type="checkbox"],canvas'))return known;}}return null;}};var isolate=function(){{var w=findWidget();if(!w||w===document.body||w===document.documentElement)return false;var oldK=document.querySelectorAll('[data-hg-bf-keep],[data-hg-bf-widget]');for(var i=0;i<oldK.length;i++){{oldK[i].removeAttribute('data-hg-bf-keep');oldK[i].removeAttribute('data-hg-bf-widget');}}w.setAttribute('data-hg-bf-widget','1');var a=w.parentElement;while(a&&a!==document.body&&a!==document.documentElement){{a.setAttribute('data-hg-bf-keep','1');a=a.parentElement;}}document.documentElement.setAttribute('data-hg-bf-isolate','1');if(typeof w.scrollIntoView==='function'){{w.scrollIntoView({{block:'center',inline:'center'}});}}return true;}};isolate();if(!window.__hg_bf_mo&&document.body&&typeof MutationObserver==='function'){{var raf=0;var mo=new MutationObserver(function(){{if(raf)return;raf=requestAnimationFrame(function(){{raf=0;try{{isolate();}}catch(_){{}}}});}});mo.observe(document.body,{{childList:true,subtree:true}});window.__hg_bf_mo=mo;}}if(!window.__hg_bf_veil_hook){{window.__hg_bf_veil_hook=true;var showVeil=function(){{try{{var v=document.getElementById('__hg_bf_veil');if(!v){{v=document.createElement('div');v.id='__hg_bf_veil';v.style.cssText='position:fixed;inset:0;z-index:2147483647;background:'+(window.__hg_bf_bg||bg)+';pointer-events:none;';(document.body||document.documentElement).appendChild(v);}}}}catch(_){{}}}};window.addEventListener('beforeunload',showVeil);window.addEventListener('pagehide',showVeil);}}try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
         scheme = scheme,
         bg = bg,
         fg = fg,
@@ -1020,8 +1053,23 @@ pub(crate) fn allow_webview_navigation(label: &str, url: &url::Url) -> bool {
 }
 
 #[cfg(all(desktop, not(target_env = "ohos")))]
+pub(crate) fn on_page_load_started(label: &str, url: &url::Url) {
+    browser_fetch_desktop::on_page_load_started(label, url);
+}
+
+#[cfg(all(desktop, not(target_env = "ohos")))]
 pub(crate) fn on_page_load_finished(label: &str, url: &url::Url) {
     browser_fetch_desktop::on_page_load_finished(label, url);
+}
+
+pub(crate) fn focus_active_verify_window() {
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    browser_fetch_desktop::focus_active_window();
+}
+
+pub(crate) fn cancel_active_verify_window() {
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    browser_fetch_desktop::cancel_active_window();
 }
 
 pub(crate) fn on_window_close_requested(label: &str) -> bool {
@@ -1496,6 +1544,7 @@ async fn driver_eval_js(
             value: res.value,
             load_seq: res.load_seq,
             user_cancelled: res.user_cancelled,
+            hidden_on_nav: res.hidden_on_nav,
             load_error: res.error.filter(|s| !s.trim().is_empty()),
         })
     }
@@ -1969,6 +2018,15 @@ impl VisibleGuard {
             .store(false, Ordering::Release);
     }
 
+    fn mark_auto_hidden(&mut self) {
+        if self.shown {
+            self.shown = false;
+            self.session
+                .interactive_open
+                .store(false, Ordering::Release);
+        }
+    }
+
     fn disarm_scrub(&mut self) {
         self.scrub_on_exit = false;
     }
@@ -2269,6 +2327,10 @@ async fn run_full_page_warmup(
         if eval.status > 0 {
             last_status = eval.status;
         }
+        if visible_guard.shown && eval.hidden_on_nav {
+            visible_guard.mark_auto_hidden();
+            challenge_first_seen = None;
+        }
 
         if eval.user_cancelled {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
@@ -2340,14 +2402,27 @@ async fn run_full_page_warmup(
                     visible_guard.abort_cleanup().await;
                     return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
                 }
+                let dark = app_theme_dark();
+                // Pre-style & isolate the challenge widget BEFORE presenting the dialog so the
+                // first visible frame is already HGhubX-themed with zero raw-page flash.
+                let present_script = build_challenge_presentation_script(dark);
+                let _ = driver_eval_js(
+                    &req.source_id,
+                    &present_script,
+                    Duration::from_millis(1_200),
+                    &req.cancel_flag,
+                    &req.cancel_notify,
+                )
+                .await;
+                styled_load_seq = Some(eval.load_seq);
                 // Arm guard BEFORE awaiting `set_visible(true)` so mid-flight cancellation or
                 // timeout still hides any interactive UI that already began presenting.
                 visible_guard.mark_shown();
-                let dark = app_theme_dark();
+                let dialog_title = format_verify_dialog_title(&plan.clean_title);
                 if let Err(e) = driver_set_visible(
                     &req.source_id,
                     true,
-                    &plan.clean_title,
+                    &dialog_title,
                     dark,
                     Some(&req.cancel_flag),
                     Some(&req.cancel_notify),
@@ -2373,16 +2448,6 @@ async fn run_full_page_warmup(
                         }),
                     );
                 }
-                let present_script = build_challenge_presentation_script(dark);
-                let _ = driver_eval_js(
-                    &req.source_id,
-                    &present_script,
-                    Duration::from_millis(1_500),
-                    &req.cancel_flag,
-                    &req.cancel_notify,
-                )
-                .await;
-                styled_load_seq = Some(eval.load_seq);
             } else if visible_guard.shown && styled_load_seq != Some(eval.load_seq) {
                 let present_script = build_challenge_presentation_script(app_theme_dark());
                 let _ = driver_eval_js(
@@ -2396,6 +2461,12 @@ async fn run_full_page_warmup(
                 styled_load_seq = Some(eval.load_seq);
             }
             continue;
+        }
+
+        // Silently hide the verification UI as soon as the page leaves the challenge state,
+        // BEFORE waiting for stability polls or `wait_ms`, so target HTML never flashes visibly.
+        if visible_guard.shown && !matches!(eval.status, 403 | 429 | 503) {
+            visible_guard.hide_now().await;
         }
 
         // Guard against closing the verification window on mid-reload blank frames or lingering
@@ -3176,6 +3247,7 @@ mod tests {
             value: Some("<html>ok</html>".into()),
             load_seq: 1,
             user_cancelled: false,
+            hidden_on_nav: false,
             cookies: HashMap::new(),
             error: None,
         };

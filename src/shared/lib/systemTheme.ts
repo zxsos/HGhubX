@@ -16,6 +16,7 @@ let ownerCount = 0;
 let baseBarTheme: ResolvedTheme | null = null;
 let lastSyncedBarTheme: ResolvedTheme | null = null;
 let lastSyncedAppTheme: ResolvedTheme | null = null;
+let lastSyncedVerifyTitle: string | null = null;
 let lastSyncedAndroidBridge: AndroidSystemBarBridge | undefined;
 const darkSystemBarTokens = new Set<symbol>();
 const listeners = new Set<() => void>();
@@ -86,7 +87,7 @@ export function syncNativeSystemBarTheme(theme: ResolvedTheme): void {
 }
 
 /**
- * 同步应用实际深浅色主题到 Rust 宿主（不受视频全黑状态栏覆写影响），供桌面/移动端隔离验证窗匹配主题。
+ * 同步应用实际深浅色主题与安全验证窗本地化标题到 Rust 宿主（不受视频全黑状态栏覆写影响）。
  */
 export function syncNativeAppTheme(theme: ResolvedTheme): void {
   if (typeof document === "undefined") return;
@@ -96,7 +97,27 @@ export function syncNativeAppTheme(theme: ResolvedTheme): void {
   lastSyncedAppTheme = theme;
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   try {
-    void invoke("sync_app_theme", { dark: theme === "dark" }).catch(() => {});
+    void invoke("sync_app_theme", {
+      dark: theme === "dark",
+      verifyTitle: lastSyncedVerifyTitle ?? undefined,
+    }).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+/**
+ * 将当前界面语言的「安全验证」标题同步给原生验证窗与卡片顶栏。
+ */
+export function syncNativeVerifyTitle(title: string): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (root.dataset.appEdition === "tv") return;
+  const clean = title.trim();
+  if (!clean || lastSyncedVerifyTitle === clean) return;
+  lastSyncedVerifyTitle = clean;
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  const dark = resolveDocumentTheme() === "dark";
+  try {
+    void invoke("sync_app_theme", { dark, verifyTitle: clean }).catch(() => {});
   } catch { /* ignore */ }
 }
 

@@ -898,6 +898,7 @@ export class BfEvalResult {
   readonly value: string | null;
   readonly loadSeq: number;
   readonly userCancelled: boolean;
+  readonly hiddenOnNav: boolean;
   readonly loadError: string | null;
 
   constructor(
@@ -907,12 +908,14 @@ export class BfEvalResult {
     loadSeq: number,
     userCancelled: boolean,
     loadError: string | null,
+    hiddenOnNav: boolean = false,
   ) {
     this.nativeUrl = nativeUrl;
     this.status = status;
     this.value = value;
     this.loadSeq = loadSeq;
     this.userCancelled = userCancelled;
+    this.hiddenOnNav = hiddenOnNav;
     this.loadError = loadError;
   }
 }
@@ -1238,6 +1241,7 @@ class BrowserFetchDialogParams {
   bottomInsetPx: number;
   readonly controller: webview.WebviewController;
   readonly onUserClose: () => void;
+  readonly onAutoHide: () => void;
   visibleInteractive: boolean = false;
   darkTheme: boolean = true;
   controllerAttached: boolean = false;
@@ -1247,6 +1251,7 @@ class BrowserFetchDialogParams {
   loadSeq: number = 0;
   loadError: string = '';
   userCancelled: boolean = false;
+  autoHiddenOnNav: boolean = false;
   onStateChange: ((visible: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null = null;
 
   constructor(
@@ -1256,6 +1261,7 @@ class BrowserFetchDialogParams {
     bottomInsetPx: number,
     controller: webview.WebviewController,
     onUserClose: () => void,
+    onAutoHide: () => void,
   ) {
     this.barTitle = barTitle;
     this.allowedOrigins = allowedOrigins;
@@ -1263,6 +1269,7 @@ class BrowserFetchDialogParams {
     this.bottomInsetPx = bottomInsetPx;
     this.controller = controller;
     this.onUserClose = onUserClose;
+    this.onAutoHide = onAutoHide;
   }
 
   notifyUiState(): void {
@@ -1282,6 +1289,7 @@ struct BrowserFetchDialogView {
     0,
     0,
     new webview.WebviewController(),
+    (): void => {},
     (): void => {},
   );
   @State interactiveShown: boolean = false;
@@ -1321,16 +1329,16 @@ struct BrowserFetchDialogView {
         if (this.interactiveShown) {
           Row() {
             Text(this.barTitle)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
               .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-              .padding({ left: 16, right: 8 })
+              .padding({ left: 18, right: 8 })
             Button('✕')
               .fontSize(15)
-              .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
+              .fontColor(this.darkTheme ? '#FF9E9990' : '#FF6E6A62')
               .backgroundColor(Color.Transparent)
               .width(44)
               .height(44)
@@ -1339,9 +1347,13 @@ struct BrowserFetchDialogView {
               })
           }
           .width('100%')
-          .height(46)
+          .height(50)
           .alignItems(VerticalAlign.Center)
-          .backgroundColor(this.darkTheme ? '#FF242424' : '#FFF7F6F1')
+          .backgroundColor(this.darkTheme ? '#FF191919' : '#FFEEECE7')
+          .border({
+            width: { bottom: 1 },
+            color: this.darkTheme ? '#1FFFFFFF' : '#1F3C3830',
+          })
           .padding({ left: 4, right: 4 })
         }
 
@@ -1381,9 +1393,16 @@ struct BrowserFetchDialogView {
             const isMain: boolean = event.data.isMainFrame();
             return !bfUrlAllowed(reqUrl, this.params.allowedOrigins, isMain);
           })
-          .onPageBegin((): void => {
+          .onPageBegin((event): void => {
             this.params.lastStatus = 0;
             this.params.loadError = '';
+            const navUrl: string = event && event.url ? event.url : '';
+            if (this.params.visibleInteractive && navUrl !== 'about:blank') {
+              this.params.autoHiddenOnNav = true;
+              this.params.visibleInteractive = false;
+              this.params.notifyUiState();
+              this.params.onAutoHide();
+            }
           })
           .onHttpErrorReceive((event): void => {
             if (event && event.request.isMainFrame()) {
@@ -1426,13 +1445,13 @@ struct BrowserFetchDialogView {
           })
       }
       .width(this.interactiveShown ? '92%' : 390)
-      .height(this.interactiveShown ? '60%' : 720)
+      .height(this.interactiveShown ? '48%' : 720)
       .constraintSize({
-        maxWidth: this.interactiveShown ? 460 : 390,
-        minHeight: this.interactiveShown ? 340 : 0,
-        maxHeight: this.interactiveShown ? 460 : 720,
+        maxWidth: this.interactiveShown ? 400 : 390,
+        minHeight: this.interactiveShown ? 290 : 0,
+        maxHeight: this.interactiveShown ? 340 : 720,
       })
-      .borderRadius(this.interactiveShown ? 20 : 0)
+      .borderRadius(this.interactiveShown ? 22 : 0)
       .clip(this.interactiveShown)
       .border({
         width: this.interactiveShown ? 1 : 0,
@@ -1515,6 +1534,14 @@ function handleUserClose(sourceId: string): void {
   session.params.userCancelled = true;
   session.params.visibleInteractive = false;
   session.params.notifyUiState();
+  updateDialogOverlay(session, false);
+}
+
+function handleAutoHide(sourceId: string): void {
+  const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
+  if (session === undefined) {
+    return;
+  }
   updateDialogOverlay(session, false);
 }
 
@@ -1606,6 +1633,7 @@ export async function bfNavigate(
     p.topInsetPx = insets.topPx;
     p.bottomInsetPx = insets.bottomPx;
     p.userCancelled = false;
+    p.autoHiddenOnNav = false;
     p.lastStatus = 0;
     p.loadError = '';
     p.notifyUiState();
@@ -1641,6 +1669,9 @@ export async function bfNavigate(
     controller,
     (): void => {
       handleUserClose(sourceId);
+    },
+    (): void => {
+      handleAutoHide(sourceId);
     },
   );
   params.pendingUrl = payload.url;
@@ -1738,7 +1769,15 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
   const nativeUrl: string = safeGetUrl(params);
   const errStr: string | null = params.loadError.length > 0 ? params.loadError : null;
   return JSON.stringify(
-    new BfEvalResult(nativeUrl, params.lastStatus, evalValue, params.loadSeq, params.userCancelled, errStr),
+    new BfEvalResult(
+      nativeUrl,
+      params.lastStatus,
+      evalValue,
+      params.loadSeq,
+      params.userCancelled,
+      errStr,
+      params.autoHiddenOnNav,
+    ),
   );
 }
 
@@ -1767,6 +1806,7 @@ export async function bfSetVisible(
     session.params.topInsetPx = insets.topPx;
     session.params.bottomInsetPx = insets.bottomPx;
     session.params.userCancelled = false;
+    session.params.autoHiddenOnNav = false;
     session.params.darkTheme = dark;
     if (title.length > 0) {
       session.params.barTitle = title;

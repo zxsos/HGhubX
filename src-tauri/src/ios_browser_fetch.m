@@ -212,11 +212,15 @@ static UIViewController *hg_bf_top_presenter(void) {
 @property (nonatomic, strong) WKWebView *hostedWebView;
 @property (nonatomic, copy) void (^onUserClose)(void);
 @property (nonatomic, strong) UIView *topBarView;
+@property (nonatomic, strong) UIView *headerDivider;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIView *contentSlot;
+@property (nonatomic, strong) UIView *webVeilView;
+@property (nonatomic, strong) UIActivityIndicatorView *veilSpinner;
 - (void)updateBarTitle:(NSString *)title;
 - (void)applyThemeDark:(BOOL)dark;
+- (void)showTransitionVeil;
 @end
 
 @implementation HGBrowserFetchModalController
@@ -243,26 +247,40 @@ static UIViewController *hg_bf_top_presenter(void) {
     UIColor *bg = dark
         ? [UIColor colorWithRed:(25.0 / 255.0) green:(25.0 / 255.0) blue:(25.0 / 255.0) alpha:1.0]
         : [UIColor colorWithRed:(238.0 / 255.0) green:(236.0 / 255.0) blue:(231.0 / 255.0) alpha:1.0];
-    UIColor *headerBg = dark
-        ? [UIColor colorWithRed:(36.0 / 255.0) green:(36.0 / 255.0) blue:(36.0 / 255.0) alpha:1.0]
-        : [UIColor colorWithRed:(247.0 / 255.0) green:(246.0 / 255.0) blue:(241.0 / 255.0) alpha:1.0];
     UIColor *fg = dark
         ? [UIColor colorWithRed:(244.0 / 255.0) green:(241.0 / 255.0) blue:(235.0 / 255.0) alpha:1.0]
         : [UIColor colorWithRed:(37.0 / 255.0) green:(36.0 / 255.0) blue:(31.0 / 255.0) alpha:1.0];
+    UIColor *mut = dark
+        ? [UIColor colorWithRed:(158.0 / 255.0) green:(153.0 / 255.0) blue:(144.0 / 255.0) alpha:1.0]
+        : [UIColor colorWithRed:(110.0 / 255.0) green:(106.0 / 255.0) blue:(98.0 / 255.0) alpha:1.0];
+    UIColor *edge = dark
+        ? [UIColor colorWithWhite:1.0 alpha:0.12]
+        : [UIColor colorWithRed:(60.0 / 255.0) green:(56.0 / 255.0) blue:(48.0 / 255.0) alpha:0.12];
     if (@available(iOS 13.0, *)) {
         self.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
     }
     if (self.isViewLoaded) {
         self.view.backgroundColor = bg;
-        self.topBarView.backgroundColor = headerBg;
+        self.topBarView.backgroundColor = bg;
+        self.headerDivider.backgroundColor = edge;
         self.titleLabel.textColor = fg;
-        [self.closeButton setTitleColor:fg forState:UIControlStateNormal];
+        [self.closeButton setTitleColor:mut forState:UIControlStateNormal];
         self.contentSlot.backgroundColor = bg;
+        self.webVeilView.backgroundColor = bg;
+        self.veilSpinner.color = mut;
         if (self.hostedWebView != nil) {
             self.hostedWebView.backgroundColor = bg;
             self.hostedWebView.scrollView.backgroundColor = bg;
         }
         [self setNeedsStatusBarAppearanceUpdate];
+    }
+}
+
+- (void)showTransitionVeil {
+    if (self.webVeilView != nil) {
+        self.webVeilView.hidden = NO;
+        [self.contentSlot bringSubviewToFront:self.webVeilView];
+        [self.veilSpinner startAnimating];
     }
 }
 
@@ -274,10 +292,15 @@ static UIViewController *hg_bf_top_presenter(void) {
     [self.view addSubview:topBar];
     self.topBarView = topBar;
 
+    UIView *divider = [[UIView alloc] init];
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    [topBar addSubview:divider];
+    self.headerDivider = divider;
+
     UILabel *titleLabel = [[UILabel alloc] init];
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     titleLabel.text = self.barTitle ?: @"";
-    titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
+    titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
     titleLabel.textAlignment = NSTextAlignmentCenter;
     titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [topBar addSubview:titleLabel];
@@ -295,6 +318,19 @@ static UIViewController *hg_bf_top_presenter(void) {
     self.contentSlot.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.contentSlot];
 
+    UIView *veil = [[UIView alloc] init];
+    veil.translatesAutoresizingMaskIntoConstraints = NO;
+    veil.hidden = YES;
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] init];
+    if (@available(iOS 13.0, *)) {
+        spinner.activityIndicatorViewStyle = UIActivityIndicatorViewStyleMedium;
+    }
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [veil addSubview:spinner];
+    [self.contentSlot addSubview:veil];
+    self.webVeilView = veil;
+    self.veilSpinner = spinner;
+
     [self applyThemeDark:self.darkTheme];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
@@ -302,10 +338,15 @@ static UIViewController *hg_bf_top_presenter(void) {
         [topBar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [topBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [topBar.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:48.0],
+        [topBar.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:52.0],
+
+        [divider.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor],
+        [divider.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor],
+        [divider.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor],
+        [divider.heightAnchor constraintEqualToConstant:0.5],
 
         [closeBtn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12.0],
-        [closeBtn.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor constant:-6.0],
+        [closeBtn.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor constant:-8.0],
         [closeBtn.widthAnchor constraintEqualToConstant:36.0],
         [closeBtn.heightAnchor constraintEqualToConstant:36.0],
 
@@ -317,6 +358,13 @@ static UIViewController *hg_bf_top_presenter(void) {
         [self.contentSlot.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.contentSlot.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.contentSlot.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+
+        [veil.topAnchor constraintEqualToAnchor:self.contentSlot.topAnchor],
+        [veil.leadingAnchor constraintEqualToAnchor:self.contentSlot.leadingAnchor],
+        [veil.trailingAnchor constraintEqualToAnchor:self.contentSlot.trailingAnchor],
+        [veil.bottomAnchor constraintEqualToAnchor:self.contentSlot.bottomAnchor],
+        [spinner.centerXAnchor constraintEqualToAnchor:veil.centerXAnchor],
+        [spinner.centerYAnchor constraintEqualToAnchor:veil.centerYAnchor],
     ]];
 
     if (self.hostedWebView != nil) {
@@ -324,7 +372,7 @@ static UIViewController *hg_bf_top_presenter(void) {
         self.hostedWebView.translatesAutoresizingMaskIntoConstraints = NO;
         self.hostedWebView.alpha = 1.0;
         self.hostedWebView.userInteractionEnabled = YES;
-        [self.contentSlot addSubview:self.hostedWebView];
+        [self.contentSlot insertSubview:self.hostedWebView belowSubview:veil];
         [NSLayoutConstraint activateConstraints:@[
             [self.hostedWebView.topAnchor constraintEqualToAnchor:self.contentSlot.topAnchor],
             [self.hostedWebView.leadingAnchor constraintEqualToAnchor:self.contentSlot.leadingAnchor],
@@ -394,6 +442,7 @@ static void hg_bf_dismiss_modal_vc(
 @property (nonatomic, assign) uint64_t generation;
 @property (nonatomic, assign) uint64_t presentGen;
 @property (nonatomic, assign) BOOL userCancelled;
+@property (nonatomic, assign) BOOL autoHiddenOnNav;
 @property (nonatomic, copy) NSString *loadError;
 @property (nonatomic, assign) BOOL modalShown;
 @property (nonatomic, assign) BOOL pendingPresent;
@@ -598,7 +647,24 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
     modal.darkTheme = self.darkTheme;
     modal.hostedWebView = self.webView;
     modal.modalPresentationStyle = UIModalPresentationPageSheet;
-    if (@available(iOS 15.0, *)) {
+    if (@available(iOS 16.0, *)) {
+        UISheetPresentationController *sheet = modal.sheetPresentationController;
+        if (sheet != nil) {
+            UISheetPresentationControllerDetent *compact =
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"hgVerifyCompact"
+                                      resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> ctx) {
+                return MIN(340.0, ctx.maximumDetentValue * 0.56);
+            }];
+            sheet.detents = @[
+                compact,
+                [UISheetPresentationControllerDetent largeDetent],
+            ];
+            sheet.prefersGrabberVisible = YES;
+            sheet.preferredCornerRadius = 24.0;
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = NO;
+        }
+    } else if (@available(iOS 15.0, *)) {
         UISheetPresentationController *sheet = modal.sheetPresentationController;
         if (sheet != nil) {
             sheet.detents = @[
@@ -668,6 +734,7 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
     }
 
     self.userCancelled = NO;
+    self.autoHiddenOnNav = NO;
     self.presentGen += 1;
     uint64_t myGen = self.presentGen;
     self.pendingPresent = YES;
@@ -710,6 +777,7 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
     self.generation += 1;
     uint64_t gen = self.generation;
     self.userCancelled = NO;
+    self.autoHiddenOnNav = NO;
     self.lastStatus = 0;
     self.loadError = nil;
     self.allowedOrigins = origins;
@@ -824,6 +892,7 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
             @"value": val,
             @"loadSeq": @(strongSelf.loadSeq),
             @"userCancelled": @(strongSelf.userCancelled),
+            @"hiddenOnNav": @(strongSelf.autoHiddenOnNav),
         }];
         if (strongSelf.loadError != nil) {
             dict[@"loadError"] = strongSelf.loadError;
@@ -938,10 +1007,15 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 
 - (void)webView:(WKWebView *)webView
 didStartProvisionalNavigation:(WKNavigation *)navigation {
-    (void)webView;
     (void)navigation;
     self.lastStatus = 0;
     self.loadError = nil;
+    NSString *urlStr = webView.URL.absoluteString ?: @"";
+    if (self.modalShown && ![urlStr isEqualToString:@"about:blank"]) {
+        self.autoHiddenOnNav = YES;
+        [self.modalVC showTransitionVeil];
+        [self dismissModalReattach:YES animated:YES completion:nil];
+    }
 }
 
 - (void)webView:(WKWebView *)webView

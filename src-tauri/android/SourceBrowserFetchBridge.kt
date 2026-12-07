@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -48,6 +49,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -313,6 +315,7 @@ internal object BrowserFetchPolicy {
     value: String? = null,
     loadSeq: Long = 0L,
     userCancelled: Boolean = false,
+    hiddenOnNav: Boolean = false,
     cookies: JSONObject = JSONObject(),
     error: String? = null,
   ): String {
@@ -323,6 +326,7 @@ internal object BrowserFetchPolicy {
     obj.put("value", value ?: JSONObject.NULL)
     obj.put("loadSeq", loadSeq)
     obj.put("userCancelled", userCancelled)
+    obj.put("hiddenOnNav", hiddenOnNav)
     obj.put("cookies", cookies)
     obj.put("error", error ?: JSONObject.NULL)
     return obj.toString()
@@ -817,6 +821,7 @@ internal class FetchSession(
   @Volatile var loadSeq: Long = 0L
   @Volatile var loadError: String? = null
   @Volatile var userCancelled: Boolean = false
+  @Volatile var autoHiddenOnNav: Boolean = false
   @Volatile var destroyed: Boolean = false
 }
 
@@ -848,6 +853,9 @@ internal object BrowserFetchSessionPool {
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         session.lastStatus = 0
         session.loadError = null
+        if (!url.isNullOrBlank() && url != "about:blank") {
+          autoHideOnNavigation(session)
+        }
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
@@ -985,6 +993,14 @@ internal object BrowserFetchSessionPool {
   fun onActivityDetached(activity: SourceBrowserFetchActivity) {
     if (activeActivity === activity) {
       activeActivity = null
+    }
+  }
+
+  fun autoHideOnNavigation(session: FetchSession) {
+    val act = activeActivity ?: return
+    if (act.currentSourceId == session.sourceId) {
+      session.autoHiddenOnNav = true
+      act.hideSilentlyOnNavigation()
     }
   }
 
@@ -1163,6 +1179,7 @@ class SourceBrowserFetchService : Service() {
         session.lastStatus = 0
         session.loadError = null
         session.userCancelled = false
+        session.autoHiddenOnNav = false
         val seqBefore = session.loadSeq
         BrowserFetchPolicy.injectCookies(url, obj.optJSONObject("cookies"))
         runCatching {
@@ -1215,6 +1232,7 @@ class SourceBrowserFetchService : Service() {
                 value = value,
                 loadSeq = session.loadSeq,
                 userCancelled = session.userCancelled,
+                hiddenOnNav = session.autoHiddenOnNav,
                 error = session.loadError,
               ),
             )
@@ -1336,30 +1354,39 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
   private var backdrop: FrameLayout? = null
   private var card: LinearLayout? = null
   private var topChromeView: LinearLayout? = null
+  private var headerDividerView: View? = null
   private var titleView: TextView? = null
   private var closeButtonView: TextView? = null
+  private var webSlotView: FrameLayout? = null
+  private var webVeilView: FrameLayout? = null
+  private var veilSpinnerView: ProgressBar? = null
 
   private fun applyTheme(dark: Boolean) {
     darkTheme = dark
-    val canvasColor = Color.parseColor(if (dark) "#121212" else "#E8E6E0")
+    // Match HGhubX `--ios-scrim`, `--p-bg`, `--p-on`, `--p-mut`, `--ios-edge`.
+    val scrimColor = Color.parseColor(if (dark) "#8C000000" else "#4D1C1B18")
     val bgColor = Color.parseColor(if (dark) "#191919" else "#EEECE7")
-    val headerColor = Color.parseColor(if (dark) "#242424" else "#F7F6F1")
     val fgColor = Color.parseColor(if (dark) "#F4F1EB" else "#25241F")
-    val edgeColor = Color.parseColor(if (dark) "#24FFFFFF" else "#243C3830")
+    val mutColor = Color.parseColor(if (dark) "#9E9990" else "#6E6A62")
+    val edgeColor = Color.parseColor(if (dark) "#1FFFFFFF" else "#1F3C3830")
     WindowCompat.getInsetsController(window, window.decorView).apply {
       isAppearanceLightStatusBars = !dark
       isAppearanceLightNavigationBars = !dark
     }
-    backdrop?.setBackgroundColor(canvasColor)
+    backdrop?.setBackgroundColor(scrimColor)
     card?.background = GradientDrawable().apply {
       shape = GradientDrawable.RECTANGLE
-      cornerRadius = dp(20).toFloat()
+      cornerRadius = dp(22).toFloat()
       setColor(bgColor)
       setStroke(dp(1), edgeColor)
     }
-    topChromeView?.setBackgroundColor(headerColor)
+    topChromeView?.setBackgroundColor(bgColor)
+    headerDividerView?.setBackgroundColor(edgeColor)
     titleView?.setTextColor(fgColor)
-    closeButtonView?.setTextColor(fgColor)
+    closeButtonView?.setTextColor(mutColor)
+    webSlotView?.setBackgroundColor(bgColor)
+    webVeilView?.setBackgroundColor(bgColor)
+    veilSpinnerView?.indeterminateTintList = ColorStateList.valueOf(mutColor)
     attachedSession?.webView?.setBackgroundColor(bgColor)
   }
 
@@ -1384,8 +1411,8 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     }
 
     val dm = resources.displayMetrics
-    val cardWidth = minOf((dm.widthPixels - dp(32)).coerceAtLeast(dp(300)), dp(460))
-    val cardHeight = minOf((dm.heightPixels * 0.62f).toInt().coerceAtLeast(dp(320)), dp(440))
+    val cardWidth = minOf((dm.widthPixels - dp(32)).coerceAtLeast(dp(300)), dp(400))
+    val cardHeight = minOf((dm.heightPixels * 0.48f).toInt().coerceAtLeast(dp(290)), dp(340))
 
     val rootBackdrop = FrameLayout(this).apply {
       layoutParams = ViewGroup.LayoutParams(
@@ -1398,7 +1425,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     val cardColumn = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       clipToOutline = true
-      elevation = dp(12).toFloat()
+      elevation = dp(14).toFloat()
       layoutParams = FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER)
     }
     card = cardColumn
@@ -1406,7 +1433,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     val topChrome = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(dp(16), dp(6), dp(6), dp(6))
+      setPadding(dp(18), dp(8), dp(6), dp(8))
       layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1416,7 +1443,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
 
     val titleTv = TextView(this).apply {
       text = title
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
       typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
@@ -1431,14 +1458,49 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
       gravity = Gravity.CENTER
       minWidth = dp(44)
       minHeight = dp(44)
-      setPadding(dp(12), dp(8), dp(12), dp(8))
+      setPadding(dp(10), dp(8), dp(10), dp(8))
       setOnClickListener { detachAndFinish(markCancelled = true) }
     }
     closeButtonView = closeBtn
 
+    val divider = View(this).apply {
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        dp(1),
+      )
+    }
+    headerDividerView = divider
+
+    val webSlot = FrameLayout(this).apply {
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        0,
+        1f,
+      )
+    }
+    webSlotView = webSlot
+
+    val veil = FrameLayout(this).apply {
+      visibility = View.GONE
+      layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT,
+      )
+    }
+    val spinner = ProgressBar(this).apply {
+      isIndeterminate = true
+      layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+    }
+    veil.addView(spinner)
+    webSlot.addView(veil)
+    webVeilView = veil
+    veilSpinnerView = spinner
+
     topChrome.addView(titleTv)
     topChrome.addView(closeBtn)
     cardColumn.addView(topChrome)
+    cardColumn.addView(divider)
+    cardColumn.addView(webSlot)
     rootBackdrop.addView(cardColumn)
     setContentView(rootBackdrop)
     applyTheme(initialDark)
@@ -1495,24 +1557,33 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
   }
 
   private fun attachSession(session: FetchSession) {
-    val container = card ?: return
+    val slot = webSlotView ?: return
     currentSourceId = session.sourceId
     attachedSession = session
+    session.autoHiddenOnNav = false
     BrowserFetchSessionPool.attachActivity(this)
     val wv = session.webView
     (wv.parent as? ViewGroup)?.removeView(wv)
     session.contextWrapper.baseContext = this
     wv.setBackgroundColor(Color.parseColor(if (darkTheme) "#191919" else "#EEECE7"))
-    wv.layoutParams = LinearLayout.LayoutParams(
-      LinearLayout.LayoutParams.MATCH_PARENT,
-      0,
-      1f,
+    wv.layoutParams = FrameLayout.LayoutParams(
+      FrameLayout.LayoutParams.MATCH_PARENT,
+      FrameLayout.LayoutParams.MATCH_PARENT,
     )
-    container.addView(wv)
+    webVeilView?.visibility = View.GONE
+    slot.addView(wv, 0)
     runCatching {
       wv.resumeTimers()
       wv.onResume()
     }
+  }
+
+  internal fun hideSilentlyOnNavigation() {
+    webVeilView?.let {
+      it.visibility = View.VISIBLE
+      it.bringToFront()
+    }
+    detachAndFinish(markCancelled = false, silent = true)
   }
 
   private fun detachCurrentWebView(markCancelled: Boolean) {
@@ -1531,13 +1602,17 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     }
   }
 
-  internal fun detachAndFinish(markCancelled: Boolean) {
+  internal fun detachAndFinish(markCancelled: Boolean, silent: Boolean = false) {
     if (detached) return
     detached = true
     detachCurrentWebView(markCancelled)
     BrowserFetchSessionPool.onActivityDetached(this)
     if (!isFinishing && !isDestroyed) {
       finish()
+      if (silent) {
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, android.R.anim.fade_out)
+      }
     }
   }
 

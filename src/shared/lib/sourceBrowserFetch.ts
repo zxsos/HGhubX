@@ -90,6 +90,7 @@ function makeFailedResult(error: string): BrowserFetchBridgeResult {
     url: "",
     loadSeq: 0,
     userCancelled: false,
+    hiddenOnNav: false,
     cookies: {},
     error,
   };
@@ -107,6 +108,7 @@ function parseBridgeResult(resultJson: string): BrowserFetchBridgeResult {
       url: typeof raw.url === "string" ? raw.url : "",
       loadSeq: clampLoadSeq(raw.loadSeq),
       userCancelled: raw.userCancelled === true,
+      hiddenOnNav: raw.hiddenOnNav === true,
       cookies: sanitizeCookies(raw.cookies),
     };
     if (typeof raw.value === "string") {
