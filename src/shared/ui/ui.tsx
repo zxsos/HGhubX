@@ -165,7 +165,22 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
 }
 
 /* ——— 图片（骨架 + 渐显，自动走本地解密协议；竖版壳可选按原图比例缩放 + 低开销渐变底衬） ——— */
+const shimmerIntersecting = new Map<HTMLElement, boolean>();
 let shimmerObserver: IntersectionObserver | null | undefined;
+let shimmerVisibilityAttached = false;
+
+function syncShimmerElement(el: HTMLElement, intersecting: boolean) {
+  const hidden = typeof document !== "undefined" && document.hidden;
+  if (intersecting && !hidden) el.removeAttribute("data-shimmer");
+  else el.setAttribute("data-shimmer", "paused");
+}
+
+function syncAllShimmers() {
+  for (const [el, intersecting] of shimmerIntersecting) {
+    syncShimmerElement(el, intersecting);
+  }
+}
+
 function getShimmerObserver(): IntersectionObserver | null {
   if (shimmerObserver !== undefined) return shimmerObserver;
   if (typeof IntersectionObserver === "undefined") {
@@ -175,23 +190,27 @@ function getShimmerObserver(): IntersectionObserver | null {
   shimmerObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       const el = entry.target as HTMLElement;
-      if (entry.isIntersecting) el.removeAttribute("data-shimmer");
-      else el.setAttribute("data-shimmer", "paused");
+      shimmerIntersecting.set(el, entry.isIntersecting);
+      syncShimmerElement(el, entry.isIntersecting);
     }
-  }, { rootMargin: "120px 0px" });
+  });
+  if (!shimmerVisibilityAttached && typeof document !== "undefined") {
+    shimmerVisibilityAttached = true;
+    document.addEventListener("visibilitychange", syncAllShimmers);
+  }
   return shimmerObserver;
 }
 
-export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, onError }: {
-  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; adaptive?: boolean; onError?: () => void;
+export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, shimmer = true, onError }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; adaptive?: boolean; shimmer?: boolean; onError?: () => void;
 }) {
   const urls = coverCandidates(src, fallbacks, raw);
   // 每个候选列表独立持有状态，避免换图后的 effect 把缓存命中的 onLoad 重置掉。
-  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} adaptive={adaptive} onError={onError} />;
+  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} adaptive={adaptive} shimmer={shimmer} onError={onError} />;
 }
 
-function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, onError }: {
-  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; onError?: () => void;
+function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, shimmer, onError }: {
+  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; shimmer: boolean; onError?: () => void;
 }) {
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState(false);
@@ -207,6 +226,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
      代理入口只读 `u`，多余查询参数会被忽略，用它做重试的缓存戳。 */
   const retryUrl = !url || raw || attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}r=${attempt}`;
   const isWide = adaptive && !err && Boolean(url) && (wideByUrl[url] ?? getCachedWideCover(url) ?? false);
+  const wantShimmer = shimmer && Boolean(url) && !ok && !err;
   const syncLoaded = (img: HTMLImageElement) => {
     if (adaptive && url && img.naturalWidth > 0 && img.naturalHeight > 0) {
       const wide = recordCoverDimensions(url, img.naturalWidth, img.naturalHeight);
@@ -220,17 +240,23 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
     if (img && img.complete && img.naturalWidth > 0) syncLoaded(img);
   }, [retryUrl, adaptive]);
   useLayoutEffect(() => {
-    if (eager || ok || err) return;
+    if (!wantShimmer) return;
     const el = shimmerRef.current;
+    if (!el) return;
     const observer = getShimmerObserver();
-    if (!el || !observer) return;
+    if (!observer) {
+      syncShimmerElement(el, eager);
+      return;
+    }
     el.setAttribute("data-shimmer", "paused");
+    shimmerIntersecting.set(el, false);
     observer.observe(el);
     return () => {
+      shimmerIntersecting.delete(el);
       observer.unobserve(el);
       el.removeAttribute("data-shimmer");
     };
-  }, [eager, ok, err]);
+  }, [wantShimmer, eager]);
   const handleError = () => {
     if (!isLast) { setIndex(index + 1); setAttempt(0); return; }
     if (attempt < maxRetries) { setAttempt(attempt + 1); return; }
@@ -241,7 +267,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
   };
   return (
     <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame" data-cover-fit={isWide ? "contain" : "cover"}>
-      {!ok && !err && <div ref={shimmerRef} className="absolute inset-0 shimmer" />}
+      {wantShimmer && <div ref={shimmerRef} className="absolute inset-0 shimmer" />}
       {loadingIndicator && !ok && <div className="absolute inset-0 grid place-items-center"><Loader label={tr("shared.loadingCover")} /></div>}
       {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || tr("shared.coverUnavailable")}>HG</div>}
       {url && <Image ref={imgRef} src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"} fetchPriority={fetchPriority}

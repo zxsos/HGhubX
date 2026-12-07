@@ -32,6 +32,7 @@ function MobileTagHint() {
 
 type Props = {
   isActive: boolean;
+  pageActive?: boolean;
   isDesktop: boolean;
   fs: boolean;
   clean: boolean;
@@ -98,7 +99,7 @@ type Props = {
 };
 
 export default function FeedItemChrome({
-  isActive, isDesktop, fs, clean, controlsLocked, idle, rotated, mode, kind, title, index, effectiveLength, bottomInset,
+  isActive, pageActive = true, isDesktop, fs, clean, controlsLocked, idle, rotated, mode, kind, title, index, effectiveLength, bottomInset,
   curEp, duration, meta, post, desktopScrubbing = false,
   landscapeVideo, capsuleOn, zoom, setZoom,
   liked, collected, likePending, collectPending, heartBurst, likeCount, collectCount,
@@ -130,6 +131,8 @@ export default function FeedItemChrome({
     (swipeEnabled && capabilities.detail.episodes && !isHidden("swipeEpisode")) || !isHidden("fullscreen");
   const legacyPct = barPct ?? (scrub ? scrub.pct / 100 : null);
   const scrubbing = isActive && (isScrubbing ?? legacyPct !== null);
+  const effectiveActive = isActive && pageActive;
+  const progressActive = effectiveActive && (!idle || scrubbing);
 
   return (
     <>
@@ -372,14 +375,14 @@ export default function FeedItemChrome({
                   boxShadow: scrubbing ? "0 2px 10px rgba(0,0,0,.48)" : "0 1px 4px rgba(0,0,0,.45)",
                   transition: "height .16s cubic-bezier(.2,0,0,1), background-color .16s ease, box-shadow .16s ease",
                 }}>
-                <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} className="h-full rounded-full"
+                <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} active={progressActive} className="h-full rounded-full"
                   style={{
                     background: scrubbing ? "var(--dyn-video-accent, #fff)" : "var(--dyn-video-accent-soft, rgba(255,255,255,.72))",
                     boxShadow: scrubbing ? "0 0 10px var(--dyn-video-accent-glow, rgba(255,255,255,.55))" : "none",
-                    transition: scrubbing ? "none" : "transform .25s linear, background-color .16s ease",
+                    transition: scrubbing ? "none" : "background-color .16s ease",
                   }} />
               </div>
-              <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} position
+              <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} active={progressActive} position
                 className="absolute top-1/2 rounded-full pointer-events-none"
                 style={{
                   width: scrubbing ? 14 : 7,
@@ -434,9 +437,9 @@ export default function FeedItemChrome({
           </Button>
         </div>
       )}
-      {isActive && !playbackDisabled && waiting && !err && !paused && (
+      {effectiveActive && !playbackDisabled && waiting && !err && !paused && (
         <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-          <BufferingIndicator />
+          <BufferingIndicator active={effectiveActive} />
         </div>
       )}
       {isActive && err && (

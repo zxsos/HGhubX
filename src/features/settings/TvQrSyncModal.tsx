@@ -167,6 +167,7 @@ export default function TvQrSyncModal({
   const [discovering, setDiscovering] = useState(false);
 
   const [cameraState, setCameraState] = useState<"starting" | "ready" | "error">("starting");
+  const [pageVisible, setPageVisible] = useState(() => typeof document === "undefined" || !document.hidden);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState("");
   const [codeTarget, setCodeTarget] = useState<{ name: string; ip: string; port: number } | null>(null);
@@ -482,9 +483,17 @@ export default function TvQrSyncModal({
     }
   };
 
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const syncVisibility = () => setPageVisible(!document.hidden);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, [open]);
+
   // Camera viewfinder loop when in full-screen "scan" mode and idle
   useEffect(() => {
-    if (!open || view !== "scan" || manualOpen || codeTarget || status !== "idle") {
+    if (!open || view !== "scan" || manualOpen || codeTarget || status !== "idle" || !pageVisible) {
       stopCamera();
       return;
     }
@@ -545,7 +554,7 @@ export default function TvQrSyncModal({
 
         const intervalMs = hasNativeBarcodeDetector() ? 180 : 260;
         const tick = async () => {
-          if (!alive) return;
+          if (!alive || document.hidden) return;
           if (!decodingRef.current && videoRef.current) {
             decodingRef.current = true;
             try {
@@ -560,7 +569,7 @@ export default function TvQrSyncModal({
               decodingRef.current = false;
             }
           }
-          if (alive) timer = window.setTimeout(() => void tick(), intervalMs);
+          if (alive && !document.hidden) timer = window.setTimeout(() => void tick(), intervalMs);
         };
         timer = window.setTimeout(() => void tick(), 200);
       } catch {
@@ -574,7 +583,7 @@ export default function TvQrSyncModal({
       window.clearTimeout(timer);
       stopCamera();
     };
-  }, [open, view, manualOpen, codeTarget, status, selectedCameraId, handleDecodedRaw, stopCamera]);
+  }, [open, view, manualOpen, codeTarget, status, pageVisible, selectedCameraId, handleDecodedRaw, stopCamera]);
 
   const cycleRearCamera = () => {
     if (rearCameraIds.length < 2) return;

@@ -1108,13 +1108,13 @@ html.theme-light :is(.plat-android,.plat-harmony) .ios-mobile-nav:not([data-over
   background:linear-gradient(180deg,rgb(255 254 252 / .96) 0%,rgb(246 244 239 / .94) 100%);
   box-shadow:0 8px 20px rgb(36 32 26 / .10),inset 0 1px 0 #fff;
 }
-:is(.plat-android,.plat-harmony) .ios-mobile-nav[data-over-video=true] .hg-glass,
-:is(.plat-android,.plat-harmony) .ios-mobile-nav .hg-glass[data-dragging=true],
+:is(.plat-android,.plat-harmony,.plat-ios) .ios-mobile-nav[data-over-video=true] .hg-glass,
+:is(.plat-android,.plat-harmony,.plat-ios) .ios-mobile-nav .hg-glass[data-dragging=true],
 html.theme-transitioning .ios-mobile-nav .hg-glass {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
 }
-:is(.plat-android,.plat-harmony) .ios-mobile-nav[data-over-video=true] .hg-glass {
+:is(.plat-android,.plat-harmony,.plat-ios) .ios-mobile-nav[data-over-video=true] .hg-glass {
   background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
 }
 :is(.plat-android,.plat-harmony,.plat-linux) .ios-toast-host>div,

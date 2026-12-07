@@ -136,6 +136,10 @@ export function tracePlayback(event: string, data: Data = {}) {
 export async function flushPlaybackLog() {
   clearTimeout(timer); timer = undefined;
   const entries = queue; queue = [];
+  if (!entries.length) {
+    try { await writing; } catch { /* handled by original writer */ }
+    return;
+  }
   writing = writing.catch(() => {}).then(async () => {
     for (let i = 0; i < entries.length; i += 128) await playbackLogApi.write(entries.slice(i, i + 128));
   });
@@ -389,6 +393,7 @@ export function usePlayerDiagnostics(
   };
   const pending = useRef<{ id: number; target: number; start: number; seeks: number; seeked: boolean } | null>(null);
   const seekSeq = useRef(0);
+  const syncHeartbeatRef = useRef<(() => void) | null>(null);
   const requestSeek = (target: number, source: string) => {
     if (!playbackLogEnabled()) return;
     const previous = pending.current;
@@ -399,6 +404,7 @@ export function usePlayerDiagnostics(
       trace("seek.noop", { seek: seekSeq.current });
       pending.current = null;
     }
+    syncHeartbeatRef.current?.();
   };
 
   useEffect(() => {
@@ -424,9 +430,13 @@ export function usePlayerDiagnostics(
       if (!p || !p.seeked) return;
       emit(method === "paused_ready" ? "seek.ready" : "seek.resumed", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start), method, frame_time: frameTime == null ? null : round(frameTime) });
       pending.current = null;
+      syncHeartbeat();
     };
     const onEvent = (e: Event) => {
       if (e.type === "loadstart" || e.type === "emptied") resetVideoFrames();
+      if (e.type === "play" || e.type === "playing" || e.type === "pause" || e.type === "ended" || e.type === "emptied" || e.type === "seeking" || e.type === "seeked") {
+        syncHeartbeat();
+      }
       if (!playbackLogEnabled()) return;
       const p = pending.current;
       if (e.type === "seeking" && p) p.seeks++;
@@ -446,15 +456,6 @@ export function usePlayerDiagnostics(
     };
     const events = ["loadstart", "loadedmetadata", "loadeddata", "play", "pause", "playing", "waiting", "stalled", "seeking", "seeked", "ended", "error", "emptied", "abort", "ratechange", "volumechange", "canplay"];
     events.forEach(event => v.addEventListener(event, onEvent));
-    const stateChange = () => {
-      if (playbackLogEnabled()) {
-        emit("player.snapshot");
-        startHeartbeat();
-      } else {
-        pending.current = null;
-        stopHeartbeat();
-      }
-    };
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     const stopHeartbeat = () => {
       if (heartbeat !== null) {
@@ -463,16 +464,20 @@ export function usePlayerDiagnostics(
       }
       resetVideoFrames();
     };
+    const canHeartbeat = () =>
+      playbackLogEnabled() && current.current.active && !document.hidden && !v.paused && !v.ended;
+    const shouldRunHeartbeatTimer = () =>
+      playbackLogEnabled() && current.current.active && !document.hidden && ((!v.paused && !v.ended) || pending.current !== null);
     const startHeartbeat = () => {
-      if (heartbeat !== null) return;
+      if (heartbeat !== null || !shouldRunHeartbeatTimer()) return;
       heartbeat = setInterval(() => {
-        const logging = playbackLogEnabled();
-        const sample = sampleVideoFrames && logging && current.current.active && !document.hidden && !v.paused && !v.ended;
-        if (!sample) resetVideoFrames();
-        if (!logging) {
+        if (!shouldRunHeartbeatTimer()) {
           stopHeartbeat();
           return;
         }
+        const playingVisible = canHeartbeat();
+        const sample = sampleVideoFrames && playingVisible;
+        if (!sample) resetVideoFrames();
         if (sample && sampledFrame == null) {
           // Keep only one pending sample even if video frames stop arriving.
           sampledFrame = v.requestVideoFrameCallback?.((at, metadata) => {
@@ -485,6 +490,7 @@ export function usePlayerDiagnostics(
           timeoutReported = p.id;
           emit("seek.timeout", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start) });
         }
+        if (!playingVisible) return;
         const now = performance.now();
         if (now - lastHeartbeat < 5000) return;
         lastHeartbeat = now;
@@ -501,17 +507,41 @@ export function usePlayerDiagnostics(
         } : undefined);
       }, 1000);
     };
+    const syncHeartbeat = () => {
+      if (shouldRunHeartbeatTimer()) startHeartbeat();
+      else stopHeartbeat();
+    };
+    syncHeartbeatRef.current = syncHeartbeat;
+    const onVisibilityChange = () => {
+      syncHeartbeat();
+      if (document.hidden && queue.length > 0) void flushPlaybackLog();
+    };
+    const stateChange = () => {
+      if (playbackLogEnabled()) {
+        emit("player.snapshot");
+        syncHeartbeat();
+      } else {
+        pending.current = null;
+        stopHeartbeat();
+      }
+    };
     const unsubscribe = subscribe(stateChange);
-    if (playbackLogEnabled()) startHeartbeat();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    syncHeartbeat();
     emit("player.mount");
     return () => {
+      syncHeartbeatRef.current = null;
       emit("player.unmount");
       events.forEach(event => v.removeEventListener(event, onEvent));
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       stopHeartbeat(); unsubscribe();
       if (frame != null) v.cancelVideoFrameCallback?.(frame);
     };
   }, [sampleVideoFrames]);
-  useEffect(() => { trace("player.context"); }, [context.active, context.view, context.video_id, context.episode, context.resource]);
+  useEffect(() => {
+    syncHeartbeatRef.current?.();
+    trace("player.context");
+  }, [context.active, context.view, context.video_id, context.episode, context.resource]);
   return { trace, requestSeek };
 }
 

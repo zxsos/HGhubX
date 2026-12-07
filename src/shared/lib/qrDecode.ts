@@ -194,7 +194,7 @@ export async function decodeQrFromVideo(
     try {
       const hits = await detector.detect(video);
       const val = hits.find((h) => h.rawValue)?.rawValue?.trim();
-      if (val) return val;
+      return val || null;
     } catch {
       detectorInstance = false;
     }

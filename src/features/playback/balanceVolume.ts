@@ -22,7 +22,7 @@ type Chain = {
   agc: GainNode;
   limiter: DynamicsCompressorNode;
   inputAnalyser: AnalyserNode;
-  outputAnalyser: AnalyserNode;
+  outputAnalyser: AnalyserNode | null;
   dry: GainNode;
   wet: GainNode;
   inputBuffer: Float32Array<ArrayBuffer>;
@@ -126,6 +126,22 @@ function canSampleElementAudio(video: HTMLVideoElement): "ready" | "empty" | "op
   }
 }
 
+function isAudiblyPlaying(video: HTMLVideoElement): boolean {
+  return video.isConnected && !video.paused && !video.ended && !video.muted && video.volume > 0;
+}
+
+function hasBalanceProbe(): boolean {
+  return typeof window !== "undefined" && "__balanceProbe" in window;
+}
+
+function createOutputAnalyser(ctx: AudioContext, limiter: DynamicsCompressorNode): AnalyserNode {
+  const outputAnalyser = ctx.createAnalyser();
+  outputAnalyser.fftSize = 2048;
+  outputAnalyser.smoothingTimeConstant = 0;
+  limiter.connect(outputAnalyser);
+  return outputAnalyser;
+}
+
 function anyAttachedVideoPlaying(): boolean {
   for (let i = attachedRefs.length - 1; i >= 0; i -= 1) {
     const el = attachedRefs[i].deref();
@@ -133,7 +149,7 @@ function anyAttachedVideoPlaying(): boolean {
       attachedRefs.splice(i, 1);
       continue;
     }
-    if (el.isConnected && !el.paused && !el.ended) return true;
+    if (isAudiblyPlaying(el)) return true;
   }
   return false;
 }
@@ -282,12 +298,16 @@ function enableChain(chain: Chain) {
   connectWetBranch(chain);
   resetAnalysis(chain);
   deferAnalysis(chain);
-  if (!chain.video.paused) startTimer(chain);
-  else scheduleContextIdleCheck(chain.ctx);
   ramp(chain.dry.gain, 0, chain.ctx);
   ramp(chain.wet.gain, 1, chain.ctx);
   setState(chain.video, "on");
-  void chain.ctx.resume().catch(() => {});
+  if (isAudiblyPlaying(chain.video)) {
+    startTimer(chain);
+    void chain.ctx.resume().catch(() => {});
+  } else {
+    stopTimer(chain);
+    scheduleContextIdleCheck(chain.ctx);
+  }
 }
 
 function disableChain(chain: Chain) {
@@ -403,9 +423,7 @@ function attach(video: HTMLVideoElement, ctx: AudioContext) {
     limiter.attack.value = 0;
     limiter.release.value = 0.15;
 
-    const outputAnalyser = ctx.createAnalyser();
-    outputAnalyser.fftSize = 2048;
-    outputAnalyser.smoothingTimeConstant = 0;
+    const outputAnalyser = hasBalanceProbe() ? createOutputAnalyser(ctx, limiter) : null;
 
     const dry = ctx.createGain();
     dry.gain.value = 1;
@@ -416,12 +434,16 @@ function attach(video: HTMLVideoElement, ctx: AudioContext) {
     dry.connect(ctx.destination);
     source.connect(agc);
     agc.connect(limiter);
-    limiter.connect(outputAnalyser);
-    outputAnalyser.connect(wet);
+    limiter.connect(wet);
     wet.connect(ctx.destination);
 
     const onPlay = () => {
       if (chain.disposed) return;
+      if (!isAudiblyPlaying(video)) {
+        stopTimer(chain);
+        scheduleContextIdleCheck(ctx);
+        return;
+      }
       if (suspendTimer) {
         window.clearTimeout(suspendTimer);
         suspendTimer = 0;
@@ -433,7 +455,21 @@ function attach(video: HTMLVideoElement, ctx: AudioContext) {
       stopTimer(chain);
       scheduleContextIdleCheck(ctx);
     };
-    const onVolumeChange = () => deferAnalysis(chain);
+    const onVolumeChange = () => {
+      deferAnalysis(chain);
+      if (chain.disposed) return;
+      if (!isAudiblyPlaying(video)) {
+        stopTimer(chain);
+        scheduleContextIdleCheck(ctx);
+        return;
+      }
+      if (suspendTimer) {
+        window.clearTimeout(suspendTimer);
+        suspendTimer = 0;
+      }
+      void ctx.resume().catch(() => {});
+      if (chain.enabled) startTimer(chain);
+    };
     const onLoadStart = () => {
       resetAnalysis(chain, true);
       deferAnalysis(chain);
@@ -483,6 +519,7 @@ function destroyChain(video: HTMLVideoElement) {
   for (const node of [
     chain.source, chain.dry, chain.inputAnalyser, chain.agc, chain.limiter, chain.outputAnalyser, chain.wet,
   ]) {
+    if (!node) continue;
     try { node.disconnect(); } catch { /* ignore */ }
   }
   scheduleContextIdleCheck(chain.ctx);
@@ -559,6 +596,9 @@ export function getBalanceVolumeMetrics(video: HTMLVideoElement | null): Balance
   let outputDb = chain.outputDb;
   let outputPeakDb = chain.outputPeakDb;
   if (chain.enabled && chain.wetConnected && chain.ctx.state === "running" && !chain.video.paused) {
+    if (!chain.outputAnalyser) {
+      chain.outputAnalyser = createOutputAnalyser(chain.ctx, chain.limiter);
+    }
     if (!chain.outputBuffer) chain.outputBuffer = new Float32Array(chain.outputAnalyser.fftSize);
     const output = levelsFromBuffer(chain.outputAnalyser, chain.outputBuffer);
     outputDb = output.rmsDb;

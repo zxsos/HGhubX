@@ -19,7 +19,8 @@ use tauri::Manager;
 // 文件分享/导出通道按文件保留最新尾部保护上限（兼容大上限与无上限模式，防止异常大文件撑爆内存）。
 const MAX_FULL_PLAYBACK_FILE: usize = 32 * 1024 * 1024;
 const MAX_FULL_DEBUG: usize = 8 * 1024 * 1024;
-const RECORD_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+const FLUSH_BUFFER_BYTES: usize = 8 * 1024;
+const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static LOG: Lazy<Mutex<Journal>> = Lazy::new(|| Mutex::new(Journal::default()));
@@ -34,7 +35,8 @@ struct Journal {
     writer: Option<BufWriter<File>>,
     writer_path: Option<PathBuf>,
     writer_bytes: u64,
-    last_flush: Instant,
+    buffered_bytes: usize,
+    last_flush: Option<Instant>,
 }
 
 impl Default for Journal {
@@ -49,9 +51,46 @@ impl Default for Journal {
             writer: None,
             writer_path: None,
             writer_bytes: 0,
-            last_flush: Instant::now(),
+            buffered_bytes: 0,
+            last_flush: None,
         }
     }
+}
+
+fn is_urgent_event(event: &str) -> bool {
+    matches!(
+        event,
+        "diagnostics.toggle" | "process.start" | "security.origin_denied"
+    ) || event.contains("error")
+        || event.contains("fail")
+        || event.contains("timeout")
+        || event.contains("panic")
+        || event.contains("abort")
+        || event.contains("denied")
+}
+
+struct SizeLimitWriter {
+    len: usize,
+    max: usize,
+}
+
+impl Write for SizeLimitWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.len = self.len.saturating_add(buf.len());
+        if self.len > self.max {
+            return Err(std::io::Error::other("limit"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_exceeds_limit(value: &Value, max: usize) -> bool {
+    let mut counter = SizeLimitWriter { len: 0, max };
+    serde_json::to_writer(&mut counter, value).is_err()
 }
 
 #[derive(Serialize)]
@@ -275,7 +314,16 @@ impl Journal {
         if let Some(writer) = self.writer.as_mut() {
             let _ = writer.flush();
         }
-        self.last_flush = Instant::now();
+        self.buffered_bytes = 0;
+        self.last_flush = Some(Instant::now());
+    }
+
+    fn should_flush(&self, event: &str) -> bool {
+        if self.buffered_bytes >= FLUSH_BUFFER_BYTES || is_urgent_event(event) {
+            return true;
+        }
+        self.last_flush
+            .is_some_and(|last| last.elapsed() >= FLUSH_INTERVAL)
     }
 
     fn close_writer(&mut self) {
@@ -283,6 +331,8 @@ impl Journal {
         self.writer = None;
         self.writer_path = None;
         self.writer_bytes = 0;
+        self.buffered_bytes = 0;
+        self.last_flush = None;
     }
 
     fn ensure_writer(&mut self, path: &Path) -> Result<&mut BufWriter<File>, String> {
@@ -297,6 +347,8 @@ impl Journal {
             self.writer = Some(BufWriter::with_capacity(16 * 1024, file));
             self.writer_path = Some(path.to_path_buf());
             self.writer_bytes = len;
+            self.buffered_bytes = 0;
+            self.last_flush = Some(Instant::now());
         }
         self.writer
             .as_mut()
@@ -332,7 +384,7 @@ impl Journal {
     }
 
     fn append(&mut self, event: &str, data: Value, limit: Option<u64>) -> Result<(), String> {
-        self.append_inner(event, data, limit, true)
+        self.append_inner(event, data, limit, false)
     }
 
     fn append_buffered(
@@ -341,8 +393,7 @@ impl Journal {
         data: Value,
         limit: Option<u64>,
     ) -> Result<(), String> {
-        let flush_now = self.last_flush.elapsed() >= RECORD_FLUSH_INTERVAL;
-        self.append_inner(event, data, limit, flush_now)
+        self.append_inner(event, data, limit, false)
     }
 
     fn append_inner(
@@ -374,19 +425,31 @@ impl Journal {
                 }
             }
         }
+        let next_buffered = self.buffered_bytes.saturating_add(line.len());
+        let need_flush = flush_now
+            || next_buffered >= FLUSH_BUFFER_BYTES
+            || is_urgent_event(event)
+            || self
+                .last_flush
+                .is_some_and(|last| last.elapsed() >= FLUSH_INTERVAL);
         {
             let writer = self.ensure_writer(&path)?;
             writer
                 .write_all(line.as_bytes())
                 .map_err(|_| "error.logWriteFailed".to_string())?;
-            if flush_now {
+            if need_flush {
                 writer
                     .flush()
                     .map_err(|_| "error.logWriteFailed".to_string())?;
-                self.last_flush = Instant::now();
             }
         }
         self.writer_bytes = self.writer_bytes.saturating_add(line_len);
+        if need_flush {
+            self.buffered_bytes = 0;
+            self.last_flush = Some(Instant::now());
+        } else {
+            self.buffered_bytes = next_buffered;
+        }
         Ok(())
     }
 
@@ -593,14 +656,16 @@ pub async fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
                     .event
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                || entry.data.to_string().len() > 8192
+                || json_exceeds_limit(&entry.data, 8192)
             {
                 log.flush_writer();
                 return Err("error.logEntryInvalid".into());
             }
             log.append_inner(&format!("web.{}", entry.event), entry.data, limit, false)?;
         }
-        log.flush_writer();
+        if log.buffered_bytes > 0 && log.should_flush("") {
+            log.flush_writer();
+        }
         Ok(())
     })
     .await
@@ -1204,6 +1269,7 @@ mod tests {
         for _ in 0..5 {
             log.append("test", json!({"count": 1}), Some(400)).unwrap();
         }
+        log.flush_writer();
         assert!(dir.join("playback.previous.log").exists());
         for name in ["playback.log", "playback.previous.log"] {
             let text = fs::read_to_string(dir.join(name)).unwrap();

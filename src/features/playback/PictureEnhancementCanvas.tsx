@@ -93,7 +93,7 @@ function frameCompletion(gl: GL, gl2: WebGL2RenderingContext | null) {
 }
 
 function createRenderer(canvas: HTMLCanvasElement) {
-  const options = { alpha: false, antialias: false, depth: false, stencil: false };
+  const options: WebGLContextAttributes = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "low-power" };
   const gl2 = canvas.getContext("webgl2", options) as WebGL2RenderingContext | null;
   const gl = gl2 ?? (canvas.getContext("webgl", options) as WebGLRenderingContext | null);
   if (!gl) return null;
@@ -700,7 +700,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, sess
         }
         if (!frameMs) rawAt = rawFrame = rawMediaTime = 0;
         previousMediaTime = -1;
-        if (isNativePipActive() && canvas.style.display !== "none") {
+        if (canvas.style.display !== "none") {
           canvas.style.display = "none";
         }
         stopTimers();

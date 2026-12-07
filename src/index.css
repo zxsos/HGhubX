@@ -579,21 +579,26 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .win-main.is-theater-main { margin-left: 12px; }
 
 /* —— 播放器面板：圆角 + 嵌入感 —— */
-/* 说明：WebView2 里 overflow:hidden 裁视频层不做抗锯齿，必须用 clip-path + 独立合成层 */
 .player-surface {
   border-radius: 12px;
   background: #15181d;
-  isolation: isolate;
   overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.055);
+}
+/* 说明：仅 Windows WebView2 里 overflow:hidden 裁视频层不做抗锯齿，限定 .plat-windows 使用
+   clip-path + 独立合成层，避免在 Linux / macOS 阻止视频直出或触发每帧全视口圆角离屏蒙版合成。 */
+.plat-windows .player-surface {
+  isolation: isolate;
   clip-path: inset(0 round 12px);
   transform: translateZ(0);
   will-change: clip-path;
+  box-shadow: none;
 }
-.player-surface video {
+.plat-windows .player-surface video {
   border-radius: 12px;
   transform: translateZ(0);
 }
-.player-surface::after {
+.plat-windows .player-surface::after {
   content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 30;
   border-radius: 12px;
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.055);
@@ -602,20 +607,30 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-root { background: #15181d; }
 .player-surface:fullscreen,
 .player-surface:-webkit-full-screen,
-html[data-desktop-fs="true"] .player-surface {
+.plat-windows .player-surface:fullscreen,
+.plat-windows .player-surface:-webkit-full-screen,
+html[data-desktop-fs="true"] .player-surface,
+html[data-desktop-fs="true"] .plat-windows .player-surface {
   border-radius: 0;
   clip-path: none;
   transform: none;
   will-change: auto;
   isolation: auto;
+  box-shadow: none;
   background: #000;
 }
 .player-surface:fullscreen video,
 .player-surface:-webkit-full-screen video,
-html[data-desktop-fs="true"] .player-surface video { border-radius: 0; transform: none; }
+.plat-windows .player-surface:fullscreen video,
+.plat-windows .player-surface:-webkit-full-screen video,
+html[data-desktop-fs="true"] .player-surface video,
+html[data-desktop-fs="true"] .plat-windows .player-surface video { border-radius: 0; transform: none; }
 .player-surface:fullscreen::after,
 .player-surface:-webkit-full-screen::after,
-html[data-desktop-fs="true"] .player-surface::after { display: none; }
+.plat-windows .player-surface:fullscreen::after,
+.plat-windows .player-surface:-webkit-full-screen::after,
+html[data-desktop-fs="true"] .player-surface::after,
+html[data-desktop-fs="true"] .plat-windows .player-surface::after { display: none; }
 html[data-desktop-fs="true"] .win-titlebar,
 html[data-desktop-fs="true"] .win-sidebar,
 html[data-desktop-fs="true"] .win-resize { display: none; }
@@ -834,6 +849,17 @@ html[data-oled-guard="on"] .win-sidebar {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--p-s1);
+}
+/* Disable live-video backdrop readbacks on inline post players for Android/HarmonyOS/iOS/Linux. */
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .post-player .backdrop-blur-md,
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .post-player .backdrop-blur-sm {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.plat-ios .post-player .post-player-seek-pill {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: rgb(14 18 24 / .94);
 }
 
 @media (prefers-reduced-motion: reduce) {

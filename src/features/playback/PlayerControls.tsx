@@ -57,6 +57,13 @@ type Props = {
 };
 
 const formatClock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
+const noopSubscribe = () => () => {};
+const subscribeDocVisible = (listener: () => void) => {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+};
+const getDocVisible = () => (typeof document === "undefined" ? true : !document.hidden);
 
 type PreviewTimeStore = {
   getSnapshot: () => number | null;
@@ -83,19 +90,20 @@ function createPreviewTimeStore(): PreviewTimeStore {
 
 /** Isolated 4 Hz clock + drag subscriber so PlayerControls buttons do not re-render on timeupdate. */
 function DesktopSeekBar({
-  clock, previewStore, duration, buffered, seekEnabled, seekKey, onSeek, onSeekInteraction, onScrubbingChange,
+  clock, previewStore, duration, buffered, active, seekEnabled, seekKey, onSeek, onSeekInteraction, onScrubbingChange,
 }: {
   clock: PlaybackClock;
   previewStore: PreviewTimeStore;
   duration: number;
   buffered: number;
+  active: boolean;
   seekEnabled: boolean;
   seekKey?: string;
   onSeek: (t: number, source?: string) => void;
   onSeekInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
   onScrubbingChange?: (scrubbing: boolean) => void;
 }) {
-  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  const clockTime = useSyncExternalStore(active ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
   const seek = useSeekInput({
     time: clockTime,
     duration,
@@ -144,12 +152,13 @@ function DesktopSeekBar({
   );
 }
 
-function DesktopTimecode({ clock, previewStore, duration }: {
+function DesktopTimecode({ clock, previewStore, duration, active }: {
   clock: PlaybackClock;
   previewStore: PreviewTimeStore;
   duration: number;
+  active: boolean;
 }) {
-  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  const clockTime = useSyncExternalStore(active ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
   const previewTime = useSyncExternalStore(previewStore.subscribe, previewStore.getSnapshot, previewStore.getSnapshot);
   return (
     <span className="player-timecode">
@@ -169,6 +178,8 @@ export default function PlayerControls({
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const previewStore = useMemo(() => createPreviewTimeStore(), []);
+  const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
+  const clockActive = visible && docVisible;
 
   useEffect(() => {
     if (!speedOpen) return;
@@ -217,6 +228,7 @@ export default function PlayerControls({
         previewStore={previewStore}
         duration={duration}
         buffered={buffered}
+        active={clockActive}
         seekEnabled={seekEnabled}
         seekKey={seekKey}
         onSeek={onSeek}
@@ -244,7 +256,7 @@ export default function PlayerControls({
             <IVertSwap size={19} strokeWidth={1.7} />
           </Button>
         )}
-        <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} />
+        <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} active={clockActive} />
         <div className="player-control-spacer" />
         {onToggleQuality && (
           <Button

@@ -114,11 +114,22 @@ export default function OledBurnInGuard({
     };
     applyShift(0);
 
-    const shiftInterval = window.setInterval(() => {
-      if (document.hidden || prefersReducedMotion()) return;
-      shiftIdx = (shiftIdx + 1) % SHIFT_PATH.length;
-      applyShift(shiftIdx);
-    }, PIXEL_SHIFT_MS);
+    let shiftInterval: number | undefined;
+    const stopShiftInterval = () => {
+      if (shiftInterval !== undefined) {
+        window.clearInterval(shiftInterval);
+        shiftInterval = undefined;
+      }
+    };
+    const startShiftInterval = () => {
+      if (shiftInterval !== undefined || document.hidden) return;
+      shiftInterval = window.setInterval(() => {
+        if (document.hidden || prefersReducedMotion()) return;
+        shiftIdx = (shiftIdx + 1) % SHIFT_PATH.length;
+        applyShift(shiftIdx);
+      }, PIXEL_SHIFT_MS);
+    };
+    startShiftInterval();
 
     const onActivity = () => {
       if (dimmedRef.current) return;
@@ -136,8 +147,10 @@ export default function OledBurnInGuard({
     };
     const onVisibility = () => {
       if (document.hidden) {
+        stopShiftInterval();
         clearTimers();
       } else {
+        startShiftInterval();
         reschedule();
       }
     };
@@ -160,7 +173,7 @@ export default function OledBurnInGuard({
     reschedule();
 
     return () => {
-      window.clearInterval(shiftInterval);
+      stopShiftInterval();
       clearTimers();
       unsubscribeActivity?.();
       window.removeEventListener("pointerdown", onActivity, true);
@@ -197,19 +210,34 @@ export default function OledBurnInGuard({
     if (!registerWakeInterceptor) {
       window.addEventListener("keydown", onWakeKey, true);
     }
-    const drift = prefersReducedMotion()
-      ? undefined
-      : window.setInterval(() => {
-          if (!prefersReducedMotion()) {
-            setHintIdx((prev) => (prev + 1) % HINT_POSITIONS.length);
-          }
-        }, HINT_DRIFT_MS);
+    let drift: number | undefined;
+    const stopDrift = () => {
+      if (drift !== undefined) {
+        window.clearInterval(drift);
+        drift = undefined;
+      }
+    };
+    const startDrift = () => {
+      if (drift !== undefined || document.hidden || prefersReducedMotion()) return;
+      drift = window.setInterval(() => {
+        if (!document.hidden && !prefersReducedMotion()) {
+          setHintIdx((prev) => (prev + 1) % HINT_POSITIONS.length);
+        }
+      }, HINT_DRIFT_MS);
+    };
+    const onDriftVisibility = () => {
+      if (document.hidden) stopDrift();
+      else startDrift();
+    };
+    startDrift();
+    document.addEventListener("visibilitychange", onDriftVisibility);
     return () => {
       unregisterWake?.();
       if (!registerWakeInterceptor) {
         window.removeEventListener("keydown", onWakeKey, true);
       }
-      if (drift !== undefined) window.clearInterval(drift);
+      document.removeEventListener("visibilitychange", onDriftVisibility);
+      stopDrift();
     };
   }, [dimmed, registerWakeInterceptor, wakeFromDim]);
 

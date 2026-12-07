@@ -269,26 +269,28 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .mobile-playback-fullscreen.ios-button { width:44px; }
   .mobile-playback-quick.ios-button { width:38px; }
 }
-/* Android WebView (Skia/Viz) and HarmonyOS ArkWeb flicker or drop tiles when backdrop-filter reads back
-   live hardware <video> surfaces inside scroll-snap containers (#240). */
-:is(.plat-android,.plat-harmony) .player-root .mobile-playback-episodes.ios-button,
-:is(.plat-android,.plat-harmony) .player-root .mobile-playback-fullscreen.ios-button,
-:is(.plat-android,.plat-harmony) .player-root .mobile-playback-quick.ios-button,
-:is(.plat-android,.plat-harmony) .player-root .mobile-clean-lock.ios-button,
-:is(.plat-android,.plat-harmony) .player-root .feed-current-quality,
-:is(.plat-android,.plat-harmony) .player-root .feed-top-tool-btn,
-:is(.plat-android,.plat-harmony) .player-root .feed-context-search,
-:is(.plat-android,.plat-harmony) .player-root .backdrop-blur-md,
-:is(.plat-android,.plat-harmony) .player-root .backdrop-blur-xl,
-:is(.plat-android,.plat-harmony) .player-root .backdrop-blur-sm,
-:is(.plat-android,.plat-harmony) .post-player .backdrop-blur-sm {
+/* Android WebView (Skia/Viz), HarmonyOS ArkWeb, iOS WKWebView, and Linux WebKitGTK:
+   disable backdrop-filter readbacks over live hardware <video> surfaces to avoid flicker and GPU heat (#240). */
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-episodes.ios-button,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-fullscreen.ios-button,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-quick.ios-button,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-clean-lock.ios-button,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-current-quality,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-top-tool-btn,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-context-search,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-md,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-xl,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-sm,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-md,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-sm {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-:is(.plat-android,.plat-harmony) .player-root .mobile-playback-dock-home>.ios-button { background: rgba(18, 22, 29, .62); }
-:is(.plat-android,.plat-harmony) .player-root .feed-current-quality:not(.is-static),
-:is(.plat-android,.plat-harmony) .player-root .feed-top-tool-btn:not(.is-active),
-:is(.plat-android,.plat-harmony) .player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-dock-home>.ios-button { background: rgba(18, 22, 29, .62); }
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-clean-lock.ios-button,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-current-quality:not(.is-static),
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-top-tool-btn:not(.is-active),
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
 
 @media (pointer: fine) {
   .content-tag-link.ios-button { min-height: 34px; padding: 6px 11px; border-radius: 10px; }

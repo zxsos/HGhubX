@@ -710,7 +710,10 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
       canvas.height = 0;
       releaseLostContextIfDetached();
       video.removeEventListener("loadeddata", drawOnce);
-      video.removeEventListener("playing", drawOnce);
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("playing", onPlay);
+      video.removeEventListener("pause", onPauseOrEnded);
+      video.removeEventListener("ended", onPauseOrEnded);
       video.removeEventListener("seeking", invalidateFrame);
       video.removeEventListener("seeked", drawOnce);
       video.removeEventListener("emptied", invalidateFrame);
@@ -758,6 +761,13 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         drawOnce();
         schedule();
       }
+    };
+    const onPlay = () => {
+      schedule();
+      drawOnce();
+    };
+    const onPauseOrEnded = () => {
+      stopSchedule();
     };
 
     const checkRender = (now: number) => {
@@ -1063,7 +1073,7 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
     };
 
     const schedule = () => {
-      if (disposed || isPausedByHost()) return;
+      if (disposed || isPausedByHost() || video.paused || video.ended) return;
       if (video.requestVideoFrameCallback) {
         if (frameHandle) return;
         frameHandle = video.requestVideoFrameCallback((_, { mediaTime }) => {
@@ -1074,13 +1084,19 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
         return;
       }
       if (!fallbackTimer) {
-        fallbackTimer = window.setInterval(() => safeDraw(video.currentTime), 33);
+        fallbackTimer = window.setInterval(() => {
+          if (disposed || isPausedByHost() || video.paused || video.ended) {
+            stopSchedule();
+            return;
+          }
+          safeDraw(video.currentTime);
+        }, 33);
       }
     };
 
     try {
       hideCanvas();
-      gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: "high-performance" });
+      gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: "low-power" });
       if (!gl) throw new Error("WebGL2 unavailable");
       canvas.addEventListener("webglcontextlost", onContextLost);
       programEasu = link(gl, VERTEX_SHADER, EASU_SHADER);
@@ -1162,7 +1178,10 @@ export default function SuperResolutionCanvas({ videoRef, fit = "contain", activ
 
     if (disposed) return;
     video.addEventListener("loadeddata", drawOnce);
-    video.addEventListener("playing", drawOnce);
+    video.addEventListener("play", onPlay);
+    video.addEventListener("playing", onPlay);
+    video.addEventListener("pause", onPauseOrEnded);
+    video.addEventListener("ended", onPauseOrEnded);
     video.addEventListener("seeking", invalidateFrame);
     video.addEventListener("seeked", drawOnce);
     video.addEventListener("emptied", invalidateFrame);

@@ -50,19 +50,30 @@ type Props = {
   diagnosticContext?: Record<string, unknown>;
 };
 
+const noopSubscribe = () => () => {};
+const subscribeDocVisible = (listener: () => void) => {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+};
+const getDocVisible = () => (typeof document === "undefined" ? true : !document.hidden);
+
 /** Isolated 4 Hz playback clock & seekbar subscriber so Player/VideoSurface never re-render on timeupdate. */
 function InlineSeekRow({
-  clock, duration, enabled, resetKey, onInteraction, onSeek, onScrubbingChange,
+  clock, duration, visible, enabled, resetKey, onInteraction, onSeek, onScrubbingChange,
 }: {
   clock: PlaybackClock;
   duration: number;
+  visible: boolean;
   enabled: boolean;
   resetKey: string;
   onInteraction: (phase: string, input: string, target: number, pointerTarget?: number) => void;
   onSeek: (target: number, input: string) => void;
   onScrubbingChange: (scrubbing: boolean) => void;
 }) {
-  const clockTime = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
+  const live = visible && docVisible;
+  const clockTime = useSyncExternalStore(live ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
   const seek = useSeekInput({ time: clockTime, duration, enabled, resetKey, onInteraction, onSeek });
   const pct = duration > 0 ? (seek.time / duration) * 100 : 0;
 
@@ -125,6 +136,8 @@ export default function Player({
   const [duration, setDuration] = useState(0);
   const [scrubbing, setScrubbing] = useState(false);
   const [controlsHidden, setControlsHidden] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
   useEffect(() => { playbackClock.publish(0); setDuration(0); setControlsHidden(false); }, [src, playbackClock]);
   const [rate, setRate] = useState(1);
   const [errMsg, setErrMsg] = useState<string>("");
@@ -259,6 +272,11 @@ export default function Player({
   }, [active, controlsLocked, wrapRef, playbackClock]);
 
   const hideInlineControls = isMobile && controls && controlsHidden && playing && !waiting && !errMsg && !scrubbing && !controlsLocked;
+  const fineHover = !isMobile && typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  const inlineSeekVisible = active && !controlsLocked && (isMobile
+    ? !hideInlineControls
+    : (!fineHover || !playing || scrubbing || hovered || focusWithin));
   const onSurfaceClick = () => {
     if (isMobile && controls && playing) {
       setControlsHidden((hidden) => !hidden);
@@ -274,7 +292,11 @@ export default function Player({
   return (
     <div ref={slotRef} className={`post-player-slot ${className}`}>
       {createPortal(<div ref={wrapRef} className="post-player relative bg-black overflow-hidden"
-        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}>
+        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        onFocus={() => setFocusWithin(true)}
+        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false); }}>
         <div className="absolute inset-0" inert={controlsLocked}>
           <VideoSurface
             ref={surfaceRef}
@@ -317,9 +339,9 @@ export default function Player({
             </div>
           )}
 
-          {showWaiting && !errMsg && (
+          {active && showWaiting && !errMsg && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <BufferingIndicator />
+              <BufferingIndicator active={active} />
             </div>
           )}
 
@@ -338,6 +360,7 @@ export default function Player({
               <InlineSeekRow
                 clock={playbackClock}
                 duration={duration}
+                visible={inlineSeekVisible}
                 enabled={active && !controlsLocked}
                 resetKey={src}
                 onInteraction={handleSeekInteraction}

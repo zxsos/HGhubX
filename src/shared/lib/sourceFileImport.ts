@@ -86,6 +86,7 @@ function publish(next: PendingSourceFile | null) {
 
 function refreshShared(force = false) {
   if (listeners.size === 0) return;
+  if (!force && typeof document !== "undefined" && document.hidden) return;
   // Once a pending file is already in hand, skip redundant periodic polling until it is
   // acknowledged or a fresh native `hg:source-file` event arrives.
   if (!force && currentPending !== null) return;
@@ -111,34 +112,60 @@ function refreshShared(force = false) {
   } catch { /* outside Tauri or during teardown */ }
 }
 
+function stopPollTimer() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function startPollTimer() {
+  if (!attached || pollTimer !== null || typeof window === "undefined") return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  pollTimer = window.setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) {
+      stopPollTimer();
+      return;
+    }
+    refreshShared(false);
+  }, 3000);
+}
+
 function onSourceFileEvent() {
   refreshShared(true);
 }
 
-function onFocusOrVisible() {
+function onFocus() {
   if (typeof document !== "undefined" && document.hidden) return;
+  startPollTimer();
+  refreshShared(false);
+}
+
+function onVisibilityChange() {
+  if (typeof document !== "undefined" && document.hidden) {
+    stopPollTimer();
+    return;
+  }
+  startPollTimer();
   refreshShared(false);
 }
 
 function attachSharedListeners() {
   if (attached || typeof window === "undefined") return;
   attached = true;
-  pollTimer = window.setInterval(() => refreshShared(false), 3000);
+  startPollTimer();
   window.addEventListener("hg:source-file", onSourceFileEvent);
-  window.addEventListener("focus", onFocusOrVisible);
-  document.addEventListener("visibilitychange", onFocusOrVisible);
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 }
 
 function detachSharedListeners() {
   if (!attached || typeof window === "undefined") return;
   attached = false;
-  if (pollTimer !== null) {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
-  }
+  stopPollTimer();
   window.removeEventListener("hg:source-file", onSourceFileEvent);
-  window.removeEventListener("focus", onFocusOrVisible);
-  document.removeEventListener("visibilitychange", onFocusOrVisible);
+  window.removeEventListener("focus", onFocus);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
 }
 
 function acknowledgeShared(id: string) {
