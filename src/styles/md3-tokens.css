@@ -211,6 +211,24 @@
   }
 
   /* ── MD3 Pointer-Origin Touch Ripple ── */
+  @keyframes md3-ripple-scale {
+    from {
+      transform: scale(0.18);
+    }
+    to {
+      transform: scale(1);
+    }
+  }
+
+  @keyframes md3-ripple-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: var(--md-sys-state-pressed-state-layer-opacity, 0.10);
+    }
+  }
+
   html.theme-md3 .md3-ripple-host {
     position: absolute;
     top: 0;
@@ -233,18 +251,14 @@
       currentColor 68%,
       transparent 100%
     );
-    opacity: 0;
-    transform: scale(0.18);
-    transform-origin: center center;
-    transition:
-      transform 380ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
-      opacity 105ms linear;
-    will-change: transform, opacity;
-  }
-
-  html.theme-md3 .md3-ripple-wave.is-pressed {
-    opacity: var(--md-sys-state-pressed-state-layer-opacity, 0.12);
+    opacity: var(--md-sys-state-pressed-state-layer-opacity, 0.10);
     transform: scale(1);
+    transform-origin: center center;
+    animation:
+      md3-ripple-scale 380ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)) backwards,
+      md3-ripple-fade-in 105ms linear backwards;
+    transition: opacity 225ms linear;
+    will-change: transform, opacity;
   }
 
   html.theme-md3 .md3-ripple-wave.is-reduced {
@@ -255,12 +269,11 @@
     border-radius: inherit;
     background: currentColor;
     transform: none;
-    transition: opacity 105ms linear;
+    animation: md3-ripple-fade-in 105ms linear backwards;
   }
 
   html.theme-md3 .md3-ripple-wave.is-fading {
     opacity: 0;
-    transition: opacity 225ms linear;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -274,7 +287,7 @@
       border-radius: inherit;
       background: currentColor;
       transform: none;
-      transition: opacity 105ms linear;
+      animation: md3-ripple-fade-in 105ms linear backwards;
     }
   }
 

@@ -1,11 +1,23 @@
-import { APP_VERSION, LOCAL, isMobile, logLine, platform, webviewVersion } from "../api/api";
+import { APP_VERSION, LOCAL, isAndroid, isHarmony, isMobile, logLine, platform, webviewVersion } from "../api/api";
 import { initPlaybackLog, tracePlayback } from "./playbackDiagnostics";
 import { installViewportLayoutRootSync } from "../lib/viewportLayout";
 import { isTv } from "../../edition";
 
 declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
+declare const __HGHUBX_ANDROID_MD3_CSS__: string | undefined;
 
 let iosDuoStylesLoaded = false;
+let androidMd3StylesLoaded = false;
+
+function appendStandaloneStylesheet(asset: string, attrName: string, datasetKey: "hgIosDuo" | "hgMd3"): void {
+  if (!asset || document.head.querySelector(`link[${attrName}="1"]`)) return;
+  const base = import.meta.env.BASE_URL || "/";
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `${base.endsWith("/") ? base : `${base}/`}${asset.replace(/^\/+/, "")}`;
+  link.dataset[datasetKey] = "1";
+  document.head.appendChild(link);
+}
 
 export function ensureIosDuoStyles(): void {
   if (isTv || !isMobile || iosDuoStylesLoaded || typeof document === "undefined") return;
@@ -15,17 +27,32 @@ export function ensureIosDuoStyles(): void {
     return;
   }
   const asset = typeof __HGHUBX_IOS_DUO_CSS__ === "string" ? __HGHUBX_IOS_DUO_CSS__ : "";
-  if (!asset || document.head.querySelector('link[data-hg-ios-duo="1"]')) return;
-  const base = import.meta.env.BASE_URL || "/";
-  const link = document.createElement("link");
-  link.rel = "stylesheet";
-  link.href = `${base.endsWith("/") ? base : `${base}/`}${asset.replace(/^\/+/, "")}`;
-  link.dataset.hgIosDuo = "1";
-  document.head.appendChild(link);
+  appendStandaloneStylesheet(asset, "data-hg-ios-duo", "hgIosDuo");
+}
+
+export function ensureAndroidMd3Styles(): void {
+  if (
+    isTv
+    || !isAndroid
+    || isHarmony
+    || androidMd3StylesLoaded
+    || typeof document === "undefined"
+    || document.documentElement.dataset.appEdition === "tv"
+  ) {
+    return;
+  }
+  androidMd3StylesLoaded = true;
+  if (import.meta.env.DEV) {
+    void import("../../styles/md3.css");
+    return;
+  }
+  const asset = typeof __HGHUBX_ANDROID_MD3_CSS__ === "string" ? __HGHUBX_ANDROID_MD3_CSS__ : "";
+  appendStandaloneStylesheet(asset, "data-hg-md3", "hgMd3");
 }
 
 export function initRuntimeDiagnostics(): void {
   ensureIosDuoStyles();
+  ensureAndroidMd3Styles();
   if (!isTv) installViewportLayoutRootSync();
 }
 

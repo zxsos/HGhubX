@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { isTv } from "../../edition";
 import { isAndroid, isHarmony } from "../api/api";
+import { ensureAndroidMd3Styles } from "../diagnostics/runtimeDiagnostics";
 import {
   DEFAULT_DYNAMIC_COLOR_SPEC,
   DEFAULT_DYNAMIC_COLOR_STYLE,
@@ -1721,6 +1722,21 @@ export function resolveThemeColorMeta(theme: DynamicColorTheme): string {
   return theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
 }
 
+let md3RippleRequested = false;
+
+function ensureAndroidMd3Runtime(): void {
+  if (isTv || !isAndroidMd3Enabled()) return;
+  ensureAndroidMd3Styles();
+  if (!md3RippleRequested) {
+    md3RippleRequested = true;
+    void import("../ui/md3/MdRipple")
+      .then((mod) => mod.installMd3RippleDelegation())
+      .catch(() => {
+        md3RippleRequested = false;
+      });
+  }
+}
+
 export function applyDynamicColor(theme: DynamicColorTheme): void {
   lastResolvedTheme = theme;
   if (typeof document === "undefined" || isTv) return;
@@ -1728,6 +1744,7 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
 
   if (isAndroidMd3Enabled()) {
+    ensureAndroidMd3Runtime();
     const useWallpaper = currentEnabled && currentPalette !== null;
     const activePalette = useWallpaper && currentPalette ? currentPalette : MD3_BASELINE_PALETTE;
     const activeStyle = useWallpaper ? currentStyle : DEFAULT_DYNAMIC_COLOR_STYLE;
@@ -1795,6 +1812,7 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
 export function initDynamicColor(): void {
   if (initialized || typeof window === "undefined" || !isAndroidMd3Enabled()) return;
   initialized = true;
+  ensureAndroidMd3Runtime();
   pullPaletteFromNative();
   applyDynamicColor(currentDomTheme());
 

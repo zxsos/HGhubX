@@ -38,7 +38,6 @@ import { Empty, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
 import { IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "../shared/ui/icons";
-import { MdRipple } from "../shared/ui/md3/MdRipple";
 import { isAndroidMd3Enabled } from "../shared/lib/dynamicColor";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
 import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
@@ -437,7 +436,8 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
 
   const previewIndex = dragState.active ? dragState.previewIndex : activeIndex;
   const overVideo = tab === "home";
-  const iconSize = isAndroidMd3Enabled() ? 24 : 22;
+  const md3 = isAndroidMd3Enabled();
+  const iconSize = md3 ? 24 : 22;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const idlePhase = homeIdle && (keyboardFocus || dragState.active ? "visible" : homeIdle.phase);
   const hidden = idlePhase === "hidden";
@@ -472,6 +472,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
           const isHome = key === "home";
           return <Button key={key} className="ios-mobile-nav-item"
             data-preview={dragState.active && isHighlighted ? "true" : undefined}
+            data-md3-ripple-for={md3 ? "md3-nav-indicator" : undefined}
             aria-describedby={key === "profile" ? updateDescription : undefined}
             {...(isHome ? homeLongPress.bind : {})}
             onClick={(event) => {
@@ -495,7 +496,8 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
               setTab(key);
             }}
             aria-current={tab === key ? "page" : undefined}>
-            <i className="md3-nav-indicator relative inline-flex items-center justify-center not-italic">
+            <i className="md3-nav-indicator relative inline-flex items-center justify-center not-italic"
+              data-md3-ripple={md3 ? "1" : undefined}>
               {key === "profile" ? (
                 <span className="relative inline-flex">
                   <Glyph size={iconSize} />
@@ -504,7 +506,6 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
               ) : (
                 <Glyph size={iconSize} />
               )}
-              <MdRipple />
             </i>
             <span className="md3-nav-label">{label}</span>
           </Button>;

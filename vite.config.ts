@@ -165,12 +165,21 @@ const stripPadScaffold: PostcssPlugin = {
   postcssPlugin: "hghubx-strip-layer-pad-scaffold",
   Once(root) {
     root.walkRules((rule) => {
-      if (/^\.__hg-duo-pad-\d+\b/.test(rule.selector)) rule.remove();
+      if (/^\.__hg-(?:duo|md3)-pad-[\w-]+\b/.test(rule.selector)) rule.remove();
     });
   },
 };
 
 const IOS_DUO_ASSET_PLACEHOLDER = "__HGHUBX_IOS_DUO_CSS_ASSET__";
+const ANDROID_MD3_ASSET_PLACEHOLDER = "__HGHUBX_ANDROID_MD3_CSS_ASSET__";
+const ANDROID_MD3_CSS_FILES = [
+  "src/styles/md3-tokens.css",
+  "src/styles/md3-chrome.css",
+  "src/styles/md3-controls.css",
+  "src/styles/md3-overlays.css",
+  "src/styles/md3-surfaces.css",
+  "src/styles/md3-feedback.css",
+] as const;
 
 /**
  * Emit `src/styles/ios-duo.css` as a standalone iOS-only CSS asset outside `style-*.css`,
@@ -260,6 +269,130 @@ function iosDuoCssAssetPlugins(): Plugin[] {
       for (const item of Object.values(bundle)) {
         if (item.type === "chunk" && item.code.includes(IOS_DUO_ASSET_PLACEHOLDER)) {
           item.code = item.code.replaceAll(IOS_DUO_ASSET_PLACEHOLDER, fileName);
+        }
+      }
+    },
+  };
+
+  return [preparePlugin, emitPlugin];
+}
+
+function measureRuleNotDepth(css: string, pattern: RegExp, label: string): number {
+  const match = pattern.exec(css);
+  if (!match) {
+    throw new Error(`androidMd3CssAssetPlugins: failed to locate ${label} depth probe in main stylesheet`);
+  }
+  return match[1].length / 9;
+}
+
+/**
+ * Emit the 6 Android-only MD3 stylesheets (`src/styles/md3-*.css`) as a standalone CSS asset
+ * outside `style-*.css`, avoiding ~190 KB (+ cascade-layer expansion) on iOS, desktop, HarmonyOS,
+ * and Linux cold starts. Runs after `legacyCss` (`enforce: "post"`) so `@layer base`,
+ * `@layer components`, and `@layer utilities` match the exact `:not(#\#)` rank of `style-*.css`.
+ */
+function androidMd3CssAssetPlugins(): Plugin[] {
+  const runtimeDiagPath = abs("src/shared/diagnostics/runtimeDiagnostics.ts");
+  const md3SrcPaths = ANDROID_MD3_CSS_FILES.map((rel) => abs(rel));
+
+  const preparePlugin: Plugin = {
+    name: "hghubx-android-md3-css-prepare",
+    apply: "build",
+    enforce: "pre",
+    transform(code, id) {
+      const clean = normalizePath(id.split("?")[0]);
+      if (clean !== runtimeDiagPath || !code.includes("__HGHUBX_ANDROID_MD3_CSS__")) return null;
+      return {
+        code: code.replace(
+          /(?<!declare\s+const\s+)\b__HGHUBX_ANDROID_MD3_CSS__\b/g,
+          JSON.stringify(ANDROID_MD3_ASSET_PLACEHOLDER),
+        ),
+        map: null,
+      };
+    },
+  };
+
+  const emitPlugin: Plugin = {
+    name: "hghubx-android-md3-css-emit",
+    apply: "build",
+    enforce: "post",
+    async generateBundle(_, bundle) {
+      const mainStyle = Object.values(bundle).find(
+        (item) => item.type === "asset" && /(?:^|\/)style-[^/]+\.css$/.test(item.fileName),
+      );
+      if (!mainStyle || mainStyle.type !== "asset") {
+        throw new Error("androidMd3CssAssetPlugins: main style-*.css asset not found in bundle");
+      }
+      const mainCss =
+        typeof mainStyle.source === "string"
+          ? mainStyle.source
+          : Buffer.from(mainStyle.source).toString("utf8");
+
+      const componentsDepth = measureRuleNotDepth(
+        mainCss,
+        /\.ios-page((?::not\(#\\#\))+)\{/,
+        "@layer components (.ios-page)",
+      );
+      const utilitiesDepth = measureRuleNotDepth(
+        mainCss,
+        /\.flex((?::not\(#\\#\))+)\{display:flex/,
+        "@layer utilities (.flex)",
+      );
+      const step = utilitiesDepth - componentsDepth;
+      const preLayerCount = componentsDepth - 2;
+      if (step !== 1 || preLayerCount < 0) {
+        throw new Error(
+          `androidMd3CssAssetPlugins: unexpected cascade-layer depths (components=${componentsDepth}, utilities=${utilitiesDepth})`,
+        );
+      }
+
+      const preNames = Array.from({ length: preLayerCount }, (_, i) => `__hg_md3_pre_${i}`);
+      const layerOrder = [...preNames, "theme", "base", "components", "utilities"];
+      const padScaffold = [
+        `@layer ${layerOrder.join(", ")};`,
+        ...preNames.map((name, i) => `@layer ${name} { .__hg-md3-pad-pre-${i} { opacity: 1; } }`),
+        `@layer theme { .__hg-md3-pad-theme { opacity: 1; } }`,
+        `@layer base { .__hg-md3-pad-base { opacity: 1; } }`,
+        `@layer components { .__hg-md3-pad-components { opacity: 1; } }`,
+        `@layer utilities { .__hg-md3-pad-utilities { opacity: 1; } }`,
+      ].join("\n");
+
+      const combined = md3SrcPaths.map((p) => readFileSync(p, "utf8")).join("\n");
+      const result = await postcss([
+        legacyValueFallbacks,
+        presetEnv({
+          browsers: ["Chrome >= 66", "Safari >= 13"],
+          stage: 2,
+          features: {
+            "cascade-layers": true,
+            "nesting-rules": true,
+            "custom-properties": false,
+            "focus-visible-pseudo-class": false,
+            "focus-within-pseudo-class": false,
+            "has-pseudo-class": false,
+          },
+        }),
+        stripPadScaffold,
+      ]).process(`${padScaffold}\n${combined}`, { from: md3SrcPaths[0], map: false });
+      for (const warning of result.warnings()) this.warn(warning.toString());
+
+      const minified = lightningTransform({
+        filename: "md3.css",
+        code: Buffer.from(result.css),
+        targets: { chrome: 66 << 16, safari: 13 << 16 },
+        minify: true,
+      }).code;
+
+      const fileName = `assets/md3-${hash8(minified)}.css`;
+      this.emitFile({
+        type: "asset",
+        fileName,
+        source: minified,
+      });
+
+      for (const item of Object.values(bundle)) {
+        if (item.type === "chunk" && item.code.includes(ANDROID_MD3_ASSET_PLACEHOLDER)) {
+          item.code = item.code.replaceAll(ANDROID_MD3_ASSET_PLACEHOLDER, fileName);
         }
       }
     },
@@ -451,10 +584,12 @@ export default defineConfig(({ mode, command }) => {
   const isBuild = command === "build";
   const appVersion = isTv ? (tvVersion || standardVersion) : standardVersion;
   const [iosDuoPrepare, iosDuoEmit] = iosDuoCssAssetPlugins();
+  const [androidMd3Prepare, androidMd3Emit] = androidMd3CssAssetPlugins();
 
   const extraDefines: Record<string, string> = {};
   if (!isBuild || isTv) {
     extraDefines.__HGHUBX_IOS_DUO_CSS__ = JSON.stringify("");
+    extraDefines.__HGHUBX_ANDROID_MD3_CSS__ = JSON.stringify("");
   }
   if (!isBuild || !isTv) {
     extraDefines.__HGHUBX_TV_I18N_SCRIPTS__ = "null";
@@ -481,11 +616,11 @@ export default defineConfig(({ mode, command }) => {
     // optimize:false 让 Tailwind 不做本地 lightningcss 优化，兼容性变换统一交给 legacyCss。
     plugins: [
       editionI18nPrunePlugin(isTv),
-      ...(isTv ? [tvBundleSlimPlugin()] : [standardCssLayerPlugin(), iosDuoPrepare]),
+      ...(isTv ? [tvBundleSlimPlugin()] : [standardCssLayerPlugin(), iosDuoPrepare, androidMd3Prepare]),
       react(),
       tailwindcss({ optimize: false }),
       legacyCss(isTv ? { chrome: 60 } : { chrome: 66, safari: 13 }),
-      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit]),
+      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit, androidMd3Emit]),
     ],
     clearScreen: false,
     // 标准版版本号读 package.json，TV 版读 src-tauri/tauri.tv.conf.json，避免界面与打包版本漂移
