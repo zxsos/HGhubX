@@ -3,7 +3,9 @@
 .video-details-heading h2 { font-size:17px; font-weight:700; }
 .video-details-scroll { flex:1; min-height:0; padding:16px 16px 20px; overscroll-behavior:contain; }
 .video-details-overview { display:flex; align-items:flex-start; gap:12px; }
-.video-details-cover { position:relative; width:76px; aspect-ratio:3/4; flex:none; overflow:hidden; border-radius:16px; background:var(--p-s3); }
+.video-details-cover { position:relative; width:var(--detail-cover-w,76px); aspect-ratio:var(--poster-aspect,3/4); flex:none; overflow:hidden; border-radius:16px; background:var(--p-s3); }
+html[data-cover-aspect="landscape"] .video-details-cover { --detail-cover-w:128px; border-radius:12px; }
+html[data-cover-aspect="square"] .video-details-cover { --detail-cover-w:88px; border-radius:14px; }
 .video-details-copy { flex:1; min-width:0; }
 .video-details-copy>h3 { font-size:15px; line-height:1.5; font-weight:700; overflow-wrap:anywhere; }
 .video-details-stats { display:flex; flex-wrap:wrap; gap:6px 12px; margin-top:8px; font-size:12px; line-height:1.5; color:var(--p-mut); }

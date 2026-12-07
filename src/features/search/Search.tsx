@@ -333,7 +333,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 ) : (
                   <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
                     {visible.map((post) => (
-                      <MediaCard key={post.id} itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} />
+                      <MediaCard key={post.id} itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} />
                     ))}
                   </div>}</FilteredContent>
                 )}

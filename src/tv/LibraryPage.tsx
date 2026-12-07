@@ -1,5 +1,6 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { tr, trDynamic, useLocale } from "../shared/i18n";
+import { tvGridColumnsForAspect, useCoverAspect } from "../shared/ui/coverFit";
 import type { TvContent } from "./model";
 import { useTvActions, useTvLibrary, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
@@ -39,9 +40,11 @@ export default memo(function LibraryPage({
       .sort((a, b) => (b.progress?.updatedAt || 0) - (a.progress?.updatedAt || 0)),
     [library, tab],
   );
+  const coverAspect = useCoverAspect();
+  const gridColumns = tvGridColumnsForAspect(coverAspect);
   const { gridRef, start, end, gridStyle, onFocusCapture } = useGridWindow({
     total: items.length,
-    columns: 5,
+    columns: gridColumns,
     windowSize: LIBRARY_WINDOW_SIZE,
     resetKey: `${sourceKey}:${tab}`,
     active,
@@ -116,7 +119,7 @@ export default memo(function LibraryPage({
           ref={gridRef}
           className="tv-grid"
           data-tv-region="library-grid"
-          data-tv-columns="5"
+          data-tv-columns={gridColumns}
           style={gridStyle}
           onFocusCapture={onFocusCapture}
         >

@@ -3,6 +3,7 @@ import { fmt } from "../api/api";
 import type { VideoCard } from "../api/types";
 import { ICheck, IHeartF, IPlayF, IStarF } from "./icons";
 import { Img } from "./ui";
+import type { CoverRole } from "./coverFit";
 import { Button } from "./ios/controls";
 import { FilteredContent } from "./FilteredContent";
 import { tr, useLocale } from "../i18n";
@@ -47,9 +48,9 @@ function ScoreBadge({ score }: { score: number }) {
   </span> : null;
 }
 
-export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, itemId, onOpen, onOpenId, blockedReason, onLongPress, onLongPressId, selectionMode = false, selected = false }: {
+export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, itemId, onOpen, onOpenId, blockedReason, onLongPress, onLongPressId, selectionMode = false, selected = false, coverRole = "video" }: {
   title: string; cover: string; coverFallbacks?: readonly string[]; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: readonly CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; itemId?: number; onOpen?: () => void; onOpenId?: (id: number) => void; blockedReason?: string | null;
-  onLongPress?: () => void; onLongPressId?: (id: number) => void; selectionMode?: boolean; selected?: boolean;
+  onLongPress?: () => void; onLongPressId?: (id: number) => void; selectionMode?: boolean; selected?: boolean; coverRole?: CoverRole;
 }) {
   useLocale();
   const pressTimer = useRef<number | undefined>(undefined);
@@ -113,7 +114,7 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   const hasBottomMeta = Boolean(episode || progress);
   return <Button onClick={open} className={className} aria-label={ariaLabel} aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
     <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}${selectionMode ? " has-selection-badge" : ""}`}>
-      <Img src={cover} fallbacks={coverFallbacks} alt="" eager={priority} fetchPriority={fetchPriority} adaptive />
+      <Img src={cover} fallbacks={coverFallbacks} alt="" eager={priority} fetchPriority={fetchPriority} adaptive coverRole={coverRole} />
       {hasCornerBadges ? (
         <span className="ios-poster-badges">
           {cornerBadges!.map((item) => (

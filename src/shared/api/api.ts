@@ -802,6 +802,7 @@ export type InstalledSourceSummary = {
   runtimeKind: string;
   origins: string[];
   networkMode?: "http" | "browser";
+  coverAspect?: "portrait" | "landscape" | "square";
   capabilities: SourceCapabilities;
   catalog?: SourceCatalogConfig;
   links?: SourceLinksConfig;

@@ -10,7 +10,7 @@ body { margin:0; }
   .hg-launch-footnote { bottom:36px; }
   .hg-agreement-header h1 { font-size:24px; }
   .ios-mobile-nav .hg-glass { width:100%; max-width:440px; }
-  .ios-row-card { width:150px; }
+  .ios-row-card { width:var(--poster-row-w-legacy,150px); }
   .video-details-sheet { height:72vh; max-height:680px; }
   .playback-settings-sheet { max-height:80vh; }
   .shortcuts-modal { max-height:78vh; }
@@ -157,8 +157,10 @@ body { margin:0; }
 }
 @supports not (aspect-ratio:1) {
   .hg-launch-mark { width:132px; height:132px; }
-  .ios-poster-art { height:0; padding-top:133.333333%; }
+  .ios-poster-art { height:0; padding-top:var(--poster-aspect-pad,133.333333%); }
   .video-details-cover { height:102px; }
+  html[data-cover-aspect="landscape"] .video-details-cover { height:72px; }
+  html[data-cover-aspect="square"] .video-details-cover { height:88px; }
   @media(max-height:440px) { .hg-launch-mark { width:92px; height:92px; } }
 }
 @supports not (color:color-mix(in srgb,red,blue)) {

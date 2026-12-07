@@ -13,7 +13,14 @@ import { Loader } from "./ios/effects";
 import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
 import { useAndroidMd3Enabled } from "../lib/dynamicColor";
-import { getCachedWideCover, recordCoverDimensions } from "./coverFit";
+import {
+  getActiveCoverAspectEpoch,
+  getCachedCoverRatio,
+  recordCoverDimensions,
+  shouldContainCoverForAspect,
+  useCoverAspect,
+  type CoverRole,
+} from "./coverFit";
 
 /* ——— 头像 ——— */
 export function Avatar({ hue = 250, icon, name, size = 40, ring = false, className = "" }: {
@@ -203,22 +210,24 @@ function getShimmerObserver(): IntersectionObserver | null {
   return shimmerObserver;
 }
 
-export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, shimmer = true, onError }: {
-  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; adaptive?: boolean; shimmer?: boolean; onError?: () => void;
+export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, coverRole = "video", shimmer = true, onError }: {
+  src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; adaptive?: boolean; coverRole?: CoverRole; shimmer?: boolean; onError?: () => void;
 }) {
   const urls = coverCandidates(src, fallbacks, raw);
   // 每个候选列表独立持有状态，避免换图后的 effect 把缓存命中的 onLoad 重置掉。
-  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} adaptive={adaptive} shimmer={shimmer} onError={onError} />;
+  return <ImageLoad key={urls.join("\n")} urls={urls} alt={alt} className={className} eager={eager} fetchPriority={fetchPriority} raw={raw} loadingIndicator={loadingIndicator} adaptive={adaptive} coverRole={coverRole} shimmer={shimmer} onError={onError} />;
 }
 
-function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, shimmer, onError }: {
-  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; shimmer: boolean; onError?: () => void;
+function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, coverRole, shimmer, onError }: {
+  urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; coverRole: CoverRole; shimmer: boolean; onError?: () => void;
 }) {
+  const frameAspect = useCoverAspect();
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState(false);
   const [index, setIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const [wideByUrl, setWideByUrl] = useState<Record<string, boolean>>({});
+  const [ratioByUrl, setRatioByUrl] = useState<Record<string, number>>({});
+  const sourceEpochRef = useRef(getActiveCoverAspectEpoch());
   const imgRef = useRef<HTMLImageElement>(null);
   const shimmerRef = useRef<HTMLDivElement>(null);
   const url = urls[index] ?? "";
@@ -227,12 +236,18 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
   /* 封面走本地解密代理，网络抖动会偶发失败：主地址失败时依次切换备选地址，无更多备选后按上限重试再落到占位。
      代理入口只读 `u`，多余查询参数会被忽略，用它做重试的缓存戳。 */
   const retryUrl = !url || raw || attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}r=${attempt}`;
-  const isWide = adaptive && !err && Boolean(url) && (wideByUrl[url] ?? getCachedWideCover(url) ?? false);
+  const coverRatio = !err && Boolean(url) ? (ratioByUrl[url] ?? getCachedCoverRatio(url)) : undefined;
+  const useContain = adaptive && coverRatio !== undefined && shouldContainCoverForAspect(coverRatio, frameAspect);
   const wantShimmer = shimmer && Boolean(url) && !ok && !err;
   const syncLoaded = (img: HTMLImageElement) => {
     if (adaptive && url && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      const wide = recordCoverDimensions(url, img.naturalWidth, img.naturalHeight);
-      setWideByUrl((prev) => (prev[url] === wide ? prev : { ...prev, [url]: wide }));
+      recordCoverDimensions(url, img.naturalWidth, img.naturalHeight, {
+        vote: true,
+        role: coverRole,
+        sourceEpoch: sourceEpochRef.current,
+      });
+      const ratio = img.naturalWidth / img.naturalHeight;
+      setRatioByUrl((prev) => (prev[url] === ratio ? prev : { ...prev, [url]: ratio }));
     }
     setOk(true);
     setErr(false);
@@ -268,7 +283,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
     }
   };
   return (
-    <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame" data-cover-fit={isWide ? "contain" : "cover"}>
+    <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame" data-cover-fit={useContain ? "contain" : "cover"}>
       {wantShimmer && <div ref={shimmerRef} className="absolute inset-0 shimmer" />}
       {loadingIndicator && !ok && !err && Boolean(url) && <div className="absolute inset-0 grid place-items-center"><Loader label={tr("shared.loadingCover")} /></div>}
       {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || tr("shared.coverUnavailable")}>HG</div>}

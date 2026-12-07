@@ -52,6 +52,8 @@ pub struct InstalledSourceSummary {
     pub origins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_aspect: Option<String>,
     pub capabilities: SourceCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<SourceCatalogConfig>,
@@ -108,6 +110,8 @@ struct StoredRecord {
     origins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     network_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cover_aspect: Option<String>,
     capabilities: SourceCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog: Option<SourceCatalogConfig>,
@@ -274,6 +278,14 @@ impl SourceStore {
                     if rec.account.is_none() && pkg.manifest.account.is_some() {
                         rec.account = pkg.manifest.account.clone();
                     }
+                    if rec.cover_aspect.is_none() {
+                        rec.cover_aspect = pkg
+                            .manifest
+                            .media
+                            .as_ref()
+                            .and_then(|m| m.normalized_cover_aspect())
+                            .map(str::to_string);
+                    }
                     if rec.code_sha256.is_none() {
                         rec.code_sha256 = Some(pkg.code_sha256().to_string());
                     }
@@ -332,6 +344,7 @@ impl SourceStore {
             runtime_kind: rec.runtime_kind.clone(),
             origins: rec.origins.clone(),
             network_mode: rec.network_mode.clone(),
+            cover_aspect: rec.cover_aspect.clone(),
             capabilities: rec.capabilities.clone(),
             catalog: rec.catalog.clone(),
             links: rec.links.clone(),
@@ -747,6 +760,12 @@ impl SourceStore {
             runtime_kind: pkg.manifest.runtime.kind.clone(),
             origins: pkg.manifest.network.origins.clone(),
             network_mode: pkg.manifest.network.normalized_mode().map(str::to_string),
+            cover_aspect: pkg
+                .manifest
+                .media
+                .as_ref()
+                .and_then(|m| m.normalized_cover_aspect())
+                .map(str::to_string),
             capabilities: pkg.manifest.capabilities.clone(),
             catalog: pkg.manifest.catalog.clone(),
             links: pkg.manifest.links.clone(),
@@ -864,6 +883,12 @@ impl SourceStore {
                 runtime_kind: pkg.manifest.runtime.kind.clone(),
                 origins: pkg.manifest.network.origins.clone(),
                 network_mode: pkg.manifest.network.normalized_mode().map(str::to_string),
+                cover_aspect: pkg
+                    .manifest
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.normalized_cover_aspect())
+                    .map(str::to_string),
                 capabilities: pkg.manifest.capabilities.clone(),
                 catalog: pkg.manifest.catalog.clone(),
                 links: pkg.manifest.links.clone(),
@@ -916,7 +941,7 @@ impl SourceStore {
             g.registry
                 .records
                 .get(target)
-                .filter(|rec| rec.account.is_none())
+                .filter(|rec| rec.account.is_none() || rec.cover_aspect.is_none())
                 .map(|rec| (target.clone(), rec.version.clone()))
         } else {
             None
@@ -934,6 +959,18 @@ impl SourceStore {
                 if let Some(pkg) = hydrated_pkg.as_ref() {
                     if pkg.manifest.account.is_some() {
                         rec.account = pkg.manifest.account.clone();
+                    }
+                }
+            }
+            if rec.cover_aspect.is_none() {
+                if let Some(pkg) = hydrated_pkg.as_ref() {
+                    if let Some(aspect) = pkg
+                        .manifest
+                        .media
+                        .as_ref()
+                        .and_then(|m| m.normalized_cover_aspect())
+                    {
+                        rec.cover_aspect = Some(aspect.to_string());
                     }
                 }
             }
@@ -991,6 +1028,12 @@ impl SourceStore {
             runtime_kind: prev_pkg.manifest.runtime.kind.clone(),
             origins: prev_pkg.manifest.network.origins.clone(),
             network_mode: prev_pkg.manifest.network.normalized_mode().map(str::to_string),
+            cover_aspect: prev_pkg
+                .manifest
+                .media
+                .as_ref()
+                .and_then(|m| m.normalized_cover_aspect())
+                .map(str::to_string),
             capabilities: prev_pkg.manifest.capabilities.clone(),
             catalog: prev_pkg.manifest.catalog.clone(),
             links: prev_pkg.manifest.links.clone(),

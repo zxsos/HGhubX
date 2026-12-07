@@ -14,6 +14,7 @@ import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securi
 import { extractSourceChangedSnapshot, notifySourceChanged } from "../shared/lib/sourceEvents";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
+import { setActiveCoverAspectSource } from "../shared/ui/coverFit";
 import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
 import {
   clearHistory as clearLocalHistory,
@@ -574,6 +575,11 @@ export function TvProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setCatalogSource(effectiveSource);
   }, [effectiveSource]);
+
+  useEffect(() => {
+    if (!sourceStateSynced) return;
+    setActiveCoverAspectSource(activeSource?.id?.trim() || null, activeSource?.coverAspect ?? null);
+  }, [sourceStateSynced, activeSource?.id, activeSource?.coverAspect]);
 
   useEffect(() => {
     if (!ready || !sourceStateSynced) return;

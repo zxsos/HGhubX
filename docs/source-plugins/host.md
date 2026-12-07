@@ -19,6 +19,7 @@
 | `manifest.account` | 可选；声明登录/注册表单（`login`、`register`）与账号子能力（`features`）。`login.enabled` 不可为 `false`；`register.enabled: false` 可隐藏注册入口；启用且提供 `fields` 时为 1～12 项（类型支持 `text`/`email`/`tel`/`password`/`code`/`captcha`/`turnstile`，单表单最多 2 个 `code`、2 个 `captcha`、1 个 `turnstile`），`name` 须为 1～40 位 ASCII 标识符且禁保留键（`__proto__`/`prototype`/`constructor`/`fields`/`challenges`/`expectedUserId`/`expectedOrigin`/`credentialOrigin`），`code` 须声明指向 `text`/`email`/`tel` 的 `targetField`（`cooldownSecs` 限 10～600），`confirmOf` 仅可用于 `password` 且不可自引用/循环，UI 文案不含 `<`/`>` 与控制字符，`autoComplete` 须在白名单内；`features` 含 `favorites`/`history`/`following`/`profile`（默认全 `true`）；`turnstile` 当前为预留槽位 |
 | `manifest.media.imageDecrypt` | 仅在封面实际需要时使用；`algorithm: "aes-128-cbc"`；`key`、`iv` 为 16 字节 ASCII，或解码为 16 字节的 Base64/Base64URL |
 | `manifest.media.hlsUnwrap` | 可选；仅在 HLS 播放列表或分片封装在 PNG 辅助 chunk 时使用。`kind: "png-chunk"`；`chunk` 为 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 类型名（拒绝 `IHDR`/`IDAT`/`IEND` 等关键块）；`encoding` 为 `"flag-zlib"`（首字节 `0x00` 原文、`0x01` zlib 压缩）、`"raw"` 或 `"zlib"`。仅对 PNG 响应执行解包，同源内的标准非 PNG HLS 仍原样透传 |
+| `manifest.media.coverAspect` | 可选；声明视频封面默认比例档位：`"auto"`（默认，客户端按首批加载封面宽高自动识别并按源缓存）、`"portrait"`（`3:4` 竖版）、`"landscape"`（`16:9` 横版）或 `"square"`（`1:1` 方图）；纯展示提示，不影响签名载荷 |
 | `code` | 内联 JavaScript，非空，最多 2 MiB；单源 JSON 与 `hghubx-src://` 口令各最多 2 MiB；多源分享包、短链、远程链接、订阅与外部源文件导入上限 20 MiB |
 | `updateUrls` | 可选，成品顶层的 HTTPS 地址数组，最多 8 项；开发目录里写在 `manifest.json` 顶层，由打包工具移到包顶层 |
 | `signature` | 可选；含 `algorithm`、`keyId`、`publicKey` 和 `sig`，自签包必须附公钥 |

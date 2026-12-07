@@ -23,6 +23,7 @@ export const STORAGE_KEYS = {
   dynamicColorCache: "hghubx_dynamic_color_cache_v1",
   backgroundPlay: "hghubx_bg_play_v1",
   autoPip: "hghubx_auto_pip_v1",
+  sourceCoverAspect: "hghubx_source_cover_aspect_v1",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];

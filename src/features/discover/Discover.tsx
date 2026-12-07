@@ -1048,7 +1048,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
               <span className="text-[12px] text-mut tabular-nums">{postTotal}</span>
             </div>
             <FilteredContent items={visiblePosts} scopeKey={`tag-post:${tag}`}>{shownPosts => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-              {shownPosts.map(post => <MediaCard key={post.id} itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={post.tags?.slice(0, 2).join(" · ")} onOpenId={handleOpenPost} />)}
+              {shownPosts.map(post => <MediaCard key={post.id} itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={post.tags?.slice(0, 2).join(" · ")} onOpenId={handleOpenPost} />)}
             </div>}</FilteredContent>
           </section>}
           <div ref={postSentinel} className="h-2" aria-hidden="true" />
