@@ -13,7 +13,9 @@ import { AppProvider, usePreferences, useSourceState, useToast } from "../shared
 import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/appUpdater";
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
 import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../shared/i18n";
+import { syncNativeVerifyTitle } from "../shared/lib/systemTheme";
 import { Button } from "../shared/ui/ios/controls";
+import BrowserVerifyOverlay from "../shared/ui/BrowserVerifyOverlay";
 import { DialogHeader, Modal, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { notifySourceChanged } from "../shared/lib/sourceEvents";
@@ -277,7 +279,10 @@ function LazyOledBurnInGuard() {
 }
 
 function SourceGate() {
-  useLocale();
+  const locale = useLocale();
+  useEffect(() => {
+    syncNativeVerifyTitle(tr("source.browserVerifyTitle"));
+  }, [locale]);
   const { sourceState, activeSource, refreshSourceState } = useSourceState();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [wide, setWide] = useState(() => window.innerWidth >= 600);
@@ -414,6 +419,7 @@ function SourceGate() {
         onImported={refreshSourceState}
       />
       <LazyOledBurnInGuard />
+      {!isMobile && <BrowserVerifyOverlay />}
     </>
   );
 }

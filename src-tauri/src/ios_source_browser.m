@@ -119,15 +119,58 @@ static BOOL hg_sb_origin_matches(NSURL *target, NSString *entry) {
     return targetPort == allowedPort;
 }
 
+static BOOL hg_sb_is_allowed_about(NSString *abs) {
+    NSString *lower = [abs lowercaseString];
+    if ([lower isEqualToString:@"about:blank"] ||
+        [lower hasPrefix:@"about:blank#"] ||
+        [lower hasPrefix:@"about:blank?"]) {
+        return YES;
+    }
+    return [lower isEqualToString:@"about:srcdoc"] ||
+        [lower hasPrefix:@"about:srcdoc#"] ||
+        [lower hasPrefix:@"about:srcdoc?"];
+}
+
+static BOOL hg_sb_is_challenge_subframe_url(NSURL *url) {
+    if (url.port != nil && [url.port intValue] != 443) return NO;
+    NSString *lowerHost = [[url.host ?: @"" lowercaseString]
+        stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    if ([lowerHost isEqualToString:@"challenges.cloudflare.com"] ||
+        [lowerHost hasSuffix:@".challenges.cloudflare.com"]) {
+        return YES;
+    }
+    if ([lowerHost isEqualToString:@"newassets.hcaptcha.com"] ||
+        [lowerHost isEqualToString:@"assets.hcaptcha.com"] ||
+        [lowerHost isEqualToString:@"js.hcaptcha.com"] ||
+        [lowerHost isEqualToString:@"hcaptcha.com"]) {
+        return YES;
+    }
+    NSString *path = url.path ?: @"";
+    return ([lowerHost isEqualToString:@"www.google.com"] ||
+            [lowerHost isEqualToString:@"www.recaptcha.net"] ||
+            [lowerHost isEqualToString:@"www.gstatic.com"]) &&
+           ([path isEqualToString:@"/recaptcha"] || [path hasPrefix:@"/recaptcha/"]);
+}
+
 static BOOL hg_sb_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, BOOL isMainFrame) {
     if (url == nil) {
         return NO;
     }
     NSString *abs = url.absoluteString ?: @"";
-    if ([abs isEqualToString:@"about:blank"]) {
+    if (hg_sb_is_allowed_about(abs)) {
         return YES;
     }
-    if ([[url.scheme ?: @"" lowercaseString] isEqualToString:@"https"] == NO) {
+    NSString *scheme = [url.scheme ?: @"" lowercaseString];
+    if (!isMainFrame && [scheme isEqualToString:@"blob"]) {
+        NSString *innerStr = abs.length > 5 ? [abs substringFromIndex:5] : @"";
+        if ([innerStr hasPrefix:@"null/"]) return YES;
+        NSURL *innerUrl = [NSURL URLWithString:innerStr];
+        if (innerUrl == nil || ![[innerUrl.scheme ?: @"" lowercaseString] isEqualToString:@"https"]) {
+            return NO;
+        }
+        return hg_sb_url_allowed(innerUrl, allowedOrigins, NO);
+    }
+    if ([scheme isEqualToString:@"https"] == NO) {
         return NO;
     }
     if (url.user != nil || url.password != nil) {
@@ -136,8 +179,7 @@ static BOOL hg_sb_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, B
     if (hg_sb_is_blocked_host(url.host)) {
         return NO;
     }
-    NSString *lowerHost = [url.host lowercaseString];
-    if (!isMainFrame && [lowerHost isEqualToString:@"challenges.cloudflare.com"] && (url.port == nil || [url.port intValue] == 443)) {
+    if (!isMainFrame && hg_sb_is_challenge_subframe_url(url)) {
         return YES;
     }
     for (NSString *entry in allowedOrigins) {

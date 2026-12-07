@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 const REPO: &str = "zxsos/HGhubX";
-const TV_APK_FILE: &str = "hghubx-tv-update.apk";
+const TV_APK_PREFIX: &str = "hghubx-tv-update";
 const TV_APK_PART: &str = "hghubx-tv-update.apk.part";
 const MAX_APK_BYTES: u64 = 200 * 1024 * 1024;
 
@@ -663,6 +663,50 @@ pub fn cancel_tv_update() {
     TV_DOWNLOAD.begin();
 }
 
+/// 生成带版本号与短 SHA-256 的缓存安装包名，避免国产 ROM（如 HyperOS/MIUI）
+/// 的系统安装器对固定同名 `content://` URI 复用旧包缓存或 staging 文件。
+fn apk_cache_filename(prefix: &str, version: &str, sha256: &str) -> String {
+    let ver: String = version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let ver = ver.trim_matches(|c| c == '.' || c == '-' || c == '_');
+    let ver = if ver.is_empty() { "latest" } else { ver };
+    let short_sha: String = sha256
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(8)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if short_sha.is_empty() {
+        format!("{prefix}-{ver}.apk")
+    } else {
+        format!("{prefix}-{ver}-{short_sha}.apk")
+    }
+}
+
+fn remove_stale_apks(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_apk = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".apk"));
+        if is_apk && path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 pub fn cleanup_tv_updates(cache_dir: &Path) {
     // Both editions use the same directory in their respective app caches.
     #[cfg(target_os = "android")]
@@ -906,10 +950,14 @@ pub async fn download_tv_update(
     let updates_dir = cache_dir.join("updates");
     std::fs::create_dir_all(&updates_dir)
         .map_err(|_| crate::i18n_err::key("error.updateCacheDirUnavailable"))?;
+    let tv_version = canonical
+        .path_segments()
+        .and_then(|mut segments| segments.nth(4))
+        .map(release_version)
+        .unwrap_or_default();
     let part_path = updates_dir.join(TV_APK_PART);
-    let final_path = updates_dir.join(TV_APK_FILE);
     let _ = std::fs::remove_file(&part_path);
-    let _ = std::fs::remove_file(&final_path);
+    remove_stale_apks(&updates_dir);
 
     let candidates = download_candidates(&canonical);
     let total_attempts = candidates.len();
@@ -934,6 +982,9 @@ pub async fn download_tv_update(
                     let _ = std::fs::remove_file(&part_path);
                     return Err(err);
                 }
+                let final_path =
+                    updates_dir.join(apk_cache_filename(TV_APK_PREFIX, &tv_version, &sha256));
+                remove_stale_apks(&updates_dir);
                 std::fs::rename(&part_path, &final_path)
                     .map_err(|_| crate::i18n_err::key("error.updatePreparePackageFailed"))?;
                 transfer.progress("ready", bytes, Some(bytes), Some(100));

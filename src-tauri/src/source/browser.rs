@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub(crate) const SOURCE_BROWSER_PREFIX: &str = "source-browser-";
-const CLOUDFLARE_CHALLENGE_ORIGIN: &str = "https://challenges.cloudflare.com";
 
 static WINDOW_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -59,22 +58,6 @@ pub(crate) fn unregister_window(label: &str) {
 }
 
 pub(crate) fn allow_webview_navigation(label: &str, url: &url::Url) -> bool {
-    if url.as_str() == "about:blank" {
-        return true;
-    }
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Ok(checked) = crate::network_policy::parse_target(url.as_str()) else {
-        return false;
-    };
-    if checked
-        .origin()
-        .ascii_serialization()
-        .eq_ignore_ascii_case(CLOUDFLARE_CHALLENGE_ORIGIN)
-    {
-        return true;
-    }
     let allowed = ACTIVE_SESSIONS
         .lock()
         .ok()
@@ -82,9 +65,7 @@ pub(crate) fn allow_webview_navigation(label: &str, url: &url::Url) -> bool {
     let Some(allowed_origins) = allowed else {
         return false;
     };
-    allowed_origins
-        .iter()
-        .any(|entry| origin_entry_matches(&checked, entry))
+    super::browser_fetch::url_allowed_for_source_browser(url, &allowed_origins)
 }
 
 fn sanitize_single_line(raw: &str, fallback: &str, max_chars: usize) -> String {
@@ -272,6 +253,17 @@ pub async fn source_open_browser(
         }
 
         let win_title = format!("{clean_name} — HGhubX");
+        let dark = super::browser_fetch::app_theme_dark();
+        let bg = if dark {
+            tauri::window::Color(25, 25, 25, 255)
+        } else {
+            tauri::window::Color(238, 236, 231, 255)
+        };
+        let theme = if dark {
+            tauri::Theme::Dark
+        } else {
+            tauri::Theme::Light
+        };
         let build_res =
             tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(entry_url))
                 .title(win_title)
@@ -279,16 +271,25 @@ pub async fn source_open_browser(
                 .min_inner_size(360.0, 480.0)
                 .decorations(true)
                 .resizable(true)
+                .theme(Some(theme))
+                .background_color(bg)
                 .center()
                 .focused(true)
                 .incognito(true)
                 .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
                 .build();
 
-        if let Err(err) = build_res {
-            unregister_window(&label);
-            let _ = err;
-            return Err(crate::i18n_err::key("error.sourceBrowserOpenFailed"));
+        match build_res {
+            Ok(win) => {
+                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+                super::browser_fetch_desktop::configure_linux_ephemeral_webview(&win);
+                #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+                let _ = win;
+            }
+            Err(_) => {
+                unregister_window(&label);
+                return Err(crate::i18n_err::key("error.sourceBrowserOpenFailed"));
+            }
         }
 
         return Ok(SourceBrowserLaunch {

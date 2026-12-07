@@ -104,7 +104,7 @@ try {
         if (command === "cache_clear") return { webCache: true, platform: "linux", freedBytes: 0, remainingBytes: 0 };
         if (command === "api_me") return { user, interactions, origin: fixture.base };
         if (command === "api_account_history") return { items: [], pagination: { page: args.page, pages: 1, size: args.size, total: 0 } };
-        if (command === "debug_log" || command === "playback_log_write" || command === "line_cancel") return;
+        if (command === "debug_log" || command === "playback_log_write" || command === "line_cancel" || command === "sync_app_theme" || command === "browser_verify_focus" || command === "browser_verify_cancel") return;
         if (command === "playback_log_status") return { enabled: false, path: "fixture.log", error: null };
         if (command === "line_state") return { base: fixture.base, custom: fixture.custom, default: MAIN, fixed: [{ name: "固定线路", url: MAIN }] };
         if (command === "line_mirrors") return { source: "fixture", recommended: [], items: [{ url: "https://published.fixture.invalid" }] };

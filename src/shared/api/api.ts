@@ -838,6 +838,7 @@ export type BrowserFetchBridgeResult = {
   value?: string;
   loadSeq?: number;
   userCancelled?: boolean;
+  hiddenOnNav?: boolean;
   cookies: Record<string, string>;
   error?: string;
 };

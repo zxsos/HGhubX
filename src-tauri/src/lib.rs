@@ -128,6 +128,28 @@ async fn set_system_bar_theme(dark: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 同步当前应用深浅色主题与安全验证窗本地化标题到原生壳（供隔离验证窗与移动端卡片匹配主题）。
+#[tauri::command]
+fn sync_app_theme(dark: bool, verify_title: Option<String>) -> Result<(), String> {
+    source::browser_fetch::set_app_theme_dark(dark);
+    source::browser_fetch::set_app_verify_title(verify_title);
+    Ok(())
+}
+
+/// 桌面端将已打开的安全验证小窗置前聚焦（移动端为空操作）。
+#[tauri::command]
+fn browser_verify_focus() -> Result<(), String> {
+    source::browser_fetch::focus_active_verify_window();
+    Ok(())
+}
+
+/// 桌面端从主窗遮罩取消当前安全验证小窗（移动端为空操作）。
+#[tauri::command]
+fn browser_verify_cancel() -> Result<(), String> {
+    source::browser_fetch::cancel_active_verify_window();
+    Ok(())
+}
+
 /// 移动端原生触觉反馈：iOS 走 UIKit FeedbackGenerator，HarmonyOS 走 SensorServiceKit 桥接插件；
 /// Android 仍由 WebView 注入的 `__HG_HAPTIC__` 直接触发，桌面端为空操作。
 #[tauri::command]
@@ -367,10 +389,15 @@ pub fn run() {
         .manage(Api::with_session(session_store))
         .on_page_load(|webview, payload| {
             #[cfg(all(desktop, not(target_env = "ohos")))]
-            if source::browser_fetch::is_browser_fetch_label(webview.label())
-                && payload.event() == tauri::webview::PageLoadEvent::Finished
-            {
-                source::browser_fetch::on_page_load_finished(webview.label(), payload.url());
+            if source::browser_fetch::is_browser_fetch_label(webview.label()) {
+                match payload.event() {
+                    tauri::webview::PageLoadEvent::Started => {
+                        source::browser_fetch::on_page_load_started(webview.label(), payload.url());
+                    }
+                    tauri::webview::PageLoadEvent::Finished => {
+                        source::browser_fetch::on_page_load_finished(webview.label(), payload.url());
+                    }
+                }
             }
             #[cfg(target_os = "ios")]
             if webview.label() == "main" {
@@ -652,6 +679,9 @@ pub fn run() {
             set_back_intercept,
             system_theme,
             set_system_bar_theme,
+            sync_app_theme,
+            browser_verify_focus,
+            browser_verify_cancel,
             trigger_haptic,
             sync_native_media_session,
             clear_native_media_session,
