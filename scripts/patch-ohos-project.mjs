@@ -1337,7 +1337,8 @@ function updateDialogOverlay(session: ActiveBfSession, visible: boolean): Promis
     return session.uiContext
       .getPromptAction()
       .updateCustomDialog(session.content, {
-        isModal: visible,
+        alignment: DialogAlignment.Center,
+        autoCancel: false,
         maskColor: visible ? '#CC000000' : Color.Transparent,
       })
       .catch((): void => {});
@@ -1595,6 +1596,7 @@ export async function bfSetVisible(
   if (visible) {
     bfSessions.forEach((other: ActiveBfSession, key: string): void => {
       if (key !== sourceId && other.params.visibleInteractive) {
+        other.params.userCancelled = true;
         other.params.visibleInteractive = false;
         other.params.notifyUiState();
         updateDialogOverlay(other, false);
