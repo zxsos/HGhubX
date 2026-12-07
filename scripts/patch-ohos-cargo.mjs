@@ -88,6 +88,10 @@ if (Array.isArray(cap.permissions)) {
   cap.permissions = cap.permissions.filter((p) => p !== "core:app:allow-exit");
   fs.writeFileSync(capPath, JSON.stringify(cap, null, 2) + "\n");
 }
+const desktopCapPath = path.join(root, "src-tauri", "capabilities", "desktop.json");
+if (fs.existsSync(desktopCapPath)) {
+  fs.rmSync(desktopCapPath);
+}
 
 const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
 if (conf.plugins && typeof conf.plugins === "object" &&

@@ -195,6 +195,34 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   transition: background-color .15s ease, color .15s ease;
 }
 .win-caption-tool:hover { background: var(--p-hover); color: var(--p-on); }
+.win-caption-tool.win-pin-btn {
+  border: 1px solid transparent;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.win-caption-tool.win-pin-btn[aria-pressed="true"] {
+  background: var(--p-pc);
+  border-color: color-mix(in srgb, var(--p-accent) 44%, var(--ios-edge));
+  color: var(--p-on-pc);
+}
+.win-caption-tool.win-pin-btn[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--p-pc) 84%, var(--p-accent));
+  color: var(--p-on-pc);
+}
+.win-caption-tool.win-pin-btn:focus-visible {
+  outline: 2px solid var(--p-primary);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .win-caption-tool.win-pin-btn { transition: none; }
+}
+@media (forced-colors: active) {
+  .win-caption-tool.win-pin-btn[aria-pressed="true"] {
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}
 .win-caption-buttons { display: flex; align-items: stretch; height: 100%; margin-left: 4px; }
 .win-caption-buttons button {
   width: 46px; height: 44px; min-height: 44px; border: 0; background: transparent; color: var(--p-mut);
