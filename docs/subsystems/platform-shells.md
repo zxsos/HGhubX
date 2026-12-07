@@ -167,6 +167,7 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    Windows 由安装器接管退出和重启；macOS 和 Linux 安装成功后提示用户重启。
    自动检查不会关闭窗口或打断播放。
 4. GitHub API 限流回退：[`updater/fallback.rs`](../../src-tauri/src/updater/fallback.rs) 在标准版检查更新（[`updater.rs`](../../src-tauri/src/updater.rs)）、TV 检查更新（`check_tv`）、桌面应用内更新（[`updater/desktop.rs`](../../src-tauri/src/updater/desktop.rs)）及 Android 标准版应用内更新（[`updater/android.rs`](../../src-tauri/src/updater/android.rs)）访问 `api.github.com` 遇到 `403`/`429` 限流（常见于共享代理/VPN 出口 IP 耗尽 60 次/小时未认证配额）时，自动回退至官方 `https://github.com/zxsos/HGhubX/` 免限流静态链路：标准版通过 `releases/latest` 302 跳转定位最新 `v*` 标签并读取 `SHA256SUMS.txt`（检查更新时并行尽力拉取 `releases.atom` 获取发布时间与说明），TV 版通过 `releases.atom` 挑选最新正式 `tv-vX.Y.Z` 标签并读取其 `SHA256SUMS.txt`，仅对命中的目标产物发 `HEAD` 获取字节大小；全链路继续经由共享 DNS 固定客户端与逐跳重定向校验（仅放行 `release-assets.githubusercontent.com` / `objects.githubusercontent.com`），不削弱签名与 SHA-256 校验边界。
+5. 统一发布产物加速镜像：桌面端（Windows / macOS / Linux 的 `latest.json` 与安装包）、Android 标准版 APK 与 Android TV 版 APK 的产物下载统一共用 [`updater.rs`](../../src-tauri/src/updater.rs) 的 `RELEASE_MIRROR_PREFIXES`（`https://gh-proxy.com/`、`https://ghfast.top/`）与官方 `github.com` 候选列表（`download_candidates()`）：元数据与摘要发现仍严格限定官方 GitHub；启用代理时优先官方直连再回退镜像，未启用代理时优先镜像再回退官方直连（桌面端下载安装包时将 `latest.json` 已成功的来源前置并保留全部候选兜底）。官方直连分支继续执行 `release-assets.githubusercontent.com` / `objects.githubusercontent.com` 逐跳白名单，镜像分支继续经由共享 `network_policy` + DNS 固定 + DoH 回退，且所有下载字节均须通过官方元数据锁定的字节大小与 SHA-256 校验（桌面端另经内置公钥验证 Minisign 签名），任一镜像失败或校验不通过自动清理并回退下一候选。
 
 ### 标准版应用更新提醒、更新弹窗与关于页
 

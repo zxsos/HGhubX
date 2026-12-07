@@ -13,8 +13,10 @@ const TV_APK_FILE: &str = "hghubx-tv-update.apk";
 const TV_APK_PART: &str = "hghubx-tv-update.apk.part";
 const MAX_APK_BYTES: u64 = 200 * 1024 * 1024;
 
-/// 内置精简 GitHub Release 下载加速前缀（仅保留 2 个高可用节点 + 官方直连兜底）。
-const TV_MIRROR_PREFIXES: &[&str] = &[
+/// 内置精简 GitHub Release 下载加速前缀（仅保留 2 个高可用节点 + 官方直连兜底），
+/// 供桌面端（Windows / macOS / Linux）、Android 标准版与 Android TV 版共用；
+/// 仅用于下载已由官方 GitHub 元数据锁定大小与 SHA-256（桌面端另经内置公钥验签）的产物。
+const RELEASE_MIRROR_PREFIXES: &[&str] = &[
     "https://gh-proxy.com/",
     "https://ghfast.top/",
 ];
@@ -542,13 +544,108 @@ fn validate_tv_apk_url(raw: &str) -> Result<url::Url, String> {
     Ok(target)
 }
 
-fn download_candidates(canonical: &url::Url) -> Vec<(String, String)> {
-    let direct = ("github.com".to_string(), canonical.as_str().to_string());
-    let mirrors: Vec<(String, String)> = TV_MIRROR_PREFIXES
+async fn get_official_once(
+    target: &url::Url,
+    timeout: Duration,
+    accept: &str,
+    public_dns: bool,
+) -> Result<reqwest::Response, String> {
+    // The shared client resolves/pins each host and never follows redirects implicitly.
+    let (pinned, client) = crate::net::client_for_dns(target.as_str(), public_dns).await?;
+    client
+        .get(pinned)
+        .timeout(timeout)
+        .header("Accept", accept)
+        .send()
+        .await
+        .map_err(|err| crate::net::err_text(&err))
+}
+
+async fn get_official_with_doh(
+    target: &url::Url,
+    timeout: Duration,
+    accept: &str,
+) -> Result<reqwest::Response, String> {
+    match get_official_once(target, timeout, accept, false).await {
+        Err(error)
+            if !crate::net::proxy_active(target) && crate::media_dns::eligible(target, &error) =>
+        {
+            get_official_once(target, timeout, accept, true).await
+        }
+        result => result,
+    }
+}
+
+/// 官方 GitHub Release 产物直连下载：逐跳校验重定向主机白名单（仅放行官方 CDN）并固定 DNS。
+async fn fetch_official_asset(
+    url: &url::Url,
+    timeout: Duration,
+) -> Result<reqwest::Response, String> {
+    const MAX_REDIRECTS: usize = 5;
+    let mut target = url.clone();
+    for hop in 0..=MAX_REDIRECTS {
+        let response =
+            get_official_with_doh(&target, timeout, "application/octet-stream").await?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        if hop == MAX_REDIRECTS {
+            return Err(crate::i18n_err::key("error.downloadRedirectLimit"));
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| crate::i18n_err::key("error.downloadRedirectMissingLocation"))?;
+        let next = crate::network_policy::redirect_target(&target, location)?;
+        if next.scheme() != "https"
+            || next.port().is_some()
+            || next.fragment().is_some()
+            || !matches!(
+                next.host_str(),
+                Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+            )
+        {
+            return Err(crate::i18n_err::key("error.downloadOfficialRedirectOnly"));
+        }
+        target = next;
+    }
+    unreachable!("redirect loop returns after the final hop")
+}
+
+enum DownloadCandidate {
+    Direct(url::Url),
+    Mirror { label: String, url: String },
+}
+
+impl DownloadCandidate {
+    fn label(&self) -> &str {
+        match self {
+            Self::Direct(_) => "github.com",
+            Self::Mirror { label, .. } => label.as_str(),
+        }
+    }
+
+    async fn send(&self, timeout: Duration) -> Result<reqwest::Response, String> {
+        match self {
+            Self::Direct(url) => fetch_official_asset(url, timeout).await,
+            Self::Mirror { url, .. } => {
+                get_with_doh_fallback(url, timeout, Some("application/octet-stream")).await
+            }
+        }
+    }
+}
+
+fn download_candidates(canonical: &url::Url) -> Vec<DownloadCandidate> {
+    let direct = DownloadCandidate::Direct(canonical.clone());
+    let mirrors: Vec<DownloadCandidate> = RELEASE_MIRROR_PREFIXES
         .iter()
         .filter_map(|prefix| {
             let host = url::Url::parse(prefix).ok()?.host_str()?.to_string();
-            Some((host, format!("{prefix}{}", canonical.as_str())))
+            Some(DownloadCandidate::Mirror {
+                label: host,
+                url: format!("{prefix}{}", canonical.as_str()),
+            })
         })
         .collect();
     let mut out = Vec::with_capacity(mirrors.len() + 1);
@@ -818,16 +915,17 @@ pub async fn download_tv_update(
     let total_attempts = candidates.len();
     let mut failures = Vec::with_capacity(total_attempts);
 
-    for (idx, (source_label, candidate_url)) in candidates.iter().enumerate() {
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let source_label = candidate.label();
         let transfer = ApkTransfer {
             control: &TV_DOWNLOAD, seq, source: source_label,
             attempt: idx + 1, total_attempts, expected_size,
             expected_sha256: normalized_sha.as_deref(), on_progress: &on_progress,
         };
         let result = async {
-            let response = transfer.connect(get_with_doh_fallback(
-                candidate_url, Duration::from_secs(300), Some("application/octet-stream"),
-            )).await?;
+            let response = transfer
+                .connect(candidate.send(Duration::from_secs(300)))
+                .await?;
             stream_apk(&transfer, response, &part_path, "error.updateWriteTvStorageFailed").await
         }.await;
         match result {
