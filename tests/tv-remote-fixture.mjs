@@ -217,6 +217,7 @@ export function installTvFixture({ accepted = false, legacy, contentPreferences,
         }],
       };
       if (command === "source_take_deep_link") return null;
+      if (command === "source_browser_fetch_complete") return null;
       if (command === "source_check_update") return { updated: false, fromVersion: "1.0.0", toVersion: "1.0.0", summary: null };
       if (command === "tv_peer_start") return { url: "", ip: "127.0.0.1", port: 0, token: "" };
       if (command === "source_lan_push_status") return { active: false, pairing: false, url: null, code: null, lastImported: null, lastSync: null };
