@@ -193,39 +193,102 @@ fn decode_xml_entities(raw: &str) -> String {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
         .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
         .replace("&amp;", "&")
 }
 
 fn html_to_plain_text(html: &str) -> String {
     let decoded = decode_xml_entities(html);
-    let mut out = String::with_capacity(decoded.len().min(1024));
+    let mut out = String::with_capacity(decoded.len().min(4096));
     let mut rest = decoded.as_str();
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         let after = &rest[lt + 1..];
-        let Some(gt) = after.find('>') else {
-            break;
+        let starts_tag = after
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!');
+        let Some(gt) = starts_tag.then(|| after.find('>')).flatten() else {
+            out.push('<');
+            rest = after;
+            continue;
         };
         let tag = after[..gt].trim();
-        let lower = tag.to_ascii_lowercase();
-        let is_break = matches!(
-            lower.as_str(),
-            "br" | "br/" | "br /" | "/p" | "/li" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6" | "/div"
-        );
-        if is_break && !out.ends_with('\n') {
-            out.push('\n');
+        let is_closing = tag.starts_with('/');
+        let name = tag
+            .trim_start_matches('/')
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !is_closing {
+            match name.as_str() {
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                    let level = (name.as_bytes()[1] - b'0') as usize;
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if !out.is_empty() && !out.ends_with("\n\n") {
+                        out.push('\n');
+                    }
+                    for _ in 0..level {
+                        out.push('#');
+                    }
+                    out.push(' ');
+                }
+                "li" => {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str("- ");
+                }
+                "br" => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            match name.as_str() {
+                "p" | "blockquote" | "pre" => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if !out.ends_with("\n\n") {
+                        out.push('\n');
+                    }
+                }
+                "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "div" => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
         }
         rest = &after[gt + 1..];
     }
     out.push_str(rest);
     let cleaned = decode_xml_entities(&out);
-    let mut lines = Vec::new();
+    let mut lines: Vec<&str> = Vec::new();
+    let mut prev_blank = true;
     for line in cleaned.lines() {
         let t = line.trim();
-        if !t.is_empty() {
+        if t.is_empty() {
+            if !prev_blank {
+                lines.push("");
+                prev_blank = true;
+            }
+        } else {
             lines.push(t);
+            prev_blank = false;
         }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
     }
     lines.join("\n")
 }

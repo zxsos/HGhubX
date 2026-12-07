@@ -72,15 +72,48 @@ export function formatApkSize(bytes?: number | null): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export function summarizeReleaseNotes(notes?: string): string[] {
+export type TvReleaseNoteLine = {
+  kind: "heading" | "item";
+  text: string;
+};
+
+function cleanTvReleaseNoteInline(raw: string): string {
+  return raw
+    .replace(/!\[([^\]]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1")
+    .replace(/`+([^`\n]+)`+/g, "$1")
+    .replace(/(\*\*|__)([^\n]+?)\1/g, "$2")
+    .replace(/(\*|_)([^\n]+?)\1/g, "$2")
+    .replace(/\\([\\`*_![\]])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseTvReleaseNotes(notes?: string): TvReleaseNoteLine[] {
   if (!notes) return [];
-  return notes
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("#"))
-    .map((line) => line.replace(/^(?:[-*•]|\d+\.)\s+/, "").replace(/\*\*/g, "").trim())
-    .filter((line) => line.length > 0)
-    .slice(0, 5);
+  const out: TvReleaseNoteLine[] = [];
+  for (const rawLine of notes.split(/\r\n?|\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^[-*_]{3,}$/.test(trimmed)) continue;
+    const heading = /^#{1,6}\s+(.+?)(?:\s+#+)?$/.exec(trimmed);
+    if (heading) {
+      const text = cleanTvReleaseNoteInline(heading[1]);
+      if (text) out.push({ kind: "heading", text });
+      continue;
+    }
+    const stripped = trimmed
+      .replace(/^>\s*/, "")
+      .replace(/^(?:[-*+•]|\d{1,9}[.)])\s+/, "");
+    const text = cleanTvReleaseNoteInline(stripped);
+    if (text) out.push({ kind: "item", text });
+  }
+  return out;
+}
+
+export function summarizeReleaseNotes(notes?: string): string[] {
+  return parseTvReleaseNotes(notes)
+    .filter((entry) => entry.kind === "item")
+    .map((entry) => entry.text);
 }
 
 const snap = () => state;

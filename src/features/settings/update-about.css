@@ -303,12 +303,12 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
   width: 100%;
   min-width: 0;
   min-height: 0;
+  max-height: 100%;
   background: var(--p-s1);
   color: var(--p-on);
 }
 
 .hg-upd-dialog.is-mobile {
-  max-height: 100%;
   background: transparent;
 }
 
@@ -445,18 +445,20 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 }
 
 .hg-upd-body {
-  padding: 16px 20px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
 }
 
-.hg-upd-dialog.is-mobile .hg-upd-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+.hg-upd-body:focus-visible {
+  outline: 2px solid var(--p-primary);
+  outline-offset: -2px;
 }
 
 .hg-upd-notes-section {
@@ -473,7 +475,8 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-notes-wrap .release-notes.ios-surface {
   margin-top: 0;
-  max-height: min(42vh, 280px);
+  max-height: none;
+  overflow: visible;
   box-shadow: none;
   font-size: 13px;
   line-height: 1.62;
@@ -832,10 +835,12 @@ html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
 
 /* Dialog Footer & Subtle Utility Row */
 .hg-upd-footer {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-top: 2px;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--ios-edge);
 }
 
 .hg-upd-actions {
@@ -1005,8 +1010,12 @@ html.theme-light:not(.theme-dynamic) .hg-upd-banner-sub {
     gap: 10px;
   }
   .hg-upd-body {
-    padding: 14px 16px 16px;
+    padding: 14px 16px;
     gap: 12px;
+  }
+  .hg-upd-footer {
+    padding: 10px 16px 12px;
+    gap: 8px;
   }
   .hg-upd-dash {
     padding: 13px 13px 14px;
@@ -1072,6 +1081,16 @@ html.theme-light:not(.theme-dynamic) .hg-upd-banner-sub {
   }
 }
 
+@media (max-height: 520px) {
+  .hg-upd-hero {
+    padding: 10px 16px;
+  }
+  .hg-upd-footer {
+    padding: 8px 16px 10px;
+    gap: 6px;
+  }
+}
+
 /* Material 3 dynamic color alignment */
 html.theme-dynamic .hg-upd-prompt {
   border-color: var(--p-outline-variant, var(--ios-edge));
@@ -1094,6 +1113,10 @@ html.theme-dynamic .hg-upd-prompt-mob-foot {
 
 html.theme-dynamic .hg-upd-hero {
   border-bottom-color: var(--p-outline-variant, var(--ios-edge));
+}
+
+html.theme-dynamic .hg-upd-footer {
+  border-top-color: var(--p-outline-variant, var(--ios-edge));
 }
 
 html.theme-dynamic .hg-upd-dialog.is-mobile .hg-upd-hero {

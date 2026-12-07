@@ -220,6 +220,8 @@ async fn get_with_doh_fallback(
     }
 }
 
+const MAX_RELEASE_NOTES_CHARS: usize = 32_768;
+
 fn build_release_payload<F>(v: &Value, current: &str, rank: F) -> Value
 where
     F: Fn(&str) -> u8,
@@ -273,7 +275,7 @@ where
         "url": html,
         "name": v.get("name").and_then(Value::as_str).unwrap_or(""),
         "published_at": v.get("published_at").and_then(Value::as_str).unwrap_or(""),
-        "notes": notes.chars().take(800).collect::<String>(),
+        "notes": notes.chars().take(MAX_RELEASE_NOTES_CHARS).collect::<String>(),
     });
     if standard_release_version(v).is_some_and(stable_version)
         && official_release_asset(v, &tag, "latest.json").is_some()

@@ -1262,6 +1262,39 @@ html[data-app-edition="tv"] .hg-agreement [tabindex="0"]:focus-visible {
   overflow-wrap: anywhere;
 }
 .tv-update-notes { margin: .35rem 0 .45rem 1.1rem; padding: 0; color: var(--tv-muted); font-size: .86rem; line-height: 1.45; }
+.tv-update-notes-box {
+  margin: .45rem 0 .25rem;
+  padding: .55rem .7rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  border-radius: var(--tv-radius-sm);
+  background: var(--tv-bg);
+  border: 1px solid var(--tv-border);
+}
+.tv-update-notes-heading {
+  margin: .55rem 0 .22rem;
+  font-size: .88rem;
+  font-weight: 700;
+  color: var(--tv-fg);
+  line-height: 1.35;
+}
+.tv-update-notes-heading:first-child { margin-top: 0; }
+.tv-update-notes-item {
+  margin: .22rem 0;
+  padding-left: .85rem;
+  position: relative;
+  color: var(--tv-muted);
+  font-size: .85rem;
+  line-height: 1.48;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.tv-update-notes-item::before {
+  content: '•';
+  position: absolute;
+  left: .15rem;
+  color: var(--tv-accent);
+}
 .tv-update-bar {
   height: .52rem;
   border-radius: 999px;

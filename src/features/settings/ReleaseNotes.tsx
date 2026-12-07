@@ -98,7 +98,15 @@ function renderBlocks(blocks: NoteBlock[]): ReactNode {
   });
 }
 
-export default function ReleaseNotes({ notes }: { notes: string }) {
+export default function ReleaseNotes({ notes, scrollable = true }: { notes: string; scrollable?: boolean }) {
   const blocks = useMemo(() => parseNotes(notes), [notes]);
-  return blocks.length ? <Surface className="release-notes scroll-y" tabIndex={0}>{renderBlocks(blocks)}</Surface> : null;
+  if (!blocks.length) return null;
+  return (
+    <Surface
+      className={scrollable ? "release-notes scroll-y" : "release-notes is-embedded"}
+      tabIndex={scrollable ? 0 : undefined}
+    >
+      {renderBlocks(blocks)}
+    </Surface>
+  );
 }

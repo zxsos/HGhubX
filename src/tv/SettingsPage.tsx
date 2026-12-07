@@ -57,8 +57,8 @@ import {
   downloadAndInstallTvUpdate,
   formatApkSize,
   installCachedTvUpdate,
+  parseTvReleaseNotes,
   resetCachedTvUpdate,
-  summarizeReleaseNotes,
   useTvUpdater,
 } from "./updater";
 
@@ -390,7 +390,7 @@ export default memo(function SettingsPage({
 
   const hasUpdate = Boolean(updater.info?.has_update);
   const apkSize = formatApkSize(updater.info?.asset?.size);
-  const notes = summarizeReleaseNotes(updater.info?.notes);
+  const notes = parseTvReleaseNotes(updater.info?.notes);
   const prog = updater.progress;
   const sizeDetail = prog?.downloaded
     ? ` · ${formatApkSize(prog.downloaded)}${prog.total ? ` / ${formatApkSize(prog.total)}` : ""}`
@@ -1293,9 +1293,21 @@ export default memo(function SettingsPage({
                           : tr("tv.noCompatibleApkForThisDevice")}
                       </p>
                       {notes.length > 0 && (
-                        <ul className="tv-update-notes">
-                          {notes.map((line, idx) => <li key={idx}>{line}</li>)}
-                        </ul>
+                        <div
+                          className="tv-update-notes-box"
+                          data-tv-focus="update-notes"
+                          data-tv-scroll
+                          tabIndex={0}
+                          aria-label={tr("update.releaseNotes")}
+                        >
+                          {notes.map((entry, idx) =>
+                            entry.kind === "heading" ? (
+                              <h4 key={idx} className="tv-update-notes-heading">{entry.text}</h4>
+                            ) : (
+                              <p key={idx} className="tv-update-notes-item">{entry.text}</p>
+                            ),
+                          )}
+                        </div>
                       )}
                     </>
                   )}
