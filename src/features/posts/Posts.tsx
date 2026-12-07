@@ -21,7 +21,7 @@ import { CommentsPanel } from "../feed/Panels";
 import { formatPostTime, postCommentCount, postHot } from "./postData";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
-import { LanHandoffIcon } from "../settings/LanHandoffModal";
+import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 

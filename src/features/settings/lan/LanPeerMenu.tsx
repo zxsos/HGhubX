@@ -3,7 +3,7 @@ import { tr, trDynamic } from "../../../shared/i18n";
 import type { LanDiscoveredPeer } from "../../../shared/lan/types";
 import { Button } from "../../../shared/ui/ios/controls";
 import { DialogHeader, Modal, Sheet } from "../../../shared/ui/ui";
-import { deviceKindLabel, LanDeviceKindIcon } from "../LanHandoffModal";
+import { deviceKindLabel, LanDeviceKindIcon } from "./lanIcons";
 
 export type LanPeerMenuProps = {
   peer: LanDiscoveredPeer | null;

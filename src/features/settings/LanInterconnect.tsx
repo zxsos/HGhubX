@@ -29,7 +29,7 @@ import LanActionDock from "./lan/LanActionDock";
 import LanFallbackSheet from "./lan/LanFallbackSheet";
 import LanPeerMenu from "./lan/LanPeerMenu";
 import LanSpace, { lanPeerKey } from "./lan/LanSpace";
-import { deviceKindLabel } from "./LanHandoffModal";
+import { deviceKindLabel } from "./lan/lanIcons";
 import {
   applyStandardLanSyncPayload,
   defaultStandardDeviceName,

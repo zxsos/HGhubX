@@ -18,7 +18,7 @@ import "../../styles/video-details.css";
 import { tr } from "../../shared/i18n";
 import { hasPlaybackCapability, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
-import { LanHandoffIcon } from "../settings/LanHandoffModal";
+import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
 function MobileTagHint() {
   const tagHint = useTagHint();

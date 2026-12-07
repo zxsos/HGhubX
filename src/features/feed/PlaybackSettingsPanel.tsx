@@ -6,7 +6,7 @@ import {
   IList, ILockF, IRefresh, IStar, IStarF, IVertSwap, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
-import { LanHandoffIcon } from "../settings/LanHandoffModal";
+import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 

@@ -3,7 +3,7 @@ import { tr, trDynamic } from "../../../shared/i18n";
 import type { LanDeviceKind, LanDiscoveredPeer } from "../../../shared/lan/types";
 import { IMore, IRefresh, IScan } from "../../../shared/ui/icons";
 import { Button, Input } from "../../../shared/ui/ios/controls";
-import { deviceKindLabel, LanDeviceKindIcon } from "../LanHandoffModal";
+import { deviceKindLabel, LanDeviceKindIcon } from "./lanIcons";
 import { layoutSpace, type SpaceLayout } from "./spaceLayout";
 
 export function lanPeerKey(peer: LanDiscoveredPeer): string {

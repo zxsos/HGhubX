@@ -8,7 +8,7 @@ import {
   type LanHandoffPayload,
   type LanPairedPeerSummary,
 } from "../shared/lan/types";
-import { mergeAndSortLanPeers } from "../shared/lan/useLanInterconnect";
+import { mergeAndSortLanPeers } from "../shared/lan/peers";
 import { TvModal } from "./ui";
 import { DeviceGlyph, deviceKindLabel } from "./lan/LanSpace";
 
