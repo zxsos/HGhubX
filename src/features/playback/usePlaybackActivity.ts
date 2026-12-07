@@ -3,23 +3,33 @@ import type Hls from "hls.js";
 import { isBackgroundSessionActive, registerVideoPlayWanted } from "./mediaSession";
 import { isNativePipActive, subscribeNativePip } from "./nativePip";
 
+/** Delay before detaching HLS workers and hardware decoders while backgrounded without backgroundPlay/PiP. */
+export const BACKGROUND_SUSPEND_DELAY_MS = 30_000;
+
 /** Keep asynchronous autoplay and error recovery subject to the latest page activity. */
 export function usePlaybackActivity(
   videoRef: RefObject<HTMLVideoElement | null>, hlsRef: RefObject<Hls | null>,
-  { active, autoPlay, src, trace, backgroundPlay = false }: {
+  { active, autoPlay, src, trace, backgroundPlay = false, backgroundSuspendDelayMs = BACKGROUND_SUSPEND_DELAY_MS }: {
     active: boolean;
     autoPlay: boolean;
     src: string;
     trace: (event: string, data?: Record<string, unknown>) => void;
     backgroundPlay?: boolean;
+    backgroundSuspendDelayMs?: number;
   },
 ) {
   const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
   const [nativePip, setNativePip] = useState(isNativePipActive);
+  const [webPip, setWebPip] = useState(
+    () => typeof document !== "undefined" && !!videoRef.current && document.pictureInPictureElement === videoRef.current,
+  );
   const [bgActive, setBgActive] = useState(
     () => typeof document !== "undefined" && document.hidden && backgroundPlay && active && autoPlay && isBackgroundSessionActive(),
   );
+  const [backgroundSuspended, setBackgroundSuspended] = useState(false);
   const effectiveActive = active && (!docHidden || nativePip || (backgroundPlay && bgActive));
+  const pipActive = webPip || (nativePip && active);
+  const shouldBackgroundSuspend = docHidden && !backgroundPlay && !pipActive;
   const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, trace });
   latest.current = { active: effectiveActive, propActive: active, backgroundPlay, trace };
   const wanted = useRef(autoPlay);
@@ -33,6 +43,21 @@ export function usePlaybackActivity(
       document.pictureInPictureElement === v
       || (isNativePipActive() && latest.current.propActive)
     );
+
+  useEffect(() => {
+    if (!shouldBackgroundSuspend) {
+      setBackgroundSuspended(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const v = videoRef.current;
+      if (typeof document !== "undefined" && document.hidden && !latest.current.backgroundPlay && !inPip(v)) {
+        setBackgroundSuspended(true);
+      }
+    }, backgroundSuspendDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [shouldBackgroundSuspend, backgroundSuspendDelayMs, videoRef]);
+  const isBackgroundSuspended = backgroundSuspended && shouldBackgroundSuspend;
 
   const suspend = useCallback((source?: string, syncWantedFromElement = true) => {
     const v = videoRef.current;
@@ -222,7 +247,9 @@ export function usePlaybackActivity(
       v.pause();
       if (hlsRef.current?.levels.length) hlsRef.current.stopLoad();
     };
+    const onEnterPip = () => setWebPip(true);
     const onLeavePip = () => {
+      setWebPip(false);
       if (latest.current.active) return;
       wanted.current = !v.paused;
       v.pause();
@@ -232,12 +259,14 @@ export function usePlaybackActivity(
     const unregisterPlayWanted = registerVideoPlayWanted(v, () => wanted.current);
     v.addEventListener("play", guard);
     v.addEventListener("playing", guard);
+    v.addEventListener("enterpictureinpicture", onEnterPip);
     v.addEventListener("leavepictureinpicture", onLeavePip);
     return () => {
       mounted.current = false;
       unregisterPlayWanted();
       v.removeEventListener("play", guard);
       v.removeEventListener("playing", guard);
+      v.removeEventListener("enterpictureinpicture", onEnterPip);
       v.removeEventListener("leavepictureinpicture", onLeavePip);
       v.pause();
     };
@@ -245,6 +274,8 @@ export function usePlaybackActivity(
 
   return {
     active: effectiveActive,
+    hidden: docHidden,
+    backgroundSuspended: isBackgroundSuspended,
     play,
     pause,
     setPlayWanted: (on: boolean) => { wanted.current = on; },

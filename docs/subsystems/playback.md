@@ -62,16 +62,16 @@
    原生路径由 `connectNativeMedia` 在写入 `video.src` 前设置 `crossOrigin="anonymous"`，`<video>` 在非 `isLinuxWebKit` 环境默认带 `crossOrigin="anonymous"`，让 `/seg` MP4 与 iOS `media_http_origin` 具备同源级 CORS 采样权限，避免 WebGL `texImage2D` 触发 `SecurityError`。iOS 原生传输调用 `media_http_origin`，把能力前缀拼到
    `127.0.0.1` 的 `/hls`/`/seg` 路由；Linux 的 `LOCAL` 固定为
    `http://127.0.0.1:17650`，由 GStreamer 直接取 HLS（`isLinuxWebKit` 省略 `crossOrigin`）。
-3. hls.js 使用 `autoStartLoad: false`、`lowLatencyMode: false` 与 `fragLoadingMaxRetry: 3`（TV 低内存设备 `VITE_APP_EDITION === "tv"` 且 `deviceMemory <= 2` 另收敛 `maxBufferSize: 20_000_000`、`maxBufferLength: 12`、`maxMaxBufferLength: 20`、`backBufferLength: 6`）。起播前按 `proxyRecovery.resume() > initialStartTime（按 playKey 隔离的历史续播） > skipIntroSecs` 优先级直接确定 `startPosition`，在 `MANIFEST_PARSED` 立即调用 `startLoad(startPosition)`（绝不等待 `LEVEL_LOADED` 以避免多码率主清单死锁），跳过首片重复拉取；若 `LEVEL_LOADED` 或 `loadedmetadata` 发现总时长过短或目标距片尾不足 3 秒再回退至 `0`。`FRAG_BUFFERED` 清空恢复计数和错误；
+3. hls.js 使用 `autoStartLoad: false`、`lowLatencyMode: false` 与 `fragLoadingMaxRetry: 3`（TV 低内存设备 `VITE_APP_EDITION === "tv"` 且 `deviceMemory <= 2` 另收敛 `maxBufferSize: 20_000_000`、`maxBufferLength: 12`、`maxMaxBufferLength: 20`、`backBufferLength: 6`）。通过自定义 `capLevelController` 子类以 `ResizeObserver` 替代 hls.js 内置的 1 Hz `setInterval` 布局轮询，并在暂停与隐藏态跳过尺寸回流（恢复播放/拖动或切回前台时即时复算，不支持 `ResizeObserver` 时仅在播放且可见期启回退轮询）。用户暂停且未在拖动（非故障恢复期）持续 6 秒并具备至少 6 秒瞬时续播缓冲（或已缓冲至片尾，最长宽限 12 秒）后，自动调用 `hls.stopLoad()` 停止后台继续拉片；触发 `play` 或 `seeking` 时立即 `hls.startLoad()` 恢复加载，不干扰 4 次上限的错误恢复也不丢失进度、倍速与显式暂停意图。写入 `<video>.volume` 统一按 `0.001` 容差去抖（`muted` 按值判等），避免浮点精度抖动与重复同步触发多连发 `volumechange` 事件。起播前按 `proxyRecovery.resume() > initialStartTime（按 playKey 隔离的历史续播） > skipIntroSecs` 优先级直接确定 `startPosition`，在 `MANIFEST_PARSED` 立即调用 `startLoad(startPosition)`（绝不等待 `LEVEL_LOADED` 以避免多码率主清单死锁），跳过首片重复拉取；若 `LEVEL_LOADED` 或 `loadedmetadata` 发现总时长过短或目标距片尾不足 3 秒再回退至 `0`。`FRAG_BUFFERED` 清空恢复计数和错误；
    `ERROR` 只把 fatal network/media 交给 `createHlsRecovery`；后端媒体下载受 22 秒总墙钟上限约束（严格低于 Android wry 30 秒自定义协议通道超时），上游返回终止型 `403`/`404`/`410`/`451` 或超时（映射为 `504`）时，本地代理（`media/mod.rs`）原样透传状态码；其中 `403`/`451` 与清单 `504` 超时由 `createHlsRecovery` 立即快速失败并通过 `hlsErrorMessage` 给出地区/网络限制提示，`404`/`410` 仍按有上限 4 次恢复并在最终失败后提示资源失效。同视频切到未缓存集数时 `Feed` 保持 `<VideoSurface>` 挂载并以封面叠加过渡，不重复销毁 `<video>` 与增强上下文。
 4. `usePlaybackActivity` 在页面失活或应用切至后台（`document.hidden`）时，于默认关闭「后台播放」（`hghubx_bg_play_v1`，默认 `false`）下同步暂停并 `stopLoad()`
    （处于 Web 画中画 `pictureInPictureElement` 或 Android 原生画中画 `isNativePipActive()` 时保持播放，退出画中画且页面仍失活/后台或用户主动关闭画中画窗口时再按「后台播放」开关决定暂停或转入后台音频），
-   并驱动 `hlsRecovery.activityChanged()` 取消后台重试计时；当用户在「设置 → 播放」显式开启「后台播放」且媒体正在播放时，切至 `document.hidden` 不暂停 `<video>` 也不调用 `hls.stopLoad()`（在应用内被其他页面覆盖时仍照常暂停，画中画除外），同时 `AmbientGlow`、`PictureEnhancementCanvas` 与 `SuperResolutionCanvas` 在 `document.hidden` 或 `isNativePipActive()` 期间均继续停表/取消帧回调并隐藏增强画布（`PictureEnhancementCanvas` 同步重置探测窗口，避免回到全屏误触发 `missed-frame-budget` 回退）以节省电量并让画中画直出原生 `<video>`。后台挂起不读取已被系统原生暂停的
+   并驱动 `hlsRecovery.activityChanged()` 取消后台重试计时；若应用保持后台（`document.hidden=true`）且未开启「后台播放」且未处于画中画超过 30 秒宽限期（`BACKGROUND_SUSPEND_DELAY_MS`），则转入挂起态（`backgroundSuspended`），由 `VideoSurface` 经 `useProxyPlaybackRecovery.stash("page_hidden")` 暂存进度、倍速与播放/暂停意图后销毁 `hls.js` Worker、经 `releaseMediaElement` 清空 `<video>` 释放硬件解码器并卸载微光/增强画布（短时切出 30 秒内切回仍保持热缓冲瞬时续播；挂起期屏蔽 `timeupdate` 防零点时间覆盖时钟，回到前台后立即重建连接并严格还原位置、倍速与显式暂停意图）；当用户在「设置 → 播放」显式开启「后台播放」且媒体正在播放时，切至 `document.hidden` 不暂停 `<video>`、不调用 `hls.stopLoad()` 也不触发后台释放（在应用内被其他页面覆盖时仍照常暂停，画中画除外），同时 `AmbientGlow`、`PictureEnhancementCanvas` 与 `SuperResolutionCanvas` 在 `document.hidden` 或 `isNativePipActive()` 期间均继续停表/取消帧回调并隐藏增强画布（`PictureEnhancementCanvas` 同步重置探测窗口，避免回到全屏误触发 `missed-frame-budget` 回退）以节省电量并让画中画直出原生 `<video>`。后台挂起不读取已被系统原生暂停的
    `v.paused` 覆盖 `wanted`，在重新激活或回到前台时按 `wanted` 与 `startPosition` 恢复（保留用户
    显式暂停意图）；`play()` 的 Promise 返回后会再次检查页面是否仍激活且处于前台。被页面栈覆盖的底层播放页（经
    [`src/shared/model/pageVisibility.ts`](../../src/shared/model/pageVisibility.ts) 的 `PageCoveredContext` 感知，
    且未处于画中画时），`VideoSurface` 通过 `useProxyPlaybackRecovery.stash()` 暂存当前进度、倍速与播放/暂停意图后
-   销毁 `hls.js` 并清空 `<video>` 源以释放硬件解码器，返回顶层时按暂存状态自动续播或保持暂停；非活跃态或 `fit === "cover"` 完全遮挡画布时卸载
+   销毁 `hls.js` 并经 `releaseMediaElement` 清空 `<video>` 源以释放硬件解码器，返回顶层时按暂存状态自动续播或保持暂停；非活跃态或 `fit === "cover"` 完全遮挡画布时卸载
    `AmbientGlow`（默认关闭，`ambientGlow: false`），且全移动端 WebView（Android、HarmonyOS、iOS）均不再在 `<video>` 后方叠加全屏 `scale-110 blur-3xl` 封面模糊层以降低合成器与离屏模糊压力（桌面端本就不挂载该层）。在 Linux 桌面 WebKitGTK 宿主（`isLinuxWebKit`，即 `isLinux && !/Chrome|Chromium|Edg\//i.test(ua)`）上，`isAmbientGlowSupported()` 返回 `false`：跳过 `AmbientGlow` 渲染与 2D Canvas `drawImage(video)` 采样、`<video>` 保持 `bg-black` 并在设置页隐藏「微光效果」入口，避免 WebKitGTK + GStreamer（DMABUF / External OES 硬件解码）在首帧纹理回读时卡死渲染进程（#291）。桌面端 `AmbientGlow` 在 `32×18` 2D 画布内完成预模糊（无 `ctx.filter` 时降级 `12×7` 双线性放大）并关闭全视口 CSS `filter: blur(44px)`，仅首帧写入 `dataset.frames = "1"`，`rVFC` 路径复用稳定 `onFrame` 回调并在读取宿主挂起态及 `<video>` 几何前先按 `SAMPLE_INTERVAL_MS` 节流（同时随 `visibilitychange`/原生画中画事件维护本地 `pausedByHost` 缓存），无 `rVFC` 时的回退定时器在暂停/结束/隐藏期间自动停表；全移动端（`isMobile`：Android、iOS、非 PC HarmonyOS）的 `AmbientGlow` 统一采用 `8×5` 画布按 250ms 采样并依靠 GPU 双线性放大替代全屏 `filter: blur(44px)`（`.hg-ambient-glow.is-mobile`），降低移动端合成器填充率并避免 Skia/WebKit 合成瓦片闪烁与错层（#240）；在 Android 与 HarmonyOS WebView（`:is(.plat-android, .plat-harmony)`）上，播放页覆盖控件与 `ToastHost` 另关闭压在硬件 `<video>` 上的 `backdrop-filter` 改用半透明深色底，未缩放时不套 `translate3d`，仅活跃 `<section>` 渲染 `FeedItemChrome` 且仅缩放态挂载还原胶囊。
 5. seek 有两种入口：桌面 `useSeekInput`/`PlayerControls`，移动端
    `useSeekInput`/进度条手势。`useSeekInput` 与移动端手势/进度条均在 `pointerdown` 缓存容器几何并在非活动态早退，避免每帧 `getBoundingClientRect()` 强制回流；移动端横拖与底栏拖动预览写入外部 [`scrubPreviewStore.tsx`](../../src/features/feed/scrubPreviewStore.tsx)（`Feed` 仅持有布尔 `scrubbing`），双指缩放拖动期通过 DOM ref 在 `rAF` 驱动 `transform` 并仅在松手或跨过 `1.05×` 胶囊阈值时提交状态；指针移动只预览，松手提交一次；
@@ -91,12 +91,12 @@
    `src/time/playing/rate`，增加 revision，在同一 `video` 元素上重建 HLS/原生媒体连接；
    收到 metadata/data 后恢复位置、倍速与播放意图，期间用户显式暂停则保持暂停。
 8. 片尾预热下一集首片（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）：
-   标准版 `Feed` 与 TV 版 `PlayerPage` 在当前集正常播放且剩余时间进入 `min(18s, duration * 0.5)` 窗口后（下一部视频通常在起播 1 秒后预热；iOS WKWebView 因 `hls.js` 在主线程禁用 Worker 解封装且经 `hg://` 拉流，延后至起播 4 秒以避开首帧快速连滑时的并发预热与取消风暴），
+   标准版 `Feed` 与 TV 版 `PlayerPage` 仅在 `active && !paused && !document.hidden` 且当前活跃 `<video>` 已平稳缓冲（`readyState >= 3` 且前向缓冲 `>= 4s` 或已缓冲至片尾）时触发预热：当前集剩余时间进入 `min(18s, duration * 0.5)` 窗口后预热下一集，下一部视频需同时满足播放进度与前台连续播放时长达到阈值（桌面/Android/HarmonyOS 5 秒、iOS 8 秒，防止快速连滑或历史续播瞬间触发无效清单/密钥/分片拉取与 `ArrayBuffer` 分配），
    按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址并经本地路由 `/hls` 拉取清单（主清单解析 `RESOLUTION`/`BANDWIDTH` 匹配当前视口物理尺寸，而非盲取首个变体），随后经 `Promise.all` 并发拉取首个非 `NONE`
    `#EXT-X-KEY`、`#EXT-X-MAP` 与首个媒体分片，把字节提前写入 Rust 侧 `PL_CACHE` / `KEY_CACHE` / `SEG_CACHE`
    （同 key 在途请求由 `segment.rs` 的 `coalesce` 共享，不额外创建第二个 `<video>` 解码器；同时支持预热下一部视频流 `nextFeedUrl`）。
    仅请求 `${LOCAL}/hls?` 与 `${LOCAL}/seg?` 本地地址，跳过直通 `/seg` 的 MP4；按作用域+代次+URL 去重，
-   切集、失活、切线或改代理时通过 `AbortController` 取消在途预热，预热失败静默吞掉不影响当前播放。
+   切集、失活、暂停、切后台（`visibilitychange`）、切线或改代理时通过 `AbortController` 取消在途预热，预热失败静默吞掉不影响当前播放。
 
 ## 状态转换
 
@@ -104,9 +104,10 @@
   manifest/metadata → `playing`、`paused` 或 `error`。
 - HLS 故障：fatal network/media → `pending` → 250ms × (attempt+1) 后尝试 →
   成功缓冲回到正常；第 4 次后交给 `onFatal`。非 network/media fatal 立即结束。
-- 页面失活/后台：`active=false` 或 `document.hidden=true`（非画中画）→ 同步暂停 + `stopLoad()`
-  并取消在途 HLS 恢复计时；被标签门/教程覆盖也走同一条 active 边界，不启动后台恢复。
-- 页面恢复：回到活跃且前台时恢复 HLS 加载，且只有 `wanted=true` 才续播；页内失活时原生控件造成的暂停
+- 暂停态加载收敛：暂停且非拖动、非恢复期持续 6 秒并具 6 秒瞬时续播缓冲（上限 12 秒）→ `hls.stopLoad()`；收到 `play`/`seeking` 立即 `hls.startLoad()` 续拉。
+- 页面失活/后台：`active=false` 或 `document.hidden=true`（非画中画且非后台播放）→ 同步暂停 + `stopLoad()`
+  并取消在途 HLS 恢复计时；保持隐藏且非后台播放/非画中画达 30 秒（或非活跃 20 秒、或被页面栈覆盖）后暂存进度/倍速/意图并销毁 `hls.js` 与清空 `<video>` 释放解码器；被标签门/教程覆盖也走同一条 active 边界，不启动后台恢复。
+- 页面恢复：回到活跃且前台时恢复 HLS 加载（若已释放则重建连接并按暂存恢复位置与倍速），且只有 `wanted=true` 才续播；页内失活时原生控件造成的暂停
   也要被记住，切后台时不因系统原生预暂停覆盖 `wanted`，也不能凭“之前自动播放过”强行打断用户显式暂停。
 - seek：preview → commit → `seeking` → `seeked`/`playing`；拖动取消、
   页面失活或换源不会提交旧目标。移动端画面横拖（`scrub`）与底栏直拖（`barPct`）统一在底部进度条上
