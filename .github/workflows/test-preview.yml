@@ -1,15 +1,13 @@
 name: Test Preview
-run-name: "Test Preview · ${{ github.event_name == 'workflow_dispatch' && inputs.platforms != 'all' && format('manual ({0})', inputs.platforms) || (github.event_name == 'workflow_dispatch' && 'manual (all)' || 'auto build') }}"
+run-name: "Test Preview · ${{ inputs.platforms != 'all' && format('manual ({0})', inputs.platforms) || 'manual (all)' }}"
 
-# 全平台测试预览构建与发布工作流：
-# - 自动模式：监听 `Sync Test Branch` 完成事件（workflow_run），不直接挂载在 PR 检查页上，
-#   因此并发取消旧构建时绝不会把任何 PR 标红或标取消；
-# - 手动模式：支持按需选择 `all` 或单平台重编并原地更新 `test-pre` 对应资产；
+# 全平台测试预览构建与发布工作流（仅手动触发）：
+# - 已取消 `workflow_run` 自动触发，给 PR 贴 `test` 标签或推送 `main` 不再自动打包；
+# - 手动全量（platforms=all）：从最新 `main` 合并当前带 `test` 标签的可信 PR 至 `test` 分支，
+#   并发执行 7 平台无密钥隔离编译并滚动更新 `test-pre`；
+# - 手动单平台：锁定当前 `test-pre` 提交，仅重编并原地更新该平台资产；
 # - 隔离安全：7 平台构建机无密钥，独立干净运行器签名 APK 并原地零空窗滚动更新 `test-pre`。
 on:
-  workflow_run:
-    workflows: ["Sync Test Branch"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       platforms:
@@ -27,57 +25,30 @@ env:
 jobs:
   prepare:
     name: Prepare test preview metadata
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      pull-requests: read
       issues: write
-      actions: read
     outputs:
       should_build: ${{ steps.meta.outputs.should_build }}
       commit_sha: ${{ steps.meta.outputs.commit_sha }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       update_release_meta: ${{ steps.meta.outputs.update_release_meta }}
     steps:
-      - name: 检查 Sync Test Branch 元数据产物
-        id: check_bundle
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          set -euo pipefail
-          COUNT="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" --jq '[.artifacts[] | select(.name == "test-sync-bundle")] | length')"
-          if [ "${COUNT:-0}" -gt 0 ]; then
-            echo "has_bundle=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_bundle=false" >> "$GITHUB_OUTPUT"
-            mkdir -p test-sync-bundle
-            printf '{"should_build":false,"commit_sha":"","short_sha":"","update_release_meta":false}\n' > test-sync-bundle/meta.json
-            echo "Sync Test Branch 未上传 test-sync-bundle（门禁已跳过），本次空跑结束。"
-          fi
-      - name: 下载 Sync Test Branch 元数据
-        if: github.event_name == 'workflow_run' && steps.check_bundle.outputs.has_bundle == 'true'
-        uses: actions/download-artifact@v8
-        with:
-          name: test-sync-bundle
-          path: test-sync-bundle
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/checkout@v7
-        if: github.event_name == 'workflow_dispatch' && inputs.platforms == 'all'
+        if: inputs.platforms == 'all'
         with:
           ref: main
           fetch-depth: 0
       - uses: actions/setup-node@v7
-        if: github.event_name == 'workflow_dispatch' && inputs.platforms == 'all'
+        if: inputs.platforms == 'all'
         with:
           node-version: 22
       - name: 手动全量触发时同步 test 分支
         id: manual_sync
-        if: github.event_name == 'workflow_dispatch' && inputs.platforms == 'all'
+        if: inputs.platforms == 'all'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEST_NOTES_PATH: test-sync-bundle/test-release-notes.md
@@ -96,7 +67,7 @@ jobs:
             }, null, 2));
           '
       - name: 手动单平台触发时锁定当前 test-pre 提交
-        if: github.event_name == 'workflow_dispatch' && inputs.platforms != 'all'
+        if: inputs.platforms != 'all'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}

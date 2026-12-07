@@ -1,24 +1,13 @@
 name: Sync Test Branch
-run-name: "Sync Test Branch · ${{ github.event_name == 'pull_request_target' && format('PR #{0} ({1})', github.event.pull_request.number, github.event.action) || github.event_name }}"
+run-name: "Sync Test Branch · manual"
 
-# 轻量同步工作流（约 15 秒）：
-# - label-gate 按 PR 独立并发组处理 `test` 标签继承/撤销与过滤，突发多 PR 并发时绝不互杀丢标签；
-# - sync-test 从最新 `main` 按 PR 编号合并无代码冲突的可信 PR 到 `test` 分支（自动按基线解决纯文档/测试脚本/package.json test 脚本冲突）；
-# - 实际 7 平台打包与 `test-pre` 预发布由 .github/workflows/test-preview.yml 通过 workflow_run 承接。
+# 手动同步 `test` 集成预览分支工作流：
+# - 已取消 PR / `main` push 自动触发，避免给 PR 贴 `test` 标签或推送提交时自动同步并触发预览打包；
+# - 仅在手动触发（workflow_dispatch）时从最新 `main` 按 PR 编号合并无代码冲突的可信 `test` 标签 PR 到 `test` 分支
+#   （自动按基线解决纯文档/测试脚本/package.json test 脚本冲突）；
+# - 如需构建 7 平台测试预览包并发布 `test-pre`，请直接手动触发 .github/workflows/test-preview.yml（platforms=all）。
 on:
-  pull_request_target:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - closed
-      - labeled
-      - unlabeled
-      - ready_for_review
-      - converted_to_draft
-      - edited
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,46 +16,8 @@ env:
   CI: "true"
 
 jobs:
-  label-gate:
-    name: Evaluate test label gate
-    if: github.event_name == 'pull_request_target'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    concurrency:
-      group: sync-test-label-pr-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-    outputs:
-      proceed: ${{ steps.gate.outputs.proceed }}
-      auto_labeled_pr: ${{ steps.gate.outputs.auto_labeled_pr }}
-      revoked_author: ${{ steps.gate.outputs.revoked_author }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: main
-          fetch-depth: 1
-          sparse-checkout: |
-            scripts
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: 校验 PR 标签门禁与信任继承
-        id: gate
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/sync-test-branch.mjs --mode gate
-
   sync-test:
     name: Sync test branch
-    needs: [label-gate]
-    if: >-
-      always() &&
-      !cancelled() &&
-      (github.event_name == 'push' ||
-        (needs.label-gate.result == 'success' && needs.label-gate.outputs.proceed == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -76,7 +27,6 @@ jobs:
       contents: write
       pull-requests: read
       issues: write
-      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -90,31 +40,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEST_NOTES_PATH: test-sync-bundle/test-release-notes.md
-          AUTO_LABELED_PR: ${{ needs.label-gate.outputs.auto_labeled_pr }}
-          REVOKED_AUTHOR: ${{ needs.label-gate.outputs.revoked_author }}
         run: |
           mkdir -p test-sync-bundle
           node scripts/sync-test-branch.mjs --mode sync
-      - name: 写入同步元数据供 Test Preview 消费
-        env:
-          SHOULD_BUILD: ${{ steps.sync.outputs.should_build }}
-          COMMIT_SHA: ${{ steps.sync.outputs.commit_sha }}
-          SHORT_SHA: ${{ steps.sync.outputs.short_sha }}
-        run: |
-          mkdir -p test-sync-bundle
-          node -e '
-            const fs = require("node:fs");
-            const meta = {
-              should_build: process.env.SHOULD_BUILD === "true",
-              commit_sha: process.env.COMMIT_SHA || "",
-              short_sha: process.env.SHORT_SHA || "",
-            };
-            fs.writeFileSync("test-sync-bundle/meta.json", JSON.stringify(meta, null, 2));
-            console.log(JSON.stringify(meta));
-          '
-      - uses: actions/upload-artifact@v7
-        with:
-          name: test-sync-bundle
-          path: test-sync-bundle/
-          retention-days: 3
-          if-no-files-found: error

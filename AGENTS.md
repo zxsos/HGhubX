@@ -101,9 +101,8 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
     （契约变化导致的 fixture/断言更新）不算新增，但不得借适配削弱覆盖。测试体系保持
     最精简：一个契约一个回归，不重复建同义用例。
 12. **测试途中 GitHub Actions 的 CI 与 CD 同步并行。** 仅限于 GitHub Actions 的测试/预览阶段：
-    CI 只是验证项，测试 CD（如 `Sync Test Branch` → `Test Preview`）应与 CI 同步并行执行，
-    不为了节约 Actions 资源把测试 CD 串行卡在 CI 通过之后；若 CD 先过而 CI 未过，再按 CI 结论
-    驳回或修复，以缩短验证周期。
+    CI 只是验证项，按需手动触发的测试 CD（如 `Test Preview`）无需串行卡在 CI 通过之后，
+    可与 CI 同步并行执行；若 CD 先过而 CI 未过，再按 CI 结论驳回或修复，以缩短验证周期。
 13. **全量 check 交由 PR 的 GitHub Actions 执行。** 常规全量校验（`make check`、`pnpm test:smoke`、
     `make test-tv`、`cargo test` 等）直接推送分支并提 PR 由 GitHub Actions 运行，不在本地耗时
     重跑全量检查；仅在维护者明确要求或排查环境专属故障时本地执行，报告里只写实际已运行的结果与
