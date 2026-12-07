@@ -2,11 +2,15 @@
 //! （`hghubx.window`）同步移动端屏幕方向、全屏沉浸式系统栏与系统栏/窗口深浅色主题，
 //! 并读取原生 `OpenHarmonyApp::config().color_mode`。
 
+use std::collections::{BTreeMap, HashMap};
+
 use napi_derive_ohos::napi;
 use openharmony_ability::{
     impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
-    ColorMode,
+    ColorMode, OpenHarmonyApp,
 };
+
+use crate::source::browser_fetch::{DriverEvalResult, DriverNavResult};
 
 pub struct WindowBridgePlugin;
 
@@ -80,35 +84,51 @@ impl_bridge_napi_type!(WindowAckResponse, "hghubx.window.AckResponse");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
-pub struct BrowserFetchBridgeRequest {
+pub struct BfNavigateRequest {
     pub source_id: String,
-    pub title: String,
     pub url: String,
     pub allowed_origins: Vec<String>,
     pub cookies_json: String,
-    pub snapshot_script: String,
-    pub timeout_ms: u32,
-    pub wait_ms: u32,
-    pub auto_settle_grace_ms: u32,
-    pub interactive_max_wait_ms: u32,
-    pub interactive: bool,
+    pub title: String,
 }
 
-impl_bridge_napi_type!(
-    BrowserFetchBridgeRequest,
-    "hghubx.window.BrowserFetchRequest"
-);
+impl_bridge_napi_type!(BfNavigateRequest, "hghubx.window.BfNavigateRequest");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
-pub struct BrowserFetchBridgeResponse {
+pub struct BfEvalRequest {
+    pub source_id: String,
+    pub script: String,
+}
+
+impl_bridge_napi_type!(BfEvalRequest, "hghubx.window.BfEvalRequest");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct BfSetVisibleRequest {
+    pub source_id: String,
+    pub visible: bool,
+    pub title: String,
+}
+
+impl_bridge_napi_type!(BfSetVisibleRequest, "hghubx.window.BfSetVisibleRequest");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct BfCookiesRequest {
+    pub source_id: String,
+    pub url: String,
+}
+
+impl_bridge_napi_type!(BfCookiesRequest, "hghubx.window.BfCookiesRequest");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct BfJsonResponse {
     pub result_json: String,
 }
 
-impl_bridge_napi_type!(
-    BrowserFetchBridgeResponse,
-    "hghubx.window.BrowserFetchResponse"
-);
+impl_bridge_napi_type!(BfJsonResponse, "hghubx.window.BfJsonResponse");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -259,91 +279,128 @@ pub(crate) async fn close_source_browser() {
         .await;
 }
 
-pub(crate) async fn browser_fetch(
-    req: &crate::source::browser_fetch::BrowserFetchRequest,
-    plan: &crate::source::browser_fetch::ValidatedFetchPlan,
-) -> Result<crate::source::browser_fetch::PlatformFetchRaw, String> {
-    use crate::source::browser_fetch::{
-        build_dom_snapshot_script, PlatformFetchRaw, AUTO_SETTLE_GRACE_MS,
-        INTERACTIVE_VERIFY_MAX_WAIT_MS,
-    };
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
+fn ohos_app() -> Result<OpenHarmonyApp, String> {
+    tauri::ohos::APP
+        .lock()
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchUnavailable"))?
+        .clone()
+        .ok_or_else(|| crate::i18n_err::key("error.sourceBrowserFetchUnavailable"))
+}
 
-    let ohos_app = {
-        let Ok(guard) = tauri::ohos::APP.lock() else {
-            return Err(crate::i18n_err::key("error.sourceBrowserFetchUnavailable"));
-        };
-        guard.clone()
-    };
-    let Some(ohos_app) = ohos_app else {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchUnavailable"));
-    };
-    let Ok(bridge) = ohos_app.bridge() else {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchUnavailable"));
-    };
-
-    let cookies_json = serde_json::to_string(&plan.initial_cookies).unwrap_or_else(|_| "{}".into());
-    let bridge_req = BrowserFetchBridgeRequest {
-        source_id: req.source_id.clone(),
-        title: plan.clean_title.clone(),
-        url: plan.target_url.to_string(),
-        allowed_origins: plan.navigation_origins.clone(),
-        cookies_json,
-        snapshot_script: build_dom_snapshot_script(plan.wait_for_selector.as_deref()),
-        timeout_ms: plan.timeout_ms.min(u32::MAX as u64) as u32,
-        wait_ms: plan.wait_ms.min(u32::MAX as u64) as u32,
-        auto_settle_grace_ms: AUTO_SETTLE_GRACE_MS as u32,
-        interactive_max_wait_ms: INTERACTIVE_VERIFY_MAX_WAIT_MS as u32,
-        interactive: req.allow_interactive,
-    };
-
-    let total_wait_ms = if req.allow_interactive {
-        plan.timeout_ms
-            .saturating_add(INTERACTIVE_VERIFY_MAX_WAIT_MS)
-            .saturating_add(5_000)
+fn map_bf_bridge_error<E: std::fmt::Display>(err: E) -> String {
+    if err.to_string().to_ascii_lowercase().contains("timeout") {
+        crate::i18n_err::key("error.sourceBrowserFetchTimeout")
     } else {
-        plan.timeout_ms.saturating_add(5_000)
-    };
-    let call_opts = BridgeCallOptions {
-        timeout: Some(Duration::from_millis(total_wait_ms)),
-        ..BridgeCallOptions::default()
-    };
-
-    let notified = req.cancel_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if req.cancel_flag.load(Ordering::Acquire) {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        crate::i18n_err::key("error.sourceBrowserFetchFailed")
     }
+}
 
-    let resp = tokio::select! {
-        biased;
-        _ = &mut notified => {
-            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
-        }
-        res = bridge.call_async::<WindowBridgePlugin, BrowserFetchBridgeRequest, BrowserFetchBridgeResponse>(
-            "browser-fetch",
-            bridge_req,
-            call_opts,
-        ) => res.map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))?,
-    };
+pub(crate) async fn bf_navigate(
+    source_id: &str,
+    url: &str,
+    allowed_origins: &[String],
+    cookies: &BTreeMap<String, String>,
+    title: &str,
+) -> Result<DriverNavResult, String> {
+    let app = ohos_app()?;
+    let bridge = app
+        .bridge()
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchUnavailable"))?;
+    let cookies_json = serde_json::to_string(cookies).unwrap_or_else(|_| "{}".to_string());
+    let resp = bridge
+        .call_async::<WindowBridgePlugin, BfNavigateRequest, BfJsonResponse>(
+            "bf-navigate",
+            BfNavigateRequest {
+                source_id: source_id.to_string(),
+                url: url.to_string(),
+                allowed_origins: allowed_origins.to_vec(),
+                cookies_json,
+                title: title.to_string(),
+            },
+            BridgeCallOptions::default().with_timeout_ms(15_000),
+        )
+        .await
+        .map_err(map_bf_bridge_error)?;
+    serde_json::from_str::<DriverNavResult>(&resp.result_json)
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))
+}
 
-    serde_json::from_str::<PlatformFetchRaw>(&resp.result_json)
+pub(crate) async fn bf_eval_js(source_id: &str, script: &str) -> Result<DriverEvalResult, String> {
+    let app = ohos_app()?;
+    let bridge = app
+        .bridge()
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchUnavailable"))?;
+    let resp = bridge
+        .call_async::<WindowBridgePlugin, BfEvalRequest, BfJsonResponse>(
+            "bf-eval",
+            BfEvalRequest {
+                source_id: source_id.to_string(),
+                script: script.to_string(),
+            },
+            BridgeCallOptions::default().with_timeout_ms(15_000),
+        )
+        .await
+        .map_err(map_bf_bridge_error)?;
+    serde_json::from_str::<DriverEvalResult>(&resp.result_json)
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))
+}
+
+pub(crate) async fn bf_set_visible(
+    source_id: &str,
+    visible: bool,
+    title: &str,
+) -> Result<(), String> {
+    let app = ohos_app()?;
+    let bridge = app
+        .bridge()
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchUnavailable"))?;
+    let ack = bridge
+        .call_async::<WindowBridgePlugin, BfSetVisibleRequest, WindowAckResponse>(
+            "bf-set-visible",
+            BfSetVisibleRequest {
+                source_id: source_id.to_string(),
+                visible,
+                title: title.to_string(),
+            },
+            BridgeCallOptions::default().with_timeout_ms(15_000),
+        )
+        .await
+        .map_err(map_bf_bridge_error)?;
+    if ack.ok {
+        Ok(())
+    } else {
+        Err(crate::i18n_err::key("error.sourceBrowserFetchFailed"))
+    }
+}
+
+pub(crate) async fn bf_get_cookies(
+    source_id: &str,
+    target_url: &str,
+) -> Result<HashMap<String, String>, String> {
+    let app = ohos_app()?;
+    let bridge = app
+        .bridge()
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchUnavailable"))?;
+    let resp = bridge
+        .call_async::<WindowBridgePlugin, BfCookiesRequest, BfJsonResponse>(
+            "bf-cookies",
+            BfCookiesRequest {
+                source_id: source_id.to_string(),
+                url: target_url.to_string(),
+            },
+            BridgeCallOptions::default().with_timeout_ms(15_000),
+        )
+        .await
+        .map_err(map_bf_bridge_error)?;
+    serde_json::from_str::<HashMap<String, String>>(&resp.result_json)
         .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))
 }
 
 pub(crate) async fn clear_browser_fetch(source_id: Option<String>) {
-    let ohos_app = {
-        let Ok(guard) = tauri::ohos::APP.lock() else {
-            return;
-        };
-        guard.clone()
-    };
-    let Some(ohos_app) = ohos_app else {
+    let Ok(app) = ohos_app() else {
         return;
     };
-    let Ok(bridge) = ohos_app.bridge() else {
+    let Ok(bridge) = app.bridge() else {
         return;
     };
     let _ = bridge
@@ -352,7 +409,7 @@ pub(crate) async fn clear_browser_fetch(source_id: Option<String>) {
             BrowserFetchClearRequest {
                 source_id: source_id.unwrap_or_default(),
             },
-            BridgeCallOptions::default(),
+            BridgeCallOptions::default().with_timeout_ms(15_000),
         )
         .await;
 }
