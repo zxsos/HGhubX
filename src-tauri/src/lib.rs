@@ -327,6 +327,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_deep_link::init());
+    let session_store = std::sync::Arc::new(session::SessionStore::new());
     let app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
@@ -334,7 +335,8 @@ pub fn run() {
                 .open_js_links_on_click(false)
                 .build(),
         )
-        .manage(Api::new())
+        .manage(std::sync::Arc::clone(&session_store))
+        .manage(Api::with_session(session_store))
         .on_page_load(|webview, payload| {
             #[cfg(target_os = "ios")]
             if webview.label() == "main" {
@@ -427,7 +429,11 @@ pub fn run() {
                 source::bind(&dir);
                 i18n_packs::bind(&dir);
                 let state: tauri::State<Api> = app.state();
-                state.session.bind(dir);
+                state.session.bind_with_migration(
+                    dir,
+                    &source::installed_source_origins(),
+                    net::persisted_line_binding(),
+                );
             }
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 playback_log::bind_export_dir(&cache_dir.join("exports"));

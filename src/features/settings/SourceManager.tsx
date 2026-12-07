@@ -4,6 +4,7 @@ import {
   type InstalledSourceSummary, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
 import { formatApiErrorReason, formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
+import { clearCredential } from "../../shared/model/accountData";
 import { useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -494,7 +495,11 @@ export default function SourceManager({ open, onClose, embedded = false }: {
     setActionId(`rm:${id}`);
     setRemoveError("");
     try {
+      const removedOrigins = state?.sources.find((s) => s.id === id)?.origins;
       const nextState = await api.sourceRemove(id);
+      if (!nextState.sources.some((s) => s.id === id)) {
+        clearCredential(id, removedOrigins);
+      }
       setState(nextState);
       setSelectedIds((prev) => {
         if (!prev.has(id)) return prev;
@@ -547,12 +552,19 @@ export default function SourceManager({ open, onClose, embedded = false }: {
   const selectedHidden = selectedSources.filter((s) => !visibleSources.includes(s)).length;
 
   const removeSelected = async () => {
-    const ids = selectedSources.map((s) => s.id);
+    const targets = selectedSources.map((s) => ({ id: s.id, origins: s.origins }));
+    const ids = targets.map((s) => s.id);
     if (!ids.length || sourceActionsBusy) return;
     setActionId("rm:batch");
     setError("");
     try {
       const nextState = await api.sourceRemoveMany(ids);
+      const remainingIds = new Set(nextState.sources.map((s) => s.id));
+      for (const target of targets) {
+        if (!remainingIds.has(target.id)) {
+          clearCredential(target.id, target.origins);
+        }
+      }
       setState(nextState);
       setSelectedIds(new Set());
       setManaging(false);

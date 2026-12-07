@@ -540,6 +540,214 @@ try {
     await context.close();
   }
 
+  // Scenario E: multi-source account, credential, bucket, and favorite snapshot isolation (same user.id across sources)
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addInitScript(installFixture, { theme: "light", titles: ["城市与晚风", "重逢在夏日以后", "星河旅人"] });
+    await context.addInitScript(() => {
+      localStorage.setItem("hghubx_usage_agreement", JSON.stringify({
+        version: "2026-11-15-v1", accepted: true, acceptedAt: "2026-11-15T00:00:00.000Z",
+      }));
+      const original = window.__TAURI_INTERNALS__.invoke;
+      let activeSourceId = "src-a";
+      const sourceMeta = {
+        "src-a": { origin: "https://a.invalid", name: "源甲", nickname: "源甲账号", favs: [1], pass: "pass-a", user: null, failMe401: false },
+        "src-b": { origin: "https://b.invalid", name: "源乙", nickname: "源乙账号", favs: [2], pass: "pass-b", user: null, failMe401: false },
+      };
+      window.__MULTI_LOGIN_PAYLOADS__ = [];
+      window.__MULTI_ME_PAYLOADS__ = [];
+      window.__MULTI_LOGOUT_PAYLOADS__ = [];
+      window.__MULTI_ME_SUCCESS_COUNTS__ = { "src-a": 0, "src-b": 0 };
+      window.__setMultiSource401__ = (id, on) => { sourceMeta[id].failMe401 = Boolean(on); };
+      window.__switchMultiSource__ = async (id, { alsoLineChanged = false } = {}) => {
+        await window.__TAURI_INTERNALS__.invoke("source_activate", { id });
+        if (alsoLineChanged) window.dispatchEvent(new Event("hg:line-changed"));
+        window.dispatchEvent(new Event("hg:source-changed"));
+      };
+      const buildSourceSnapshot = async () => {
+        const baseSnap = await original("source_state", {});
+        const template = baseSnap.sources[0];
+        return {
+          activeSourceId,
+          allowUntrusted: true,
+          sources: ["src-a", "src-b"].map((id) => ({
+            ...template,
+            id,
+            name: sourceMeta[id].name,
+            origins: [sourceMeta[id].origin],
+            capabilities: { ...template.capabilities, account: true },
+            active: activeSourceId === id,
+          })),
+        };
+      };
+      window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+        if (command === "source_state") return buildSourceSnapshot();
+        if (command === "source_activate") {
+          activeSourceId = args.id;
+          return buildSourceSnapshot();
+        }
+        if (command === "app_boot") {
+          const meta = sourceMeta[activeSourceId];
+          return { user: meta.user, logged_in: Boolean(meta.user), base: meta.origin, strict_security: true };
+        }
+        if (command === "api_login") {
+          window.__MULTI_LOGIN_PAYLOADS__.push({ ...args });
+          if (args.sourceId && args.sourceId !== activeSourceId) throw "error.accountOrLineChanged";
+          const meta = sourceMeta[activeSourceId];
+          if (args.expectedUserId !== undefined) {
+            if (
+              args.expectedUserId !== 9 ||
+              args.expectedOrigin !== meta.origin ||
+              args.expectedSourceId !== activeSourceId ||
+              args.sourceId !== activeSourceId ||
+              args.credentialOrigin !== meta.origin
+            ) {
+              throw new Error("静默重登必须绑定当前视频源、账号与线路");
+            }
+            if (args.password !== meta.pass) throw "账号或密码不正确";
+            meta.failMe401 = false;
+            return { user: meta.user, origin: meta.origin };
+          }
+          if (args.password !== meta.pass) throw "账号或密码不正确";
+          meta.user = {
+            id: 9,
+            username: args.username,
+            nickname: meta.nickname,
+            avatar: "",
+            avatar_color: "#63748b",
+            counts: { like: 0, collect: meta.favs.length, following: 0 },
+          };
+          return { user: meta.user, origin: meta.origin };
+        }
+        if (command === "api_me") {
+          window.__MULTI_ME_PAYLOADS__.push({ ...args, activeSourceId });
+          if (args.expectedSourceId && args.expectedSourceId !== activeSourceId) throw "error.accountOrLineChanged";
+          const meta = sourceMeta[activeSourceId];
+          if (!meta.user || meta.failMe401) throw "401";
+          window.__MULTI_ME_SUCCESS_COUNTS__[activeSourceId] += 1;
+          return { user: meta.user, interactions: { favorite_video_ids: meta.favs }, origin: meta.origin };
+        }
+        if (command === "api_logout") {
+          window.__MULTI_LOGOUT_PAYLOADS__.push({ ...args, activeSourceId });
+          if (args.expectedSourceId && args.expectedSourceId !== activeSourceId) throw "error.accountOrLineChanged";
+          sourceMeta[activeSourceId].user = null;
+          return { ok: true };
+        }
+        if (command === "api_account_history") {
+          if (args.expectedSourceId && args.expectedSourceId !== activeSourceId) throw "error.accountOrLineChanged";
+          const meta = sourceMeta[activeSourceId];
+          if (!meta.user || meta.failMe401) throw "401";
+          return { items: [], pagination: { page: 1, pages: 1, size: 100, total: 0 } };
+        }
+        return original(command, args);
+      };
+    });
+    const page = await context.newPage();
+    page.on("pageerror", error => report.errors.push(error.message));
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin === new URL(origin).origin) return route.continue();
+      return route.abort();
+    });
+    await page.goto(origin);
+    await page.getByRole("navigation", { name: "主导航" }).waitFor();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的", exact: true }).click();
+    await page.getByRole("heading", { name: "我的", exact: true }).waitFor();
+    await page.locator(".ios-account-card").getByText("未登录", { exact: true }).waitFor();
+
+    // 1. Sign in on src-a (user.id = 9, favorite [1])
+    await page.locator(".ios-account-card").click();
+    const loginDialogA = page.getByRole("dialog");
+    await loginDialogA.waitFor();
+    await loginDialogA.getByRole("textbox", { name: "账号", exact: true }).fill("alice-a");
+    await loginDialogA.getByPlaceholder("输入密码").fill("pass-a");
+    await loginDialogA.locator('button[type="submit"]').click();
+    await loginDialogA.waitFor({ state: "hidden" });
+    await page.locator(".ios-account-card").getByText("源甲账号", { exact: true }).waitFor();
+    await page.getByRole("button").filter({ hasText: "城市与晚风" }).first().waitFor();
+    await page.waitForFunction(() => {
+      const snap = JSON.parse(localStorage.getItem("hghubx_favorite_details_v1") || "null");
+      const acc = JSON.parse(localStorage.getItem("hghubx_accounts_v1") || "{}").accounts || {};
+      return Boolean(snap?.buckets?.["src-a:user:9"]?.videos?.["1"])
+        && JSON.stringify(acc[JSON.stringify(["https://a.invalid", 9])]?.favs || []) === "[1]";
+    });
+    const credAfterA = await page.evaluate(() => JSON.parse(localStorage.getItem("hghubx_credential_v1") || "null"));
+    assert.equal(credAfterA?.version, 2, "Per-source login must persist hghubx_credential_v1 v2");
+    assert.equal(credAfterA?.bySource?.["src-a"]?.username, "alice-a");
+    assert.equal(credAfterA?.bySource?.["src-a"]?.origin, "https://a.invalid");
+    assert.equal(await page.evaluate(() => window.__MULTI_LOGIN_PAYLOADS__[0]?.sourceId), "src-a",
+      "Interactive login must pass active sourceId to api_login");
+
+    // 2. Switch to src-b: active session view must reset immediately before src-b login
+    await page.evaluate(() => window.__switchMultiSource__("src-b"));
+    await page.locator(".ios-account-card").getByText("未登录", { exact: true }).waitFor();
+
+    // 3. Sign in on src-b with the SAME user.id = 9 (favorite [2])
+    await page.locator(".ios-account-card").click();
+    const loginDialogB = page.getByRole("dialog");
+    await loginDialogB.waitFor();
+    await loginDialogB.getByRole("textbox", { name: "账号", exact: true }).fill("bob-b");
+    await loginDialogB.getByPlaceholder("输入密码").fill("pass-b");
+    await loginDialogB.locator('button[type="submit"]').click();
+    await loginDialogB.waitFor({ state: "hidden" });
+    await page.locator(".ios-account-card").getByText("源乙账号", { exact: true }).waitFor();
+    await page.getByRole("button").filter({ hasText: "重逢在夏日以后" }).first().waitFor();
+    await page.waitForFunction(() => {
+      const snap = JSON.parse(localStorage.getItem("hghubx_favorite_details_v1") || "null");
+      const acc = JSON.parse(localStorage.getItem("hghubx_accounts_v1") || "{}").accounts || {};
+      return Boolean(snap?.buckets?.["src-b:user:9"]?.videos?.["2"])
+        && JSON.stringify(acc[JSON.stringify(["https://b.invalid", 9])]?.favs || []) === "[2]";
+    });
+
+    // 4. Sign out of src-b: src-a bucket, credential, and favorite snapshot must remain intact
+    await page.getByRole("button", { name: "退出登录" }).click();
+    await page.getByRole("button", { name: "确认退出" }).click();
+    await page.locator(".ios-account-card").getByText("未登录", { exact: true }).waitFor();
+    const afterLogoutB = await page.evaluate(() => ({
+      accounts: JSON.parse(localStorage.getItem("hghubx_accounts_v1") || "{}").accounts || {},
+      cred: JSON.parse(localStorage.getItem("hghubx_credential_v1") || "null"),
+      favSnap: JSON.parse(localStorage.getItem("hghubx_favorite_details_v1") || "null"),
+      logoutPayload: window.__MULTI_LOGOUT_PAYLOADS__[0] || null,
+    }));
+    assert.equal(afterLogoutB.logoutPayload?.expectedSourceId, "src-b",
+      "Logout must bind expectedSourceId to the logged-out source");
+    assert.deepEqual(afterLogoutB.accounts[JSON.stringify(["https://a.invalid", 9])]?.favs, [1],
+      "Logging in/out of src-b with the same user.id must keep src-a account bucket intact");
+    assert.equal(afterLogoutB.cred?.version, 2);
+    assert.equal(afterLogoutB.cred?.bySource?.["src-b"], undefined,
+      "Logging out of src-b must remove src-b credential");
+    assert.equal(afterLogoutB.cred?.bySource?.["src-a"]?.username, "alice-a",
+      "Logging out of src-b must preserve src-a credential");
+    assert.equal(afterLogoutB.favSnap?.buckets?.["src-b:user:9"], undefined,
+      "Logging out of src-b must clear src-b favorite snapshot");
+    assert.ok(afterLogoutB.favSnap?.buckets?.["src-a:user:9"]?.videos?.["1"],
+      "Logging out of src-b must preserve src-a favorite snapshot for the same user.id");
+
+    // 5. Switch back to src-a (with hg:line-changed + hg:source-changed like SourceManager) and trigger 401
+    await page.evaluate(() => {
+      window.__setMultiSource401__("src-a", true);
+      return window.__switchMultiSource__("src-a", { alsoLineChanged: true });
+    });
+    await page.locator(".ios-account-card").getByText("源甲账号", { exact: true }).waitFor();
+    await page.waitForFunction(() => window.__MULTI_LOGIN_PAYLOADS__.length === 3 && window.__MULTI_ME_SUCCESS_COUNTS__["src-a"] >= 2);
+    await page.getByRole("button").filter({ hasText: "城市与晚风" }).first().waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0,
+      "Silent re-login on src-a must recover cleanly without sync error");
+    const relogin = await page.evaluate(() => ({
+      login: window.__MULTI_LOGIN_PAYLOADS__[2],
+      lastMe: window.__MULTI_ME_PAYLOADS__[window.__MULTI_ME_PAYLOADS__.length - 1],
+    }));
+    assert.equal(relogin.login?.username, "alice-a");
+    assert.equal(relogin.login?.sourceId, "src-a", "Silent re-login must send sourceId");
+    assert.equal(relogin.login?.expectedSourceId, "src-a", "Silent re-login must send expectedSourceId");
+    assert.equal(relogin.login?.expectedUserId, 9);
+    assert.equal(relogin.login?.expectedOrigin, "https://a.invalid");
+    assert.equal(relogin.login?.credentialOrigin, "https://a.invalid");
+    assert.equal(relogin.lastMe?.expectedSourceId, "src-a", "Retried api_me must send expectedSourceId");
+    report.checks.push("multi-source isolation preserves per-source credentials, account buckets, favorite snapshots, and silent re-login across same user.id switches");
+    await context.close();
+  }
+
   report.passed = true;
 } catch (error) {
   report.failure = String(error?.stack || error);

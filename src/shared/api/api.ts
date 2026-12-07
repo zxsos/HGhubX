@@ -176,6 +176,16 @@ type WindowWithCacheBridge = Window & {
   __HG_CACHE__?: { clearWebCache?: () => number };
 };
 
+const accountIdentityArgs = (identity?: AccountIdentity) => {
+  if (!identity) return {};
+  const expectedSourceId = identity.expectedSourceId?.trim();
+  return {
+    expectedUserId: identity.expectedUserId,
+    expectedOrigin: identity.expectedOrigin,
+    ...(expectedSourceId ? { expectedSourceId } : {}),
+  };
+};
+
 export const api = {
   boot: () =>
     call<{
@@ -192,14 +202,23 @@ export const api = {
     password: string,
     reauth?: AccountIdentity & { credentialOrigin: string },
     extra?: AuthSubmitExtra,
-  ) =>
-    call<AccountSnapshot>("api_login", {
+  ) => {
+    const resolvedSourceId = extra?.sourceId?.trim() || reauth?.expectedSourceId?.trim() || "";
+    const reauthArgs = reauth
+      ? {
+          ...accountIdentityArgs(reauth),
+          credentialOrigin: reauth.credentialOrigin,
+        }
+      : undefined;
+    return call<AccountSnapshot>("api_login", {
       username,
       password,
-      ...reauth,
+      ...reauthArgs,
+      ...(resolvedSourceId ? { sourceId: resolvedSourceId } : {}),
       ...(extra?.fields ? { fields: extra.fields } : {}),
       ...(extra?.challenges && Object.keys(extra.challenges).length ? { challenges: extra.challenges } : {}),
-    }),
+    });
+  },
   register: (username: string, password: string, email = "", extra?: AuthSubmitExtra) =>
     call<AccountSnapshot>("api_register", {
       username,
@@ -223,11 +242,11 @@ export const api = {
       field: input.field,
       ...(input.purpose ? { purpose: input.purpose } : {}),
     }),
-  logout: (identity?: AccountIdentity) => call<{ ok: boolean }>("api_logout", identity ? { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin } : {}),
-  me: (identity?: AccountIdentity) => call<AccountSnapshot>("api_me", identity ? { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin } : {}),
-  accountHistory: (identity: AccountIdentity, page = 1, size = 50) => call<AccountHistoryPage>("api_account_history", { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin, page, size }),
-  accountHistoryRecord: (identity: AccountIdentity, videoId: number, ep: number) => call<unknown>("api_account_history_record", { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin, videoId, ep }),
-  accountHistoryDelete: (identity: AccountIdentity, ids: number[]) => call<unknown>("api_account_history_delete", { expectedUserId: identity.expectedUserId, expectedOrigin: identity.expectedOrigin, ids }),
+  logout: (identity?: AccountIdentity) => call<{ ok: boolean }>("api_logout", accountIdentityArgs(identity)),
+  me: (identity?: AccountIdentity) => call<AccountSnapshot>("api_me", accountIdentityArgs(identity)),
+  accountHistory: (identity: AccountIdentity, page = 1, size = 50) => call<AccountHistoryPage>("api_account_history", { ...accountIdentityArgs(identity), page, size }),
+  accountHistoryRecord: (identity: AccountIdentity, videoId: number, ep: number) => call<unknown>("api_account_history_record", { ...accountIdentityArgs(identity), videoId, ep }),
+  accountHistoryDelete: (identity: AccountIdentity, ids: number[]) => call<unknown>("api_account_history_delete", { ...accountIdentityArgs(identity), ids }),
 
   feed: (page = 1, size = 20) => call<Paged<VideoCard>>("api_feed", { page, size }),
   topics: () => call<{ items: TopicCard[] }>("api_topics"),
@@ -303,8 +322,8 @@ export const api = {
     };
   },
   netDiag: () => invoke<Record<string, unknown>>("net_diag"),
-  postLike: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_post_like", { id, on, expectedUserId: identity?.expectedUserId, expectedOrigin: identity?.expectedOrigin }),
-  postCollect: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_post_collect", { id, on, expectedUserId: identity?.expectedUserId, expectedOrigin: identity?.expectedOrigin }),
+  postLike: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_post_like", { id, on, ...accountIdentityArgs(identity) }),
+  postCollect: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_post_collect", { id, on, ...accountIdentityArgs(identity) }),
   postComments: (id: number, page: number, size: number) => call<CommentPage>("api_post_comments", { id, page, size }),
   postCategories: () => call<{ items: PostCategory[] }>("api_post_categories"),
   postCategory: (route: string, page = 1, size = 20, sort?: string) =>
@@ -315,9 +334,9 @@ export const api = {
   user: (id: number) => call<UserProfile>("api_user", { id }),
   userStats: (id: number) => call<{ user_id: number; like_count: number; following: number; followers: number; video_count: number; post_count: number }>("api_user_stats", { id }),
   userVideos: (id: number, page = 1, size = 20) => call<Paged<VideoCard>>("api_user_videos", { id, page, size }),
-  like: (id: number, ep: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_like", { id, ep, on, expectedUserId: identity?.expectedUserId, expectedOrigin: identity?.expectedOrigin }),
-  collect: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_collect", { id, on, expectedUserId: identity?.expectedUserId, expectedOrigin: identity?.expectedOrigin }),
-  follow: (uid: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_follow", { uid, on, expectedUserId: identity?.expectedUserId, expectedOrigin: identity?.expectedOrigin }),
+  like: (id: number, ep: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_like", { id, ep, on, ...accountIdentityArgs(identity) }),
+  collect: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_collect", { id, on, ...accountIdentityArgs(identity) }),
+  follow: (uid: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_follow", { uid, on, ...accountIdentityArgs(identity) }),
 
   /* 线路（数据源）：由当前激活的视频源声明与管理 */
   lineState: () => call<LineState>("line_state"),
@@ -679,6 +698,7 @@ export type ResolvedAccountFeatures = {
 export type AuthSubmitExtra = {
   fields?: Record<string, string>;
   challenges?: Record<string, string>;
+  sourceId?: string;
 };
 
 export type AuthSendCodeInput = {

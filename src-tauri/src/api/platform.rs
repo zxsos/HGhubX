@@ -56,21 +56,28 @@ pub fn set_text_interaction(app: tauri::AppHandle, enabled: bool) -> Result<(), 
 
 #[tauri::command]
 pub async fn app_boot(state: State<'_, Api>) -> Result<Value, String> {
+    let source_id = crate::source::active_source_id();
     let origin = base();
     let account_supported = crate::source::active_supports_account();
-    if account_supported && crate::network_policy::strict_security() {
-        state.session.reconcile_on_boot(&origin).await;
+    if !source_id.is_empty() && account_supported {
+        state.session.claim_legacy_for_source(&source_id, &crate::source::active_origins());
+        if crate::network_policy::strict_security() {
+            state.session.reconcile_on_boot(&source_id, &origin).await;
+        }
     }
+    let source_id = crate::source::active_source_id();
     let origin = base();
+    let account_supported = crate::source::active_supports_account();
+    let has_token = !source_id.is_empty() && state.session.token(&source_id, &origin).is_some();
     let credentials_allowed = account_supported
         && crate::session::boot_credentials_visible(
             crate::network_policy::strict_security(),
             crate::net::trusted_auth_origin(&origin),
-            state.session.token(&origin).is_some(),
+            has_token,
         );
     Ok(json!({
-        "user": if credentials_allowed { state.session.user(&origin) } else { Value::Null },
-        "logged_in": credentials_allowed && state.session.token(&origin).is_some(),
+        "user": if credentials_allowed { state.session.user(&source_id, &origin) } else { Value::Null },
+        "logged_in": credentials_allowed && has_token,
         "base": origin,
         "strict_security": crate::network_policy::strict_security(),
         "cli_relaxed": crate::network_policy::cli_strict_override() == Some(false),

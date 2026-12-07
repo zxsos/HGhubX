@@ -358,12 +358,16 @@ export default function LoginModal() {
     setErrField(undefined);
     const started = captureGuard();
     try {
-      const extra = payload.hasCustomPayload
+      const submitSourceId = started.sourceId.trim();
+      const baseExtra = payload.hasCustomPayload
         ? { fields: payload.fields, challenges: payload.challenges }
         : undefined;
+      const loginExtra = baseExtra || submitSourceId
+        ? { ...baseExtra, ...(submitSourceId ? { sourceId: submitSourceId } : {}) }
+        : undefined;
       const result = effectiveMode === "login"
-        ? await api.login(payload.username, payload.password, undefined, extra)
-        : await api.register(payload.username, payload.password, payload.email, extra);
+        ? await api.login(payload.username, payload.password, undefined, loginExtra)
+        : await api.register(payload.username, payload.password, payload.email, baseExtra);
       if (!mounted.current) return;
       if (isStale(started)) {
         setErr(tr("account.accountOrLineChangedPleaseSign"));
@@ -378,9 +382,16 @@ export default function LoginModal() {
         payload.password &&
         (!authConfig.login.isCustom || Boolean(reusableFields))
       ) {
-        saveCredential(payload.username, payload.password, result.user.id, result.origin, reusableFields);
+        saveCredential(
+          payload.username,
+          payload.password,
+          result.user.id,
+          result.origin,
+          reusableFields,
+          submitSourceId || undefined,
+        );
       } else {
-        clearCredential();
+        clearCredential(submitSourceId || undefined, result.origin);
       }
       setUser(result.user as User, result.origin);
       setValues({});

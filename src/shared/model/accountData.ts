@@ -147,24 +147,65 @@ function likeEpSetOf(list: readonly { video_id: number; ep: number }[]): Readonl
 }
 const CREDENTIAL_KEY = "hghubx_credential_v1";
 type SavedCredential = { username: string; password: string; userId: number; origin: string; fields?: Record<string, string> };
-/** 仅用于当前线路账号 401 后的静默重登；不进入日志、IPC 返回值或同步错误文案。 */
-const readCredential = (userId: number): SavedCredential | null => {
+type CredentialStoreV2 = { version: 2; bySource: Record<string, SavedCredential>; legacy?: SavedCredential };
+const normalizeCredentialOrigin = (origin: string): string => origin.trim().replace(/\/+$/, "").toLowerCase();
+const sanitizeCredential = (raw: unknown): SavedCredential | null => {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as Partial<SavedCredential>;
+  if (typeof item.userId !== "number" || !Number.isSafeInteger(item.userId) || item.userId <= 0
+    || typeof item.origin !== "string" || !item.origin
+    || typeof item.username !== "string" || !item.username
+    || typeof item.password !== "string" || !item.password) {
+    return null;
+  }
+  let fields: Record<string, string> | undefined;
+  if (item.fields && typeof item.fields === "object" && !Array.isArray(item.fields)) {
+    const clean = Object.fromEntries(
+      Object.entries(item.fields).filter((entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string"),
+    );
+    if (Object.keys(clean).length > 0) fields = clean;
+  }
+  return fields
+    ? { username: item.username, password: item.password, userId: item.userId, origin: item.origin, fields }
+    : { username: item.username, password: item.password, userId: item.userId, origin: item.origin };
+};
+const readCredentialStore = (): CredentialStoreV2 => {
   try {
-    const raw = JSON.parse(localStorage.getItem(CREDENTIAL_KEY) || "null") as Partial<SavedCredential> | null;
-    if (!raw || raw.userId !== userId || typeof raw.origin !== "string" || !raw.origin
-      || typeof raw.username !== "string" || !raw.username || typeof raw.password !== "string" || !raw.password) {
-      return null;
+    const parsed = JSON.parse(localStorage.getItem(CREDENTIAL_KEY) || "null") as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return { version: 2, bySource: {} };
+    if (parsed.version === 2) {
+      const bySource: Record<string, SavedCredential> = {};
+      if (parsed.bySource && typeof parsed.bySource === "object" && !Array.isArray(parsed.bySource)) {
+        for (const [rawId, rawEntry] of Object.entries(parsed.bySource as Record<string, unknown>)) {
+          const sid = rawId.trim();
+          if (!sid) continue;
+          const clean = sanitizeCredential(rawEntry);
+          if (clean) bySource[sid] = clean;
+        }
+      }
+      const legacy = sanitizeCredential(parsed.legacy);
+      return legacy ? { version: 2, bySource, legacy } : { version: 2, bySource };
     }
-    let fields: Record<string, string> | undefined;
-    if (raw.fields && typeof raw.fields === "object" && !Array.isArray(raw.fields)) {
-      const clean = Object.fromEntries(
-        Object.entries(raw.fields).filter((entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string"),
-      );
-      if (Object.keys(clean).length > 0) fields = clean;
+    const legacy = sanitizeCredential(parsed);
+    return legacy ? { version: 2, bySource: {}, legacy } : { version: 2, bySource: {} };
+  } catch {
+    return { version: 2, bySource: {} };
+  }
+};
+/** 仅用于当前视频源账号 401 后的静默重登；不进入日志、IPC 返回值或同步错误文案。 */
+const readCredential = (userId: number, sourceId?: string | null, expectedOrigin?: string): SavedCredential | null => {
+  try {
+    const store = readCredentialStore();
+    const sid = sourceId?.trim() || "";
+    if (sid && Object.prototype.hasOwnProperty.call(store.bySource, sid)) {
+      const entry = store.bySource[sid];
+      return entry.userId === userId ? entry : null;
     }
-    return fields
-      ? { username: raw.username, password: raw.password, userId, origin: raw.origin, fields }
-      : { username: raw.username, password: raw.password, userId, origin: raw.origin };
+    const legacy = store.legacy;
+    if (!legacy || legacy.userId !== userId) return null;
+    const normalizedExpected = expectedOrigin ? normalizeCredentialOrigin(expectedOrigin) : "";
+    if (normalizedExpected && normalizeCredentialOrigin(legacy.origin) !== normalizedExpected) return null;
+    return legacy;
   } catch { return null; }
 };
 export const saveCredential = (
@@ -173,15 +214,58 @@ export const saveCredential = (
   userId: number,
   origin: string,
   fields?: Record<string, string>,
+  sourceId?: string | null,
 ) => {
   try {
-    const payload: SavedCredential = fields && Object.keys(fields).length > 0
-      ? { username, password, userId, origin, fields }
-      : { username, password, userId, origin };
-    localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(payload));
+    const payload = sanitizeCredential(
+      fields && Object.keys(fields).length > 0
+        ? { username, password, userId, origin, fields }
+        : { username, password, userId, origin },
+    );
+    if (!payload) return;
+    const store = readCredentialStore();
+    const sid = sourceId?.trim() || "";
+    if (sid) {
+      store.bySource[sid] = payload;
+      const normalizedOrigin = normalizeCredentialOrigin(origin);
+      if (store.legacy && normalizedOrigin && normalizeCredentialOrigin(store.legacy.origin) === normalizedOrigin) {
+        delete store.legacy;
+      }
+      localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(store));
+    } else if (Object.keys(store.bySource).length === 0) {
+      localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(payload));
+    } else {
+      store.legacy = payload;
+      localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(store));
+    }
   } catch { /* 存储不可用时静默重登降级为手动 */ }
 };
-export const clearCredential = () => { try { localStorage.removeItem(CREDENTIAL_KEY); } catch { /* ignore */ } };
+export const clearCredential = (sourceId?: string | null, origin?: string | readonly string[]) => {
+  try {
+    const sid = sourceId?.trim() || "";
+    if (!sid) {
+      localStorage.removeItem(CREDENTIAL_KEY);
+      return;
+    }
+    const store = readCredentialStore();
+    delete store.bySource[sid];
+    const expectedOrigins = (Array.isArray(origin) ? origin : typeof origin === "string" ? [origin] : [])
+      .map(normalizeCredentialOrigin)
+      .filter(Boolean);
+    if (
+      store.legacy &&
+      expectedOrigins.length > 0 &&
+      expectedOrigins.includes(normalizeCredentialOrigin(store.legacy.origin))
+    ) {
+      delete store.legacy;
+    }
+    if (Object.keys(store.bySource).length === 0 && !store.legacy) {
+      localStorage.removeItem(CREDENTIAL_KEY);
+    } else {
+      localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(store));
+    }
+  } catch { /* ignore */ }
+};
 function applyInteractions(data: AccountData, incoming?: AccountInteractions): AccountData {
   if (!incoming) return data;
   const next = { ...data };
@@ -200,7 +284,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const render = () => { snapshotRevision.current++; redraw(n => n + 1); };
   const mounted = useRef(true);
   const saveGuestRef = useRef(saveGuest); saveGuestRef.current = saveGuest;
-  const state = useRef<{ user: User | null; origin: string; key: string; generation: number; data: AccountData; sync: SyncState } | null>(null);
+  const state = useRef<{ user: User | null; origin: string; sourceId: string | null; key: string; generation: number; data: AccountData; sync: SyncState } | null>(null);
   const accounts = useRef<Record<string, AccountData>>({});
   const sourceBuckets = useRef<Record<string, AccountData>>({});
   const legacyClaimedBy = useRef<string | null>(null);
@@ -224,7 +308,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         }
       }
     } catch { /* A damaged per-source cache must not block startup or erase legacy data. */ }
-    state.current = { user: null, origin: "", key: "guest", generation: 0, data: guest.current, sync: { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false } };
+    state.current = { user: null, origin: "", sourceId: null, key: "guest", generation: 0, data: guest.current, sync: { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false } };
     publishHistorySnapshot(guest.current.history, false);
   }
   const saveSourceBuckets = () => {
@@ -281,7 +365,11 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const identity = (): AccountIdentity => {
     const s = state.current!;
     if (!s.user || !s.origin) throw new Error(tr("shared.pleaseSignInToYourAccount"));
-    return { expectedUserId: s.user.id, expectedOrigin: s.origin };
+    return {
+      expectedUserId: s.user.id,
+      expectedOrigin: s.origin,
+      ...(s.sourceId ? { expectedSourceId: s.sourceId } : {}),
+    };
   };
   const writeStorage = (data: AccountData, options?: { quietGuest?: boolean; flushGuest?: boolean }): boolean => {
     const s = state.current!;
@@ -466,24 +554,39 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       let reloginError = "";
       let reloginPermanentFailure = false;
       if ((is401(profile) || is401(remote)) && state.current!.user) {
-        const credential = silentReloginEnabled.current ? readCredential(auth.expectedUserId) : null;
+        const credential = silentReloginEnabled.current
+          ? readCredential(auth.expectedUserId, auth.expectedSourceId, auth.expectedOrigin)
+          : null;
         if (credential && !authRejected.current) {
           authRejected.current = true;
           try {
+            const reloginExtra = credential.fields || auth.expectedSourceId
+              ? {
+                  ...(credential.fields ? { fields: credential.fields } : {}),
+                  ...(auth.expectedSourceId ? { sourceId: auth.expectedSourceId } : {}),
+                }
+              : undefined;
             const snapshot = await api.login(
               credential.username,
               credential.password,
               { ...auth, credentialOrigin: credential.origin },
-              credential.fields ? { fields: credential.fields } : undefined,
+              reloginExtra,
             );
             if (!isCurrent(generation)) return;
-            if (snapshot.origin !== s.origin || snapshot.user?.id !== state.current!.user?.id) {
-              clearCredential();
+            if (snapshot.origin !== auth.expectedOrigin || snapshot.user?.id !== state.current!.user?.id) {
+              clearCredential(auth.expectedSourceId, auth.expectedOrigin);
               reloginPermanentFailure = true;
               authRejectedMsg.current = tr("shared.accountReturnedByCurrentLineDoes");
               reloginError = authRejectedMsg.current;
             } else {
-              saveCredential(credential.username, credential.password, auth.expectedUserId, auth.expectedOrigin, credential.fields);
+              saveCredential(
+                credential.username,
+                credential.password,
+                auth.expectedUserId,
+                auth.expectedOrigin,
+                credential.fields,
+                auth.expectedSourceId,
+              );
               [profile, remote] = await Promise.allSettled([
                 api.me(auth),
                 runHistorySync(),
@@ -499,7 +602,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
               reasonCode === "shared.accountReturnedByCurrentLineDoes" ||
               /账号与本地登录不一致|密码|账号不存在|用户名|invalid password|wrong password|account not found|invalid username/i.test(errMsg)
             ) {
-              clearCredential();
+              clearCredential(auth.expectedSourceId, auth.expectedOrigin);
               reloginPermanentFailure = true;
               authRejectedMsg.current = tr("shared.automaticReLoginFailedPleaseSign");
               reloginError = authRejectedMsg.current;
@@ -508,6 +611,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
               reasonCode === "error.accountReloginMissingScope" ||
               reasonCode === "error.accountLoginLineChanged" ||
               reasonCode === "error.accountRegisterLineChanged" ||
+              reasonCode === "error.accountOrLineChanged" ||
               /不适用|缺少账号或线路|登录期间线路已变化|注册期间线路已变化/.test(errMsg)
             ) {
               reloginPermanentFailure = true;
@@ -597,12 +701,20 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     flushPendingPersist();
     const s = state.current!;
     const nextOrigin = origin ?? s.origin;
+    const nextSourceId = guestSourceId.current;
     const next = user && Number.isSafeInteger(user.id) && user.id > 0 ? user : null;
-    const key = next ? JSON.stringify([nextOrigin, next.id]) : guestKeyFor(guestSourceId.current);
-    // 同一账号跨可信线路：后端 rebase 保留会话，本地桶跟着迁移，
-    // 未上传的 dirtyHistory/localHistory 不丢；不同账号或登出仍开新桶。
+    const key = next ? JSON.stringify([nextOrigin, next.id]) : guestKeyFor(nextSourceId);
+    // 同一视频源内同一账号跨可信线路：后端 rebase 保留会话，本地桶跟着迁移，
+    // 未上传的 dirtyHistory/localHistory 不丢；跨源、不同账号或登出仍开新桶，绝不覆盖旧源桶。
     // 目标桶已存在（例如旧线路残留）时保留它，服务端同步会补齐一致状态。
-    if (next && s.user && s.user.id === next.id && s.key !== key && !s.key.startsWith("guest")) {
+    if (
+      next &&
+      s.user &&
+      s.user.id === next.id &&
+      s.sourceId === nextSourceId &&
+      s.key !== key &&
+      !s.key.startsWith("guest")
+    ) {
       const previous = accounts.current[s.key];
       if (previous && !accounts.current[key]) accounts.current[key] = previous;
       delete accounts.current[s.key];
@@ -613,8 +725,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     window.clearTimeout(syncTimer.current);
     window.clearTimeout(refreshTimer.current); refreshTimer.current = undefined;
     s.generation++; mutation.current++; historyMutation.current++;
-    s.user = next; s.origin = nextOrigin; s.key = key;
-    s.data = next ? accounts.current[key] || applyInteractions(empty(), next.interactions) : resolveGuestData(guestSourceId.current);
+    s.user = next; s.origin = nextOrigin; s.sourceId = nextSourceId; s.key = key;
+    s.data = next ? accounts.current[key] || applyInteractions(empty(), next.interactions) : resolveGuestData(nextSourceId);
     publishHistorySnapshot(s.data.history);
     s.sync = { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false };
     sentHistory.current.clear(); pending.current.clear(); needsResync.current = false; storageError.current = ""; authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false; lastAutoSyncAt.current = 0;
@@ -651,24 +763,51 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const prevId = guestSourceId.current;
     if (prevId === nextId) return;
     const s = state.current!;
+    // Real switch between sources (including clearing to null when the last source is removed):
+    // persist pending writes to the previous bucket, then reset session state before app_boot.
+    if (prevId !== null) {
+      flushPendingPersist();
+      window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
+      window.clearTimeout(syncTimer.current); syncTimer.current = undefined;
+      window.clearTimeout(refreshTimer.current); refreshTimer.current = undefined;
+      guestSourceId.current = nextId;
+      s.generation++;
+      mutation.current++;
+      historyMutation.current++;
+      s.user = null;
+      s.origin = "";
+      s.sourceId = nextId;
+      s.key = guestKeyFor(nextId);
+      const nextData = resolveGuestData(nextId);
+      s.data = nextData;
+      publishHistorySnapshot(nextData.history);
+      s.sync = { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false };
+      sentHistory.current.clear();
+      pending.current.clear();
+      needsResync.current = false;
+      storageError.current = "";
+      authRejected.current = false;
+      authRejectedMsg.current = "";
+      lineRecovered.current = false;
+      accountUnsupported.current = false;
+      lastAutoSyncAt.current = 0;
+      render();
+      return;
+    }
+    // Initial cold-boot hydration from null -> first active source must not churn
+    // generation so an in-flight initial readBoot() is never dropped by isCurrent().
     if (!s.user) flushPendingPersist();
     guestSourceId.current = nextId;
-    if (s.user) return;
+    if (s.user) {
+      if (!s.sourceId) s.sourceId = nextId;
+      return;
+    }
+    s.sourceId = nextId;
     const prevData = s.data;
     const nextData = resolveGuestData(nextId);
     s.data = nextData;
     publishHistorySnapshot(nextData.history);
-    // Initial cold-boot hydration from null -> first active source must not churn
-    // generation so an in-flight initial readBoot() is never dropped by isCurrent(),
-    // while real switches between sources (prevId !== null) still bump generation.
-    if (prevId !== null) {
-      s.generation++;
-      mutation.current++;
-      historyMutation.current++;
-      s.key = guestKeyFor(nextId);
-      pending.current.clear();
-      storageError.current = "";
-    } else if (hasGuestData(prevData) && prevData !== nextData) {
+    if (hasGuestData(prevData) && prevData !== nextData) {
       mutation.current++;
       historyMutation.current++;
       s.key = guestKeyFor(nextId);
@@ -682,19 +821,22 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     if (!isCurrent(expectedGeneration)) return;
     const effectiveUser = accountEnabled.current ? user : null;
     if (!effectiveUser && !state.current!.user) { state.current!.origin = origin; return; }
-    // 同一账号同一线路的重复 boot（切线后 rebase 成功）不重置 generation/同步状态。
+    // 同一视频源内同一账号同一线路的重复 boot（切线后 rebase 成功）不重置 generation/同步状态。
     const s = state.current!;
-    if (effectiveUser && s.user && s.user.id === effectiveUser.id && s.origin === origin) return;
+    if (effectiveUser && s.user && s.user.id === effectiveUser.id && s.origin === origin && s.sourceId === guestSourceId.current) return;
     setUser(effectiveUser, origin);
   }, [setUser]);
   const logout = useCallback(async () => {
     flushPendingPersist();
     const version = state.current!.generation;
     const loggedOutUserId = state.current!.user?.id ?? null;
+    const loggedOutSourceId = state.current!.sourceId;
+    const loggedOutOrigin = state.current!.origin;
     await api.logout(state.current!.user ? identity() : undefined);
     if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
-    clearUserFavoriteSnapshots(loggedOutUserId);
-    setUser(null); clearCredential();
+    clearUserFavoriteSnapshots(loggedOutUserId, loggedOutSourceId);
+    setUser(null);
+    clearCredential(loggedOutSourceId, loggedOutOrigin);
   }, [setUser]);
   const mutate = (
     key: string,

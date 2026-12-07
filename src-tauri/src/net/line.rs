@@ -84,6 +84,16 @@ pub(super) fn persisted_line(text: &str) -> Option<LineConfig> {
     Some(LineConfig { base, custom, source_id })
 }
 
+/// 读取已落盘 `line.json` 中的 `(base, source_id)` 绑定，供旧版单槽 `session.json` 升级迁移判定归属。
+pub fn persisted_line_binding() -> Option<(String, Option<String>)> {
+    let cfg = BASE_FILE
+        .read()
+        .ok()
+        .and_then(|f| f.as_ref().and_then(|p| std::fs::read_to_string(p).ok()))
+        .and_then(|text| persisted_line(&text))?;
+    (!cfg.base.is_empty()).then_some((cfg.base, cfg.source_id))
+}
+
 /// 启动时恢复旧线路，但本地文件本身不会授予镜像凭据权限。
 pub fn bind_base(dir: &std::path::Path) {
     network_policy::bind_security(dir);

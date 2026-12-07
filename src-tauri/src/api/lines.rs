@@ -41,7 +41,7 @@ pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, Stri
     let previous = base();
     let applied = crate::net::set_base(&url)?;
     crate::net::refresh_client();
-    if previous != applied { state.session.rebase_or_clear(&applied, crate::session::rebase_trust); }
+    if previous != applied { state.session.rebase_or_clear(&crate::source::active_source_id(), &applied, crate::session::rebase_trust); }
     Ok(applied)
 }
 
@@ -55,7 +55,7 @@ pub async fn line_custom_set(state: State<'_, Api>, url: String) -> Result<Value
     // Custom lines never join the trusted rebase: even a trusted old origin
     // must not hand its token to a user-specified site.
     let _ = previous;
-    state.session.clear();
+    state.session.clear_source(&crate::source::active_source_id());
     Ok(json!({ "base": applied, "custom": crate::net::is_custom_line() }))
 }
 
@@ -140,7 +140,7 @@ pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
         let next = crate::net::set_base(&chosen)?;
         crate::net::refresh_client();
         switched = next != previous;
-        if switched { state.session.rebase_or_clear(&next, crate::session::rebase_trust); }
+        if switched { state.session.rebase_or_clear(&crate::source::active_source_id(), &next, crate::session::rebase_trust); }
     }
     Ok(json!({
         "previous": previous,
@@ -169,7 +169,7 @@ pub async fn line_try_main(state: State<'_, Api>) -> Result<Value, String> {
             let next = crate::net::set_base(chosen)?;
             crate::net::refresh_client();
             switched = next != previous;
-            if switched { state.session.rebase_or_clear(&next, crate::session::rebase_trust); }
+            if switched { state.session.rebase_or_clear(&crate::source::active_source_id(), &next, crate::session::rebase_trust); }
         }
     }
     Ok(json!({

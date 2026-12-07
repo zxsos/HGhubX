@@ -21,7 +21,7 @@
   `normalizePreferences()`、`readPreferences()`、`tagIndex()`、`pinnedSet()`、`blockReason()`、`update()`、
   `useContentPreferences()`（`blockedTags` 与 `pinnedTags` 均按快照 `WeakMap` 建 O(1) 索引）。
 - 本地账号：[`src/shared/model/accountData.ts`](../../src/shared/model/accountData.ts) 的 `ACCOUNT_KEY`、`CREDENTIAL_KEY`、
-  `SyncState`、`favoritesKnown`、`favEpCounts`、`favSet`/`postFavSet`/`likeSet`/`postLikeSet`/`followSet`（按不可变数组引用 `WeakMap` 缓存的 O(1) 集合，支撑 `isFav()`/`isLiked()`/`isFollowing()`）、`sanitize()`、`persist()`、`setUser()`、`syncAccount()`、`clearHistory()`、
+  `SyncState`、`favoritesKnown`、`favEpCounts`、`favSet`/`postFavSet`/`likeSet`/`postLikeSet`/`followSet`（按不可变数组引用 `WeakMap` 缓存的 O(1) 集合，支撑 `isFav()`/`isLiked()`/`isFollowing()`）、`sanitize()`、`persist()`、`setGuestSource()`、`setUser()`、`syncAccount()`、`clearHistory()`、
   `removeHistory()`、`addHistory()`、`useHistory()`、`getHistorySnapshot()`、`generation()`、`accountScope`、`saveCredential()`/`readCredential()`/`clearCredential()`；观看历史通过外部订阅（`useHistory`）与主 `StoreContext` 隔离，同剧同集高频 5 秒进度写回走 10 秒尾随防抖落盘并在 `visibilitychange`（隐藏）、`pagehide`、`beforeunload`、切换集数/视频、删除/清空历史及切号/切源/退出时同步落盘；
   「我的」批量取消收藏协调、动作修订、并发限流（视频与帖子均为 6 条一批）与批量结束合并写回 `seedFavoriteEpisodes` 见 [`src/features/account/Profile.tsx`](../../src/features/account/Profile.tsx)；
   收藏观看进度与新集更新计算见
@@ -37,9 +37,9 @@
   处理标准版「视频源」面板的本地置顶、个人备注和分组，由
   [`src/features/settings/SourceManager.tsx`](../../src/features/settings/SourceManager.tsx) 读取和编辑。
 - 会话：[`src-tauri/src/session.rs`](../../src-tauri/src/session.rs) 的 `Session`、
-  `SessionStore`、`bind()`、`token()`、`snapshot()`、`stored_origin()`、`rebase_if_trusted()`、
-  `rebase_or_clear()`、`reconcile_on_boot()`、
-  `set_if_revision()`、`is_current()`、`update_user_if_current()`、`clear_if_current()`、`persist()`。
+  `SessionStore`、`bind()`、`bind_with_migration()`、`claim_legacy_for_source()`、`token()`、`user()`、`snapshot()`、`stored_origin()`、`revision()`、`commit_login()`、`rebase_if_trusted()`、
+  `rebase_or_clear()`、`reconcile_on_boot()`、`clear_source()`、`remove_source()`、
+  `set_if_revision()`、`is_current()`、`update_user_if_current()`、`clear_if_current()`、`persist_locked()`。
 - 清缓存与缓存统计：[`src-tauri/src/api/platform.rs`](../../src-tauri/src/api/platform.rs) 的
   `cache_stats`、`cache_clear`、`cache_set_limit`；[`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的
   `LruCache`、`CacheStatsReport`、`CacheClearReport`、`bind()`、`set_limit_mb()`、`cache_stats()`、`clear_all()`、`safe_cache_types()`。
@@ -88,13 +88,13 @@
 | `hghubx_auto_pip_v1` | — | 「设置 → 播放 → 自动画中画」开关本地偏好（经 `readAutoPip()`/`writeAutoPip()` 读写，默认开启——未写键时为真，显式关闭写入 `"0"`，开启写入 `"1"`；仅在支持 Android 8+ 原生画中画的设备上展示入口；清缓存保留不删） |
 | `CONTENT_PREFERENCES_KEY` | — | 屏蔽标签、暂停过滤、隐藏无标签内容 |
 | `ACCOUNT_KEY` | — | 按 `[origin, user.id]` 分桶的账号本地副本 |
-| `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | 登录/注册成功时保存的 `{username, password, userId, origin, fields?}`，仅用于可静默重登源（登录表单不含 `code`/`captcha`/`turnstile`）的同账号 401 静默重登；无归属的旧值不用于重登 |
+| `CREDENTIAL_KEY`（`hghubx_credential_v1`） | — | v2 按源隔离凭据映射 `{ version: 2, bySource: Record<sourceId, { username, password, userId, origin, fields? }>, legacy? }`（向后兼容读取旧版 v1 扁平对象；`bySource` 与 `legacy` 均为空时调用 `removeItem` 删除该键），仅用于可静默重登源（登录表单不含 `code`/`captcha`/`turnstile`）的同源同账号 401 静默重登；无归属旧值与他源条目不用于重登 |
 
 移动端按钮的默认触觉由 [`src/shared/lib/haptics.ts`](../../src/shared/lib/haptics.ts) 的
 `initMobileHaptics()` 统一处理：只在按钮的 `click` 完成时触发一次 `tap`；滚动、拖拽、长按
 或控件自己通过手势触发的反馈不会重复叠加，避免列表上下滑、底栏轻触和长按作者时误震。
 
-应用数据目录还保存 `session.json`（会话）、`line.json`（v2 线路）、`proxy.json`（代理）、
+应用数据目录还保存 `session.json`（v2 按 `source_id` 分源隔离会话，Unix 权限 `0600` 原子写入）、`line.json`（v2 线路）、`proxy.json`（代理）、
 `security.json`（严格模式）、`cache.json`（缓存上限档位，默认 `128` MB，`0` 表示无上限）、可选的 `playback-diagnostics.json`（诊断开关与总日志上限 `limitMb`，可选 `4 MB`/`8 MB`/`16 MB`/`32 MB`/`无上限`，默认 `4` MB，`0` 表示无上限）、官方可下载语言包目录 `i18n/v2/`（含 `packs/<locale>.json`、`installed.json` 与 `registry-cache.json`，与旧版 v1 磁盘存储完全隔离，由 `i18n_packs::bind()` 绑定，写入统一经同目录 `.tmp.<seq>` → `sync_all()` → `rename` 原子落盘，读取必须经 `installed.json` 的 `fileSha256` 及 v2 语义键 Schema 复核并免疫 `cache_clear`），以及视频源与局域网互联持久化数据 `sources/`、`lan_peers.json`（v2 以向后兼容的 `#[serde(default)]` 追加本机 `device_name`/`allow_background` 及对端 `protocol_version`/`peer_kind`/`peer_edition` 字段，`pair_key` 在 `Debug` 中脱敏且校验使用 `ring::constant_time`，Unix 平台以 `0600` 权限原子落盘，详见 [source-plugins.md](source-plugins.md)）；它们由 Rust
 对应的 `bind()`/`set()` 管理，不经过 `localStorage`。
 
@@ -123,14 +123,11 @@
    播放和动作 key 都使用它。`favoritesKnown` 独立于 `favs`：在云端收藏开启（`accountFeatures.favorites !== false`，默认值）时，只有远端返回了
    `favorite_video_ids` 数组才置 true，缺字段或读取失败保持 false，UI 显示“收藏状态未知”，
    不能显示“还没有收藏”；仅当源在 `manifest.account.features.favorites` 显式声明 `false` 时，收藏退化为账号本地桶，不要求远端返回 `favorite_video_ids` 也不触发“收藏状态未知”。同理 `features.history = false` 时跳过远端观看历史的上传、读取与删除，仅维护账号本地桶。
-6. 游客数据在无源/兼容模式下由 `store.tsx` 的 `saveGuest` 写入 `STORAGE_KEYS.app`，存在激活视频源时按 `sourceId` 分桶写入 `STORAGE_KEYS.sourceLibrary`（切换视频源时递增 `generation` 并更新 `accountScope` 为 `guest:${sourceId}:${generation}`，避免跨源数字 ID 串号；首次激活存在旧游客数据时仅由该源单次认领，写入失败保留旧值）；登录用户的数据写
+6. 游客数据在无源/兼容模式下由 `store.tsx` 的 `saveGuest` 写入 `STORAGE_KEYS.app`，存在激活视频源时按 `sourceId` 分桶写入 `STORAGE_KEYS.sourceLibrary`（冷启动从 `null` 认领首个源保留 `generation` 以免误丢在途 `app_boot`；运行期切源或移除最后源时 `setGuestSource()` 先同步刷盘旧源待写进度与脏历史、清理计时器并递增 `generation`，同时将当前会话视图重置回目标源游客态并更新 `accountScope` 为 `guest:${sourceId}:${generation}`，待随后 `app_boot` 恢复目标源登录态，避免跨源数字 ID 与会话串号；首次激活存在旧游客数据时仅由该源单次认领，写入失败保留旧值）；登录用户的数据写
    `ACCOUNT_KEY`。登录/退出时 `setUser()` 清空 pending、上传计时器和同步状态，但不清空本地
-   收藏/历史对象；账号同步的合并、dirty history、`clearHistory()` 和 `removeHistory()` 的远端删除见
-   `accountData.ts`。登录/注册成功时，仅当当前源登录表单不含一次性校验字段（`code`/`captcha`/`turnstile`，即 `canSilentRelogin === true`）才写 `CREDENTIAL_KEY`（可选附带可复用登录 `fields`）；若登录表单含一次性校验字段则显式清除 `CREDENTIAL_KEY` 并在 401 时跳过静默重登、直接提示手动重登；显式退出、静默重登被上游拒绝
-   （密码错误）或重登返回不同账号时同样清除它。
-7. `SessionStore` 把 `{origin, token, user, revision}` 写入应用数据目录的 `session.json`。
-   旧版本没有 `origin`，反序列化后 `token()`/`snapshot()` 不会把它分配给当前线路，升级后必须
-   重新登录。`revision` 是进程内代次，不落盘；同 token 重新登录也会推进 revision。
+   收藏/历史对象，且仅在 `sourceId` 相同时允许跨可信线路迁移本地账号桶（避免两源同 `user.id` 时误删或覆盖他源桶）；账号同步的合并、dirty history、`clearHistory()` 和 `removeHistory()` 的远端删除见
+   `accountData.ts`。`CREDENTIAL_KEY`（`hghubx_credential_v1`）升级为 v2 分源映射 `{ version: 2, bySource, legacy? }` 并向后兼容读取旧版 v1 扁平对象：登录/注册成功时，仅当当前源登录表单不含一次性校验字段（`code`/`captcha`/`turnstile`，即 `canSilentRelogin === true`）才写入 `bySource[sourceId]`（保留他源条目并清理已匹配 `legacy`，可选附带可复用登录 `fields`）；若登录表单含一次性校验字段则仅清除当前源凭据并在 401 时跳过静默重登、直接提示手动重登；显式退出、静默重登被上游拒绝（密码错误）、重登返回不同账号或经 `source_remove` / `source_remove_many` 移除对应源时同样仅清理该源凭据；`bySource` 与 `legacy` 均为空时调用 `localStorage.removeItem` 删除该键。
+7. `SessionStore` 把 v2 分源会话映射 `{ "version": 2, "sessions": { "<source_id>": { origin, token, user } }, "legacy"?: { origin, token, user } }`（`legacy` 为 `None` 时省略）写入应用数据目录的 `session.json`，在锁内经 `.json.tmp` → `sync_all()` → `rename` 原子落盘且 Unix 平台强制 `0600` 权限。`source_id` 与 `revision` 仅驻留内存（不落盘），每个 `source_id` 拥有由进程内单调计数器分配的独立 `revision`（从 `1` 递增，清理、移除与同 token 重新登录都会推进该源 `revision`），`token()`/`user()`/`snapshot()`/`is_current()` 严格校验 `source_id + origin`（及代次与身份），即使多源共享同一 `origin` 也互不泄露。启动期 `bind_with_migration()` 兼容迁移旧版 v1 单槽 `session.json`：① 缺少 `origin` 或 `token` 直接忽略（fail closed，须重新登录）；② 仅匹配 1 个已安装源的非通配符固定 `origins` 时直接迁入 `sessions[source_id]`；③ 固定 `origins` 无匹配但持久化 `line.json` 的 `base` 与旧会话 `origin` 一致且绑定已安装 `source_id` 时迁入 `sessions[source_id]`（覆盖镜像与自定义线路升级）；④ 均未匹配时保留为隐藏 `legacy` 孤儿（不暴露为活跃会话），待对应源在 `app_boot` 首次匹配固定 `origins` 时由 `claim_legacy_for_source()` 单次认领并清除 `legacy`；⑤ 匹配 `>= 2` 个已安装源（归属歧义）时 fail closed，不分配也不保留可认领孤儿。`source_remove` / `source_remove_many` 在移除源后同步经 `SessionStore::remove_source()` 清除该源会话槽，不影响其他源。
 8. 媒体内存缓存与磁盘缓存上限由 [`src-tauri/src/cache.rs`](../../src-tauri/src/cache.rs) 的 `cache.json`（可选档位 `128 MB`/`256 MB`/`512 MB`/`1 GB`/`无上限`，默认 `128 MB`；`limitMb=0` 时 `LruCache` 不按字节或条数自动淘汰）控制，调低上限时立即按 LRU 淘汰多余条目。`cache_stats` 返回真实内存缓存与各平台纯缓存目录占用（Windows 仅统计 `updates/` 及 `EBWebView/Default/{Cache/Cache_Data,Code Cache,GPUCache}`，HarmonyOS 仅统计非 `web*` 条目及 ArkWeb 纯缓存子目录 `web/{Cache,Code Cache,GPUCache}`，均不计入也不触碰同目录下的 `Local Storage`、`Session Storage`、`IndexedDB`、`Cookies` 等）。`cache_clear` 先清空 `media::clear_caches()` 与 `CacheStorage`（及 Android `WebView.clearCache(true)` 原生桥），再按平台选择性清理磁盘与系统 HTTP/媒体缓存（Linux 为 WebKitGTK `MEMORY_CACHE | DISK_CACHE | OFFLINE_APPLICATION_CACHE`，macOS/iOS 为 `NSURLCache` 与 `Library/Caches`，Windows 仅清 WebView2 `Cache_Data`/`Code Cache`/`GPUCache`，Android 跳过实时 `WebView/` 目录交由原生 `clearCache(true)` 处理，HarmonyOS 跳过 `web*` 根项并仅清 `web/{Cache,Code Cache,GPUCache}` 且上报 `platform: "harmony"`），返回真实 `freedBytes` 与 `remainingBytes`。视频源剪贴板粘贴经 [`src/shared/lib/clipboard.ts`](../../src/shared/lib/clipboard.ts) 的 `pasteText()` 优先调用 `clipboard-manager:allow-read-text`。每次启动及返回前台（60 秒冷却）时由 [`src/shared/model/sourceAutoUpdate.ts`](../../src/shared/model/sourceAutoUpdate.ts) 静默检查并应用带 `updateUrls` 视频源的新版本。标准版与 TV 端默认开启自动选线与优先高清（`preferHevc: true` / `quality: "hevc"`）。
 
 ## 状态转换
@@ -147,7 +144,7 @@
 - 视频源检测：[`useSourceChecks.ts`](../../src/features/settings/useSourceChecks.ts) 在标准版面板打开后读取最近结果，
   单次或批次结束时保存完成项。源的版本或安装时间改变后不展示旧结果。只保存结果、计数与归一化失败原因/`reasonCode`（兼容仅有 `reason` 的旧快照），不保存检测地址、
   上游原始错误或样本标题，不同步到其他设备；读写失败时保留本次内存结果并提示。
-- 账号：boot/restoreSession → `setUser()` → generation++ → 读取该 `[origin,id]` 的本地桶 →
+- 账号：切源时 `setGuestSource()` 先刷盘旧源待落盘进度并递增 `generation`、重置会话视图，随后 `app_boot`/restoreSession 仅按当前源恢复会话槽 → `setUser()`（仅同 `sourceId` 允许跨可信线路迁移本地桶）→ `generation++` → 读取该 `[origin,id]` 的本地桶 →
   后台同步；当前激活源 `capabilities.account` 为 `false` 时屏蔽会话恢复并退回当前源游客桶（不删除磁盘
   `session.json` 与本机凭据）。同步失败保留旧数据且在本地快照未变更时不重复写 `localStorage`，`sync.error`
   展示错误；`focus`/`visibilitychange` 自动重试经 300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，
@@ -165,7 +162,7 @@
   不把线路事件描述为可中断其内部远端队列。
 - 收藏未知：云端收藏启用（`accountFeatures.favorites !== false`）时，初始/登录/失败同步 → `favoritesKnown=false` → “收藏状态未知”，
   成功返回 `favorite_video_ids`（即使为空）→ true → 才允许显示“还没有收藏”；`accountFeatures.favorites === false` 时视为仅本机收藏，不触发未知态。
-- 收藏详情快照：冷启动时 [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `loadSourceState()` 在提交 `setSourceState()` 前同步调用 `setGuestSource()`（初始 `null` → 首个源认领旧游客数据时保留 `generation = 0`，避免误丢同轮在途 `app_boot` 登录态并保证首屏仅 1 轮拉取）。「我的」在 `sourceReady` 后按 `{ sourceId, userId }` 读取当前作用域快照，用 `useMemo` 稳定 `viewVideoCache`/`viewPostCache` 引用，同帧渲染卡片、筛选计数与「继续观看」（不依赖任何 `api_video` 响应）；后台按 6 条一批重验全部收藏（失败时仅当 `viewVideoCache`/`viewPostCache` 也无记录才记入失败列表），同时对未包含在当前待拉取列表内的「继续观看」条目单独重验一次（与列表共用 in-flight 去重、不污染 `failedIds`），下拉刷新亦同步重验并在封面载入失败且缓存已过期时触发单次重验（最终仍不可用则退回无叠字的播放占位）；`useFeedDetails` 拉取视频详情成功后按 `(accountScope, lineEpoch)` 派发 `DETAIL_LOADED_EVENT`，使已挂载的「我的」页无需额外请求即可回写最新标题与时效封面。下拉刷新对比集数读取 `viewVideoCacheRef`，`seedFavoriteEpisodes` 只使用已重验的 `videoCache`（避免未重验旧快照锁死 `favEpCounts` 基线）。快照按 `(sourceId, accountKey)` 隔离，游客裁剪不影响已登录账号分桶；显式退出登录调用 `clearUserFavoriteSnapshots(userId)` 清理该账号分桶；「清理缓存」调用 `clearFavoriteSnapshots()` 清空全部快照、取消待落盘定时器并广播 `hg:favorite-snapshots-cleared`。`Profile` 的 key 仍保持 `${activeSource?.id ?? "no-source"}:${accountScope}:${lineEpoch}`（保留完整 `:${generation}`，不变量 #2）。
+- 收藏详情快照：冷启动时 [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `loadSourceState()` 在提交 `setSourceState()` 前同步调用 `setGuestSource()`（初始 `null` → 首个源认领旧游客数据时保留 `generation = 0`，避免误丢同轮在途 `app_boot` 登录态并保证首屏仅 1 轮拉取）。「我的」在 `sourceReady` 后按 `{ sourceId, userId }` 读取当前作用域快照，用 `useMemo` 稳定 `viewVideoCache`/`viewPostCache` 引用，同帧渲染卡片、筛选计数与「继续观看」（不依赖任何 `api_video` 响应）；后台按 6 条一批重验全部收藏（失败时仅当 `viewVideoCache`/`viewPostCache` 也无记录才记入失败列表），同时对未包含在当前待拉取列表内的「继续观看」条目单独重验一次（与列表共用 in-flight 去重、不污染 `failedIds`），下拉刷新亦同步重验并在封面载入失败且缓存已过期时触发单次重验（最终仍不可用则退回无叠字的播放占位）；`useFeedDetails` 拉取视频详情成功后按 `(accountScope, lineEpoch)` 派发 `DETAIL_LOADED_EVENT`，使已挂载的「我的」页无需额外请求即可回写最新标题与时效封面。下拉刷新对比集数读取 `viewVideoCacheRef`，`seedFavoriteEpisodes` 只使用已重验的 `videoCache`（避免未重验旧快照锁死 `favEpCounts` 基线）。快照按 `(sourceId, accountKey)` 隔离，游客裁剪不影响已登录账号分桶；显式退出登录调用 `clearUserFavoriteSnapshots(userId, sourceId)` 按 `(sourceId, userId)` 仅清理当前源该账号分桶（缺省 `sourceId` 时保留通配兼容），避免跨源同 `userId` 误删；「清理缓存」调用 `clearFavoriteSnapshots()` 清空全部快照、取消待落盘定时器并广播 `hg:favorite-snapshots-cleared`。`Profile` 的 key 仍保持 `${activeSource?.id ?? "no-source"}:${accountScope}:${lineEpoch}`（保留完整 `:${generation}`，不变量 #2）。
 - 清历史：确认 → 增加 `clearVersion`、取消定时上传 → 远端分批删除当前账号历史 →
   本地写空数组；账号切换或清除代次变化时丢弃旧结果。
 - 选择性删除历史：`removeHistory(ids)` 取消定时上传并等待当前同步/上传结束 → 读取远端历史，把选中
@@ -196,16 +193,16 @@
   不能写进当前桶，否则会把 A 的收藏/历史显示在 B 上。
 - 批量收藏操作还要捕获最初的 `accountGeneration` 与 `actionRevision`，并在每项请求前后校验；
   `lineEpoch` 的 React 更新和重挂载不是同步取消信号，线路/代理事件应立即让修订号失效。
-- 会话 token 绑定 origin 和 revision。`token()`/`user()`/`snapshot()` 按 origin 精确匹配；
-  唯一跨 origin 通道是 `rebase_if_trusted()`——仅当旧新两端都是固定线路或本进程发布页确认的
-  可信镜像时改写 origin（revision 递增并落盘），否则切线路仍 `SessionStore.clear()`。
-  旧 `session.json` 没有 origin 时不得猜归属，也不参与 rebase。
+- 会话 token 严格绑定 `source_id`、`origin` 和该源独立 `revision`。`token()`/`user()`/`snapshot()` 按 `source_id + origin` 精确匹配；
+  唯一跨 origin 通道是同源内的 `rebase_if_trusted()`——仅当旧新两端都是当前源的固定线路或本进程发布页确认的
+  可信镜像时改写该源槽位的 `origin`（递增该源 `revision` 并落盘），否则切线路仅对该源调用 `clear_source()`，绝不影响其他源会话。
+  旧版 v1 `session.json` 无 `origin` 或命中多个已安装源固定域名时必须 fail closed，不得猜归属，也不参与 rebase；隐藏 `legacy` 孤儿在经 `claim_legacy_for_source()` 单次认领前不得暴露给业务请求。
 - 清缓存不能调用 `clear_all_browsing_data`；它会连 cookies/localStorage 一起删，导致登录和
   偏好丢失。各平台仅清理已知纯缓存类或子目录（Windows 尤其不可清空整个 `%LOCALAPPDATA%` 根目录）。
 - 本地写入失败要可见（偏好提示、账号 `sync.error`），不能静默显示“已保存”。
 - 日志和错误提示不输出 token、账号 ID、收藏内容或完整存储值。
-- `CREDENTIAL_KEY` 保存在本机 WebView，只供静默重登使用。密码仅经 `api_login` 发送到校验过的登录接口，
-  不进入 IPC 返回值、日志或同步错误文案。账号不同不读取旧凭据；自定义线路不接收其他线路保存的凭据。
+- `CREDENTIAL_KEY` 按 `sourceId` 分槽保存在本机 WebView，只供同源同账号静默重登使用（`bySource` 与 `legacy` 均空时经 `removeItem` 删除该键）。密码仅经 `api_login` 发送到校验过的登录接口，
+  不进入 IPC 返回值、日志或同步错误文案。账号或视频源不同不读取他源凭据（旧版 `legacy`/v1 条目同时校验 `userId` 与 `expectedOrigin`）；自定义线路不接收其他线路保存的凭据。
 - TV PIN 输入缓冲只由 `appendDigit`/`removeLast`/`clearAll` 的同步路径清空；不得用 passive
   effect 重置——步切换时 effect 晚 flush 会吞掉切换后已按的键。
 - 语言包坚持官方单一信任源：不提供任何第三方本地文件或外部 URL 导入接口；`i18n_read_pack` 必须对照 `installed.json` 记录的 `fileSha256` 及 `hghubx-i18n-pack/v2` 语义键 Schema 校验磁盘内容，拒绝未登记、旧版格式或被篡改的文件；`i18n_fetch_registry` 在无本地缓存且联网失败时必须报错并展示重试入口，不得伪造空列表；`<app_data_dir>/i18n/v2/`、`hghubx_locale` 与 `hghubx_locale_bar_dismissed_v1` 免疫 `cache_clear`。
@@ -226,10 +223,9 @@ pnpm test:playback --scenarios tv
 `test-storage-migration` 覆盖旧键、写/删失败、损坏 JSON 和一次性 swipe 迁移；
 `pnpm test:smoke` 包含 `account-sync` 套件，调用 `test-account-sync-empty-state.mjs`，覆盖同步中、失败、
 缺收藏字段、历史失败等“未知”状态，账号 401 静默重登成功与失败、返回收藏页后已缓存条目出现新集、
-切换账号时停止批量取消收藏队列，以及插件声明式账号表单（邮箱验证码发码脱敏与倒计时、图形验证码自动刷新与禁静默重登、`register.enabled=false` 与 `turnstile` 预留阻断、`features.favorites=false` 门控）的回归；如需单独执行该脚本，可运行
+切换账号时停止批量取消收藏队列、多视频源同 `userId` 独立会话/凭据/账号桶隔离与切回 401 静默重登，以及插件声明式账号表单（邮箱验证码发码脱敏与倒计时、图形验证码自动刷新与禁静默重登、`register.enabled=false` 与 `turnstile` 预留阻断、`features.favorites=false` 门控）的回归；如需单独执行该脚本，可运行
 `node scripts/test-account-sync-empty-state.mjs`。
-`src-tauri/src/session.rs` 的 `silent_login_preserves_existing_session_on_user_mismatch` 覆盖重登接口返回另一个账号时
-原 token、用户、线路与代次保持不变。
+`src-tauri/src/session.rs` 的单元测试覆盖重登用户不匹配保护（`silent_login_preserves_existing_session_on_user_mismatch`）、多源会话槽隔离（含同 `origin` 隔离、`rebase_or_clear`/`clear_source`/`remove_source` 互不干扰及 v2 持久化回读）以及旧版 v1 `session.json` 迁移（唯一固定域名、`line.json` 关联、多源歧义 fail closed 与 `legacy` 孤儿单次认领）。
 这些是本地 fixture，不证明真实账号后端返回结构；真实接口变化需另加 fixture。
 `test:playback --scenarios tv` 的 `pin-lock-gate-and-settings` 覆盖启动门解锁与设置模态两段输入、
 不一致回退与冷却文案。

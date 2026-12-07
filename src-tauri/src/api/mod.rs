@@ -26,24 +26,23 @@ pub use video::*;
 use crate::net::base;
 use crate::session::{Session, SessionStore};
 use serde_json::Value;
+use std::sync::Arc;
 
 pub struct Api {
-    pub session: SessionStore,
+    pub session: Arc<SessionStore>,
 }
 
 impl Api {
-    pub fn new() -> Self {
-        Self {
-            session: SessionStore::new(),
-        }
+    pub fn with_session(session: Arc<SessionStore>) -> Self {
+        Self { session }
     }
 
     pub(crate) fn optional_token(&self) -> Option<String> {
-        let origin = base();
-        if origin.is_empty() {
+        let (source_id, origin) = (crate::source::active_source_id(), base());
+        if source_id.is_empty() || origin.is_empty() {
             return None;
         }
-        self.session.token(&origin).filter(|_| {
+        self.session.token(&source_id, &origin).filter(|_| {
             !crate::network_policy::strict_security() || crate::net::trusted_auth_origin(&origin)
         })
     }
@@ -56,11 +55,18 @@ impl Api {
         &self,
         expected_user_id: Option<i64>,
         expected_origin: Option<&str>,
+        expected_source_id: Option<&str>,
     ) -> Result<Session, String> {
-        let origin = base();
+        let (source_id, origin) = (crate::source::active_source_id(), base());
+        if source_id.is_empty() {
+            return Err("shared.pleaseSignInFirst".into());
+        }
+        if expected_source_id.is_some_and(|value| !value.is_empty() && value != source_id) {
+            return Err("error.accountOrLineChanged".into());
+        }
         let session = self
             .session
-            .snapshot(&origin)
+            .snapshot(&source_id, &origin)
             .ok_or_else(|| "shared.pleaseSignInFirst".to_string())?;
         if expected_origin.is_some_and(|value| value != origin)
             || expected_user_id
@@ -72,21 +78,23 @@ impl Api {
     }
 
     pub(crate) async fn account_source_call(
-        &self,
-        method: &str,
-        input: Value,
-        expected_user_id: Option<i64>,
-        expected_origin: Option<&str>,
+        &self, method: &str, input: Value, expected_user_id: Option<i64>, expected_origin: Option<&str>,
     ) -> Result<Value, String> {
-        let session = self.account_session(expected_user_id, expected_origin)?;
+        self.account_source_call_scoped(method, input, expected_user_id, expected_origin, None).await
+    }
+
+    pub(crate) async fn account_source_call_scoped(
+        &self, method: &str, input: Value,
+        expected_user_id: Option<i64>, expected_origin: Option<&str>, expected_source_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let session = self.account_session(expected_user_id, expected_origin, expected_source_id)?;
         let result = crate::source::invoke_active(
-            method,
-            input,
-            Some(session.token.clone()),
-            Some(session.origin.clone()),
-        )
-        .await?;
-        if base() != session.origin || !self.session.is_current(&session) {
+            method, input, Some(session.token.clone()), Some(session.origin.clone()),
+        ).await?;
+        if crate::source::active_source_id() != session.source_id
+            || base() != session.origin
+            || !self.session.is_current(&session)
+        {
             return Err("error.accountOrLineChanged".into());
         }
         Ok(result)

@@ -40,6 +40,7 @@ fn normalize_account_history(value: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn api_login(
     state: State<'_, Api>,
     username: String,
@@ -47,27 +48,41 @@ pub async fn api_login(
     expected_user_id: Option<i64>,
     expected_origin: Option<String>,
     credential_origin: Option<String>,
+    source_id: Option<String>,
     fields: crate::source::auth::AuthFieldMap,
     challenges: crate::source::auth::AuthFieldMap,
 ) -> Result<Value, String> {
     crate::net::refresh_client();
+    let active_sid = crate::source::active_source_id();
+    if source_id.as_deref().is_some_and(|s| !s.is_empty() && s != active_sid) {
+        return Err("error.accountOrLineChanged".into());
+    }
+    if active_sid.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceNotImportedYet"));
+    }
     let (origin, revision) = match (expected_user_id, expected_origin.as_deref(), credential_origin.as_deref()) {
-        (None, None, None) => (base(), state.session.revision()),
+        (None, None, None) => (base(), state.session.revision(&active_sid)),
         (Some(id), Some(expected), Some(saved)) => {
-            let session = state.account_session(Some(id), Some(expected))?;
+            let session = state.account_session(Some(id), Some(expected), Some(&active_sid))?;
             crate::session::verify_relogin_origins(saved, expected).await?;
+            if crate::source::active_source_id() != active_sid || base() != session.origin {
+                return Err("error.accountLoginLineChanged".into());
+            }
+            if state.session.revision(&active_sid) != session.revision {
+                return Err(crate::i18n_err::key("error.sessionLoginStateChanged"));
+            }
             (session.origin, session.revision)
         }
         _ => return Err("error.accountReloginMissingScope".into()),
     };
     let payload = crate::source::auth::build_active_auth_payload("login", &username, &password, None, fields, challenges)?;
     let data = crate::source::invoke_active("login", payload, None, Some(origin.clone())).await?;
-    if base() != origin {
+    if crate::source::active_source_id() != active_sid || base() != origin {
         return Err("error.accountLoginLineChanged".into());
     }
     let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "error.accountLoginMissingToken".to_string())?.to_string();
     let account = normalize_account(data, &origin)?;
-    state.session.commit_login(revision, &origin, expected_user_id, token, account["user"].clone())?;
+    state.session.commit_login(&active_sid, revision, &origin, expected_user_id, token, account["user"].clone())?;
     Ok(account)
 }
 
@@ -80,32 +95,30 @@ pub async fn api_register(
     fields: crate::source::auth::AuthFieldMap,
     challenges: crate::source::auth::AuthFieldMap,
 ) -> Result<Value, String> {
+    let active_sid = crate::source::active_source_id();
+    if active_sid.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceNotImportedYet"));
+    }
     let origin = base();
-    let revision = state.session.revision();
+    let revision = state.session.revision(&active_sid);
     let payload = crate::source::auth::build_active_auth_payload("register", &username, &password, Some(&email), fields, challenges)?;
     let data = crate::source::invoke_active("register", payload, None, Some(origin.clone())).await?;
     let token = data.get("token").and_then(Value::as_str).ok_or_else(|| "error.accountRegisterMissingToken".to_string())?.to_string();
     let account = normalize_account(data, &origin)?;
     let user = account["user"].clone();
-    if base() != origin {
+    if crate::source::active_source_id() != active_sid || base() != origin {
         return Err("error.accountRegisterLineChanged".into());
     }
-    if !state.session.set_if_revision(revision, &origin, token, user) {
+    if !state.session.set_if_revision(&active_sid, revision, &origin, token, user) {
         return Err("error.accountRegisterStateChanged".into());
     }
     Ok(account)
 }
 
 #[tauri::command]
-pub async fn api_logout(state: State<'_, Api>, expected_user_id: Option<i64>, expected_origin: Option<String>) -> Result<Value, String> {
-    let session = state.account_session(expected_user_id, expected_origin.as_deref())?;
-    let _ = crate::source::invoke_active(
-        "logout",
-        json!({}),
-        Some(session.token.clone()),
-        Some(session.origin.clone()),
-    )
-    .await;
+pub async fn api_logout(state: State<'_, Api>, expected_user_id: Option<i64>, expected_origin: Option<String>, expected_source_id: Option<String>) -> Result<Value, String> {
+    let session = state.account_session(expected_user_id, expected_origin.as_deref(), expected_source_id.as_deref())?;
+    let _ = crate::source::invoke_active("logout", json!({}), Some(session.token.clone()), Some(session.origin.clone())).await;
     if !state.session.clear_if_current(&session) {
         return Err("error.accountStateChanged".into());
     }
@@ -113,17 +126,11 @@ pub async fn api_logout(state: State<'_, Api>, expected_user_id: Option<i64>, ex
 }
 
 #[tauri::command]
-pub async fn api_me(state: State<'_, Api>, expected_user_id: Option<i64>, expected_origin: Option<String>) -> Result<Value, String> {
-    let session = state.account_session(expected_user_id, expected_origin.as_deref())?;
-    let me = crate::source::invoke_active(
-        "me",
-        json!({}),
-        Some(session.token.clone()),
-        Some(session.origin.clone()),
-    )
-    .await?;
+pub async fn api_me(state: State<'_, Api>, expected_user_id: Option<i64>, expected_origin: Option<String>, expected_source_id: Option<String>) -> Result<Value, String> {
+    let session = state.account_session(expected_user_id, expected_origin.as_deref(), expected_source_id.as_deref())?;
+    let me = crate::source::invoke_active("me", json!({}), Some(session.token.clone()), Some(session.origin.clone())).await?;
     let account = normalize_account(me, &session.origin)?;
-    if base() != session.origin {
+    if crate::source::active_source_id() != session.source_id || base() != session.origin {
         return Err("error.accountReadLineChanged".into());
     }
     if !state.session.update_user_if_current(&session, account["user"].clone()) {
@@ -133,42 +140,30 @@ pub async fn api_me(state: State<'_, Api>, expected_user_id: Option<i64>, expect
 }
 
 #[tauri::command]
-pub async fn api_account_history(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, page: u32, size: u32) -> Result<Value, String> {
-    let value = state
-        .account_source_call(
-            "accountHistory",
-            json!({ "page": page.max(1), "size": size.clamp(1, 100) }),
-            Some(expected_user_id),
-            Some(&expected_origin),
-        )
-        .await?;
+pub async fn api_account_history(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, expected_source_id: Option<String>, page: u32, size: u32) -> Result<Value, String> {
+    let value = state.account_source_call_scoped(
+        "accountHistory", json!({ "page": page.max(1), "size": size.clamp(1, 100) }),
+        Some(expected_user_id), Some(&expected_origin), expected_source_id.as_deref(),
+    ).await?;
     normalize_account_history(value)
 }
 
 #[tauri::command]
-pub async fn api_account_history_record(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, video_id: i64, ep: u32) -> Result<Value, String> {
+pub async fn api_account_history_record(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, expected_source_id: Option<String>, video_id: i64, ep: u32) -> Result<Value, String> {
     if video_id <= 0 || ep == 0 { return Err("error.accountHistoryParamsInvalid".into()); }
-    state
-        .account_source_call(
-            "accountHistoryRecord",
-            json!({ "videoId": video_id, "ep": ep }),
-            Some(expected_user_id),
-            Some(&expected_origin),
-        )
-        .await
+    state.account_source_call_scoped(
+        "accountHistoryRecord", json!({ "videoId": video_id, "ep": ep }),
+        Some(expected_user_id), Some(&expected_origin), expected_source_id.as_deref(),
+    ).await
 }
 
 #[tauri::command]
-pub async fn api_account_history_delete(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, ids: Vec<i64>) -> Result<Value, String> {
+pub async fn api_account_history_delete(state: State<'_, Api>, expected_user_id: i64, expected_origin: String, expected_source_id: Option<String>, ids: Vec<i64>) -> Result<Value, String> {
     if ids.is_empty() || ids.len() > 200 || ids.iter().any(|id| *id <= 0) { return Err("error.accountHistoryParamsInvalid".into()); }
-    state
-        .account_source_call(
-            "accountHistoryDelete",
-            json!({ "ids": ids }),
-            Some(expected_user_id),
-            Some(&expected_origin),
-        )
-        .await
+    state.account_source_call_scoped(
+        "accountHistoryDelete", json!({ "ids": ids }),
+        Some(expected_user_id), Some(&expected_origin), expected_source_id.as_deref(),
+    ).await
 }
 
 #[cfg(test)]

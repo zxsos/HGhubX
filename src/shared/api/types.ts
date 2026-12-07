@@ -219,7 +219,7 @@ export type AccountInteractions = {
   favorite_post_ids?: number[];
 };
 export type AccountSnapshot = { user: User; interactions?: AccountInteractions; origin: string };
-export type AccountIdentity = { expectedUserId: number; expectedOrigin: string };
+export type AccountIdentity = { expectedUserId: number; expectedOrigin: string; expectedSourceId?: string };
 export type AccountHistoryItem = {
   id: number; video_id: number; target_type: "video"; last_ep: number; updated_at: string;
 };

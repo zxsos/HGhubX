@@ -571,9 +571,13 @@ pub async fn source_rollback(id: String) -> Result<InstalledSourceSummary, Strin
 
 #[tauri::command]
 pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceStateSnapshot, String> {
+    use tauri::Manager;
     let snap = store_arc().remove(&id)?;
     let still_installed = snap.sources.iter().any(|s| s.id == id);
     if !still_installed {
+        if let Some(session) = app.try_state::<Arc<crate::session::SessionStore>>() {
+            session.remove_source(&id);
+        }
         super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     }
     sync_active_source_side_effects();
@@ -585,7 +589,22 @@ pub async fn source_remove_many(
     app: tauri::AppHandle,
     ids: Vec<String>,
 ) -> Result<SourceStateSnapshot, String> {
+    use tauri::Manager;
+    let mut before_ids: HashSet<String> = store_arc()
+        .snapshot()
+        .sources
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
     let (snap, _) = store_arc().remove_many(&ids)?;
+    if let Some(session) = app.try_state::<Arc<crate::session::SessionStore>>() {
+        let remaining: HashSet<&str> = snap.sources.iter().map(|s| s.id.as_str()).collect();
+        for id in &ids {
+            if before_ids.remove(id) && !remaining.contains(id.as_str()) {
+                session.remove_source(id);
+            }
+        }
+    }
     super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     sync_active_source_side_effects();
     Ok(snap)
@@ -765,6 +784,22 @@ pub(crate) fn active_origins() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+pub(crate) fn installed_source_origins() -> Vec<(String, Vec<String>)> {
+    store_arc()
+        .snapshot()
+        .sources
+        .into_iter()
+        .map(|s| {
+            let origins = s
+                .origins
+                .into_iter()
+                .filter(|o| !super::manifest::is_wildcard_origin(o))
+                .collect();
+            (s.id, origins)
+        })
+        .collect()
 }
 
 pub(crate) fn active_allowed_origins() -> Vec<String> {

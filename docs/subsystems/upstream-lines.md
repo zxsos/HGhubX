@@ -8,11 +8,11 @@
 不负责 HTTP 客户端、代理、DNS 固定或媒体字节（见
 [network-proxy-media.md](network-proxy-media.md)）。
 
-凭据只属于 origin：`token()`/`user()`/`snapshot()` 按 origin 精确匹配。同一视频源的可信线路
-共享账号体系，因此源内固定线路与可信镜像之间的切换经 `SessionStore::rebase_if_trusted()`
-把会话 origin 改写为新线路（revision 递增并落盘），登录得以保留；任一端不可信（自定义线路、
-未被激活源 `discoverMirrors` 确认的镜像）时仍然 `SessionStore.clear()`，旧 token 不会跟着
-地址走。镜像只有在本次进程内通过激活源 `discoverMirrors` 返回并通过 `normalize_base()`
+凭据按 `(source_id, origin)` 双重绑定：`token()`/`user()`/`snapshot()` 同时精确匹配 `source_id` 与 `origin`（详见 [storage-and-preferences.md](storage-and-preferences.md)）。同一视频源的可信线路
+共享账号体系，因此源内固定线路与可信镜像之间的切换经 `SessionStore::rebase_if_trusted()` / `rebase_or_clear()`
+仅把当前激活源槽位的会话 `origin` 改写为新线路（该源 `revision` 递增并落盘），登录得以保留；任一端不可信（自定义线路、
+未被激活源 `discoverMirrors` 确认的镜像）时仅对该源调用 `SessionStore::clear_source()`，旧 token 不会跟着
+地址走，且绝不影响其他已安装视频源的会话槽。镜像只有在本次进程内通过激活源 `discoverMirrors` 返回并通过 `normalize_base()`
 校验后才进入 `TRUSTED_MIRRORS`，获得携带凭据与参与 rebase 的资格；`line.json` 里的历史
 地址本身不授予信任。客户端不内置任何固定域名、导航站或站点发布页解析器。
 
@@ -66,9 +66,9 @@
 4. 手动选择固定或镜像线路走 `line_set`；自定义线路走 `line_custom_set`。二者都先经过
    `normalize_base()`（HTTPS、无路径/查询/片段、拒绝内网），非自定义线路还必须属于 `is_fixed()`
    或 `is_trusted_mirror()`。成功后写入 `line.json`（临时文件 + rename），刷新 HTTP 客户端；
-   地址变化时 `line_set` 先尝试 `rebase_if_trusted()`（两端都是当前源的固定/可信镜像则保留会话），
-   失败才 `state.session.clear()`；`line_custom_set` 永远清空——自定义站点不参与可信 rebase，
-   即使旧 origin 可信也不能把 token 带过去。
+   地址变化时 `line_set` 仅对当前激活源 `source_id` 调用 `rebase_or_clear()`（两端都是当前源的固定/可信镜像则保留该源会话，否则仅清该源槽位）；
+   `line_custom_set` 对当前激活源调用 `state.session.clear_source()` 永远清空该源会话——自定义站点不参与可信 rebase，
+   即使旧 origin 可信也不能把 token 带过去，且二者均不影响其他视频源的会话槽。
 5. 自动选线由 `autoLine.ts` 驱动（仅当当前激活源 `capabilities.lines` 为 `true` 且已配置可用线路时启用）：
    启动、上线、页面重新可见、`api_*` 连续两次网络失败或手动开启都会触发体检；其中页面重新可见触发的体检经
    300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线。`line_health`
@@ -82,15 +82,15 @@
    `reason="all-down"`、`base=""`（无有效源时返回 `reason="no-source"`）。前端收到 `all-down`
    只提示一次并保持当前线路。`line_auto` 在真正落盘前重新检查 `LINE_SELECTION` 代次，用户手动操作会让旧探测作废。
 8. 当前是备选镜像时，健康检查会调用 `line_try_main()`：仅探测 `active_default_origin()`，通了就切回，
-   代价是一个请求；两端可信时会话经 rebase 保留，旧 origin 不可信（如自定义线路）则清空。切回后
-   `hg:line-changed` 让列表和详情按新 `lineEpoch` 重新读取。`line_auto` 落盘切换时同样执行
-   rebase-or-clear；`app_boot` 在当前 origin 查不到会话、但存有旧 origin 会话时，同时对旧 origin
-   与当前 origin 做 `verify_published_origin()` 可信刷新（填充 `TRUSTED_MIRRORS`），再尝试 rebase，覆盖
-   镜像登录后重启回默认线路或切新镜像的场景。
-9. `Api::optional_token()`（供 `source_call` 携带可选登录态）在严格模式下检查 `trusted_auth_origin()`：
+   代价是一个请求；仅对当前激活源 `source_id` 执行 `rebase_or_clear()`，两端可信时保留该源会话，旧 origin 不可信（如自定义线路）则仅清空该源槽位，绝不影响其他源。切回后
+   `hg:line-changed` 让列表和详情按新 `lineEpoch` 重新读取。`line_auto` 落盘切换时同样仅对当前激活源执行
+   `rebase_or_clear()`；`app_boot` 先在当前激活源支持账号时调用 `claim_legacy_for_source()` 尝试单次认领未归属旧会话，随后在当前激活源的 `origin` 查不到会话、但该源槽位存有旧 `origin` 会话时，经 `reconcile_on_boot(source_id, origin)` 同时对旧 `origin`
+   与当前 `origin` 做 `verify_published_origin()` 可信刷新（填充 `TRUSTED_MIRRORS`），再仅对该源槽位尝试 rebase（`await` 结束后重新核对当前 `source_id`、`origin` 与该源 `revision`），覆盖
+   镜像登录后重启回默认线路或切新镜像的场景且不触碰其他视频源。
+9. `Api::optional_token()`（供 `source_call` 携带可选登录态）按当前激活源 `active_source_id()` 与当前 `origin` 读取会话 token，并在严格模式下检查 `trusted_auth_origin()`：
    仅当当前 origin 为激活源固定线路、本次进程内通过 `discoverMirrors` 确认过的可信镜像，或用户显式
-   保存的自定义线路时才附带 token，否则降级为游客请求。`account_source_call()` 按 `SessionStore`
-   当前 `origin` 精确匹配会话（`account_session()`）；`verify_published_origin()` 仅在启动对账
+   保存的自定义线路时才附带 token，否则降级为游客请求。`api_login` 支持可选参数 `sourceId`（Rust `source_id: Option<String>`，缺省为当前激活源；显式传入且与当前激活源不匹配时直接拒绝并返回 `error.accountOrLineChanged`，且登录 `await` 前后均核对 `source_id`、`origin` 与该源 `revision`；`api_register` 同样校验 `source_id` 与 `origin`）。账号命令（`api_logout`、`api_me`、`api_account_history`、`api_account_history_record`、`api_account_history_delete` 与 `api_like`、`api_collect`、`api_follow`、`api_post_like`、`api_post_collect`）接受可选参数 `expectedSourceId`（缺省向后兼容），由 `account_session()` 与 `account_source_call()` / `account_source_call_scoped()` 按 `SessionStore`
+   当前 `source_id`、`origin`、账号 ID 与会话 `revision` 精确核验以防跨源竞态；`verify_published_origin()` 仅在启动对账
    `app_boot`（`reconcile_on_boot`）及 401 自动重登（`verify_relogin_origins`）时按需触发，
    常规业务请求与手动 `api_login` / `api_register` 不额外拦截或触发镜像发现。
 
@@ -103,7 +103,7 @@
   返回未登录且不清除磁盘上的 `session.json`；支持账号的源在严格模式下即使本进程镜像发现验证失败，
   绑在当前线路的会话仍对前端可见（不报登出），未绑当前线路的会话仍 fail closed 报登出。
 - 选择：手动点击 → `line_set`/`line_custom_set` → 校验 → 写临时文件 → rename →
-  更新内存 `BASE` → `refresh_client()` → `line_set` 在地址变化时经 `rebase_or_clear()` 保留两端可信的会话、否则清空，`line_custom_set` 无条件清空会话 → UI 收到 `hg:line-changed`。
+  更新内存 `BASE` → `refresh_client()` → `line_set` 在地址变化时仅对当前激活源经 `rebase_or_clear()` 保留两端可信的会话、否则清空该源槽位，`line_custom_set` 无条件对当前激活源调用 `clear_source()`（二者均不触碰其他源）→ UI 收到 `hg:line-changed`。
 - 自动：`lines::health()` 探测前先刷新 HTTP 客户端以丢弃切换网络后的旧连接/DNS/代理缓存；
   `health.ok` → 重置失败计数并延长体检间隔；连续两次不健康 → `auto_pick`；
   有赢家 → 切换并回到 60 秒；all-down → 保持当前线路并 10 秒后重试。`online` 事件跳过冷却强制
@@ -136,8 +136,8 @@
   确认的镜像无法继承旧线路会话（`reconcile_on_boot` 保持原绑定、401 `verify_relogin_origins`
   拒绝跨线自动重登），`optional_token()` 也不向其附带可选凭据；应提示用户切回默认线路或重新刷新
   镜像列表（或手动重新登录），不要清空本地收藏/历史来“修复”。
-- 账号 401 的自动重登必须携带预期账号与线路。若当前线路已变化，或保存凭据来自不同且不互信的线路，
-  后端不发送凭据；即使重登接口成功，身份或会话代次不符也不写回原会话。
+- 账号 401 的自动重登必须携带预期视频源（`sourceId` / `expectedSourceId`）、账号与线路。若当前激活源或线路已变化，或保存凭据来自不同视频源或不互信的线路，
+  后端不发送凭据；即使重登接口成功，源、身份或会话代次不符也不写回原会话。
 - 启动时镜像发现超时不清本地登录态：若本地会话已绑定当前线路，`app_boot` 的
   `boot_credentials_visible()` 仍返回登录态；同时 `optional_token()` 在严格模式下仅向
   `trusted_auth_origin()` 放行可选凭据（`net/edge.rs` 仅负责媒体字节下载，不处理凭据），

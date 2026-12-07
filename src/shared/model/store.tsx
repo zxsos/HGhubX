@@ -768,25 +768,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const sourceReqRef = useRef(0);
   const loadedSourceIdRef = useRef<string | null | undefined>(undefined);
   const pendingEpochBumpRef = useRef(false);
-  const initialSourceReadyRef = useRef<Promise<void> | null>(null);
-  const resolveInitialSourceReadyRef = useRef<(() => void) | null>(null);
-  if (!initialSourceReadyRef.current) {
-    initialSourceReadyRef.current = new Promise<void>((resolve) => {
-      resolveInitialSourceReadyRef.current = resolve;
+  const sourceReadyPromiseRef = useRef<Promise<void> | null>(null);
+  const resolveSourceReadyRef = useRef<(() => void) | null>(null);
+  if (!sourceReadyPromiseRef.current) {
+    sourceReadyPromiseRef.current = new Promise<void>((resolve) => {
+      resolveSourceReadyRef.current = resolve;
     });
   }
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      resolveSourceReadyRef.current?.();
+      resolveSourceReadyRef.current = null;
+    };
   }, []);
 
   const loadSourceState = useCallback((bumpEpoch = false) => {
     if (bumpEpoch === true) pendingEpochBumpRef.current = true;
     const req = ++sourceReqRef.current;
+    if (!resolveSourceReadyRef.current) {
+      sourceReadyPromiseRef.current = new Promise<void>((resolve) => {
+        resolveSourceReadyRef.current = resolve;
+      });
+    }
     const markSourceReady = () => {
-      resolveInitialSourceReadyRef.current?.();
-      resolveInitialSourceReadyRef.current = null;
+      resolveSourceReadyRef.current?.();
+      resolveSourceReadyRef.current = null;
     };
     void api.sourceState()
       .then((snap) => {
@@ -1028,10 +1037,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const current = ++request;
       const generation = accountRef.current.generation();
       const bootReq = api.boot();
-      void Promise.all([bootReq, initialSourceReadyRef.current]).then(([r]) => {
+      void bootReq.then(async (r) => {
+        while (resolveSourceReadyRef.current) {
+          await sourceReadyPromiseRef.current;
+        }
         if (!active || current !== request) return;
-        setSiteOrigin(r.base || "");
-        accountRef.current.restoreSession(r.user && (r.user as User).id ? r.user as User : null, r.base || "", generation);
+        if (accountRef.current.generation() === generation) {
+          setSiteOrigin(r.base || "");
+          accountRef.current.restoreSession(r.user && (r.user as User).id ? r.user as User : null, r.base || "", generation);
+        }
         if (typeof r.strict_security === "boolean") {
           setStrictSecurityState(r.strict_security);
           setHtmlStrictSecurity(r.strict_security);

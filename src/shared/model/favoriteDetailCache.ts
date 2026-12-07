@@ -331,17 +331,30 @@ export function saveFavoriteSnapshot(
   }
 }
 
-export function clearUserFavoriteSnapshots(userId: number | null | undefined): void {
+export function clearUserFavoriteSnapshots(
+  userId: number | null | undefined,
+  sourceId?: string | null,
+): void {
   if (!userId || !Number.isSafeInteger(userId) || userId <= 0) return;
   const hadPending = cancelFlushTimer();
   const store = load();
-  const suffix = `:user:${userId}`;
+  const trimmedSourceId = typeof sourceId === "string" ? sourceId.trim() : "";
   let changed = false;
-  for (const key of Object.keys(store.buckets)) {
-    if (key.endsWith(suffix)) {
-      delete store.buckets[key];
-      serializedBucketJson.delete(key);
+  if (trimmedSourceId) {
+    const exactKey = `${encodeURIComponent(trimmedSourceId)}:user:${userId}`;
+    if (Object.prototype.hasOwnProperty.call(store.buckets, exactKey)) {
+      delete store.buckets[exactKey];
+      serializedBucketJson.delete(exactKey);
       changed = true;
+    }
+  } else {
+    const suffix = `:user:${userId}`;
+    for (const key of Object.keys(store.buckets)) {
+      if (key.endsWith(suffix)) {
+        delete store.buckets[key];
+        serializedBucketJson.delete(key);
+        changed = true;
+      }
     }
   }
   if (!changed && !hadPending) return;

@@ -76,8 +76,8 @@ pub use edge::{fetch_bytes, fetch_bytes_with_url};
 #[cfg(test)]
 pub(crate) use edge::edge_redirect_target;
 pub use line::{
-    base, bind_base, is_custom_line, normalize_base, set_base, set_custom_base,
-    sync_base_for_source, trusted_auth_origin,
+    base, bind_base, is_custom_line, normalize_base, persisted_line_binding, set_base,
+    set_custom_base, sync_base_for_source, trusted_auth_origin,
 };
 pub(crate) use proxy_env::{env_proxy_set, gnome_proxy, proxy_override, system_proxy_enabled};
 #[allow(unused_imports)]
