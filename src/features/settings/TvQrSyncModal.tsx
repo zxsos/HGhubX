@@ -23,8 +23,7 @@ import { Button, Input, Surface } from "../../shared/ui/ios/controls";
 import { useDialogFocusTrap } from "../../shared/ui/ios/dialogFocus";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Modal, Sheet } from "../../shared/ui/ui";
-import { useSourceTransferProgress } from "../../shared/lib/sourceTransferProgress";
-import { SourceTransferProgressCard } from "../../shared/ui/SourceTransferProgressCard";
+import { LiveSourceTransferProgress } from "../../shared/ui/SourceTransferProgressCard";
 import "./tv-qr-sync.css";
 
 function notifySourceChanged() {
@@ -173,7 +172,6 @@ export default function TvQrSyncModal({
   const [codeTarget, setCodeTarget] = useState<{ name: string; ip: string; port: number } | null>(null);
   const [pinCode, setPinCode] = useState("");
   const [status, setStatus] = useState<"idle" | "syncing" | "done" | "error">("idle");
-  const importProgress = useSourceTransferProgress("import", status === "syncing");
   const [doneBanner, setDoneBanner] = useState<SyncDoneBanner | null>(null);
   const [error, setError] = useState("");
   const [busyPairId, setBusyPairId] = useState<string | null>(null);
@@ -745,21 +743,18 @@ export default function TvQrSyncModal({
               style={{ left: focusPulse.x, top: focusPulse.y }}
             />
           )}
-          {status === "syncing" && (
-            importProgress ? (
-              <SourceTransferProgressCard
-                kind="import"
-                progress={importProgress}
-                surface="overlay"
-                className="max-w-[320px]"
-              />
-            ) : (
+          <LiveSourceTransferProgress
+            kind="import"
+            active={status === "syncing"}
+            surface="overlay"
+            className="max-w-[320px]"
+            fallback={(
               <div className="w-full max-w-[300px] rounded-2xl bg-black/75 backdrop-blur-xl border border-white/15 p-6 flex flex-col items-center gap-3 text-center">
                 <Loader />
                 <div className="text-[14px] font-medium text-white">{tr("tvSync.connectingAndSyncing")}</div>
               </div>
-            )
-          )}
+            )}
+          />
 
           {status === "done" && doneBanner && (
             <div className="w-full max-w-[320px] rounded-2xl bg-black/80 backdrop-blur-xl border border-mint/40 p-6 flex flex-col items-center gap-3 text-center">

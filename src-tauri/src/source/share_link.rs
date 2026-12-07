@@ -1,7 +1,7 @@
 //! Anonymous short-link uploader and part fetcher backed exclusively by `shz.al`.
 //!
 //! - Uploads use multipart `POST https://shz.al/` with explicit 24h TTL (`e=1d`).
-//! - Multi-chunk shares upload each chunk sequentially with polite spacing, then upload
+//! - Multi-chunk shares upload with bounded 2-way concurrency, then upload
 //!   a compressed `bundleVersion: 2` index manifest (`hghubx-bundle://`) referencing
 //!   only validated `https://shz.al/<slug>` links.
 //! - Every HTTP call goes through `host_http_request*` with strict origin pinning,
@@ -15,8 +15,11 @@ use super::runtime::{host_http_request, host_http_request_with_body_limit};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::Emitter;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +56,8 @@ const SHARE_LINK_ORIGIN: &str = "https://shz.al";
 const SHARE_LINK_ENDPOINT: &str = "https://shz.al/";
 const SHARE_LINK_UPLOAD_TIMEOUT_SECS: u64 = 45;
 const SHARE_LINK_FETCH_TIMEOUT_SECS: u64 = 30;
-const SHARE_LINK_PART_DELAY_MS: u64 = 350;
+const SHARE_LINK_UPLOAD_CONCURRENCY: usize = 2;
+const SHARE_LINK_INDEX_DELAY_MS: u64 = 150;
 const MAX_SHARE_RESPONSE_BYTES: usize = 16 * 1024;
 const MULTIPART_BOUNDARY_BASE: &str = "----HGhubX.Share.Boundary.v1";
 
@@ -192,11 +196,11 @@ pub(crate) async fn upload_share_link(payload: &str) -> Result<String, String> {
 /// Upload one or more pre-packed share chunks to `shz.al`.
 ///
 /// - A single chunk uploads directly in 1 request (backward compatible with v1 bundles).
-/// - Multiple chunks upload sequentially with polite spacing and are then wrapped into
-///   one compressed `bundleVersion: 2` index manifest link.
+/// - Multiple chunks upload with bounded 2-way concurrency (polite to `shz.al` while halving
+///   wall-clock time), then wrap into one compressed `bundleVersion: 2` index manifest link.
 pub(crate) async fn upload_share_chunks(
     app: &tauri::AppHandle,
-    chunks: &[String],
+    chunks: Vec<String>,
     total_sources: usize,
 ) -> Result<String, String> {
     if chunks.is_empty() {
@@ -210,32 +214,49 @@ pub(crate) async fn upload_share_chunks(
     }
     let total_parts = chunks.len();
     let total_steps = total_parts + 1;
-    let mut part_urls = Vec::with_capacity(total_parts);
-    for (idx, chunk) in chunks.iter().enumerate() {
-        if idx > 0 {
-            tokio::time::sleep(Duration::from_millis(SHARE_LINK_PART_DELAY_MS)).await;
-        }
-        let start_pct = 25 + ((idx * 70) / total_steps) as u8;
-        emit_transfer_progress(
-            app,
-            "export",
-            "uploading",
-            idx + 1,
-            total_parts,
-            Some(start_pct),
-        );
-        let url = upload_share_link(chunk).await?;
-        part_urls.push(url);
-        let done_pct = 25 + (((idx + 1) * 70) / total_steps) as u8;
-        emit_transfer_progress(
-            app,
-            "export",
-            "uploading",
-            idx + 1,
-            total_parts,
-            Some(done_pct),
-        );
+    emit_transfer_progress(app, "export", "uploading", 0, total_parts, Some(25));
+
+    let sem = Arc::new(Semaphore::new(SHARE_LINK_UPLOAD_CONCURRENCY));
+    let mut join_set = JoinSet::new();
+    for (idx, chunk) in chunks.into_iter().enumerate() {
+        let permit_sem = Arc::clone(&sem);
+        join_set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok();
+            let url = upload_share_link(&chunk).await?;
+            Ok::<(usize, String), String>((idx, url))
+        });
     }
+
+    let mut uploaded: Vec<(usize, String)> = Vec::with_capacity(total_parts);
+    let mut done_parts = 0usize;
+    while let Some(res) = join_set.join_next().await {
+        match res {
+            Ok(Ok(pair)) => {
+                uploaded.push(pair);
+                done_parts += 1;
+                let pct = 25 + ((done_parts * 70) / total_steps) as u8;
+                emit_transfer_progress(
+                    app,
+                    "export",
+                    "uploading",
+                    done_parts,
+                    total_parts,
+                    Some(pct),
+                );
+            }
+            Ok(Err(err)) => {
+                join_set.abort_all();
+                return Err(err);
+            }
+            Err(_) => {
+                join_set.abort_all();
+                return Err(crate::i18n_err::key("error.sourceShareInvalidResponse"));
+            }
+        }
+    }
+    uploaded.sort_by_key(|(idx, _)| *idx);
+    let part_urls: Vec<String> = uploaded.into_iter().map(|(_, u)| u).collect();
+
     let index_payload = encode_share_bundle_index(&part_urls, total_sources)?;
     emit_transfer_progress(
         app,
@@ -245,7 +266,7 @@ pub(crate) async fn upload_share_chunks(
         total_parts,
         Some(95),
     );
-    tokio::time::sleep(Duration::from_millis(SHARE_LINK_PART_DELAY_MS)).await;
+    tokio::time::sleep(Duration::from_millis(SHARE_LINK_INDEX_DELAY_MS)).await;
     let final_url = upload_share_link(&index_payload).await?;
     emit_transfer_progress(
         app,

@@ -393,20 +393,25 @@ impl SourcePackage {
     }
 }
 
-/// Encode a `SourcePackage` as a Legado-style clipboard share code (`hghubx-src://<gzip+b64url>`).
-pub fn encode_share_code(pkg: &SourcePackage) -> Result<String, String> {
-    let raw = serde_json::to_vec(pkg)
-        .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
+/// Encode pre-serialized compact `SourcePackage` JSON bytes as `hghubx-src://<gzip+b64url>`.
+pub fn encode_share_code_from_raw_json(raw: &[u8]) -> Result<String, String> {
     if raw.len() > MAX_PACKAGE_JSON_BYTES {
         return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
     }
-    let mut enc = GzEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&raw)
+    let mut enc = GzEncoder::new(Vec::new(), Compression::new(3));
+    enc.write_all(raw)
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     let gz = enc
         .finish()
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     Ok(format!("{SHARE_CODE_PREFIX}{}", B64_URL.encode(gz)))
+}
+
+/// Encode a `SourcePackage` as a Legado-style clipboard share code (`hghubx-src://<gzip+b64url>`).
+pub fn encode_share_code(pkg: &SourcePackage) -> Result<String, String> {
+    let raw = serde_json::to_vec(pkg)
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
+    encode_share_code_from_raw_json(&raw)
 }
 
 /// Decode either a `hghubx-src://` share code or raw JSON text into a `SourcePackage`.
@@ -477,7 +482,7 @@ const BUNDLE_V1_PREFIX: &[u8] = b"{\"bundleVersion\":1,\"sources\":[";
 const BUNDLE_V1_SUFFIX: &[u8] = b"]}";
 
 fn compress_share_bundle_json(raw: &[u8]) -> Result<String, String> {
-    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    let mut enc = GzEncoder::new(Vec::new(), Compression::new(3));
     enc.write_all(raw)
         .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))?;
     let gz = enc
@@ -503,59 +508,12 @@ fn assemble_bundle_v1_json(serialized_pkgs: &[Vec<u8>]) -> Vec<u8> {
     raw
 }
 
-/// Pack multiple `SourcePackage` entries into one or more compressed `hghubx-bundle://`
-/// (`bundleVersion: 1`) chunks, bounded by both decompressed JSON and encoded byte budgets.
-/// Calls `on_progress(current, total, percent)` during serialization and chunk compression.
-pub fn encode_share_bundle_chunks_with_progress<F>(
-    pkgs: &[&SourcePackage],
-    mut on_progress: F,
-) -> Result<Vec<String>, String>
-where
-    F: FnMut(usize, usize, u8),
-{
-    if pkgs.is_empty() {
-        return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
-    }
-    if pkgs.len() > MAX_SHARE_BUNDLE_SOURCES {
-        return Err(crate::i18n_err::fmt1(
-            "error.sourceShareLimitExceeded",
-            MAX_SHARE_BUNDLE_SOURCES,
-        ));
-    }
-    let total = pkgs.len();
-    on_progress(0, total, 2);
-    let mut serialized = Vec::with_capacity(total);
-    let mut last_emit = std::time::Instant::now();
-    for (idx, pkg) in pkgs.iter().enumerate() {
-        let bytes = serde_json::to_vec(pkg)
-            .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
-        if bytes.len() > MAX_PACKAGE_JSON_BYTES {
-            return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
-        }
-        serialized.push(bytes);
-        let done = idx + 1;
-        if done == total || total <= 25 || last_emit.elapsed() >= std::time::Duration::from_millis(60) {
-            let pct = 2 + ((done * 13) / total) as u8;
-            on_progress(done, total, pct);
-            last_emit = std::time::Instant::now();
-        }
-    }
-
-    let mut chunks = Vec::new();
+fn encode_json_range_chunks(slice: &[Vec<u8>]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
     let mut start = 0usize;
-    while start < serialized.len() {
-        let mut end = start;
-        let mut json_len = BUNDLE_V1_PREFIX.len() + BUNDLE_V1_SUFFIX.len();
-        while end < serialized.len() {
-            let extra = serialized[end].len() + usize::from(end > start);
-            if end > start && json_len + extra > MAX_SHARE_BUNDLE_JSON_BYTES {
-                break;
-            }
-            json_len += extra;
-            end += 1;
-        }
-
-        let full_raw = assemble_bundle_v1_json(&serialized[start..end]);
+    while start < slice.len() {
+        let end = slice.len();
+        let full_raw = assemble_bundle_v1_json(&slice[start..end]);
         let full_encoded = compress_share_bundle_json(&full_raw)?;
         let (chosen_end, chosen_payload) =
             if full_encoded.len() <= SHARE_LINK_CHUNK_MAX_COMPRESSED_BYTES {
@@ -568,7 +526,7 @@ where
             } else {
                 let mut best_end = start + 1;
                 let mut best_payload =
-                    compress_share_bundle_json(&assemble_bundle_v1_json(&serialized[start..best_end]))?;
+                    compress_share_bundle_json(&assemble_bundle_v1_json(&slice[start..best_end]))?;
                 if best_payload.len() > MAX_SHARE_LINK_PAYLOAD_BYTES {
                     return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
                 }
@@ -577,7 +535,7 @@ where
                 while lo <= hi {
                     let mid = lo + (hi - lo) / 2;
                     let cand =
-                        compress_share_bundle_json(&assemble_bundle_v1_json(&serialized[start..mid]))?;
+                        compress_share_bundle_json(&assemble_bundle_v1_json(&slice[start..mid]))?;
                     if cand.len() <= SHARE_LINK_CHUNK_MAX_COMPRESSED_BYTES {
                         best_end = mid;
                         best_payload = cand;
@@ -588,16 +546,116 @@ where
                 }
                 (best_end, best_payload)
             };
-
-        chunks.push(chosen_payload);
-        if chunks.len() > MAX_SHARE_BUNDLE_PARTS {
+        out.push(chosen_payload);
+        if out.len() > MAX_SHARE_BUNDLE_PARTS {
             return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
         }
         start = chosen_end;
-        let pct = 15 + ((start * 10) / total) as u8;
-        on_progress(start, total, pct);
+    }
+    Ok(out)
+}
+
+/// Pack pre-serialized `SourcePackage` JSON buffers into one or more compressed `hghubx-bundle://`
+/// (`bundleVersion: 1`) chunks, compressing independent JSON-budget slices in parallel.
+pub fn encode_share_bundle_chunks_from_raw_with_progress<F>(
+    serialized: &[Vec<u8>],
+    on_progress: F,
+) -> Result<Vec<String>, String>
+where
+    F: Fn(usize, usize, u8) + Sync,
+{
+    if serialized.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
+    }
+    if serialized.len() > MAX_SHARE_BUNDLE_SOURCES {
+        return Err(crate::i18n_err::fmt1(
+            "error.sourceShareLimitExceeded",
+            MAX_SHARE_BUNDLE_SOURCES,
+        ));
+    }
+    for bytes in serialized {
+        if bytes.len() > MAX_PACKAGE_JSON_BYTES {
+            return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
+        }
     }
 
+    let total = serialized.len();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    while start < total {
+        let mut end = start;
+        let mut json_len = BUNDLE_V1_PREFIX.len() + BUNDLE_V1_SUFFIX.len();
+        while end < total {
+            let extra = serialized[end].len() + usize::from(end > start);
+            if end > start && json_len + extra > MAX_SHARE_BUNDLE_JSON_BYTES {
+                break;
+            }
+            json_len += extra;
+            end += 1;
+        }
+        ranges.push((start, end));
+        if ranges.len() > MAX_SHARE_BUNDLE_PARTS {
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+        }
+        start = end;
+    }
+
+    if ranges.len() == 1 {
+        let chunks = encode_json_range_chunks(serialized)?;
+        on_progress(total, total, 25);
+        return Ok(chunks);
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .min(ranges.len())
+        .min(6);
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let packed_sources = std::sync::atomic::AtomicUsize::new(0);
+    type ChunkSlot = Option<Result<Vec<String>, String>>;
+    let results: std::sync::Mutex<Vec<ChunkSlot>> =
+        std::sync::Mutex::new(vec![None; ranges.len()]);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let ranges_ref = &ranges;
+            let next_ref = &next_idx;
+            let packed_ref = &packed_sources;
+            let results_ref = &results;
+            let prog_ref = &on_progress;
+            scope.spawn(move || loop {
+                let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= ranges_ref.len() {
+                    break;
+                }
+                let (s, e) = ranges_ref[idx];
+                let res = encode_json_range_chunks(&serialized[s..e]);
+                let ok = res.is_ok();
+                if let Ok(mut guard) = results_ref.lock() {
+                    guard[idx] = Some(res);
+                }
+                if ok {
+                    let done = packed_ref
+                        .fetch_add(e - s, std::sync::atomic::Ordering::Relaxed)
+                        + (e - s);
+                    let pct = 15 + ((done * 10) / total) as u8;
+                    prog_ref(done.min(total), total, pct.min(25));
+                }
+            });
+        }
+    });
+
+    let mut chunks = Vec::new();
+    let slots = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    for slot in slots {
+        let part_chunks = slot.unwrap_or_else(|| Err(crate::i18n_err::key("error.sourceShareBundleEmpty")))?;
+        chunks.extend(part_chunks);
+        if chunks.len() > MAX_SHARE_BUNDLE_PARTS {
+            return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
+        }
+    }
+    on_progress(total, total, 25);
     Ok(chunks)
 }
 

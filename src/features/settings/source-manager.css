@@ -11,7 +11,14 @@
   background: var(--p-s2);
   border: 1px solid var(--ios-edge);
   box-shadow: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 92px;
   transition: border-color .16s ease, background-color .16s ease;
+}
+
+html.plat-ios .src-card.ios-surface,
+html.plat-ios .src-card-batch {
+  content-visibility: visible;
 }
 
 html.theme-light .src-card.ios-surface {

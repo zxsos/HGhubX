@@ -12,8 +12,9 @@ import { ILink, IScan, ISettings, Logo } from "../../shared/ui/icons";
 import { formatI18nList, formatNamedError, N_, tr } from "../../shared/i18n";
 import { pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson } from "../../shared/lib/demoSource";
-import { useSourceTransferProgress } from "../../shared/lib/sourceTransferProgress";
-import { SourceTransferProgressCard, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
+import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
+
+const DIRECT_PASTE_IMPORT_BYTES = 64 * 1024;
 
 const SubscriptionPicker = lazy(() => import("../../features/settings/SubscriptionPicker"));
 const TvQrSyncModal = lazy(() => import("../../features/settings/TvQrSyncModal"));
@@ -32,7 +33,6 @@ export default function SourceOnboarding({
   const updateDescription = useId();
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const importProgress = useSourceTransferProgress("import", busy);
   const [error, setError] = useState("");
   const [errorNetwork, setErrorNetwork] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
@@ -47,11 +47,11 @@ export default function SourceOnboarding({
     onChanged();
   };
 
-  const doImport = async (inputOverride?: string) => {
+  const doImport = async (inputOverride?: string, alreadyBusy = false) => {
     const fromOverride = typeof inputOverride === "string";
     const raw = (fromOverride ? inputOverride : draft).trim();
-    if (!raw || busy) return;
-    setBusy(true);
+    if (!raw || (!alreadyBusy && busy)) return;
+    if (!alreadyBusy) setBusy(true);
     setError("");
     setErrorNetwork(false);
     try {
@@ -130,8 +130,13 @@ export default function SourceOnboarding({
   const pasteClipboard = async () => {
     try {
       const text = (await pasteText()).trim();
-      if (text) setDraft(text);
-      else toast(tr("source.clipboardIsEmpty"), "info");
+      if (!text) {
+        toast(tr("source.clipboardIsEmpty"), "info");
+      } else if (text.length > DIRECT_PASTE_IMPORT_BYTES) {
+        void doImport(text);
+      } else {
+        setDraft(text);
+      }
     } catch {
       toast(tr("source.failedToReadClipboardPleasePaste"), "info");
     }
@@ -139,12 +144,16 @@ export default function SourceOnboarding({
 
   const onFilePick = async (file: File | undefined) => {
     if (!file || busy) return;
+    setBusy(true);
+    setError("");
+    setErrorNetwork(false);
     let raw = "";
     try {
       raw = (await file.text()).trim();
     } catch {
       setErrorNetwork(false);
       setError(tr("app.failedToReadFile"));
+      setBusy(false);
       return;
     } finally {
       if (fileRef.current) fileRef.current.value = "";
@@ -152,9 +161,10 @@ export default function SourceOnboarding({
     if (!raw) {
       setErrorNetwork(false);
       setError(tr("app.theSourceFileIsEmpty"));
+      setBusy(false);
       return;
     }
-    await doImport(raw);
+    await doImport(raw, true);
   };
 
   const activateExisting = async (id: string, name: string) => {
@@ -223,7 +233,7 @@ export default function SourceOnboarding({
             {subscription ? (
               <>
                 {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
-                {busy && <SourceTransferProgressCard kind="import" progress={importProgress} />}
+                <LiveSourceTransferProgress kind="import" active={busy} />
                 <Suspense fallback={null}>
                   <SubscriptionPicker
                     preview={subscription}
@@ -270,7 +280,7 @@ export default function SourceOnboarding({
                     )}
                   </div>
                 )}
-                {busy && <SourceTransferProgressCard kind="import" progress={importProgress} />}
+                <LiveSourceTransferProgress kind="import" active={busy} />
                 <Button
                   disabled={busy || !draft.trim()}
                   onClick={() => void doImport()}

@@ -1,5 +1,10 @@
+import { memo, type ReactNode } from "react";
 import { tr } from "../i18n";
-import type { SourceTransferKind, SourceTransferProgress } from "../lib/sourceTransferProgress";
+import {
+  useSourceTransferProgress,
+  type SourceTransferKind,
+  type SourceTransferProgress,
+} from "../lib/sourceTransferProgress";
 import "./source-transfer-progress.css";
 
 export function SourceTransferSpinner({
@@ -104,3 +109,33 @@ export function SourceTransferProgressCard({
     </div>
   );
 }
+
+/**
+ * Self-contained live progress card that subscribes internally so frequent Rust
+ * progress ticks never re-render parent lists (e.g. 1000-source SourceManager).
+ */
+export const LiveSourceTransferProgress = memo(function LiveSourceTransferProgress({
+  kind,
+  active,
+  surface = "card",
+  className = "",
+  fallback,
+}: {
+  kind: SourceTransferKind;
+  active: boolean;
+  surface?: "card" | "overlay";
+  className?: string;
+  fallback?: ReactNode;
+}) {
+  const progress = useSourceTransferProgress(kind, active);
+  if (!active) return null;
+  if (!progress && fallback !== undefined) return <>{fallback}</>;
+  return (
+    <SourceTransferProgressCard
+      kind={kind}
+      progress={progress}
+      surface={surface}
+      className={className}
+    />
+  );
+});

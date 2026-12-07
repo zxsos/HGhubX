@@ -289,21 +289,25 @@ impl SourceStore {
 
     fn save_registry(inner: &Inner) -> Result<(), String> {
         let Some(root) = &inner.root else { return Ok(()) };
-        let bytes = serde_json::to_vec_pretty(&inner.registry)
+        let bytes = serde_json::to_vec(&inner.registry)
             .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
         write_atomic(&root.join("registry.json"), &bytes)
     }
 
-    fn save_package_file(inner: &Inner, pkg: &SourcePackage) -> Result<(), String> {
-        let Some(root) = &inner.root else { return Ok(()) };
+    fn save_package_file_at(root: &Path, pkg: &SourcePackage) -> Result<(), String> {
         let path = root
             .join(&pkg.manifest.id)
             .join("releases")
             .join(&pkg.manifest.version)
             .join("package.json");
-        let bytes = serde_json::to_vec_pretty(pkg)
+        let bytes = serde_json::to_vec(pkg)
             .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
         write_atomic(&path, &bytes)
+    }
+
+    fn save_package_file(inner: &Inner, pkg: &SourcePackage) -> Result<(), String> {
+        let Some(root) = &inner.root else { return Ok(()) };
+        Self::save_package_file_at(root, pkg)
     }
 
     fn summary_of(rec: &StoredRecord, active_id: Option<&str>) -> InstalledSourceSummary {
@@ -412,6 +416,140 @@ impl SourceStore {
         serde_json::to_string(pkg.as_ref()).ok()
     }
 
+    /// Read raw JSON bytes for a batch of source IDs without populating `g.packages` RAM cache
+    /// or deserializing inactive packages from disk. Runs disk reads in parallel for large batches.
+    pub fn read_package_json_bytes_for_share<F>(
+        &self,
+        ids: &[String],
+        on_progress: F,
+    ) -> Result<Vec<Vec<u8>>, String>
+    where
+        F: Fn(usize, usize, u8) + Sync,
+    {
+        enum ShareSlot {
+            InMemory(Arc<SourcePackage>),
+            Disk(PathBuf),
+        }
+
+        let plan: Vec<ShareSlot> = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                let rec = g
+                    .registry
+                    .records
+                    .get(id)
+                    .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
+                if let Some(pkg) = g.packages.get(&(rec.id.clone(), rec.version.clone())) {
+                    out.push(ShareSlot::InMemory(Arc::clone(pkg)));
+                } else if let Some(root) = &g.root {
+                    out.push(ShareSlot::Disk(
+                        root.join(&rec.id)
+                            .join("releases")
+                            .join(&rec.version)
+                            .join("package.json"),
+                    ));
+                } else {
+                    return Err(crate::i18n_err::key("error.sourceNotFound"));
+                }
+            }
+            out
+        };
+
+        fn trim_json_bytes(raw: &[u8]) -> Option<&[u8]> {
+            let no_bom = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+            let start = no_bom.iter().position(|b| !b.is_ascii_whitespace())?;
+            let end = no_bom.iter().rposition(|b| !b.is_ascii_whitespace())?;
+            let trimmed = &no_bom[start..=end];
+            if trimmed.first() == Some(&b'{')
+                && trimmed.last() == Some(&b'}')
+                && std::str::from_utf8(trimmed).is_ok()
+            {
+                Some(trimmed)
+            } else {
+                None
+            }
+        }
+
+        fn read_slot(slot: &ShareSlot) -> Result<Vec<u8>, String> {
+            match slot {
+                ShareSlot::InMemory(pkg) => {
+                    let bytes = serde_json::to_vec(pkg.as_ref())
+                        .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
+                    if bytes.len() > super::manifest::MAX_PACKAGE_JSON_BYTES {
+                        return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
+                    }
+                    Ok(bytes)
+                }
+                ShareSlot::Disk(path) => {
+                    let raw = fs::read(path)
+                        .map_err(|_| crate::i18n_err::key("error.sourceNotFound"))?;
+                    let trimmed = trim_json_bytes(&raw)
+                        .ok_or_else(|| crate::i18n_err::key("error.sourceInvalidJson"))?;
+                    if trimmed.len() > super::manifest::MAX_PACKAGE_JSON_BYTES {
+                        return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
+                    }
+                    Ok(trimmed.to_vec())
+                }
+            }
+        }
+
+        let total = plan.len();
+        on_progress(0, total, 2);
+        if total < 16 {
+            let mut out = Vec::with_capacity(total);
+            for (idx, slot) in plan.iter().enumerate() {
+                out.push(read_slot(slot)?);
+                let done = idx + 1;
+                let pct = 2 + ((done * 13) / total.max(1)) as u8;
+                on_progress(done, total, pct);
+            }
+            return Ok(out);
+        }
+
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8)
+            .min(total);
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let done_count = std::sync::atomic::AtomicUsize::new(0);
+        let step = (total / 20).max(1);
+        type RawSlot = Option<Result<Vec<u8>, String>>;
+        let slots: Mutex<Vec<RawSlot>> = Mutex::new(vec![None; total]);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let plan_ref = &plan;
+                let next_ref = &next_idx;
+                let done_ref = &done_count;
+                let slots_ref = &slots;
+                let prog_ref = &on_progress;
+                scope.spawn(move || loop {
+                    let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= plan_ref.len() {
+                        break;
+                    }
+                    let res = read_slot(&plan_ref[idx]);
+                    if let Ok(mut guard) = slots_ref.lock() {
+                        guard[idx] = Some(res);
+                    }
+                    let done = done_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if done == total || done % step == 0 {
+                        let pct = 2 + ((done * 13) / total) as u8;
+                        prog_ref(done, total, pct);
+                    }
+                });
+            }
+        });
+
+        let mut out = Vec::with_capacity(total);
+        for slot in slots.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            out.push(slot.unwrap_or_else(|| Err(crate::i18n_err::key("error.sourceNotFound")))?);
+        }
+        Ok(out)
+    }
+
     pub fn catalog_records(&self) -> Vec<CatalogSourceRecord> {
         let entries: Vec<(String, String, String, bool)> = {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
@@ -502,7 +640,9 @@ impl SourceStore {
         Ok(Self::summary_of(&rec, active_id.as_deref()))
     }
 
-    /// Install a batch of validated packages, persisting `registry.json` once at the end.
+    /// Install a batch of validated packages: writes `package.json` files outside the store lock
+    /// (in parallel for large batches), retains only the active source in RAM, and persists
+    /// `registry.json` once atomically at the end.
     pub fn install_many(
         &self,
         entries: Vec<(Arc<SourcePackage>, SignatureInfo)>,
@@ -511,20 +651,69 @@ impl SourceStore {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
+        let root: Option<PathBuf> = {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            g.root.clone()
+        };
+
+        let total = entries.len();
+        let write_one = |entry: &(Arc<SourcePackage>, SignatureInfo)| -> Result<(), String> {
+            let (pkg, _) = entry;
+            if !is_safe_id(&pkg.manifest.id) {
+                return Err(crate::i18n_err::key("error.sourceInvalidId"));
+            }
+            if let Some(ref root_dir) = root {
+                Self::save_package_file_at(root_dir, pkg)?;
+            }
+            Ok(())
+        };
+
+        let write_results: Vec<Result<(), String>> = if total >= 8 && root.is_some() {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8)
+                .min(total);
+            let next_idx = std::sync::atomic::AtomicUsize::new(0);
+            type WriteSlot = Option<Result<(), String>>;
+            let slots: Mutex<Vec<WriteSlot>> = Mutex::new(vec![None; total]);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let entries_ref = &entries;
+                    let next_ref = &next_idx;
+                    let slots_ref = &slots;
+                    let write_ref = &write_one;
+                    scope.spawn(move || loop {
+                        let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= entries_ref.len() {
+                            break;
+                        }
+                        let res = write_ref(&entries_ref[idx]);
+                        if let Ok(mut guard) = slots_ref.lock() {
+                            guard[idx] = Some(res);
+                        }
+                    });
+                }
+            });
+            slots
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .into_iter()
+                .map(|s| s.unwrap_or(Ok(())))
+                .collect()
+        } else {
+            entries.iter().map(write_one).collect()
+        };
+
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
-        let mut results: Vec<(String, Result<StoredRecord, String>)> =
-            Vec::with_capacity(entries.len());
+        let mut results: Vec<(String, Result<StoredRecord, String>)> = Vec::with_capacity(total);
         let mut installed_any = false;
+        let mut activated_pkg: Option<Arc<SourcePackage>> = None;
         let mut activated_id: Option<String> = None;
 
-        for (pkg, signature) in entries {
-            let _ = pkg.code_sha256();
+        for ((pkg, signature), write_res) in entries.into_iter().zip(write_results) {
             let id = pkg.manifest.id.clone();
-            if !is_safe_id(&id) {
-                results.push((id, Err(crate::i18n_err::key("error.sourceInvalidId"))));
-                continue;
-            }
-            if let Err(err) = Self::save_package_file(&g, &pkg) {
+            if let Err(err) = write_res {
                 results.push((id, Err(err)));
                 continue;
             }
@@ -553,14 +742,31 @@ impl SourceStore {
                 signature,
                 installed_at: unix_secs(),
             };
-            g.packages.insert((id.clone(), pkg.manifest.version.clone()), pkg);
+            // Drop any stale cached release for this id; keep only active package resident in RAM
+            // (or all packages when running in-memory without a disk root, e.g. unit tests).
+            if g.root.is_some() {
+                g.packages.retain(|(k, _), _| k != &id);
+            } else {
+                g.packages.insert((id.clone(), pkg.manifest.version.clone()), Arc::clone(&pkg));
+            }
             g.registry.records.insert(id.clone(), rec.clone());
             installed_any = true;
             if activate_first && activated_id.is_none() {
                 g.registry.active_source_id = Some(id.clone());
                 activated_id = Some(id.clone());
+                activated_pkg = Some(pkg);
+            } else if g.root.is_some() && g.registry.active_source_id.as_deref() == Some(id.as_str()) {
+                activated_pkg = Some(pkg);
             }
             results.push((id, Ok(rec)));
+        }
+
+        if let Some(active_pkg) = activated_pkg {
+            let _ = active_pkg.code_sha256();
+            g.packages.insert(
+                (active_pkg.manifest.id.clone(), active_pkg.manifest.version.clone()),
+                active_pkg,
+            );
         }
 
         if installed_any {

@@ -1,11 +1,14 @@
 //! Tauri commands and active-source dispatch helpers.
 
 use super::manifest::{
-    decode_package_input, decode_share_bundle_entry, encode_share_bundle_chunks_with_progress,
-    encode_share_code, validate_package, DecodedShareBundle, ShareBundleIndex, SourcePackage,
+    decode_package_input, decode_share_bundle_entry,
+    encode_share_bundle_chunks_from_raw_with_progress, encode_share_code_from_raw_json,
+    validate_package, DecodedShareBundle, ShareBundleIndex, SourcePackage,
     MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_BUNDLE_SOURCES, SHARE_BUNDLE_PREFIX, SHARE_CODE_PREFIX,
 };
-use super::runtime::{host_http_request, invoke_source, invoke_source_for_check};
+use super::runtime::{
+    host_http_request, invoke_source, invoke_source_for_check, invoke_source_init_ephemeral,
+};
 use super::share_link::emit_transfer_progress;
 use super::store::{InstalledSourceSummary, SourceStateSnapshot};
 use super::subscription::{
@@ -279,7 +282,11 @@ async fn import_bundle_packages(
     emit_transfer_progress(app, "import", "installing", 0, total, Some(base_pct));
     let store = store_arc();
     let allow_untrusted = store.allow_untrusted();
-    let sem = Arc::new(Semaphore::new(4));
+    let concurrency = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 8);
+    let sem = Arc::new(Semaphore::new(concurrency));
     let mut join_set = JoinSet::new();
     for (idx, pkg) in unique.into_iter().enumerate() {
         let permit_sem = Arc::clone(&sem);
@@ -303,7 +310,7 @@ async fn import_bundle_packages(
                 Err(error) => return (idx, Err(BundleImportFailure { id, name: display, error })),
             };
             if let Err(error) =
-                invoke_source(store_ref, Arc::clone(&pkg), "init", json!({}), Some(6)).await
+                invoke_source_init_ephemeral(store_ref, Arc::clone(&pkg), Some(6)).await
             {
                 return (idx, Err(BundleImportFailure { id, name: display, error }));
             }
@@ -342,7 +349,11 @@ async fn import_bundle_packages(
         }
     }
     if !ready.is_empty() {
-        let batch_outcomes = store.install_many(ready, activate_first)?;
+        let install_store = store.clone();
+        let batch_outcomes =
+            tokio::task::spawn_blocking(move || install_store.install_many(ready, activate_first))
+                .await
+                .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
         for ((id, res), display) in batch_outcomes.into_iter().zip(ready_displays) {
             match res {
                 Ok(summary) => imported.push(summary),
@@ -370,22 +381,22 @@ async fn resolve_share_bundle_index(
 ) -> Result<SourceResolveResult, String> {
     let total_parts = index.parts.len();
     emit_transfer_progress(app, "import", "fetchingParts", 0, total_parts, Some(5));
-    let sem = Arc::new(Semaphore::new(3));
+    let sem = Arc::new(Semaphore::new(4));
     let mut join_set = JoinSet::new();
     for (idx, url) in index.parts.into_iter().enumerate() {
         let permit_sem = Arc::clone(&sem);
         join_set.spawn(async move {
             let _permit = permit_sem.acquire_owned().await.ok();
             let raw = super::share_link::fetch_share_part(&url, idx + 1, total_parts).await?;
-            let pkgs = match decode_share_bundle_entry(&raw)? {
-                Some(DecodedShareBundle::Sources(pkgs)) => pkgs,
-                Some(DecodedShareBundle::Index(_)) => {
-                    return Err(crate::i18n_err::key(
-                        "error.sourceShareBundleNestedNotAllowed",
-                    ));
-                }
-                None => vec![decode_package_input(&raw)?],
-            };
+            let pkgs = tokio::task::spawn_blocking(move || match decode_share_bundle_entry(&raw)? {
+                Some(DecodedShareBundle::Sources(pkgs)) => Ok(pkgs),
+                Some(DecodedShareBundle::Index(_)) => Err(crate::i18n_err::key(
+                    "error.sourceShareBundleNestedNotAllowed",
+                )),
+                None => Ok(vec![decode_package_input(&raw)?]),
+            })
+            .await
+            .map_err(|_| crate::i18n_err::key("error.sourceShareCodeDecompressFailed"))??;
             Ok::<(usize, Vec<SourcePackage>), String>((idx, pkgs))
         });
     }
@@ -433,9 +444,15 @@ pub async fn source_import(input: String, activate: Option<bool>) -> Result<Inst
     import_source_raw(&input, activate.unwrap_or(false)).await
 }
 
+enum ParsedImportPayload {
+    Subscription(Box<SubscriptionPreview>),
+    Bundle(DecodedShareBundle),
+    Single(Arc<SourcePackage>),
+}
+
 async fn resolve_import_raw(
     app: &tauri::AppHandle,
-    raw: &str,
+    raw: Arc<String>,
     activate: bool,
 ) -> Result<SourceResolveResult, String> {
     emit_transfer_progress(app, "import", "parsing", 0, 0, None);
@@ -445,19 +462,32 @@ async fn resolve_import_raw(
         .into_iter()
         .map(|s| s.id)
         .collect();
-    if let Some(preview) = parse_subscription(raw, &installed_ids)? {
-        return Ok(SourceResolveResult::Subscription { preview });
-    }
-    if let Some(bundle) = decode_share_bundle_entry(raw)? {
-        return match bundle {
-            DecodedShareBundle::Sources(bundle_pkgs) => {
-                import_bundle_packages(app, bundle_pkgs, activate, 5).await
-            }
-            DecodedShareBundle::Index(index) => resolve_share_bundle_index(app, index, activate).await,
-        };
-    }
+    let parsed = tokio::task::spawn_blocking(move || -> Result<ParsedImportPayload, String> {
+        let text = raw.as_str();
+        if let Some(preview) = parse_subscription(text, &installed_ids)? {
+            return Ok(ParsedImportPayload::Subscription(Box::new(preview)));
+        }
+        if let Some(bundle) = decode_share_bundle_entry(text)? {
+            return Ok(ParsedImportPayload::Bundle(bundle));
+        }
+        Ok(ParsedImportPayload::Single(Arc::new(decode_package_input(text)?)))
+    })
+    .await
+    .map_err(|_| crate::i18n_err::key("error.sourceShareCodeDecompressFailed"))??;
+
+    let pkg = match parsed {
+        ParsedImportPayload::Subscription(preview) => {
+            return Ok(SourceResolveResult::Subscription { preview: *preview });
+        }
+        ParsedImportPayload::Bundle(DecodedShareBundle::Sources(bundle_pkgs)) => {
+            return import_bundle_packages(app, bundle_pkgs, activate, 5).await;
+        }
+        ParsedImportPayload::Bundle(DecodedShareBundle::Index(index)) => {
+            return resolve_share_bundle_index(app, index, activate).await;
+        }
+        ParsedImportPayload::Single(pkg) => pkg,
+    };
     emit_transfer_progress(app, "import", "installing", 1, 1, None);
-    let pkg = Arc::new(decode_package_input(raw)?);
     validate_package(&pkg)?;
     let store = store_arc();
     let sig_info = verify_package(&pkg, store.allow_untrusted())?;
@@ -482,7 +512,7 @@ pub async fn source_resolve_import(
     activate: Option<bool>,
 ) -> Result<SourceResolveResult, String> {
     let raw = resolve_raw_input_with_progress(&input, Some(&app)).await?;
-    resolve_import_raw(&app, &raw, activate.unwrap_or(false)).await
+    resolve_import_raw(&app, Arc::new(raw), activate.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -493,7 +523,7 @@ pub async fn source_resolve_file_import(
 ) -> Result<SourceResolveResult, String> {
     emit_transfer_progress(&app, "import", "parsing", 0, 0, None);
     let raw = super::file_import::read_payload_for_import(&app, &id).await?;
-    resolve_import_raw(&app, &raw, activate.unwrap_or(false)).await
+    resolve_import_raw(&app, raw, activate.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -731,35 +761,32 @@ pub async fn source_create_share_link(
         ));
     }
     let store = store_arc();
-    let mut pkgs = Vec::with_capacity(unique_ids.len());
-    for id in &unique_ids {
-        let pkg = store
-            .get_package(id)
-            .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
-        pkgs.push(pkg);
-    }
-    if pkgs.len() == 1 {
+    let total_sources = unique_ids.len();
+    if total_sources == 1 {
         emit_transfer_progress(&app, "export", "packing", 0, 1, None);
-        let pkg = Arc::clone(&pkgs[0]);
-        let payload = tokio::task::spawn_blocking(move || encode_share_code(&pkg))
-            .await
-            .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))??;
+        let payload = tokio::task::spawn_blocking(move || {
+            let raw_list = store.read_package_json_bytes_for_share(&unique_ids, |_, _, _| {})?;
+            encode_share_code_from_raw_json(&raw_list[0])
+        })
+        .await
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))??;
         emit_transfer_progress(&app, "export", "uploading", 1, 1, None);
         let url = super::share_link::upload_share_link(&payload).await?;
         emit_transfer_progress(&app, "export", "uploading", 1, 1, Some(100));
         return Ok(url);
     }
-    let total_sources = pkgs.len();
     let pack_app = app.clone();
     let chunks = tokio::task::spawn_blocking(move || {
-        let refs: Vec<&SourcePackage> = pkgs.iter().map(Arc::as_ref).collect();
-        encode_share_bundle_chunks_with_progress(&refs, |current, total, pct| {
+        let raw_list = store.read_package_json_bytes_for_share(&unique_ids, |current, total, pct| {
+            emit_transfer_progress(&pack_app, "export", "packing", current, total, Some(pct));
+        })?;
+        encode_share_bundle_chunks_from_raw_with_progress(&raw_list, |current, total, pct| {
             emit_transfer_progress(&pack_app, "export", "packing", current, total, Some(pct));
         })
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))??;
-    super::share_link::upload_share_chunks(&app, &chunks, total_sources).await
+    super::share_link::upload_share_chunks(&app, chunks, total_sources).await
 }
 
 #[tauri::command]
