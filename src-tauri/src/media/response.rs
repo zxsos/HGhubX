@@ -29,7 +29,9 @@ pub(crate) fn respond(status: u16, ctype: &str, body: Vec<u8>, cache: &str) -> R
         .header(header::CONTENT_LENGTH, HeaderValue::from(body.len()))
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("Content-Length, Content-Type, Accept-Ranges, Content-Range"),
+            HeaderValue::from_static(
+                "Content-Length, Content-Type, Accept-Ranges, Content-Range, X-HG-Error-Code",
+            ),
         )
         .header(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"))
         .header(header::CACHE_CONTROL, cache)

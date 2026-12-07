@@ -49,7 +49,7 @@ const STRUCTURED_SRC_CANCELLED_RE = /\bSRC_CANCELLED\b/;
 const STRUCTURED_SRC_TIMEOUT_RE = /\bSRC_TIMEOUT\b/;
 const STRUCTURED_CROSS_ORIGIN_REDIRECT_RE = /\bNET_REDIRECT_CROSS_ORIGIN(?::|\b)/;
 const STRUCTURED_SEC_POLICY_RE =
-  /\bSEC_POLICY_(?:CONTROL_CHAR|AUTH_URL|INTERNAL_HOST|LOCAL_HOST|PRIVATE_ADDR|HTTPS_ONLY|HTTPS_DOWNGRADE|ALLOWLIST)(?::|\b)/;
+  /\b(SEC_POLICY_(?:CONTROL_CHAR|AUTH_URL|INTERNAL_HOST|LOCAL_HOST|PRIVATE_ADDR|HTTPS_ONLY|HTTPS_DOWNGRADE|ALLOWLIST))(?::|\b)/;
 const STRUCTURED_REDIRECT_FAIL_RE = /\bNET_REDIRECT_(?:LIMIT|MISSING_LOCATION|DENIED|INVALID|ABORTED)\b/;
 const STRUCTURED_NET_TIMEOUT_RE = /\bNET_TIMEOUT\b/;
 const STRUCTURED_NET_DNS_RE = /\bNET_DNS_(?:NO_ADDR|TIMEOUT|FAILED|DOH)(?::|\b)/;
@@ -67,6 +67,10 @@ const TIMEOUT_FAIL_RE = /\b(?:timed?\s*out|timeout|deadline has elapsed)\b|请�
 const DNS_FAIL_RE = /\b(?:dns error|failed to lookup|name or service not known|nodename nor servname|no such host|temporary failure in name resolution)\b|没有可用的\s*DNS|备用\s*DNS|DNS\s*解析/i;
 const TLS_FAIL_RE = /\b(?:tls|ssl|handshake|certificate|webpki|unknown issuer|unexpected eof while reading)\b|证书/i;
 const CONN_FAIL_RE = /\b(?:error sending request|error decoding response body|request or response body error|connection refused|connection reset|connection closed|broken pipe|network is unreachable|host is unreachable|channel closed|incomplete message|unexpected end of file|tcp connect error|client error \(connect\)|hyper::Error)\b/i;
+const SEC_POLICY_HTTPS_DOWNGRADE_RE = /禁止\s*HTTPS\s*降级/i;
+const SEC_POLICY_HTTPS_ONLY_RE = /严格模式下仅允许/i;
+const SEC_POLICY_PRIVATE_ADDR_RE = /禁止访问普通内网|禁止访问本机/i;
+const SEC_POLICY_ALLOWLIST_RE = /目标域名未在视频源/i;
 const SEC_POLICY_RE = /严格模式下仅允许|禁止访问普通内网|禁止访问本机|禁止访问应用内部协议|禁止\s*HTTPS\s*降级|目标域名未在视频源|目标地址含控制字符|目标只允许不带认证信息的/i;
 const CROSS_ORIGIN_REDIRECT_RE = /重定向目标不在/i;
 const REDIRECT_FAIL_RE = /重定向次数超|重定向已拒绝|重定向缺少|重定向异常终止/i;
@@ -158,8 +162,26 @@ export function formatApiErrorReason(reasonCode: string): string | null {
     return formatErrorWithCode(tr("error.requestFailedPleaseCheckYourNetwork"), "NET_CONN");
   }
   if (reasonCode === "AUTH_401") return "401";
+  if (reasonCode === "HTTP_403") {
+    return tr("error.httpForbiddenAccess");
+  }
+  if (reasonCode === "HTTP_404") {
+    return tr("error.httpNotFound");
+  }
+  if (reasonCode === "HTTP_410") {
+    return tr("error.httpGone");
+  }
   if (reasonCode === "HTTP_429") {
     return tr("error.tooManyRequestsHttp429Please");
+  }
+  if (reasonCode === "HTTP_451") {
+    return tr("error.httpRegionBlocked");
+  }
+  if (reasonCode === "HTTP_504") {
+    return tr("error.httpGatewayTimeout");
+  }
+  if (reasonCode === "HTTP_500" || reasonCode === "HTTP_502" || reasonCode === "HTTP_503") {
+    return tr("error.httpUpstreamServerError", reasonCode.slice(5));
   }
   const httpMatch = /^HTTP_(\d{3})$/.exec(reasonCode);
   if (httpMatch) {
@@ -168,6 +190,15 @@ export function formatApiErrorReason(reasonCode: string): string | null {
   switch (reasonCode) {
     case "NET_REDIRECT_CROSS_ORIGIN":
       return formatErrorWithCode(tr("error.sourceRedirectedToAnUnauthorized"), "NET_REDIRECT");
+    case "SEC_POLICY_HTTPS_DOWNGRADE":
+      return formatErrorWithCode(tr("error.secPolicyHttpsDowngrade"), "SEC_POLICY_HTTPS_DOWNGRADE");
+    case "SEC_POLICY_HTTPS_ONLY":
+      return formatErrorWithCode(tr("error.secPolicyHttpsOnly"), "SEC_POLICY_HTTPS_ONLY");
+    case "SEC_POLICY_PRIVATE_ADDR":
+    case "SEC_POLICY_LOCAL_HOST":
+      return formatErrorWithCode(tr("error.secPolicyPrivateAddr"), "SEC_POLICY_PRIVATE_ADDR");
+    case "SEC_POLICY_ALLOWLIST":
+      return formatErrorWithCode(tr("error.secPolicyAllowlist"), "SEC_POLICY_ALLOWLIST");
     case "SEC_POLICY":
       return formatErrorWithCode(tr("error.requestBlockedBySecurityPolicyCheck"), "SEC_POLICY");
     case "NET_REDIRECT":
@@ -204,6 +235,16 @@ export function formatApiErrorReason(reasonCode: string): string | null {
   }
 }
 
+function normalizeSecPolicyReason(token: string): string {
+  if (token === "SEC_POLICY_HTTPS_DOWNGRADE") return "SEC_POLICY_HTTPS_DOWNGRADE";
+  if (token === "SEC_POLICY_HTTPS_ONLY") return "SEC_POLICY_HTTPS_ONLY";
+  if (token === "SEC_POLICY_PRIVATE_ADDR" || token === "SEC_POLICY_LOCAL_HOST") {
+    return "SEC_POLICY_PRIVATE_ADDR";
+  }
+  if (token === "SEC_POLICY_ALLOWLIST") return "SEC_POLICY_ALLOWLIST";
+  return "SEC_POLICY";
+}
+
 function classifyStructuredCode(sanitized: string, logSummary: string): ClassifiedApiError | null {
   if (STRUCTURED_SRC_CANCELLED_RE.test(sanitized)) {
     return {
@@ -235,11 +276,13 @@ function classifyStructuredCode(sanitized: string, logSummary: string): Classifi
       logSummary,
     };
   }
-  if (STRUCTURED_SEC_POLICY_RE.test(sanitized)) {
+  const secPolicyMatch = STRUCTURED_SEC_POLICY_RE.exec(sanitized);
+  if (secPolicyMatch) {
+    const reasonCode = normalizeSecPolicyReason(secPolicyMatch[1]);
     return {
       code: "SEC_POLICY",
-      reasonCode: "SEC_POLICY",
-      message: formatApiErrorReason("SEC_POLICY")!,
+      reasonCode,
+      message: formatApiErrorReason(reasonCode)!,
       networkish: false,
       status: null,
       logSummary,
@@ -446,10 +489,19 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
   }
 
   if (SEC_POLICY_RE.test(sanitized)) {
+    const reasonCode = SEC_POLICY_HTTPS_DOWNGRADE_RE.test(sanitized)
+      ? "SEC_POLICY_HTTPS_DOWNGRADE"
+      : SEC_POLICY_HTTPS_ONLY_RE.test(sanitized)
+        ? "SEC_POLICY_HTTPS_ONLY"
+        : SEC_POLICY_PRIVATE_ADDR_RE.test(sanitized)
+          ? "SEC_POLICY_PRIVATE_ADDR"
+          : SEC_POLICY_ALLOWLIST_RE.test(sanitized)
+            ? "SEC_POLICY_ALLOWLIST"
+            : "SEC_POLICY";
     return {
       code: "SEC_POLICY",
-      reasonCode: "SEC_POLICY",
-      message: formatApiErrorReason("SEC_POLICY")!,
+      reasonCode,
+      message: formatApiErrorReason(reasonCode)!,
       networkish: false,
       status: null,
       logSummary,

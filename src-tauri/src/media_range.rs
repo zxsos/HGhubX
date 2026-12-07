@@ -440,7 +440,9 @@ pub(crate) fn respond_body(
         .header(header::CONTENT_TYPE, ctype)
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("Content-Length, Content-Type, Accept-Ranges, Content-Range"),
+            HeaderValue::from_static(
+                "Content-Length, Content-Type, Accept-Ranges, Content-Range, X-HG-Error-Code",
+            ),
         )
         .header(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"))
         .header(header::CACHE_CONTROL, cache);
@@ -450,6 +452,112 @@ pub(crate) fn respond_body(
     builder
         .body(body)
         .unwrap_or_else(|_| Response::new(MediaBody::Static(b"")))
+}
+
+/// 将媒体代理上游错误映射为脱敏结构化错误码，通过 `X-HG-Error-Code` 透传给前端播放器。
+pub(crate) fn media_error_code(err: &str) -> &'static str {
+    if err.contains("SEC_POLICY_HTTPS_DOWNGRADE") {
+        return "SEC_POLICY_HTTPS_DOWNGRADE";
+    }
+    if err.contains("SEC_POLICY_HTTPS_ONLY") {
+        return "SEC_POLICY_HTTPS_ONLY";
+    }
+    if err.contains("SEC_POLICY_PRIVATE_ADDR") || err.contains("SEC_POLICY_LOCAL_HOST") {
+        return "SEC_POLICY_PRIVATE_ADDR";
+    }
+    if err.contains("SEC_POLICY_ALLOWLIST") {
+        return "SEC_POLICY_ALLOWLIST";
+    }
+    if err.contains("SEC_POLICY_") {
+        return "SEC_POLICY";
+    }
+    if let Some(code) = err
+        .strip_prefix("HTTP ")
+        .and_then(|s| s.split_whitespace().next())
+    {
+        match code {
+            "401" => return "HTTP_401",
+            "403" => return "HTTP_403",
+            "404" => return "HTTP_404",
+            "410" => return "HTTP_410",
+            "429" => return "HTTP_429",
+            "451" => return "HTTP_451",
+            "500" => return "HTTP_500",
+            "502" => return "HTTP_502",
+            "503" => return "HTTP_503",
+            "504" => return "HTTP_504",
+            _ => {}
+        }
+    }
+    if err.contains("PNG playlist")
+        || err.contains("PNG segment unwrap")
+        || err.contains("unwrap worker")
+    {
+        return "MEDIA_UNWRAP_FAILED";
+    }
+    if err.contains("not an HLS playlist")
+        && (crate::media_prefetch::contains_ascii_icase(err, b"text/html")
+            || crate::media_prefetch::contains_ascii_icase(err, b"3c21444f")
+            || crate::media_prefetch::contains_ascii_icase(err, b"3c68746d")
+            || crate::media_prefetch::contains_ascii_icase(err, b"3c48544d"))
+    {
+        return "MEDIA_PLAYLIST_HTML";
+    }
+    if err.contains("not an HLS playlist")
+        || err.contains("not valid UTF-8")
+        || err.contains("invalid playlist encoding")
+    {
+        return "MEDIA_PLAYLIST_INVALID";
+    }
+    if err.contains("NET_REDIRECT_CROSS_ORIGIN") {
+        return "NET_REDIRECT_CROSS_ORIGIN";
+    }
+    if err.contains("NET_REDIRECT_") {
+        return "NET_REDIRECT";
+    }
+    if crate::net::is_proxy_error(err) {
+        return "NET_PROXY";
+    }
+    if err.contains("NET_TIMEOUT")
+        || err.contains("超时")
+        || crate::media_prefetch::contains_ascii_icase(err, b"timeout")
+        || crate::media_prefetch::contains_ascii_icase(err, b"timed out")
+    {
+        return "NET_TIMEOUT";
+    }
+    if err.contains("NET_DNS")
+        || crate::media_prefetch::contains_ascii_icase(err, b"dns error")
+        || crate::media_prefetch::contains_ascii_icase(err, b"failed to lookup")
+        || crate::media_prefetch::contains_ascii_icase(err, b"name or service not known")
+        || crate::media_prefetch::contains_ascii_icase(err, b"no such host")
+    {
+        return "NET_DNS";
+    }
+    if crate::media_prefetch::contains_ascii_icase(err, b"tls")
+        || crate::media_prefetch::contains_ascii_icase(err, b"ssl")
+        || crate::media_prefetch::contains_ascii_icase(err, b"handshake")
+        || crate::media_prefetch::contains_ascii_icase(err, b"certificate")
+        || crate::media_prefetch::contains_ascii_icase(err, b"webpki")
+        || crate::media_prefetch::contains_ascii_icase(err, b"invalidcontenttype")
+    {
+        return "NET_TLS";
+    }
+    "MEDIA_NET"
+}
+
+pub(crate) fn respond_error(status: u16, err: String) -> Response<MediaBody> {
+    let code = media_error_code(&err);
+    let mut response = respond_body(
+        status,
+        "text/plain",
+        MediaBody::Owned(err.into_bytes()),
+        "no-store",
+    );
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-hg-error-code"),
+        HeaderValue::from_static(code),
+    );
+    response
 }
 
 fn content_range_header(start: u64, end: u64, total: Option<u64>) -> Option<HeaderValue> {
@@ -1858,12 +1966,7 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
             )),
         },
         RangeFlightOutcome::FallbackToSegment => None,
-        RangeFlightOutcome::Error { status, message } => Some(respond_body(
-            status,
-            "text/plain",
-            MediaBody::Owned(message.into_bytes()),
-            "no-store",
-        )),
+        RangeFlightOutcome::Error { status, message } => Some(respond_error(status, message)),
     }
 }
 
@@ -1948,12 +2051,7 @@ pub(crate) async fn serve_segment(
                             ctype.as_deref(),
                             &bytes,
                         );
-                        respond_body(
-                            502,
-                            "text/plain",
-                            MediaBody::Owned(msg.into_bytes()),
-                            "no-store",
-                        )
+                        respond_error(502, msg)
                     }
                 };
             }
@@ -1972,12 +2070,7 @@ pub(crate) async fn serve_segment(
                 PROXIED_MEDIA_CACHE_CONTROL,
             )
         }
-        Err(e) => respond_body(
-            proxy_err_status(&e),
-            "text/plain",
-            MediaBody::Owned(e.into_bytes()),
-            "no-store",
-        ),
+        Err(e) => respond_error(proxy_err_status(&e), e),
     }
 }
 
@@ -2549,12 +2642,7 @@ pub(crate) async fn open_stream_segment(
             }),
         );
     }
-    StreamDecision::Buffered(respond_body(
-        status,
-        "text/plain",
-        MediaBody::Owned(last_err.into_bytes()),
-        "no-store",
-    ))
+    StreamDecision::Buffered(respond_error(status, last_err))
 }
 
 #[cfg(any(

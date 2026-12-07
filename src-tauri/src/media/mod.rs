@@ -9,7 +9,7 @@ mod image;
 mod response;
 mod segment;
 
-use crate::media_range::{respond_body, serve_cached_body, serve_segment, MediaBody};
+use crate::media_range::{respond_body, respond_error, serve_cached_body, serve_segment, MediaBody};
 use tauri::http::Response;
 
 #[cfg(test)]
@@ -104,11 +104,11 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
     let response = match path {
         "/img" => match load_image(&target).await {
             Ok((kind, bytes)) => serve_cached_body(&kind, bytes, range, PROXIED_IMAGE_CACHE_CONTROL),
-            Err(e) => respond_body(proxy_err_status(&e), "text/plain", MediaBody::Owned(e.into_bytes()), "no-store"),
+            Err(e) => respond_error(proxy_err_status(&e), e),
         },
         "/hls" => match load_playlist(&target, origin, preheat).await {
             Ok(text) => respond_body(200, "application/vnd.apple.mpegurl", MediaBody::SharedStr(text), "no-store"),
-            Err(e) => respond_body(proxy_err_status(&e), "text/plain", MediaBody::Owned(e.into_bytes()), "no-store"),
+            Err(e) => respond_error(proxy_err_status(&e), e),
         },
         "/seg" => serve_segment(&target, range, origin, preheat).await,
         _ => respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store"),

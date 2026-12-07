@@ -209,7 +209,7 @@ try {
   assert.equal(moduleCheck.wrappedCrossOrigin.networkish, false);
 
   assert.equal(moduleCheck.secPolicy.code, "SEC_POLICY");
-  assert.equal(moduleCheck.secPolicy.reasonCode, "SEC_POLICY");
+  assert.equal(moduleCheck.secPolicy.reasonCode, "SEC_POLICY_PRIVATE_ADDR");
   assert.equal(moduleCheck.secPolicy.networkish, false);
 
   assert.equal(moduleCheck.redirectLoop.code, "NET_REDIRECT");

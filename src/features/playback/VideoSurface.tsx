@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useImperativeHandle, useRef, forwardRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import type Hls from "hls.js";
-import type { Events as HlsEvents, MediaAttachingData } from "hls.js";
+import type { ErrorData, Events as HlsEvents, MediaAttachingData } from "hls.js";
 import { isIos, isLinuxWebKit, isMobile, isPictureEnhanceSupported, platform } from "../../shared/api/api";
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { connectNativeMedia, playbackSource, releaseMediaElement } from "./mediaTransport";
@@ -35,6 +35,30 @@ const PAUSE_STOP_LOAD_GRACE_MS = 6000;
 const PAUSE_STOP_LOAD_MAX_MS = 12000;
 const PAUSE_RESUME_BUFFER_SECS = 6;
 const GAP_CONTROLLER_TICK_MS = 100;
+const PROXY_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,47}$/;
+
+function extractHlsProxyError(data: ErrorData): string {
+  const net = data.networkDetails as
+    | {
+        getResponseHeader?: (name: string) => string | null;
+        headers?: { get?: (name: string) => string | null };
+      }
+    | null
+    | undefined;
+  if (!net || typeof net !== "object") return "";
+  try {
+    const headerCode =
+      (typeof net.getResponseHeader === "function"
+        ? net.getResponseHeader("X-HG-Error-Code")
+        : typeof net.headers?.get === "function"
+          ? net.headers.get("X-HG-Error-Code")
+          : null)?.trim() ?? "";
+    if (PROXY_ERROR_CODE_RE.test(headerCode)) return headerCode;
+  } catch {
+    /* ignore unreadable networkDetails */
+  }
+  return "";
+}
 
 interface HlsGapControllerLike {
   media?: HTMLMediaElement | null;
@@ -1018,9 +1042,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onFatal: data => {
           recoveryPendingRef.current = false;
           if (hlsPoolRef.current?.hls === hls) hlsPoolRef.current.tainted = true;
-          const detail = `${data.type}/${data.details}/${data.response?.code ?? ""}/${String(data.reason ?? "").slice(0, 80)}`;
+          const proxyErr = extractHlsProxyError(data);
+          const detail = `${data.type}/${data.details}/${data.response?.code ?? ""}/${proxyErr || String(data.reason ?? "").slice(0, 80)}`;
           (window as unknown as { __hlsErr?: string }).__hlsErr = detail;
-          const readable = hlsErrorMessage(data.type, data.response?.code, data.details);
+          const readable = hlsErrorMessage(data.type, data.response?.code, data.details, proxyErr);
           onError?.(readable);
           if (data.type !== Hls.ErrorTypes.NETWORK_ERROR && data.type !== Hls.ErrorTypes.MEDIA_ERROR) {
             destroyPooledHls();

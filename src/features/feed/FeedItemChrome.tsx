@@ -446,7 +446,7 @@ export default function FeedItemChrome({
         <div className="absolute inset-0 z-20 flex items-center justify-center pb-[18%] px-4 pointer-events-none">
           <div className="max-w-[min(320px,calc(100vw-32px))] rounded-[22px] px-6 py-5 flex flex-col items-center gap-3 text-[14px] text-white/95 border border-white/15 backdrop-blur-md shadow-2xl pointer-events-auto" style={{ background: "rgba(24,24,28,.82)" }}>
             <span className="font-semibold">{tr("feed.videoTemporarilyUnavailable")}</span>
-            <span className="text-[12px] text-white/70 max-w-[240px] text-center break-all">{err}</span>
+            <span className="text-[12px] text-white/75 max-w-[268px] leading-relaxed text-center break-words">{err}</span>
             <Button className="mt-1 min-h-10 px-6 rounded-full bg-white text-[#191919] text-[13.5px] font-semibold pressable" onClick={onRetryStream}>{tr("common.retry")}</Button>
             <ErrorRecoveryActions variant="overlay" />
           </div>
