@@ -28,6 +28,7 @@ import {
   claimSystemThemeOwner,
   resolveSystemTheme,
   subscribeSystemTheme,
+  syncNativeAppTheme,
   syncNativeSystemBarTheme,
 } from "../lib/systemTheme";
 import type { User } from "../api/types";
@@ -395,6 +396,7 @@ function applyTheme(theme: Theme) {
   root.dataset.theme = theme;
   applyDynamicColor(theme);
   syncNativeSystemBarTheme(theme);
+  syncNativeAppTheme(theme);
 }
 
 let themeTransitionTimer = 0;

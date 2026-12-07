@@ -1915,6 +1915,28 @@ export default function App() {
     };
   }, [shortcutsOpen, loginOpen, rootOverlayOpen]);
 
+  useEffect(() => {
+    if (isMobile) return undefined;
+    const onAlwaysOnTopChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{
+        source?: "button" | "shortcut";
+        requested?: boolean | null;
+        active?: boolean;
+        failed?: boolean;
+      }>).detail;
+      if (!detail) return;
+      if (detail.failed || (detail.requested === true && !detail.active)) {
+        toast(tr("app.alwaysOnTopUnsupported"), "info", "always-on-top");
+        return;
+      }
+      if (detail.source === "shortcut") {
+        toast(detail.active ? tr("app.alwaysOnTopEnabled") : tr("app.alwaysOnTopDisabled"), "ok", "always-on-top");
+      }
+    };
+    window.addEventListener("hg:always-on-top-changed", onAlwaysOnTopChanged);
+    return () => window.removeEventListener("hg:always-on-top-changed", onAlwaysOnTopChanged);
+  }, [toast]);
+
   const updateDialogOpen = useAppUpdateDialog() !== null;
   const topStack = stack[stack.length - 1];
   const topStackKind = topStack?.kind;

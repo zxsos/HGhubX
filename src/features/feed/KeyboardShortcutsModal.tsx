@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { platform } from "../../shared/api/api";
 import { DialogHeader, Modal } from "../../shared/ui/ui";
 import { tr } from "../../shared/i18n";
 
@@ -41,10 +42,12 @@ export default function KeyboardShortcutsModal({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open, onClose]);
 
+  const canAlwaysOnTop = platform === "windows" || platform === "macos" || platform === "linux";
   const globalRows: ShortcutRow[] = [
     { keys: ["1–4"], label: tr("shortcuts.switchTabs") },
     ...(canSearch ? [{ keys: ["/"], label: tr("shortcuts.focusSearch") }] : []),
     { keys: ["Ctrl/⌘+Shift+S"], label: tr("shortcuts.quickSwitchSource") },
+    ...(canAlwaysOnTop ? [{ keys: ["Ctrl/⌘+Shift+P"], label: tr("shortcuts.toggleAlwaysOnTop") }] : []),
     { keys: ["?"], label: tr("shortcuts.showHelp") },
   ];
 

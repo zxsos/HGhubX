@@ -531,15 +531,51 @@ class SourceBrowserActivity : AppCompatActivity() {
       return targetPort == allowedPort
     }
 
+    private fun isAllowedAboutUrl(trimmed: String): Boolean {
+      val lower = trimmed.lowercase()
+      return lower == "about:blank" ||
+        lower.startsWith("about:blank#") ||
+        lower.startsWith("about:blank?") ||
+        lower == "about:srcdoc" ||
+        lower.startsWith("about:srcdoc#") ||
+        lower.startsWith("about:srcdoc?")
+    }
+
+    private fun isChallengeSubframeUrl(uri: Uri): Boolean {
+      if (uri.port != -1 && uri.port != 443) return false
+      val host = uri.host?.lowercase()?.trim('.').orEmpty()
+      if (host == "challenges.cloudflare.com" || host.endsWith(".challenges.cloudflare.com")) {
+        return true
+      }
+      if (host == "newassets.hcaptcha.com" ||
+        host == "assets.hcaptcha.com" ||
+        host == "js.hcaptcha.com" ||
+        host == "hcaptcha.com"
+      ) {
+        return true
+      }
+      val path = uri.path.orEmpty()
+      return (host == "www.google.com" ||
+        host == "www.recaptcha.net" ||
+        host == "www.gstatic.com") &&
+        (path == "/recaptcha" || path.startsWith("/recaptcha/"))
+    }
+
     fun isUrlAllowed(rawUrl: String, allowedOrigins: List<String>, isMainFrame: Boolean): Boolean {
       val trimmed = rawUrl.trim()
-      if (trimmed == "about:blank") return true
+      if (isAllowedAboutUrl(trimmed)) return true
+      if (!isMainFrame && trimmed.lowercase().startsWith("blob:")) {
+        val inner = trimmed.substring(5)
+        if (inner.startsWith("null/")) return true
+        val innerUri = runCatching { Uri.parse(inner) }.getOrNull() ?: return false
+        if (innerUri.scheme?.lowercase() != "https") return false
+        return isUrlAllowed(inner, allowedOrigins, false)
+      }
       val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
       if (uri.scheme?.lowercase() != "https") return false
       if (!uri.userInfo.isNullOrEmpty()) return false
       if (isBlockedHost(uri.host)) return false
-      val host = uri.host?.lowercase()?.trim('.').orEmpty()
-      if (!isMainFrame && host == "challenges.cloudflare.com" && (uri.port == -1 || uri.port == 443)) {
+      if (!isMainFrame && isChallengeSubframeUrl(uri)) {
         return true
       }
       return allowedOrigins.any { originEntryMatches(uri, it) }

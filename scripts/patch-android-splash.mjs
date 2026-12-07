@@ -127,6 +127,24 @@ for (const directory of directories) {
 for (const [path, xml] of pending) writeFileSync(path, xml);
 console.log(`[splash] Android ${themeCount} 个主题背景已对齐 → ${BRAND}（更新 ${pending.size} 个文件）`);
 
+// Translucent modal dialog theme for SourceBrowserFetchActivity so HGhubX remains softly dimmed
+// behind the compact verification card instead of flashing an opaque launch-color full screen.
+const verifyThemePath = join(valuesDir, "browser_verify_theme.xml");
+const verifyThemeXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.hghubx.BrowserVerify" parent="Theme.hghubx">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation</item>
+    </style>
+</resources>
+`;
+if (!existsSync(verifyThemePath) || readFileSync(verifyThemePath, "utf8") !== verifyThemeXml) {
+  writeFileSync(verifyThemePath, verifyThemeXml);
+}
+
 const appActivityPath = join(root, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", "hghubx", "app", "MainActivity.kt");
 const standardAndroid = existsSync(appActivityPath);
 
@@ -361,15 +379,25 @@ if (existsSync(manifestPath)) {
       '    android:exported="false"',
       '    android:process=":source_browser_fetch"',
       '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-      '    android:theme="@style/Theme.hghubx" />',
+      '    android:theme="@style/Theme.hghubx.BrowserVerify" />',
     ];
-    const legacyFetchActivity = [
-      '<activity',
-      '    android:name=".SourceBrowserFetchActivity"',
-      '    android:exported="false"',
-      '    android:process=":source_browser"',
-      '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-      '    android:theme="@style/Theme.hghubx" />',
+    const legacyFetchActivities = [
+      [
+        '<activity',
+        '    android:name=".SourceBrowserFetchActivity"',
+        '    android:exported="false"',
+        '    android:process=":source_browser"',
+        '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
+        '    android:theme="@style/Theme.hghubx" />',
+      ],
+      [
+        '<activity',
+        '    android:name=".SourceBrowserFetchActivity"',
+        '    android:exported="false"',
+        '    android:process=":source_browser_fetch"',
+        '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
+        '    android:theme="@style/Theme.hghubx" />',
+      ],
     ];
     const existingFetchActivity = matches(
       updatedManifest,
@@ -382,7 +410,9 @@ if (existsSync(manifestPath)) {
       updatedManifest = updatedManifest.slice(0, at) + "    " +
         sourceBrowserFetchActivity.join("\n        ") + "\n    " + updatedManifest.slice(at);
     } else if (existingFetchActivity.length === 1 &&
-        existingFetchActivity[0][0].replace(/\s+/g, " ") === legacyFetchActivity.join(" ").replace(/\s+/g, " ")) {
+        legacyFetchActivities.some((legacy) =>
+          existingFetchActivity[0][0].replace(/\s+/g, " ") === legacy.join(" ").replace(/\s+/g, " ")
+        )) {
       const at = existingFetchActivity[0].index;
       updatedManifest = updatedManifest.slice(0, at) +
         sourceBrowserFetchActivity.join("\n        ") +
