@@ -6,7 +6,7 @@ import { handleArticleClick, parseInternalVideoId, sanitizeHtml } from "../../sh
 import { formatTimestamp } from "../../shared/lib/time";
 import { commentText } from "./commentText";
 import type { Comment, CommentPage, Episode } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useNavigationActions, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Avatar, Empty } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
@@ -126,7 +126,9 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
   videoId: number; ep: number; total: number; kind?: "video" | "post"; onClose: () => void; onTotalChange?: (total: number) => void;
   bare?: boolean;
 }) {
-  const { user, setLoginOpen, toast, accountScope, lineEpoch, capabilities } = useStore();
+  const { user, setLoginOpen, accountScope } = useAccount();
+  const { lineEpoch, capabilities } = useSourceState();
+  const toast = useToast();
   const [items, setItems] = useState<Comment[]>([]);
   const [page, setPage] = useState(0);
   const [pages, setPages] = useState(1);
@@ -312,7 +314,10 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
 export function ArticlePanel({ title, html, cover, hot, onClose, bare = false }: {
   title: string; html: string; cover?: string; hot?: number; onClose: () => void; bare?: boolean;
 }) {
-  const { toast, strictSecurity, push, activeSource } = useStore();
+  const toast = useToast();
+  const { strictSecurity } = usePreferences();
+  const { push } = useNavigationActions();
+  const { activeSource } = useSourceState();
   const scrollRef = useRef<HTMLDivElement>(null);
   const safeHtml = useMemo(() => sanitizeHtml(html), [html, strictSecurity]);
   const articleHtml = useMemo(() => ({ __html: safeHtml }), [safeHtml]);

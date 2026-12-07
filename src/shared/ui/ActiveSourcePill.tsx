@@ -1,5 +1,5 @@
 import { Button } from "./ios/controls";
-import { useStore } from "../model/store";
+import { useSourceState } from "../model/store";
 import { openSourceSwitcher } from "../model/quickOverlays";
 import { IChevronDown, ILayers } from "./icons";
 import { tr } from "../i18n";
@@ -15,10 +15,10 @@ export function ActiveSourcePill({
   onClick?: () => void;
   className?: string;
 }) {
-  const store = useStore() as ReturnType<typeof useStore> | null;
-  if (!store || store.sourceStateStatus !== "ready" || !store.activeSource) return null;
+  const source = useSourceState() as ReturnType<typeof useSourceState> | null;
+  if (!source || source.sourceStateStatus !== "ready" || !source.activeSource) return null;
 
-  const sourceName = store.activeSource.name;
+  const sourceName = source.activeSource.name;
   const label = tr("source.switchSourceCurrent", sourceName);
   const handleClick = onClick ?? openSourceSwitcher;
 

@@ -1,5 +1,5 @@
 import { Button } from "./ios/controls";
-import { useStore } from "../model/store";
+import { useSourceState, useToast } from "../model/store";
 import { openLinePicker, openProxySettings, openSourceSwitcher } from "../model/quickOverlays";
 import { formatUserError } from "../api/errorFormat";
 import { tr } from "../i18n";
@@ -16,10 +16,11 @@ export function ErrorRecoveryActions({
   disabled?: boolean;
   className?: string;
 }) {
-  const store = useStore() as ReturnType<typeof useStore> | null;
-  if (!store) return null;
+  const source = useSourceState() as ReturnType<typeof useSourceState> | null;
+  const toast = useToast();
+  if (!source) return null;
 
-  const { activeSource, capabilities, sourceState, sourceStateStatus, toast } = store;
+  const { activeSource, capabilities, sourceState, sourceStateStatus } = source;
   const canSwitchLines = capabilities.lines;
   const canSwitchSources =
     sourceStateStatus === "ready"

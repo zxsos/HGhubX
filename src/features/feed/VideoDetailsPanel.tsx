@@ -1,3 +1,4 @@
+import { memo, useCallback, useRef } from "react";
 import { fmt, isMobile } from "../../shared/api/api";
 import type { VideoCard } from "../../shared/api/types";
 import { IClose } from "../../shared/ui/icons";
@@ -7,7 +8,7 @@ import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ContentTags } from "../../shared/ui/ContentTags";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { RowCard } from "../../shared/ui/cards";
-import { useStore } from "../../shared/model/store";
+import { useSourceState } from "../../shared/model/store";
 import "../../styles/video-details.css";
 import { tr } from "../../shared/i18n";
 
@@ -15,6 +16,22 @@ type VideoMeta = {
   title: string; cover: string; cover_fallbacks?: readonly string[]; score: number; like: number; collect: number; comment: number;
   author: string; authorId: number; tags: readonly string[]; desc: string;
 };
+
+const RelatedVideosShelf = memo(function RelatedVideosShelf({ visible, onRelated }: {
+  visible: VideoCard[];
+  onRelated: (video: VideoCard, visible: VideoCard[]) => void;
+}) {
+  const latestRef = useRef({ visible, onRelated });
+  latestRef.current = { visible, onRelated };
+  const handleOpenVideo = useCallback((video: VideoCard) => {
+    latestRef.current.onRelated(video, latestRef.current.visible);
+  }, []);
+  return (
+    <HorizontalShelf label={tr("feed.relatedVideos")} bleed={false} itemCount={visible.length}>
+      {visible.map(video => <RowCard key={video.id} v={video} onOpenVideo={handleOpenVideo} />)}
+    </HorizontalShelf>
+  );
+});
 
 /** One details body for the mobile sheet and desktop dock. */
 export default function VideoDetailsPanel({ meta, videoId, episodeCount, related, following, followPending,
@@ -24,7 +41,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
   onBlockTag?: (tag: string) => void;
   onAuthor: () => void; onRelated: (video: VideoCard, visible: VideoCard[]) => void; onClose?: () => void;
 }) {
-  const { capabilities, accountFeatures } = useStore();
+  const { capabilities, accountFeatures } = useSourceState();
   return <div className="video-details-panel" data-video-details>
     {onClose && <div className="video-details-heading">
       <h2>{tr("feed.videoDetails")}</h2>
@@ -79,9 +96,7 @@ export default function VideoDetailsPanel({ meta, videoId, episodeCount, related
       {capabilities.detail.related && related.length > 0 && <section className="video-details-section">
         <h3 className="video-details-section-heading">{tr("feed.relatedVideos")}</h3>
         <FilteredContent items={related.slice(0, 12)} scopeKey={videoId}>{visible => (
-          <HorizontalShelf label={tr("feed.relatedVideos")} bleed={false} itemCount={visible.length}>
-            {visible.map(video => <RowCard key={video.id} v={video} onOpen={() => onRelated(video, visible)} />)}
-          </HorizontalShelf>
+          <RelatedVideosShelf visible={visible} onRelated={onRelated} />
         )}</FilteredContent>
       </section>}
     </div>

@@ -2,7 +2,7 @@ import type { Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, Rea
 import { Button } from "../../shared/ui/ios/controls";
 import { fmt } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
-import { useStore, type Toast } from "../../shared/model/store";
+import { useNavigationActions, usePreferences, useSourceState, type Toast } from "../../shared/model/store";
 import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
 import { BufferingIndicator, PlaybackProgress, playbackLockRightInset, type PlaybackClock } from "../playback";
 import {
@@ -107,7 +107,9 @@ export default function FeedItemChrome({
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
   onBarDown, onBarMove, onBarUp, onRetryStream, topTools,
 }: Props) {
-  const { capabilities, hiddenPlaybackButtons, push, activeSource } = useStore();
+  const { capabilities, activeSource } = useSourceState();
+  const { hiddenPlaybackButtons } = usePreferences();
+  const { push } = useNavigationActions();
   const isHidden = (button: PlaybackButton) => !isDesktop
     && !isPlaybackButtonAlwaysVisible(button)
     && hiddenPlaybackButtons.includes(button);

@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { api, isMobile } from "../shared/api/api";
-import { useStore } from "../shared/model/store";
+import { useSourceState, useToast } from "../shared/model/store";
 import { DEMO_OFFLINE_SOURCE_ID, isDemoOfflineSource } from "../shared/lib/demoSource";
 import { Button } from "../shared/ui/ios/controls";
 import { tr } from "../shared/i18n";
 
 export default function DemoSourceBanner() {
-  const { activeSource, toast } = useStore();
+  const { activeSource } = useSourceState();
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
 
   if (!isDemoOfflineSource(activeSource)) return null;

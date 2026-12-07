@@ -318,11 +318,24 @@ declare global {
 }
 
 function detectFlexGap() {
-  // Flexbox gap has shipped unconditionally since Chromium 84; skip the synchronous
-  // DOM layout reflow on modern Chromium/WebView2 while keeping the measured check
-  // for Safari, vendor WebViews, and legacy Chromium 66-84 targets.
-  const chrome = /(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent);
-  if (chrome && Number(chrome[1]) >= 85) return;
+  // Flexbox gap shipped unconditionally in Chromium 84+, Firefox 63+, Safari 14.1+ /
+  // iOS 14.5+ / WebKitGTK 2.32+ (alongside `inset: 0` and before `aspect-ratio: 1`).
+  // Skip the synchronous DOM layout reflow on modern engines while keeping the
+  // measured probe for Safari 13-14.0, legacy WebViews, and Chromium 66-84 targets.
+  const ua = navigator.userAgent;
+  const chrome = /(?:Chrome|Chromium)\/(\d+)/.exec(ua);
+  if (chrome) {
+    if (Number(chrome[1]) >= 85) return;
+  } else {
+    const firefox = /Firefox\/(\d+)/.exec(ua);
+    if (firefox && Number(firefox[1]) >= 63) return;
+    const safariVer = /Version\/(\d+)\.(\d+).*Safari\//.exec(ua);
+    if (safariVer && (Number(safariVer[1]) > 14 || (Number(safariVer[1]) === 14 && Number(safariVer[2]) >= 1))) return;
+    const iosOs = /(?:iPhone |CPU )OS (\d+)[_.](\d+)/.exec(ua);
+    if (iosOs && (Number(iosOs[1]) > 14 || (Number(iosOs[1]) === 14 && Number(iosOs[2]) >= 5))) return;
+  }
+  if (typeof CSS !== "undefined" && typeof CSS.supports === "function"
+    && (CSS.supports("inset", "0") || CSS.supports("aspect-ratio", "1"))) return;
   const probe = document.createElement("div");
   probe.style.cssText = "position:absolute;left:-9999px;display:flex;flex-direction:column;row-gap:1px;visibility:hidden";
   probe.appendChild(document.createElement("div"));

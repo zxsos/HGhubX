@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type ButtonHTMLAttributes } from "react";
+import { memo, useCallback, useEffect, useRef, type ButtonHTMLAttributes } from "react";
 import { fmt } from "../api/api";
 import type { VideoCard } from "../api/types";
 import { ICheck, IHeartF, IPlayF, IStarF } from "./icons";
@@ -12,6 +12,8 @@ const NEW_BADGE_CLOCK_SKEW_SECONDS = 600;
 
 export type CornerBadge = { label: string; tone: "original" | "hot" | "new" | "update" };
 
+const cornerBadgeCache = new Map<string, readonly CornerBadge[]>();
+
 function isNewRelease(newAt?: number): boolean {
   if (!newAt || !Number.isFinite(newAt) || newAt <= 0) return false;
   if (newAt === 1) return true;
@@ -19,12 +21,24 @@ function isNewRelease(newAt?: number): boolean {
   return age >= -NEW_BADGE_CLOCK_SKEW_SECONDS && age < NEW_BADGE_WINDOW_SECONDS;
 }
 
-function videoCornerBadges(v: VideoCard): CornerBadge[] {
-  const badges: CornerBadge[] = [];
-  if (Number(v.is_original) === 1) badges.push({ label: tr("shared.original"), tone: "original" });
-  if (v.is_hot === true || Number(v.is_hot) === 1) badges.push({ label: tr("shared.hot"), tone: "hot" });
-  if (isNewRelease(v.new_at)) badges.push({ label: tr("shared.new"), tone: "new" });
-  return badges;
+function videoCornerBadges(v: VideoCard, locale: string): readonly CornerBadge[] | undefined {
+  const mask =
+    (Number(v.is_original) === 1 ? 1 : 0) |
+    (v.is_hot === true || Number(v.is_hot) === 1 ? 2 : 0) |
+    (isNewRelease(v.new_at) ? 4 : 0);
+  if (mask === 0) return undefined;
+  const key = `${locale}:${mask}`;
+  let cached = cornerBadgeCache.get(key);
+  if (!cached) {
+    if (cornerBadgeCache.size >= 64) cornerBadgeCache.clear();
+    const badges: CornerBadge[] = [];
+    if (mask & 1) badges.push({ label: tr("shared.original"), tone: "original" });
+    if (mask & 2) badges.push({ label: tr("shared.hot"), tone: "hot" });
+    if (mask & 4) badges.push({ label: tr("shared.new"), tone: "new" });
+    cached = badges;
+    cornerBadgeCache.set(key, cached);
+  }
+  return cached;
 }
 
 function ScoreBadge({ score }: { score: number }) {
@@ -33,9 +47,9 @@ function ScoreBadge({ score }: { score: number }) {
   </span> : null;
 }
 
-export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, onOpen, blockedReason, onLongPress, selectionMode = false, selected = false }: {
-  title: string; cover: string; coverFallbacks?: readonly string[]; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; onOpen: () => void; blockedReason?: string | null;
-  onLongPress?: () => void; selectionMode?: boolean; selected?: boolean;
+export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, itemId, onOpen, onOpenId, blockedReason, onLongPress, onLongPressId, selectionMode = false, selected = false }: {
+  title: string; cover: string; coverFallbacks?: readonly string[]; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: readonly CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; itemId?: number; onOpen?: () => void; onOpenId?: (id: number) => void; blockedReason?: string | null;
+  onLongPress?: () => void; onLongPressId?: (id: number) => void; selectionMode?: boolean; selected?: boolean;
 }) {
   useLocale();
   const pressTimer = useRef<number | undefined>(undefined);
@@ -49,15 +63,18 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   useEffect(() => clearPress, []);
   const open = () => {
     if (suppressClick.current) { suppressClick.current = false; return; }
-    onOpen();
+    if (onOpenId && itemId !== undefined) onOpenId(itemId);
+    else onOpen?.();
   };
+  const hasLongPress = Boolean(onLongPress || (onLongPressId && itemId !== undefined));
   const triggerLongPress = () => {
     suppressClick.current = true;
     clearPress();
-    onLongPress?.();
+    if (onLongPressId && itemId !== undefined) onLongPressId(itemId);
+    else onLongPress?.();
   };
   const releaseSuppressClick = () => { window.setTimeout(() => { suppressClick.current = false; }, 0); };
-  const pressProps: ButtonHTMLAttributes<HTMLButtonElement> = onLongPress ? {
+  const pressProps: ButtonHTMLAttributes<HTMLButtonElement> = hasLongPress ? {
     onPointerDown: event => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
       suppressClick.current = false;
@@ -78,7 +95,7 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
     onDragStart: event => event.preventDefault(),
   } : {};
   const selection = selectionMode ? <span className="ios-poster-select" aria-hidden="true">{selected && <ICheck size={16} strokeWidth={2.4} />}</span> : null;
-  const className = `ios-poster${onLongPress ? " has-long-press" : ""}${selected ? " is-selected" : ""}`;
+  const className = `ios-poster${hasLongPress ? " has-long-press" : ""}${selected ? " is-selected" : ""}`;
   const ariaLabel = selectionMode ? `${selected ? tr("shared.deselect") : tr("shared.select")}${title}` : title;
   if (blockedReason) return <Button onClick={open} className={className} aria-label={selectionMode ? ariaLabel : tr("shared.contentMatchedABlockedTagView")}
     aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
@@ -130,31 +147,52 @@ function completedEpisodeLabel(v: VideoCard): string {
   return total > 0 ? tr("account.allEps", total) : tr("account.completed");
 }
 
-export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, priority = false }: { v: VideoCard; onOpen: () => void; priority?: boolean }) {
-  useLocale();
-  return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={onOpen} priority={priority} score={v.score}
-    cornerBadges={videoCornerBadges(v)}
+export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVideo, priority = false }: {
+  v: VideoCard; onOpen?: () => void; onOpenVideo?: (v: VideoCard) => void; priority?: boolean;
+}) {
+  const locale = useLocale();
+  const handleOpen = useCallback(() => {
+    if (onOpenVideo) onOpenVideo(v);
+    else onOpen?.();
+  }, [onOpenVideo, onOpen, v]);
+  return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={handleOpen} priority={priority} score={v.score}
+    cornerBadges={videoCornerBadges(v, locale)}
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""}
     progress={fmt(v.hot)}
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
 });
 
+const MasonryGrid = memo(function MasonryGrid({ visible, onOpen, wide }: {
+  visible: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide: boolean;
+}) {
+  const latestRef = useRef({ visible, onOpen });
+  latestRef.current = { visible, onOpen };
+  const handleOpenVideo = useCallback((v: VideoCard) => {
+    latestRef.current.onOpen(v, latestRef.current.visible);
+  }, []);
+  return <div className={`ios-media-grid ${wide ? "is-wide" : ""}`} data-ui="media-grid">
+    {visible.map((v, index) => <WaterfallCard key={v.id} v={v} priority={index < 2} onOpenVideo={handleOpenVideo} />)}
+  </div>;
+});
+
 export function Masonry({ videos, onOpen, wide = false, scopeKey }: {
   videos: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide?: boolean; gap?: string; scopeKey?: string | number;
 }) {
-  return <FilteredContent items={videos} scopeKey={scopeKey}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`} data-ui="media-grid">
-    {visible.map((v, index) => <WaterfallCard key={v.id} v={v} priority={index < 2} onOpen={() => onOpen(v, visible)} />)}
-  </div>}</FilteredContent>;
+  return <FilteredContent items={videos} scopeKey={scopeKey}>{visible => <MasonryGrid visible={visible} onOpen={onOpen} wide={wide} />}</FilteredContent>;
 }
 
-export const RowCard = memo(function RowCard({ v, onOpen, priority = false, fetchPriority }: {
-  v: VideoCard; onOpen: () => void; priority?: boolean; fetchPriority?: "high" | "low" | "auto";
+export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority = false, fetchPriority }: {
+  v: VideoCard; onOpen?: () => void; onOpenVideo?: (v: VideoCard) => void; priority?: boolean; fetchPriority?: "high" | "low" | "auto";
 }) {
-  useLocale();
+  const locale = useLocale();
+  const handleOpen = useCallback(() => {
+    if (onOpenVideo) onOpenVideo(v);
+    else onOpen?.();
+  }, [onOpenVideo, onOpen, v]);
   const views = fmt(v.hot);
-  return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={onOpen}
-    cornerBadges={videoCornerBadges(v)}
+  return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={handleOpen}
+    cornerBadges={videoCornerBadges(v, locale)}
     episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
     progress={views}
     progressLabel={tr("shared.plays", views)}
@@ -162,12 +200,21 @@ export const RowCard = memo(function RowCard({ v, onOpen, priority = false, fetc
   </div>;
 });
 
-export const RankRow = memo(function RankRow({ item, onOpen, metricMax, priority = false }: {
-  item: { rank: number; video_id: number; title: string; cover: string; cover_fallbacks?: readonly string[]; tags: string[]; score: number; metric_value: number; metric_label: string };
-  onOpen: () => void; metricMax: number; priority?: boolean;
+export type RankRowItem = {
+  rank: number; video_id: number; title: string; cover: string; cover_fallbacks?: readonly string[];
+  tags: string[]; score: number; metric_value: number; metric_label: string;
+};
+
+export const RankRow = memo(function RankRow({ item, onOpen, onOpenRank, metricMax, priority = false }: {
+  item: RankRowItem;
+  onOpen?: () => void; onOpenRank?: (item: RankRowItem) => void; metricMax: number; priority?: boolean;
 }) {
   useLocale();
-  return <Button className="ios-rank-row" onClick={onOpen}>
+  const handleOpen = useCallback(() => {
+    if (onOpenRank) onOpenRank(item);
+    else onOpen?.();
+  }, [onOpenRank, onOpen, item]);
+  return <Button className="ios-rank-row" onClick={handleOpen}>
     <span className={`ios-rank-number ${item.rank < 4 ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
     <span className="ios-rank-cover"><Img src={item.cover} fallbacks={item.cover_fallbacks} eager={priority} adaptive />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
     <span className="ios-rank-copy"><strong>{item.title}</strong><span>{item.tags?.slice(0, 2).join(" · ")}</span>

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type
 import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import type { Episode, Post, VideoCard } from "../../shared/api/types";
-import { useStore, type PageInput, type Toast } from "../../shared/model/store";
+import { usePreferences, useSourceState, type PageInput, type Toast } from "../../shared/model/store";
 import { openLinePicker } from "../../shared/model/quickOverlays";
 import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
 import { Sheet } from "../../shared/ui/ui";
@@ -130,7 +130,8 @@ export function FeedPlayerShellChrome({
   pickEp, desktopNext, onNext, lockControls, landscapeVideo = false, enterFs, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast, topTools,
 }: Omit<Props, "clean">) {
-  const { capabilities, lineEpoch, hiddenPlaybackButtons, activeSource } = useStore();
+  const { capabilities, lineEpoch, activeSource } = useSourceState();
+  const { hiddenPlaybackButtons } = usePreferences();
   const [handoffPayload, setHandoffPayload] = useState<LanHandoffPayload | null>(null);
   const canHandoff = Boolean(activeSource?.id && !isDemoOfflineSource(activeSource) && curId > 0);
   const openHandoff = useCallback(() => {
@@ -663,7 +664,7 @@ export function FeedMobileTopTools({
   searchLabel?: string;
   onSearch?: () => void;
 }) {
-  const { hiddenPlaybackButtons } = useStore();
+  const { hiddenPlaybackButtons } = usePreferences();
   if (isDesktop || controlsLocked || !active || (fs && idle) || (!fs && clean)) return null;
   const isHidden = (button: PlaybackButton) => !isPlaybackButtonAlwaysVisible(button)
     && hiddenPlaybackButtons.includes(button);

@@ -1,7 +1,7 @@
 import { api } from "../api/api";
 import { tr } from "../i18n";
 import { copyText } from "../lib/clipboard";
-import { useStore } from "../model/store";
+import { useToast } from "../model/store";
 import { IChevR, IInfo, ISendF } from "./icons";
 import { Button } from "./ios/controls";
 
@@ -14,7 +14,7 @@ export default function ProjectFeedbackButton({ channel, className = "" }: {
   channel: keyof typeof FEEDBACK_URLS;
   className?: string;
 }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const issues = channel === "issues";
 
   const open = async () => {

@@ -1,10 +1,10 @@
 import { MediaCard } from "../../shared/ui/cards";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, cover, fmt, isMobile } from "../../shared/api/api";
 import type { Post, PostCategory } from "../../shared/api/types";
-import { ACTION_TOAST_SLOT, useStore } from "../../shared/model/store";
+import { ACTION_TOAST_SLOT, useAccount, useNavigationActions, usePlaybackAudio, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Empty, Img, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
@@ -33,7 +33,9 @@ function showPostCategory(category: PostCategory) {
 }
 
 export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
-  const { push, lineEpoch, capabilities } = useStore();
+  const { push } = useNavigationActions();
+  const { lineEpoch, capabilities } = useSourceState();
+  const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [searching, setSearching] = useState(false);
@@ -137,7 +139,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
           <FilteredContent items={items} scopeKey="posts">{visible => (
           <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
             {visible.map((p) => (
-              <MediaCard key={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} subtitle={tr("common.views", fmt(p.hot))} onOpen={() => push({ kind: "post", id: p.id })} />
+              <MediaCard key={p.id} itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
             ))}
           </div>
           )}</FilteredContent>
@@ -168,10 +170,12 @@ const isHtml = (s: string) => /<(p|div|br|img|h[1-6]|ul|ol|li|blockquote|span|st
 
 /* ================= 帖子详情（网页式浏览） ================= */
 export function PostDetail({ id, onBack, active = true }: { id: number; onBack: () => void; active?: boolean }) {
-  const {
-    toast, strictSecurity, muted, setMuted, volume, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay, autoPip,
-    push, lineEpoch, accountScope, isLiked, isFav, setLiked, setCollected, actionPending, activeSource, capabilities,
-  } = useStore();
+  const toast = useToast();
+  const { push } = useNavigationActions();
+  const { muted, setMuted, volume } = usePlaybackAudio();
+  const { strictSecurity, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay, autoPip } = usePreferences();
+  const { lineEpoch, activeSource, capabilities } = useSourceState();
+  const { accountScope, isLiked, isFav, setLiked, setCollected, actionPending } = useAccount();
   const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls);
   const pictureEnhancement = useMemo(
     () => ({ enabled: enhanceMode === "detail", strength: enhanceStrength }),

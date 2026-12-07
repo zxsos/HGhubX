@@ -12,7 +12,7 @@ import {
   type LanPairedPeerSummary,
 } from "../../shared/lan/types";
 import { mergeAndSortLanPeers } from "../../shared/lan/useLanInterconnect";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { IClose, IPlayF, IRefresh } from "../../shared/ui/icons";
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -100,7 +100,7 @@ export default function LanHandoffModal({
   payload: LanHandoffPayload | null;
   onOpenLanInterconnect?: () => void;
 }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const [peers, setPeers] = useState<LanDiscoveredPeer[]>([]);
   const [loading, setLoading] = useState(false);
   const [sendingKey, setSendingKey] = useState<string | null>(null);

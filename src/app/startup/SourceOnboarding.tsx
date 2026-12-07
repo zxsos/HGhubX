@@ -4,7 +4,7 @@ import {
   type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
 import { formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
-import { useStore } from "../../shared/model/store";
+import { useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import ProjectFeedbackButton from "../../shared/ui/ProjectFeedbackButton";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
@@ -29,7 +29,7 @@ export default function SourceOnboarding({
   onChanged: () => void;
   onOpenSettings: () => void;
 }) {
-  const { toast } = useStore();
+  const toast = useToast();
   const updateDescription = useId();
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);

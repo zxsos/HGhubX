@@ -1,5 +1,5 @@
 import { Button, Image, Surface } from "./ios/controls";
-import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { coverCandidates, isMobile, platform } from "../api/api";
 import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
@@ -12,7 +12,7 @@ ensureIosDuoStyles();
 import { Loader } from "./ios/effects";
 import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
 import { tr } from "../i18n";
-import { cssBackgroundUrl, getCachedWideCover, recordCoverDimensions } from "./coverFit";
+import { getCachedWideCover, recordCoverDimensions } from "./coverFit";
 
 /* ——— 头像 ——— */
 export function Avatar({ hue = 250, icon, name, size = 40, ring = false, className = "" }: {
@@ -164,7 +164,24 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
   return host ? createPortal(content, host) : content;
 }
 
-/* ——— 图片（骨架 + 渐显，自动走本地解密协议；竖版壳可选按原图比例缩放 + 模糊铺底） ——— */
+/* ——— 图片（骨架 + 渐显，自动走本地解密协议；竖版壳可选按原图比例缩放 + 低开销渐变底衬） ——— */
+let shimmerObserver: IntersectionObserver | null | undefined;
+function getShimmerObserver(): IntersectionObserver | null {
+  if (shimmerObserver !== undefined) return shimmerObserver;
+  if (typeof IntersectionObserver === "undefined") {
+    shimmerObserver = null;
+    return null;
+  }
+  shimmerObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement;
+      if (entry.isIntersecting) el.removeAttribute("data-shimmer");
+      else el.setAttribute("data-shimmer", "paused");
+    }
+  }, { rootMargin: "120px 0px" });
+  return shimmerObserver;
+}
+
 export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, onError }: {
   src: string; fallbacks?: readonly string[]; alt?: string; className?: string; eager?: boolean; fetchPriority?: "high" | "low" | "auto"; raw?: boolean; loadingIndicator?: boolean; adaptive?: boolean; onError?: () => void;
 }) {
@@ -182,6 +199,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
   const [attempt, setAttempt] = useState(0);
   const [wideByUrl, setWideByUrl] = useState<Record<string, boolean>>({});
   const imgRef = useRef<HTMLImageElement>(null);
+  const shimmerRef = useRef<HTMLDivElement>(null);
   const url = urls[index] ?? "";
   const isLast = index >= urls.length - 1;
   const maxRetries = !raw && isLast ? (urls.length > 1 ? 1 : 2) : 0;
@@ -201,6 +219,18 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0) syncLoaded(img);
   }, [retryUrl, adaptive]);
+  useLayoutEffect(() => {
+    if (eager || ok || err) return;
+    const el = shimmerRef.current;
+    const observer = getShimmerObserver();
+    if (!el || !observer) return;
+    el.setAttribute("data-shimmer", "paused");
+    observer.observe(el);
+    return () => {
+      observer.unobserve(el);
+      el.removeAttribute("data-shimmer");
+    };
+  }, [eager, ok, err]);
   const handleError = () => {
     if (!isLast) { setIndex(index + 1); setAttempt(0); return; }
     if (attempt < maxRetries) { setAttempt(attempt + 1); return; }
@@ -211,10 +241,9 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
   };
   return (
     <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame" data-cover-fit={isWide ? "contain" : "cover"}>
-      {!ok && !err && <div className="absolute inset-0 shimmer" />}
+      {!ok && !err && <div ref={shimmerRef} className="absolute inset-0 shimmer" />}
       {loadingIndicator && !ok && <div className="absolute inset-0 grid place-items-center"><Loader label={tr("shared.loadingCover")} /></div>}
       {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || tr("shared.coverUnavailable")}>HG</div>}
-      {isWide && ok && url && <span className="ios-image-backdrop" aria-hidden="true" style={{ backgroundImage: cssBackgroundUrl(retryUrl) }} />}
       {url && <Image ref={imgRef} src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"} fetchPriority={fetchPriority}
         onLoad={(event) => syncLoaded(event.currentTarget)}
         onError={handleError}

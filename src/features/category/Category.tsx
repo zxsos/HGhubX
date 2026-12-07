@@ -1,6 +1,6 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { useAccountScope, useNavigationActions, useSourceState } from "../../shared/model/store";
@@ -92,9 +92,38 @@ type PreviewEntry = { loading: boolean; error?: string; videos?: VideoCard[]; po
 type PreviewSnapshot = { scope: string; byChannel: ReadonlyMap<string, PreviewEntry> };
 type SortTab = { key: string; name: string; isDefault: boolean };
 
+const ChannelVideoRowShelf = memo(function ChannelVideoRowShelf({ label, active, visible, channelIndex, title, push }: {
+  label: string;
+  active: boolean;
+  visible: VideoCard[];
+  channelIndex: number;
+  title: string;
+  push: ReturnType<typeof useNavigationActions>["push"];
+}) {
+  const latestRef = useRef({ visible, title, push });
+  latestRef.current = { visible, title, push };
+  const handleOpenVideo = useCallback((v: VideoCard) => {
+    const { visible: list, title: feedTitle, push: navPush } = latestRef.current;
+    navPush({
+      kind: "feed",
+      videoIds: list.map((x) => x.id),
+      index: list.findIndex((x) => x.id === v.id),
+      title: feedTitle,
+    });
+  }, []);
+  return (
+    <ShelfRow label={label} active={active} itemCount={visible.length}>
+      {visible.map((v, idx) => (
+        <RowCard key={v.id} v={v} fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined} onOpenVideo={handleOpenVideo} />
+      ))}
+    </ShelfRow>
+  );
+});
+
 /* ================= 分类总览 ================= */
 export default function Category({ wide, active }: { wide: boolean; active: boolean }) {
   const { push } = useNavigationActions();
+  const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
   const { lineEpoch, activeSource, capabilities } = useSourceState();
   const { accountScope, accountGeneration } = useAccountScope();
   const [previews, setPreviews] = useState<PreviewSnapshot>(() => ({ scope: "", byChannel: new Map() }));
@@ -254,9 +283,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 ) : (
                   <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
                     {visible.map((post, idx) => (
-                      <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                      <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
                         fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
-                        subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
+                        subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} /></div>
                     ))}
                   </ShelfRow>}</FilteredContent>
                 )}
@@ -276,11 +305,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               ) : !list.length ? (
                 <PreviewStatus name={c.label} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />
               ) : (
-                <FilteredContent items={list} scopeKey={c.id}>{visible => <ShelfRow label={tr("category.videoPreview", c.label)} active={active} itemCount={visible.length}>
-                  {visible.map((v, idx) => (
-                    <RowCard key={v.id} v={v} fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined} onOpen={() => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: c.label })} />
-                  ))}
-                </ShelfRow>}</FilteredContent>
+                <FilteredContent items={list} scopeKey={c.id}>{visible => (
+                  <ChannelVideoRowShelf label={tr("category.videoPreview", c.label)} active={active} visible={visible} channelIndex={ci} title={c.label} push={push} />
+                )}</FilteredContent>
               )}
             </section>
           );
@@ -297,9 +324,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
             ) : (
               <FilteredContent items={defaultPostPreview.posts} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
                 {visible.map((post, idx) => (
-                  <div key={post.id} className="ios-row-card"><MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                  <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
                     fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
-                    subtitle={tr("common.views", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} /></div>
+                    subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} /></div>
                 ))}
               </ShelfRow>}</FilteredContent>
             )}

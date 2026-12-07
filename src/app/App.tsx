@@ -19,13 +19,12 @@ import {
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled } from "../shared/network/autoLine";
 import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
-import LanInterconnect, {
+import {
   applyStandardLanSyncPayload,
   isLanInterconnectForegroundActive,
   notifyLanSourceChanged,
   standardDeviceKind,
-} from "../features/settings/LanInterconnect";
-import { LanHandoffBanner } from "../features/settings/LanHandoffModal";
+} from "../features/settings/lanBridge";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { retainDarkSystemBarSurface } from "../shared/lib/systemTheme";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
@@ -35,7 +34,6 @@ import { exitDocumentFullscreen, getFullscreenElement } from "../shared/lib/full
 import { initMobileHaptics, triggerHaptic } from "../shared/lib/haptics";
 import Home from "../features/feed/Home";
 import { DuoSeatedDeckContext, HomeNavIdleContext, type HomeNavIdle } from "../features/feed/fsIdle";
-import LoginModal from "../features/account/LoginModal";
 import { Empty, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { DesktopRail, DesktopTitleBar } from "./shell/DesktopChrome";
@@ -76,6 +74,9 @@ const TagPage = lazy(() => import("../features/discover/Discover").then(module =
 const FollowingPage = lazy(() => import("../features/account/User").then(module => ({ default: module.FollowingPage })));
 const UserPage = lazy(() => import("../features/account/User").then(module => ({ default: module.UserPage })));
 const KeyboardShortcutsModal = lazy(() => import("../features/feed/KeyboardShortcutsModal"));
+const LoginModal = lazy(() => import("../features/account/LoginModal"));
+const LanInterconnect = lazy(() => import("../features/settings/LanInterconnect"));
+const LanHandoffBanner = lazy(() => import("../features/settings/LanHandoffModal").then((module) => ({ default: module.LanHandoffBanner })));
 
 function PageLoading() {
   return <div className="absolute inset-0 grid place-items-center bg-bg"><Loader label={tr("app.loadingPage")} /></div>;
@@ -165,7 +166,7 @@ function sameTabList(a: readonly Tab[], b: readonly Tab[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
+const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
   swipe: TabSwipeBridge;
   homeIdle?: HomeNavIdle | null;
   duoEdge?: DuoBarEdge;
@@ -512,7 +513,7 @@ function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
       </Button>
     )}
   </nav>;
-}
+});
 
 /* ============ 堆栈页面 ============ */
 const StackPage = memo(function StackPage(props: Parameters<typeof StackPageContent>[0]) {
@@ -831,7 +832,7 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   );
 });
 
-function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
+const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
@@ -1054,16 +1055,17 @@ function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher }: {
       </div>
     </div>
   );
-}
+});
 
 /* ============ 桌面窗口壳（Windows / macOS / Linux）============ */
-function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppressed, onOpenSourceSwitcher }: {
+const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppressed, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
   updatePromptSuppressed: boolean;
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 1100);
+  const toggleCollapsed = useCallback(() => setCollapsed((c) => !c), []);
   useEffect(() => {
     const query = matchMedia("(max-width: 1099px)");
     const update = () => setCollapsed(query.matches);
@@ -1073,7 +1075,7 @@ function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppre
   const { theater } = usePlaybackChrome();
   return (
     <div className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${platform}`}>
-      <DesktopTitleBar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
+      <DesktopTitleBar collapsed={collapsed} onToggle={toggleCollapsed} />
       <div className="relative flex-1 min-h-0">
         <ShellInner collapsed={collapsed || theater} theater={theater} sourceOverlayOpen={sourceOverlayOpen} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
@@ -1082,9 +1084,9 @@ function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppre
       {(platform === "windows" || platform === "linux") && <ResizeHandles />}
     </div>
   );
-}
+});
 
-function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }: {
+const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }: {
   collapsed: boolean;
   theater: boolean;
   sourceOverlayOpen: boolean;
@@ -1178,12 +1180,12 @@ function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, 
       </div>
     </div>
   );
-}
+});
 
 const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("top", "max(1px, 2px)");
 
 /* ============ 移动端（无壳） ============ */
-function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSwitcher }: {
+const MobileShell = memo(function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
   updatePromptSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
@@ -1221,9 +1223,9 @@ function MobileShell({ sourceOverlayOpen, updatePromptSuppressed, onOpenSourceSw
       <AppUpdatePrompt suppressed={updatePromptSuppressed} />
     </div>
   );
-}
+});
 
-function LoginModalHost() {
+const LoginModalHost = memo(function LoginModalHost() {
   const { loginOpen } = useLoginModal();
   const [rendered, setRendered] = useState(loginOpen);
   useEffect(() => {
@@ -1238,66 +1240,23 @@ function LoginModalHost() {
     return () => window.clearTimeout(timer);
   }, [loginOpen, rendered]);
   if (!loginOpen && !rendered) return null;
-  return <LoginModal />;
-}
+  return <Suspense fallback={null}><LoginModal /></Suspense>;
+});
 
-/* ============ 入口 ============ */
-export default function App() {
-  useLocale();
-  const { tab, setTab, stack, push, pop } = useNavigation();
-  const { fs, setFs, clean, locked } = usePlaybackChrome();
-  const { loginOpen, setLoginOpen } = useLoginModal();
-  const { capabilities, sourceState, sourceStateStatus, activeSource, refreshSourceState } = useSourceState();
+/** Zero-UI background LAN sync & handoff listener so root App() never subscribes to account/preferences/contentPrefs. */
+const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
+  onIncomingHandoff,
+}: {
+  onIncomingHandoff: (ev: LanHandoffEvent) => void;
+}) {
+  const { sourceState, activeSource, refreshSourceState } = useSourceState();
   const { accountScope, accountSync, favs, postFavs, mergePeerLibraries, exportSourceLibraries } = useAccount();
   const { preferHevc, setPreferHevc } = usePreferences();
   const toast = useToast();
   const { preferences: contentPrefs } = useContentPreferences();
-  const availableTabs = useAvailableTabs();
-  const defaultTab = availableTabs[0] ?? "profile";
-  const sourceSwitchAvailable = sourceStateStatus === "ready";
-  const quickOverlay = useQuickOverlay();
-  const [sourceSwitcherVisited, setSourceSwitcherVisited] = useState(false);
-  const [sourceManagerOpen, setSourceManagerOpen] = useState(false);
-  const [sourceManagerVisited, setSourceManagerVisited] = useState(false);
-  const [linePickerVisited, setLinePickerVisited] = useState(false);
-  const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [shortcutsVisited, setShortcutsVisited] = useState(false);
-  const [lanOpen, setLanOpen] = useState(false);
-  const [lanInitialTarget, setLanInitialTarget] = useState<string | null>(null);
   const [lanBgEnabled, setLanBgEnabled] = useState<boolean>(() => readLanBgSync());
-  const [incomingHandoff, setIncomingHandoff] = useState<LanHandoffEvent | null>(null);
-  const [pendingHandoffNav, setPendingHandoffNav] = useState<LanHandoffEvent | null>(null);
-  const [handoffBusy, setHandoffBusy] = useState(false);
   const lanBgStartedRef = useRef(false);
-  const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
-  const linePickerOpen = capabilities.lines && quickOverlay === "line";
-  const proxySettingsOpen = quickOverlay === "proxy";
-  const openSourceSwitcher = useCallback(() => {
-    if (!sourceSwitchAvailable) return;
-    requestOpenSourceSwitcher();
-  }, [sourceSwitchAvailable]);
-  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen || lanOpen;
 
-  useEffect(() => {
-    if (sourceSwitcherOpen) setSourceSwitcherVisited(true);
-    if (linePickerOpen) setLinePickerVisited(true);
-    if (proxySettingsOpen) setProxySettingsVisited(true);
-  }, [sourceSwitcherOpen, linePickerOpen, proxySettingsOpen]);
-
-  useEffect(() => {
-    if ((quickOverlay === "line" && !capabilities.lines) || (quickOverlay === "source" && !sourceSwitchAvailable)) {
-      closeQuickOverlay();
-    }
-  }, [quickOverlay, capabilities.lines, sourceSwitchAvailable]);
-
-  useEffect(() => {
-    if (quickOverlay !== null && sourceManagerOpen) setSourceManagerOpen(false);
-    if (quickOverlay !== null && shortcutsOpen) setShortcutsOpen(false);
-    if (quickOverlay !== null && lanOpen) { setLanOpen(false); setLanInitialTarget(null); }
-  }, [quickOverlay, sourceManagerOpen, shortcutsOpen, lanOpen]);
-
-  // Global LAN Interconnect background listener (opt-in, default OFF) + Play Handoff receiver
   const lanCtxRef = useRef({
     sourceState,
     activeSource,
@@ -1309,6 +1268,7 @@ export default function App() {
     setPreferHevc,
     refreshSourceState,
     toast,
+    onIncomingHandoff,
   });
   lanCtxRef.current = {
     sourceState,
@@ -1321,6 +1281,7 @@ export default function App() {
     setPreferHevc,
     refreshSourceState,
     toast,
+    onIncomingHandoff,
   };
 
   const pushGlobalLanSnapshot = useCallback(async () => {
@@ -1370,20 +1331,10 @@ export default function App() {
         setLanBgEnabled(detail.allowBackground);
       }
     };
-    const onOpenLan = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ initialTarget?: string | null }>).detail;
-      closeQuickOverlay();
-      setSourceManagerOpen(false);
-      setShortcutsOpen(false);
-      setLanInitialTarget(detail?.initialTarget ?? null);
-      setLanOpen(true);
-    };
     window.addEventListener("hg:lan-bg-config-changed", onBgToggle);
-    window.addEventListener("hg:open-lan-interconnect", onOpenLan);
     return () => {
       alive = false;
       window.removeEventListener("hg:lan-bg-config-changed", onBgToggle);
-      window.removeEventListener("hg:open-lan-interconnect", onOpenLan);
     };
   }, []);
 
@@ -1461,7 +1412,7 @@ export default function App() {
     };
 
     register<LanHandoffEvent>(LAN_EVENTS.handoff, (ev) => {
-      setIncomingHandoff(ev);
+      lanCtxRef.current.onIncomingHandoff(ev);
     });
 
     register<LanSourcesReceivedEvent>(LAN_EVENTS.sourcesReceived, (ev) => {
@@ -1496,6 +1447,75 @@ export default function App() {
       for (const unlisten of unlisteners) {
         try { unlisten(); } catch { /* ignore */ }
       }
+    };
+  }, []);
+
+  return null;
+});
+
+/* ============ 入口 ============ */
+export default function App() {
+  useLocale();
+  const { tab, setTab, stack, push, pop } = useNavigation();
+  const { fs, setFs, clean, locked } = usePlaybackChrome();
+  const { loginOpen, setLoginOpen } = useLoginModal();
+  const { capabilities, sourceStateStatus, activeSource, refreshSourceState } = useSourceState();
+  const toast = useToast();
+  const availableTabs = useAvailableTabs();
+  const defaultTab = availableTabs[0] ?? "profile";
+  const sourceSwitchAvailable = sourceStateStatus === "ready";
+  const quickOverlay = useQuickOverlay();
+  const [sourceSwitcherVisited, setSourceSwitcherVisited] = useState(false);
+  const [sourceManagerOpen, setSourceManagerOpen] = useState(false);
+  const [sourceManagerVisited, setSourceManagerVisited] = useState(false);
+  const [linePickerVisited, setLinePickerVisited] = useState(false);
+  const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsVisited, setShortcutsVisited] = useState(false);
+  const [lanOpen, setLanOpen] = useState(false);
+  const [lanInitialTarget, setLanInitialTarget] = useState<string | null>(null);
+  const [incomingHandoff, setIncomingHandoff] = useState<LanHandoffEvent | null>(null);
+  const [pendingHandoffNav, setPendingHandoffNav] = useState<LanHandoffEvent | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
+  const linePickerOpen = capabilities.lines && quickOverlay === "line";
+  const proxySettingsOpen = quickOverlay === "proxy";
+  const openSourceSwitcher = useCallback(() => {
+    if (!sourceSwitchAvailable) return;
+    requestOpenSourceSwitcher();
+  }, [sourceSwitchAvailable]);
+  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen || lanOpen;
+
+  useEffect(() => {
+    if (sourceSwitcherOpen) setSourceSwitcherVisited(true);
+    if (linePickerOpen) setLinePickerVisited(true);
+    if (proxySettingsOpen) setProxySettingsVisited(true);
+  }, [sourceSwitcherOpen, linePickerOpen, proxySettingsOpen]);
+
+  useEffect(() => {
+    if ((quickOverlay === "line" && !capabilities.lines) || (quickOverlay === "source" && !sourceSwitchAvailable)) {
+      closeQuickOverlay();
+    }
+  }, [quickOverlay, capabilities.lines, sourceSwitchAvailable]);
+
+  useEffect(() => {
+    if (quickOverlay !== null && sourceManagerOpen) setSourceManagerOpen(false);
+    if (quickOverlay !== null && shortcutsOpen) setShortcutsOpen(false);
+    if (quickOverlay !== null && lanOpen) { setLanOpen(false); setLanInitialTarget(null); }
+  }, [quickOverlay, sourceManagerOpen, shortcutsOpen, lanOpen]);
+
+  useEffect(() => {
+    const onOpenLan = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ initialTarget?: string | null }>).detail;
+      closeQuickOverlay();
+      setSourceManagerOpen(false);
+      setShortcutsOpen(false);
+      setLanInitialTarget(detail?.initialTarget ?? null);
+      setLanOpen(true);
+    };
+    window.addEventListener("hg:open-lan-interconnect", onOpenLan);
+    return () => {
+      window.removeEventListener("hg:open-lan-interconnect", onOpenLan);
     };
   }, []);
 
@@ -1737,25 +1757,32 @@ export default function App() {
           />
         </Suspense>
       )}
+      <LanBackgroundSyncBridge onIncomingHandoff={setIncomingHandoff} />
       {lanOpen && (
-        <LanInterconnect
-          open={lanOpen}
-          initialTarget={lanInitialTarget}
-          onClose={() => { setLanOpen(false); setLanInitialTarget(null); }}
-          onSourcesChanged={refreshSourceState}
-        />
+        <Suspense fallback={null}>
+          <LanInterconnect
+            open={lanOpen}
+            initialTarget={lanInitialTarget}
+            onClose={() => { setLanOpen(false); setLanInitialTarget(null); }}
+            onSourcesChanged={refreshSourceState}
+          />
+        </Suspense>
       )}
-      <LanHandoffBanner
-        handoff={incomingHandoff}
-        busy={handoffBusy}
-        onDismiss={() => setIncomingHandoff(null)}
-        onPlayNow={handlePlayHandoff}
-        onGoReceiveSource={() => {
-          setIncomingHandoff(null);
-          setLanInitialTarget(null);
-          setLanOpen(true);
-        }}
-      />
+      {incomingHandoff && (
+        <Suspense fallback={null}>
+          <LanHandoffBanner
+            handoff={incomingHandoff}
+            busy={handoffBusy}
+            onDismiss={() => setIncomingHandoff(null)}
+            onPlayNow={handlePlayHandoff}
+            onGoReceiveSource={() => {
+              setIncomingHandoff(null);
+              setLanInitialTarget(null);
+              setLanOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
       <ToastHost bottomOffset={toastBottomOffset} />
     </>
   );

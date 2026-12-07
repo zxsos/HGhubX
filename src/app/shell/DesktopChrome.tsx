@@ -1,7 +1,7 @@
 import { Button } from "../../shared/ui/ios/controls";
-import { useId } from "react";
-import { useStore, type Tab } from "../../shared/model/store";
-import { APP_VERSION } from "../../shared/api/api";
+import { memo, useId } from "react";
+import { useAccount, useNavigation, useNavigationActions, usePlaybackChrome, usePreferences, useSourceState, type Tab } from "../../shared/model/store";
+import { APP_VERSION, platform } from "../../shared/api/api";
 import { Avatar } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
@@ -27,8 +27,11 @@ function IHelpCircle({ size = 17, strokeWidth = 1.7 }: { size?: number; strokeWi
   );
 }
 
-export function DesktopTitleBar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
-  const { theme, setTheme, setTab, platform, theater, setTheater, capabilities } = useStore();
+export const DesktopTitleBar = memo(function DesktopTitleBar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const { theme, setTheme } = usePreferences();
+  const { setTab } = useNavigationActions();
+  const { theater, setTheater } = usePlaybackChrome();
+  const { capabilities } = useSourceState();
   return (
     <DesktopWindowBar
       platform={platform}
@@ -75,11 +78,13 @@ export function DesktopTitleBar({ collapsed, onToggle }: { collapsed: boolean; o
       }
     />
   );
-}
+});
 
-export function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: boolean; onOpenSourceSwitcher?: () => void }) {
+export const DesktopRail = memo(function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: boolean; onOpenSourceSwitcher?: () => void }) {
   const updateDescription = useId();
-  const { tab, setTab, user, openRootPage, platform, stack, capabilities, activeSource } = useStore();
+  const { tab, setTab, openRootPage, stack } = useNavigation();
+  const { user } = useAccount();
+  const { capabilities, activeSource } = useSourceState();
   const homeLongPress = useLongPress({
     enabled: Boolean(onOpenSourceSwitcher),
     onLongPress: () => onOpenSourceSwitcher?.(),
@@ -189,4 +194,4 @@ export function DesktopRail({ collapsed, onOpenSourceSwitcher }: { collapsed: bo
       </div>
     </nav>
   );
-}
+});

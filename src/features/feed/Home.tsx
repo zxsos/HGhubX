@@ -2,7 +2,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isMobile } from "../../shared/api/api";
 import type { VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccountScope, useNavigationActions, usePlaybackChrome, useSourceState, useToast } from "../../shared/model/store";
 import { ISearch } from "../../shared/ui/icons";
 import { Empty } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
@@ -134,7 +134,11 @@ async function fetchPinnedTagsBatch(
 }
 
 export default function Home({ active, bottomInset }: { active: boolean; bottomInset: number }) {
-  const { toast, lineEpoch, push, activeSource, accountScope, theater } = useStore();
+  const toast = useToast();
+  const { lineEpoch, activeSource } = useSourceState();
+  const { push } = useNavigationActions();
+  const { accountScope } = useAccountScope();
+  const { theater } = usePlaybackChrome();
   const sourceId = activeSource?.id ?? "";
   const { preferences, revision, blockReason, storageError } = useContentPreferences();
   const pinnedTags = preferences.pinnedTags;
