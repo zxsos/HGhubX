@@ -12,9 +12,41 @@ use super::manifest::{
     encode_share_bundle_index, MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_LINK_PAYLOAD_BYTES,
 };
 use super::runtime::{host_http_request, host_http_request_with_body_limit};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
+use tauri::Emitter;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceTransferProgressEvent {
+    kind: &'static str,
+    phase: &'static str,
+    current: usize,
+    total: usize,
+    percent: Option<u8>,
+}
+
+pub(crate) fn emit_transfer_progress(
+    app: &tauri::AppHandle,
+    kind: &'static str,
+    phase: &'static str,
+    current: usize,
+    total: usize,
+    percent: Option<u8>,
+) {
+    let _ = app.emit(
+        "hg:source-transfer-progress",
+        SourceTransferProgressEvent {
+            kind,
+            phase,
+            current,
+            total,
+            percent: percent.map(|p| p.min(100)),
+        },
+    );
+}
 
 const SHARE_LINK_HOST: &str = "shz.al";
 const SHARE_LINK_ORIGIN: &str = "https://shz.al";
@@ -69,8 +101,7 @@ fn validate_shz_al_url(raw: &str) -> Option<String> {
 }
 
 pub(crate) fn validate_share_part_url(raw: &str) -> Result<String, String> {
-    validate_shz_al_url(raw)
-        .ok_or_else(|| crate::i18n_err::key("error.sourceSharePartUrlInvalid"))
+    validate_shz_al_url(raw).ok_or_else(|| crate::i18n_err::key("error.sourceSharePartUrlInvalid"))
 }
 
 fn parse_shz_al_response(text: &str) -> Result<String, UploadFailure> {
@@ -164,6 +195,7 @@ pub(crate) async fn upload_share_link(payload: &str) -> Result<String, String> {
 /// - Multiple chunks upload sequentially with polite spacing and are then wrapped into
 ///   one compressed `bundleVersion: 2` index manifest link.
 pub(crate) async fn upload_share_chunks(
+    app: &tauri::AppHandle,
     chunks: &[String],
     total_sources: usize,
 ) -> Result<String, String> {
@@ -171,19 +203,59 @@ pub(crate) async fn upload_share_chunks(
         return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
     }
     if chunks.len() == 1 {
-        return upload_share_link(&chunks[0]).await;
+        emit_transfer_progress(app, "export", "uploading", 1, 1, None);
+        let url = upload_share_link(&chunks[0]).await?;
+        emit_transfer_progress(app, "export", "uploading", 1, 1, Some(100));
+        return Ok(url);
     }
-    let mut part_urls = Vec::with_capacity(chunks.len());
+    let total_parts = chunks.len();
+    let total_steps = total_parts + 1;
+    let mut part_urls = Vec::with_capacity(total_parts);
     for (idx, chunk) in chunks.iter().enumerate() {
         if idx > 0 {
             tokio::time::sleep(Duration::from_millis(SHARE_LINK_PART_DELAY_MS)).await;
         }
+        let start_pct = 25 + ((idx * 70) / total_steps) as u8;
+        emit_transfer_progress(
+            app,
+            "export",
+            "uploading",
+            idx + 1,
+            total_parts,
+            Some(start_pct),
+        );
         let url = upload_share_link(chunk).await?;
         part_urls.push(url);
+        let done_pct = 25 + (((idx + 1) * 70) / total_steps) as u8;
+        emit_transfer_progress(
+            app,
+            "export",
+            "uploading",
+            idx + 1,
+            total_parts,
+            Some(done_pct),
+        );
     }
     let index_payload = encode_share_bundle_index(&part_urls, total_sources)?;
+    emit_transfer_progress(
+        app,
+        "export",
+        "uploadingIndex",
+        total_parts,
+        total_parts,
+        Some(95),
+    );
     tokio::time::sleep(Duration::from_millis(SHARE_LINK_PART_DELAY_MS)).await;
-    upload_share_link(&index_payload).await
+    let final_url = upload_share_link(&index_payload).await?;
+    emit_transfer_progress(
+        app,
+        "export",
+        "uploadingIndex",
+        total_parts,
+        total_parts,
+        Some(100),
+    );
+    Ok(final_url)
 }
 
 /// Fetch one leaf chunk referenced by a `bundleVersion: 2` share index.

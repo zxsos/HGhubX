@@ -14,6 +14,8 @@ import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../share
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { hasBrowsableSourceOrigin, openSourceBrowser } from "../../shared/lib/sourceBrowser";
+import { useSourceTransferProgress } from "../../shared/lib/sourceTransferProgress";
+import { SourceTransferProgressCard, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
@@ -137,6 +139,9 @@ export default function SourceManager({ open, onClose, embedded = false }: {
   const openRef = useRef(open);
   openRef.current = open;
   const checks = useSourceChecks(open);
+  const isSharing = actionId.startsWith("share:") && actionId !== "share:retry";
+  const importProgress = useSourceTransferProgress("import", busy);
+  const exportProgress = useSourceTransferProgress("export", isSharing);
   const sourceActionsBusy = !!actionId || busy || checks.busy;
   const installed = state?.sources ?? [];
 
@@ -906,6 +911,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                 </p>
               )}
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+              {busy && <SourceTransferProgressCard kind="import" progress={importProgress} />}
               <Suspense fallback={<div className="flex justify-center py-6"><Loader className="w-5 h-5" /></div>}>
                 <SubscriptionPicker
                   preview={subscription}
@@ -940,8 +946,14 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                 className={`w-full h-20 p-2.5 rounded-(--r-sm) bg-s3 ${isMobile ? "text-[16px]" : "text-[12px]"} text-on font-mono resize-none`}
               />
               {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+              {busy && <SourceTransferProgressCard kind="import" progress={importProgress} />}
               <Button variant="primary" disabled={busy || sourceActionsBusy || !draft.trim()} onClick={() => void doImport()} className={`${embedded ? "w-auto min-w-[148px] min-h-9" : `w-full ${isMobile ? "min-h-11" : "min-h-10"}`} px-5 text-[13px] font-semibold`}>
-                {busy ? tr("common.importing") : tr("common.import")}
+                {busy ? (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <SourceTransferSpinner size="sm" tone="on-primary" />
+                    <span>{tr("common.importing")}</span>
+                  </span>
+                ) : tr("common.import")}
               </Button>
             </>
           )}
@@ -1101,7 +1113,12 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                   )}
                   className={`${SOURCE_ACTION} px-3`}
                 >
-                  {actionId === "share:batch" ? tr("source.sharingLink") : tr("source.shareSelected", selectedSources.length)}
+                  {actionId === "share:batch" ? (
+                    <span className="inline-flex items-center justify-center gap-1.5">
+                      <SourceTransferSpinner size="sm" tone="on-primary" />
+                      <span>{tr("source.sharingLink")}</span>
+                    </span>
+                  ) : tr("source.shareSelected", selectedSources.length)}
                 </Button>
                 <Button
                   disabled={sourceActionsBusy || selectedSources.length === 0}
@@ -1112,6 +1129,9 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                 </Button>
               </div>
             </div>
+          )}
+          {actionId === "share:batch" && (
+            <SourceTransferProgressCard kind="export" progress={exportProgress} />
           )}
 
           {!state?.sources.length ? (
@@ -1248,10 +1268,14 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                       }}
                       className="src-card-more"
                     >
-                      <IMore size={16} />
+                      {actionId === `share:${src.id}` ? <SourceTransferSpinner size="sm" /> : <IMore size={16} />}
                     </Button>
                   </div>
                 </div>
+
+                {actionId === `share:${src.id}` && (
+                  <SourceTransferProgressCard kind="export" progress={exportProgress} />
+                )}
 
                 {entry.note && <p className="src-card-note">{entry.note}</p>}
 

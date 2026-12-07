@@ -505,7 +505,14 @@ fn assemble_bundle_v1_json(serialized_pkgs: &[Vec<u8>]) -> Vec<u8> {
 
 /// Pack multiple `SourcePackage` entries into one or more compressed `hghubx-bundle://`
 /// (`bundleVersion: 1`) chunks, bounded by both decompressed JSON and encoded byte budgets.
-pub fn encode_share_bundle_chunks(pkgs: &[&SourcePackage]) -> Result<Vec<String>, String> {
+/// Calls `on_progress(current, total, percent)` during serialization and chunk compression.
+pub fn encode_share_bundle_chunks_with_progress<F>(
+    pkgs: &[&SourcePackage],
+    mut on_progress: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(usize, usize, u8),
+{
     if pkgs.is_empty() {
         return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
     }
@@ -515,14 +522,23 @@ pub fn encode_share_bundle_chunks(pkgs: &[&SourcePackage]) -> Result<Vec<String>
             MAX_SHARE_BUNDLE_SOURCES,
         ));
     }
-    let mut serialized = Vec::with_capacity(pkgs.len());
-    for pkg in pkgs {
+    let total = pkgs.len();
+    on_progress(0, total, 2);
+    let mut serialized = Vec::with_capacity(total);
+    let mut last_emit = std::time::Instant::now();
+    for (idx, pkg) in pkgs.iter().enumerate() {
         let bytes = serde_json::to_vec(pkg)
             .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;
         if bytes.len() > MAX_PACKAGE_JSON_BYTES {
             return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
         }
         serialized.push(bytes);
+        let done = idx + 1;
+        if done == total || total <= 25 || last_emit.elapsed() >= std::time::Duration::from_millis(60) {
+            let pct = 2 + ((done * 13) / total) as u8;
+            on_progress(done, total, pct);
+            last_emit = std::time::Instant::now();
+        }
     }
 
     let mut chunks = Vec::new();
@@ -578,6 +594,8 @@ pub fn encode_share_bundle_chunks(pkgs: &[&SourcePackage]) -> Result<Vec<String>
             return Err(crate::i18n_err::key("error.sourceSharePayloadTooLarge"));
         }
         start = chosen_end;
+        let pct = 15 + ((start * 10) / total) as u8;
+        on_progress(start, total, pct);
     }
 
     Ok(chunks)

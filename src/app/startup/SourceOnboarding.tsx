@@ -12,6 +12,8 @@ import { ILink, IScan, ISettings, Logo } from "../../shared/ui/icons";
 import { formatI18nList, formatNamedError, N_, tr } from "../../shared/i18n";
 import { pasteText } from "../../shared/lib/clipboard";
 import { buildDemoOfflinePackageJson } from "../../shared/lib/demoSource";
+import { useSourceTransferProgress } from "../../shared/lib/sourceTransferProgress";
+import { SourceTransferProgressCard, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 
 const SubscriptionPicker = lazy(() => import("../../features/settings/SubscriptionPicker"));
 const TvQrSyncModal = lazy(() => import("../../features/settings/TvQrSyncModal"));
@@ -30,6 +32,7 @@ export default function SourceOnboarding({
   const updateDescription = useId();
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const importProgress = useSourceTransferProgress("import", busy);
   const [error, setError] = useState("");
   const [errorNetwork, setErrorNetwork] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
@@ -220,6 +223,7 @@ export default function SourceOnboarding({
             {subscription ? (
               <>
                 {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
+                {busy && <SourceTransferProgressCard kind="import" progress={importProgress} />}
                 <Suspense fallback={null}>
                   <SubscriptionPicker
                     preview={subscription}
@@ -266,12 +270,18 @@ export default function SourceOnboarding({
                     )}
                   </div>
                 )}
+                {busy && <SourceTransferProgressCard kind="import" progress={importProgress} />}
                 <Button
                   disabled={busy || !draft.trim()}
                   onClick={() => void doImport()}
                   className="w-full min-h-11 rounded-(--r-ctl) brand-grad text-[14px] font-semibold text-on-primary pressable disabled:opacity-50"
                 >
-                  {busy ? tr("common.importing") : tr("common.import")}
+                  {busy ? (
+                    <span className="inline-flex items-center justify-center gap-2">
+                      <SourceTransferSpinner size="sm" tone="on-primary" />
+                      <span>{tr("common.importing")}</span>
+                    </span>
+                  ) : tr("common.import")}
                 </Button>
               </>
             )}

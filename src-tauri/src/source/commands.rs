@@ -1,11 +1,12 @@
 //! Tauri commands and active-source dispatch helpers.
 
 use super::manifest::{
-    decode_package_input, decode_share_bundle_entry, encode_share_bundle_chunks, encode_share_code,
-    validate_package, DecodedShareBundle, ShareBundleIndex, SourcePackage,
+    decode_package_input, decode_share_bundle_entry, encode_share_bundle_chunks_with_progress,
+    encode_share_code, validate_package, DecodedShareBundle, ShareBundleIndex, SourcePackage,
     MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_BUNDLE_SOURCES, SHARE_BUNDLE_PREFIX, SHARE_CODE_PREFIX,
 };
 use super::runtime::{host_http_request, invoke_source, invoke_source_for_check};
+use super::share_link::emit_transfer_progress;
 use super::store::{InstalledSourceSummary, SourceStateSnapshot};
 use super::subscription::{
     build_maccms_package, parse_subscription, probe_maccms_channels, probe_maccms_site,
@@ -99,7 +100,10 @@ fn expand_import_urls(trimmed: &str) -> Option<Vec<String>> {
     None
 }
 
-async fn resolve_raw_input(input: &str) -> Result<String, String> {
+async fn resolve_raw_input_with_progress(
+    input: &str,
+    app: Option<&tauri::AppHandle>,
+) -> Result<String, String> {
     let trimmed = input.trim();
     if let Some(inner) = parse_deep_link_target(trimmed) {
         if !inner.starts_with("http://")
@@ -110,6 +114,9 @@ async fn resolve_raw_input(input: &str) -> Result<String, String> {
         }
     }
     if let Some(urls) = expand_import_urls(trimmed) {
+        if let Some(handle) = app {
+            emit_transfer_progress(handle, "import", "fetching", 0, 1, None);
+        }
         let mut last_err = crate::i18n_err::key("error.sourceFetchRemoteFailed");
         for url in urls {
             match host_http_request(
@@ -153,6 +160,10 @@ async fn resolve_raw_input(input: &str) -> Result<String, String> {
         return Err(last_err);
     }
     Ok(trimmed.to_string())
+}
+
+async fn resolve_raw_input(input: &str) -> Result<String, String> {
+    resolve_raw_input_with_progress(input, None).await
 }
 
 pub(crate) async fn import_source_raw(
@@ -229,8 +240,10 @@ pub struct SubscriptionImportOutcome {
 }
 
 async fn import_bundle_packages(
+    app: &tauri::AppHandle,
     pkgs: Vec<SourcePackage>,
     activate_first: bool,
+    base_pct: u8,
 ) -> Result<SourceResolveResult, String> {
     let mut unique = Vec::with_capacity(pkgs.len());
     let mut seen = HashSet::with_capacity(pkgs.len());
@@ -241,12 +254,14 @@ async fn import_bundle_packages(
         }
     }
     if unique.len() == 1 {
+        emit_transfer_progress(app, "import", "installing", 1, 1, None);
         let pkg = Arc::new(unique.into_iter().next().expect("checked non-empty"));
         validate_package(&pkg)?;
         let store = store_arc();
         let sig_info = verify_package(&pkg, store.allow_untrusted())?;
         invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
         let summary = store.install(pkg, sig_info, activate_first)?;
+        emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
         if activate_first {
             let _ = store.activate(Some(summary.id.clone()));
             sync_active_source_side_effects();
@@ -260,6 +275,8 @@ async fn import_bundle_packages(
         });
     }
 
+    let total = unique.len();
+    emit_transfer_progress(app, "import", "installing", 0, total, Some(base_pct));
     let store = store_arc();
     let allow_untrusted = store.allow_untrusted();
     let sem = Arc::new(Semaphore::new(4));
@@ -294,10 +311,19 @@ async fn import_bundle_packages(
         });
     }
 
-    let mut outcomes = Vec::new();
+    let mut outcomes = Vec::with_capacity(total);
+    let mut done = 0usize;
+    let mut last_emit = Instant::now();
+    let span = 95u8.saturating_sub(base_pct) as usize;
     while let Some(res) = join_set.join_next().await {
         if let Ok(entry) = res {
             outcomes.push(entry);
+        }
+        done += 1;
+        if done == total || total <= 25 || last_emit.elapsed() >= std::time::Duration::from_millis(50) {
+            let pct = base_pct + ((done * span) / total.max(1)) as u8;
+            emit_transfer_progress(app, "import", "installing", done, total, Some(pct));
+            last_emit = Instant::now();
         }
     }
     outcomes.sort_by_key(|(idx, _)| *idx);
@@ -328,6 +354,7 @@ async fn import_bundle_packages(
     if !imported.is_empty() {
         sync_active_source_side_effects();
     }
+    emit_transfer_progress(app, "import", "installing", total, total, Some(100));
     let active_source_id = store.snapshot().active_source_id;
     Ok(SourceResolveResult::BundleImported {
         imported,
@@ -337,10 +364,12 @@ async fn import_bundle_packages(
 }
 
 async fn resolve_share_bundle_index(
+    app: &tauri::AppHandle,
     index: ShareBundleIndex,
     activate: bool,
 ) -> Result<SourceResolveResult, String> {
     let total_parts = index.parts.len();
+    emit_transfer_progress(app, "import", "fetchingParts", 0, total_parts, Some(5));
     let sem = Arc::new(Semaphore::new(3));
     let mut join_set = JoinSet::new();
     for (idx, url) in index.parts.into_iter().enumerate() {
@@ -362,9 +391,15 @@ async fn resolve_share_bundle_index(
     }
 
     let mut fetched: Vec<(usize, Vec<SourcePackage>)> = Vec::with_capacity(total_parts);
+    let mut done_parts = 0usize;
     while let Some(res) = join_set.join_next().await {
         match res {
-            Ok(Ok(part)) => fetched.push(part),
+            Ok(Ok(part)) => {
+                fetched.push(part);
+                done_parts += 1;
+                let pct = 5 + ((done_parts * 30) / total_parts.max(1)) as u8;
+                emit_transfer_progress(app, "import", "fetchingParts", done_parts, total_parts, Some(pct));
+            }
             Ok(Err(err)) => {
                 join_set.abort_all();
                 return Err(err);
@@ -390,7 +425,7 @@ async fn resolve_share_bundle_index(
     if all_pkgs.is_empty() {
         return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
     }
-    import_bundle_packages(all_pkgs, activate).await
+    import_bundle_packages(app, all_pkgs, activate, 35).await
 }
 
 #[tauri::command]
@@ -399,9 +434,11 @@ pub async fn source_import(input: String, activate: Option<bool>) -> Result<Inst
 }
 
 async fn resolve_import_raw(
+    app: &tauri::AppHandle,
     raw: &str,
     activate: bool,
 ) -> Result<SourceResolveResult, String> {
+    emit_transfer_progress(app, "import", "parsing", 0, 0, None);
     let installed_ids: HashSet<String> = store_arc()
         .snapshot()
         .sources
@@ -414,17 +451,19 @@ async fn resolve_import_raw(
     if let Some(bundle) = decode_share_bundle_entry(raw)? {
         return match bundle {
             DecodedShareBundle::Sources(bundle_pkgs) => {
-                import_bundle_packages(bundle_pkgs, activate).await
+                import_bundle_packages(app, bundle_pkgs, activate, 5).await
             }
-            DecodedShareBundle::Index(index) => resolve_share_bundle_index(index, activate).await,
+            DecodedShareBundle::Index(index) => resolve_share_bundle_index(app, index, activate).await,
         };
     }
+    emit_transfer_progress(app, "import", "installing", 1, 1, None);
     let pkg = Arc::new(decode_package_input(raw)?);
     validate_package(&pkg)?;
     let store = store_arc();
     let sig_info = verify_package(&pkg, store.allow_untrusted())?;
     invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
     let summary = store.install(pkg, sig_info, activate)?;
+    emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
     if activate {
         let _ = store.activate(Some(summary.id.clone()));
         sync_active_source_side_effects();
@@ -438,11 +477,12 @@ async fn resolve_import_raw(
 
 #[tauri::command]
 pub async fn source_resolve_import(
+    app: tauri::AppHandle,
     input: String,
     activate: Option<bool>,
 ) -> Result<SourceResolveResult, String> {
-    let raw = resolve_raw_input(&input).await?;
-    resolve_import_raw(&raw, activate.unwrap_or(false)).await
+    let raw = resolve_raw_input_with_progress(&input, Some(&app)).await?;
+    resolve_import_raw(&app, &raw, activate.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -451,8 +491,9 @@ pub async fn source_resolve_file_import(
     id: String,
     activate: Option<bool>,
 ) -> Result<SourceResolveResult, String> {
+    emit_transfer_progress(&app, "import", "parsing", 0, 0, None);
     let raw = super::file_import::read_payload_for_import(&app, &id).await?;
-    resolve_import_raw(&raw, activate.unwrap_or(false)).await
+    resolve_import_raw(&app, &raw, activate.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -491,6 +532,7 @@ pub async fn source_probe_subscription(
 
 #[tauri::command]
 pub async fn source_import_subscription(
+    app: tauri::AppHandle,
     items: Vec<SubscriptionSiteInput>,
     activate_first: Option<bool>,
 ) -> Result<SubscriptionImportOutcome, String> {
@@ -504,6 +546,8 @@ pub async fn source_import_subscription(
         ));
     }
 
+    let total = items.len();
+    emit_transfer_progress(&app, "import", "parsing", 0, total, Some(2));
     // Probe each selected site's MacCMS categories concurrently (bounded) so category shelves
     // appear immediately; timeouts fall back cleanly to `catalog: None`.
     let sem = Arc::new(Semaphore::new(4));
@@ -523,11 +567,15 @@ pub async fn source_import_subscription(
         });
     }
 
-    let mut probed = Vec::new();
+    let mut probed = Vec::with_capacity(total);
+    let mut probed_done = 0usize;
     while let Some(res) = join_set.join_next().await {
         if let Ok(entry) = res {
             probed.push(entry);
         }
+        probed_done += 1;
+        let pct = 2 + ((probed_done * 43) / total.max(1)) as u8;
+        emit_transfer_progress(&app, "import", "parsing", probed_done, total, Some(pct));
     }
     probed.sort_by_key(|(idx, _, _)| *idx);
 
@@ -538,7 +586,9 @@ pub async fn source_import_subscription(
     let should_activate_first = activate_first.unwrap_or(true);
     let mut activated_id: Option<String> = None;
 
-    for (_, site, catalog) in probed {
+    for (pos, (_, site, catalog)) in probed.into_iter().enumerate() {
+        let pct = 45 + ((pos * 55) / total.max(1)) as u8;
+        emit_transfer_progress(&app, "import", "installing", pos, total, Some(pct));
         let pkg = match build_maccms_package(&site, catalog) {
             Ok(p) => Arc::new(p),
             Err(error) => {
@@ -589,6 +639,7 @@ pub async fn source_import_subscription(
         }
     }
 
+    emit_transfer_progress(&app, "import", "installing", total, total, Some(100));
     if imported.is_empty() {
         let first_err = failed
             .first()
@@ -658,7 +709,10 @@ pub async fn source_set_allow_untrusted(allow: bool) -> Result<SourceStateSnapsh
 }
 
 #[tauri::command]
-pub async fn source_create_share_link(ids: Vec<String>) -> Result<String, String> {
+pub async fn source_create_share_link(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<String, String> {
     let mut unique_ids = Vec::with_capacity(ids.len());
     let mut seen = HashSet::with_capacity(ids.len());
     for id in ids {
@@ -685,20 +739,27 @@ pub async fn source_create_share_link(ids: Vec<String>) -> Result<String, String
         pkgs.push(pkg);
     }
     if pkgs.len() == 1 {
+        emit_transfer_progress(&app, "export", "packing", 0, 1, None);
         let pkg = Arc::clone(&pkgs[0]);
         let payload = tokio::task::spawn_blocking(move || encode_share_code(&pkg))
             .await
             .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))??;
-        return super::share_link::upload_share_link(&payload).await;
+        emit_transfer_progress(&app, "export", "uploading", 1, 1, None);
+        let url = super::share_link::upload_share_link(&payload).await?;
+        emit_transfer_progress(&app, "export", "uploading", 1, 1, Some(100));
+        return Ok(url);
     }
     let total_sources = pkgs.len();
+    let pack_app = app.clone();
     let chunks = tokio::task::spawn_blocking(move || {
         let refs: Vec<&SourcePackage> = pkgs.iter().map(Arc::as_ref).collect();
-        encode_share_bundle_chunks(&refs)
+        encode_share_bundle_chunks_with_progress(&refs, |current, total, pct| {
+            emit_transfer_progress(&pack_app, "export", "packing", current, total, Some(pct));
+        })
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceCompressFailed", e))??;
-    super::share_link::upload_share_chunks(&chunks, total_sources).await
+    super::share_link::upload_share_chunks(&app, &chunks, total_sources).await
 }
 
 #[tauri::command]
