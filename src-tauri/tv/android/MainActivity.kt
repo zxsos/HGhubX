@@ -1,6 +1,8 @@
 package com.hghubx.tv
 
+import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -54,7 +56,20 @@ class MainActivity : TauriActivity() {
     } catch (_: Throwable) {}
   }
 
-  private fun cachedUpdateFile(): File = File(cacheDir, "updates/hghubx-tv-update.apk")
+  private fun cachedUpdateFile(): File? {
+    val canonicalDir = File(cacheDir.canonicalFile, "updates").canonicalFile
+    if (!canonicalDir.isDirectory) return null
+    val candidates = canonicalDir.listFiles { entry ->
+      entry.isFile &&
+        entry.name.startsWith("hghubx-tv-update") &&
+        entry.name.endsWith(".apk")
+    } ?: return null
+    return candidates
+      .map { it.canonicalFile }
+      .filter { it.parentFile == canonicalDir && it.isFile }
+      .sortedByDescending { it.lastModified() }
+      .firstOrNull()
+  }
 
   private fun canRequestInstall(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
@@ -63,14 +78,21 @@ class MainActivity : TauriActivity() {
     val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
     val intent = Intent(Intent.ACTION_VIEW).apply {
       setDataAndType(uri, "application/vnd.android.package-archive")
+      clipData = ClipData.newRawUri(apk.name, uri)
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
+    try {
+      for (info in packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)) {
+        val pkg = info.activityInfo?.packageName ?: continue
+        grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    } catch (_: Throwable) {}
     startActivity(intent)
     return "launched"
   }
 
   private fun installOnUiThread(): String {
-    val apk = cachedUpdateFile()
+    val apk = cachedUpdateFile() ?: return "missing"
     if (!apk.isFile || apk.length() <= 4L) return "missing"
     if (!canRequestInstall()) {
       pendingUpdateInstall = true
@@ -99,7 +121,7 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun hasCachedUpdate(): Boolean {
-      val apk = cachedUpdateFile()
+      val apk = cachedUpdateFile() ?: return false
       return apk.isFile && apk.length() > 4L
     }
 
@@ -203,7 +225,7 @@ class MainActivity : TauriActivity() {
       pendingUpdateInstall = false
       if (canRequestInstall()) {
         val apk = cachedUpdateFile()
-        if (apk.isFile && apk.length() > 4L) {
+        if (apk != null && apk.isFile && apk.length() > 4L) {
           try {
             launchPackageInstaller(apk)
           } catch (_: Exception) {}

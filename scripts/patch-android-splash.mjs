@@ -127,6 +127,24 @@ for (const directory of directories) {
 for (const [path, xml] of pending) writeFileSync(path, xml);
 console.log(`[splash] Android ${themeCount} 个主题背景已对齐 → ${BRAND}（更新 ${pending.size} 个文件）`);
 
+// Translucent modal dialog theme for SourceBrowserFetchActivity so HGhubX remains softly dimmed
+// behind the compact verification card instead of flashing an opaque launch-color full screen.
+const verifyThemePath = join(valuesDir, "browser_verify_theme.xml");
+const verifyThemeXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.hghubx.BrowserVerify" parent="Theme.hghubx">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation</item>
+    </style>
+</resources>
+`;
+if (!existsSync(verifyThemePath) || readFileSync(verifyThemePath, "utf8") !== verifyThemeXml) {
+  writeFileSync(verifyThemePath, verifyThemeXml);
+}
+
 const appActivityPath = join(root, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", "hghubx", "app", "MainActivity.kt");
 const standardAndroid = existsSync(appActivityPath);
 
@@ -341,15 +359,25 @@ if (existsSync(manifestPath)) {
       '    android:exported="false"',
       '    android:process=":source_browser_fetch"',
       '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-      '    android:theme="@style/Theme.hghubx" />',
+      '    android:theme="@style/Theme.hghubx.BrowserVerify" />',
     ];
-    const legacyFetchActivity = [
-      '<activity',
-      '    android:name=".SourceBrowserFetchActivity"',
-      '    android:exported="false"',
-      '    android:process=":source_browser"',
-      '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-      '    android:theme="@style/Theme.hghubx" />',
+    const legacyFetchActivities = [
+      [
+        '<activity',
+        '    android:name=".SourceBrowserFetchActivity"',
+        '    android:exported="false"',
+        '    android:process=":source_browser"',
+        '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
+        '    android:theme="@style/Theme.hghubx" />',
+      ],
+      [
+        '<activity',
+        '    android:name=".SourceBrowserFetchActivity"',
+        '    android:exported="false"',
+        '    android:process=":source_browser_fetch"',
+        '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
+        '    android:theme="@style/Theme.hghubx" />',
+      ],
     ];
     const existingFetchActivity = matches(
       updatedManifest,
@@ -362,7 +390,9 @@ if (existsSync(manifestPath)) {
       updatedManifest = updatedManifest.slice(0, at) + "    " +
         sourceBrowserFetchActivity.join("\n        ") + "\n    " + updatedManifest.slice(at);
     } else if (existingFetchActivity.length === 1 &&
-        existingFetchActivity[0][0].replace(/\s+/g, " ") === legacyFetchActivity.join(" ").replace(/\s+/g, " ")) {
+        legacyFetchActivities.some((legacy) =>
+          existingFetchActivity[0][0].replace(/\s+/g, " ") === legacy.join(" ").replace(/\s+/g, " ")
+        )) {
       const at = existingFetchActivity[0].index;
       updatedManifest = updatedManifest.slice(0, at) +
         sourceBrowserFetchActivity.join("\n        ") +
@@ -849,12 +879,27 @@ class MainActivity : TauriActivity() {
     return null
   }
 
+  private fun cachedUpdateFile(): File? {
+    val canonicalDir = File(cacheDir.canonicalFile, "updates").canonicalFile
+    if (!canonicalDir.isDirectory) return null
+    val candidates = canonicalDir.listFiles { entry ->
+      entry.isFile &&
+        entry.name.startsWith("hghubx-android-update") &&
+        entry.name.endsWith(".apk")
+    } ?: return null
+    return candidates
+      .map { it.canonicalFile }
+      .filter { it.parentFile == canonicalDir && it.isFile }
+      .sortedByDescending { it.lastModified() }
+      .firstOrNull()
+  }
+
   // Only a system installation UI receives a read grant for the private cached APK.
   @Suppress("DEPRECATION")
   private fun installUpdateOnUiThread(allowPermissionRequest: Boolean, deadline: Long): String {
     if (isFinishing || isDestroyed || SystemClock.elapsedRealtime() >= deadline) return "failed"
     return try {
-      val file = File(cacheDir.canonicalFile, "updates/hghubx-android-update.apk")
+      val file = cachedUpdateFile() ?: return "missing"
       updatePackageStatus(file)?.let { return it }
       if (SystemClock.elapsedRealtime() >= deadline) return "failed"
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
@@ -868,12 +913,15 @@ class MainActivity : TauriActivity() {
       val uri = FileProvider.getUriForFile(this, "$packageName.hghubx_updates", file)
       val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/vnd.android.package-archive")
-        clipData = ClipData.newRawUri("HGhubX", uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = ClipData.newRawUri(file.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       val systemInstaller = packageManager.queryIntentActivities(
         intent, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
       ).firstOrNull { it.activityInfo?.exported == true }?.activityInfo ?: return "failed"
+      try {
+        grantUriPermission(systemInstaller.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      } catch (_: SecurityException) {}
       intent.setClassName(systemInstaller.packageName, systemInstaller.name)
       startActivity(intent)
       "launched"
@@ -1701,6 +1749,7 @@ class MainActivity : TauriActivity() {
     "10d1a148c3c4723548ba40573d065030786b97411f37f34e1967a61fa310c24d",
     "3366bb51ecb75cac5d8bf29708efd7a3fe8993caba694d966ed6c2aefed229e1",
     "5e400ef489248a82c39fe34a8e8f09ea5ba979672c323577edf3bd5434084257",
+    "fafdefdd0deab111d9ca7cb29fe66ca23d8fdf4f4a08852527cd9bc5cb7080f4",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

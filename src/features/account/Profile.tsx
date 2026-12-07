@@ -2054,7 +2054,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
               {postCards.map((p) => {
                 const reason = blockReason(p.tags);
-                return <MediaCard key={p.id} itemId={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks}
+                return <MediaCard key={p.id} itemId={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post"
                   subtitle={p.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(p.hot))}
                   selectionMode={selectionMode} selected={selectedSet.has(p.id)} onLongPressId={beginSelection}
                   onOpenId={handleOpenPostCard} />;

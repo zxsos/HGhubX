@@ -19,6 +19,7 @@ type AndroidBrowserFetchEvent = {
   cookies?: Record<string, string>;
   script?: string;
   visible?: boolean;
+  dark?: boolean;
 };
 
 type AndroidBrowserFetchClearEvent = {
@@ -89,6 +90,7 @@ function makeFailedResult(error: string): BrowserFetchBridgeResult {
     url: "",
     loadSeq: 0,
     userCancelled: false,
+    hiddenOnNav: false,
     cookies: {},
     error,
   };
@@ -106,6 +108,7 @@ function parseBridgeResult(resultJson: string): BrowserFetchBridgeResult {
       url: typeof raw.url === "string" ? raw.url : "",
       loadSeq: clampLoadSeq(raw.loadSeq),
       userCancelled: raw.userCancelled === true,
+      hiddenOnNav: raw.hiddenOnNav === true,
       cookies: sanitizeCookies(raw.cookies),
     };
     if (typeof raw.value === "string") {
@@ -222,6 +225,7 @@ export function installAndroidBrowserFetchBridge(): () => void {
           ...(payload.cookies != null ? { cookies: payload.cookies } : {}),
           ...(payload.script != null ? { script: payload.script } : {}),
           ...(payload.visible != null ? { visible: payload.visible } : {}),
+          ...(payload.dark != null ? { dark: payload.dark } : {}),
         };
         const started = bridge.browserFetch(JSON.stringify(forwarded));
         if (!started) {

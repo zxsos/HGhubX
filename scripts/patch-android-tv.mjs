@@ -170,6 +170,7 @@ const normalizedGenerated = normalize(generatedActivity);
 const previousTvActivityHashes = new Set([
   "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f",
   "f7098b66e46eb972a01fb90e98a47a7baddfa8cc97a6a7b3eed7e7dddce046d9",
+  "1dc03829c77419a30b34021c10423a1081269205864beaa6efcffaed315f440b",
 ]);
 if (![templateActivity, tvActivity].some((expected) => normalize(expected) === normalizedGenerated) &&
     !previousTvActivityHashes.has(createHash("sha256").update(normalizedGenerated).digest("hex"))) {

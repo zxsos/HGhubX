@@ -969,6 +969,9 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
     let result = invoke_source_for_check(store, pkg, method, input).await.and_then(|val| {
         let items = val.get("items").and_then(Value::as_array)
             .ok_or_else(|| crate::i18n_err::key("error.sourceMissingItemsList"))?;
+        if method != "search" && items.is_empty() {
+            return Err(crate::i18n_err::key("error.sourceEmptyItemsList"));
+        }
         let sample_title = items.first()
             .and_then(|v| v.get("title").or_else(|| v.get("name")))
             .and_then(Value::as_str)

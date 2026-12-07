@@ -283,7 +283,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 ) : (
                   <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
                     {visible.map((post, idx) => (
-                      <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                      <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
                         fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
                         subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} /></div>
                     ))}
@@ -324,7 +324,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
             ) : (
               <FilteredContent items={defaultPostPreview.posts} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
                 {visible.map((post, idx) => (
-                  <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks}
+                  <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
                     fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
                     subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} /></div>
                 ))}

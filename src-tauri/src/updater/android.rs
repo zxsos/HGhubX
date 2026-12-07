@@ -2,8 +2,10 @@
 //! supplies the tag it showed the user, never download or integrity metadata.
 
 use super::{
-    is_newer, parse_sha256_digest, stable_version, standard_release_version, standard_version, stream_apk, ApkTransfer,
-    DownloadControl, MAX_APK_BYTES, REPO,
+    apk_cache_filename, download_candidates, get_official_with_doh, is_newer, parse_sha256_digest,
+    remove_stale_apks, stable_version,
+    standard_release_version, standard_version, stream_apk, ApkTransfer, DownloadControl,
+    MAX_APK_BYTES, REPO,
 };
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
@@ -11,7 +13,7 @@ use std::{path::PathBuf, sync::Mutex, time::Duration};
 use tauri::Manager;
 use url::Url;
 
-const APK_FILE: &str = "hghubx-android-update.apk";
+const APK_PREFIX: &str = "hghubx-android-update";
 const APK_PART: &str = "hghubx-android-update.apk.part";
 const CATALOG_HOST: &str = "api.github.com";
 const RELEASE_HOST: &str = "github.com";
@@ -23,6 +25,7 @@ static SINGLE_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 static PUBLISH_LOCK: Mutex<()> = Mutex::new(());
 
 struct OfficialAsset {
+    version: String,
     url: Url,
     size: u64,
     sha256: String,
@@ -55,26 +58,11 @@ pub(super) fn asset_rank(name: &str) -> u8 {
     }
 }
 
-async fn get_once(target: &Url, timeout: Duration, accept: &str, public_dns: bool) -> Result<reqwest::Response, String> {
-    // The shared client resolves/pins each host and never follows redirects implicitly.
-    let (pinned, client) = crate::net::client_for_dns(target.as_str(), public_dns).await?;
-    client.get(pinned).timeout(timeout).header("Accept", accept).send().await
-        .map_err(|err| crate::net::err_text(&err))
-}
-
-async fn get_official(target: &Url, timeout: Duration, accept: &str) -> Result<reqwest::Response, String> {
-    match get_once(target, timeout, accept, false).await {
-        Err(error) if !crate::net::proxy_active(target) && crate::media_dns::eligible(target, &error) =>
-            get_once(target, timeout, accept, true).await,
-        result => result,
-    }
-}
-
 async fn latest_asset(expected_tag: &str) -> Result<OfficialAsset, String> {
     let arch = abi().ok_or_else(|| crate::i18n_err::key("error.updateArchUnsupported"))?;
     let metadata_url = Url::parse(&format!("https://{CATALOG_HOST}/repos/{REPO}/releases/latest"))
         .expect("official release API URL");
-    let response = get_official(&metadata_url, Duration::from_secs(12), "application/vnd.github+json").await?;
+    let response = get_official_with_doh(&metadata_url, Duration::from_secs(12), "application/vnd.github+json").await?;
     let release: Value = if super::is_github_rate_limited(response.status()) {
         super::fallback::fetch_standard_release_for_download(|version| {
             vec![format!("HGhubX_{version}_{arch}.apk")]
@@ -111,31 +99,7 @@ async fn latest_asset(expected_tag: &str) -> Result<OfficialAsset, String> {
     let sha256 = asset.get("digest").and_then(Value::as_str).and_then(parse_sha256_digest)
         .ok_or_else(|| crate::i18n_err::key("error.updateInvalidDigest"))?;
     let url = Url::parse(&canonical).map_err(|_| crate::i18n_err::key("error.updateInvalidAssetUrl"))?;
-    Ok(OfficialAsset { url, size, sha256 })
-}
-
-async fn fetch_apk(url: Url) -> Result<reqwest::Response, String> {
-    let mut target = url;
-    for hop in 0..=5 {
-        let response = get_official(&target, Duration::from_secs(300), "application/octet-stream").await?;
-        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Ok(response);
-        }
-        if hop == 5 {
-            return Err(crate::i18n_err::key("error.downloadRedirectLimit"));
-        }
-        let location = response.headers().get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| crate::i18n_err::key("error.downloadRedirectMissingLocation"))?;
-        let next = crate::network_policy::redirect_target(&target, location)?;
-        if next.scheme() != "https" || next.port().is_some() || next.fragment().is_some()
-            || !matches!(next.host_str(), Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
-        {
-            return Err(crate::i18n_err::key("error.downloadOfficialRedirectOnly"));
-        }
-        target = next;
-    }
-    unreachable!("redirect loop returns after the final hop")
+    Ok(OfficialAsset { version: version.to_string(), url, size, sha256 })
 }
 
 pub(super) fn cancel() {
@@ -171,7 +135,6 @@ pub(super) async fn download(
             result.map_err(|_| crate::i18n_err::key("error.downloadConnectTimeout"))??
         }
     };
-    let transfer = ApkTransfer { expected_size: Some(asset.size), expected_sha256: Some(&asset.sha256), ..pending };
     let cache = app.path().app_cache_dir()
         .map_err(|_| crate::i18n_err::key("error.updateCacheDirUnavailable"))?;
     let dir = cache.join("updates");
@@ -183,15 +146,61 @@ pub(super) async fn download(
             .map_err(|_| crate::i18n_err::key("error.updateCacheDirUnavailable"))?;
     }
     let part = PartialApk(dir.join(APK_PART));
-    let response = transfer.connect(fetch_apk(asset.url)).await?;
-    let (bytes, sha256) = stream_apk(&transfer, response, &part.0, "error.updateWriteStorageFailed").await?;
-    {
-        let _guard = PUBLISH_LOCK.lock()
-            .map_err(|_| crate::i18n_err::key("error.updateCacheUnavailable"))?;
+    let candidates = download_candidates(&asset.url);
+    let total_attempts = candidates.len();
+    let mut failures = Vec::with_capacity(total_attempts);
+
+    for (idx, candidate) in candidates.iter().enumerate() {
         DOWNLOAD.ensure_active(seq)?;
-        std::fs::rename(&part.0, dir.join(APK_FILE))
-            .map_err(|_| crate::i18n_err::key("error.updatePreparePackageFailed"))?;
+        let _ = std::fs::remove_file(&part.0);
+        let source_label = candidate.label();
+        let transfer = ApkTransfer {
+            control: &DOWNLOAD,
+            seq,
+            source: source_label,
+            attempt: idx + 1,
+            total_attempts,
+            expected_size: Some(asset.size),
+            expected_sha256: Some(&asset.sha256),
+            on_progress: &on_progress,
+        };
+        let result = async {
+            let response = transfer
+                .connect(candidate.send(Duration::from_secs(300)))
+                .await?;
+            stream_apk(&transfer, response, &part.0, "error.updateWriteStorageFailed").await
+        }
+        .await;
+        match result {
+            Ok((bytes, sha256)) => {
+                let final_name = apk_cache_filename(APK_PREFIX, &asset.version, &sha256);
+                {
+                    let _guard = PUBLISH_LOCK.lock()
+                        .map_err(|_| crate::i18n_err::key("error.updateCacheUnavailable"))?;
+                    DOWNLOAD.ensure_active(seq)?;
+                    remove_stale_apks(&dir);
+                    std::fs::rename(&part.0, dir.join(&final_name))
+                        .map_err(|_| crate::i18n_err::key("error.updatePreparePackageFailed"))?;
+                }
+                transfer.progress("ready", bytes, Some(bytes), Some(100));
+                return Ok(json!({"ok": true, "size": bytes, "sha256": sha256, "source": source_label}));
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&part.0);
+                if DOWNLOAD.ensure_active(seq).is_err() || err == "tv.downloadCanceled" {
+                    return Err(crate::i18n_err::key("tv.downloadCanceled"));
+                }
+                failures.push(crate::i18n_err::fmt2(
+                    "error.remoteSourceAttempt",
+                    source_label,
+                    &err,
+                ));
+            }
+        }
     }
-    transfer.progress("ready", bytes, Some(bytes), Some(100));
-    Ok(json!({"ok": true, "size": bytes, "sha256": sha256, "source": RELEASE_HOST}))
+
+    Err(crate::i18n_err::fmt1(
+        "error.updateDownloadFailed",
+        crate::i18n_err::join(&failures),
+    ))
 }

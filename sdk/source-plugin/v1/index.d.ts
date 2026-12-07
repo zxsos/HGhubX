@@ -7,6 +7,8 @@ export type HlsUnwrapEncoding = "flag-zlib" | "raw" | "zlib";
 
 export type SourceNetworkMode = "http" | "browser";
 
+export type SourceCoverAspect = "portrait" | "landscape" | "square" | "auto";
+
 export interface HlsUnwrapConfig {
   /** 从 PNG 响应的自定义辅助 chunk 提取 HLS 播放列表或分片字节。 */
   kind: "png-chunk";
@@ -41,6 +43,8 @@ export interface SourceManifest {
     imageDecrypt?: { algorithm: "aes-128-cbc"; key: string; iv: string };
     /** 可选；仅在 HLS 播放列表或分片封装在 PNG 辅助 chunk 时声明。 */
     hlsUnwrap?: HlsUnwrapConfig;
+    /** 可选封面比例提示：默认 "auto"（客户端按实际加载封面自动识别并缓存）；也可显式声明 "portrait"（3:4）、"landscape"（16:9）或 "square"（1:1）。 */
+    coverAspect?: SourceCoverAspect;
   };
   /** List sort options for the channel sort menu (see `catalogSortDefaultKey`). */
   catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[]; sorts?: CatalogSort[] };

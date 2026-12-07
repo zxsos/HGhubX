@@ -2,7 +2,14 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, us
 import { coverCandidates } from "../shared/api/api";
 import { tr, useLocale } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
-import { cssBackgroundUrl, getCachedWideCover, recordCoverDimensions } from "../shared/ui/coverFit";
+import {
+  cssBackgroundUrl,
+  getActiveCoverAspectEpoch,
+  getCachedCoverRatio,
+  recordCoverDimensions,
+  shouldContainCoverForAspect,
+  useCoverAspect,
+} from "../shared/ui/coverFit";
 import { contentKey, type TvContent } from "./model";
 import { focusElement, focusables, registerModalElement, useRemoteScope } from "./remote";
 
@@ -48,17 +55,20 @@ function observeLazyCover(element: Element, onEnter: () => void): () => void {
 function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
   urls: string[]; alt: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive: boolean;
 }) {
+  const frameAspect = useCoverAspect();
   const needsManualLazy = loading === "lazy" && !SUPPORTS_NATIVE_LAZY && typeof IntersectionObserver === "function";
   const [entered, setEntered] = useState(!needsManualLazy);
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState(false);
   const [loadedUrl, setLoadedUrl] = useState("");
-  const [wideByUrl, setWideByUrl] = useState<Record<string, boolean>>({});
+  const [ratioByUrl, setRatioByUrl] = useState<Record<string, number>>({});
+  const sourceEpochRef = useRef(getActiveCoverAspectEpoch());
   const imgRef = useRef<HTMLImageElement>(null);
   const placeholderRef = useRef<HTMLSpanElement>(null);
   const url = urls[index] ?? "";
   const loaded = Boolean(url) && loadedUrl === url;
-  const isWide = adaptive && !failed && Boolean(url) && (wideByUrl[url] ?? getCachedWideCover(url) ?? false);
+  const coverRatio = !failed && Boolean(url) ? (ratioByUrl[url] ?? getCachedCoverRatio(url)) : undefined;
+  const useContain = adaptive && coverRatio !== undefined && shouldContainCoverForAspect(coverRatio, frameAspect);
 
   useEffect(() => {
     if (entered || !needsManualLazy) return;
@@ -70,8 +80,13 @@ function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
   const syncLoaded = (img: HTMLImageElement) => {
     if (!url) return;
     if (adaptive && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      const wide = recordCoverDimensions(url, img.naturalWidth, img.naturalHeight);
-      setWideByUrl((prev) => (prev[url] === wide ? prev : { ...prev, [url]: wide }));
+      recordCoverDimensions(url, img.naturalWidth, img.naturalHeight, {
+        vote: true,
+        role: "video",
+        sourceEpoch: sourceEpochRef.current,
+      });
+      const ratio = img.naturalWidth / img.naturalHeight;
+      setRatioByUrl((prev) => (prev[url] === ratio ? prev : { ...prev, [url]: ratio }));
     }
     setLoadedUrl(url);
   };
@@ -90,8 +105,8 @@ function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
     return <img src={url} alt={alt} loading={loading} decoding="async" onError={handleError} />;
   }
   return (
-    <span className="tv-cover-frame" data-cover-fit={isWide ? "contain" : "cover"}>
-      {isWide && loaded && (
+    <span className="tv-cover-frame" data-cover-fit={useContain ? "contain" : "cover"}>
+      {useContain && loaded && (
         <span className="tv-cover-backdrop" aria-hidden="true" style={{ backgroundImage: cssBackgroundUrl(url) }} />
       )}
       <img

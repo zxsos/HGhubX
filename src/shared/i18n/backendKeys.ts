@@ -329,6 +329,7 @@ export const BACKEND_I18N_KEYS = [
   N_("error.sourceCodeSizeExceeded"),
   N_("error.sourceCompressFailed"),
   N_("error.sourceEmptyCode"),
+  N_("error.sourceEmptyItemsList"),
   N_("error.sourceFetchRemoteFailed"),
   N_("error.sourceFieldCountExceeded"),
   N_("error.sourceFieldHttpsOnly"),
