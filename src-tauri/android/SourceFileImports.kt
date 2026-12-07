@@ -83,9 +83,11 @@ object SourceFileImports {
     }
   }
 
-  fun capture(context: Context, intent: Intent?, notify: () -> Unit) {
-    val uri = sourceUri(intent) ?: return
-    if (intent == null || intent.getBooleanExtra(HANDLED_EXTRA, false)) return
+  fun hasPending(): Boolean = synchronized(lock) { queue.isNotEmpty() }
+
+  fun capture(context: Context, intent: Intent?, notify: () -> Unit): Boolean {
+    val uri = sourceUri(intent) ?: return false
+    if (intent == null || intent.getBooleanExtra(HANDLED_EXTRA, false)) return false
     // Keep a persistable grant when the provider offers one; this protects the background read
     // across a slow cold start without requiring storage permissions. Providers that only grant a
     // one-shot URI permission simply continue with that temporary grant.
@@ -99,26 +101,33 @@ object SourceFileImports {
       // An Activity recreation reuses the same Intent; a file already waiting must not queue twice.
       if (pendingReads.contains(key) || queue.any { it.key == key }) {
         intent.putExtra(HANDLED_EXTRA, true)
-        return
+        return false
       }
       if (queue.size + pendingReads.size >= MAX_PENDING) {
         intent.putExtra(HANDLED_EXTRA, true)
-        return
+        return false
       }
       val id = UUID.randomUUID().toString()
       pendingReads.add(key)
       intent.putExtra(HANDLED_EXTRA, true)
       val appContext = context.applicationContext
       worker.execute {
-        pruneStaleFilesLockedSnapshot(appContext)
-        val name = displayName(appContext, uri)
-        val message = readAndStage(appContext, id, name, key, uri)
-        synchronized(lock) {
-          pendingReads.remove(key)
-          queue.addLast(message)
+        var message: Message? = null
+        try {
+          pruneStaleFilesLockedSnapshot(appContext)
+          val name = displayName(appContext, uri)
+          message = readAndStage(appContext, id, name, key, uri)
+        } catch (_: Throwable) {
+          message = Message(id, "source.json", "read_failed", false, key, null)
+        } finally {
+          synchronized(lock) {
+            pendingReads.remove(key)
+            message?.let { queue.addLast(it) }
+          }
+          notify()
         }
-        notify()
       }
+      return true
     }
   }
 
