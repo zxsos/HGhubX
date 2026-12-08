@@ -452,6 +452,16 @@ export const api = {
     call<InstalledSourceSummary>("source_import", { input, activate }),
   sourceResolveImport: (input: string, activate = false) =>
     call<SourceResolveResult>("source_resolve_import", { input, activate }),
+  sourcePreviewImport: (input: string) =>
+    call<SourceImportPreview>("source_preview_import", { input }),
+  sourceCommitPreview: (previewId: string, selectedIds?: string[] | null, activate = false) =>
+    call<SourceResolveResult>("source_commit_preview", {
+      previewId,
+      selectedIds: selectedIds ?? null,
+      activate,
+    }),
+  sourceDiscardPreview: (previewId: string) =>
+    call<void>("source_discard_preview", { previewId }),
   sourceResolveFileImport: (id: string, activate = false) =>
     call<SourceResolveResult>("source_resolve_file_import", { id, activate }),
   sourceImportSubscription: (items: SubscriptionSiteInput[], activateFirst = true) =>
@@ -964,6 +974,36 @@ export type BundleImportFailure = {
   name: string;
   error: string;
 };
+
+export type SourcePreviewInstallStatus = "new" | "upgrade" | "same" | "downgrade" | "conflict";
+
+export type SourcePreviewItem = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  origins: string[];
+  networkMode?: "http" | "browser";
+  capabilities: SourceCapabilities;
+  signature: { status: "trusted" | "self_signed" | "unsigned" | string; keyId: string; fingerprint: string };
+  codeBytes: number;
+  hasUpdateUrls: boolean;
+  installStatus: SourcePreviewInstallStatus;
+  installedVersion?: string | null;
+  installedActive: boolean;
+};
+
+export type SourceImportPreview =
+  | { kind: "single"; previewId: string; sourceHost?: string | null; item: SourcePreviewItem }
+  | {
+      kind: "bundle";
+      previewId: string;
+      sourceHost?: string | null;
+      items: SourcePreviewItem[];
+      invalid: { id: string; name: string; error: string }[];
+    }
+  | { kind: "subscription"; sourceHost?: string | null; preview: SubscriptionPreview };
 
 export type SourceResolveResult =
   | { kind: "imported"; summary: InstalledSourceSummary }

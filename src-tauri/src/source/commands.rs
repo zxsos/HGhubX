@@ -3,30 +3,138 @@
 use super::manifest::{
     decode_package_input, decode_share_bundle_entry,
     encode_share_bundle_chunks_from_raw_with_progress, encode_share_code_from_raw_json,
-    validate_package, DecodedShareBundle, ShareBundleIndex, SourcePackage,
-    MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_BUNDLE_SOURCES, SHARE_BUNDLE_PREFIX, SHARE_CODE_PREFIX,
+    semver_gt, validate_package, DecodedShareBundle, ShareBundleIndex, SourceCapabilities,
+    SourcePackage, MAX_IMPORT_PAYLOAD_BYTES, MAX_SHARE_BUNDLE_SOURCES, SHARE_BUNDLE_PREFIX,
+    SHARE_CODE_PREFIX,
 };
 use super::runtime::{
     host_http_request, invoke_source, invoke_source_for_check, invoke_source_init_ephemeral,
 };
 use super::share_link::emit_transfer_progress;
-use super::store::{InstalledSourceSummary, SourceStateSnapshot};
+use super::store::{CatalogSourceRecord, InstalledSourceSummary, SourceStateSnapshot};
 use super::subscription::{
     build_maccms_package, parse_subscription, probe_maccms_channels, probe_maccms_site,
     SubscriptionPreview, SubscriptionProbeResult, SubscriptionSiteInput, MAX_SUBSCRIPTION_ITEMS,
 };
-use super::verify::verify_package;
+use super::verify::{verify_package, SignatureInfo};
 use super::store_arc;
 use once_cell::sync::Lazy;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 static PENDING_DEEP_LINK: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+
+const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_STAGED_PREVIEWS: usize = 4;
+const MAX_STAGED_TOTAL_BYTES: usize = 24 * 1024 * 1024;
+
+struct StagedPreviewEntry {
+    created_at: Instant,
+    approx_bytes: usize,
+    packages: Vec<Arc<SourcePackage>>,
+}
+
+static STAGED_PREVIEWS: Lazy<Mutex<HashMap<String, StagedPreviewEntry>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static NEXT_PREVIEW_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn generate_preview_id() -> String {
+    let seq = NEXT_PREVIEW_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut buf = [0u8; 12];
+    let rng = SystemRandom::new();
+    let _ = rng.fill(&mut buf);
+    let mut out = String::with_capacity(32);
+    use std::fmt::Write as _;
+    let _ = write!(&mut out, "p{seq:x}_");
+    for b in buf {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn approx_package_bytes(pkg: &SourcePackage) -> usize {
+    pkg.code
+        .len()
+        .saturating_add(pkg.manifest.id.len())
+        .saturating_add(pkg.manifest.name.len())
+        .saturating_add(pkg.manifest.description.len())
+        .saturating_add(pkg.manifest.author.len())
+        .saturating_add(
+            pkg.manifest
+                .network
+                .origins
+                .iter()
+                .map(String::len)
+                .sum::<usize>(),
+        )
+        .saturating_add(512)
+}
+
+fn stage_preview_packages(packages: Vec<Arc<SourcePackage>>) -> String {
+    let approx_bytes: usize = packages
+        .iter()
+        .map(|p| approx_package_bytes(p))
+        .fold(0usize, usize::saturating_add);
+    let id = generate_preview_id();
+    let now = Instant::now();
+    let mut guard = STAGED_PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, entry| now.saturating_duration_since(entry.created_at) < PREVIEW_TTL);
+    loop {
+        let total: usize = guard
+            .values()
+            .map(|e| e.approx_bytes)
+            .fold(0usize, usize::saturating_add);
+        let over_count = guard.len() >= MAX_STAGED_PREVIEWS;
+        let over_mem =
+            !guard.is_empty() && total.saturating_add(approx_bytes) > MAX_STAGED_TOTAL_BYTES;
+        if !over_count && !over_mem {
+            break;
+        }
+        let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, e)| e.created_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        guard.remove(&oldest_key);
+    }
+    guard.insert(
+        id.clone(),
+        StagedPreviewEntry {
+            created_at: now,
+            approx_bytes,
+            packages,
+        },
+    );
+    id
+}
+
+fn get_staged_preview_packages(preview_id: &str) -> Option<Vec<Arc<SourcePackage>>> {
+    let now = Instant::now();
+    let mut guard = STAGED_PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, entry| now.saturating_duration_since(entry.created_at) < PREVIEW_TTL);
+    guard.get(preview_id).map(|e| e.packages.clone())
+}
+
+fn remove_staged_preview(preview_id: &str) {
+    let mut guard = STAGED_PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.remove(preview_id);
+}
+
+fn extract_source_host(input: &str) -> Option<String> {
+    let urls = expand_import_urls(input.trim())?;
+    let first = urls.first()?;
+    let parsed = url::Url::parse(first).ok()?;
+    parsed.host_str().map(str::to_ascii_lowercase)
+}
 
 #[cfg(not(target_os = "android"))]
 pub(crate) fn set_pending_deep_link(url: String) {
@@ -253,9 +361,106 @@ pub struct SubscriptionImportOutcome {
     pub active_source_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourcePreviewItem {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    pub origins: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_mode: Option<String>,
+    pub capabilities: SourceCapabilities,
+    pub signature: SignatureInfo,
+    pub code_bytes: usize,
+    pub has_update_urls: bool,
+    /// `"new"` | `"upgrade"` | `"same"` | `"downgrade"` | `"conflict"`
+    pub install_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub installed_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SourceImportPreview {
+    #[serde(rename_all = "camelCase")]
+    Single {
+        preview_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_host: Option<String>,
+        item: Box<SourcePreviewItem>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Bundle {
+        preview_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_host: Option<String>,
+        items: Vec<SourcePreviewItem>,
+        invalid: Vec<BundleImportFailure>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Subscription {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_host: Option<String>,
+        preview: SubscriptionPreview,
+    },
+}
+
+fn build_preview_item(
+    pkg: &SourcePackage,
+    signature: SignatureInfo,
+    installed: Option<&CatalogSourceRecord>,
+) -> SourcePreviewItem {
+    let m = &pkg.manifest;
+    let (install_status, installed_version, installed_active) = match installed {
+        None => ("new", None, false),
+        Some(rec) => {
+            let status = if semver_gt(&m.version, &rec.version) {
+                "upgrade"
+            } else if semver_gt(&rec.version, &m.version) {
+                "downgrade"
+            } else if pkg.code_sha256().eq_ignore_ascii_case(&rec.code_sha256) {
+                "same"
+            } else {
+                "conflict"
+            };
+            (status, Some(rec.version.clone()), rec.active)
+        }
+    };
+    SourcePreviewItem {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        version: m.version.clone(),
+        description: m.description.clone(),
+        author: m.author.clone(),
+        origins: m.network.origins.clone(),
+        network_mode: m.network.normalized_mode().map(str::to_string),
+        capabilities: m.capabilities.clone(),
+        signature,
+        code_bytes: pkg.code.len(),
+        has_update_urls: !pkg.update_urls.is_empty(),
+        install_status: install_status.to_string(),
+        installed_version,
+        installed_active,
+    }
+}
+
 async fn import_bundle_packages(
     app: &tauri::AppHandle,
     pkgs: Vec<SourcePackage>,
+    activate_first: bool,
+    base_pct: u8,
+) -> Result<SourceResolveResult, String> {
+    let arc_pkgs = pkgs.into_iter().map(Arc::new).collect();
+    import_arc_packages(app, arc_pkgs, activate_first, base_pct).await
+}
+
+async fn import_arc_packages(
+    app: &tauri::AppHandle,
+    pkgs: Vec<Arc<SourcePackage>>,
     activate_first: bool,
     base_pct: u8,
 ) -> Result<SourceResolveResult, String> {
@@ -269,7 +474,7 @@ async fn import_bundle_packages(
     }
     if unique.len() == 1 {
         emit_transfer_progress(app, "import", "installing", 1, 1, None);
-        let pkg = Arc::new(unique.into_iter().next().expect("checked non-empty"));
+        let pkg = unique.into_iter().next().expect("checked non-empty");
         validate_package(&pkg)?;
         let store = store_arc();
         let sig_info = verify_package(&pkg, store.allow_untrusted())?;
@@ -315,7 +520,6 @@ async fn import_bundle_packages(
             } else {
                 format!("#{}", idx + 1)
             };
-            let pkg = Arc::new(pkg);
             if let Err(error) = validate_package(&pkg) {
                 return (idx, Err(BundleImportFailure { id, name: display, error }));
             }
@@ -388,11 +592,10 @@ async fn import_bundle_packages(
     })
 }
 
-async fn resolve_share_bundle_index(
+async fn fetch_share_bundle_index_packages(
     app: &tauri::AppHandle,
     index: ShareBundleIndex,
-    activate: bool,
-) -> Result<SourceResolveResult, String> {
+) -> Result<Vec<SourcePackage>, String> {
     let total_parts = index.parts.len();
     emit_transfer_progress(app, "import", "fetchingParts", 0, total_parts, Some(5));
     let sem = Arc::new(Semaphore::new(4));
@@ -450,6 +653,15 @@ async fn resolve_share_bundle_index(
     if all_pkgs.is_empty() {
         return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
     }
+    Ok(all_pkgs)
+}
+
+async fn resolve_share_bundle_index(
+    app: &tauri::AppHandle,
+    index: ShareBundleIndex,
+    activate: bool,
+) -> Result<SourceResolveResult, String> {
+    let all_pkgs = fetch_share_bundle_index_packages(app, index).await?;
     import_bundle_packages(app, all_pkgs, activate, 35).await
 }
 
@@ -530,6 +742,190 @@ pub async fn source_resolve_import(
 ) -> Result<SourceResolveResult, String> {
     let raw = resolve_raw_input_with_progress(&input, Some(&app)).await?;
     resolve_import_raw(&app, Arc::new(raw), activate.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn source_preview_import(
+    app: tauri::AppHandle,
+    input: String,
+) -> Result<SourceImportPreview, String> {
+    let source_host = extract_source_host(&input);
+    let raw = Arc::new(resolve_raw_input_with_progress(&input, Some(&app)).await?);
+    emit_transfer_progress(&app, "import", "parsing", 0, 0, None);
+    let installed_ids: HashSet<String> = store_arc()
+        .snapshot()
+        .sources
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    let parsed = tokio::task::spawn_blocking(move || -> Result<ParsedImportPayload, String> {
+        let text = raw.as_str();
+        if let Some(preview) = parse_subscription(text, &installed_ids)? {
+            return Ok(ParsedImportPayload::Subscription(Box::new(preview)));
+        }
+        if let Some(bundle) = decode_share_bundle_entry(text)? {
+            return Ok(ParsedImportPayload::Bundle(bundle));
+        }
+        Ok(ParsedImportPayload::Single(Arc::new(decode_package_input(text)?)))
+    })
+    .await
+    .map_err(|_| crate::i18n_err::key("error.sourceShareCodeDecompressFailed"))??;
+
+    let (raw_pkgs, was_bundle) = match parsed {
+        ParsedImportPayload::Subscription(preview) => {
+            return Ok(SourceImportPreview::Subscription {
+                source_host,
+                preview: *preview,
+            });
+        }
+        ParsedImportPayload::Single(pkg) => (vec![pkg], false),
+        ParsedImportPayload::Bundle(DecodedShareBundle::Sources(pkgs)) => {
+            (pkgs.into_iter().map(Arc::new).collect(), true)
+        }
+        ParsedImportPayload::Bundle(DecodedShareBundle::Index(index)) => {
+            let pkgs = fetch_share_bundle_index_packages(&app, index).await?;
+            (pkgs.into_iter().map(Arc::new).collect(), true)
+        }
+    };
+
+    let store = store_arc();
+    let allow_untrusted = store.allow_untrusted();
+    let (valid_pkgs, items, invalid) = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<Arc<SourcePackage>>, Vec<SourcePreviewItem>, Vec<BundleImportFailure>), String> {
+            let mut unique = Vec::with_capacity(raw_pkgs.len());
+            let mut seen = HashSet::with_capacity(raw_pkgs.len());
+            for pkg in raw_pkgs {
+                let id = pkg.manifest.id.trim();
+                if id.is_empty() || seen.insert(id.to_string()) {
+                    unique.push(pkg);
+                }
+            }
+            let catalog = store.catalog_records();
+            let installed_map: HashMap<&str, &CatalogSourceRecord> = catalog
+                .iter()
+                .map(|rec| (rec.id.as_str(), rec))
+                .collect();
+
+            if !was_bundle || unique.len() == 1 {
+                let Some(pkg) = unique.into_iter().next() else {
+                    return Err(crate::i18n_err::key("error.sourceShareBundleEmpty"));
+                };
+                validate_package(&pkg)?;
+                let sig_info = verify_package(&pkg, allow_untrusted)?;
+                let item = build_preview_item(
+                    &pkg,
+                    sig_info,
+                    installed_map.get(pkg.manifest.id.as_str()).copied(),
+                );
+                return Ok((vec![pkg], vec![item], Vec::new()));
+            }
+
+            let mut valid_pkgs = Vec::with_capacity(unique.len());
+            let mut items = Vec::with_capacity(unique.len());
+            let mut invalid = Vec::new();
+            for (idx, pkg) in unique.into_iter().enumerate() {
+                let id = pkg.manifest.id.clone();
+                let display = if !pkg.manifest.name.trim().is_empty() {
+                    pkg.manifest.name.trim().to_string()
+                } else if !id.trim().is_empty() {
+                    id.trim().to_string()
+                } else {
+                    format!("#{}", idx + 1)
+                };
+                if let Err(error) = validate_package(&pkg) {
+                    invalid.push(BundleImportFailure { id, name: display, error });
+                    continue;
+                }
+                let sig_info = match verify_package(&pkg, allow_untrusted) {
+                    Ok(s) => s,
+                    Err(error) => {
+                        invalid.push(BundleImportFailure { id, name: display, error });
+                        continue;
+                    }
+                };
+                let item = build_preview_item(
+                    &pkg,
+                    sig_info,
+                    installed_map.get(pkg.manifest.id.as_str()).copied(),
+                );
+                valid_pkgs.push(pkg);
+                items.push(item);
+            }
+            if valid_pkgs.is_empty() {
+                let first_err = invalid
+                    .first()
+                    .map(|f| f.error.clone())
+                    .unwrap_or_else(|| crate::i18n_err::key("error.sourceShareBundleEmpty"));
+                return Err(first_err);
+            }
+            Ok((valid_pkgs, items, invalid))
+        },
+    )
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+
+    let preview_id = stage_preview_packages(valid_pkgs);
+    if !was_bundle || (items.len() == 1 && invalid.is_empty()) {
+        let item = items.into_iter().next().expect("checked non-empty");
+        return Ok(SourceImportPreview::Single {
+            preview_id,
+            source_host,
+            item: Box::new(item),
+        });
+    }
+    Ok(SourceImportPreview::Bundle {
+        preview_id,
+        source_host,
+        items,
+        invalid,
+    })
+}
+
+#[tauri::command]
+pub async fn source_commit_preview(
+    app: tauri::AppHandle,
+    preview_id: String,
+    selected_ids: Option<Vec<String>>,
+    activate: Option<bool>,
+) -> Result<SourceResolveResult, String> {
+    let staged = get_staged_preview_packages(&preview_id)
+        .ok_or_else(|| crate::i18n_err::key("error.sourceImportPreviewExpired"))?;
+    let chosen: Vec<Arc<SourcePackage>> = match selected_ids {
+        Some(ids) => {
+            let wanted: HashSet<String> = ids
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if wanted.is_empty() {
+                return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
+            }
+            let filtered: Vec<Arc<SourcePackage>> = staged
+                .into_iter()
+                .filter(|pkg| wanted.contains(pkg.manifest.id.trim()))
+                .collect();
+            if filtered.is_empty() {
+                return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
+            }
+            filtered
+        }
+        None => staged,
+    };
+    let res = import_arc_packages(&app, chosen, activate.unwrap_or(false), 5).await?;
+    let should_clear = match &res {
+        SourceResolveResult::Imported { .. } => true,
+        SourceResolveResult::BundleImported { imported, .. } => !imported.is_empty(),
+        SourceResolveResult::Subscription { .. } => true,
+    };
+    if should_clear {
+        remove_staged_preview(&preview_id);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn source_discard_preview(preview_id: String) {
+    remove_staged_preview(&preview_id);
 }
 
 #[tauri::command]

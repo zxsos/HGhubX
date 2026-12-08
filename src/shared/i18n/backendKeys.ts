@@ -339,6 +339,7 @@ export const BACKEND_I18N_KEYS = [
   N_("error.sourceImageDecryptUnsupportedAlg"),
   N_("error.sourceImportFailed"),
   N_("error.sourceImportLimitExceeded"),
+  N_("error.sourceImportPreviewExpired"),
   N_("error.sourceIncompatibleApiVersion"),
   N_("error.sourceInputEmpty"),
   N_("error.sourceBundleNotSupportedDirect"),

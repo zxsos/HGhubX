@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime } from "../shared/api/api";
-import { formatSourceImportError, formatUserError } from "../shared/api/errorFormat";
+import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
 import type { LanHandoffPayload } from "../shared/lan/types";
 import { exitApp } from "../shared/lib/appLifecycle";
@@ -24,6 +24,7 @@ import SettingsPage from "./SettingsPage";
 import DetailPage from "./DetailPage";
 import PlayerPage from "./PlayerPage";
 import TvLanInterconnect from "./TvLanInterconnect";
+import TvDeepLinkImportModal from "./TvDeepLinkImportModal";
 import TvSourceSwitcher from "./TvSourceSwitcher";
 import { TvModal, TvStatus, TvTabActiveContext } from "./ui";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
@@ -31,7 +32,6 @@ import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
 import TvErrorBoundary from "./TvErrorBoundary";
 import { usePendingDeepLink } from "../shared/lib/deepLink";
 import { notifySourceChanged } from "../shared/lib/sourceEvents";
-import { LiveSourceTransferProgress } from "../shared/ui/SourceTransferProgressCard";
 import {
   buildDemoOfflinePackageJson,
   DEMO_OFFLINE_SOURCE_ID,
@@ -139,8 +139,6 @@ export default function TvApp(){
   const tv=useTvSource(),actions=useTvActions(),prefs=useContentPreferences(),playback=usePlaybackPreferences(),hasUpdate=useTvHasUpdate();
   const [tab,setTab]=useState<Tab>("home"),[visited,setVisited]=useState<Tab[]>(["home"]),[stack,setStack]=useState<Route[]>([]);
   const [deepLink,clearDeepLink]=usePendingDeepLink();
-  const [deepBusy,setDeepBusy]=useState(false);
-  const [deepErr,setDeepErr]=useState("");
   const [demoBusy,setDemoBusy]=useState(false);
   const [demoErr,setDemoErr]=useState("");
   const [sourceSwitcherOpen,setSourceSwitcherOpen]=useState(false);
@@ -357,15 +355,7 @@ export default function TvApp(){
     {globalNotice&&<div className="tv-notice" role="alert">{globalNotice}</div>}
     {tv.syncNotice&&<div className="tv-sync-toast" role="status">{tv.syncNotice}</div>}
     {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"sources",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}
-    {deepLink&&<TvModal id="tv-deep-link" title={tr("common.importSource")} onClose={()=>{if(!deepBusy){setDeepErr("");clearDeepLink();}}}>
-      <code style={{display:"block",wordBreak:"break-all",marginBottom:14,opacity:.85}}>{deepLink}</code>
-      {deepBusy&&<div style={{marginBottom:12}}><LiveSourceTransferProgress kind="import" active={deepBusy}/></div>}
-      {deepErr&&<p role="alert" style={{color:"#f87171",marginBottom:10}}>{deepErr}</p>}
-      <div className="tv-options">
-        <button data-tv-focus="dl-cancel" disabled={deepBusy} onClick={()=>{setDeepErr("");clearDeepLink();}}>{tr("common.cancel")}</button>
-        <button data-tv-focus="dl-go" disabled={deepBusy} onClick={()=>{setDeepBusy(true);setDeepErr("");void api.sourceResolveImport(deepLink,true).then(res=>{if(res.kind==="subscription")throw new Error(tr("error.sourceSubscriptionNotSupportedDirect"));if(res.kind==="bundleImported"&&!res.imported.length)throw new Error(res.failed[0]?formatSourceImportError(res.failed[0].error).message:tr("common.failed"));notifySourceChanged();clearDeepLink();}).catch(e=>setDeepErr(formatSourceImportError(e).message)).finally(()=>setDeepBusy(false));}}>{deepBusy?tr("common.importing"):tr("common.import")}</button>
-      </div>
-    </TvModal>}
+    {deepLink&&<TvDeepLinkImportModal key={deepLink} input={deepLink} onClose={clearDeepLink}/>}
     {incomingHandoff&&(()=>{
       const payload=incomingHandoff.payload;
       const installedMatch=sourceState&&sourceState!=="unsupported"

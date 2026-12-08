@@ -790,6 +790,145 @@ html[data-cover-aspect="square"] .tv-grid:not([data-tv-region="topics"]) { grid-
 .tv-modal .tv-options button { margin: 0; }
 .tv-modal-foot .tv-options { padding: 0; }
 
+/* Deep-link source import preview card */
+.tv-imp-stack { display: flex; flex-direction: column; gap: .75rem; }
+.tv-imp-hero {
+  display: flex;
+  align-items: center;
+  gap: .85rem;
+  padding: .85rem 1rem;
+  border-radius: var(--tv-radius-md);
+  background: var(--tv-accent-bg);
+  border: 1px solid var(--tv-accent-border);
+}
+.tv-imp-emblem {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: .7rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tv-accent);
+  color: var(--tv-focus-fg);
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.tv-imp-hero-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .25rem; }
+.tv-imp-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.tv-imp-name { font-size: 1.05rem; font-weight: 700; color: var(--tv-fg); overflow-wrap: anywhere; }
+.tv-imp-ver {
+  padding: .1rem .45rem;
+  border-radius: 999px;
+  background: var(--tv-surface-2);
+  color: var(--tv-fg);
+  font-size: .76rem;
+  font-weight: 600;
+}
+.tv-imp-pill {
+  padding: .1rem .48rem;
+  border-radius: 999px;
+  font-size: .74rem;
+  font-weight: 600;
+  background: var(--tv-surface-2);
+  color: var(--tv-fg);
+}
+.tv-imp-pill.is-new { background: var(--tv-success-bg); color: var(--tv-success); }
+.tv-imp-pill.is-upgrade { background: var(--tv-accent-bg); color: var(--tv-accent-fg); }
+.tv-imp-pill.is-warn { background: rgba(255, 210, 122, .18); color: var(--tv-warning); }
+.tv-imp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+  font-size: .82rem;
+  color: var(--tv-muted);
+}
+.tv-imp-desc {
+  margin: 0;
+  padding: .65rem .8rem;
+  border-radius: var(--tv-radius-sm);
+  background: var(--tv-surface);
+  border: 1px solid var(--tv-border);
+  font-size: .88rem;
+  color: var(--tv-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tv-imp-chips,
+.tv-imp-domains { display: flex; flex-wrap: wrap; gap: .4rem; }
+.tv-imp-chip {
+  padding: .2rem .55rem;
+  border-radius: .45rem;
+  background: var(--tv-surface);
+  border: 1px solid var(--tv-border);
+  font-size: .78rem;
+  color: var(--tv-fg);
+}
+.tv-imp-chip.is-ok { background: var(--tv-success-bg); border-color: rgba(110, 231, 183, .35); color: var(--tv-success); }
+.tv-imp-chip.is-accent { background: var(--tv-accent-bg); border-color: var(--tv-accent-border); color: var(--tv-accent-fg); }
+.tv-imp-domain {
+  padding: .18rem .5rem;
+  border-radius: .4rem;
+  background: var(--tv-surface);
+  color: var(--tv-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: .76rem;
+}
+.tv-imp-error {
+  padding: .7rem .85rem;
+  border-radius: var(--tv-radius-sm);
+  background: var(--tv-danger-bg);
+  border: 1px solid var(--tv-danger-border);
+  color: var(--tv-danger);
+  font-size: .88rem;
+  overflow-wrap: anywhere;
+}
+.tv-imp-raw {
+  display: block;
+  padding: .55rem .7rem;
+  border-radius: var(--tv-radius-sm);
+  background: var(--tv-surface);
+  color: var(--tv-muted);
+  font-size: .76rem;
+  word-break: break-all;
+}
+.tv-imp-bundle-list { display: flex; flex-direction: column; gap: .4rem; }
+.tv-imp-bundle-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  width: 100%;
+  margin: 0 !important;
+  padding: .55rem .75rem;
+  text-align: left;
+  background: var(--tv-surface);
+  border: 1px solid var(--tv-border);
+}
+.tv-imp-bundle-row.is-selected {
+  background: var(--tv-accent-bg);
+  border-color: var(--tv-accent-border);
+}
+.tv-imp-check {
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: .3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--tv-border);
+  font-size: .78rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.tv-imp-bundle-row.is-selected .tv-imp-check {
+  background: var(--tv-accent);
+  border-color: var(--tv-accent);
+  color: var(--tv-focus-fg);
+}
+.tv-imp-bundle-name { font-weight: 600; font-size: .92rem; }
+.tv-imp-bundle-host { margin-left: auto; font-size: .76rem; color: var(--tv-muted); }
+
 /* Settings layout, two-row source cards & viewport toast */
 .tv-settings { display: grid; grid-template-columns: 10.5rem 1fr; gap: 1.4rem; align-items: start; }
 .tv-settings-groups {
