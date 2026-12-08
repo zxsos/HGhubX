@@ -41,8 +41,7 @@ import { IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "
 import { useAndroidMd3Enabled } from "../shared/lib/dynamicColor";
 import { isNativePipActive, subscribeNativePip } from "../features/playback/nativePip";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
-import AppUpdatePrompt from "../features/settings/AppUpdatePrompt";
-import { useAppUpdateDialog } from "../shared/model/appUpdater";
+import { useAppUpdate, useAppUpdateDialog, useAppUpdatePromptVisible } from "../shared/model/appUpdater";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, useLocale } from "../shared/i18n";
 import DemoSourceBanner from "./DemoSourceBanner";
@@ -55,6 +54,7 @@ const DesktopTitleBar = lazy(() => loadDesktopChrome().then(module => ({ default
 const DesktopRail = lazy(() => loadDesktopChrome().then(module => ({ default: module.DesktopRail })));
 const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
 const QuickLanguageBar = lazy(() => import("../shared/ui/QuickLanguageBar"));
+const LazyAppUpdatePrompt = lazy(() => import("../features/settings/AppUpdatePrompt"));
 
 // Local chunks load on first visit; visited tabs stay mounted as before.
 // Feed (+ hls.js) is separated from the initial shell so cold start mounts chrome and
@@ -1197,7 +1197,7 @@ const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromp
       <div className="relative flex-1 min-h-0">
         <ShellInner collapsed={collapsed || theater} theater={theater} sourceOverlayOpen={sourceOverlayOpen} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
-      <AppUpdatePrompt suppressed={updatePromptSuppressed} />
+      <AppUpdatePromptGate suppressed={updatePromptSuppressed} />
       {/* 边缘缩放热区只对无边框窗口（Windows / Linux）有效，macOS 走原生窗口边框 */}
       {(platform === "windows" || platform === "linux") && (
         <Suspense fallback={null}>
@@ -1208,12 +1208,25 @@ const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromp
   );
 });
 
+const AppUpdatePromptGate = memo(function AppUpdatePromptGate({ suppressed }: { suppressed: boolean }) {
+  const info = useAppUpdate();
+  const visible = useAppUpdatePromptVisible();
+  const dialogOpen = useAppUpdateDialog() !== null;
+  if (suppressed || !visible || !info || dialogOpen) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyAppUpdatePrompt suppressed={false} />
+    </Suspense>
+  );
+});
+
 const DesktopQuickLanguageBar = memo(function DesktopQuickLanguageBar({ baseSuppressed }: { baseSuppressed: boolean }) {
   const { tab, stack } = useNavigation();
   const suppressed = baseSuppressed || (tab === "home" && stack.length === 0);
+  if (suppressed) return null;
   return (
     <Suspense fallback={null}>
-      <QuickLanguageBar surface="launch" suppressed={suppressed} />
+      <QuickLanguageBar surface="launch" suppressed={false} />
     </Suspense>
   );
 });
@@ -1357,7 +1370,7 @@ const MobileShell = memo(function MobileShell({ sourceOverlayOpen, updatePromptS
       <div className="relative flex-1 min-h-0">
         <AppBody sourceOverlayOpen={sourceOverlayOpen} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
-      <AppUpdatePrompt suppressed={updatePromptSuppressed} />
+      <AppUpdatePromptGate suppressed={updatePromptSuppressed} />
     </div>
   );
 });

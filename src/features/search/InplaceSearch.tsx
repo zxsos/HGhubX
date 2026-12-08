@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { fmt, isMobile } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
 import { usePreferences } from "../../shared/model/store";
-import { MediaCard, Masonry } from "../../shared/ui/cards";
+import { MediaCard, Masonry, VirtualMediaGrid } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
@@ -180,11 +180,17 @@ export function InplaceSearch({ kind, postLabel = tr("common.posts"), onOpenVide
           <section aria-label={tr("search.sectionSearchResults")} aria-busy={loading}>
             {result && count > 0 ? <>
               {kind === "post" ? (
-                <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-                  {visible.map((post) => (
-                    <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpen={() => onOpenPost?.(post)} />
-                  ))}
-                </div>}</FilteredContent>
+                <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])}>{visible => (
+                  <VirtualMediaGrid
+                    items={visible}
+                    wide={wide}
+                    scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])}
+                    getKey={(post) => post.id}
+                    renderItem={(post) => (
+                      <MediaCard title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpen={() => onOpenPost?.(post)} />
+                    )}
+                  />
+                )}</FilteredContent>
               ) : <Masonry videos={items} scopeKey={JSON.stringify([submitted, kind, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => onOpenVideo?.(v, visible, result.keyword)} />}
             </> : loading ? <div className="flex justify-center py-12"><Loader label={tr("search.searching")} className="w-8 h-8 spinner" /></div>
               : !error && <Empty icon={<ISearch size={26} />}

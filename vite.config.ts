@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv, transformWithEsbuild, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import postcss, { type Plugin as PostcssPlugin } from "postcss";
+import postcss from "postcss";
 import presetEnv from "postcss-preset-env";
 import { transform as lightningTransform } from "lightningcss";
 import ts from "typescript";
@@ -9,7 +9,14 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { legacyCss, legacyValueFallbacks } from "./scripts/legacy-css";
+import {
+  buildCascadeLayerPadScaffold,
+  createStripPadScaffoldPlugin,
+  findMainCssAsset,
+  legacyCss,
+  legacyValueFallbacks,
+  measureMainCssCascadeLayers,
+} from "./scripts/legacy-css";
 
 const host = process.env.TAURI_DEV_HOST;
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -161,14 +168,7 @@ function standardCssLayerPlugin(): Plugin {
   };
 }
 
-const stripPadScaffold: PostcssPlugin = {
-  postcssPlugin: "hghubx-strip-layer-pad-scaffold",
-  Once(root) {
-    root.walkRules((rule) => {
-      if (/^\.__hg-(?:duo|md3)-pad-[\w-]+\b/.test(rule.selector)) rule.remove();
-    });
-  },
-};
+const stripPadScaffold = createStripPadScaffoldPlugin("(?:duo|md3)");
 
 const IOS_DUO_ASSET_PLACEHOLDER = "__HGHUBX_IOS_DUO_CSS_ASSET__";
 const ANDROID_MD3_ASSET_PLACEHOLDER = "__HGHUBX_ANDROID_MD3_CSS_ASSET__";
@@ -277,19 +277,11 @@ function iosDuoCssAssetPlugins(): Plugin[] {
   return [preparePlugin, emitPlugin];
 }
 
-function measureRuleNotDepth(css: string, pattern: RegExp, label: string): number {
-  const match = pattern.exec(css);
-  if (!match) {
-    throw new Error(`androidMd3CssAssetPlugins: failed to locate ${label} depth probe in main stylesheet`);
-  }
-  return match[1].length / 9;
-}
-
 /**
  * Emit the 6 Android-only MD3 stylesheets (`src/styles/md3-*.css`) as a standalone CSS asset
- * outside `style-*.css`, avoiding ~190 KB (+ cascade-layer expansion) on iOS, desktop, HarmonyOS,
- * and Linux cold starts. Runs after `legacyCss` (`enforce: "post"`) so `@layer base`,
- * `@layer components`, and `@layer utilities` match the exact `:not(#\#)` rank of `style-*.css`.
+ * outside the initial stylesheet, avoiding ~190 KB (+ cascade-layer expansion) on iOS, desktop,
+ * HarmonyOS, and Linux cold starts. Runs after `legacyCss` (`enforce: "post"`) so `@layer base`,
+ * `@layer components`, and `@layer utilities` match the exact `:not(#\#)` rank of the main CSS.
  */
 function androidMd3CssAssetPlugins(): Plugin[] {
   const runtimeDiagPath = abs("src/shared/diagnostics/runtimeDiagnostics.ts");
@@ -317,53 +309,17 @@ function androidMd3CssAssetPlugins(): Plugin[] {
     apply: "build",
     enforce: "post",
     async generateBundle(_, bundle) {
-      const mainStyle = Object.values(bundle).find(
-        (item) => item.type === "asset" && /(?:^|\/)style-[^/]+\.css$/.test(item.fileName),
-      );
-      if (!mainStyle || mainStyle.type !== "asset") {
-        throw new Error("androidMd3CssAssetPlugins: main style-*.css asset not found in bundle");
+      const mainStyle = findMainCssAsset(bundle);
+      if (!mainStyle) {
+        throw new Error("androidMd3CssAssetPlugins: main entry CSS asset not found in bundle");
       }
       const mainCss =
         typeof mainStyle.source === "string"
           ? mainStyle.source
           : Buffer.from(mainStyle.source).toString("utf8");
 
-      const componentsDepth = measureRuleNotDepth(
-        mainCss,
-        /\.ios-page((?::not\(#\\#\))+)\{/,
-        "@layer components (.ios-page)",
-      );
-      const utilitiesDepth = measureRuleNotDepth(
-        mainCss,
-        /\.flex((?::not\(#\\#\))+)\{display:flex/,
-        "@layer utilities (.flex)",
-      );
-      const step = utilitiesDepth - componentsDepth;
-      const preLayerCount = componentsDepth - 2;
-      let unlayeredDepth = 0;
-      for (const match of mainCss.matchAll(/(?::not\(#\\#\))+/g)) {
-        const depth = match[0].length / 9;
-        if (depth > unlayeredDepth) unlayeredDepth = depth;
-      }
-      const postLayerCount = unlayeredDepth - (utilitiesDepth + 1);
-      if (step !== 1 || preLayerCount < 0 || postLayerCount < 0) {
-        throw new Error(
-          `androidMd3CssAssetPlugins: unexpected cascade-layer depths (components=${componentsDepth}, utilities=${utilitiesDepth}, unlayered=${unlayeredDepth})`,
-        );
-      }
-
-      const preNames = Array.from({ length: preLayerCount }, (_, i) => `__hg_md3_pre_${i}`);
-      const postNames = Array.from({ length: postLayerCount }, (_, i) => `__hg_md3_post_${i}`);
-      const layerOrder = [...preNames, "theme", "base", "components", "utilities", ...postNames];
-      const padScaffold = [
-        `@layer ${layerOrder.join(", ")};`,
-        ...preNames.map((name, i) => `@layer ${name} { .__hg-md3-pad-pre-${i} { opacity: 1; } }`),
-        `@layer theme { .__hg-md3-pad-theme { opacity: 1; } }`,
-        `@layer base { .__hg-md3-pad-base { opacity: 1; } }`,
-        `@layer components { .__hg-md3-pad-components { opacity: 1; } }`,
-        `@layer utilities { .__hg-md3-pad-utilities { opacity: 1; } }`,
-        ...postNames.map((name, i) => `@layer ${name} { .__hg-md3-pad-post-${i} { opacity: 1; } }`),
-      ].join("\n");
+      const layers = measureMainCssCascadeLayers(mainCss);
+      const padScaffold = buildCascadeLayerPadScaffold(layers, "md3");
 
       const combined = md3SrcPaths.map((p) => readFileSync(p, "utf8")).join("\n");
       const result = await postcss([
@@ -407,6 +363,43 @@ function androidMd3CssAssetPlugins(): Plugin[] {
   };
 
   return [preparePlugin, emitPlugin];
+}
+
+/**
+ * Ensure Vite's lazy-route CSS `<link>` injection inserts before platform override sheets
+ * (`data-hg-override="1"`: `ios-duo-*.css` and `md3-*.css`) so cascade order stays identical
+ * to the monolithic bundle: core `index-*.css` -> lazy route CSS -> `ios-duo` -> `md3`.
+ */
+function standardCssLinkOrderPlugin(): Plugin {
+  let patched = false;
+  return {
+    name: "hghubx-standard-css-link-order",
+    apply: "build",
+    enforce: "post",
+    transform(code, id) {
+      if (id !== "\0vite/preload-helper.js") return null;
+      const needle = "document.head.appendChild(link);";
+      if (!code.includes(needle)) {
+        throw new Error("standardCssLinkOrderPlugin: expected document.head.appendChild(link) in preload-helper");
+      }
+      patched = true;
+      return {
+        code: code.replace(
+          needle,
+          'const __hgOverrideAnchor = isCss ? document.head.querySelector(\'link[data-hg-override="1"]\') : null; if (__hgOverrideAnchor) document.head.insertBefore(link, __hgOverrideAnchor); else document.head.appendChild(link);',
+        ),
+        map: null,
+      };
+    },
+    generateBundle(_, bundle) {
+      const cssCount = Object.values(bundle).filter(
+        (item) => item.type === "asset" && item.fileName.endsWith(".css"),
+      ).length;
+      if (cssCount > 1 && !patched) {
+        throw new Error("standardCssLinkOrderPlugin: split CSS emitted without patching preload-helper link order");
+      }
+    },
+  };
 }
 
 const TV_HLS_LOADER_ID = "\0hghubx:tv-hls-loader";
@@ -628,7 +621,7 @@ export default defineConfig(({ mode, command }) => {
       react(),
       tailwindcss({ optimize: false }),
       legacyCss(isTv ? { chrome: 60 } : { chrome: 66, safari: 13 }),
-      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit, androidMd3Emit]),
+      ...(isTv ? [tvClassicScriptPlugin()] : [standardCssLinkOrderPlugin(), iosDuoEmit, androidMd3Emit]),
     ],
     clearScreen: false,
     // 标准版版本号读 package.json，TV 版读 src-tauri/tauri.tv.conf.json，避免界面与打包版本漂移
@@ -653,7 +646,7 @@ export default defineConfig(({ mode, command }) => {
       // TV 版全量从本地 APK 加载且无路由懒分包需求，单包经典脚本下探至 Tauri 2 IPC 协议下限 Chromium 60。
       target: isTv ? "chrome60" : ["chrome66", "safari14.1"],
       cssTarget: isTv ? "chrome60" : ["chrome66", "safari13"],
-      cssCodeSplit: false,
+      cssCodeSplit: !isTv,
       // 禁用 Vite 默认的 modulepreload polyfill：iOS/Safari < 17 等不支持原生
       // <link rel="modulepreload"> 的 WebView 会走 MutationObserver + 无 .catch() 的 fetch()，
       // 触发生产 CSP connect-src（不含 'self'）拦截并抛出未捕获 TypeError 阻塞冷启动；

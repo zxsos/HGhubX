@@ -1,4 +1,4 @@
-import { MediaCard } from "../../shared/ui/cards";
+import { MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -137,11 +137,15 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
           <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} action={tr("common.refresh")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : items.length ? (
           <FilteredContent items={items} scopeKey="posts">{visible => (
-          <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-            {visible.map((p) => (
-              <MediaCard key={p.id} itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
-            ))}
-          </div>
+          <VirtualMediaGrid
+            items={visible}
+            wide={wide}
+            scopeKey={`posts:${selectedRoute}`}
+            getKey={(p) => p.id}
+            renderItem={(p) => (
+              <MediaCard itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
+            )}
+          />
           )}</FilteredContent>
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />

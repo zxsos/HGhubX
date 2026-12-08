@@ -6,7 +6,7 @@ import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api
 import { useAccountScope, useNavigationActions, useNavigationStack, usePreferences, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
-import { MediaCard, Masonry, RankRow, type RankRowItem } from "../../shared/ui/cards";
+import { MediaCard, Masonry, RankRow, VirtualMediaGrid, type RankRowItem } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty, PosterGridSkeleton } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
@@ -331,11 +331,17 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 {result.kind === "video" ? (
                   <Masonry videos={items} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: tr("common.searchWithValue", result.keyword) })} />
                 ) : (
-                  <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-                    {visible.map((post) => (
-                      <MediaCard key={post.id} itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} />
-                    ))}
-                  </div>}</FilteredContent>
+                  <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}>{visible => (
+                    <VirtualMediaGrid
+                      items={visible}
+                      wide={wide}
+                      scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}
+                      getKey={(post) => post.id}
+                      renderItem={(post) => (
+                        <MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} />
+                      )}
+                    />
+                  )}</FilteredContent>
                 )}
                 <div ref={sentinelRef} className="h-6" aria-hidden="true" />
                 <div className="flex justify-center py-4">

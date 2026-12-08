@@ -6,7 +6,10 @@ import { Img } from "./ui";
 import type { CoverRole } from "./coverFit";
 import { Button } from "./ios/controls";
 import { FilteredContent } from "./FilteredContent";
+import { VirtualMediaGrid } from "./VirtualMediaGrid";
 import { tr, useLocale } from "../i18n";
+
+export { VirtualMediaGrid, MEDIA_GRID_VIRTUALIZE_THRESHOLD } from "./VirtualMediaGrid";
 
 const NEW_BADGE_WINDOW_SECONDS = 72 * 3600;
 const NEW_BADGE_CLOCK_SKEW_SECONDS = 600;
@@ -164,23 +167,35 @@ export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVide
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
 });
 
-const MasonryGrid = memo(function MasonryGrid({ visible, onOpen, wide }: {
-  visible: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide: boolean;
+const getVideoCardKey = (v: VideoCard) => v.id;
+
+const MasonryGrid = memo(function MasonryGrid({ visible, onOpen, wide, scopeKey }: {
+  visible: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide: boolean; scopeKey?: string | number;
 }) {
   const latestRef = useRef({ visible, onOpen });
   latestRef.current = { visible, onOpen };
   const handleOpenVideo = useCallback((v: VideoCard) => {
     latestRef.current.onOpen(v, latestRef.current.visible);
   }, []);
-  return <div className={`ios-media-grid ${wide ? "is-wide" : ""}`} data-ui="media-grid">
-    {visible.map((v, index) => <WaterfallCard key={v.id} v={v} priority={index < 2} onOpenVideo={handleOpenVideo} />)}
-  </div>;
+  const renderCard = useCallback((v: VideoCard, index: number) => (
+    <WaterfallCard v={v} priority={index < 2} onOpenVideo={handleOpenVideo} />
+  ), [handleOpenVideo]);
+  return (
+    <VirtualMediaGrid
+      items={visible}
+      wide={wide}
+      scopeKey={scopeKey}
+      dataUi="media-grid"
+      getKey={getVideoCardKey}
+      renderItem={renderCard}
+    />
+  );
 });
 
 export function Masonry({ videos, onOpen, wide = false, scopeKey }: {
   videos: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide?: boolean; gap?: string; scopeKey?: string | number;
 }) {
-  return <FilteredContent items={videos} scopeKey={scopeKey}>{visible => <MasonryGrid visible={visible} onOpen={onOpen} wide={wide} />}</FilteredContent>;
+  return <FilteredContent items={videos} scopeKey={scopeKey}>{visible => <MasonryGrid visible={visible} onOpen={onOpen} wide={wide} scopeKey={scopeKey} />}</FilteredContent>;
 }
 
 export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority = false, fetchPriority }: {

@@ -8,14 +8,13 @@ import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
-import LanInterconnect, { LanInterconnectIcon } from "./LanInterconnect";
+import { LanInterconnectIcon } from "./lan/lanIcons";
 import ContentPreferencesSettings from "./ContentPreferencesSettings";
 import SettingsSection from "./SettingsSection";
 import SettingsDisclosure from "./SettingsDisclosure";
 import AppUpdateSettings from "./AppUpdateSettings";
 import AboutView from "./AboutView";
 import { useAppUpdate } from "../../shared/model/appUpdater";
-import { UsageAgreementText } from "../../shared/ui/UsageAgreement";
 import { USAGE_AGREEMENT_VERSION } from "../../shared/storage/usageAgreement";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
 import { clearPlaybackLog, exportPlaybackLog, formatLogSize, initPlaybackLog, LOG_LIMIT_TIERS, refreshPlaybackLogStatus, setPlaybackLog, setPlaybackLogLimit, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
@@ -46,6 +45,8 @@ import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./s
 const LinePicker = lazy(() => import("./LinePicker"));
 const ProxySettings = lazy(() => import("./ProxySettings"));
 const SourceManager = lazy(() => import("./SourceManager"));
+const LanInterconnect = lazy(() => import("./LanInterconnect"));
+const UsageAgreementText = lazy(() => import("../../shared/ui/UsageAgreement").then((m) => ({ default: m.UsageAgreementText })));
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 const DYNAMIC_COLOR_STYLE_GROUPS = [{
@@ -156,6 +157,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [sourceOpen, setSourceOpen] = useState(false);
   const [lanOpen, setLanOpen] = useState(false);
   const [sourcesGroupVisited, setSourcesGroupVisited] = useState(false);
+  const [lanGroupVisited, setLanGroupVisited] = useState(false);
   const [networkGroupVisited, setNetworkGroupVisited] = useState(false);
   const sourceMounted = useDelayedUnmount(sourceOpen);
   useEffect(() => {
@@ -425,10 +427,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         : openGroups.has(group)
   );
   const sourcesVisible = isGroupVisible("sources");
+  const lanVisible = isGroupVisible("lan");
   const networkVisible = isGroupVisible("network");
   useEffect(() => {
     if (sourcesVisible) setSourcesGroupVisited(true);
   }, [sourcesVisible]);
+  useEffect(() => {
+    if (lanVisible) setLanGroupVisited(true);
+  }, [lanVisible]);
   useEffect(() => {
     if (networkVisible) setNetworkGroupVisited(true);
   }, [networkVisible]);
@@ -808,12 +814,16 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           ))}
 
           {section("lan", lanSummary, wideDesktop ? (
-            <LanInterconnect
-              embedded
-              open={isGroupVisible("lan")}
-              onClose={refreshPeers}
-              onSourcesChanged={refreshPeers}
-            />
+            (lanGroupVisited || lanVisible) ? (
+              <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
+                <LanInterconnect
+                  embedded
+                  open={lanVisible}
+                  onClose={refreshPeers}
+                  onSourcesChanged={refreshPeers}
+                />
+              </Suspense>
+            ) : null
           ) : (
             <Button onClick={() => setLanOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><LanInterconnectIcon size={16} /></span>
@@ -1109,11 +1119,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         </Suspense>
       )}
       {!wideDesktop && lanOpen && (
-        <LanInterconnect
-          open={lanOpen}
-          onClose={() => { setLanOpen(false); refreshPeers(); }}
-          onSourcesChanged={refreshPeers}
-        />
+        <Suspense fallback={null}>
+          <LanInterconnect
+            open={lanOpen}
+            onClose={() => { setLanOpen(false); refreshPeers(); }}
+            onSourcesChanged={refreshPeers}
+          />
+        </Suspense>
       )}
 
       <Modal label={tr("common.termsOfUseAndDisclaimer")} open={agreementOpen} onClose={() => setAgreementOpen(false)} width={680}>
@@ -1121,7 +1133,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           <DialogHeader title={tr("common.termsOfUseAndDisclaimer")} onClose={() => setAgreementOpen(false)} />
           <div className="flex-1 min-h-0 scroll-y p-5 select-text" tabIndex={0} aria-label={tr("agreement.agreementText")}>
             <p className="text-[12px] text-mut mb-4">{tr("settings.agreementVViewingDoesNotAlter", USAGE_AGREEMENT_VERSION)}</p>
-            <UsageAgreementText />
+            {agreementOpen && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
+                <UsageAgreementText />
+              </Suspense>
+            )}
           </div>
         </div>
       </Modal>

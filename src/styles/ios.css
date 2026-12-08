@@ -172,7 +172,7 @@ html[data-cover-aspect="square"] .ios-image[data-cover-fit="contain"] .ios-image
 .ios-image-error { position:absolute; inset:0; z-index:2; display:grid; place-items:center; background:var(--p-s3); color:var(--p-dim); font-size:24px; font-weight:600; letter-spacing:2px; }
 .ios-media-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px 14px; align-items:start; }
 .ios-media-grid.is-wide { grid-template-columns:repeat(auto-fill,minmax(var(--poster-grid-min,164px),1fr)); gap:24px 18px; }
-.ios-media-grid > :nth-child(n+7) { content-visibility:auto; contain-intrinsic-size:auto var(--poster-intrinsic-h,260px); }
+.ios-media-grid:not([data-virtualized="true"]) > :nth-child(n+7) { content-visibility:auto; contain-intrinsic-size:auto var(--poster-intrinsic-h,260px); }
 .ios-poster { display:flex; flex-direction:column; align-items:stretch; text-align:left; padding:0; width:100%; min-width:0; background:none; border:0; border-radius:0; }
 .ios-poster.has-long-press { -webkit-user-select:none; user-select:none; }
 .ios-poster.is-selected .ios-poster-art { outline:3px solid var(--p-primary); outline-offset:-3px; }

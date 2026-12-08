@@ -201,6 +201,124 @@ export type LegacyCssOptions = {
   edition?: "standard" | "tv";
 };
 
+export interface CascadeLayerDepths {
+  componentsDepth: number;
+  utilitiesDepth: number;
+  unlayeredDepth: number;
+  preLayerCount: number;
+  postLayerCount: number;
+}
+
+interface BundleItemLike {
+  type: string;
+  fileName: string;
+  isEntry?: boolean;
+  source?: string | Uint8Array;
+  viteMetadata?: { importedCss?: Set<string> };
+}
+
+export function findMainCssAsset<T extends BundleItemLike>(
+  bundle: Record<string, T>,
+): (T & { type: "asset"; source: string | Uint8Array }) | null {
+  const items = Object.values(bundle);
+  for (const item of items) {
+    if (item.type !== "chunk" || !item.isEntry) continue;
+    const importedCss = item.viteMetadata?.importedCss;
+    if (!importedCss || importedCss.size === 0) continue;
+    for (const cssFile of importedCss) {
+      const candidate = bundle[cssFile] ?? items.find((b) => b.type === "asset" && b.fileName === cssFile);
+      if (candidate && candidate.type === "asset" && candidate.source !== undefined) {
+        return candidate as T & { type: "asset"; source: string | Uint8Array };
+      }
+    }
+  }
+
+  const htmlAsset = items.find((item) => item.type === "asset" && /(?:^|\/)index\.html$/.test(item.fileName));
+  if (htmlAsset && htmlAsset.source !== undefined) {
+    const html = typeof htmlAsset.source === "string"
+      ? htmlAsset.source
+      : Buffer.from(htmlAsset.source).toString("utf8");
+    const linkMatch = /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+\.css)["']/i.exec(html)
+      ?? /<link\b[^>]*href=["']([^"']+\.css)["'][^>]*rel=["']stylesheet["']/i.exec(html);
+    if (linkMatch) {
+      const rel = linkMatch[1].replace(/^\/+/, "");
+      const candidate = bundle[rel] ?? items.find((b) => b.type === "asset" && b.fileName === rel);
+      if (candidate && candidate.type === "asset" && candidate.source !== undefined) {
+        return candidate as T & { type: "asset"; source: string | Uint8Array };
+      }
+    }
+  }
+
+  const fallback = items.find(
+    (item) => item.type === "asset" && /(?:^|\/)(?:style|index)-[^/]+\.css$/.test(item.fileName),
+  );
+  return fallback && fallback.source !== undefined
+    ? (fallback as T & { type: "asset"; source: string | Uint8Array })
+    : null;
+}
+
+function measureRuleNotDepth(css: string, pattern: RegExp, label: string): number {
+  const match = pattern.exec(css);
+  if (!match) {
+    throw new Error(`measureMainCssCascadeLayers: failed to locate ${label} depth probe in main stylesheet`);
+  }
+  return match[1].length / 9;
+}
+
+export function measureMainCssCascadeLayers(mainCss: string): CascadeLayerDepths {
+  const componentsDepth = measureRuleNotDepth(
+    mainCss,
+    /\.ios-page((?::not\(#\\#\))+)\{/,
+    "@layer components (.ios-page)",
+  );
+  const utilitiesDepth = measureRuleNotDepth(
+    mainCss,
+    /\.flex((?::not\(#\\#\))+)\{display:flex/,
+    "@layer utilities (.flex)",
+  );
+  const step = utilitiesDepth - componentsDepth;
+  const preLayerCount = componentsDepth - 2;
+  let unlayeredDepth = 0;
+  for (const match of mainCss.matchAll(/(?::not\(#\\#\))+/g)) {
+    const depth = match[0].length / 9;
+    if (depth > unlayeredDepth) unlayeredDepth = depth;
+  }
+  const postLayerCount = unlayeredDepth - (utilitiesDepth + 1);
+  if (step !== 1 || preLayerCount < 0 || postLayerCount < 0) {
+    throw new Error(
+      `measureMainCssCascadeLayers: unexpected cascade-layer depths (components=${componentsDepth}, utilities=${utilitiesDepth}, unlayered=${unlayeredDepth})`,
+    );
+  }
+  return { componentsDepth, utilitiesDepth, unlayeredDepth, preLayerCount, postLayerCount };
+}
+
+export function buildCascadeLayerPadScaffold(layers: CascadeLayerDepths, prefix: string): string {
+  const preNames = Array.from({ length: layers.preLayerCount }, (_, i) => `__hg_${prefix}_pre_${i}`);
+  const postNames = Array.from({ length: layers.postLayerCount }, (_, i) => `__hg_${prefix}_post_${i}`);
+  const layerOrder = [...preNames, "theme", "base", "components", "utilities", ...postNames];
+  return [
+    `@layer ${layerOrder.join(", ")};`,
+    ...preNames.map((name, i) => `@layer ${name} { .__hg-${prefix}-pad-pre-${i} { opacity: 1; } }`),
+    `@layer theme { .__hg-${prefix}-pad-theme { opacity: 1; } }`,
+    `@layer base { .__hg-${prefix}-pad-base { opacity: 1; } }`,
+    `@layer components { .__hg-${prefix}-pad-components { opacity: 1; } }`,
+    `@layer utilities { .__hg-${prefix}-pad-utilities { opacity: 1; } }`,
+    ...postNames.map((name, i) => `@layer ${name} { .__hg-${prefix}-pad-post-${i} { opacity: 1; } }`),
+  ].join("\n");
+}
+
+export function createStripPadScaffoldPlugin(prefix: string): PostcssPlugin {
+  const re = new RegExp(`^\\.__hg-${prefix}-pad-[\\w-]+\\b`);
+  return {
+    postcssPlugin: `hghubx-strip-${prefix}-pad-scaffold`,
+    Once(root) {
+      root.walkRules((rule) => {
+        if (re.test(rule.selector)) rule.remove();
+      });
+    },
+  };
+}
+
 export function legacyCss(options: LegacyCssOptions = {}): Plugin {
   const chrome = options.chrome ?? 66;
   const safari = options.safari;
@@ -212,6 +330,19 @@ export function legacyCss(options: LegacyCssOptions = {}): Plugin {
   const targets = safari !== undefined
     ? { chrome: chrome << 16, safari: safari << 16 }
     : { chrome: chrome << 16 };
+  const makePresetEnv = () =>
+    presetEnv({
+      browsers,
+      stage: 2,
+      features: {
+        "cascade-layers": true,
+        "nesting-rules": true,
+        "custom-properties": false,
+        "focus-visible-pseudo-class": false,
+        "focus-within-pseudo-class": false,
+        "has-pseudo-class": false,
+      },
+    });
   return {
     name: "hghubx-legacy-css",
     apply: "build",
@@ -220,31 +351,66 @@ export function legacyCss(options: LegacyCssOptions = {}): Plugin {
       const compatibility = isTv
         ? TV_COMPATIBILITY_CSS
         : readFileSync(new URL("../src/styles/legacy-webview.css", import.meta.url), "utf8");
-      for (const asset of Object.values(bundle)) {
-        if (asset.type !== "asset" || !asset.fileName.endsWith(".css")) continue;
-        const source = typeof asset.source === "string" ? asset.source : Buffer.from(asset.source).toString("utf8");
+      const cssAssets = Object.values(bundle).filter(
+        (asset): asset is Extract<typeof asset, { type: "asset" }> =>
+          asset.type === "asset" && asset.fileName.endsWith(".css"),
+      );
+      if (cssAssets.length === 0) return;
+
+      const processAndMinify = async (
+        fileName: string,
+        cssInput: string,
+        extraPlugins: PostcssPlugin[] = [],
+      ): Promise<Uint8Array> => {
         const result = await postcss([
           legacyValueFallbacks,
-          presetEnv({
-            browsers,
-            stage: 2,
-            features: {
-              "cascade-layers": true,
-              "nesting-rules": true,
-              "custom-properties": false,
-              "focus-visible-pseudo-class": false,
-              "focus-within-pseudo-class": false,
-              "has-pseudo-class": false,
-            },
-          }),
-        ]).process(`${source}\n${compatibility}`, { from: asset.fileName, map: false });
+          makePresetEnv(),
+          ...extraPlugins,
+        ]).process(cssInput, { from: fileName, map: false });
         for (const warning of result.warnings()) this.warn(warning.toString());
-        asset.source = transform({
-          filename: asset.fileName,
+        return transform({
+          filename: fileName,
           code: Buffer.from(result.css),
           targets,
           minify: true,
         }).code;
+      };
+
+      // Single-bundle (TV or cssCodeSplit:false): transform every CSS asset directly with compatibility fallbacks.
+      if (isTv || cssAssets.length === 1) {
+        for (const asset of cssAssets) {
+          const source = typeof asset.source === "string"
+            ? asset.source
+            : Buffer.from(asset.source).toString("utf8");
+          asset.source = await processAndMinify(asset.fileName, `${source}\n${compatibility}`);
+        }
+        return;
+      }
+
+      // Split standard CSS: process main entry stylesheet first (with legacy-webview.css),
+      // then pad every lazy-route CSS chunk to the exact same cascade-layer `:not(#\#)` rank
+      // without duplicating legacy-webview.css into each chunk.
+      const mainAsset = findMainCssAsset(bundle);
+      if (!mainAsset) {
+        throw new Error("hghubx-legacy-css: main entry stylesheet not found in split CSS bundle");
+      }
+      const mainRaw = typeof mainAsset.source === "string"
+        ? mainAsset.source
+        : Buffer.from(mainAsset.source).toString("utf8");
+      const mainMinified = await processAndMinify(mainAsset.fileName, `${mainRaw}\n${compatibility}`);
+      mainAsset.source = mainMinified;
+
+      const mainCssText = Buffer.from(mainMinified).toString("utf8");
+      const layers = measureMainCssCascadeLayers(mainCssText);
+      const padScaffold = buildCascadeLayerPadScaffold(layers, "split");
+      const stripSplitPad = createStripPadScaffoldPlugin("split");
+
+      for (const asset of cssAssets) {
+        if (asset.fileName === mainAsset.fileName) continue;
+        const source = typeof asset.source === "string"
+          ? asset.source
+          : Buffer.from(asset.source).toString("utf8");
+        asset.source = await processAndMinify(asset.fileName, `${padScaffold}\n${source}`, [stripSplitPad]);
       }
     },
   };

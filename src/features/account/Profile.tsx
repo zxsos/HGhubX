@@ -23,7 +23,7 @@ import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
-import { MediaCard } from "../../shared/ui/cards";
+import { MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
@@ -2051,18 +2051,26 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           ) : loading && !cardsCount && !localFilterEmpty ? (
             <PosterGridSkeleton count={isMobile ? 6 : 10} wide={wide} />
           ) : showingPosts && postCards.length ? (
-            <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-              {postCards.map((p) => {
+            <VirtualMediaGrid
+              items={postCards}
+              wide={wide}
+              scopeKey={`profile-posts:${tab}:${localQuery}`}
+              getKey={(p) => p.id}
+              renderItem={(p) => {
                 const reason = blockReason(p.tags);
-                return <MediaCard key={p.id} itemId={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post"
+                return <MediaCard itemId={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post"
                   subtitle={p.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(p.hot))}
                   selectionMode={selectionMode} selected={selectedSet.has(p.id)} onLongPressId={beginSelection}
                   onOpenId={handleOpenPostCard} />;
-              })}
-            </div>
+              }}
+            />
           ) : !showingPosts && videoCards.length ? (
-            <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-              {videoCards.map((c) => {
+            <VirtualMediaGrid
+              items={videoCards}
+              wide={wide}
+              scopeKey={`profile-videos:${tab}:${favFilter}:${favSeriesFilter}:${localQuery}`}
+              getKey={(c) => c.id}
+              renderItem={(c) => {
                 const progress = progressOf(c.id);
                 const reason = blockReason(c.tags);
                 const latestCount = detailEpisodeCount(c);
@@ -2072,14 +2080,14 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 const cardBadge = tab === "fav" && favFilter === "watching"
                   ? tr("account.unwatchedEps", unwatchedLeft)
                   : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
-                return <MediaCard key={c.id} itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
+                return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
                   badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
                   subtitle={tagLine}
                   progress={formatWatchProgress(progress, latestCount, c.is_finished)}
                   selectionMode={selectionMode} selected={selectedSet.has(c.id)} onLongPressId={beginSelection}
                   onOpenId={handleOpenVideoCard} />;
-              })}
-            </div>
+              }}
+            />
           ) : localFilterEmpty ? (
             <Empty
               icon={<ISearch size={24} />}

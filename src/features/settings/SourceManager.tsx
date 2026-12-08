@@ -27,10 +27,10 @@ import {
   readSourceOrganization, SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization,
   type SourceOrganizationUpdate,
 } from "./sourceOrganization";
-import LanInterconnect from "./LanInterconnect";
 import { useSourceChecks } from "./useSourceChecks";
 import "./source-manager.css";
 
+const LanInterconnect = lazy(() => import("./LanInterconnect"));
 const SubscriptionPicker = lazy(() => import("./SubscriptionPicker"));
 const TvQrSyncModal = lazy(() => import("./TvQrSyncModal"));
 const DIRECT_PASTE_IMPORT_BYTES = 64 * 1024;
@@ -1467,12 +1467,14 @@ export default function SourceManager({ open, onClose, embedded = false }: {
   );
 
   const lanDialog = open && lanOpen ? (
-    <LanInterconnect
-      open={open && lanOpen}
-      initialTarget={lanTarget}
-      onClose={() => { setLanOpen(false); setLanTarget(null); void load(); }}
-      onSourcesChanged={() => { void load(); }}
-    />
+    <Suspense fallback={null}>
+      <LanInterconnect
+        open={open && lanOpen}
+        initialTarget={lanTarget}
+        onClose={() => { setLanOpen(false); setLanTarget(null); void load(); }}
+        onSourcesChanged={() => { void load(); }}
+      />
+    </Suspense>
   ) : null;
 
   const mobileActionSheet = isMobile ? (

@@ -29,7 +29,7 @@ import LanActionDock from "./lan/LanActionDock";
 import LanFallbackSheet from "./lan/LanFallbackSheet";
 import LanPeerMenu from "./lan/LanPeerMenu";
 import LanSpace, { lanPeerKey } from "./lan/LanSpace";
-import { deviceKindLabel } from "./lan/lanIcons";
+import { deviceKindLabel, LanInterconnectIcon } from "./lan/lanIcons";
 import {
   applyStandardLanSyncPayload,
   defaultStandardDeviceName,
@@ -49,6 +49,7 @@ export {
   applyStandardLanSyncPayload,
   defaultStandardDeviceName,
   isLanInterconnectForegroundActive,
+  LanInterconnectIcon,
   notifyLanSourceChanged,
   standardDeviceKind,
   type StandardLanSyncContext,
@@ -56,28 +57,6 @@ export {
 
 function formatSasCode(raw: string): string {
   return raw.replace(/\s+/g, "").split("").join(" ");
-}
-
-export function LanInterconnectIcon({ size = 16, className = "" }: { size?: number; className?: string }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.85}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden
-    >
-      <rect x="2.5" y="4" width="11.5" height="9" rx="1.8" />
-      <path d="M6.5 16h4.5" />
-      <rect x="14.5" y="10.5" width="7" height="10.5" rx="1.6" />
-      <path d="M17.2 18.5h1.6" />
-    </svg>
-  );
 }
 
 /** Seconds without any nearby device before the network-isolation hint appears. */

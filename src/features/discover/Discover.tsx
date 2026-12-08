@@ -6,7 +6,7 @@ import type { Post, TagGroup, TopicCard, TopicDetail, VideoCard } from "../../sh
 import { ACTION_TOAST_SLOT, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_TAG_LENGTH, useContentPreferences } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
-import { Masonry, MediaCard } from "../../shared/ui/cards";
+import { Masonry, MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Empty, Img, PosterGridSkeleton } from "../../shared/ui/ui";
@@ -1047,9 +1047,17 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
               <h2 className="text-[15px] font-bold text-on">{tr("common.posts")}</h2>
               <span className="text-[12px] text-mut tabular-nums">{postTotal}</span>
             </div>
-            <FilteredContent items={visiblePosts} scopeKey={`tag-post:${tag}`}>{shownPosts => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
-              {shownPosts.map(post => <MediaCard key={post.id} itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={post.tags?.slice(0, 2).join(" · ")} onOpenId={handleOpenPost} />)}
-            </div>}</FilteredContent>
+            <FilteredContent items={visiblePosts} scopeKey={`tag-post:${tag}`}>{shownPosts => (
+              <VirtualMediaGrid
+                items={shownPosts}
+                wide={wide}
+                scopeKey={`tag-post:${tag}`}
+                getKey={(post) => post.id}
+                renderItem={(post) => (
+                  <MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={post.tags?.slice(0, 2).join(" · ")} onOpenId={handleOpenPost} />
+                )}
+              />
+            )}</FilteredContent>
           </section>}
           <div ref={postSentinel} className="h-2" aria-hidden="true" />
           {postErr && visiblePosts.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("discover.failedToLoadPostsWithValue", postErr)}</span><Button onClick={() => void load("post", postPage + 1)} className="px-3 text-primary">{tr("common.retry")}</Button></div>}
