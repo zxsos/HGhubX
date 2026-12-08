@@ -798,6 +798,7 @@ pub fn run() {
             source::lan::legacy::tv_peer_pair_qr,
             source::lan::legacy::tv_peer_pair_code,
             source::lan::legacy::tv_peer_sync,
+            source::lan::lan_set_platform_interfaces,
             source::lan::lan_session_start,
             source::lan::lan_session_stop,
             source::lan::lan_session_update_config,

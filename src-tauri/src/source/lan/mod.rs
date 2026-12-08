@@ -24,10 +24,10 @@ use crypto::{
     EphemeralKeypair, ReplayCache, SessionCipher,
 };
 use discovery::{
-    bind_udp_discovery_socket, decode_v2_beacon, detect_lan_ipv4, detect_lan_ipv4s,
+    bind_udp_discovery_socket, decode_v2_beacon, detect_lan_ipv4, detect_lan_ipv4s_with_diag,
     encode_v2_beacon, is_allowed_lan_ipv4, is_allowed_lan_peer_ip, send_bye_burst,
-    send_discovery_pulse, LanBeaconPacket, DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC,
-    PREFERRED_TCP_PORT,
+    send_discovery_pulse, set_platform_lan_interfaces, LanBeaconPacket, PlatformLanInterfaceInput,
+    DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC, PREFERRED_TCP_PORT,
 };
 use http::{
     handle_tcp_connection, post_encrypted_rpc, post_lan_http_bytes, IpRateLimiter,
@@ -1247,7 +1247,7 @@ impl LanRuntime {
         let ips = if loopback_test_mode {
             vec!["127.0.0.1".into()]
         } else {
-            detect_lan_ipv4s()
+            detect_lan_ipv4s_with_diag()
         };
         let primary_ip = ips.first().cloned().unwrap_or_default();
 
@@ -1402,7 +1402,7 @@ impl LanRuntime {
                 .persist_peer_store(move |s| s.update_config(Some(clean), None, "tv"))
                 .await;
         }
-        let ips = detect_lan_ipv4s();
+        let ips = detect_lan_ipv4s_with_diag();
         let ip = ips.first().cloned().unwrap_or_default();
         {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -2561,6 +2561,12 @@ fn default_device_kind() -> &'static str {
 }
 
 /* ───────────────────── All 17 New v2 Tauri Commands (Contract Locked) ───────────────────── */
+
+#[tauri::command]
+pub fn lan_set_platform_interfaces(interfaces: Vec<PlatformLanInterfaceInput>) -> Result<(), String> {
+    set_platform_lan_interfaces(interfaces);
+    Ok(())
+}
 
 #[tauri::command]
 pub async fn lan_session_start(

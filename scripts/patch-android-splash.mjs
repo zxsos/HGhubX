@@ -182,6 +182,12 @@ if (existsSync(manifestPath)) {
       `    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    $1`,
     );
   }
+  if (!/android\.permission\.ACCESS_NETWORK_STATE/.test(updatedManifest)) {
+    updatedManifest = updatedManifest.replace(
+      /(<application\b)/,
+      `    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    $1`,
+    );
+  }
   if (standardAndroid) {
     const permission = matches(updatedManifest, /<uses-permission\b[^>]*\sandroid:name\s*=\s*["']android\.permission\.REQUEST_INSTALL_PACKAGES["'][^>]*>/g);
     if (permission.length > 1) fail(manifestPath, "重复声明 Android 更新安装权限");
@@ -1238,6 +1244,12 @@ class MainActivity : TauriActivity() {
       if (isFinishing || isDestroyed || !::browserFetchClient.isInitialized) return
       browserFetchClient.clearBrowserFetch(sourceId)
     }
+
+    @JavascriptInterface
+    fun getLanInterfacesJson(): String {
+      if (isFinishing || isDestroyed) return "[]"
+      return LanNetworkBridge.getLanInterfacesJson(this@MainActivity)
+    }
   }
 
   private fun attachWebViewBridges(webView: WebView) {
@@ -1718,6 +1730,13 @@ class MainActivity : TauriActivity() {
       readFileSync(generatedSourceBrowserFetch, "utf8") !== readFileSync(sourceBrowserFetchHelper, "utf8")) {
     copyFileSync(sourceBrowserFetchHelper, generatedSourceBrowserFetch);
   }
+  const lanNetworkHelper = join(root, "src-tauri", "android", "LanNetworkBridge.kt");
+  const generatedLanNetwork = join(dirname(appActivityPath), "LanNetworkBridge.kt");
+  if (!existsSync(lanNetworkHelper)) fail(lanNetworkHelper, "缺少 Android 局域网网卡桥接模块");
+  if (!existsSync(generatedLanNetwork) ||
+      readFileSync(generatedLanNetwork, "utf8") !== readFileSync(lanNetworkHelper, "utf8")) {
+    copyFileSync(lanNetworkHelper, generatedLanNetwork);
+  }
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
     "52a0435284e8cd76196b4e73ab2f8394f041675f7736af31e6c083aae4e72c31",
@@ -1750,6 +1769,7 @@ class MainActivity : TauriActivity() {
     "3366bb51ecb75cac5d8bf29708efd7a3fe8993caba694d966ed6c2aefed229e1",
     "5e400ef489248a82c39fe34a8e8f09ea5ba979672c323577edf3bd5434084257",
     "fafdefdd0deab111d9ca7cb29fe66ca23d8fdf4f4a08852527cd9bc5cb7080f4",
+    "17f3504aff3af3889fdb524f7f59d0952b5a4930c1c294bdbf5c0321ce37dced",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

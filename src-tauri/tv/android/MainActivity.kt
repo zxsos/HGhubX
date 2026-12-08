@@ -202,6 +202,12 @@ class MainActivity : TauriActivity() {
       if (isFinishing || isDestroyed || !::browserFetchClient.isInitialized) return
       browserFetchClient.clearBrowserFetch(sourceId)
     }
+
+    @JavascriptInterface
+    fun getLanInterfacesJson(): String {
+      if (isFinishing || isDestroyed) return "[]"
+      return LanNetworkBridge.getLanInterfacesJson(this@MainActivity)
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
