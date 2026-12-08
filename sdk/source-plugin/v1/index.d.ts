@@ -216,32 +216,272 @@ export interface HostInfo {
   readonly limits: { maxHtmlBytes: number; maxResponseBytes: number; timeoutMs: number };
 }
 
+export type CryptoHashAlg = "md5" | "sha1" | "sha256" | "sha384" | "sha512";
+export type CryptoPbkdf2Alg = "sha1" | "sha256" | "sha384" | "sha512";
+export type CryptoHkdfAlg = "sha256" | "sha384" | "sha512";
+export type CryptoAesBits = 128 | 192 | 256;
+export type CryptoAesPadding = "pkcs7" | "none";
+export type CryptoBytesInput = Uint8Array | Uint8ClampedArray | ArrayBuffer | number[];
+
+export interface CryptoDataInput {
+  dataUtf8?: string;
+  dataB64?: string;
+  dataB64Url?: string;
+  dataHex?: string;
+}
+
+export interface CryptoHmacInput extends CryptoDataInput {
+  keyB64?: string;
+  keyB64Url?: string;
+  keyHex?: string;
+  keyUtf8?: string;
+}
+
+export interface CryptoAesKeyInput {
+  /** 可选显式校验密钥位宽（128 / 192 / 256）；省略时按实际字节长度（16 / 24 / 32）自动选择。 */
+  bits?: CryptoAesBits;
+  keyB64?: string;
+  keyB64Url?: string;
+  keyHex?: string;
+  keyUtf8?: string;
+}
+
+export interface CryptoAesPlaintextInput {
+  plaintextB64?: string;
+  plaintextB64Url?: string;
+  plaintextHex?: string;
+  plaintextUtf8?: string;
+}
+
+export interface CryptoAesCiphertextInput {
+  ciphertextB64?: string;
+  ciphertextB64Url?: string;
+  ciphertextHex?: string;
+}
+
+export interface CryptoAesEncryptResult {
+  ciphertextB64: string;
+  ciphertextB64Url: string;
+  ciphertextHex: string;
+}
+
+export interface CryptoAesDecryptResult {
+  plaintextB64: string;
+  plaintextHex: string;
+  plaintextUtf8: string;
+}
+
+export interface CryptoAesPaddingOption {
+  /** 默认 "pkcs7"；设为 "none" 时关闭填充并要求输入为 16 字节整数倍。 */
+  padding?: CryptoAesPadding;
+  /** 设为 true 时等价于 padding: "none"（不可与 padding: "pkcs7" 同时传入）。 */
+  noPadding?: boolean;
+}
+
+export interface CryptoAesIvInput {
+  ivB64?: string;
+  ivB64Url?: string;
+  ivHex?: string;
+  ivUtf8?: string;
+}
+
+export interface CryptoAesCbcEncryptInput extends CryptoAesKeyInput, CryptoAesIvInput, CryptoAesPlaintextInput, CryptoAesPaddingOption {}
+export interface CryptoAesCbcDecryptInput extends CryptoAesKeyInput, CryptoAesIvInput, CryptoAesCiphertextInput, CryptoAesPaddingOption {}
+export interface CryptoAesEcbEncryptInput extends CryptoAesKeyInput, CryptoAesPlaintextInput, CryptoAesPaddingOption {}
+export interface CryptoAesEcbDecryptInput extends CryptoAesKeyInput, CryptoAesCiphertextInput, CryptoAesPaddingOption {}
+
+export interface CryptoAesCtrBaseInput extends CryptoAesKeyInput, CryptoAesIvInput {
+  counterB64?: string;
+  counterB64Url?: string;
+  counterHex?: string;
+  counterUtf8?: string;
+  nonceB64?: string;
+  nonceB64Url?: string;
+  nonceHex?: string;
+  nonceUtf8?: string;
+  /** 大端计数器低位递增位宽（32~128，默认 128）。 */
+  counterBits?: number;
+}
+export interface CryptoAesCtrEncryptInput extends CryptoAesCtrBaseInput, CryptoAesPlaintextInput {}
+export interface CryptoAesCtrDecryptInput extends CryptoAesCtrBaseInput, CryptoAesCiphertextInput {}
+
+export interface CryptoAesGcmBaseInput extends CryptoAesKeyInput, CryptoAesIvInput {
+  /** 12 字节（96 位）GCM Nonce；也兼容经 iv* 字段传入。 */
+  nonceB64?: string;
+  nonceB64Url?: string;
+  nonceHex?: string;
+  nonceUtf8?: string;
+  aadUtf8?: string;
+  aadB64?: string;
+  aadB64Url?: string;
+  aadHex?: string;
+}
+export interface CryptoAesGcmEncryptInput extends CryptoAesGcmBaseInput, CryptoAesPlaintextInput {}
+export interface CryptoAesGcmDecryptInput extends CryptoAesGcmBaseInput, CryptoAesCiphertextInput {
+  /** 可选分离式 16 字节 GCM 认证标签；省略时视为已拼接在密文末尾。 */
+  tagB64?: string;
+  tagB64Url?: string;
+  tagHex?: string;
+}
+
+export interface CryptoPbkdf2Input {
+  /** 默认 "sha256"。 */
+  alg?: CryptoPbkdf2Alg;
+  passwordUtf8?: string;
+  passwordB64?: string;
+  passwordB64Url?: string;
+  passwordHex?: string;
+  saltUtf8?: string;
+  saltB64?: string;
+  saltB64Url?: string;
+  saltHex?: string;
+  /** 迭代次数，必须为 1~250000 的正整数。 */
+  iterations: number;
+  /** 派生长度（1~256 字节，默认 32）；也兼容 len 字段。 */
+  keyLen?: number;
+  len?: number;
+}
+
+export interface CryptoHkdfInput {
+  /** 默认 "sha256"。 */
+  alg?: CryptoHkdfAlg;
+  ikmB64?: string;
+  ikmB64Url?: string;
+  ikmHex?: string;
+  ikmUtf8?: string;
+  keyB64?: string;
+  keyB64Url?: string;
+  keyHex?: string;
+  keyUtf8?: string;
+  saltB64?: string;
+  saltB64Url?: string;
+  saltHex?: string;
+  saltUtf8?: string;
+  infoB64?: string;
+  infoB64Url?: string;
+  infoHex?: string;
+  infoUtf8?: string;
+  /** 派生长度（1~1024 字节，默认 32）；也兼容 keyLen 字段。 */
+  len?: number;
+  keyLen?: number;
+}
+
+export interface CryptoDerivedResult {
+  b64: string;
+  b64url: string;
+  hex: string;
+}
+
+export interface CryptoCompressInput extends CryptoDataInput {
+  /** 压缩级别 0~9，默认 6。 */
+  level?: number;
+}
+
+export interface CryptoDecompressInput {
+  dataB64?: string;
+  dataB64Url?: string;
+  dataHex?: string;
+  /** 解压输出字节上限（1~8388608，默认 8 MiB），超限即中止以防压缩炸弹。 */
+  maxBytes?: number;
+}
+
+export interface CryptoDecompressResult {
+  b64: string;
+  text: string;
+}
+
+export interface HostCrypto {
+  sha256Hex(text: string): string;
+  md5Hex(text: string): string;
+  sha1Hex(text: string): string;
+  sha384Hex(text: string): string;
+  sha512Hex(text: string): string;
+  hash(input: CryptoDataInput & { alg: CryptoHashAlg }): { hex: string; b64: string; b64url: string };
+  hashHex(alg: CryptoHashAlg, data: string | CryptoDataInput): string;
+  /** len 会被夹紧至 1~256 字节，默认 16。 */
+  randomBytes(len?: number): { b64: string; b64url: string; hex: string };
+  base64Encode(text: string): { b64: string; b64url: string };
+  /** 按 UTF-8 宽容解码返回文本（保留历史行为）；二进制载荷请使用 base64DecodeBytes / base64ToHex。 */
+  base64Decode(b64: string): string;
+  base64DecodeBytes(b64: string): Uint8Array;
+  base64EncodeBytes(bytes: CryptoBytesInput): { b64: string; b64url: string };
+  hexDecodeBytes(hex: string): Uint8Array;
+  hexEncodeBytes(bytes: CryptoBytesInput): string;
+  utf8ToBytes(text: string): Uint8Array;
+  bytesToUtf8(bytes: CryptoBytesInput): string;
+  base64ToHex(b64: string): string;
+  hexToBase64(hex: string): { b64: string; b64url: string };
+  utf8ToHex(text: string): string;
+  hexToUtf8(hex: string): string;
+  /** 单次脚本执行最多创建 16 个临时密钥对。 */
+  ecdhP256Create(): { handle: number; publicKeyB64Url: string; publicKeyB64: string };
+  /** handle 为一次性消费（派生后立即销毁）；infos 限 1~8 项。 */
+  ecdhP256Derive(handle: number, peerPubB64Url: string, saltB64Url: string, infos: string[]): string[];
+  aes256GcmEncrypt(input: {
+    keyB64: string;
+    nonceB64: string;
+    plaintextB64?: string;
+    plaintextUtf8?: string;
+    aadUtf8?: string;
+    aadB64?: string;
+    aadB64Url?: string;
+    aadHex?: string;
+  }): {
+    ciphertextB64: string;
+    ciphertextB64Url: string;
+  };
+  aes256GcmDecrypt(input: {
+    keyB64: string;
+    nonceB64: string;
+    ciphertextB64?: string;
+    ciphertextB64Url?: string;
+    aadUtf8?: string;
+    aadB64?: string;
+    aadB64Url?: string;
+    aadHex?: string;
+    tagB64?: string;
+    tagB64Url?: string;
+    tagHex?: string;
+  }): {
+    plaintextB64: string;
+    plaintextUtf8: string;
+  };
+  aesGcmEncrypt(input: CryptoAesGcmEncryptInput): CryptoAesEncryptResult;
+  aesGcmDecrypt(input: CryptoAesGcmDecryptInput): CryptoAesDecryptResult;
+  aesCbcEncrypt(input: CryptoAesCbcEncryptInput): CryptoAesEncryptResult;
+  aesCbcDecrypt(input: CryptoAesCbcDecryptInput): CryptoAesDecryptResult;
+  aesEcbEncrypt(input: CryptoAesEcbEncryptInput): CryptoAesEncryptResult;
+  aesEcbDecrypt(input: CryptoAesEcbDecryptInput): CryptoAesDecryptResult;
+  aesCtrEncrypt(input: CryptoAesCtrEncryptInput): CryptoAesEncryptResult;
+  aesCtrDecrypt(input: CryptoAesCtrDecryptInput): CryptoAesDecryptResult;
+  hmacSha256(input: CryptoHmacInput): { b64: string; hex: string };
+  hmacMd5(input: CryptoHmacInput): { b64: string; hex: string };
+  hmacSha1(input: CryptoHmacInput): { b64: string; hex: string };
+  hmacSha512(input: CryptoHmacInput): { b64: string; hex: string };
+  hmac(input: CryptoHmacInput & { alg: CryptoHashAlg }): { b64: string; b64url: string; hex: string };
+  pbkdf2(input: CryptoPbkdf2Input): CryptoDerivedResult;
+  hkdf(input: CryptoHkdfInput): CryptoDerivedResult;
+  gzipCompress(input: string | CryptoCompressInput): CryptoDerivedResult;
+  gzip(input: string | CryptoCompressInput): CryptoDerivedResult;
+  gzipDecompress(input: string | CryptoDecompressInput): CryptoDecompressResult;
+  gunzip(input: string | CryptoDecompressInput): CryptoDecompressResult;
+  zlibDeflate(input: string | CryptoCompressInput): CryptoDerivedResult;
+  zlibInflate(input: string | CryptoDecompressInput): CryptoDecompressResult;
+  deflateRaw(input: string | CryptoCompressInput): CryptoDerivedResult;
+  inflateRaw(input: string | CryptoDecompressInput): CryptoDecompressResult;
+}
+
 export interface SourceHost {
   readonly info: HostInfo;
   readonly auth: { readonly token: string | null };
   /** 同步；timeoutMs 默认 10000 且转秒后夹紧至 2~20 秒；body 仅 POST/PUT/DELETE 发送；HTTP 非 2xx 仍返回响应，网络或策略错误会抛出。 */
   fetch(input: HostFetchRequest): HostFetchResponse;
+  /** 异步并发；返回真实 Promise，沿用与 fetch 完全一致的安全白名单、SSRF/DNS 固定、同源 Cookie 隔离、重定向、超时与浏览器模式路由规则；单次调用最多 8 路并发在途（最多 32 个未决请求），适合配合 Promise.all / Promise.race 并行拉取上游接口。 */
+  fetchAsync(input: HostFetchRequest): Promise<HostFetchResponse>;
   /** 同步；经应用内隔离 WebView 以 GET 方式获取白名单 HTTPS 响应与同源 Cookie（响应体上限 2 MiB UTF-8；默认在同源会话预热后优先走并发 window.fetch() 快路径保留原始 JSON/HTML，需 DOM 渲染时传 render: true 或 waitForSelector/waitMs）。 */
   browserFetch(input: HostBrowserFetchRequest): HostFetchResponse;
   htmlQuery(html: string, selector: string): { text: string; html: string; attrs: Record<string, string> }[];
-  readonly crypto: {
-    sha256Hex(text: string): string;
-    /** len 会被夹紧至 1~256 字节，默认 16。 */
-    randomBytes(len?: number): { b64: string; b64url: string };
-    base64Encode(text: string): { b64: string; b64url: string };
-    base64Decode(b64: string): string;
-    /** 单次脚本执行最多创建 16 个临时密钥对。 */
-    ecdhP256Create(): { handle: number; publicKeyB64Url: string; publicKeyB64: string };
-    /** handle 为一次性消费（派生后立即销毁）；infos 限 1~8 项。 */
-    ecdhP256Derive(handle: number, peerPubB64Url: string, saltB64Url: string, infos: string[]): string[];
-    aes256GcmEncrypt(input: { keyB64: string; nonceB64: string; plaintextB64?: string; plaintextUtf8?: string; aadUtf8?: string }): {
-      ciphertextB64: string; ciphertextB64Url: string;
-    };
-    aes256GcmDecrypt(input: { keyB64: string; nonceB64: string; ciphertextB64?: string; ciphertextB64Url?: string; aadUtf8?: string }): {
-      plaintextB64: string; plaintextUtf8: string;
-    };
-    hmacSha256(input: { keyB64: string; dataB64?: string; dataUtf8?: string }): { b64: string; hex: string };
-  };
+  readonly crypto: HostCrypto;
   readonly storage: {
     get(key: string): string | null;
     /** null 删除键。单源最多 64 键；配额或写入失败会抛出。 */

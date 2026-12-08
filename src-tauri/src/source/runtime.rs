@@ -1,21 +1,17 @@
 //! QuickJS sandbox runtime with capability-scoped Rust host primitives
-//! (`host.fetch`, `host.htmlQuery`, `host.crypto`, `host.storage`, `host.info`).
+//! (`host.fetch`, `host.fetchAsync`, `host.browserFetch`, `host.htmlQuery`, `host.crypto`, `host.storage`, `host.info`).
 
+use super::crypto::{self, CryptoVault, MAX_CRYPTO_INPUT_BYTES};
 use super::manifest::SourcePackage;
 use super::store::SourceStore;
-use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
+use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine;
 use dom_query::{Document, NodeId, NodeRef};
 use once_cell::sync::Lazy;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
-use ring::hkdf::{self, HKDF_SHA256};
-use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
 use rquickjs::object::Property;
 use rquickjs::{
-    Array, Atom, CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Persistent,
-    Runtime, Type, WriteOptions,
+    Array, ArrayBuffer, Atom, CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object,
+    Persistent, Runtime, Type, TypedArray, U8Clamped, WriteOptions,
 };
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -51,7 +47,8 @@ const MAX_COOKIES_PER_REQUEST: usize = 32;
 const MAX_COOKIE_NAME_BYTES: usize = 128;
 const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 const MAX_COOKIE_HEADER_BYTES: usize = 8192;
-const MAX_EPHEMERAL_KEYS: usize = 16;
+const MAX_ASYNC_FETCH_CONCURRENT: usize = 8;
+const MAX_ASYNC_FETCH_PENDING: usize = 32;
 const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
 const BYTECODE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const QUICKJS_MAX_CONCURRENT: usize = 10;
@@ -68,7 +65,6 @@ const MAX_FETCH_HEADERS: usize = 64;
 
 static QUICKJS_SEM: Lazy<Arc<tokio::sync::Semaphore>> =
     Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(QUICKJS_MAX_CONCURRENT)));
-static NEXT_CRYPTO_HANDLE: AtomicU64 = AtomicU64::new(1);
 static AUTH_SESSION_EPOCH: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_SOURCE_EPOCH: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_SOURCE_CANCEL: Lazy<tokio::sync::Notify> = Lazy::new(tokio::sync::Notify::new);
@@ -182,13 +178,6 @@ fn wrap_source_script(code: &str) -> String {
     format!(
         "const __mod = {{ exports: {{}} }};\n(function(module, exports, host) {{\n{code}\n}})(__mod, __mod.exports, globalThis.host);\nglobalThis.__SOURCE__ = (__mod.exports && Object.keys(__mod.exports).length) ? __mod.exports : (globalThis.source || __mod.exports);\n"
     )
-}
-
-struct KeyLen(usize);
-impl hkdf::KeyType for KeyLen {
-    fn len(&self) -> usize {
-        self.0
-    }
 }
 
 fn origin_string(u: &url::Url) -> String {
@@ -945,6 +934,50 @@ fn run_html_query_js<'js>(
     Ok(wrapper.into_value())
 }
 
+enum AsyncFetchPayload {
+    Http(HostHttpResponse),
+    Browser(super::browser_fetch::BrowserFetchResponse),
+}
+
+struct AsyncFetchCompletion {
+    id: u64,
+    is_browser: bool,
+    browser_elapsed_ms: u64,
+    outcome: Result<AsyncFetchPayload, String>,
+}
+
+struct AsyncFetchState {
+    next_id: u64,
+    tx: tokio::sync::mpsc::UnboundedSender<AsyncFetchCompletion>,
+    sem: Arc<tokio::sync::Semaphore>,
+    in_flight: HashMap<u64, tokio::task::AbortHandle>,
+    in_flight_browser: usize,
+}
+
+impl AsyncFetchState {
+    fn new() -> (Self, tokio::sync::mpsc::UnboundedReceiver<AsyncFetchCompletion>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Self {
+                next_id: 1,
+                tx,
+                sem: Arc::new(tokio::sync::Semaphore::new(MAX_ASYNC_FETCH_CONCURRENT)),
+                in_flight: HashMap::new(),
+                in_flight_browser: 0,
+            },
+            rx,
+        )
+    }
+}
+
+impl Drop for AsyncFetchState {
+    fn drop(&mut self) {
+        for (_, handle) in self.in_flight.drain() {
+            handle.abort();
+        }
+    }
+}
+
 struct ActiveCallState {
     store: Arc<SourceStore>,
     source_id: String,
@@ -967,6 +1000,7 @@ struct ActiveCallState {
     html_cache: HtmlDocCache,
     owned_html_docs: Vec<Rc<Document>>,
     used_html_query: bool,
+    async_fetches: AsyncFetchState,
 }
 
 struct CallStateGuard {
@@ -981,11 +1015,13 @@ impl CallStateGuard {
         }
     }
 
-    fn take_used_html_query(&self) -> bool {
+    fn take_cleanup_flags(&self) -> (bool, bool) {
         self.slot
             .borrow_mut()
             .take()
-            .is_some_and(|st| st.used_html_query)
+            .map_or((false, false), |st| {
+                (st.used_html_query, !st.async_fetches.in_flight.is_empty())
+            })
     }
 }
 
@@ -1364,20 +1400,7 @@ fn run_browser_fetch_for_call<'js>(
         cancel_flag,
         cancel_notify,
     };
-    let result = fetch_handle.block_on(async {
-        if let Some(expected_epoch) = active_epoch {
-            if is_source_switched(active_epoch) {
-                return Err("SRC_CANCELLED".to_string());
-            }
-            tokio::select! {
-                biased;
-                _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
-                res = super::browser_fetch::execute(bf_req) => res,
-            }
-        } else {
-            super::browser_fetch::execute(bf_req).await
-        }
-    });
+    let result = fetch_handle.block_on(execute_cancellable_browser_fetch(bf_req, active_epoch));
     let elapsed_ms = started.elapsed().as_millis().min(125_000) as u64;
     let prev = deadline_extra_ms.load(Ordering::Acquire);
     let next = prev.saturating_add(elapsed_ms).min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
@@ -1410,6 +1433,243 @@ fn parse_fetch_redirect_mode_js(val: &rquickjs::Value<'_>) -> Result<bool, Strin
         },
         _ => Err("SRC_RUNTIME: fetch redirect only supports follow or manual".into()),
     }
+}
+
+struct ParsedFetchRequest {
+    url: String,
+    method: String,
+    body: Option<String>,
+    timeout_ms: u64,
+    as_base64: bool,
+    follow_redirects: bool,
+    headers: HashMap<String, String>,
+    request_cookies: BTreeMap<String, String>,
+}
+
+fn parse_fetch_request_js<'js>(
+    req: &rquickjs::Value<'js>,
+) -> rquickjs::Result<Result<ParsedFetchRequest, String>> {
+    let mut url = String::new();
+    let mut method = "GET".to_string();
+    let mut body: Option<String> = None;
+    let mut timeout_ms: u64 = 10_000;
+    let mut as_base64 = false;
+    let mut follow_redirects = true;
+    let mut headers = HashMap::new();
+    let mut cookies_val: Option<Value> = None;
+
+    if let Some(obj) = as_plain_js_object(req) {
+        if let Some(u) = read_opt_js_string(obj, "url")? {
+            url = u;
+        }
+        if let Some(m) = read_opt_js_string(obj, "method")? {
+            method = m;
+        }
+        body = read_opt_js_string(obj, "body")?;
+        if let Some(ms) = read_opt_js_u64(obj, "timeoutMs")? {
+            timeout_ms = ms;
+        }
+        let resp_type_val: rquickjs::Value<'js> = obj.get("responseType")?;
+        as_base64 = match parse_fetch_response_type_js(&resp_type_val) {
+            Ok(flag) => flag,
+            Err(e) => return Ok(Err(e)),
+        };
+        let redirect_val: rquickjs::Value<'js> = obj.get("redirect")?;
+        follow_redirects = match parse_fetch_redirect_mode_js(&redirect_val) {
+            Ok(flag) => flag,
+            Err(e) => return Ok(Err(e)),
+        };
+        let hdrs_val: rquickjs::Value<'js> = obj.get("headers")?;
+        if let Some(hdrs_obj) = as_plain_js_object(&hdrs_val) {
+            let mut seen_headers = 0usize;
+            for entry in hdrs_obj.props::<String, rquickjs::Value<'js>>() {
+                seen_headers += 1;
+                if seen_headers > MAX_FETCH_HEADERS {
+                    return Ok(Err("SRC_RUNTIME: fetch header count limit exceeded".into()));
+                }
+                let (k, v) = entry?;
+                if let Some(s) = v.as_string().and_then(|s| s.to_string().ok()) {
+                    headers.insert(k, s);
+                }
+            }
+        }
+        let raw_cookies: rquickjs::Value<'js> = obj.get("cookies")?;
+        if !matches!(
+            raw_cookies.type_of(),
+            Type::Undefined | Type::Null | Type::Uninitialized
+        ) {
+            let mut budget = MAX_SIMPLE_JS_NODES;
+            match simple_js_to_serde(&raw_cookies, 0, &mut budget) {
+                Ok(val) => cookies_val = Some(val),
+                Err(SimpleJsConvertErr::Js(e)) => return Err(e),
+                Err(SimpleJsConvertErr::Limit) => {
+                    return Ok(Err("SRC_RUNTIME: fetch cookies payload too large".into()));
+                }
+            }
+        }
+    }
+    let request_cookies = match parse_request_cookies(&headers, cookies_val.as_ref()) {
+        Ok(map) => map,
+        Err(e) => return Ok(Err(e)),
+    };
+    Ok(Ok(ParsedFetchRequest {
+        url,
+        method,
+        body,
+        timeout_ms,
+        as_base64,
+        follow_redirects,
+        headers,
+        request_cookies,
+    }))
+}
+
+fn host_http_response_to_js<'js>(
+    ctx: &Ctx<'js>,
+    resp: HostHttpResponse,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let obj = Object::new(ctx.clone())?;
+    obj.set("ok", resp.ok)?;
+    obj.set("status", resp.status)?;
+    obj.set("url", resp.url)?;
+    let hdrs = Object::new(ctx.clone())?;
+    for (k, v) in resp.headers {
+        hdrs.set(k, v)?;
+    }
+    obj.set("headers", hdrs)?;
+    let cookies = Object::new(ctx.clone())?;
+    for (k, v) in resp.cookies {
+        cookies.set(k, v)?;
+    }
+    obj.set("cookies", cookies)?;
+    obj.set("cookieHeader", resp.cookie_header)?;
+    obj.set("text", resp.text)?;
+    if let Some(b64) = resp.body_base64 {
+        obj.set("bodyBase64", b64)?;
+    }
+    Ok(obj.into_value())
+}
+
+async fn execute_cancellable_browser_fetch(
+    bf_req: super::browser_fetch::BrowserFetchRequest,
+    active_epoch: Option<u64>,
+) -> Result<super::browser_fetch::BrowserFetchResponse, String> {
+    if let Some(expected_epoch) = active_epoch {
+        if is_source_switched(active_epoch) {
+            return Err("SRC_CANCELLED".to_string());
+        }
+        tokio::select! {
+            biased;
+            _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
+            res = super::browser_fetch::execute(bf_req) => res,
+        }
+    } else {
+        super::browser_fetch::execute(bf_req).await
+    }
+}
+
+async fn run_cancellable_http_request<F>(
+    request: F,
+    remaining: Duration,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &tokio::sync::Notify,
+    active_epoch: Option<u64>,
+) -> Result<HostHttpResponse, String>
+where
+    F: std::future::Future<Output = Result<HostHttpResponse, String>>,
+{
+    let notified = cancel_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if is_source_switched(active_epoch) {
+        return Err("SRC_CANCELLED".to_string());
+    }
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err("NET_TIMEOUT".to_string());
+    }
+    if let Some(expected_epoch) = active_epoch {
+        tokio::select! {
+            biased;
+            _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
+            _ = &mut notified => Err("NET_TIMEOUT".to_string()),
+            res = tokio::time::timeout(remaining, request) => match res {
+                Ok(r) => r,
+                Err(_) => Err("NET_TIMEOUT".to_string()),
+            }
+        }
+    } else {
+        tokio::select! {
+            biased;
+            _ = &mut notified => Err("NET_TIMEOUT".to_string()),
+            res = tokio::time::timeout(remaining, request) => match res {
+                Ok(r) => r,
+                Err(_) => Err("NET_TIMEOUT".to_string()),
+            }
+        }
+    }
+}
+
+async fn acquire_async_fetch_permit(
+    sem: &Arc<tokio::sync::Semaphore>,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &tokio::sync::Notify,
+    active_epoch: Option<u64>,
+    http_deadline: Option<Instant>,
+    deadline_extra_ms: &AtomicU64,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    let notified = cancel_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if is_source_switched(active_epoch) {
+        return Err("SRC_CANCELLED".to_string());
+    }
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err("NET_TIMEOUT".to_string());
+    }
+    let acquire_fut = Arc::clone(sem).acquire_owned();
+    let res = match (active_epoch, http_deadline) {
+        (Some(expected_epoch), Some(deadline)) => {
+            let eff = deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+            let rem = eff.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("NET_TIMEOUT".to_string());
+            }
+            tokio::select! {
+                biased;
+                _ = wait_active_source_switch(expected_epoch) => return Err("SRC_CANCELLED".to_string()),
+                _ = &mut notified => return Err("NET_TIMEOUT".to_string()),
+                r = tokio::time::timeout(rem, acquire_fut) => r.map_err(|_| "NET_TIMEOUT".to_string())?,
+            }
+        }
+        (None, Some(deadline)) => {
+            let eff = deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+            let rem = eff.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("NET_TIMEOUT".to_string());
+            }
+            tokio::select! {
+                biased;
+                _ = &mut notified => return Err("NET_TIMEOUT".to_string()),
+                r = tokio::time::timeout(rem, acquire_fut) => r.map_err(|_| "NET_TIMEOUT".to_string())?,
+            }
+        }
+        (Some(expected_epoch), None) => {
+            tokio::select! {
+                biased;
+                _ = wait_active_source_switch(expected_epoch) => return Err("SRC_CANCELLED".to_string()),
+                _ = &mut notified => return Err("NET_TIMEOUT".to_string()),
+                r = acquire_fut => r,
+            }
+        }
+        (None, None) => {
+            tokio::select! {
+                biased;
+                _ = &mut notified => return Err("NET_TIMEOUT".to_string()),
+                r = acquire_fut => r,
+            }
+        }
+    };
+    res.map_err(|_| "SRC_RUNTIME: async fetch semaphore closed".to_string())
 }
 
 fn make_fetch_fn<'js>(
@@ -1463,96 +1723,35 @@ fn make_fetch_fn<'js>(
             if cancel_flag.load(Ordering::Acquire) {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
-            let mut url = String::new();
-            let mut method = "GET".to_string();
-            let mut body: Option<String> = None;
-            let mut timeout_ms: u64 = 10_000;
-            let mut as_base64 = false;
-            let mut follow_redirects = true;
-            let mut headers = HashMap::new();
-            let mut cookies_val: Option<Value> = None;
-
-            if let Some(obj) = as_plain_js_object(&req) {
-                if let Some(u) = read_opt_js_string(obj, "url")? {
-                    url = u;
-                }
-                if let Some(m) = read_opt_js_string(obj, "method")? {
-                    method = m;
-                }
-                body = read_opt_js_string(obj, "body")?;
-                if let Some(ms) = read_opt_js_u64(obj, "timeoutMs")? {
-                    timeout_ms = ms;
-                }
-                let resp_type_val: rquickjs::Value<'js> = obj.get("responseType")?;
-                as_base64 = match parse_fetch_response_type_js(&resp_type_val) {
-                    Ok(flag) => flag,
-                    Err(e) => return host_error_obj(&ctx, e),
-                };
-                let redirect_val: rquickjs::Value<'js> = obj.get("redirect")?;
-                follow_redirects = match parse_fetch_redirect_mode_js(&redirect_val) {
-                    Ok(flag) => flag,
-                    Err(e) => return host_error_obj(&ctx, e),
-                };
-                let hdrs_val: rquickjs::Value<'js> = obj.get("headers")?;
-                if let Some(hdrs_obj) = as_plain_js_object(&hdrs_val) {
-                    let mut seen_headers = 0usize;
-                    for entry in hdrs_obj.props::<String, rquickjs::Value<'js>>() {
-                        seen_headers += 1;
-                        if seen_headers > MAX_FETCH_HEADERS {
-                            return host_error_obj(
-                                &ctx,
-                                "SRC_RUNTIME: fetch header count limit exceeded".into(),
-                            );
-                        }
-                        let (k, v) = entry?;
-                        if let Some(s) = v.as_string().and_then(|s| s.to_string().ok()) {
-                            headers.insert(k, s);
-                        }
-                    }
-                }
-                let raw_cookies: rquickjs::Value<'js> = obj.get("cookies")?;
-                if !matches!(
-                    raw_cookies.type_of(),
-                    Type::Undefined | Type::Null | Type::Uninitialized
-                ) {
-                    let mut budget = MAX_SIMPLE_JS_NODES;
-                    match simple_js_to_serde(&raw_cookies, 0, &mut budget) {
-                        Ok(val) => cookies_val = Some(val),
-                        Err(SimpleJsConvertErr::Js(e)) => return Err(e),
-                        Err(SimpleJsConvertErr::Limit) => {
-                            return host_error_obj(
-                                &ctx,
-                                "SRC_RUNTIME: fetch cookies payload too large".into(),
-                            );
-                        }
-                    }
-                }
-            }
-            let request_cookies = match parse_request_cookies(&headers, cookies_val.as_ref()) {
-                Ok(map) => map,
+            let parsed = match parse_fetch_request_js(&req)? {
+                Ok(p) => p,
                 Err(e) => return host_error_obj(&ctx, e),
             };
             if is_source_switched(active_epoch) {
                 return host_error_obj(&ctx, "SRC_CANCELLED".to_string());
             }
             let route_via_browser = network_mode_browser
-                && method.trim().eq_ignore_ascii_case("GET")
-                && !as_base64
-                && follow_redirects
-                && body.is_none()
-                && !is_publish_only_url(&url, publish_origins.as_slice(), cookie_origins.as_slice());
+                && parsed.method.trim().eq_ignore_ascii_case("GET")
+                && !parsed.as_base64
+                && parsed.follow_redirects
+                && parsed.body.is_none()
+                && !is_publish_only_url(
+                    &parsed.url,
+                    publish_origins.as_slice(),
+                    cookie_origins.as_slice(),
+                );
             if route_via_browser {
                 return run_browser_fetch_for_call(
                     &ctx,
                     source_id,
                     source_name,
-                    url,
-                    headers,
-                    request_cookies,
+                    parsed.url,
+                    parsed.headers,
+                    parsed.request_cookies,
                     fetch_origins.as_ref().clone(),
                     navigation_origins.as_ref().clone(),
                     cookie_origins.as_ref().clone(),
-                    timeout_ms,
+                    parsed.timeout_ms,
                     None,
                     0,
                     false,
@@ -1570,78 +1769,262 @@ fn make_fetch_fn<'js>(
             if remaining.is_zero() || cancel_flag.load(Ordering::Acquire) {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
-            let req_timeout_secs = (timeout_ms / 1000).clamp(2, 20).min(remaining.as_secs().max(1));
+            let req_timeout_secs = (parsed.timeout_ms / 1000)
+                .clamp(2, 20)
+                .min(remaining.as_secs().max(1));
             let origins = fetch_origins.as_slice();
             let request = host_http_request_raw(
-                &method,
-                &url,
-                &headers,
-                body.as_deref(),
+                &parsed.method,
+                &parsed.url,
+                &parsed.headers,
+                parsed.body.as_deref(),
                 Some(origins),
                 cookie_origins.as_slice(),
-                request_cookies,
-                follow_redirects,
+                parsed.request_cookies,
+                parsed.follow_redirects,
                 MAX_REQUEST_BODY_BYTES,
                 MAX_RESPONSE_BYTES,
                 req_timeout_secs,
-                as_base64,
+                parsed.as_base64,
             );
-            let result = fetch_handle.block_on(async {
-                let notified = cancel_notify.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if is_source_switched(active_epoch) {
-                    return Err("SRC_CANCELLED".to_string());
-                }
-                if cancel_flag.load(Ordering::Acquire) {
-                    return Err("NET_TIMEOUT".to_string());
-                }
-                if let Some(expected_epoch) = active_epoch {
-                    tokio::select! {
-                        biased;
-                        _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
-                        _ = &mut notified => Err("NET_TIMEOUT".to_string()),
-                        res = tokio::time::timeout(remaining, request) => match res {
-                            Ok(r) => r,
-                            Err(_) => Err("NET_TIMEOUT".to_string()),
-                        }
-                    }
-                } else {
-                    tokio::select! {
-                        biased;
-                        _ = &mut notified => Err("NET_TIMEOUT".to_string()),
-                        res = tokio::time::timeout(remaining, request) => match res {
-                            Ok(r) => r,
-                            Err(_) => Err("NET_TIMEOUT".to_string()),
-                        }
-                    }
-                }
-            });
+            let result = fetch_handle.block_on(run_cancellable_http_request(
+                request,
+                remaining,
+                &cancel_flag,
+                &cancel_notify,
+                active_epoch,
+            ));
             match result {
-                Ok(resp) => {
-                    let obj = Object::new(ctx.clone())?;
-                    obj.set("ok", resp.ok)?;
-                    obj.set("status", resp.status)?;
-                    obj.set("url", resp.url)?;
-                    let hdrs = Object::new(ctx.clone())?;
-                    for (k, v) in resp.headers {
-                        hdrs.set(k, v)?;
-                    }
-                    obj.set("headers", hdrs)?;
-                    let cookies = Object::new(ctx.clone())?;
-                    for (k, v) in resp.cookies {
-                        cookies.set(k, v)?;
-                    }
-                    obj.set("cookies", cookies)?;
-                    obj.set("cookieHeader", resp.cookie_header)?;
-                    obj.set("text", resp.text)?;
-                    if let Some(b64) = resp.body_base64 {
-                        obj.set("bodyBase64", b64)?;
-                    }
-                    Ok(obj.into_value())
-                }
+                Ok(resp) => host_http_response_to_js(&ctx, resp),
                 Err(e) => host_error_obj(&ctx, e),
             }
+        },
+    )
+}
+
+fn make_fetch_async_start_fn<'js>(
+    ctx: Ctx<'js>,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx,
+        move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
+            let (
+                source_id,
+                source_name,
+                network_mode_browser,
+                allow_interactive_browser,
+                fetch_origins,
+                navigation_origins,
+                publish_origins,
+                cookie_origins,
+                fetch_handle,
+                deadline,
+                deadline_extra_ms,
+                cancel_flag,
+                cancel_notify,
+                active_epoch,
+                tx,
+                sem,
+            ) = {
+                let borrow = call_state.borrow();
+                let Some(st) = borrow.as_ref() else {
+                    drop(borrow);
+                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                };
+                if st.async_fetches.in_flight.len() >= MAX_ASYNC_FETCH_PENDING {
+                    drop(borrow);
+                    return host_error_obj(
+                        &ctx,
+                        "SRC_RUNTIME: too many pending fetchAsync requests".into(),
+                    );
+                }
+                (
+                    st.source_id.clone(),
+                    st.source_name.clone(),
+                    st.network_mode_browser,
+                    st.allow_interactive_browser,
+                    st.allowed_origins.as_ref().clone(),
+                    st.navigation_origins.as_ref().clone(),
+                    st.publish_origins.as_ref().clone(),
+                    st.cookie_origins.as_ref().clone(),
+                    st.fetch_handle.clone(),
+                    st.deadline,
+                    Arc::clone(&st.deadline_extra_ms),
+                    Arc::clone(&st.cancel_flag),
+                    Arc::clone(&st.cancel_notify),
+                    st.active_epoch,
+                    st.async_fetches.tx.clone(),
+                    Arc::clone(&st.async_fetches.sem),
+                )
+            };
+            if is_source_switched(active_epoch) {
+                return host_error_obj(&ctx, "SRC_CANCELLED".to_string());
+            }
+            if cancel_flag.load(Ordering::Acquire) {
+                return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
+            }
+            let parsed = match parse_fetch_request_js(&req)? {
+                Ok(p) => p,
+                Err(e) => return host_error_obj(&ctx, e),
+            };
+            if is_source_switched(active_epoch) {
+                return host_error_obj(&ctx, "SRC_CANCELLED".to_string());
+            }
+            let route_via_browser = network_mode_browser
+                && parsed.method.trim().eq_ignore_ascii_case("GET")
+                && !parsed.as_base64
+                && parsed.follow_redirects
+                && parsed.body.is_none()
+                && !is_publish_only_url(
+                    &parsed.url,
+                    publish_origins.as_slice(),
+                    cookie_origins.as_slice(),
+                );
+            if !route_via_browser {
+                let effective_deadline =
+                    deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+                let remaining = effective_deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() || cancel_flag.load(Ordering::Acquire) {
+                    return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
+                }
+            }
+
+            let fetch_id = {
+                let mut borrow = call_state.borrow_mut();
+                let Some(st) = borrow.as_mut() else {
+                    drop(borrow);
+                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                };
+                if st.async_fetches.in_flight.len() >= MAX_ASYNC_FETCH_PENDING {
+                    drop(borrow);
+                    return host_error_obj(
+                        &ctx,
+                        "SRC_RUNTIME: too many pending fetchAsync requests".into(),
+                    );
+                }
+                let id = st.async_fetches.next_id;
+                st.async_fetches.next_id = id.wrapping_add(1).max(1);
+                id
+            };
+
+            let join_handle = fetch_handle.spawn(async move {
+                let browser_started = route_via_browser.then(Instant::now);
+                let permit = match acquire_async_fetch_permit(
+                    &sem,
+                    &cancel_flag,
+                    &cancel_notify,
+                    active_epoch,
+                    (!route_via_browser).then_some(deadline),
+                    &deadline_extra_ms,
+                )
+                .await
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let browser_elapsed_ms = browser_started
+                            .map(|s| s.elapsed().as_millis().min(125_000) as u64)
+                            .unwrap_or(0);
+                        let _ = tx.send(AsyncFetchCompletion {
+                            id: fetch_id,
+                            is_browser: route_via_browser,
+                            browser_elapsed_ms,
+                            outcome: Err(e),
+                        });
+                        return;
+                    }
+                };
+
+                let outcome = if route_via_browser {
+                    let bf_req = super::browser_fetch::BrowserFetchRequest {
+                        source_id,
+                        source_name,
+                        url: parsed.url,
+                        headers: parsed.headers,
+                        request_cookies: parsed.request_cookies,
+                        allowed_origins: fetch_origins,
+                        navigation_origins,
+                        cookie_origins,
+                        timeout_ms: parsed.timeout_ms,
+                        wait_for_selector: None,
+                        wait_ms: 0,
+                        render: false,
+                        allow_interactive: allow_interactive_browser,
+                        cancel_flag: Arc::clone(&cancel_flag),
+                        cancel_notify: Arc::clone(&cancel_notify),
+                    };
+                    execute_cancellable_browser_fetch(bf_req, active_epoch)
+                        .await
+                        .map(AsyncFetchPayload::Browser)
+                } else {
+                    let eff_deadline =
+                        deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+                    let rem = eff_deadline.saturating_duration_since(Instant::now());
+                    if is_source_switched(active_epoch) {
+                        Err("SRC_CANCELLED".to_string())
+                    } else if rem.is_zero() || cancel_flag.load(Ordering::Acquire) {
+                        Err("NET_TIMEOUT".to_string())
+                    } else {
+                        let req_timeout_secs = (parsed.timeout_ms / 1000)
+                            .clamp(2, 20)
+                            .min(rem.as_secs().max(1));
+                        let request = host_http_request_raw(
+                            &parsed.method,
+                            &parsed.url,
+                            &parsed.headers,
+                            parsed.body.as_deref(),
+                            Some(fetch_origins.as_slice()),
+                            cookie_origins.as_slice(),
+                            parsed.request_cookies,
+                            parsed.follow_redirects,
+                            MAX_REQUEST_BODY_BYTES,
+                            MAX_RESPONSE_BYTES,
+                            req_timeout_secs,
+                            parsed.as_base64,
+                        );
+                        run_cancellable_http_request(
+                            request,
+                            rem,
+                            &cancel_flag,
+                            &cancel_notify,
+                            active_epoch,
+                        )
+                        .await
+                        .map(AsyncFetchPayload::Http)
+                    }
+                };
+                let browser_elapsed_ms = browser_started
+                    .map(|s| s.elapsed().as_millis().min(125_000) as u64)
+                    .unwrap_or(0);
+                drop(permit);
+                let _ = tx.send(AsyncFetchCompletion {
+                    id: fetch_id,
+                    is_browser: route_via_browser,
+                    browser_elapsed_ms,
+                    outcome,
+                });
+            });
+
+            {
+                let mut borrow = call_state.borrow_mut();
+                if let Some(st) = borrow.as_mut() {
+                    st.async_fetches
+                        .in_flight
+                        .insert(fetch_id, join_handle.abort_handle());
+                    if route_via_browser {
+                        st.async_fetches.in_flight_browser =
+                            st.async_fetches.in_flight_browser.saturating_add(1);
+                    }
+                } else {
+                    join_handle.abort();
+                    drop(borrow);
+                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                }
+            }
+
+            let obj = Object::new(ctx.clone())?;
+            obj.set("__fetchId", fetch_id as f64)?;
+            Ok(obj.into_value())
         },
     )
 }
@@ -1829,7 +2212,7 @@ fn make_crypto_fn<'js>(
                     drop(borrow);
                     return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
                 };
-                run_crypto_op(&mut st.crypto_vault, &parsed)
+                crypto::run_crypto_op(&mut st.crypto_vault, &parsed)
             };
             match op_result {
                 Ok(v) => serde_value_to_js(&ctx, &v),
@@ -1839,232 +2222,151 @@ fn make_crypto_fn<'js>(
     )
 }
 
-struct CryptoVault {
-    keys: HashMap<u64, EphemeralPrivateKey>,
-}
-
-impl CryptoVault {
-    fn new() -> Self {
-        Self {
-            keys: HashMap::new(),
+fn extract_js_bytes<'js>(val: rquickjs::Value<'js>, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if let Ok(ta) = TypedArray::<u8>::from_value(val.clone()) {
+        // SAFETY: No JavaScript executes while the borrowed slice is alive; bytes are copied immediately.
+        let Some(slice) = (unsafe { ta.as_bytes() }) else {
+            return Err("SRC_RUNTIME: detached Uint8Array buffer".into());
+        };
+        if slice.len() > max_bytes {
+            return Err(format!(
+                "SRC_RUNTIME: binary input exceeds {} KB limit",
+                max_bytes / 1024
+            ));
         }
+        return Ok(slice.to_vec());
     }
-}
-
-fn run_crypto_op(vault: &mut CryptoVault, req: &Value) -> Result<Value, String> {
-    let op = req
-        .get("op")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "SRC_RUNTIME: crypto missing op".to_string())?;
-    let rng = SystemRandom::new();
-    match op {
-        "sha256Hex" => {
-            let text = req.get("text").and_then(Value::as_str).unwrap_or("");
-            let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
-            let mut hex = String::with_capacity(64);
-            for b in digest.as_ref() {
-                use std::fmt::Write;
-                let _ = write!(&mut hex, "{b:02x}");
-            }
-            Ok(json!({ "hex": hex }))
+    if let Ok(ta) = TypedArray::<U8Clamped>::from_value(val.clone()) {
+        // SAFETY: No JavaScript executes while the borrowed slice is alive; bytes are copied immediately.
+        let Some(slice) = (unsafe { ta.as_bytes() }) else {
+            return Err("SRC_RUNTIME: detached Uint8ClampedArray buffer".into());
+        };
+        if slice.len() > max_bytes {
+            return Err(format!(
+                "SRC_RUNTIME: binary input exceeds {} KB limit",
+                max_bytes / 1024
+            ));
         }
-        "randomBytes" => {
-            let len = req
-                .get("len")
-                .and_then(Value::as_u64)
-                .unwrap_or(16)
-                .clamp(1, 256) as usize;
-            let mut buf = vec![0u8; len];
-            rng.fill(&mut buf)
-                .map_err(|_| "SRC_RUNTIME: failed to generate random bytes")?;
-            Ok(json!({
-                "b64": B64_STD.encode(&buf),
-                "b64url": B64_URL.encode(&buf),
-            }))
+        return Ok(slice.to_vec());
+    }
+    if let Some(ab) = ArrayBuffer::from_value(val.clone()) {
+        // SAFETY: No JavaScript executes while the borrowed slice is alive; bytes are copied immediately.
+        let Some(slice) = (unsafe { ab.as_bytes() }) else {
+            return Err("SRC_RUNTIME: detached ArrayBuffer".into());
+        };
+        if slice.len() > max_bytes {
+            return Err(format!(
+                "SRC_RUNTIME: binary input exceeds {} KB limit",
+                max_bytes / 1024
+            ));
         }
-        "base64Encode" => {
-            let text = req.get("text").and_then(Value::as_str).unwrap_or("");
-            Ok(json!({
-                "b64": B64_STD.encode(text.as_bytes()),
-                "b64url": B64_URL.encode(text.as_bytes()),
-            }))
+        return Ok(slice.to_vec());
+    }
+    if let Some(arr) = val.as_array() {
+        let len = arr.len();
+        if len > max_bytes {
+            return Err(format!(
+                "SRC_RUNTIME: binary input exceeds {} KB limit",
+                max_bytes / 1024
+            ));
         }
-        "base64Decode" => {
-            let raw = req.get("b64").and_then(Value::as_str).unwrap_or("");
-            let bytes = B64_STD
-                .decode(raw.as_bytes())
-                .or_else(|_| B64_URL.decode(raw.as_bytes()))
-                .map_err(|_| "SRC_RUNTIME: base64 decode failed")?;
-            Ok(json!({ "text": String::from_utf8_lossy(&bytes) }))
-        }
-        "ecdhP256Create" => {
-            if vault.keys.len() >= MAX_EPHEMERAL_KEYS {
-                return Err("SRC_RUNTIME: ephemeral key limit exceeded".into());
-            }
-            let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-                .map_err(|_| "SRC_RUNTIME: failed to generate ECDH P-256 key")?;
-            let pub_key = priv_key
-                .compute_public_key()
-                .map_err(|_| "SRC_RUNTIME: failed to export ECDH public key")?;
-            let handle = NEXT_CRYPTO_HANDLE.fetch_add(1, Ordering::Relaxed);
-            vault.keys.insert(handle, priv_key);
-            Ok(json!({
-                "handle": handle,
-                "publicKeyB64Url": B64_URL.encode(pub_key.as_ref()),
-                "publicKeyB64": B64_STD.encode(pub_key.as_ref()),
-            }))
-        }
-        "ecdhP256Derive" => {
-            let handle = req
-                .get("handle")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| "SRC_RUNTIME: missing handle".to_string())?;
-            let peer_raw = req
-                .get("peerPubB64Url")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "SRC_RUNTIME: missing peerPubB64Url".to_string())?;
-            let salt_raw = req
-                .get("saltB64Url")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "SRC_RUNTIME: missing saltB64Url".to_string())?;
-            let infos: Vec<String> = req
-                .get("infos")
-                .and_then(Value::as_array)
-                .ok_or_else(|| "SRC_RUNTIME: missing infos array".to_string())?
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect();
-            if infos.is_empty() || infos.len() > 8 {
-                return Err("SRC_RUNTIME: invalid infos length (expected 1..=8)".into());
-            }
-            let priv_key = vault
-                .keys
-                .remove(&handle)
-                .ok_or_else(|| "SRC_RUNTIME: invalid or consumed ECDH handle".to_string())?;
-            let peer_bytes = B64_URL
-                .decode(peer_raw.as_bytes())
-                .or_else(|_| B64_STD.decode(peer_raw.as_bytes()))
-                .map_err(|_| "SRC_RUNTIME: invalid peer public key encoding")?;
-            let salt_bytes = B64_URL
-                .decode(salt_raw.as_bytes())
-                .or_else(|_| B64_STD.decode(salt_raw.as_bytes()))
-                .map_err(|_| "SRC_RUNTIME: invalid salt encoding")?;
-            let peer = UnparsedPublicKey::new(&ECDH_P256, &peer_bytes);
-            let derived = agreement::agree_ephemeral(priv_key, &peer, |shared| {
-                let prk = hkdf::Salt::new(HKDF_SHA256, &salt_bytes).extract(shared);
-                let mut out = Vec::with_capacity(infos.len());
-                for info in &infos {
-                    let slices = [info.as_bytes()];
-                    let okm = prk
-                        .expand(&slices, KeyLen(32))
-                        .map_err(|_| "SRC_RUNTIME: HKDF expand failed")?;
-                    let mut raw = [0u8; 32];
-                    okm.fill(&mut raw)
-                        .map_err(|_| "SRC_RUNTIME: HKDF key read failed")?;
-                    out.push(B64_STD.encode(raw));
+        let mut out = Vec::with_capacity(len.min(4096));
+        for idx in 0..len {
+            let item: rquickjs::Value<'js> = arr
+                .get(idx)
+                .map_err(|_| "SRC_RUNTIME: failed to read byte array".to_string())?;
+            let byte = match item.type_of() {
+                Type::Int => item.as_int().and_then(|v| u8::try_from(v).ok()),
+                Type::Float => {
+                    let f = item.as_float().unwrap_or(f64::NAN);
+                    if f.is_finite() && f.fract() == 0.0 && (0.0..=255.0).contains(&f) {
+                        Some(f as u8)
+                    } else {
+                        None
+                    }
                 }
-                Ok::<Vec<String>, String>(out)
-            })
-            .map_err(|_| "SRC_RUNTIME: ECDH agreement failed")??;
-            Ok(json!({ "keysB64": derived }))
-        }
-        "aes256GcmEncrypt" => {
-            let key_bytes = B64_STD
-                .decode(req.get("keyB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "SRC_RUNTIME: invalid AES key encoding")?;
-            let nonce_bytes = B64_STD
-                .decode(req.get("nonceB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "SRC_RUNTIME: invalid nonce encoding")?;
-            let nonce_arr: [u8; 12] = nonce_bytes
-                .try_into()
-                .map_err(|_| "SRC_RUNTIME: AES-GCM nonce must be 12 bytes")?;
-            let mut buf = if let Some(b64) = req.get("plaintextB64").and_then(Value::as_str) {
-                B64_STD
-                    .decode(b64.as_bytes())
-                    .map_err(|_| "SRC_RUNTIME: invalid plaintext base64")?
-            } else {
-                req.get("plaintextUtf8")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .as_bytes()
-                    .to_vec()
-            };
-            let aad = req.get("aadUtf8").and_then(Value::as_str).unwrap_or("");
-            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-                .map_err(|_| "SRC_RUNTIME: invalid AES-256 key length")?;
-            let key = LessSafeKey::new(unbound);
-            key.seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(nonce_arr),
-                Aad::from(aad.as_bytes()),
-                &mut buf,
-            )
-            .map_err(|_| "SRC_RUNTIME: AES-256-GCM encryption failed")?;
-            Ok(json!({
-                "ciphertextB64": B64_STD.encode(&buf),
-                "ciphertextB64Url": B64_URL.encode(&buf),
-            }))
-        }
-        "aes256GcmDecrypt" => {
-            let key_bytes = B64_STD
-                .decode(req.get("keyB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "SRC_RUNTIME: invalid AES key encoding")?;
-            let nonce_bytes = B64_STD
-                .decode(req.get("nonceB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "SRC_RUNTIME: invalid nonce encoding")?;
-            let nonce_arr: [u8; 12] = nonce_bytes
-                .try_into()
-                .map_err(|_| "SRC_RUNTIME: AES-GCM nonce must be 12 bytes")?;
-            let mut buf = if let Some(b64u) = req.get("ciphertextB64Url").and_then(Value::as_str) {
-                B64_URL
-                    .decode(b64u.as_bytes())
-                    .map_err(|_| "SRC_RUNTIME: invalid ciphertext base64url")?
-            } else {
-                B64_STD
-                    .decode(req.get("ciphertextB64").and_then(Value::as_str).unwrap_or(""))
-                    .map_err(|_| "SRC_RUNTIME: invalid ciphertext base64")?
-            };
-            let aad = req.get("aadUtf8").and_then(Value::as_str).unwrap_or("");
-            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-                .map_err(|_| "SRC_RUNTIME: invalid AES-256 key length")?;
-            let key = LessSafeKey::new(unbound);
-            let plain = key
-                .open_in_place(
-                    Nonce::assume_unique_for_key(nonce_arr),
-                    Aad::from(aad.as_bytes()),
-                    &mut buf,
-                )
-                .map_err(|_| "SRC_RUNTIME: AES-256-GCM decryption failed")?;
-            Ok(json!({
-                "plaintextB64": B64_STD.encode(&*plain),
-                "plaintextUtf8": String::from_utf8_lossy(plain),
-            }))
-        }
-        "hmacSha256" => {
-            let key_bytes = B64_STD
-                .decode(req.get("keyB64").and_then(Value::as_str).unwrap_or(""))
-                .map_err(|_| "SRC_RUNTIME: invalid HMAC key encoding")?;
-            let data = if let Some(b64) = req.get("dataB64").and_then(Value::as_str) {
-                B64_STD
-                    .decode(b64.as_bytes())
-                    .map_err(|_| "SRC_RUNTIME: invalid HMAC data encoding")?
-            } else {
-                req.get("dataUtf8")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .as_bytes()
-                    .to_vec()
-            };
-            let key = hmac::Key::new(hmac::HMAC_SHA256, &key_bytes);
-            let tag = hmac::sign(&key, &data);
-            let mut hex = String::with_capacity(64);
-            for b in tag.as_ref() {
-                use std::fmt::Write;
-                let _ = write!(&mut hex, "{b:02x}");
+                _ => None,
             }
-            Ok(json!({ "b64": B64_STD.encode(tag.as_ref()), "hex": hex }))
+            .ok_or_else(|| "SRC_RUNTIME: byte array elements must be integers 0..=255".to_string())?;
+            out.push(byte);
         }
-        other => Err(format!("SRC_RUNTIME: unsupported crypto op: {other}")),
+        return Ok(out);
     }
+    Err("SRC_RUNTIME: expected Uint8Array, ArrayBuffer, or byte array".into())
+}
+
+fn make_crypto_bytes_fn<'js>(
+    ctx: Ctx<'js>,
+    call_state: Rc<RefCell<Option<ActiveCallState>>>,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx,
+        move |ctx: Ctx<'js>,
+              op: String,
+              arg: rquickjs::Value<'js>|
+              -> rquickjs::Result<rquickjs::Value<'js>> {
+            if call_state.borrow().is_none() {
+                return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+            }
+            match op.as_str() {
+                "base64DecodeBytes" => {
+                    let raw = arg
+                        .as_string()
+                        .and_then(|s| s.to_string().ok())
+                        .unwrap_or_default();
+                    match crypto::decode_b64_flexible(&raw, MAX_CRYPTO_INPUT_BYTES) {
+                        Ok(bytes) => Ok(TypedArray::<u8>::new(ctx.clone(), bytes)?.into_value()),
+                        Err(e) => host_error_obj(&ctx, e),
+                    }
+                }
+                "base64EncodeBytes" => match extract_js_bytes(arg, MAX_CRYPTO_INPUT_BYTES) {
+                    Ok(bytes) => {
+                        let (b64, b64url) = crypto::encode_b64_pair(&bytes);
+                        let obj = Object::new(ctx.clone())?;
+                        obj.set("b64", b64)?;
+                        obj.set("b64url", b64url)?;
+                        Ok(obj.into_value())
+                    }
+                    Err(e) => host_error_obj(&ctx, e),
+                },
+                "hexDecodeBytes" => {
+                    let raw = arg
+                        .as_string()
+                        .and_then(|s| s.to_string().ok())
+                        .unwrap_or_default();
+                    match crypto::decode_hex(&raw, MAX_CRYPTO_INPUT_BYTES) {
+                        Ok(bytes) => Ok(TypedArray::<u8>::new(ctx.clone(), bytes)?.into_value()),
+                        Err(e) => host_error_obj(&ctx, e),
+                    }
+                }
+                "hexEncodeBytes" => match extract_js_bytes(arg, MAX_CRYPTO_INPUT_BYTES) {
+                    Ok(bytes) => {
+                        Ok(rquickjs::String::from_str(ctx.clone(), &crypto::encode_hex(&bytes))?
+                            .into_value())
+                    }
+                    Err(e) => host_error_obj(&ctx, e),
+                },
+                "utf8ToBytes" => {
+                    let raw = arg
+                        .as_string()
+                        .and_then(|s| s.to_string().ok())
+                        .unwrap_or_default();
+                    if raw.len() > MAX_CRYPTO_INPUT_BYTES {
+                        return host_error_obj(&ctx, "SRC_RUNTIME: input exceeds limit".into());
+                    }
+                    Ok(TypedArray::<u8>::new(ctx.clone(), raw.into_bytes())?.into_value())
+                }
+                "bytesToUtf8" => match extract_js_bytes(arg, MAX_CRYPTO_INPUT_BYTES) {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        Ok(rquickjs::String::from_str(ctx.clone(), &text)?.into_value())
+                    }
+                    Err(e) => host_error_obj(&ctx, e),
+                },
+                other => host_error_obj(&ctx, format!("SRC_RUNTIME: unsupported crypto op: {other}")),
+            }
+        },
+    )
 }
 
 const HOST_SHIM_JS: &str = r#"
@@ -2072,6 +2374,14 @@ const HOST_SHIM_JS: &str = r#"
   const raw = globalThis.__HOST_BRIDGE__;
   const defineProp = Object.defineProperty;
   const freeze = Object.freeze;
+  const assign = Object.assign;
+  const NativeError = Error;
+  const NativePromise = Promise;
+  const pendingFetches = new Map();
+  const mapSet = Map.prototype.set;
+  const mapGet = Map.prototype.get;
+  const mapDelete = Map.prototype.delete;
+  const mapClear = Map.prototype.clear;
   const htmlRefs = new WeakMap();
   const wmGet = WeakMap.prototype.get;
   const wmSet = WeakMap.prototype.set;
@@ -2105,13 +2415,22 @@ const HOST_SHIM_JS: &str = r#"
     enumerable: true,
     configurable: true,
   };
+  function makeHostError(msg) {
+    const err = new NativeError(String(msg));
+    err.__isHostError = true;
+    return err;
+  }
   function unwrapObj(res) {
     if (res && !Array.isArray(res) && res.__hostError) {
-      const err = new Error(String(res.__hostError));
-      err.__isHostError = true;
-      throw err;
+      throw makeHostError(res.__hostError);
     }
     return res;
+  }
+  function compressReq(op, input) {
+    return typeof input === "string" ? { op, text: input } : assign({}, input, { op });
+  }
+  function decompressReq(op, input) {
+    return typeof input === "string" ? { op, b64: input } : assign({}, input, { op });
   }
   const info = raw.info;
   const limits = {
@@ -2144,6 +2463,22 @@ const HOST_SHIM_JS: &str = r#"
     fetch(req) {
       return unwrapObj(raw.fetch(req));
     },
+    fetchAsync(req) {
+      return new NativePromise(function(resolve, reject) {
+        let res;
+        try {
+          res = raw.fetchAsyncStart(req);
+        } catch (e) {
+          reject(e);
+          return;
+        }
+        if (res && !Array.isArray(res) && res.__hostError) {
+          reject(makeHostError(res.__hostError));
+          return;
+        }
+        mapSet.call(pendingFetches, res.__fetchId, [resolve, reject]);
+      });
+    },
     browserFetch(req) {
       return unwrapObj(raw.browserFetch(req));
     },
@@ -2164,16 +2499,59 @@ const HOST_SHIM_JS: &str = r#"
     },
     crypto: freeze({
       sha256Hex(text) { return unwrapObj(raw.crypto({ op: "sha256Hex", text: String(text ?? "") })).hex; },
+      md5Hex(text) { return unwrapObj(raw.crypto({ op: "md5Hex", text: String(text ?? "") })).hex; },
+      sha1Hex(text) { return unwrapObj(raw.crypto({ op: "sha1Hex", text: String(text ?? "") })).hex; },
+      sha384Hex(text) { return unwrapObj(raw.crypto({ op: "sha384Hex", text: String(text ?? "") })).hex; },
+      sha512Hex(text) { return unwrapObj(raw.crypto({ op: "sha512Hex", text: String(text ?? "") })).hex; },
+      hash(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hash" }))); },
+      hashHex(alg, data) {
+        const req = typeof data === "string"
+          ? { op: "hash", alg: String(alg ?? ""), text: data }
+          : assign({}, data, { op: "hash", alg: String(alg ?? "") });
+        return unwrapObj(raw.crypto(req)).hex;
+      },
       randomBytes(len) { return unwrapObj(raw.crypto({ op: "randomBytes", len: len || 16 })); },
       base64Encode(text) { return unwrapObj(raw.crypto({ op: "base64Encode", text: String(text ?? "") })); },
       base64Decode(b64) { return unwrapObj(raw.crypto({ op: "base64Decode", b64: String(b64 ?? "") })).text; },
+      base64DecodeBytes(b64) { return unwrapObj(raw.cryptoBytes("base64DecodeBytes", String(b64 ?? ""))); },
+      base64EncodeBytes(bytes) { return unwrapObj(raw.cryptoBytes("base64EncodeBytes", bytes)); },
+      hexDecodeBytes(hex) { return unwrapObj(raw.cryptoBytes("hexDecodeBytes", String(hex ?? ""))); },
+      hexEncodeBytes(bytes) { return unwrapObj(raw.cryptoBytes("hexEncodeBytes", bytes)); },
+      utf8ToBytes(text) { return unwrapObj(raw.cryptoBytes("utf8ToBytes", String(text ?? ""))); },
+      bytesToUtf8(bytes) { return unwrapObj(raw.cryptoBytes("bytesToUtf8", bytes)); },
+      base64ToHex(b64) { return unwrapObj(raw.crypto({ op: "base64ToHex", b64: String(b64 ?? "") })).hex; },
+      hexToBase64(hex) { return unwrapObj(raw.crypto({ op: "hexToBase64", hex: String(hex ?? "") })); },
+      utf8ToHex(text) { return unwrapObj(raw.crypto({ op: "utf8ToHex", text: String(text ?? "") })).hex; },
+      hexToUtf8(hex) { return unwrapObj(raw.crypto({ op: "hexToUtf8", hex: String(hex ?? "") })).text; },
       ecdhP256Create() { return unwrapObj(raw.crypto({ op: "ecdhP256Create" })); },
       ecdhP256Derive(handle, peerPubB64Url, saltB64Url, infos) {
         return unwrapObj(raw.crypto({ op: "ecdhP256Derive", handle, peerPubB64Url, saltB64Url, infos })).keysB64;
       },
-      aes256GcmEncrypt(opts) { return unwrapObj(raw.crypto(Object.assign({ op: "aes256GcmEncrypt" }, opts))); },
-      aes256GcmDecrypt(opts) { return unwrapObj(raw.crypto(Object.assign({ op: "aes256GcmDecrypt" }, opts))); },
-      hmacSha256(opts) { return unwrapObj(raw.crypto(Object.assign({ op: "hmacSha256" }, opts))); },
+      aes256GcmEncrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aes256GcmEncrypt" }))); },
+      aes256GcmDecrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aes256GcmDecrypt" }))); },
+      aesGcmEncrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesGcmEncrypt" }))); },
+      aesGcmDecrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesGcmDecrypt" }))); },
+      aesCbcEncrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesCbcEncrypt" }))); },
+      aesCbcDecrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesCbcDecrypt" }))); },
+      aesEcbEncrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesEcbEncrypt" }))); },
+      aesEcbDecrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesEcbDecrypt" }))); },
+      aesCtrEncrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesCtrEncrypt" }))); },
+      aesCtrDecrypt(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "aesCtrDecrypt" }))); },
+      hmacSha256(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hmacSha256" }))); },
+      hmacMd5(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hmacMd5" }))); },
+      hmacSha1(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hmacSha1" }))); },
+      hmacSha512(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hmacSha512" }))); },
+      hmac(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hmac" }))); },
+      pbkdf2(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "pbkdf2" }))); },
+      hkdf(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hkdf" }))); },
+      gzipCompress(input) { return unwrapObj(raw.crypto(compressReq("gzipCompress", input))); },
+      gzip(input) { return unwrapObj(raw.crypto(compressReq("gzipCompress", input))); },
+      gzipDecompress(input) { return unwrapObj(raw.crypto(decompressReq("gzipDecompress", input))); },
+      gunzip(input) { return unwrapObj(raw.crypto(decompressReq("gzipDecompress", input))); },
+      zlibDeflate(input) { return unwrapObj(raw.crypto(compressReq("zlibDeflate", input))); },
+      zlibInflate(input) { return unwrapObj(raw.crypto(decompressReq("zlibInflate", input))); },
+      deflateRaw(input) { return unwrapObj(raw.crypto(compressReq("deflateRaw", input))); },
+      inflateRaw(input) { return unwrapObj(raw.crypto(decompressReq("inflateRaw", input))); },
     }),
     storage: freeze({
       get(key) {
@@ -2186,9 +2564,7 @@ const HOST_SHIM_JS: &str = r#"
           val === null || val === undefined
         );
         if (err) {
-          const e = new Error(String(err));
-          e.__isHostError = true;
-          throw e;
+          throw makeHostError(err);
         }
       },
     }),
@@ -2199,6 +2575,21 @@ const HOST_SHIM_JS: &str = r#"
     enumerable: true,
     configurable: false,
   });
+  globalThis.__HGHUBX_ASYNC_HOST__ = {
+    settleFetch(id, resp, errMsg) {
+      const pair = mapGet.call(pendingFetches, id);
+      if (!pair) return;
+      mapDelete.call(pendingFetches, id);
+      if (errMsg !== null && errMsg !== undefined) {
+        pair[1](makeHostError(errMsg));
+      } else {
+        pair[0](resp);
+      }
+    },
+    clearPendingFetches() {
+      mapClear.call(pendingFetches);
+    },
+  };
   delete globalThis.__HOST_BRIDGE__;
 })();
 "#;
@@ -2293,9 +2684,14 @@ const INVOKE_SCRIPT_JS: &str = r#"
     }
   }
 
+  function isCallDone() {
+    return callDone;
+  }
+
   globalThis.__HGHUBX_INVOKER__ = {
     invoke: invokeCall,
     take: takeCallState,
+    isDone: isCallDone,
     reset: resetCall,
     encodeError: encodeError,
     objectProto: Object.prototype,
@@ -2545,10 +2941,13 @@ impl Drop for AuthEpochBumpOnDrop {
 struct WarmHandles {
     invoke: Persistent<Function<'static>>,
     take: Persistent<Function<'static>>,
+    is_done: Persistent<Function<'static>>,
     reset: Persistent<Function<'static>>,
     encode_error: Persistent<Function<'static>>,
     object_proto: Persistent<Object<'static>>,
     stringify: Persistent<Function<'static>>,
+    settle_fetch: Persistent<Function<'static>>,
+    clear_pending_fetches: Persistent<Function<'static>>,
 }
 
 struct WarmRuntime {
@@ -2769,30 +3168,38 @@ fn build_active_call_state(
     job: &SandboxJob,
     deadline: Instant,
     deadline_extra_ms: Arc<AtomicU64>,
-) -> ActiveCallState {
-    ActiveCallState {
-        store: Arc::clone(&job.store),
-        source_id: job.pkg.manifest.id.clone(),
-        source_name: job.pkg.manifest.name.clone(),
-        auth_token: job.auth_token.clone(),
-        timeout_ms: job.timeout_secs * 1000,
-        network_mode_browser: job.pkg.manifest.network.is_browser_mode(),
-        allow_interactive_browser: job.allow_interactive_browser,
-        allowed_origins: Rc::new(job.allowed_origins.clone()),
-        navigation_origins: Rc::new(job.navigation_origins.clone()),
-        publish_origins: Rc::new(job.publish_origins.clone()),
-        cookie_origins: Rc::new(job.cookie_origins.clone()),
-        fetch_handle: job.handle.clone(),
-        deadline,
-        deadline_extra_ms,
-        cancel_flag: Arc::clone(&job.cancel_flag),
-        cancel_notify: Arc::clone(&job.cancel_notify),
-        active_epoch: job.active_epoch,
-        crypto_vault: CryptoVault::new(),
-        html_cache: HtmlDocCache::new(),
-        owned_html_docs: Vec::new(),
-        used_html_query: false,
-    }
+) -> (
+    ActiveCallState,
+    tokio::sync::mpsc::UnboundedReceiver<AsyncFetchCompletion>,
+) {
+    let (async_fetches, fetch_rx) = AsyncFetchState::new();
+    (
+        ActiveCallState {
+            store: Arc::clone(&job.store),
+            source_id: job.pkg.manifest.id.clone(),
+            source_name: job.pkg.manifest.name.clone(),
+            auth_token: job.auth_token.clone(),
+            timeout_ms: job.timeout_secs * 1000,
+            network_mode_browser: job.pkg.manifest.network.is_browser_mode(),
+            allow_interactive_browser: job.allow_interactive_browser,
+            allowed_origins: Rc::new(job.allowed_origins.clone()),
+            navigation_origins: Rc::new(job.navigation_origins.clone()),
+            publish_origins: Rc::new(job.publish_origins.clone()),
+            cookie_origins: Rc::new(job.cookie_origins.clone()),
+            fetch_handle: job.handle.clone(),
+            deadline,
+            deadline_extra_ms,
+            cancel_flag: Arc::clone(&job.cancel_flag),
+            cancel_notify: Arc::clone(&job.cancel_notify),
+            active_epoch: job.active_epoch,
+            crypto_vault: CryptoVault::new(),
+            html_cache: HtmlDocCache::new(),
+            owned_html_docs: Vec::new(),
+            used_html_query: false,
+            async_fetches,
+        },
+        fetch_rx,
+    )
 }
 
 impl WarmRuntime {
@@ -2823,10 +3230,9 @@ impl WarmRuntime {
             .map_err(|e| format!("SRC_RUNTIME: failed to initialize QuickJS context: {e}"))?;
         let call_state = Rc::new(RefCell::new(None));
         let init_extra_ms = Arc::new(AtomicU64::new(0));
-        let _state_guard = CallStateGuard::install(
-            &call_state,
-            build_active_call_state(job, deadline, init_extra_ms),
-        );
+        let (init_state, _init_fetch_rx) =
+            build_active_call_state(job, deadline, init_extra_ms);
+        let _state_guard = CallStateGuard::install(&call_state, init_state);
 
         let info_val = json!({
             "sourceId": job.pkg.manifest.id,
@@ -2894,6 +3300,12 @@ impl WarmRuntime {
                 .set("fetch", fetch_fn)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind host.fetch: {e}"))?;
 
+            let fetch_async_fn = make_fetch_async_start_fn(ctx.clone(), Rc::clone(&call_state))
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host.fetchAsync: {e}"))?;
+            bridge
+                .set("fetchAsyncStart", fetch_async_fn)
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind host.fetchAsync: {e}"))?;
+
             let browser_fetch_fn = make_browser_fetch_fn(ctx.clone(), Rc::clone(&call_state))
                 .map_err(|e| format!("SRC_RUNTIME: failed to create host.browserFetch: {e}"))?;
             bridge
@@ -2911,6 +3323,12 @@ impl WarmRuntime {
             bridge
                 .set("crypto", crypto_fn)
                 .map_err(|e| format!("SRC_RUNTIME: failed to bind host.crypto: {e}"))?;
+
+            let crypto_bytes_fn = make_crypto_bytes_fn(ctx.clone(), Rc::clone(&call_state))
+                .map_err(|e| format!("SRC_RUNTIME: failed to create host.cryptoBytes: {e}"))?;
+            bridge
+                .set("cryptoBytes", crypto_bytes_fn)
+                .map_err(|e| format!("SRC_RUNTIME: failed to bind host.cryptoBytes: {e}"))?;
 
             let st_get_state = Rc::clone(&call_state);
             let storage_get = Function::new(ctx.clone(), move |key: String| -> Option<String> {
@@ -2953,6 +3371,19 @@ impl WarmRuntime {
                 .catch(&ctx)
                 .map_err(|e| format!("SRC_RUNTIME: failed to initialize invoker: {e}"))?;
 
+            let async_host_obj: Object<'_> = globals
+                .get("__HGHUBX_ASYNC_HOST__")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read async host handle: {e}"))?;
+            let settle_fetch: Function<'_> = async_host_obj
+                .get("settleFetch")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read settleFetch fn: {e}"))?;
+            let clear_pending_fetches: Function<'_> = async_host_obj
+                .get("clearPendingFetches")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read clearPendingFetches fn: {e}"))?;
+            globals
+                .remove("__HGHUBX_ASYNC_HOST__")
+                .map_err(|e| format!("SRC_RUNTIME: failed to seal async host handle: {e}"))?;
+
             let invoker_obj: Object<'_> = globals
                 .get("__HGHUBX_INVOKER__")
                 .map_err(|e| format!("SRC_RUNTIME: failed to read invoker handle: {e}"))?;
@@ -2962,6 +3393,9 @@ impl WarmRuntime {
             let take: Function<'_> = invoker_obj
                 .get("take")
                 .map_err(|e| format!("SRC_RUNTIME: failed to read take fn: {e}"))?;
+            let is_done: Function<'_> = invoker_obj
+                .get("isDone")
+                .map_err(|e| format!("SRC_RUNTIME: failed to read isDone fn: {e}"))?;
             let reset: Function<'_> = invoker_obj
                 .get("reset")
                 .map_err(|e| format!("SRC_RUNTIME: failed to read reset fn: {e}"))?;
@@ -2981,10 +3415,13 @@ impl WarmRuntime {
             let handles = WarmHandles {
                 invoke: Persistent::save(&ctx, invoke),
                 take: Persistent::save(&ctx, take),
+                is_done: Persistent::save(&ctx, is_done),
                 reset: Persistent::save(&ctx, reset),
                 encode_error: Persistent::save(&ctx, encode_error),
                 object_proto: Persistent::save(&ctx, object_proto),
                 stringify: Persistent::save(&ctx, stringify),
+                settle_fetch: Persistent::save(&ctx, settle_fetch),
+                clear_pending_fetches: Persistent::save(&ctx, clear_pending_fetches),
             };
 
             let map_load_err = |e: CaughtError<'_>| -> String {
@@ -3053,6 +3490,9 @@ impl WarmRuntime {
             };
             let (_, promise) = module.eval().catch(&ctx).map_err(map_load_err)?;
             promise.finish::<()>().catch(&ctx).map_err(map_load_err)?;
+            if let Ok(clear_fn) = handles.clear_pending_fetches.clone().restore(&ctx) {
+                let _ = clear_fn.call::<_, ()>(());
+            }
 
             Ok(handles)
         })
@@ -3091,16 +3531,15 @@ impl WarmRuntime {
             is_call_interrupted(&cancel_int, active_epoch, eff)
         })));
         let _int_guard = InterruptGuard { rt: &self.rt };
-        let state_guard = CallStateGuard::install(
-            &self.call_state,
-            build_active_call_state(job, deadline, Arc::clone(&deadline_extra_ms)),
-        );
+        let (call_state_val, mut fetch_rx) =
+            build_active_call_state(job, deadline, Arc::clone(&deadline_extra_ms));
+        let state_guard = CallStateGuard::install(&self.call_state, call_state_val);
 
         let Some(handles) = self.handles.as_ref() else {
-            let used_html = state_guard.take_used_html_query();
+            let (used_html, had_aborted) = state_guard.take_cleanup_flags();
             return (
                 Err("SRC_RUNTIME: missing invoker handle".to_string()),
-                used_html,
+                used_html || had_aborted,
                 deadline,
             );
         };
@@ -3189,24 +3628,201 @@ impl WarmRuntime {
             Ok(Some(res)) => res,
             Ok(None) => {
                 let mut job_err_msg = None;
-                loop {
-                    let eff_deadline =
-                        deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
-                    if is_call_interrupted(&job.cancel_flag, job.active_epoch, eff_deadline) {
-                        job_err_msg = Some(cancelled_or_timeout_err(job.active_epoch));
-                        break;
-                    }
-                    match self.rt.execute_pending_job() {
-                        Ok(true) => continue,
-                        Ok(false) => break,
-                        Err(job_err) => {
-                            let msg = job_err.0.with(|ectx| {
-                                CaughtError::from_error(&ectx, rquickjs::Error::Exception)
-                                    .to_string()
-                            });
-                            job_err_msg = Some(map_runtime_err(msg, job.active_epoch));
-                            break;
+                'event_loop: loop {
+                    loop {
+                        let eff_deadline = deadline
+                            + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+                        if is_call_interrupted(&job.cancel_flag, job.active_epoch, eff_deadline) {
+                            job_err_msg = Some(cancelled_or_timeout_err(job.active_epoch));
+                            break 'event_loop;
                         }
+                        match self.rt.execute_pending_job() {
+                            Ok(true) => continue,
+                            Ok(false) => break,
+                            Err(job_err) => {
+                                let msg = job_err.0.with(|ectx| {
+                                    CaughtError::from_error(&ectx, rquickjs::Error::Exception)
+                                        .to_string()
+                                });
+                                job_err_msg = Some(map_runtime_err(msg, job.active_epoch));
+                                break 'event_loop;
+                            }
+                        }
+                    }
+
+                    let is_done = match self.ctx.with(|ctx| -> Result<bool, String> {
+                        let is_done_fn = handles
+                            .is_done
+                            .clone()
+                            .restore(&ctx)
+                            .map_err(|e| format!("SRC_RUNTIME: failed to restore isDone handle: {e}"))?;
+                        is_done_fn
+                            .call::<_, bool>(())
+                            .catch(&ctx)
+                            .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch))
+                    }) {
+                        Ok(flag) => flag,
+                        Err(err) => {
+                            job_err_msg = Some(err);
+                            break 'event_loop;
+                        }
+                    };
+                    if is_done {
+                        break 'event_loop;
+                    }
+
+                    let (in_flight_count, in_flight_browser) = {
+                        let borrow = self.call_state.borrow();
+                        borrow.as_ref().map_or((0, 0), |st| {
+                            (
+                                st.async_fetches.in_flight.len(),
+                                st.async_fetches.in_flight_browser,
+                            )
+                        })
+                    };
+                    if in_flight_count == 0 {
+                        break 'event_loop;
+                    }
+
+                    let mut browser_wait_ms: u64 = 0;
+                    let next_completion = match fetch_rx.try_recv() {
+                        Ok(comp) => Ok(comp),
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            break 'event_loop;
+                        }
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                            let eff_deadline = deadline
+                                + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
+                            let wait_limit = if in_flight_browser > 0 {
+                                Duration::from_millis(MAX_BROWSER_FETCH_DEADLINE_EXT_MS)
+                            } else {
+                                let rem = eff_deadline.saturating_duration_since(Instant::now());
+                                if rem.is_zero() {
+                                    job_err_msg = Some(cancelled_or_timeout_err(job.active_epoch));
+                                    break 'event_loop;
+                                }
+                                rem
+                            };
+                            let wait_started = (in_flight_browser > 0).then(Instant::now);
+                            let cancel_flag = &job.cancel_flag;
+                            let cancel_notify = &job.cancel_notify;
+                            let active_epoch = job.active_epoch;
+                            let res = job.handle.block_on(async {
+                                let notified = cancel_notify.notified();
+                                tokio::pin!(notified);
+                                notified.as_mut().enable();
+                                if is_source_switched(active_epoch) {
+                                    return Err("SRC_CANCELLED".to_string());
+                                }
+                                if cancel_flag.load(Ordering::Acquire) {
+                                    return Err("SRC_TIMEOUT".to_string());
+                                }
+                                if let Some(expected_epoch) = active_epoch {
+                                    tokio::select! {
+                                        biased;
+                                        _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
+                                        _ = &mut notified => Err("SRC_TIMEOUT".to_string()),
+                                        _ = tokio::time::sleep(wait_limit) => Err("SRC_TIMEOUT".to_string()),
+                                        msg = fetch_rx.recv() => msg.ok_or_else(|| "SRC_RUNTIME: async fetch channel closed".to_string()),
+                                    }
+                                } else {
+                                    tokio::select! {
+                                        biased;
+                                        _ = &mut notified => Err("SRC_TIMEOUT".to_string()),
+                                        _ = tokio::time::sleep(wait_limit) => Err("SRC_TIMEOUT".to_string()),
+                                        msg = fetch_rx.recv() => msg.ok_or_else(|| "SRC_RUNTIME: async fetch channel closed".to_string()),
+                                    }
+                                }
+                            });
+                            if let Some(started) = wait_started {
+                                browser_wait_ms = started.elapsed().as_millis().min(125_000) as u64;
+                                if browser_wait_ms > 0 {
+                                    let prev = deadline_extra_ms.load(Ordering::Acquire);
+                                    let next = prev
+                                        .saturating_add(browser_wait_ms)
+                                        .min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
+                                    deadline_extra_ms.store(next, Ordering::Release);
+                                }
+                            }
+                            res
+                        }
+                    };
+
+                    let comp = match next_completion {
+                        Ok(c) => c,
+                        Err(err) => {
+                            job_err_msg = Some(err);
+                            break 'event_loop;
+                        }
+                    };
+
+                    {
+                        let mut borrow = self.call_state.borrow_mut();
+                        if let Some(st) = borrow.as_mut() {
+                            st.async_fetches.in_flight.remove(&comp.id);
+                            if comp.is_browser {
+                                st.async_fetches.in_flight_browser =
+                                    st.async_fetches.in_flight_browser.saturating_sub(1);
+                            }
+                        }
+                    }
+
+                    let uncredited_browser_ms =
+                        comp.browser_elapsed_ms.saturating_sub(browser_wait_ms);
+                    if uncredited_browser_ms > 0 {
+                        let prev = deadline_extra_ms.load(Ordering::Acquire);
+                        let next = prev
+                            .saturating_add(uncredited_browser_ms)
+                            .min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
+                        deadline_extra_ms.store(next, Ordering::Release);
+                    }
+
+                    let settle_res = self.ctx.with(|ctx| -> Result<(), String> {
+                        let settle_fn = handles
+                            .settle_fetch
+                            .clone()
+                            .restore(&ctx)
+                            .map_err(|e| format!("SRC_RUNTIME: failed to restore settleFetch handle: {e}"))?;
+                        match comp.outcome {
+                            Ok(AsyncFetchPayload::Http(resp)) => {
+                                let js_resp = host_http_response_to_js(&ctx, resp)
+                                    .catch(&ctx)
+                                    .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch))?;
+                                settle_fn
+                                    .call::<_, ()>((
+                                        comp.id as f64,
+                                        js_resp,
+                                        rquickjs::Value::new_null(ctx.clone()),
+                                    ))
+                                    .catch(&ctx)
+                                    .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch))
+                            }
+                            Ok(AsyncFetchPayload::Browser(resp)) => {
+                                let js_resp = browser_fetch_response_to_js(&ctx, resp)
+                                    .catch(&ctx)
+                                    .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch))?;
+                                settle_fn
+                                    .call::<_, ()>((
+                                        comp.id as f64,
+                                        js_resp,
+                                        rquickjs::Value::new_null(ctx.clone()),
+                                    ))
+                                    .catch(&ctx)
+                                    .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch))
+                            }
+                            Err(err_msg) => settle_fn
+                                .call::<_, ()>((
+                                    comp.id as f64,
+                                    rquickjs::Value::new_null(ctx.clone()),
+                                    err_msg,
+                                ))
+                                .catch(&ctx)
+                                .map_err(|e| map_runtime_err(e.to_string(), job.active_epoch)),
+                        }
+                    });
+                    if let Err(err) = settle_res {
+                        job_err_msg = Some(err);
+                        break 'event_loop;
                     }
                 }
                 if let Some(err) = job_err_msg {
@@ -3285,18 +3901,20 @@ impl WarmRuntime {
 
         if result.is_ok() {
             let _ = self.ctx.with(|ctx| -> rquickjs::Result<()> {
+                let clear_fetches = handles.clear_pending_fetches.clone().restore(&ctx)?;
+                let _ = clear_fetches.call::<_, ()>(());
                 let reset = handles.reset.clone().restore(&ctx)?;
                 reset.call::<_, ()>(())
             });
             self.calls = self.calls.saturating_add(1);
         }
 
-        let used_html = state_guard.take_used_html_query();
+        let (used_html, had_aborted) = state_guard.take_cleanup_flags();
         let effective_deadline =
             deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
         drop(state_guard);
         drop(_int_guard);
-        (result, used_html, effective_deadline)
+        (result, used_html || had_aborted, effective_deadline)
     }
 
     fn should_retain(

@@ -6,6 +6,7 @@ pub(crate) mod browser_fetch;
 #[cfg(all(desktop, not(target_env = "ohos")))]
 pub(crate) mod browser_fetch_desktop;
 pub(crate) mod commands;
+pub(crate) mod crypto;
 pub(crate) mod file_import;
 pub(crate) mod lan;
 pub(crate) mod manifest;
