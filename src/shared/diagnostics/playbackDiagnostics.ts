@@ -367,8 +367,10 @@ function ranges(value: TimeRanges) {
 const round = (n: number) => Number.isFinite(n) ? Math.round(n * 1000) / 1000 : null;
 const engines = new WeakMap<Hls, string>();
 export function mediaSnapshot(v: HTMLVideoElement, hls?: Hls | null) {
+  // WebKitGTK 2.52 GStreamer caches duration=0 when video.seekable is queried before HAVE_METADATA.
+  const seekable = v.readyState >= 1 ? ranges(v.seekable) : [];
   return { time: round(v.currentTime), duration: round(v.duration), paused: v.paused, seeking: v.seeking, ready: v.readyState, network: v.networkState,
-    buffered: ranges(v.buffered), seekable: ranges(v.seekable), muted: v.muted, volume: v.volume, rate: v.playbackRate,
+    buffered: ranges(v.buffered), seekable, muted: v.muted, volume: v.volume, rate: v.playbackRate,
     buffering_enabled: hls?.bufferingEnabled, loading_enabled: hls?.loadingEnabled, media_error: v.error?.code ?? null,
     engine: hls ? engines.get(hls) : "native", prefer_managed: hls?.config.preferManagedMediaSource,
     visible: getComputedStyle(v).visibility !== "hidden" && v.getClientRects().length > 0 };
