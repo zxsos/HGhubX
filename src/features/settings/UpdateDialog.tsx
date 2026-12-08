@@ -1,6 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, isMobile, platform, type DesktopUpdateCapability, type DesktopUpdateProgress, type UpdateInfo } from "../../shared/api/api";
+import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { tr, useLocale } from "../../shared/i18n";
 import { copyText } from "../../shared/lib/clipboard";
 import { appUpdateKey, checkAppUpdate, closeAppUpdateDialog, formatAssetSize, useAppUpdateDialog } from "../../shared/model/appUpdater";
@@ -89,6 +90,19 @@ function releaseChanged(code: string): boolean {
   );
 }
 
+function parseInstallDiag(raw: string | undefined): { reason?: string; sdk?: number } {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as { reason?: unknown; sdk?: unknown };
+    return {
+      ...(typeof parsed.reason === "string" && parsed.reason ? { reason: parsed.reason.slice(0, 64) } : {}),
+      ...(typeof parsed.sdk === "number" && Number.isFinite(parsed.sdk) ? { sdk: parsed.sdk } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 const SUCCESS_RESULTS = new Set(["restart_required", "installer_opened", "launched", "permission_requested"]);
 const ERROR_RESULTS = new Set(["download_failed", "desktop_failed", "release_changed", "failed", "missing", "invalid_package"]);
 
@@ -140,9 +154,27 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
     }
   }, []);
 
-  function install() {
+  function install(fromCache: boolean) {
     let outcome = "failed";
-    try { outcome = window.__HG_ANDROID__?.installCachedUpdate?.() ?? "failed"; } catch { /* show fallback */ }
+    let bridgeError: string | undefined;
+    const android = window.__HG_ANDROID__;
+    try {
+      outcome = typeof android?.installCachedUpdate === "function" ? android.installCachedUpdate() : "failed";
+    } catch (err) {
+      bridgeError = err instanceof Error ? err.name : "Error";
+    }
+    let diagRaw = "";
+    if (typeof android?.lastUpdateInstallDiag === "function") {
+      try {
+        diagRaw = android.lastUpdateInstallDiag() || "";
+      } catch { /* ignore diag bridge error */ }
+    }
+    tracePlayback("update.install", {
+      outcome,
+      from_cache: fromCache,
+      ...(bridgeError ? { bridge_error: bridgeError } : {}),
+      ...parseInstallDiag(diagRaw),
+    });
     setResult(outcome);
     if (outcome === "missing" || outcome === "invalid_package") setCached(false);
   }
@@ -150,7 +182,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
   async function startDownload() {
     if (active.current || !tag) return;
     if (cached) {
-      install();
+      install(true);
       return;
     }
     active.current = true;
@@ -165,7 +197,7 @@ export function UpdateDialog({ info, checking, onRecheck, onClose }: {
       if (!downloaded.ok) throw new Error("update not ready");
       if (!canceled.current) {
         setCached(true);
-        install();
+        install(false);
       }
     } catch (error) {
       if (!canceled.current) setResult(releaseChanged(updateErrorCode(error)) ? "release_changed" : "download_failed");

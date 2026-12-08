@@ -652,6 +652,7 @@ class MainActivity : TauriActivity() {
   private var backWebView: WebView? = null
   private var backRequest = 0L
   private var pendingUpdateInstall = false
+  @Volatile private var lastUpdateInstallDiag = ""
   @Volatile private var lastSystemBarDark = true
   @Volatile private var orientationToken = 0L
   @Volatile private var portraitWaitPending = false
@@ -906,10 +907,26 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun recordUpdateInstall(outcome: String, reason: String): String {
+    lastUpdateInstallDiag = JSONObject()
+      .put("outcome", outcome)
+      .put("reason", reason)
+      .put("sdk", Build.VERSION.SDK_INT)
+      .toString()
+    return outcome
+  }
+
   @Suppress("DEPRECATION")
   private fun packageSigners(info: PackageInfo): Set<String> {
     val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      info.signingInfo?.apkContentsSigners
+      val signingInfo = info.signingInfo
+      val modern = if (signingInfo != null) {
+        signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
+          ?: signingInfo.signingCertificateHistory?.takeIf { it.isNotEmpty() }
+      } else {
+        null
+      }
+      modern ?: info.signatures
     } else {
       info.signatures
     }
@@ -917,24 +934,36 @@ class MainActivity : TauriActivity() {
   }
 
   @Suppress("DEPRECATION")
-  private fun updatePackageStatus(file: File): String? {
-    if (!file.exists()) return "missing"
+  private fun updatePackageStatus(file: File): Pair<String, String>? {
+    if (!file.exists()) return "missing" to "file_missing"
     if (packageName != "com.hghubx.app" || !file.isFile || file.canonicalFile != file ||
-        file.length() !in 4L..(512L * 1024L * 1024L)) return "invalid_package"
+        file.length() !in 4L..(512L * 1024L * 1024L)) return "invalid_package" to "file_invalid"
+    // Android 9-10 (API 28-29) AOSP getPackageArchiveInfo() only collects certificates when
+    // GET_SIGNATURES is set, leaving signingInfo null if only GET_SIGNING_CERTIFICATES is passed.
     val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      PackageManager.GET_SIGNING_CERTIFICATES
+      PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
     } else {
       PackageManager.GET_SIGNATURES
     }
-    val archive = packageManager.getPackageArchiveInfo(file.path, flags) ?: return "invalid_package"
-    if (archive.packageName != packageName) return "invalid_package"
+    var archive = packageManager.getPackageArchiveInfo(file.path, flags)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+        (archive == null || packageSigners(archive).isEmpty())) {
+      val legacyArchive = packageManager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNATURES)
+      if (legacyArchive != null && (archive == null || packageSigners(legacyArchive).isNotEmpty())) {
+        archive = legacyArchive
+      }
+    }
+    if (archive == null) return "invalid_package" to "archive_null"
+    if (archive.packageName != packageName) return "invalid_package" to "pkg_mismatch"
     val installed = packageManager.getPackageInfo(packageName, flags)
     val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) archive.longVersionCode else archive.versionCode.toLong()
     val installedVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) installed.longVersionCode else installed.versionCode.toLong()
+    if (archiveVersion <= installedVersion) return "invalid_package" to "version_not_newer"
     val signers = packageSigners(installed)
-    if (archiveVersion <= installedVersion || signers.isEmpty() || packageSigners(archive) != signers) {
-      return "invalid_package"
-    }
+    if (signers.isEmpty()) return "invalid_package" to "installed_signers_empty"
+    val archiveSigners = packageSigners(archive)
+    if (archiveSigners.isEmpty()) return "invalid_package" to "archive_signers_empty"
+    if (archiveSigners != signers) return "invalid_package" to "signer_mismatch"
     return null
   }
 
@@ -956,36 +985,61 @@ class MainActivity : TauriActivity() {
   // Only a system installation UI receives a read grant for the private cached APK.
   @Suppress("DEPRECATION")
   private fun installUpdateOnUiThread(allowPermissionRequest: Boolean, deadline: Long): String {
-    if (isFinishing || isDestroyed || SystemClock.elapsedRealtime() >= deadline) return "failed"
+    if (isFinishing || isDestroyed) return recordUpdateInstall("failed", "activity_unavailable")
+    if (SystemClock.elapsedRealtime() >= deadline) return recordUpdateInstall("failed", "deadline_before_check")
     return try {
-      val file = cachedUpdateFile() ?: return "missing"
-      updatePackageStatus(file)?.let { return it }
-      if (SystemClock.elapsedRealtime() >= deadline) return "failed"
+      val file = cachedUpdateFile() ?: return recordUpdateInstall("missing", "cache_empty")
+      updatePackageStatus(file)?.let { (outcome, reason) -> return recordUpdateInstall(outcome, reason) }
+      if (SystemClock.elapsedRealtime() >= deadline) return recordUpdateInstall("failed", "deadline_after_verify")
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-        if (!allowPermissionRequest) return "failed"
+        if (!allowPermissionRequest) return recordUpdateInstall("failed", "permission_denied")
         if (!pendingUpdateInstall) {
           startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
           pendingUpdateInstall = true
         }
-        return "permission_requested"
+        return recordUpdateInstall("permission_requested", "permission_requested")
       }
       val uri = FileProvider.getUriForFile(this, "$packageName.hghubx_updates", file)
-      val intent = Intent(Intent.ACTION_VIEW).apply {
+      val probeIntent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/vnd.android.package-archive")
         clipData = ClipData.newRawUri(file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
       }
-      val systemInstaller = packageManager.queryIntentActivities(
-        intent, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
-      ).firstOrNull { it.activityInfo?.exported == true }?.activityInfo ?: return "failed"
-      try {
-        grantUriPermission(systemInstaller.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      } catch (_: SecurityException) {}
-      intent.setClassName(systemInstaller.packageName, systemInstaller.name)
-      startActivity(intent)
-      "launched"
-    } catch (_: Exception) {
-      "failed"
+      val systemInstallers = packageManager.queryIntentActivities(
+        probeIntent, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
+      ).mapNotNull { it.activityInfo }.filter { info ->
+        val perm = info.permission
+        info.exported && (
+          perm.isNullOrEmpty() ||
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        )
+      }
+      if (systemInstallers.isEmpty()) {
+        return recordUpdateInstall("failed", "no_system_installer")
+      }
+      var lastStartError: String? = null
+      for (installer in systemInstallers) {
+        val launchIntent = Intent(probeIntent).apply {
+          setClassName(installer.packageName, installer.name)
+        }
+        try {
+          grantUriPermission(installer.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) {}
+        try {
+          startActivity(launchIntent)
+          return recordUpdateInstall("launched", "ok")
+        } catch (err: Exception) {
+          lastStartError = err.javaClass.simpleName
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+              revokeUriPermission(installer.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Throwable) {}
+          }
+        }
+      }
+      recordUpdateInstall("failed", "start_" + (lastStartError ?: "unknown"))
+    } catch (err: Exception) {
+      recordUpdateInstall("failed", "exception_" + err.javaClass.simpleName)
     }
   }
 
@@ -998,11 +1052,14 @@ class MainActivity : TauriActivity() {
       return try {
         runOnUiThread(task)
         task.get(6000L, TimeUnit.MILLISECONDS)
-      } catch (_: Exception) {
+      } catch (err: Exception) {
         task.cancel(false)
-        "failed"
+        recordUpdateInstall("failed", "bridge_" + err.javaClass.simpleName)
       }
     }
+
+    @JavascriptInterface
+    fun lastUpdateInstallDiag(): String = lastUpdateInstallDiag
 
     @JavascriptInterface
     fun moveToBackground(): Boolean {
@@ -1965,6 +2022,7 @@ class MainActivity : TauriActivity() {
     "1fac13f6ff47fb0b0d49edb704af736527aad12f8320a45daa07fc7ee6ca640b",
     "7df5c0f008a4302b89251a3f07e15f538a57510cf8f591dea782a0520f697e79",
     "11f920df3c0474e9bd18be82512638d99979064d632524988850d600e46f11fb",
+    "bf1efa1bb08c4b8496e364b781140cb921facb43f055ea49535e22732395f5cc",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

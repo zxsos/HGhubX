@@ -3,7 +3,11 @@ import { isAndroid } from "../api/api";
 
 declare global {
   interface Window {
-    __HG_ANDROID__?: { moveToBackground?: () => boolean; installCachedUpdate?: () => string };
+    __HG_ANDROID__?: {
+      moveToBackground?: () => boolean;
+      installCachedUpdate?: () => string;
+      lastUpdateInstallDiag?: () => string;
+    };
   }
 }
 

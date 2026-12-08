@@ -237,8 +237,8 @@ loopback、Windows 的自定义标题栏与注册表代理判断、Android 的 W
    GitHub 官方资产及其受限的 HTTPS 重定向目标。校验通过后清理 `updates/` 内旧 `.apk` 并原子写入带版本与短摘要的私有缓存
    `updates/hghubx-android-update-<ver>-<sha8>.apk`（避免小米 HyperOS/MIUI 等系统安装器复用固定同名 URI 缓存）；支持取消，启动和清缓存时清除旧包。
    [`patch-android-splash.mjs`](../../scripts/patch-android-splash.mjs) 配置独立且不导出的
-   `FileProvider`；仅通过无参 `installCachedUpdate()` 定位 `updates/` 内最新的 `hghubx-android-update*.apk` 并检查包名、签名与更高版本号，
-   附带 `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK`、显式 `grantUriPermission` 与对应文件名 `ClipData` 将单个 URI 交给系统安装器。首次授权后返回应用会重新检查；用户仍须确认安装。
+   `FileProvider`；仅通过无参 `installCachedUpdate()` 定位 `updates/` 内最新的 `hghubx-android-update*.apk` 并检查包名、签名与更高版本号（API 28+ 组合传 `GET_SIGNING_CERTIFICATES | GET_SIGNATURES` 并在未安装 APK 签名读空时回退 `GET_SIGNATURES` 及 `info.signatures`，兼容 Android 9/10 AOSP `getPackageArchiveInfo` 仅认 `GET_SIGNATURES` 的框架缺陷），
+   筛选系统安装器时排除无权访问的受保护导出组件并按系统优先顺序逐个附带 `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK`、显式 `grantUriPermission` 与对应文件名 `ClipData` 交由合规系统安装器（单个候选失败时于 API 26+ 撤销该候选授权再顺延）；同时通过只读桥接 `lastUpdateInstallDiag()` 向 [`UpdateDialog.tsx`](../../src/features/settings/UpdateDialog.tsx) 提供无路径、无隐私的 `web.update.install` 诊断结果码（仅在开启诊断日志时记录）。首次授权后返回应用会重新检查；用户仍须确认安装。
    `com.hghubx.app` 和 `com.hghubx.tv` 的安装包不能互用。
 10. Android TV 版应用内一键更新：[`src-tauri/src/updater.rs`](../../src-tauri/src/updater.rs) 与
    [`src-tauri/src/api/update.rs`](../../src-tauri/src/api/update.rs) 提供 `check_update`
