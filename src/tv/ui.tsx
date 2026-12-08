@@ -135,15 +135,7 @@ export function TvCoverImg({ src, fallbacks, alt = "", loading, fallback, adapti
   return <TvCoverImageLoad key={urls.join("\n")} urls={urls} alt={alt} loading={loading} fallback={fallback} adaptive={adaptive} />;
 }
 
-export const TvCard = memo(function TvCard({
-  content,
-  onOpen,
-  placeholder = false,
-  progress,
-  resumeText,
-  onFocusCard,
-  itemIndex,
-}: {
+type TvCardProps = {
   content: TvContent;
   onOpen: (content: TvContent) => void;
   placeholder?: boolean;
@@ -151,11 +143,20 @@ export const TvCard = memo(function TvCard({
   resumeText?: string;
   onFocusCard?: () => void;
   itemIndex?: number;
-}) {
+  /** Caller already filtered blocked tags; skip per-card contentPreferences subscription & regex work. */
+  preFiltered?: boolean;
+};
+
+const TvCardBody = memo(function TvCardBody({
+  content,
+  onOpen,
+  blocked,
+  progress,
+  resumeText,
+  onFocusCard,
+  itemIndex,
+}: Omit<TvCardProps, "placeholder" | "preFiltered"> & { blocked: boolean }) {
   useLocale();
-  const { blockReason } = useContentPreferences();
-  const blocked = blockReason(content.tags);
-  if (blocked && !placeholder) return null;
   const clamped = !blocked && typeof progress === "number" && Number.isFinite(progress) && progress > 0
     ? Math.max(0, Math.min(1, progress))
     : 0;
@@ -200,6 +201,25 @@ export const TvCard = memo(function TvCard({
       {!blocked && resumeText && <span className="tv-card-resume">{resumeText}</span>}
     </button>
   );
+});
+
+const TvFilteredCard = memo(function TvFilteredCard({
+  placeholder = false,
+  ...rest
+}: Omit<TvCardProps, "preFiltered">) {
+  const { blockReason } = useContentPreferences();
+  const blocked = Boolean(blockReason(rest.content.tags));
+  if (blocked && !placeholder) return null;
+  return <TvCardBody {...rest} blocked={blocked} />;
+});
+
+export const TvCard = memo(function TvCard({
+  preFiltered = false,
+  placeholder = false,
+  ...rest
+}: TvCardProps) {
+  if (preFiltered) return <TvCardBody {...rest} blocked={false} />;
+  return <TvFilteredCard {...rest} placeholder={placeholder} />;
 });
 
 export function TvModal({
@@ -278,16 +298,16 @@ export function TvModal({
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
-    let rafId: number | null = null;
+    let rafId = 0;
     const measure = () => {
       const hasOverflow = body.scrollHeight > body.clientHeight + 2
         && body.scrollTop + body.clientHeight < body.scrollHeight - 2;
-      setOverflowing(hasOverflow);
+      setOverflowing((prev) => (prev === hasOverflow ? prev : hasOverflow));
     };
     const scheduleMeasure = () => {
-      if (rafId !== null) return;
+      if (rafId) return;
       rafId = window.requestAnimationFrame(() => {
-        rafId = null;
+        rafId = 0;
         measure();
       });
     };
@@ -302,7 +322,7 @@ export function TvModal({
     const mo = new MutationObserver(scheduleMeasure);
     mo.observe(body, { childList: true, subtree: true });
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
       body.removeEventListener("scroll", scheduleMeasure);
       ro?.disconnect();
       mo.disconnect();

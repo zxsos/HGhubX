@@ -195,7 +195,15 @@ const MasonryGrid = memo(function MasonryGrid({ visible, onOpen, wide, scopeKey 
 export function Masonry({ videos, onOpen, wide = false, scopeKey }: {
   videos: VideoCard[]; onOpen: (v: VideoCard, visible: VideoCard[]) => void; wide?: boolean; gap?: string; scopeKey?: string | number;
 }) {
-  return <FilteredContent items={videos} scopeKey={scopeKey}>{visible => <MasonryGrid visible={visible} onOpen={onOpen} wide={wide} scopeKey={scopeKey} />}</FilteredContent>;
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+  const stableOnOpen = useCallback((v: VideoCard, visible: VideoCard[]) => {
+    onOpenRef.current(v, visible);
+  }, []);
+  const renderGrid = useCallback((visible: VideoCard[]) => (
+    <MasonryGrid visible={visible} onOpen={stableOnOpen} wide={wide} scopeKey={scopeKey} />
+  ), [stableOnOpen, wide, scopeKey]);
+  return <FilteredContent items={videos} scopeKey={scopeKey}>{renderGrid}</FilteredContent>;
 }
 
 export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority = false, fetchPriority }: {

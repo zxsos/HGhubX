@@ -226,7 +226,6 @@ export default function PlayerPage({
   const [waiting, setWaiting] = useState(true);
   const [duration, setDuration] = useState(0);
   const [controls, setControls] = useState(true);
-  const [activity, setActivity] = useState(0);
   const [seek, setSeek] = useState<number | null>(null);
   const [progressFocused, setProgressFocused] = useState(false);
   const [seekHintDismissed, setSeekHintDismissed] = useState(false);
@@ -316,11 +315,31 @@ export default function PlayerPage({
   };
   const persistRef = useRef(persist); persistRef.current = persist;
   useLayoutEffect(() => registerModalElement(playerRootRef.current), []);
+  const hideControlsTimerRef = useRef<number>(0);
+  const clearHideControlsTimer = () => {
+    if (hideControlsTimerRef.current) {
+      window.clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = 0;
+    }
+  };
+  const canAutoHideControls = controls && playing && !waiting && foreground && seek === null && !modal && !error && !blocked;
+  const canAutoHideControlsRef = useRef(canAutoHideControls);
+  canAutoHideControlsRef.current = canAutoHideControls;
+  const resetHideControlsTimer = () => {
+    clearHideControlsTimer();
+    if (!canAutoHideControlsRef.current) return;
+    hideControlsTimerRef.current = window.setTimeout(() => {
+      hideControlsTimerRef.current = 0;
+      if (mounted.current && canAutoHideControlsRef.current) {
+        setControls(false);
+      }
+    }, 4000);
+  };
   const currentSession = (token: string) => mounted.current && !!token && token === latest.current.session && !!loaded && loaded.transportEpoch === transportEpoch.current && !latest.current.blocked && !preferences.blockReason(loaded.content.tags);
   const interact = () => {
     playbackClock.publish(clock.current.seconds);
     setControls(true);
-    setActivity(value => value + 1);
+    resetHideControlsTimer();
   };
   const interactRef = useRef(interact); interactRef.current = interact;
   const showControls = () => {
@@ -349,7 +368,7 @@ export default function PlayerPage({
     window.addEventListener("hg:proxy-changed", sourceChanged);
     window.addEventListener("hg:source-changed", sourceChanged);
     return () => {
-      cancelPreheat(); clearSeekTimer(); persistRef.current(true); mounted.current = false;
+      cancelPreheat(); clearSeekTimer(); clearHideControlsTimer(); persistRef.current(true); mounted.current = false;
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", pagehide);
       window.removeEventListener("hg:line-changed", sourceChanged);
@@ -470,10 +489,13 @@ export default function PlayerPage({
   }, [session, foreground]);
 
   useEffect(() => {
-    if (!controls || !playing || waiting || !foreground || seek !== null || modal || error || blocked) return;
-    const timer = window.setTimeout(() => setControls(false), 4000);
-    return () => window.clearTimeout(timer);
-  }, [controls, playing, waiting, foreground, seek, modal, activity, error, blocked]);
+    if (!canAutoHideControls) {
+      clearHideControlsTimer();
+      return;
+    }
+    resetHideControlsTimer();
+    return clearHideControlsTimer;
+  }, [canAutoHideControls]);
 
   useEffect(() => {
     if (!fallbackNotice) return;

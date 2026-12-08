@@ -1,4 +1,4 @@
-use super::proxy_env::{clear_proxy_env_cache, system_explicit_proxy};
+use super::proxy_env::clear_proxy_env_cache;
 use super::redact::{err_text, redact_proxy};
 use super::{
     base, CLIENT_GENERATION, CLIENT_TTL, LAST_TRANSPORT_FINGERPRINT, MEDIA_CONFIG_FINGERPRINT,
@@ -67,15 +67,36 @@ pub(crate) struct ProxyRoute {
     pub(crate) proxy_host: Option<String>,
     local_dns_socks: bool,
     generation: u64,
+    snapshot_fp: Option<u64>,
 }
 
 impl ProxyRoute {
     pub(crate) fn for_config(config: &crate::proxy::Config, target: &url::Url) -> Self {
+        Self::for_config_with_snapshot(config, target, None)
+    }
+
+    pub(crate) fn for_config_with_snapshot(
+        config: &crate::proxy::Config,
+        target: &url::Url,
+        snapshot: Option<&crate::net_pool::ProxySnapshot>,
+    ) -> Self {
         use crate::proxy::Mode;
+        let owned_snap;
+        let snap = if config.mode == Mode::System {
+            Some(match snapshot {
+                Some(s) => s,
+                None => {
+                    owned_snap = crate::net_pool::proxy_snapshot();
+                    owned_snap.as_ref()
+                }
+            })
+        } else {
+            None
+        };
         let explicit = match config.mode {
             Mode::Off => None,
             Mode::Custom => Some(config.url.clone()),
-            Mode::System => system_explicit_proxy(),
+            Mode::System => snap.and_then(|s| s.system_explicit.clone()),
         };
         let (active, proxy_host, local_dns_socks) = match config.mode {
             Mode::Off => (false, None, false),
@@ -88,7 +109,7 @@ impl ProxyRoute {
                     let (host, socks_local) = explicit_proxy_info(Some(p.as_str()));
                     (true, host, socks_local)
                 } else {
-                    crate::net_pool::system_proxy_route_info(target)
+                    snap.map_or((false, None, false), |s| s.route_info(target))
                 }
             }
         };
@@ -99,6 +120,7 @@ impl ProxyRoute {
             proxy_host,
             local_dns_socks,
             generation: CLIENT_GENERATION.load(Ordering::Acquire),
+            snapshot_fp: snap.map(|s| s.fingerprint),
         }
     }
 
@@ -138,7 +160,7 @@ impl ProxyRoute {
             route_fingerprint: self.fingerprint(), generation: self.generation,
         };
         let pooled = crate::net_pool::get_or_create_pool(pool_key.clone(), self.explicit.clone()).await?;
-        seed_transport_fingerprint_if_unset(config).await;
+        seed_transport_fingerprint_if_unset(config, self.snapshot_fp).await;
         if proxy {
             if let Some(ref ph) = self.proxy_host { pooled.resolver.allow_proxy_host(ph); }
             if !self.local_dns_socks { return Ok((target, Arc::clone(&pooled.client))); }
@@ -215,7 +237,10 @@ fn transport_fingerprint(strict: bool, config: &crate::proxy::Config, system_pro
     hash.finish()
 }
 
-async fn seed_transport_fingerprint_if_unset(config: &crate::proxy::Config) {
+async fn seed_transport_fingerprint_if_unset(
+    config: &crate::proxy::Config,
+    snapshot_fp: Option<u64>,
+) {
     if TRANSPORT_FP_SEEDED.load(Ordering::Acquire) {
         return;
     }
@@ -224,7 +249,10 @@ async fn seed_transport_fingerprint_if_unset(config: &crate::proxy::Config) {
         return;
     }
     let sys_fp = if config.mode == crate::proxy::Mode::System {
-        let fp = tokio::task::spawn_blocking(crate::net_pool::system_proxy_fingerprint).await.unwrap_or(0);
+        let fp = match snapshot_fp {
+            Some(fp) => fp,
+            None => crate::net_pool::warm_proxy_snapshot().await.fingerprint,
+        };
         LAST_SYSTEM_PROXY_FP.store(fp, Ordering::Release);
         fp
     } else {
@@ -245,11 +273,10 @@ pub(super) fn refresh_media_scope() {
         refresh_media_scope_with(&config, 0);
         return;
     }
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+    if let Some(handle) = crate::runtime_handle() {
         refresh_media_scope_with(&config, LAST_SYSTEM_PROXY_FP.load(Ordering::Acquire));
         handle.spawn(async move {
-            crate::net_pool::ensure_proxy_caches_warm().await;
-            let sys_fp = tokio::task::spawn_blocking(crate::net_pool::system_proxy_fingerprint).await.unwrap_or(0);
+            let sys_fp = crate::net_pool::warm_proxy_snapshot().await.fingerprint;
             LAST_SYSTEM_PROXY_FP.store(sys_fp, Ordering::Release);
             let cfg = crate::proxy::snapshot();
             if cfg.mode == crate::proxy::Mode::System {
@@ -384,10 +411,12 @@ pub(crate) async fn client_for_dns(raw: &str, public_dns: bool) -> Result<(url::
     let strict = network_policy::strict_security();
     let target = network_policy::parse_target_with_mode(raw, strict)?;
     let config = crate::proxy::snapshot();
-    if config.mode == crate::proxy::Mode::System {
-        crate::net_pool::ensure_proxy_caches_warm().await;
-    }
-    let route = ProxyRoute::for_config(&config, &target);
+    let snap = if config.mode == crate::proxy::Mode::System {
+        Some(crate::net_pool::warm_proxy_snapshot().await)
+    } else {
+        None
+    };
+    let route = ProxyRoute::for_config_with_snapshot(&config, &target, snap.as_deref());
     route.client_for_target(target, strict, &config, public_dns).await
 }
 
@@ -405,8 +434,7 @@ pub async fn refresh_client_if_transport_changed() {
     clear_proxy_env_cache();
     let config = crate::proxy::snapshot();
     let sys_fp = if config.mode == crate::proxy::Mode::System {
-        crate::net_pool::ensure_proxy_caches_warm().await;
-        let fp = tokio::task::spawn_blocking(crate::net_pool::system_proxy_fingerprint).await.unwrap_or(0);
+        let fp = crate::net_pool::warm_proxy_snapshot().await.fingerprint;
         LAST_SYSTEM_PROXY_FP.store(fp, Ordering::Release);
         fp
     } else {
@@ -417,6 +445,7 @@ pub async fn refresh_client_if_transport_changed() {
         let mut last = LAST_TRANSPORT_FINGERPRINT.lock().unwrap_or_else(|e| e.into_inner());
         let diff = matches!(*last, Some(prev) if prev != fp);
         *last = Some(fp);
+        TRANSPORT_FP_SEEDED.store(true, Ordering::Release);
         diff
     };
     refresh_media_scope_with(&config, sys_fp);

@@ -625,8 +625,10 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   }, [channelSortsKey, syncTabFade, scheduleTabFadeSync]);
 
   useEffect(() => {
+    if (isMobile) return undefined;
     const el = tabStripRef.current;
-    if (!el) return;
+    if (!el) return undefined;
+    let wheelAttached = false;
     const onWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + 1) return;
       const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : 0;
@@ -635,8 +637,23 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       el.scrollLeft += delta;
       scheduleTabFadeSync();
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    const attachWheel = () => {
+      if (wheelAttached || el.scrollWidth <= el.clientWidth + 1) return;
+      wheelAttached = true;
+      el.addEventListener("wheel", onWheel, { passive: false });
+    };
+    const detachWheel = () => {
+      if (!wheelAttached) return;
+      wheelAttached = false;
+      el.removeEventListener("wheel", onWheel);
+    };
+    el.addEventListener("mouseenter", attachWheel, { passive: true });
+    el.addEventListener("mouseleave", detachWheel, { passive: true });
+    return () => {
+      detachWheel();
+      el.removeEventListener("mouseenter", attachWheel);
+      el.removeEventListener("mouseleave", detachWheel);
+    };
   }, [channelSortsKey, scheduleTabFadeSync]);
 
   // Keep the selected pill inside the strip; centre it when the user changes

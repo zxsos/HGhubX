@@ -1,18 +1,79 @@
 //! Shared UTC timestamps, panic hook redaction, and the bounded always-on debug journal.
 use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock};
+use std::time::{Duration, Instant};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
 pub(crate) const DEFAULT_LOG_LIMIT_MB: u64 = 4;
 pub(crate) const MIN_FINITE_LOG_LIMIT_MB: u64 = 1;
 pub(crate) const MAX_FINITE_LOG_LIMIT_MB: u64 = 1024;
 const DEFAULT_DEBUG_FILE_LIMIT: u64 = (DEFAULT_LOG_LIMIT_MB * 1024 * 1024) / 8;
+const DEBUG_FLUSH_BUFFER_BYTES: usize = 4 * 1024;
+const DEBUG_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
-static DEBUG_WRITER: Mutex<()> = Mutex::new(());
+struct DebugWriterState {
+    writer: Option<BufWriter<File>>,
+    path: Option<PathBuf>,
+    writer_bytes: u64,
+    buffered_bytes: usize,
+    last_flush: Option<Instant>,
+}
+
+impl DebugWriterState {
+    const fn new() -> Self {
+        Self {
+            writer: None,
+            path: None,
+            writer_bytes: 0,
+            buffered_bytes: 0,
+            last_flush: None,
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = writer.flush();
+        }
+        self.buffered_bytes = 0;
+        self.last_flush = Some(Instant::now());
+    }
+
+    fn close(&mut self) {
+        self.flush();
+        self.writer = None;
+        self.path = None;
+        self.writer_bytes = 0;
+        self.buffered_bytes = 0;
+        self.last_flush = None;
+    }
+
+    fn ensure_writer(&mut self, dir: &Path, path: &Path) -> Result<&mut BufWriter<File>, String> {
+        if self.writer.is_none() || self.path.as_deref() != Some(path) {
+            self.close();
+            fs::create_dir_all(dir).map_err(|_| "error.logCreateDirFailed")?;
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|_| "error.debugLogWriteFailed".to_string())?;
+            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            self.writer = Some(BufWriter::with_capacity(8 * 1024, file));
+            self.path = Some(path.to_path_buf());
+            self.writer_bytes = len;
+            self.buffered_bytes = 0;
+            self.last_flush = Some(Instant::now());
+        }
+        self.writer
+            .as_mut()
+            .ok_or_else(|| "error.debugLogWriteFailed".to_string())
+    }
+}
+
+static DEBUG_WRITER: Mutex<DebugWriterState> = Mutex::new(DebugWriterState::new());
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static PANIC_HOOK_ONCE: Once = Once::new();
 // 0 = unlimited; > 0 = per-file byte limit for debug.log & debug.previous.log.
@@ -24,7 +85,7 @@ thread_local! {
 }
 
 struct DebugLockGuard {
-    _guard: MutexGuard<'static, ()>,
+    guard: MutexGuard<'static, DebugWriterState>,
     prev_holding: bool,
 }
 
@@ -38,9 +99,14 @@ fn lock_debug_writer() -> DebugLockGuard {
     let guard = DEBUG_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let prev_holding = HOLDING_DEBUG_LOCK.with(|flag| flag.replace(true));
     DebugLockGuard {
-        _guard: guard,
+        guard,
         prev_holding,
     }
+}
+
+pub(crate) fn flush() {
+    let mut lock = lock_debug_writer();
+    lock.guard.flush();
 }
 
 pub(crate) fn bind(dir: &Path) {
@@ -336,7 +402,7 @@ pub(crate) fn install_panic_hook(redact_urls: fn(&str) -> String) {
             let record = format_panic_record(payload, loc, redact_urls);
             if !HOLDING_DEBUG_LOCK.with(Cell::get) {
                 if let Some(dir) = LOG_DIR.get() {
-                    let _ = append_debug(dir, &record);
+                    let _ = append_debug_with_limit(dir, &record, current_debug_file_limit(), true);
                 }
             }
             prev(info);
@@ -519,9 +585,14 @@ fn bound_record(record: &str, max_bytes: usize) -> String {
     out
 }
 
-fn append_debug_with_limit(dir: &Path, message: &str, limit: Option<u64>) -> Result<(), String> {
-    let _writer = lock_debug_writer();
-    fs::create_dir_all(dir).map_err(|_| "error.logCreateDirFailed")?;
+fn append_debug_with_limit(
+    dir: &Path,
+    message: &str,
+    limit: Option<u64>,
+    force_flush: bool,
+) -> Result<(), String> {
+    let mut lock = lock_debug_writer();
+    let state = &mut *lock.guard;
     let at = utc_timestamp()?;
     let prefix = format!("[{at}] [pid={}] ", std::process::id());
     let mut record = String::new();
@@ -538,8 +609,13 @@ fn append_debug_with_limit(dir: &Path, message: &str, limit: Option<u64>) -> Res
 
     let path = dir.join("debug.log");
     let to_write = if let Some(max_bytes) = limit {
-        let current_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let current_len = if state.writer.is_some() && state.path.as_deref() == Some(path.as_path()) {
+            state.writer_bytes
+        } else {
+            fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        };
         if current_len > 0 && current_len.saturating_add(record.len() as u64) > max_bytes {
+            state.close();
             let previous = dir.join("debug.previous.log");
             if previous.exists() {
                 fs::remove_file(&previous).map_err(|_| "error.debugLogRotateFailed")?;
@@ -553,25 +629,48 @@ fn append_debug_with_limit(dir: &Path, message: &str, limit: Option<u64>) -> Res
         record
     };
 
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(to_write.as_bytes()))
-        .map_err(|_| "error.debugLogWriteFailed".to_string())
+    let write_len = to_write.len();
+    let next_buffered = state.buffered_bytes.saturating_add(write_len);
+    let need_flush = force_flush
+        || next_buffered >= DEBUG_FLUSH_BUFFER_BYTES
+        || message.starts_with("[panic]")
+        || state
+            .last_flush
+            .is_some_and(|last| last.elapsed() >= DEBUG_FLUSH_INTERVAL);
+    {
+        let writer = state.ensure_writer(dir, &path)?;
+        writer
+            .write_all(to_write.as_bytes())
+            .map_err(|_| "error.debugLogWriteFailed".to_string())?;
+        if need_flush {
+            writer
+                .flush()
+                .map_err(|_| "error.debugLogWriteFailed".to_string())?;
+        }
+    }
+    state.writer_bytes = state.writer_bytes.saturating_add(write_len as u64);
+    if need_flush {
+        state.buffered_bytes = 0;
+        state.last_flush = Some(Instant::now());
+    } else {
+        state.buffered_bytes = next_buffered;
+    }
+    Ok(())
 }
 
 pub(crate) fn append_debug(dir: &Path, message: &str) -> Result<(), String> {
-    append_debug_with_limit(dir, message, current_debug_file_limit())
+    append_debug_with_limit(dir, message, current_debug_file_limit(), false)
 }
 
 pub(crate) fn trim_debug_files(dir: &Path, per_file_limit: u64) -> Result<(), String> {
-    let _writer = lock_debug_writer();
+    let mut lock = lock_debug_writer();
+    lock.guard.close();
     trim_rotated_pair(dir, "debug.log", "debug.previous.log", per_file_limit)
 }
 
 pub(crate) fn clear_debug_files(dir: &Path) -> Result<u64, String> {
-    let _writer = lock_debug_writer();
+    let mut lock = lock_debug_writer();
+    lock.guard.close();
     let mut freed = 0u64;
     for name in ["debug.log", "debug.previous.log"] {
         let path = dir.join(name);
@@ -585,6 +684,17 @@ pub(crate) fn clear_debug_files(dir: &Path) -> Result<u64, String> {
 }
 
 pub(crate) fn debug_used_bytes(dir: &Path) -> u64 {
+    {
+        let mut lock = lock_debug_writer();
+        if lock
+            .guard
+            .path
+            .as_ref()
+            .is_some_and(|p| p.parent() == Some(dir))
+        {
+            lock.guard.flush();
+        }
+    }
     ["debug.log", "debug.previous.log"]
         .iter()
         .map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0))
@@ -633,6 +743,7 @@ mod tests {
         append_debug(&dir, "[api] api_feed → HTTP 503\r\n<html>\r\nerror\n").unwrap();
         append_debug(&dir, "[reject] failure\n    at handler").unwrap();
         append_debug(&dir, "").unwrap();
+        flush();
         let text = fs::read_to_string(&path).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines[0], "legacy entry without timestamp");
@@ -669,6 +780,7 @@ mod tests {
         for writer in writers {
             writer.join().unwrap();
         }
+        flush();
         let text = fs::read_to_string(dir.join("debug.log")).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 64);
@@ -683,9 +795,15 @@ mod tests {
     fn debug_log_rotates_trims_to_cap_and_clears() {
         let dir = test_dir();
         for i in 0..8 {
-            append_debug_with_limit(&dir, &format!("entry-{i}-{}", "x".repeat(60)), Some(220))
-                .unwrap();
+            append_debug_with_limit(
+                &dir,
+                &format!("entry-{i}-{}", "x".repeat(60)),
+                Some(220),
+                false,
+            )
+            .unwrap();
         }
+        flush();
         let curr_path = dir.join("debug.log");
         let prev_path = dir.join("debug.previous.log");
         assert!(curr_path.exists());

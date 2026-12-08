@@ -199,11 +199,25 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
     void load(page + 1);
   }, [error, load, loading, page, pages]);
 
+  const scrollRafRef = useRef<number | null>(null);
   const checkNearBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) loadNext();
   }, [loadNext]);
+  const handleCommentsScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      checkNearBottom();
+    });
+  }, [checkNearBottom]);
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     alive.current = true;
@@ -251,7 +265,7 @@ export function CommentsPanel({ videoId, ep, total, kind = "video", onClose, onT
       )}
 
       <div className="relative flex-1 min-h-0 flex flex-col">
-        <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4" aria-busy={loading} onScroll={checkNearBottom} data-testid="comments-scroll">
+        <div ref={scrollRef} className="flex-1 min-h-0 scroll-y px-4" aria-busy={loading} onScroll={handleCommentsScroll} data-testid="comments-scroll">
         {items.length ? items.map((c, idx) => (
           <div key={c.id ?? `comment-${idx}`} className="flex gap-2.5 py-3 border-b border-[var(--ios-edge)] last:border-0" data-testid="comment-item">
             <Avatar size={32} name={c.nickname} hue={Number.isFinite(c.user_id) ? (c.user_id * 37) % 360 : 210} />

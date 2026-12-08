@@ -186,6 +186,7 @@ const previousTvActivityHashes = new Set([
   "ca32a8e11aa13bd03d87f4777c2b6b65c011f53a0adc07509555107e365a6415",
   "95b0bc780f6d507118798b870546ffd55f03e78d6e89f74f0060fb080e4999dd",
   "8e6c3ef3af7281839839ce46529879e1e9f4256f88efb5752339a9383c91deba",
+  "3c2ad4d306bdf1f9dbfffecbfd148750b9a019af2dfee1864ee01924c8912ec7",
 ]);
 if (![templateActivity, tvActivity].some((expected) => normalize(expected) === normalizedGenerated) &&
     !previousTvActivityHashes.has(createHash("sha256").update(normalizedGenerated).digest("hex"))) {

@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { IChevR } from "../../shared/ui/icons";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { tr, type MessageKey } from "../../shared/i18n";
 
-/** Keep the panel mounted so collapsing or switching groups preserves drafts and async state. */
+/** Lazily mount panel body on first reveal and keep it mounted so collapsing preserves drafts and async state. */
 export default function SettingsSection({
   group,
   title,
@@ -12,20 +12,26 @@ export default function SettingsSection({
   open,
   pane = false,
   active = false,
+  eagerMount = false,
   onToggle,
   children,
 }: {
   group: string;
   title: MessageKey;
   icon?: ReactNode;
-  summary?: string;
+  summary?: ReactNode;
   open: boolean;
   pane?: boolean;
   active?: boolean;
+  eagerMount?: boolean;
   onToggle: () => void;
-  children: ReactNode;
+  children: ReactNode | (() => ReactNode);
 }) {
   const panelId = `settings-panel-${group}`;
+  const mountedRef = useRef(eagerMount);
+  const revealed = eagerMount || (pane ? active : open);
+  if (revealed) mountedRef.current = true;
+  const shouldMount = mountedRef.current;
 
   if (pane) {
     const headingId = `settings-pane-title-${group}`;
@@ -46,7 +52,11 @@ export default function SettingsSection({
             </div>
           </header>
           <div id={panelId} className="ios-settings-panel">
-            <div className="ios-settings-fields">{children}</div>
+            {shouldMount && (
+              <div className="ios-settings-fields">
+                {typeof children === "function" ? children() : children}
+              </div>
+            )}
           </div>
         </Surface>
       </section>
@@ -83,7 +93,11 @@ export default function SettingsSection({
           </Button>
         </h2>
         <div id={panelId} hidden={!open} className="ios-settings-panel">
-          <div className="ios-settings-fields">{children}</div>
+          {shouldMount && (
+            <div className="ios-settings-fields">
+              {typeof children === "function" ? children() : children}
+            </div>
+          )}
         </div>
       </Surface>
     </section>

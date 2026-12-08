@@ -151,7 +151,7 @@ impl UnwrapError {
     }
 }
 
-const INLINE_UNWRAP_RAW_MAX_BYTES: usize = 4 * 1024 * 1024;
+const INLINE_UNWRAP_MAX_BYTES: usize = 64 * 1024;
 const INLINE_UNWRAP_ZLIB_MAX_BYTES: usize = 32 * 1024;
 
 fn inflate_zlib_bounded(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, UnwrapError> {
@@ -284,6 +284,16 @@ async fn unwrap_png_chunk_async(
     if !is_png(&bytes) {
         return Ok(Ok(UnwrapResult::NoMatchingChunk(bytes)));
     }
+    if bytes.len() > INLINE_UNWRAP_MAX_BYTES {
+        return tokio::task::spawn_blocking(move || {
+            let matched = scan_png_chunks(&bytes, chunk)?;
+            if matched.is_empty() {
+                return Ok(UnwrapResult::NoMatchingChunk(bytes));
+            }
+            unwrap_scanned(bytes, &matched, encoding, max_output_bytes)
+        })
+        .await;
+    }
     let matched = match scan_png_chunks(&bytes, chunk) {
         Ok(m) => m,
         Err(err) => return Ok(Err(err)),
@@ -291,19 +301,14 @@ async fn unwrap_png_chunk_async(
     if matched.is_empty() {
         return Ok(Ok(UnwrapResult::NoMatchingChunk(bytes)));
     }
-    let uses_zlib = needs_zlib_inflate(&bytes, &matched, encoding);
-    let inline_limit = if uses_zlib {
-        INLINE_UNWRAP_ZLIB_MAX_BYTES
-    } else {
-        INLINE_UNWRAP_RAW_MAX_BYTES
-    };
-    if bytes.len() <= inline_limit {
-        return Ok(unwrap_scanned(bytes, &matched, encoding, max_output_bytes));
+    if needs_zlib_inflate(&bytes, &matched, encoding) && bytes.len() > INLINE_UNWRAP_ZLIB_MAX_BYTES
+    {
+        return tokio::task::spawn_blocking(move || {
+            unwrap_scanned(bytes, &matched, encoding, max_output_bytes)
+        })
+        .await;
     }
-    tokio::task::spawn_blocking(move || {
-        unwrap_scanned(bytes, &matched, encoding, max_output_bytes)
-    })
-    .await
+    Ok(unwrap_scanned(bytes, &matched, encoding, max_output_bytes))
 }
 
 /// Extract and decode `chunk` from a PNG payload with checked chunk bounds and a
@@ -598,6 +603,31 @@ fn fallback_segment_mime(url: &str, ctype: Option<String>) -> String {
     })
 }
 
+fn decode_ts_sync_sync(
+    raw_bytes: Vec<u8>,
+    max_scan_bytes: usize,
+    allow_fmp4: bool,
+) -> Result<(Vec<u8>, Option<&'static str>), UnwrapError> {
+    let raw_len = raw_bytes.len();
+    if let Some(off) = find_ts_sync_offset(&raw_bytes, max_scan_bytes) {
+        if off == 0 {
+            return Ok((raw_bytes, Some("video/mp2t")));
+        }
+        let data = extract_in_place(raw_bytes, off, raw_len, MAX_SEGMENT_UNWRAP_BYTES)?;
+        return Ok((data, Some("video/mp2t")));
+    }
+    if allow_fmp4 {
+        if let Some(off) = find_fmp4_offset(&raw_bytes, max_scan_bytes) {
+            if off == 0 {
+                return Ok((raw_bytes, Some("video/mp4")));
+            }
+            let data = extract_in_place(raw_bytes, off, raw_len, MAX_SEGMENT_UNWRAP_BYTES)?;
+            return Ok((data, Some("video/mp4")));
+        }
+    }
+    Ok((raw_bytes, None))
+}
+
 /// Unwrap (when declared) and infer MIME for a `/seg` response.
 pub(crate) async fn decode_segment_response(
     url: &str,
@@ -661,21 +691,40 @@ pub(crate) async fn decode_segment_response(
             {
                 return Ok((raw_bytes, fallback_segment_mime(url, ctype)));
             }
-            let raw_magic = magic_hex(&raw_bytes);
-            let data = extract_in_place(raw_bytes, strip_bytes, raw_len, MAX_SEGMENT_UNWRAP_BYTES)
-                .map_err(|err| {
-                    let reason = format!("segment unwrap failed: {}", err.message());
-                    segment_unwrap_error(
-                        url,
-                        err.issue_code(),
-                        &reason,
-                        ctype.as_deref(),
-                        &raw_magic,
+            let raw_magic = (raw_len > MAX_SEGMENT_UNWRAP_BYTES).then(|| magic_hex(&raw_bytes));
+            let decoded = if raw_len > INLINE_UNWRAP_MAX_BYTES {
+                tokio::task::spawn_blocking(move || {
+                    let data = extract_in_place(
+                        raw_bytes,
+                        strip_bytes,
                         raw_len,
-                    )
-                })?;
-            let mime = sniff_unwrapped_mime(&data).to_string();
-            Ok((data, mime))
+                        MAX_SEGMENT_UNWRAP_BYTES,
+                    )?;
+                    let mime = sniff_unwrapped_mime(&data);
+                    Ok::<_, UnwrapError>((data, mime))
+                })
+                .await
+                .map_err(|_| "segment unwrap worker failed".to_string())?
+            } else {
+                extract_in_place(raw_bytes, strip_bytes, raw_len, MAX_SEGMENT_UNWRAP_BYTES).map(
+                    |data| {
+                        let mime = sniff_unwrapped_mime(&data);
+                        (data, mime)
+                    },
+                )
+            };
+            let (data, mime) = decoded.map_err(|err| {
+                let reason = format!("segment unwrap failed: {}", err.message());
+                segment_unwrap_error(
+                    url,
+                    err.issue_code(),
+                    &reason,
+                    ctype.as_deref(),
+                    raw_magic.as_deref().unwrap_or("empty"),
+                    raw_len,
+                )
+            })?;
+            Ok((data, mime.to_string()))
         }
         HlsUnwrapSpec::TsSync {
             max_scan_bytes,
@@ -684,48 +733,36 @@ pub(crate) async fn decode_segment_response(
             if is_playlist_bytes(&raw_bytes) {
                 return Ok((raw_bytes, fallback_segment_mime(url, ctype)));
             }
+            if looks_like_mpeg_ts(&raw_bytes) {
+                return Ok((raw_bytes, "video/mp2t".to_string()));
+            }
             let raw_len = raw_bytes.len();
-            if let Some(off) = find_ts_sync_offset(&raw_bytes, max_scan_bytes) {
-                if off == 0 {
-                    return Ok((raw_bytes, "video/mp2t".to_string()));
-                }
-                let raw_magic = magic_hex(&raw_bytes);
-                let data = extract_in_place(raw_bytes, off, raw_len, MAX_SEGMENT_UNWRAP_BYTES)
-                    .map_err(|err| {
-                        let reason = format!("segment unwrap failed: {}", err.message());
-                        segment_unwrap_error(
-                            url,
-                            err.issue_code(),
-                            &reason,
-                            ctype.as_deref(),
-                            &raw_magic,
-                            raw_len,
-                        )
-                    })?;
-                return Ok((data, "video/mp2t".to_string()));
-            }
-            if allow_fmp4 {
-                if let Some(off) = find_fmp4_offset(&raw_bytes, max_scan_bytes) {
-                    if off == 0 {
-                        return Ok((raw_bytes, "video/mp4".to_string()));
-                    }
-                    let raw_magic = magic_hex(&raw_bytes);
-                    let data = extract_in_place(raw_bytes, off, raw_len, MAX_SEGMENT_UNWRAP_BYTES)
-                        .map_err(|err| {
-                            let reason = format!("segment unwrap failed: {}", err.message());
-                            segment_unwrap_error(
-                                url,
-                                err.issue_code(),
-                                &reason,
-                                ctype.as_deref(),
-                                &raw_magic,
-                                raw_len,
-                            )
-                        })?;
-                    return Ok((data, "video/mp4".to_string()));
-                }
-            }
-            Ok((raw_bytes, fallback_segment_mime(url, ctype)))
+            let raw_magic = (raw_len > MAX_SEGMENT_UNWRAP_BYTES).then(|| magic_hex(&raw_bytes));
+            let decoded = if raw_len > INLINE_UNWRAP_MAX_BYTES {
+                tokio::task::spawn_blocking(move || {
+                    decode_ts_sync_sync(raw_bytes, max_scan_bytes, allow_fmp4)
+                })
+                .await
+                .map_err(|_| "segment unwrap worker failed".to_string())?
+            } else {
+                decode_ts_sync_sync(raw_bytes, max_scan_bytes, allow_fmp4)
+            };
+            let (data, sniffed_mime) = decoded.map_err(|err| {
+                let reason = format!("segment unwrap failed: {}", err.message());
+                segment_unwrap_error(
+                    url,
+                    err.issue_code(),
+                    &reason,
+                    ctype.as_deref(),
+                    raw_magic.as_deref().unwrap_or("empty"),
+                    raw_len,
+                )
+            })?;
+            let mime = match sniffed_mime {
+                Some(m) => m.to_string(),
+                None => fallback_segment_mime(url, ctype),
+            };
+            Ok((data, mime))
         }
     }
 }
@@ -894,8 +931,18 @@ fn xor_transform(mut data: Vec<u8>, key: &[u8], offset: usize, limit: Option<usi
         return data;
     }
     let end = limit.map_or(data.len(), |l| offset.saturating_add(l).min(data.len()));
-    for (i, b) in data[offset..end].iter_mut().enumerate() {
-        *b ^= key[i % key.len()];
+    let slice = &mut data[offset..end];
+    if key.len() == 1 {
+        let k = key[0];
+        for b in slice {
+            *b ^= k;
+        }
+    } else {
+        for chunk in slice.chunks_mut(key.len()) {
+            for (b, &k) in chunk.iter_mut().zip(key) {
+                *b ^= k;
+            }
+        }
     }
     data
 }
@@ -976,17 +1023,12 @@ pub(crate) async fn decode_image_response(
     bytes: Vec<u8>,
     spec: Option<ImageDecryptSpec>,
 ) -> Result<(String, Vec<u8>), String> {
-    let heavy = bytes.len() > 64 * 1024
-        && matches!(
-            spec,
-            Some(
-                ImageDecryptSpec::Aes128Cbc { .. }
-                    | ImageDecryptSpec::Aes128Ecb { .. }
-                    | ImageDecryptSpec::Aes256Cbc { .. }
-                    | ImageDecryptSpec::Aes256Ecb { .. }
-                    | ImageDecryptSpec::Xor { .. }
-            )
-        );
+    let needs_transform_before_sniff = matches!(
+        &spec,
+        Some(ImageDecryptSpec::PrefixStrip { .. } | ImageDecryptSpec::Xor { offset: 1.., .. })
+    );
+    let already_plain = !needs_transform_before_sniff && image_kind(&bytes).is_some();
+    let heavy = bytes.len() > INLINE_UNWRAP_MAX_BYTES && spec.is_some() && !already_plain;
     if !heavy {
         return decode_image_sync(bytes, spec.as_ref());
     }

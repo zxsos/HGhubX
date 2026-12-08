@@ -1734,10 +1734,24 @@ function acceptPalettePayload(raw: unknown): boolean {
   return true;
 }
 
+const appliedDynamicVars = new Map<string, string>();
+let nativePushActive = false;
+let lastNativePushAt = 0;
+let visibilityPullTimer = 0;
+
+function cancelVisibilityPullTimer(): void {
+  if (visibilityPullTimer && typeof window !== "undefined") {
+    window.clearTimeout(visibilityPullTimer);
+    visibilityPullTimer = 0;
+  }
+}
+
 function pullPaletteFromNative(): void {
   if (typeof window === "undefined" || !isAndroidMd3Enabled()) return;
   const win = window as DynamicColorWindow;
   if (win.__HG_DYNAMIC_COLOR__ !== undefined) {
+    nativePushActive = true;
+    lastNativePushAt = Date.now();
     acceptPalettePayload(win.__HG_DYNAMIC_COLOR__);
     if (currentPalette) return;
   }
@@ -1818,17 +1832,25 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
         activeSpec,
         mcuSchemes,
       );
-      root.classList.add("theme-md3", "theme-dynamic");
-      root.dataset.md3Color = mode;
+      if (!root.classList.contains("theme-md3")) root.classList.add("theme-md3");
+      if (!root.classList.contains("theme-dynamic")) root.classList.add("theme-dynamic");
+      if (root.dataset.md3Color !== mode) root.dataset.md3Color = mode;
+      if (appliedDynamicVars.size > 0 && root.style.getPropertyValue("--p-bg") === "") {
+        appliedDynamicVars.clear();
+      }
       for (const prop of DYNAMIC_COLOR_PROPS) {
-        root.style.setProperty(prop, vars[prop]);
+        const nextVal = vars[prop];
+        if (appliedDynamicVars.get(prop) === nextVal) continue;
+        root.style.setProperty(prop, nextVal);
+        appliedDynamicVars.set(prop, nextVal);
       }
       lastAppliedSignature = sig;
-      if (meta && !root.hasAttribute("data-hg-launching")) {
+      if (meta && !root.hasAttribute("data-hg-launching") && meta.content !== themeColor) {
         meta.content = themeColor;
       }
     } else if (meta && !root.hasAttribute("data-hg-launching")) {
-      meta.content = root.style.getPropertyValue("--p-bg") || resolveThemeColorMeta(theme);
+      const nextMeta = appliedDynamicVars.get("--p-bg") || root.style.getPropertyValue("--p-bg") || resolveThemeColorMeta(theme);
+      if (meta.content !== nextMeta) meta.content = nextMeta;
     }
     if (useWallpaper && seed && !mcuSchemes) {
       scheduleMcuHydration();
@@ -1841,16 +1863,21 @@ export function applyDynamicColor(theme: DynamicColorTheme): void {
     || root.classList.contains("theme-dynamic")
     || root.dataset.md3Color !== undefined
     || lastAppliedSignature !== ""
+    || appliedDynamicVars.size > 0
   ) {
-    root.classList.remove("theme-md3", "theme-dynamic");
-    delete root.dataset.md3Color;
-    for (const prop of DYNAMIC_COLOR_PROPS) {
+    if (root.classList.contains("theme-md3")) root.classList.remove("theme-md3");
+    if (root.classList.contains("theme-dynamic")) root.classList.remove("theme-dynamic");
+    if (root.dataset.md3Color !== undefined) delete root.dataset.md3Color;
+    const propsToClear = appliedDynamicVars.size > 0 ? appliedDynamicVars.keys() : DYNAMIC_COLOR_PROPS;
+    for (const prop of propsToClear) {
       root.style.removeProperty(prop);
     }
+    appliedDynamicVars.clear();
     lastAppliedSignature = "";
   }
   if (meta && !root.hasAttribute("data-hg-launching")) {
-    meta.content = theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
+    const nextMeta = theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
+    if (meta.content !== nextMeta) meta.content = nextMeta;
   }
 }
 
@@ -1864,6 +1891,9 @@ export function initDynamicColor(): void {
   applyDynamicColor(currentDomTheme());
 
   window.addEventListener("hg:dynamic-color", (event) => {
+    nativePushActive = true;
+    lastNativePushAt = Date.now();
+    cancelVisibilityPullTimer();
     if (!isAndroidMd3Enabled()) return;
     const detail = (event as CustomEvent).detail;
     const win = window as DynamicColorWindow;
@@ -1905,14 +1935,29 @@ export function initDynamicColor(): void {
 
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden || !isAndroidMd3Enabled()) return;
-      const win = window as DynamicColorWindow;
-      const bridge = win.__HG_ANDROID__;
-      if (typeof bridge?.getDynamicColorPalette === "function") {
-        try {
-          acceptPalettePayload(bridge.getDynamicColorPalette());
-        } catch { /* ignore */ }
+      if (document.hidden) {
+        cancelVisibilityPullTimer();
+        return;
       }
+      if (!isAndroidMd3Enabled()) return;
+      // Native Android MainActivity.onResume() pushes `hg:dynamic-color` asynchronously;
+      // avoid blocking the JS main thread with a redundant synchronous @JavascriptInterface pull.
+      if (nativePushActive && currentPalette !== null) return;
+      if (Date.now() - lastNativePushAt < 1500) return;
+      cancelVisibilityPullTimer();
+      visibilityPullTimer = window.setTimeout(() => {
+        visibilityPullTimer = 0;
+        if (document.hidden || !isAndroidMd3Enabled()) return;
+        if (nativePushActive && currentPalette !== null) return;
+        if (Date.now() - lastNativePushAt < 1500) return;
+        const win = window as DynamicColorWindow;
+        const bridge = win.__HG_ANDROID__;
+        if (typeof bridge?.getDynamicColorPalette === "function") {
+          try {
+            acceptPalettePayload(bridge.getDynamicColorPalette());
+          } catch { /* ignore */ }
+        }
+      }, 450);
     });
   }
 }

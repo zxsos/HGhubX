@@ -286,11 +286,18 @@ export function saveFavoriteSnapshot(
   scope: FavoriteSnapshotScope,
   patch: { videos?: Record<number, Detail>; posts?: Record<number, Post> },
   keep: { videoIds: Iterable<number>; postIds: Iterable<number> },
+  options?: { defer?: boolean },
 ): void {
   const bucketKey = resolveBucketKey(scope);
   if (!bucketKey) return;
   const store = load();
-  const previous = store.buckets[bucketKey] ?? { videos: {}, posts: {} };
+  const hadBucket = Object.prototype.hasOwnProperty.call(store.buckets, bucketKey);
+  const previous = hadBucket ? store.buckets[bucketKey] : { videos: {}, posts: {} };
+  let prevBucketJson = hadBucket ? serializedBucketJson.get(bucketKey) : undefined;
+  if (hadBucket && prevBucketJson === undefined) {
+    prevBucketJson = serializeBucket(previous);
+    serializedBucketJson.set(bucketKey, prevBucketJson);
+  }
   const merged: Snapshot = {
     videos: { ...previous.videos },
     posts: { ...previous.posts },
@@ -304,11 +311,17 @@ export function saveFavoriteSnapshot(
     if (item) merged.posts[Number(id)] = item;
   }
   const pruned = pruneAndCapBucket(merged, keep);
+  const hasEntries = Object.keys(pruned.videos).length > 0 || Object.keys(pruned.posts).length > 0;
+  const nextBucketJson = hasEntries ? serializeBucket(pruned) : undefined;
+  if (hadBucket === hasEntries && nextBucketJson === prevBucketJson && flushTimer === undefined) {
+    return;
+  }
   delete store.buckets[bucketKey];
   serializedBucketJson.delete(bucketKey);
-  if (Object.keys(pruned.videos).length || Object.keys(pruned.posts).length) {
+  if (hasEntries && nextBucketJson !== undefined) {
     // 新写入的分桶挪到末尾，超出上限时先淘汰最久未写的分桶。
     store.buckets[bucketKey] = pruned;
+    serializedBucketJson.set(bucketKey, nextBucketJson);
     const keys = Object.keys(store.buckets);
     for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_BUCKETS))) {
       delete store.buckets[stale];
@@ -319,7 +332,7 @@ export function saveFavoriteSnapshot(
   ensureFlushListeners();
   cancelFlushTimer();
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-  if (lastWrite === 0 || now - lastWrite >= WRITE_DEBOUNCE_MS) {
+  if (!options?.defer && (lastWrite === 0 || now - lastWrite >= WRITE_DEBOUNCE_MS)) {
     writeStoreNow(store);
   } else if (typeof window !== "undefined") {
     flushTimer = window.setTimeout(() => {

@@ -182,6 +182,7 @@ export function isAutoFullscreenSlab(
 }
 
 let preImeDims: { w: number; h: number } | null = null;
+let imeDimsHeld = false;
 
 function resolveEffectiveViewportDims(rawW: number, rawH: number): { w: number; h: number } {
   if (
@@ -190,8 +191,10 @@ function resolveEffectiveViewportDims(rawW: number, rawH: number): { w: number; 
     && Math.abs(rawW - preImeDims.w) <= 1
     && rawH < preImeDims.h
   ) {
+    imeDimsHeld = true;
     return preImeDims;
   }
+  imeDimsHeld = false;
   preImeDims = { w: rawW, h: rawH };
   return preImeDims;
 }
@@ -447,12 +450,14 @@ function sameViewportLayout(a: ViewportLayout, b: ViewportLayout): boolean {
 }
 
 type NativeSafeAreaProp = "--native-sat" | "--native-sab" | "--native-sal" | "--native-sar";
+type DuoStyleProp = "--duo-panel-w" | "--duo-top-h" | "--duo-hinge-gap" | "--duo-bar-clearance";
 
 let cachedPostureLayout: ViewportLayout = OFF_DUO_LAYOUT;
 let cachedPlainLayout: ViewportLayout = OFF_DUO_LAYOUT;
 const postureListeners = new Set<() => void>();
 const plainListeners = new Set<() => void>();
-const ownedNativeSafeAreaVars = new Set<NativeSafeAreaProp>();
+const ownedNativeSafeAreaVars = new Map<NativeSafeAreaProp, string>();
+const appliedDuoStyleVars = new Map<DuoStyleProp, string>();
 let nativeSyncTimer = 0;
 
 let postureSubscribers = 0;
@@ -461,11 +466,27 @@ let bootRootSyncInstalled = false;
 let rootSyncPostureCount = 0;
 let rootSyncPlainCount = 0;
 let teardownGlobals: (() => void) | null = null;
+let duoStylesLoader: (() => void) | null = null;
+let duoStylesTriggered = false;
+
+function maybeLoadDuoStyles(active: boolean) {
+  if (!active || duoStylesTriggered || !duoStylesLoader) return;
+  duoStylesTriggered = true;
+  duoStylesLoader();
+}
+
+function setDatasetIfChanged(root: HTMLElement, key: string, value: string | undefined) {
+  if (value === undefined) {
+    if (root.dataset[key] !== undefined) delete root.dataset[key];
+  } else if (root.dataset[key] !== value) {
+    root.dataset[key] = value;
+  }
+}
 
 function clearOwnedNativeSafeAreaVars() {
   if (typeof document === "undefined" || ownedNativeSafeAreaVars.size === 0) return;
   const root = document.documentElement;
-  for (const prop of ownedNativeSafeAreaVars) {
+  for (const prop of ownedNativeSafeAreaVars.keys()) {
     root.style.removeProperty(prop);
   }
   ownedNativeSafeAreaVars.clear();
@@ -481,8 +502,11 @@ function syncNativeSafeAreaVars(enabled: boolean, active: boolean) {
   const root = document.documentElement;
   const setVar = (prop: NativeSafeAreaProp, value: number | undefined) => {
     if (typeof value === "number" && Number.isFinite(value)) {
-      root.style.setProperty(prop, `${Math.max(0, Math.round(value))}px`);
-      ownedNativeSafeAreaVars.add(prop);
+      const next = `${Math.max(0, Math.round(value))}px`;
+      if (ownedNativeSafeAreaVars.get(prop) !== next) {
+        root.style.setProperty(prop, next);
+        ownedNativeSafeAreaVars.set(prop, next);
+      }
     } else if (ownedNativeSafeAreaVars.delete(prop)) {
       root.style.removeProperty(prop);
     }
@@ -493,57 +517,102 @@ function syncNativeSafeAreaVars(enabled: boolean, active: boolean) {
   setVar("--native-sar", native.rightInset);
 }
 
+let lastBaseRootLayout: {
+  aspectTier: AspectTier;
+  sizeClass: ViewportSizeClass;
+  splitMode: ViewportSplitMode;
+  sheetMode: SheetPresentationMode;
+  shortLandscape: boolean;
+} | null = null;
+
 function syncBaseRootAttributes(layout: ViewportLayout) {
   if (isTv || typeof document === "undefined") return;
   const root = document.documentElement;
-  root.dataset.aspectTier = layout.aspectTier;
-  root.dataset.sizeClass = layout.sizeClass;
-  root.dataset.splitMode = layout.splitMode;
-  root.dataset.sheetMode = layout.sheetMode;
-  if (layout.shortLandscape) {
-    root.dataset.shortLandscape = "true";
-  } else {
-    delete root.dataset.shortLandscape;
+  if (
+    lastBaseRootLayout !== null
+    && lastBaseRootLayout.aspectTier === layout.aspectTier
+    && lastBaseRootLayout.sizeClass === layout.sizeClass
+    && lastBaseRootLayout.splitMode === layout.splitMode
+    && lastBaseRootLayout.sheetMode === layout.sheetMode
+    && lastBaseRootLayout.shortLandscape === layout.shortLandscape
+    && root.dataset.aspectTier === layout.aspectTier
+  ) {
+    return;
+  }
+  setDatasetIfChanged(root, "aspectTier", layout.aspectTier);
+  setDatasetIfChanged(root, "sizeClass", layout.sizeClass);
+  setDatasetIfChanged(root, "splitMode", layout.splitMode);
+  setDatasetIfChanged(root, "sheetMode", layout.sheetMode);
+  setDatasetIfChanged(root, "shortLandscape", layout.shortLandscape ? "true" : undefined);
+  lastBaseRootLayout = {
+    aspectTier: layout.aspectTier,
+    sizeClass: layout.sizeClass,
+    splitMode: layout.splitMode,
+    sheetMode: layout.sheetMode,
+    shortLandscape: layout.shortLandscape,
+  };
+}
+
+function setDuoStyleVar(root: HTMLElement, prop: DuoStyleProp, value: string) {
+  if (appliedDuoStyleVars.get(prop) !== value) {
+    root.style.setProperty(prop, value);
+    appliedDuoStyleVars.set(prop, value);
   }
 }
 
 function clearDuoRootAttributes() {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  delete root.dataset.iosDuoPose;
-  delete root.dataset.iosDuoBarEdge;
-  delete root.dataset.iosDuoSplit;
-  root.style.removeProperty("--duo-panel-w");
-  root.style.removeProperty("--duo-top-h");
-  root.style.removeProperty("--duo-hinge-gap");
-  root.style.removeProperty("--duo-bar-clearance");
+  setDatasetIfChanged(root, "iosDuoPose", undefined);
+  setDatasetIfChanged(root, "iosDuoBarEdge", undefined);
+  setDatasetIfChanged(root, "iosDuoSplit", undefined);
+  if (appliedDuoStyleVars.size > 0) {
+    for (const prop of appliedDuoStyleVars.keys()) {
+      root.style.removeProperty(prop);
+    }
+    appliedDuoStyleVars.clear();
+  }
   clearOwnedNativeSafeAreaVars();
 }
 
 function recomputeAndNotify(triggerNativeSync = false) {
-  const nextPosture = resolveViewportLayout(true);
-  const nextPlain = resolveViewportLayout(false);
+  const usePostureForRoot = rootSyncPostureCount > 0
+    ? true
+    : rootSyncPlainCount > 0
+      ? false
+      : isMobile;
+  const needPosture = postureSubscribers > 0 || rootSyncPostureCount > 0 || (bootRootSyncInstalled && !isTv && usePostureForRoot);
+  const needPlain = plainSubscribers > 0 || (bootRootSyncInstalled && !isTv && !usePostureForRoot);
 
-  if (!sameViewportLayout(cachedPostureLayout, nextPosture)) {
-    cachedPostureLayout = nextPosture;
-    postureListeners.forEach((fn) => fn());
+  let postureChanged = false;
+  let plainChanged = false;
+
+  if (needPosture) {
+    const nextPosture = resolveViewportLayout(true);
+    if (!sameViewportLayout(cachedPostureLayout, nextPosture)) {
+      cachedPostureLayout = nextPosture;
+      postureChanged = true;
+      postureListeners.forEach((fn) => fn());
+    }
+    if (cachedPostureLayout.active) {
+      maybeLoadDuoStyles(true);
+    }
   }
-  if (!sameViewportLayout(cachedPlainLayout, nextPlain)) {
-    cachedPlainLayout = nextPlain;
-    plainListeners.forEach((fn) => fn());
+  if (needPlain) {
+    const nextPlain = resolveViewportLayout(false);
+    if (!sameViewportLayout(cachedPlainLayout, nextPlain)) {
+      cachedPlainLayout = nextPlain;
+      plainChanged = true;
+      plainListeners.forEach((fn) => fn());
+    }
   }
 
-  if (bootRootSyncInstalled && !isTv) {
-    const usePostureForRoot = rootSyncPostureCount > 0
-      ? true
-      : rootSyncPlainCount > 0
-        ? false
-        : isMobile;
-    syncBaseRootAttributes(usePostureForRoot ? nextPosture : nextPlain);
+  if (bootRootSyncInstalled && !isTv && (postureChanged || plainChanged || lastBaseRootLayout === null)) {
+    syncBaseRootAttributes(usePostureForRoot ? cachedPostureLayout : cachedPlainLayout);
   }
 
   if (rootSyncPostureCount > 0) {
-    if (nextPosture.active) {
+    if (cachedPostureLayout.active) {
       syncNativeSafeAreaVars(true, true);
     } else {
       clearOwnedNativeSafeAreaVars();
@@ -564,29 +633,45 @@ function hasAnyGlobalConsumer(): boolean {
 
 function ensureGlobalListeners() {
   if (teardownGlobals || typeof window === "undefined") return;
+  let resizeRaf = 0;
+  const onResize = () => {
+    if (resizeRaf) return;
+    resizeRaf = window.requestAnimationFrame(() => {
+      resizeRaf = 0;
+      recomputeAndNotify(true);
+    });
+  };
   const onViewportChange = () => recomputeAndNotify(true);
   const onNativeMetrics = () => recomputeAndNotify(false);
+  const onFocusOut = () => {
+    if (!imeDimsHeld || preImeDims === null) return;
+    recomputeAndNotify(false);
+  };
   const vv = window.visualViewport;
   const mqlH = typeof window.matchMedia === "function" ? window.matchMedia("(horizontal-viewport-segments: 2)") : null;
   const mqlV = typeof window.matchMedia === "function" ? window.matchMedia("(vertical-viewport-segments: 2)") : null;
   const posture = (navigator as DuoNavigator).devicePosture;
 
-  window.addEventListener("resize", onViewportChange);
+  window.addEventListener("resize", onResize);
   window.addEventListener("orientationchange", onViewportChange);
-  window.addEventListener("focusout", onNativeMetrics);
+  window.addEventListener("focusout", onFocusOut);
   window.addEventListener("hg:ios-duo-metrics", onNativeMetrics);
-  vv?.addEventListener("resize", onViewportChange);
+  vv?.addEventListener("resize", onResize);
   mqlH?.addEventListener?.("change", onViewportChange);
   mqlV?.addEventListener?.("change", onViewportChange);
   posture?.addEventListener?.("change", onViewportChange);
 
   teardownGlobals = () => {
+    if (resizeRaf) {
+      window.cancelAnimationFrame(resizeRaf);
+      resizeRaf = 0;
+    }
     window.clearTimeout(nativeSyncTimer);
-    window.removeEventListener("resize", onViewportChange);
+    window.removeEventListener("resize", onResize);
     window.removeEventListener("orientationchange", onViewportChange);
-    window.removeEventListener("focusout", onNativeMetrics);
+    window.removeEventListener("focusout", onFocusOut);
     window.removeEventListener("hg:ios-duo-metrics", onNativeMetrics);
-    vv?.removeEventListener("resize", onViewportChange);
+    vv?.removeEventListener("resize", onResize);
     mqlH?.removeEventListener?.("change", onViewportChange);
     mqlV?.removeEventListener?.("change", onViewportChange);
     posture?.removeEventListener?.("change", onViewportChange);
@@ -601,6 +686,7 @@ const getPlainSnapshot = () => cachedPlainLayout;
 function subscribePosture(fn: () => void) {
   if (postureSubscribers === 0) {
     cachedPostureLayout = resolveViewportLayout(true);
+    if (cachedPostureLayout.active) maybeLoadDuoStyles(true);
   }
   postureListeners.add(fn);
   postureSubscribers += 1;
@@ -638,7 +724,12 @@ export function useViewportLayout(enabled = true): ViewportLayout {
     getServerSnapshot,
   );
   useEffect(() => {
-    recomputeAndNotify(false);
+    if (
+      typeof window !== "undefined"
+      && (preImeDims === null || window.innerWidth !== preImeDims.w || window.innerHeight !== preImeDims.h)
+    ) {
+      recomputeAndNotify(false);
+    }
     if (!enabled && postureSubscribers === 0 && rootSyncPostureCount === 0) {
       cachedPostureLayout = OFF_DUO_LAYOUT;
       clearOwnedNativeSafeAreaVars();
@@ -671,14 +762,25 @@ function toViewportLayout(layout: IosDuoLayout | ViewportLayout, enabled: boolea
  * Idempotent boot-time root attribute sync (`!isTv`) so pre-App surfaces (`UsageAgreement`,
  * `SourceOnboarding`) and standalone pages receive `data-aspect-tier`, `data-size-class`,
  * `data-split-mode`, `data-sheet-mode`, and `data-short-landscape` before `App` mounts.
+ * Optionally registers the lazy `ios-duo.css` stylesheet loader triggered only when `layout.active`.
  */
-export function installViewportLayoutRootSync(): void {
-  if (isTv || bootRootSyncInstalled || typeof window === "undefined" || typeof document === "undefined") return;
+export function installViewportLayoutRootSync(loadDuoStyles?: () => void): void {
+  if (loadDuoStyles) duoStylesLoader = loadDuoStyles;
+  if (isTv || typeof window === "undefined" || typeof document === "undefined") return;
+  if (bootRootSyncInstalled) {
+    if (cachedPostureLayout.active) maybeLoadDuoStyles(true);
+    return;
+  }
   bootRootSyncInstalled = true;
-  cachedPostureLayout = resolveViewportLayout(true);
-  cachedPlainLayout = resolveViewportLayout(false);
   const usePosture = rootSyncPostureCount > 0 ? true : rootSyncPlainCount > 0 ? false : isMobile;
-  syncBaseRootAttributes(usePosture ? cachedPostureLayout : cachedPlainLayout);
+  if (usePosture) {
+    cachedPostureLayout = resolveViewportLayout(true);
+    syncBaseRootAttributes(cachedPostureLayout);
+    if (cachedPostureLayout.active) maybeLoadDuoStyles(true);
+  } else {
+    cachedPlainLayout = resolveViewportLayout(false);
+    syncBaseRootAttributes(cachedPlainLayout);
+  }
   ensureGlobalListeners();
 }
 
@@ -702,14 +804,15 @@ export function useViewportRootSync(layout: IosDuoLayout | ViewportLayout, enabl
       };
     }
 
+    maybeLoadDuoStyles(true);
     const root = document.documentElement;
-    root.dataset.iosDuoPose = layout.pose;
-    root.dataset.iosDuoBarEdge = layout.barEdge;
-    root.dataset.iosDuoSplit = layout.splitMode;
-    root.style.setProperty("--duo-panel-w", layout.dockWidth);
-    root.style.setProperty("--duo-top-h", layout.topStageHeight);
-    root.style.setProperty("--duo-hinge-gap", `${layout.hingeGap}px`);
-    root.style.setProperty("--duo-bar-clearance", layout.barEdge === "bottom" ? "0px" : "64px");
+    setDatasetIfChanged(root, "iosDuoPose", layout.pose);
+    setDatasetIfChanged(root, "iosDuoBarEdge", layout.barEdge);
+    setDatasetIfChanged(root, "iosDuoSplit", layout.splitMode);
+    setDuoStyleVar(root, "--duo-panel-w", layout.dockWidth);
+    setDuoStyleVar(root, "--duo-top-h", layout.topStageHeight);
+    setDuoStyleVar(root, "--duo-hinge-gap", `${layout.hingeGap}px`);
+    setDuoStyleVar(root, "--duo-bar-clearance", layout.barEdge === "bottom" ? "0px" : "64px");
     syncNativeSafeAreaVars(true, true);
 
     return () => {

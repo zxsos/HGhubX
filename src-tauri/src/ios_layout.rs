@@ -15,10 +15,14 @@ extern "C" {
     );
 }
 
+const NUDGE_DUO_DEDUP_WINDOW: std::time::Duration = std::time::Duration::from_millis(1200);
+
 static FILE_OPEN_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 static LAST_LAYOUT_SNAPSHOT: std::sync::Mutex<Option<IosLayoutSnapshot>> =
     std::sync::Mutex::new(None);
-static LAST_DUO_JS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static LAST_NUDGED_FRAME: std::sync::Mutex<Option<[u64; 4]>> = std::sync::Mutex::new(None);
+static LAST_DUO_JS: std::sync::Mutex<Option<(String, Option<std::time::Instant>)>> =
+    std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct IosLayoutSnapshot {
@@ -294,25 +298,50 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                     || vf.origin.y != target_frame.origin.y
                     || vf.size.width != target_frame.size.width
                     || vf.size.height != target_frame.size.height;
+                let target_bits = [
+                    norm_bits(target_frame.origin.x),
+                    norm_bits(target_frame.origin.y),
+                    norm_bits(target_frame.size.width),
+                    norm_bits(target_frame.size.height),
+                ];
+                let sai = scroll.adjustedContentInset();
+                let insets_clean =
+                    sai.top == 0.0 && sai.left == 0.0 && sai.bottom == 0.0 && sai.right == 0.0;
+                let mut did_nudge = false;
                 if nudge_frame {
-                    let mut nudged = target_frame;
-                    nudged.size.height = target_frame.size.height - 1.0;
-                    view.setFrame(nudged);
-                    view.layoutIfNeeded();
-                    view.setFrame(target_frame);
-                    layout_changed = true;
+                    let already_nudged = !layout_changed
+                        && !mismatch
+                        && insets_clean
+                        && LAST_NUDGED_FRAME.lock().ok().and_then(|g| *g) == Some(target_bits);
+                    if !already_nudged {
+                        let mut nudged = target_frame;
+                        nudged.size.height = target_frame.size.height - 1.0;
+                        view.setFrame(nudged);
+                        view.layoutIfNeeded();
+                        view.setFrame(target_frame);
+                        layout_changed = true;
+                        did_nudge = true;
+                        if let Ok(mut guard) = LAST_NUDGED_FRAME.lock() {
+                            *guard = Some(target_bits);
+                        }
+                    }
                 } else if mismatch {
                     view.setFrame(target_frame);
                     layout_changed = true;
+                    if let Ok(mut guard) = LAST_NUDGED_FRAME.lock() {
+                        *guard = None;
+                    }
                 }
                 if layout_changed {
                     scroll.adjustedContentInsetDidChange();
                     view.setNeedsLayout();
                     view.layoutIfNeeded();
                 }
-            }
 
-            hghubx_observe_duo_fold(platform.inner(), nudge_frame as std::ffi::c_int);
+                hghubx_observe_duo_fold(platform.inner(), did_nudge as std::ffi::c_int);
+            } else {
+                hghubx_observe_duo_fold(platform.inner(), nudge_frame as std::ffi::c_int);
+            }
 
             // Push live window geometry, asymmetric safe-area insets, and (on iOS 27+)
             // UITraitCollection.verticalBarEdge to JS for experimental iPhone Duo layout.
@@ -356,16 +385,28 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
                 finite(safe.right),
                 bar_edge,
             );
-            let should_eval_duo = if nudge_frame {
-                if let Ok(mut guard) = LAST_DUO_JS.lock() {
-                    *guard = Some(js.clone());
-                }
-                true
-            } else if let Ok(mut guard) = LAST_DUO_JS.lock() {
-                if guard.as_deref() == Some(js.as_str()) {
+            let should_eval_duo = if let Ok(mut guard) = LAST_DUO_JS.lock() {
+                let now = std::time::Instant::now();
+                let same = guard
+                    .as_ref()
+                    .is_some_and(|(prev, _)| prev.as_str() == js.as_str());
+                if nudge_frame {
+                    let recent_nudge = guard.as_ref().is_some_and(|(_, pushed_at)| {
+                        pushed_at.is_some_and(|at| {
+                            now.saturating_duration_since(at) <= NUDGE_DUO_DEDUP_WINDOW
+                        })
+                    });
+                    if same && recent_nudge {
+                        false
+                    } else {
+                        *guard = Some((js.clone(), Some(now)));
+                        true
+                    }
+                } else if same {
                     false
                 } else {
-                    *guard = Some(js.clone());
+                    let prev_nudge = guard.as_ref().and_then(|(_, at)| *at);
+                    *guard = Some((js.clone(), prev_nudge));
                     true
                 }
             } else {

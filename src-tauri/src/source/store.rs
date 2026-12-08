@@ -1,8 +1,9 @@
 //! Atomic on-disk store for installed source packages, rollback versions, and per-source KV state.
 
 use super::manifest::{
-    is_safe_id, semver_gt, SourceAccountConfig, SourceCapabilities, SourceCatalogConfig,
-    SourceLinksConfig, SourcePackage,
+    is_safe_id, is_wildcard_origin, parse_hls_unwrap, parse_image_decrypt, parse_image_headers,
+    semver_gt, HlsUnwrapSpec, ImageDecryptSpec, ImageHeadersPolicy, SourceAccountConfig,
+    SourceCapabilities, SourceCatalogConfig, SourceLinksConfig, SourcePackage,
 };
 use super::verify::SignatureInfo;
 use ring::digest::{digest, SHA256};
@@ -126,11 +127,59 @@ struct StoredRecord {
     installed_at: u64,
 }
 
+/// Pre-parsed, immutable hot snapshot of the active source package so `/img`, `/hls`, `/seg`,
+/// and routing checks avoid re-locking/cloning registry strings or re-parsing manifest policies.
+pub struct ActiveSourceSnapshot {
+    pub package: Arc<SourcePackage>,
+    pub image_decrypt: Option<ImageDecryptSpec>,
+    pub image_headers: Option<ImageHeadersPolicy>,
+    pub hls_unwrap: Option<HlsUnwrapSpec>,
+    pub fixed_origins: Vec<String>,
+    pub allowed_origins: Vec<String>,
+    pub default_origin: String,
+}
+
+impl ActiveSourceSnapshot {
+    fn from_package(package: Arc<SourcePackage>) -> Self {
+        let media = package.manifest.media.as_ref();
+        let image_decrypt = media
+            .and_then(|m| m.image_decrypt.as_ref())
+            .and_then(|cfg| parse_image_decrypt(cfg).ok());
+        let image_headers = media
+            .and_then(|m| parse_image_headers(m, &package.manifest.network).ok().flatten());
+        let hls_unwrap = media
+            .and_then(|m| m.hls_unwrap.as_ref())
+            .and_then(|cfg| parse_hls_unwrap(cfg).ok());
+        let fixed_origins: Vec<String> = package
+            .manifest
+            .network
+            .origins
+            .iter()
+            .filter(|o| !is_wildcard_origin(o))
+            .cloned()
+            .collect();
+        let default_origin = fixed_origins.first().cloned().unwrap_or_default();
+        let mut allowed_origins = package.manifest.network.origins.clone();
+        allowed_origins.extend(package.manifest.network.publish_origins.iter().cloned());
+        Self {
+            package,
+            image_decrypt,
+            image_headers,
+            hls_unwrap,
+            fixed_origins,
+            allowed_origins,
+            default_origin,
+        }
+    }
+}
+
 struct Inner {
     root: Option<PathBuf>,
     registry: RegistryFile,
     /// In-memory cache of loaded packages keyed by `(id, version)` (lazy-loaded on demand when bound).
     packages: HashMap<(String, String), Arc<SourcePackage>>,
+    /// Pre-parsed active source snapshot updated on bind/install/activate/rollback/remove.
+    active_snapshot: Option<Arc<ActiveSourceSnapshot>>,
     /// Per-source isolated key-value storage.
     kv: HashMap<String, HashMap<String, String>>,
     /// Source IDs whose `state.json` has already been loaded from disk.
@@ -247,6 +296,7 @@ impl SourceStore {
                     root: None,
                     registry: RegistryFile::default(),
                     packages: HashMap::new(),
+                    active_snapshot: None,
                     kv: HashMap::new(),
                     kv_loaded: HashSet::new(),
                     kv_dirty: HashMap::new(),
@@ -303,10 +353,21 @@ impl SourceStore {
         g.root = Some(root);
         g.registry = registry;
         g.packages = packages;
+        Self::refresh_active_snapshot(&mut g);
         g.kv = kv;
         g.kv_loaded = kv_loaded;
         g.kv_dirty.clear();
         g.kv_flush_scheduled.clear();
+    }
+
+    fn refresh_active_snapshot(g: &mut Inner) {
+        g.active_snapshot = g
+            .registry
+            .active_source_id
+            .as_ref()
+            .and_then(|id| g.registry.records.get(id))
+            .and_then(|rec| g.packages.get(&(rec.id.clone(), rec.version.clone())))
+            .map(|pkg| Arc::new(ActiveSourceSnapshot::from_package(Arc::clone(pkg))));
     }
 
     fn save_registry(inner: &Inner) -> Result<(), String> {
@@ -410,17 +471,35 @@ impl SourceStore {
         Some(loaded)
     }
 
-    pub fn active_package(&self) -> Option<Arc<SourcePackage>> {
+    pub fn active_snapshot(&self) -> Option<Arc<ActiveSourceSnapshot>> {
         let (id, ver) = {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref snap) = g.active_snapshot {
+                return Some(Arc::clone(snap));
+            }
             let id = g.registry.active_source_id.as_ref()?;
             let rec = g.registry.records.get(id)?;
-            if let Some(pkg) = g.packages.get(&(id.clone(), rec.version.clone())) {
-                return Some(Arc::clone(pkg));
-            }
             (id.clone(), rec.version.clone())
         };
-        self.load_or_get_package(&id, &ver)
+        let pkg = self.load_or_get_package(&id, &ver)?;
+        let snap = Arc::new(ActiveSourceSnapshot::from_package(pkg));
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+        if g.registry.active_source_id.as_deref() == Some(id.as_str())
+            && g.registry
+                .records
+                .get(&id)
+                .is_some_and(|r| r.version == ver)
+        {
+            if let Some(ref existing) = g.active_snapshot {
+                return Some(Arc::clone(existing));
+            }
+            g.active_snapshot = Some(Arc::clone(&snap));
+        }
+        Some(snap)
+    }
+
+    pub fn active_package(&self) -> Option<Arc<SourcePackage>> {
+        self.active_snapshot().map(|s| Arc::clone(&s.package))
     }
 
     pub fn get_package(&self, id: &str) -> Option<Arc<SourcePackage>> {
@@ -782,6 +861,7 @@ impl SourceStore {
             // Keep active source unset until user explicitly activates, unless caller opts in.
             g.registry.active_source_id = Some(id.clone());
         }
+        Self::refresh_active_snapshot(&mut g);
         Self::save_registry(&g)?;
         let active_id = g.registry.active_source_id.clone();
         Ok(Self::summary_of(&rec, active_id.as_deref()))
@@ -926,6 +1006,7 @@ impl SourceStore {
         }
 
         if installed_any {
+            Self::refresh_active_snapshot(&mut g);
             Self::save_registry(&g)?;
         }
         let active_id = g.registry.active_source_id.clone();
@@ -936,17 +1017,16 @@ impl SourceStore {
     }
 
     pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {
-        let hydrate_ver = if let Some(ref target) = id {
+        let preload_ver = if let Some(ref target) = id {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
             g.registry
                 .records
                 .get(target)
-                .filter(|rec| rec.account.is_none() || rec.cover_aspect.is_none())
                 .map(|rec| (target.clone(), rec.version.clone()))
         } else {
             None
         };
-        let hydrated_pkg = hydrate_ver
+        let hydrated_pkg = preload_ver
             .as_ref()
             .and_then(|(sid, ver)| self.load_or_get_package(sid, ver));
 
@@ -976,6 +1056,7 @@ impl SourceStore {
             }
         }
         g.registry.active_source_id = id;
+        Self::refresh_active_snapshot(&mut g);
         Self::save_registry(&g)?;
         drop(g);
         Ok(self.snapshot())
@@ -1044,6 +1125,7 @@ impl SourceStore {
             installed_at: unix_secs(),
         };
         g.registry.records.insert(id.to_string(), rolled.clone());
+        Self::refresh_active_snapshot(&mut g);
         Self::save_registry(&g)?;
         let active_id = g.registry.active_source_id.clone();
         Ok(Self::summary_of(&rolled, active_id.as_deref()))
@@ -1057,6 +1139,7 @@ impl SourceStore {
         }
         if g.registry.active_source_id.as_deref() == Some(id) {
             g.registry.active_source_id = None;
+            g.active_snapshot = None;
         }
         g.packages.retain(|(k, _), _| k != id);
         g.kv.remove(id);
@@ -1090,6 +1173,7 @@ impl SourceStore {
         if let Some(active) = g.registry.active_source_id.as_ref() {
             if removed.iter().any(|id| id == active) {
                 g.registry.active_source_id = None;
+                g.active_snapshot = None;
             }
         }
         let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
@@ -1167,6 +1251,7 @@ impl SourceStore {
         g.kv.get(source_id).and_then(|m| m.get(key)).cloned()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn kv_set(&self, source_id: &str, key: &str, val: Option<String>) -> Result<(), String> {
         self.kv_set_with_handle(source_id, key, val, None)
     }
@@ -1187,7 +1272,8 @@ impl SourceStore {
         self.ensure_kv_loaded(source_id);
         let async_handle = handle
             .cloned()
-            .or_else(|| tokio::runtime::Handle::try_current().ok());
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .or_else(crate::runtime_handle);
         let (has_root, spawn_flush) = {
             let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
             let map = g.kv.entry(source_id.to_string()).or_default();

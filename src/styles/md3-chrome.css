@@ -430,12 +430,14 @@
 
   /* —— 5. Native MD3 Subpage Top App Bar (64dp, zero hairline, title-large, borderless icons) —— */
   html.theme-md3 .ios-subpage-header {
+    --tab-fade-bg: var(--md-sys-color-surface, var(--p-bg));
     background: var(--md-sys-color-surface, var(--p-bg));
     border-bottom: 0;
     transition: background-color 200ms var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
   }
 
   html.theme-md3 .ios-subpage-header.is-scrolled {
+    --tab-fade-bg: var(--md-sys-color-surface-container, var(--p-s2));
     background: var(--md-sys-color-surface-container, var(--p-s2));
     border-bottom: 0;
   }

@@ -87,20 +87,24 @@ let snapshot: Snapshot = { preferences: readPreferences(), revision: 0, storageE
 const listeners = new Set<() => void>();
 const same = (a: ContentPreferences, b: ContentPreferences) => JSON.stringify(a) === JSON.stringify(b);
 const emit = () => listeners.forEach(listener => listener());
+function setSnapshot(next: Snapshot) {
+  snapshot = next;
+  combinedSnapshot = { ...snapshot, ...actions };
+}
 function update(next: ContentPreferences) {
   const preferences = normalizePreferences(next);
   if (same(snapshot.preferences, preferences) && !snapshot.storageError) return;
   let storageError: string | null = null;
   try { localStorage.setItem(CONTENT_PREFERENCES_KEY, JSON.stringify(preferences)); }
   catch { storageError = tr("content.preferenceAppliedForThisSessionBut"); }
-  snapshot = { preferences, revision: snapshot.revision + 1, storageError };
+  setSnapshot({ preferences, revision: snapshot.revision + 1, storageError });
   emit();
 }
 function onStorage(event: StorageEvent) {
   if (event.key !== CONTENT_PREFERENCES_KEY && event.key !== null) return;
   const preferences = readPreferences();
   if (same(snapshot.preferences, preferences) && !snapshot.storageError) return;
-  snapshot = { preferences, revision: snapshot.revision + 1, storageError: null };
+  setSnapshot({ preferences, revision: snapshot.revision + 1, storageError: null });
   emit();
 }
 function subscribe(listener: () => void) {
@@ -111,7 +115,6 @@ function subscribe(listener: () => void) {
     if (!listeners.size) window.removeEventListener("storage", onStorage);
   };
 }
-const getSnapshot = () => snapshot;
 const actions = {
   blockTags(tags: string[]) { update({ ...snapshot.preferences, blockedTags: [...snapshot.preferences.blockedTags, ...(Array.isArray(tags) ? tags : [])] }); },
   unblockTag(tag: string) { update({ ...snapshot.preferences, blockedTags: snapshot.preferences.blockedTags.filter(name => normalizeTag(name) !== normalizeTag(tag)) }); },
@@ -134,6 +137,10 @@ const actions = {
   blockReason(tags: readonly string[] | undefined) { return blockReason(tags, snapshot.preferences); },
 };
 
+type ContentPreferencesHookValue = Snapshot & typeof actions;
+let combinedSnapshot: ContentPreferencesHookValue = { ...snapshot, ...actions };
+const getCombinedSnapshot = () => combinedSnapshot;
+
 export function mergeContentPreferences(
   incoming: Partial<ContentPreferences> | null | undefined,
   options?: { overwriteBooleans?: boolean },
@@ -152,7 +159,6 @@ export function mergeContentPreferences(
 }
 
 /** A single stable external snapshot keeps settings, cards and the player in sync. */
-export function useContentPreferences() {
-  const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return { ...current, ...actions };
+export function useContentPreferences(): ContentPreferencesHookValue {
+  return useSyncExternalStore(subscribe, getCombinedSnapshot, getCombinedSnapshot);
 }

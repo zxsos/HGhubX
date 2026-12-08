@@ -98,6 +98,7 @@ type OwnerState = {
 const ARTWORK_MAX_DIM = 256;
 const ARTWORK_RETRY_DIM = 192;
 const ARTWORK_JPEG_QUALITY = 0.78;
+const ARTWORK_CAPTURE_DEBOUNCE_MS = 300;
 const ARTWORK_FALLBACK_QUALITY = 0.56;
 // Keep base64 well within Android's 256 KB raw decode budget and lightweight across JNI.
 const ARTWORK_MAX_BASE64_CHARS = 180_000;
@@ -295,29 +296,79 @@ type FrameCaptureResult = {
   tainted: boolean;
 };
 
-function drawBoundedJpegChecked(
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function drawBoundedJpegCheckedAsync(
   source: CanvasImageSource,
   naturalW: number,
   naturalH: number,
   maxDim: number,
   quality: number,
   maxBase64Chars: number,
-): FrameCaptureResult {
-  if (typeof document === "undefined" || naturalW <= 0 || naturalH <= 0) {
+): Promise<FrameCaptureResult> {
+  if (naturalW <= 0 || naturalH <= 0) {
     return { art: null, tainted: false };
   }
   const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
   const width = Math.max(1, Math.round(naturalW * scale));
   const height = Math.max(1, Math.round(naturalH * scale));
+  let blob: Blob | null = null;
+  let dataUrl: string | null = null;
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) return { art: null, tainted: false };
-    ctx.drawImage(source, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL("image/jpeg", quality);
-    if (!dataUrl.startsWith(JPEG_PREFIX)) return { art: null, tainted: false };
+    if (typeof OffscreenCanvas !== "undefined") {
+      try {
+        const offscreen = new OffscreenCanvas(width, height);
+        const ctx = offscreen.getContext("2d", { alpha: false });
+        if (ctx && typeof offscreen.convertToBlob === "function") {
+          ctx.drawImage(source, 0, 0, width, height);
+          blob = await offscreen.convertToBlob({ type: "image/jpeg", quality });
+        }
+      } catch (err) {
+        const name = err && typeof err === "object" && "name" in err ? String((err as { name?: unknown }).name) : "";
+        if (name === "SecurityError") return { art: null, tainted: true };
+        blob = null;
+      }
+    }
+    if (!blob) {
+      if (typeof document === "undefined") {
+        return { art: null, tainted: false };
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) return { art: null, tainted: false };
+      ctx.drawImage(source, 0, 0, width, height);
+      if (typeof canvas.toBlob === "function") {
+        blob = await new Promise<Blob | null>((resolve, reject) => {
+          try {
+            canvas.toBlob((result) => resolve(result), "image/jpeg", quality);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      } else {
+        dataUrl = canvas.toDataURL("image/jpeg", quality);
+      }
+    }
+    if (blob) {
+      if (blob.size === 0 || Math.ceil(blob.size / 3) * 4 > maxBase64Chars) {
+        return { art: null, tainted: false };
+      }
+      dataUrl = await blobToDataUrl(blob);
+    }
+    if (!dataUrl || !dataUrl.startsWith(JPEG_PREFIX)) return { art: null, tainted: false };
     const base64 = dataUrl.slice(JPEG_PREFIX.length);
     if (!base64 || base64.length > maxBase64Chars) return { art: null, tainted: false };
     return { art: { key: `art-${++artworkKeySeq}`, dataUrl, base64, width, height }, tainted: false };
@@ -327,18 +378,28 @@ function drawBoundedJpegChecked(
   }
 }
 
-function captureCanvasArtworkChecked(source: CanvasImageSource, naturalW: number, naturalH: number): FrameCaptureResult {
+async function captureCanvasArtworkCheckedAsync(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  signal?: { cancelled: boolean },
+): Promise<FrameCaptureResult> {
   const primary = isIos
-    ? drawBoundedJpegChecked(source, naturalW, naturalH, ARTWORK_IOS_MAX_DIM, ARTWORK_IOS_JPEG_QUALITY, ARTWORK_IOS_MAX_BASE64_CHARS)
-    : drawBoundedJpegChecked(source, naturalW, naturalH, ARTWORK_MAX_DIM, ARTWORK_JPEG_QUALITY, ARTWORK_MAX_BASE64_CHARS);
-  if (primary.art || primary.tainted) return primary;
+    ? await drawBoundedJpegCheckedAsync(source, naturalW, naturalH, ARTWORK_IOS_MAX_DIM, ARTWORK_IOS_JPEG_QUALITY, ARTWORK_IOS_MAX_BASE64_CHARS)
+    : await drawBoundedJpegCheckedAsync(source, naturalW, naturalH, ARTWORK_MAX_DIM, ARTWORK_JPEG_QUALITY, ARTWORK_MAX_BASE64_CHARS);
+  if (primary.art || primary.tainted || signal?.cancelled) return primary;
   return isIos
-    ? drawBoundedJpegChecked(source, naturalW, naturalH, ARTWORK_IOS_RETRY_DIM, ARTWORK_IOS_FALLBACK_QUALITY, ARTWORK_IOS_MAX_BASE64_CHARS)
-    : drawBoundedJpegChecked(source, naturalW, naturalH, ARTWORK_RETRY_DIM, ARTWORK_FALLBACK_QUALITY, ARTWORK_MAX_BASE64_CHARS);
+    ? drawBoundedJpegCheckedAsync(source, naturalW, naturalH, ARTWORK_IOS_RETRY_DIM, ARTWORK_IOS_FALLBACK_QUALITY, ARTWORK_IOS_MAX_BASE64_CHARS)
+    : drawBoundedJpegCheckedAsync(source, naturalW, naturalH, ARTWORK_RETRY_DIM, ARTWORK_FALLBACK_QUALITY, ARTWORK_MAX_BASE64_CHARS);
 }
 
-function captureCanvasArtwork(source: CanvasImageSource, naturalW: number, naturalH: number): CapturedArtwork | null {
-  return captureCanvasArtworkChecked(source, naturalW, naturalH).art;
+async function captureCanvasArtworkAsync(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
+  signal?: { cancelled: boolean },
+): Promise<CapturedArtwork | null> {
+  return (await captureCanvasArtworkCheckedAsync(source, naturalW, naturalH, signal)).art;
 }
 
 function findLoadedDomPoster(posterUrl: string): HTMLImageElement | null {
@@ -352,51 +413,52 @@ function findLoadedDomPoster(posterUrl: string): HTMLImageElement | null {
   return null;
 }
 
-function capturePosterArtwork(posterUrl: string, signal: { cancelled: boolean }): Promise<CapturedArtwork | null> {
-  if (!posterUrl || !isSafeLocalArtworkUrl(posterUrl)) return Promise.resolve(null);
+async function capturePosterArtwork(posterUrl: string, signal: { cancelled: boolean }): Promise<CapturedArtwork | null> {
+  if (!posterUrl || !isSafeLocalArtworkUrl(posterUrl)) return null;
   const cached = artworkCache.get(posterUrl);
   if (cached) {
     putArtworkCache(posterUrl, cached);
-    return Promise.resolve(cached);
+    return cached;
   }
   const existing = findLoadedDomPoster(posterUrl);
   if (existing) {
-    const captured = captureCanvasArtwork(existing, existing.naturalWidth, existing.naturalHeight);
+    const captured = await captureCanvasArtworkAsync(existing, existing.naturalWidth, existing.naturalHeight, signal);
+    if (signal.cancelled) return null;
     if (captured) {
       putArtworkCache(posterUrl, captured);
-      return Promise.resolve(captured);
+      return captured;
     }
   }
-  if (typeof Image === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (typeof Image === "undefined") return null;
+  const loaded = await new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.decoding = "async";
-    const finish = (art: CapturedArtwork | null) => {
+    const finish = (res: HTMLImageElement | null) => {
       img.onload = null;
       img.onerror = null;
-      resolve(art);
+      resolve(res);
     };
-    img.onload = () => {
-      if (signal.cancelled) {
-        finish(null);
-        return;
-      }
-      const captured = captureCanvasArtwork(img, img.naturalWidth, img.naturalHeight);
-      if (captured) putArtworkCache(posterUrl, captured);
-      finish(captured);
-    };
+    img.onload = () => finish(signal.cancelled ? null : img);
     img.onerror = () => finish(null);
     img.src = posterUrl;
   });
+  if (!loaded || signal.cancelled) return null;
+  const captured = await captureCanvasArtworkAsync(loaded, loaded.naturalWidth, loaded.naturalHeight, signal);
+  if (signal.cancelled) return null;
+  if (captured) putArtworkCache(posterUrl, captured);
+  return captured;
 }
 
-function captureVideoFrameArtwork(video: HTMLVideoElement | null): FrameCaptureResult {
+async function captureVideoFrameArtworkAsync(
+  video: HTMLVideoElement | null,
+  signal?: { cancelled: boolean },
+): Promise<FrameCaptureResult> {
   // Never sample <video> into a 2D canvas on Linux WebKitGTK (DMABUF/External OES hang, #291).
   if (isLinuxWebKit || !video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
     return { art: null, tainted: false };
   }
-  return captureCanvasArtworkChecked(video, video.videoWidth, video.videoHeight);
+  return captureCanvasArtworkCheckedAsync(video, video.videoWidth, video.videoHeight, signal);
 }
 
 function restoreDuckedVolume(video: HTMLVideoElement | null): void {
@@ -1188,12 +1250,15 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const releaseGraceTimerRef = useRef<number | null>(null);
   const stoppedHiddenRef = useRef(false);
   const recentPlayingAtRef = useRef(0);
+  const lastLocaleRef = useRef(locale);
   const artworkRef = useRef<{
     mediaKey: string;
     posterUrl: string;
     art: CapturedArtwork | null;
     fromPoster: boolean;
     posterPending: boolean;
+    settled: boolean;
+    frameInFlight: boolean;
     frameAttempts: number;
     lastFrameAttemptAt: number;
     frameBlocked: boolean;
@@ -1203,18 +1268,26 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     art: null,
     fromPoster: false,
     posterPending: false,
+    settled: false,
+    frameInFlight: false,
     frameAttempts: 0,
     lastFrameAttemptAt: 0,
     frameBlocked: false,
   });
 
-  const tryCaptureVideoFrame = (video: HTMLVideoElement | null, mediaKey: string): CapturedArtwork | null => {
+  const tryCaptureVideoFrameAsync = async (
+    video: HTMLVideoElement | null,
+    mediaKey: string,
+    signal?: { cancelled: boolean },
+  ): Promise<CapturedArtwork | null> => {
     const state = artworkRef.current;
     if (
       isLinuxWebKit
       || state.art
       || state.mediaKey !== mediaKey
+      || !state.settled
       || state.posterPending
+      || state.frameInFlight
       || state.frameBlocked
       || state.frameAttempts >= FRAME_ARTWORK_MAX_ATTEMPTS
       || (typeof document !== "undefined" && document.hidden)
@@ -1231,16 +1304,24 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     }
     state.lastFrameAttemptAt = now;
     state.frameAttempts += 1;
-    const { art, tainted } = captureVideoFrameArtwork(video);
-    if (art) {
-      state.art = art;
-      state.fromPoster = false;
-      return art;
+    state.frameInFlight = true;
+    try {
+      const { art, tainted } = await captureVideoFrameArtworkAsync(video, signal);
+      if (signal?.cancelled || artworkRef.current.mediaKey !== mediaKey) return null;
+      if (art) {
+        artworkRef.current.art = art;
+        artworkRef.current.fromPoster = false;
+        return art;
+      }
+      if (tainted || artworkRef.current.frameAttempts >= FRAME_ARTWORK_MAX_ATTEMPTS) {
+        artworkRef.current.frameBlocked = true;
+      }
+      return null;
+    } finally {
+      if (artworkRef.current.mediaKey === mediaKey) {
+        artworkRef.current.frameInFlight = false;
+      }
     }
-    if (tainted || state.frameAttempts >= FRAME_ARTWORK_MAX_ATTEMPTS) {
-      state.frameBlocked = true;
-    }
-    return null;
   };
 
   const latest = useRef(options);
@@ -1454,8 +1535,11 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       lastHarmonySyncPlaying = false;
       lastHarmonySyncRate = 1;
     }
-    // Locale change updates notification action labels even if owner fields are unchanged.
-    lastPublishedStateDigest = "";
+    if (lastLocaleRef.current !== locale) {
+      lastLocaleRef.current = locale;
+      // Locale change updates notification action labels even if owner fields are unchanged.
+      lastPublishedStateDigest = "";
+    }
     activeOwner = state;
     publishOwner(state, true, "state");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1492,6 +1576,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         art: null,
         fromPoster: false,
         posterPending: hasSafePoster,
+        settled: false,
+        frameInFlight: false,
         frameAttempts: 0,
         lastFrameAttemptAt: 0,
         frameBlocked: false,
@@ -1505,36 +1591,23 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         artworkRef.current.frameBlocked = false;
       }
     }
-    if (!hasSafePoster) {
-      artworkRef.current.posterPending = false;
-      if (!artworkRef.current.art) {
-        const frame = tryCaptureVideoFrame(latest.current.getVideo(), mediaKey);
-        if (frame && activeOwner?.ownerId === ownerId) {
-          const next = buildOwnerState();
-          activeOwner = next;
-          publishOwner(next, true);
-        }
-      }
-      return undefined;
-    }
     if (artworkRef.current.fromPoster && artworkRef.current.art) {
       artworkRef.current.posterPending = false;
+      artworkRef.current.settled = true;
       return undefined;
     }
-    const signal = { cancelled: false };
-    artworkRef.current.posterPending = true;
-    void capturePosterArtwork(posterUrl, signal).then((art) => {
-      if (artworkRef.current.mediaKey === mediaKey && artworkRef.current.posterUrl === posterUrl) {
-        artworkRef.current.posterPending = false;
-      }
-      if (signal.cancelled || latest.current.mediaKey !== mediaKey) return;
-      if (art) {
+    if (hasSafePoster) {
+      const cached = artworkCache.get(posterUrl);
+      if (cached) {
+        putArtworkCache(posterUrl, cached);
         artworkRef.current = {
           mediaKey,
           posterUrl,
-          art,
+          art: cached,
           fromPoster: true,
           posterPending: false,
+          settled: true,
+          frameInFlight: false,
           frameAttempts: 0,
           lastFrameAttemptAt: 0,
           frameBlocked: false,
@@ -1544,20 +1617,79 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
           activeOwner = next;
           publishOwner(next, true);
         }
+        return undefined;
+      }
+    }
+    const signal = { cancelled: false };
+    artworkRef.current.posterPending = hasSafePoster;
+    const runCapture = () => {
+      if (signal.cancelled || latest.current.mediaKey !== mediaKey) return;
+      if (artworkRef.current.mediaKey === mediaKey) {
+        artworkRef.current.settled = true;
+      }
+      if (!hasSafePoster) {
+        artworkRef.current.posterPending = false;
+        if (!artworkRef.current.art) {
+          void tryCaptureVideoFrameAsync(latest.current.getVideo(), mediaKey, signal).then((frame) => {
+            if (signal.cancelled || !frame || latest.current.mediaKey !== mediaKey) return;
+            if (activeOwner?.ownerId === ownerId) {
+              const next = buildOwnerState();
+              activeOwner = next;
+              publishOwner(next, true);
+            }
+          });
+        }
         return;
       }
-      // Fallback to a bounded frame from the active <video> if poster is unavailable/tainted.
-      if (!artworkRef.current.art) {
-        const frame = tryCaptureVideoFrame(latest.current.getVideo(), mediaKey);
-        if (frame && activeOwner?.ownerId === ownerId) {
-          const next = buildOwnerState();
-          activeOwner = next;
-          publishOwner(next, true);
+      void capturePosterArtwork(posterUrl, signal).then((art) => {
+        if (artworkRef.current.mediaKey === mediaKey && artworkRef.current.posterUrl === posterUrl) {
+          artworkRef.current.posterPending = false;
         }
-      }
-    });
+        if (signal.cancelled || latest.current.mediaKey !== mediaKey) return;
+        if (art) {
+          artworkRef.current = {
+            mediaKey,
+            posterUrl,
+            art,
+            fromPoster: true,
+            posterPending: false,
+            settled: true,
+            frameInFlight: false,
+            frameAttempts: 0,
+            lastFrameAttemptAt: 0,
+            frameBlocked: false,
+          };
+          if (activeOwner?.ownerId === ownerId) {
+            const next = buildOwnerState();
+            activeOwner = next;
+            publishOwner(next, true);
+          }
+          return;
+        }
+        // Fallback to a bounded frame from the active <video> if poster is unavailable/tainted.
+        if (!artworkRef.current.art) {
+          void tryCaptureVideoFrameAsync(latest.current.getVideo(), mediaKey, signal).then((frame) => {
+            if (signal.cancelled || !frame || latest.current.mediaKey !== mediaKey) return;
+            if (activeOwner?.ownerId === ownerId) {
+              const next = buildOwnerState();
+              activeOwner = next;
+              publishOwner(next, true);
+            }
+          });
+        }
+      });
+    };
+    const debounceTimer = typeof window !== "undefined"
+      ? window.setTimeout(runCapture, ARTWORK_CAPTURE_DEBOUNCE_MS)
+      : null;
+    if (debounceTimer === null) {
+      runCapture();
+    }
     return () => {
       signal.cancelled = true;
+      if (debounceTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(debounceTimer);
+      }
       if (artworkRef.current.mediaKey === mediaKey && artworkRef.current.posterUrl === posterUrl) {
         artworkRef.current.posterPending = false;
       }
@@ -1593,9 +1725,6 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         }
         return;
       }
-      if (reason !== "resize") {
-        tryCaptureVideoFrame(video, latest.current.mediaKey);
-      }
       const next = buildOwnerState();
       const hiddenNow = typeof document !== "undefined" && document.hidden;
       if (hiddenNow && bgKeepAliveRef.current && !isInAnyPip(video)) {
@@ -1623,7 +1752,23 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       publishOwner(next, immediate, reason);
     };
 
+    const frameSignal = { cancelled: false };
     const onStateImmediate = () => sync(true, "state");
+    const onSteadyFrame = () => {
+      sync(true, "state");
+      const mediaKey = latest.current.mediaKey;
+      const artState = artworkRef.current;
+      if (artState.settled && !artState.art && !artState.posterPending && !artState.frameBlocked && !artState.frameInFlight) {
+        void tryCaptureVideoFrameAsync(video, mediaKey, frameSignal).then((frame) => {
+          if (frameSignal.cancelled || !frame || latest.current.mediaKey !== mediaKey) return;
+          if (activeOwner?.ownerId === ownerId) {
+            const next = buildOwnerState();
+            activeOwner = next;
+            publishOwner(next, true);
+          }
+        });
+      }
+    };
     const onSeeked = () => sync(true, "seek");
     const onResize = () => sync(true, "resize");
     const onTimeUpdate = () => sync(false, "position");
@@ -1660,7 +1805,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     };
 
     video.addEventListener("play", onStateImmediate);
-    video.addEventListener("playing", onStateImmediate);
+    video.addEventListener("playing", onSteadyFrame);
     video.addEventListener("pause", onStateImmediate);
     video.addEventListener("ended", onStateImmediate);
     video.addEventListener("seeked", onSeeked);
@@ -1668,15 +1813,16 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     video.addEventListener("volumechange", onVolumeChange);
     video.addEventListener("durationchange", onStateImmediate);
     video.addEventListener("loadedmetadata", onStateImmediate);
-    video.addEventListener("loadeddata", onStateImmediate);
+    video.addEventListener("loadeddata", onSteadyFrame);
     video.addEventListener("resize", onResize);
     video.addEventListener("timeupdate", onTimeUpdate);
     video.addEventListener("leavepictureinpicture", onPipLeave);
     return () => {
+      frameSignal.cancelled = true;
       clearVolumeDebounce();
       clearBgPauseTimer();
       video.removeEventListener("play", onStateImmediate);
-      video.removeEventListener("playing", onStateImmediate);
+      video.removeEventListener("playing", onSteadyFrame);
       video.removeEventListener("pause", onStateImmediate);
       video.removeEventListener("ended", onStateImmediate);
       video.removeEventListener("seeked", onSeeked);
@@ -1684,7 +1830,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       video.removeEventListener("volumechange", onVolumeChange);
       video.removeEventListener("durationchange", onStateImmediate);
       video.removeEventListener("loadedmetadata", onStateImmediate);
-      video.removeEventListener("loadeddata", onStateImmediate);
+      video.removeEventListener("loadeddata", onSteadyFrame);
       video.removeEventListener("resize", onResize);
       video.removeEventListener("timeupdate", onTimeUpdate);
       video.removeEventListener("leavepictureinpicture", onPipLeave);

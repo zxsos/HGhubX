@@ -16,8 +16,8 @@
   transition: border-color .16s ease, background-color .16s ease;
 }
 
-html.plat-ios .src-card.ios-surface,
-html.plat-ios .src-card-batch {
+.plat-ios .src-card.ios-surface,
+.plat-ios .src-card-batch {
   content-visibility: visible;
 }
 
