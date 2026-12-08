@@ -348,7 +348,7 @@ export default function Player({
           {!playing && !waiting && !errMsg && !controlsLocked && (
             <Button onClick={toggle} aria-label={tr("settings.group.playback")}
               className="absolute inset-0 flex items-center justify-center">
-              <span className="w-16 h-16 rounded-full bg-black/55 flex items-center justify-center elev-2 pressable">
+              <span className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center elev-2 pressable">
                 <IPlayF size={26} className="text-white ml-0.5" />
               </span>
             </Button>

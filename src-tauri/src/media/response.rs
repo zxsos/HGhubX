@@ -4,15 +4,12 @@ use tauri::http::{header, HeaderValue, Response, StatusCode};
 
 use super::hls::rewrite_playlist;
 
-// Linux can selectively clear WebKit's memory and disk caches without touching
-// account storage (`cache.rs::linux::clear`), so covers can stay cached in
-// WebKitGTK (`private, max-age=3600`) to avoid re-fetching and CPU re-decoding
-// on every scroll, while `/seg` stays `no-store` to keep large media segments
-// out of WebKit's unbounded disk cache.
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+// Keep proxied video segments, 206 byte ranges, and playlists out of WebView
+// disk caches across all platforms: hls.js MSE and Rust RAM caches (`SEG_CACHE`,
+// `RANGE_CACHE`, `KEY_CACHE`, `PL_CACHE`) already absorb seeks without flash/SSD
+// write amplification. Covers (`/img`) remain disk-cached via
+// `PROXIED_IMAGE_CACHE_CONTROL`.
 pub(crate) const PROXIED_MEDIA_CACHE_CONTROL: &str = "no-store";
-#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-pub(crate) const PROXIED_MEDIA_CACHE_CONTROL: &str = "public, max-age=3600";
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(super) const PROXIED_IMAGE_CACHE_CONTROL: &str = "private, max-age=3600";
@@ -282,14 +279,13 @@ mod tests {
 
     #[test]
     fn platform_cache_policy_matches_selective_clear_support() {
+        assert_eq!(PROXIED_MEDIA_CACHE_CONTROL, "no-store");
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
-            assert_eq!(PROXIED_MEDIA_CACHE_CONTROL, "no-store");
             assert_eq!(PROXIED_IMAGE_CACHE_CONTROL, "private, max-age=3600");
         }
         #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         {
-            assert_eq!(PROXIED_MEDIA_CACHE_CONTROL, "public, max-age=3600");
             assert_eq!(PROXIED_IMAGE_CACHE_CONTROL, "public, max-age=86400");
         }
     }

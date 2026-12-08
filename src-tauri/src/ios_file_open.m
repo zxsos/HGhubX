@@ -1,10 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-// tao 0.37's TaoSceneDelegate handles warm-start `scene:openURLContexts:` but
-// ignores `connectionOptions.URLContexts` in `scene:willConnectToSession:options:`.
-// Swizzle that single selector after TaoSceneDelegate is registered so iOS
-// cold-start "Open in HGhubX" / Files launches do not drop incoming file URLs.
+// tao 0.37's TaoSceneDelegate handles warm-start `scene:openURLContexts:` (and
+// AppDelegate handles `application:openURL:options:`), both forwarding URLs to
+// Tauri `RunEvent::Opened`, whereas `scene:willConnectToSession:options:`
+// ignores `connectionOptions.URLContexts`. Swizzle that single selector after
+// TaoSceneDelegate is registered so iOS cold-start "Open in HGhubX" / Files
+// launches and `hghubx://` deep links do not drop incoming URLs.
 
 typedef void (*HGSceneWillConnectIMP)(
     __unsafe_unretained id,
@@ -16,6 +18,8 @@ typedef void (*HGSceneWillConnectIMP)(
 
 typedef void (*HGPendingFileUrlsCallback)(void);
 typedef void (*HGFileUrlVisitor)(const char *url, void *ctx);
+
+static const NSUInteger kMaxDeepLinkLength = 8192;
 
 static HGSceneWillConnectIMP gOrigWillConnect = NULL;
 static HGPendingFileUrlsCallback gPendingCallback = NULL;
@@ -34,13 +38,25 @@ static void hg_scene_will_connect(
         @synchronized(gPendingLock) {
             for (UIOpenURLContext *ctx in connectionOptions.URLContexts) {
                 NSURL *url = ctx.URL;
-                if (url != nil && url.isFileURL) {
-                    NSString *abs = url.absoluteString;
-                    if (abs.length > 0) {
-                        [gPendingFileUrls addObject:abs];
-                        captured = YES;
-                    }
+                if (url == nil) {
+                    continue;
                 }
+                BOOL isFile = url.isFileURL;
+                NSString *scheme = url.scheme;
+                BOOL isDeepLink =
+                    (scheme != nil && [scheme caseInsensitiveCompare:@"hghubx"] == NSOrderedSame);
+                if (!isFile && !isDeepLink) {
+                    continue;
+                }
+                NSString *abs = url.absoluteString;
+                if (abs.length == 0) {
+                    continue;
+                }
+                if (isDeepLink && abs.length > kMaxDeepLinkLength) {
+                    continue;
+                }
+                [gPendingFileUrls addObject:abs];
+                captured = YES;
             }
         }
     }

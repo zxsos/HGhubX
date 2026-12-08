@@ -519,18 +519,6 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
 .ios-tab-pane-hidden,
 .ios-layer-hidden { visibility:hidden; content-visibility:hidden; contain:strict; pointer-events:none; z-index:0; }
 .ios-layer-hidden[data-edge-reveal] { visibility:visible; content-visibility:visible; contain:layout paint; }
-.ios-tab-pane-warm .shimmer::after,
-.ios-tab-pane-warm .spinner,
-.ios-tab-pane-warm .ios-loader,
-.ios-tab-pane-warm .md3-circular-progress-svg,
-.ios-tab-pane-hidden .shimmer::after,
-.ios-tab-pane-hidden .spinner,
-.ios-tab-pane-hidden .ios-loader,
-.ios-tab-pane-hidden .md3-circular-progress-svg,
-.ios-layer-hidden .shimmer::after,
-.ios-layer-hidden .spinner,
-.ios-layer-hidden .ios-loader,
-.ios-layer-hidden .md3-circular-progress-svg { animation:none!important; }
 .ios-tab-pane-swiping { animation:none!important; will-change:transform; contain:layout style paint; }
 .ios-tab-pane-settled,
 [data-tab-pane][data-visited="true"].ios-tab-active { animation:none!important; }
@@ -729,8 +717,8 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
 .ios-dialog.ios-dialog-sheet-scroll { overflow:hidden; }
 .ios-overlay-sheet .ios-dialog:has(>[data-sheet-body]),
 .ios-overlay-sheet .ios-dialog.ios-dialog-sheet-scroll { padding-bottom:0; }
-.ios-mobile-nav .hg-drop { z-index:0; will-change:transform; transition:transform .28s var(--motion-glide); }
-.ios-mobile-nav .hg-drop.is-dragging { transition:none; }
+.ios-mobile-nav .hg-drop { z-index:0; transition:transform .28s var(--motion-glide); }
+.ios-mobile-nav .hg-drop.is-dragging { will-change:transform; transition:none; }
 .ios-mobile-nav .hg-drop>.ios-liquid-fill { position:relative; overflow:hidden; border-radius:inherit; }
 .ios-mobile-nav .hg-drop>.ios-liquid-fill::after { display:none; }
 .ios-mobile-nav .ios-mobile-nav-item[aria-current=page] { animation:none; }
@@ -1081,16 +1069,6 @@ html.theme-light .ios-mobile-nav:not([data-over-video=true]) .hg-glass[data-drag
 /* Over-video dark glass & floating video overlays: disable backdrop-filter uniformly across all
    platforms (Invariant 14) to prevent per-frame GPU framebuffer readbacks over hardware <video>. */
 .ios-mobile-nav[data-over-video=true] { --ios-glass-solid:#1c1b19; --glass-blur:14px; }
-.ios-mobile-nav[data-over-video=true] .hg-glass,
-.ios-mobile-nav .hg-glass[data-dragging=true],
-html.theme-transitioning .ios-mobile-nav .hg-glass {
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
-}
-.ios-mobile-nav[data-over-video=true] .hg-glass {
-  background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
-  border-color:rgb(244 241 235 / .24);
-}
 :is(.plat-android,.plat-harmony) .ios-mobile-nav .hg-glass {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
@@ -1103,21 +1081,31 @@ html.theme-light :is(.plat-android,.plat-harmony) .ios-mobile-nav:not([data-over
   background:linear-gradient(180deg,rgb(255 254 252 / .96) 0%,rgb(246 244 239 / .94) 100%);
   box-shadow:0 8px 20px rgb(36 32 26 / .10),inset 0 1px 0 #fff;
 }
+.ios-mobile-nav[data-over-video=true] .hg-glass,
+.ios-mobile-nav .hg-glass[data-dragging=true],
+html.theme-transitioning .ios-mobile-nav .hg-glass {
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+.ios-mobile-nav[data-over-video=true] .hg-glass {
+  background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
+  border-color:rgb(244 241 235 / .24);
+}
 .ios-toast-host>div {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--p-s1);
   border-color:var(--ios-edge);
 }
-/* Android/HarmonyOS WebView and Linux WebKitGTK: drop costly overlay backdrop readbacks in favor of solid elevated surfaces. */
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
-.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog {
+/* Desktop & Android/HarmonyOS/Linux WebViews: drop costly overlay backdrop readbacks (which also overlap live desktop video) in favor of solid elevated surfaces. */
+:is(.plat-android,.plat-harmony,.plat-linux,.plat-windows,.plat-macos) .ios-dialog,
+.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux,.plat-windows,.plat-macos) .ios-dialog {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--ios-glass-solid);
   border-color:var(--ios-edge);
 }
-/* Drop live-video backdrop readbacks on over-video sheets/dialogs across all platforms uniformly. */
+/* All platforms (including iOS WKWebView): drop live-video backdrop readbacks on over-video sheets/dialogs while preserving solid card hierarchy (L153). */
 .ios-overlay.feed-panel-overlay .ios-dialog,
 .ios-overlay.playback-settings-overlay .ios-dialog,
 .player-root .ios-overlay .ios-dialog {
@@ -1126,9 +1114,9 @@ html.theme-light :is(.plat-android,.plat-harmony) .ios-mobile-nav:not([data-over
   background:var(--ios-glass-solid);
   border-color:var(--ios-edge);
 }
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-filter-menu,
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-sort-menu,
-.ios-sort-menu:is(.plat-android,.plat-harmony,.plat-linux) {
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .ios-filter-menu,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .ios-sort-menu,
+.ios-sort-menu:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--p-s2);

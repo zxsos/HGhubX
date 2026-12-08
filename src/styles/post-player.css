@@ -40,7 +40,6 @@
   width:44px; height:44px; min-width:44px; min-height:44px;
   padding:0; border-radius:999px; color:#fff;
 }
-.post-player-actions svg { filter:drop-shadow(0 1px 2px rgb(0 0 0 / .75)); }
 .post-player-actions>.ios-button:focus-visible { outline:2px solid #fff; outline-offset:-2px; }
 /* Touch devices have no hover; only fine-pointer desktops fade the controls. */
 @media (hover:hover) and (pointer:fine) {

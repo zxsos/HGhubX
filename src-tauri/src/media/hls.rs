@@ -56,19 +56,19 @@ fn rewrite_uri_attr(line: &str, prefix: &str) -> String {
 }
 
 /// 取 m3u8 并把 key / 分片地址改写到本地协议。
-pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc<String>, String> {
+pub async fn load_playlist(url: &str, prefix: &str, preheat: bool, skip_init: bool) -> Result<Arc<String>, String> {
     if crate::media_referer::is_inline_media_url(url) {
         let (text, base_url) = crate::media_referer::resolve_inline_playlist(url)
             .ok_or_else(|| "HTTP 404 inline playlist not found".to_string())?;
         let base = base_url.as_deref().unwrap_or("");
-        return Ok(Arc::new(crate::media_range::rewrite_playlist_core(url, base, &text, prefix, true, preheat)));
+        return Ok(Arc::new(crate::media_range::rewrite_playlist_core_opts(url, base, &text, prefix, true, preheat, skip_init)));
     }
     // 缓存 key 要带请求作用域、解包声明与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
     let scope = crate::media_range::playlist_cache_scope();
     let cache_key = crate::media_range::playlist_cache_key(scope, prefix, url);
     if let Some(hit) = crate::media_range::get_cached_playlist(&cache_key) {
         if !preheat {
-            crate::media_prefetch::activate_playlist(url);
+            crate::media_prefetch::activate_playlist_opts(url, skip_init);
         }
         return Ok(hit);
     }
@@ -76,14 +76,14 @@ pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc
     super::segment::coalesce(&PL_LOADING, cache_key, move || async move {
         if let Some(hit) = crate::media_range::get_cached_playlist(&key) {
             if !preheat {
-                crate::media_prefetch::activate_playlist(url);
+                crate::media_prefetch::activate_playlist_opts(url, skip_init);
             }
             return Ok(hit);
         }
         let (final_url, ctype, raw_bytes) = fetch_bytes_with_url(url).await?;
         let text = crate::media_unwrap::decode_playlist_response(&final_url, ctype.as_deref(), raw_bytes, scope.hls_unwrap).await?;
         let still_current = crate::media_range::playlist_cache_scope() == scope;
-        let arc = Arc::new(crate::media_range::rewrite_playlist_core(url, &final_url, &text, prefix, still_current, preheat));
+        let arc = Arc::new(crate::media_range::rewrite_playlist_core_opts(url, &final_url, &text, prefix, still_current, preheat, skip_init));
         crate::media_range::store_cached_playlist(scope, key, url, arc.clone());
         Ok(arc)
     }).await

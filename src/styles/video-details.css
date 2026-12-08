@@ -74,8 +74,7 @@ html[data-cover-aspect="square"] .video-details-cover { --detail-cover-w:88px; b
 .mobile-playback-dock { display:flex; align-items:center; gap:10px; margin:12px calc(var(--feed-sar,var(--sar,0px)) + 12px) 0 calc(var(--sal,0px) + 12px); pointer-events:none; }
 .mobile-playback-dock>* { pointer-events:auto; }
 .mobile-playback-episodes.ios-button,.mobile-playback-fullscreen.ios-button,.mobile-playback-quick.ios-button { min-height:46px; border:1px solid rgb(255 255 255 / .12); border-radius:16px; background:rgb(18 22 29 / .84); color:#fff; box-shadow:0 4px 14px rgb(0 0 0 / .24); }
-.mobile-playback-dock-home>.ios-button { background:rgba(18,22,29,.58); box-shadow:0 2px 8px rgba(0,0,0,.18); text-shadow:0 1px 3px rgba(0,0,0,.9); }
-.mobile-playback-dock-home>.ios-button>svg { filter:drop-shadow(0 1px 2px rgba(0,0,0,.85)); }
+.mobile-playback-dock-home>.ios-button { background:rgba(18,22,29,.62); box-shadow:0 2px 8px rgba(0,0,0,.18); text-shadow:0 1px 3px rgba(0,0,0,.9); }
 .mobile-playback-episodes.ios-button { flex:1; min-width:0; padding:0 15px; display:flex; align-items:center; gap:8px; font-size:14px; font-weight:650; }
 .mobile-playback-episodes>span { flex:1; min-width:0; overflow:hidden; text-align:left; text-overflow:ellipsis; white-space:nowrap; }
 .mobile-playback-fullscreen.ios-button,.mobile-playback-quick.ios-button { flex:none; padding:0; display:grid; place-items:center; }
@@ -271,8 +270,7 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .mobile-playback-fullscreen.ios-button { width:44px; }
   .mobile-playback-quick.ios-button { width:38px; }
 }
-/* Disable backdrop-filter readbacks over live hardware <video> surfaces uniformly across all
-   platforms (Windows/macOS/Linux/Android/iOS/HarmonyOS, Invariant 14) to avoid GPU readback stalls. */
+/* All platforms: disable backdrop-filter readbacks over live hardware <video> surfaces to preserve direct scanout and prevent GPU heat (#240). */
 .player-root .mobile-playback-episodes.ios-button,
 .player-root .mobile-playback-fullscreen.ios-button,
 .player-root .mobile-playback-quick.ios-button,

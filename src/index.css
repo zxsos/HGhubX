@@ -154,7 +154,8 @@ html.theme-light .post-player input[type="range"].hg-range::-webkit-slider-thumb
   transform: translate3d(-100%, 0, 0);
   animation: kf-shimmer 1.6s ease-in-out infinite;
 }
-.shimmer[data-shimmer="paused"]::after {
+.shimmer[data-shimmer="paused"]::after,
+[data-shimmer="paused"] .shimmer::after {
   display: none;
   animation: none;
 }
@@ -162,6 +163,27 @@ html.theme-light .post-player input[type="range"].hg-range::-webkit-slider-thumb
 @keyframes kf-toast { from{opacity:0;transform:translate3d(0,10px,0) scale(.97)} to{opacity:1;transform:none} }
 .a-toast { animation: kf-toast .18s cubic-bezier(.22,1,.36,1) both; }
 .spinner { border: 3px solid rgba(255,255,255,.18); border-top-color: var(--p-primary); border-radius: 999px; animation: kf-spin .8s linear infinite; }
+/* Pause all infinite compositor/paint animations when hidden, covered, hibernating, or in native PiP. */
+:is(html[data-page-hidden="true"], .ios-layer-hidden, .ios-tab-pane-hidden, .ios-tab-pane-warm, [hidden], [inert], html.native-pip) .shimmer::after,
+:is(html[data-page-hidden="true"], .ios-layer-hidden, .ios-tab-pane-hidden, .ios-tab-pane-warm, [hidden], [inert], html.native-pip) .hg-upd-track-fill.is-active::after,
+:is(html[data-page-hidden="true"], .ios-layer-hidden, .ios-tab-pane-hidden, .ios-tab-pane-warm, [hidden], [inert], html.native-pip) :is(
+  .spinner,
+  .ios-loader,
+  .lan-space-orbits,
+  .qlb-dl-fill.is-indeterminate,
+  .qlb-spinner,
+  .hg-upd-spinner,
+  .hg-upd-track-indet,
+  .hg-lang-spin,
+  .hg-lang-bar-fill.is-indet,
+  .hg-stp-spinner,
+  .hg-stp-indet-bar,
+  .animate-spin,
+  .animate-ping,
+  .animate-pulse
+) {
+  animation-play-state: paused !important;
+}
 
 /* ——— 进度滑杆 ——— */
 input[type="range"].hg-range { -webkit-appearance: none; appearance: none; height: 20px; background: transparent; cursor: pointer; }
@@ -328,7 +350,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
   border: 1px solid rgb(255 255 255 / .16); color: #e8ecf2;
   transition: background-color .16s ease, border-color .16s ease, color .16s ease;
 }
-.desktop-context-header > button:hover { background: rgb(74 74 82 / .72); border-color: rgb(255 255 255 / .28); color: #fff; }
+.desktop-context-header > button:hover { background: rgb(56 58 66 / .92); border-color: rgb(255 255 255 / .28); color: #fff; }
 .desktop-context-header > button:active { transform: none; }
 .desktop-context-header > span {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 70%;
@@ -342,8 +364,8 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .desktop-feed-bottom-scrim {
   position: absolute; left: 0; right: 0; bottom: 0; height: 196px; z-index: 5;
   pointer-events: none;
-  background: linear-gradient(to top, rgba(0, 0, 0, .58) 0%, rgba(0, 0, 0, .24) 48%, transparent 100%);
-  transition: opacity .2s ease;
+  background: linear-gradient(to top, rgba(0, 0, 0, .62) 0%, rgba(0, 0, 0, .26) 48%, transparent 100%);
+  transition: opacity .2s ease, visibility 0s linear 0s;
 }
 
 .desktop-video-meta {
@@ -429,7 +451,6 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 }
 /* Keep controls legible without laying a dark panel over the video. */
 .desktop-controls, .player-inline-controls { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
-.desktop-control-row svg, .player-inline-controls svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,.75)); }
 .desktop-controls.is-hidden { opacity: 0; pointer-events: none; }
 .playback-unlock { color: rgba(255,255,255,.38); background: rgba(0,0,0,.12); transition: opacity .2s, color .2s, background-color .2s; }
 .playback-unlock.is-hidden:not(:focus):not(:focus-visible) { opacity: 0; pointer-events: none; }
@@ -467,7 +488,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-speed-menu {
   position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%);
   z-index: 50; width: 132px; padding: 6px; border-radius: 18px;
-  background: rgb(34 36 42 / .96); border: 1px solid rgb(255 255 255 / .16);
+  background: rgb(34 36 42 / .97); border: 1px solid rgb(255 255 255 / .16);
   box-shadow: 0 12px 42px rgba(0,0,0,.5);
   display: flex; flex-direction: column; gap: 2px; animation: kf-scale-in .16s cubic-bezier(.22,1,.36,1) both;
 }
@@ -510,8 +531,8 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-root .desktop-controls,
 .player-root .desktop-social,
 .player-root .desktop-browse-inline,
-.player-root .desktop-context-header { transition: opacity .2s ease; }
-.player-root .desktop-video-meta { transition: opacity .18s ease, transform .18s cubic-bezier(.22,1,.36,1); }
+.player-root .desktop-context-header { transition: opacity .2s ease, visibility 0s linear 0s; }
+.player-root .desktop-video-meta { transition: opacity .18s ease, transform .18s cubic-bezier(.22,1,.36,1), visibility 0s linear 0s; }
 .mobile-idle-chrome, .mobile-clean-lock { transition: opacity .25s ease; }
 .ios-mobile-nav[data-home-nav-idle] { transition: opacity .25s ease; }
 .ios-mobile-nav[data-home-nav-idle="faded"] { opacity: var(--idle-controls-opacity); }
@@ -532,15 +553,25 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-root.is-idle .desktop-social,
 .player-root.is-idle .desktop-video-meta,
 .player-root.is-idle .desktop-browse-inline,
-.player-root.is-idle .desktop-context-header { opacity: 0; pointer-events: none; }
+.player-root.is-idle .desktop-context-header {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: opacity .2s ease, visibility 0s linear .2s;
+}
 
 /* 控件闲置隐藏时，媒体容器内的鼠标指针一并隐藏；移动鼠标即由 wake() 恢复（#180-4）。 */
 .player-root.is-idle,
 .player-root.is-idle * { cursor: none !important; }
 
 /* 进度条在淡出时仍保留命中区域，避免快速点击穿透到视频并触发暂停。
-   仅激活播放页启用；其他隐藏按钮继续不接收点击。 */
-.player-root.is-idle .desktop-controls .desktop-seek.is-seekable { pointer-events: auto; }
+   仅激活且未锁定播放页启用；其他隐藏按钮继续不接收点击。 */
+.player-root.is-idle:not(.is-locked) .desktop-controls .desktop-seek.is-seekable {
+  pointer-events: auto;
+  visibility: visible;
+}
 
 /* —— 进度条 —— */
 .desktop-seek { position: relative; height: 22px; display: flex; align-items: center; cursor: pointer; }
@@ -769,11 +800,11 @@ html.theme-light .article-body blockquote { background: rgba(43, 40, 36, .045); 
 .mobile-speed-lock-active.ios-button {
   display:inline-flex; align-items:center; justify-content:center; gap:4px;
   min-height:34px; max-width:100%; padding:5px 10px; border-radius:999px;
-  border:1px solid rgba(255,255,255,.24); background:rgba(10,12,16,.38);
+  border:1px solid rgba(255,255,255,.24); background:rgba(10,12,16,.52);
   color:#fff; font-size:13px; font-weight:650; line-height:1.25; white-space:nowrap;
   text-shadow:0 1px 2px #000,0 0 4px rgba(0,0,0,.75);
 }
-.mobile-speed-pill svg { flex:none; filter:drop-shadow(0 1px 2px rgba(0,0,0,.78)); }
+.mobile-speed-pill svg { flex:none; }
 .mobile-speed-pill[data-armed="true"] { border-color:rgba(255,255,255,.55); }
 .mobile-speed-pick { font-variant-numeric:tabular-nums; }
 .mobile-speed-lock-caption { display:inline-flex; align-items:center; gap:4px; margin-left:4px; }
@@ -820,15 +851,21 @@ html[data-oled-guard="on"] .win-sidebar {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-/* Disable live-video backdrop readbacks uniformly across all platforms (Invariant 14). */
-.post-player .backdrop-blur-sm,
-.post-player .backdrop-blur-md,
-.post-player .backdrop-blur-xl,
-.post-player .backdrop-blur-2xl,
+/* All platforms: disable translucent backdrop readbacks over live <video> surfaces to preserve hardware scanout and prevent GPU heat. */
+.plat-linux .desktop-dock,
+.plat-linux .desktop-dock-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--p-s1);
+}
 .player-root .backdrop-blur-sm,
 .player-root .backdrop-blur-md,
 .player-root .backdrop-blur-xl,
-.player-root .backdrop-blur-2xl {
+.player-root .backdrop-blur-2xl,
+.post-player .backdrop-blur-sm,
+.post-player .backdrop-blur-md,
+.post-player .backdrop-blur-xl,
+.post-player .backdrop-blur-2xl {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
