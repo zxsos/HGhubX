@@ -416,7 +416,13 @@ export function useFeedViewport({
       if (pending.el !== el || Math.abs(h - pending.height) > 1 || idsRef.current[pending.target] !== pending.id) {
         clearGoSettle();
       } else if (Math.abs(el.scrollTop - pending.target * h) <= 1) {
+        const target = pending.target;
         clearGoSettle();
+        window.clearTimeout(swipeTimer.current);
+        if (renderIndex !== target) setRenderIndex(target);
+        if (onNearEnd && mode === "home" && target >= idsRef.current.length - 3) onNearEnd();
+        resolveSwipe(target);
+        return;
       } else {
         /* 保持待定切页守卫直到到达目标或超时收敛，避免 150ms swipeTimer 抢跑清掉守卫。 */
         window.clearTimeout(swipeTimer.current);

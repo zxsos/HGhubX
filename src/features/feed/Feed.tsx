@@ -462,6 +462,7 @@ export default function Feed({
                             setVsize((prev) => (prev.key === key && prev.scope === permissionKey && prev.w === w && prev.h === h ? prev : { key, scope: permissionKey, w, h }));
                             return true;
                           }}
+                          onPlay={() => { if (isCurrentPlayback()) setPaused(false); }}
                           onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); } }}
                           onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
                           onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}

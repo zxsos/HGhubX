@@ -79,6 +79,12 @@ pub(crate) fn get_cached_playlist(key: &str) -> Option<Arc<String>> {
         .get(key)
 }
 
+pub(crate) fn is_cached_playlist(prefix: &str, url: &str) -> bool {
+    let scope = playlist_cache_scope();
+    let key = playlist_cache_key(scope, prefix, url);
+    get_cached_playlist(&key).is_some()
+}
+
 pub(crate) fn store_cached_playlist(
     scope: PlaylistCacheScope,
     key: String,
@@ -175,6 +181,29 @@ pub(crate) fn rewrite_playlist_core(
     prefix: &str,
     index_prefetch: bool,
     preheat: bool,
+) -> String {
+    rewrite_playlist_core_inner(
+        request_url,
+        base_url,
+        text,
+        prefix,
+        index_prefetch,
+        preheat,
+        true,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_playlist_core_inner(
+    request_url: &str,
+    base_url: &str,
+    text: &str,
+    prefix: &str,
+    index_prefetch: bool,
+    preheat: bool,
+    allow_master_child_prefetch: bool,
+    expected_active: Option<(u64, u64)>,
 ) -> String {
     use crate::media_prefetch::{contains_ascii_icase, ParsedPlaylist, MAX_SEGMENTS_PER_PLAYLIST};
     use std::fmt::Write as _;
@@ -431,9 +460,10 @@ pub(crate) fn rewrite_playlist_core(
     }
 
     if index_prefetch {
-        crate::media_prefetch::on_parsed_playlist(
+        crate::media_prefetch::on_parsed_playlist_with_context(
             request_url,
             base_url,
+            allow_master_child_prefetch.then_some(prefix),
             ParsedPlaylist {
                 is_master,
                 master_children,
@@ -442,6 +472,7 @@ pub(crate) fn rewrite_playlist_core(
                 byterange_urls,
             },
             preheat,
+            expected_active,
         );
     }
 
@@ -2049,6 +2080,50 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
         RangeFlightOutcome::FallbackToSegment => None,
         RangeFlightOutcome::Error { status, message } => Some(respond_error(status, message)),
     }
+}
+
+/// Prefetch, rewrite, and index the sole child playlist of a single-variant master
+/// playlist via `load_segment_raw` so an incoming `/seg?u=<child>` coalesces in
+/// `SEG_LOADING` with zero duplicate upstream fetch and immediately warms key/init/seg0..1.
+pub(crate) async fn prefetch_variant_playlist(
+    url: &str,
+    prefix: &str,
+    clear_epoch: u64,
+    group_id: u64,
+) {
+    let pl_scope = playlist_cache_scope();
+    let pl_key = playlist_cache_key(pl_scope, prefix, url);
+    if get_cached_playlist(&pl_key).is_some() {
+        return;
+    }
+    let Ok((ctype, bytes)) = load_segment_raw(url).await else {
+        return;
+    };
+    if playlist_cache_scope() != pl_scope
+        || !crate::media_prefetch::is_group_active(clear_epoch, group_id)
+    {
+        return;
+    }
+    let is_playlist = is_playlist_mime(ctype.as_deref())
+        || bytes.starts_with(b"#EXTM3U")
+        || bytes.starts_with(b"\xef\xbb\xbf#EXTM3U");
+    if !is_playlist {
+        return;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return;
+    };
+    let rewritten = rewrite_playlist_core_inner(
+        url,
+        url,
+        text,
+        prefix,
+        true,
+        false,
+        false,
+        Some((clear_epoch, group_id)),
+    );
+    store_cached_playlist(pl_scope, pl_key, url, Arc::new(rewritten));
 }
 
 /// Unified `/seg` dispatcher: serves bounded upstream byte ranges for uncached

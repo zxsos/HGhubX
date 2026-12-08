@@ -610,7 +610,8 @@ export default function PlayerPage({
         video.current?.seek(0, "tv_resume");
       }
       const settledTime = prestarted ? finiteSeconds(curElTime) : target;
-      clock.current.seconds = settledTime; playbackClock.publish(settledTime); restoredSession.current = token; setWaiting(false);
+      clock.current.seconds = settledTime; playbackClock.publish(settledTime); restoredSession.current = token;
+      if (!wanted.current || (video.current?.el()?.readyState ?? 0) >= 3) setWaiting(false);
       if (!wanted.current) video.current?.pause();
     } catch { /* Loaded-data/time callbacks may retry while the media is still attaching. */ }
   };
