@@ -489,6 +489,18 @@ internal class BrowserFetchClient(
     mainHandler.removeCallbacks(interactiveHidePauseRunnable)
   }
 
+  fun pauseIdleSessions() {
+    if (destroyed) return
+    mainHandler.post {
+      if (destroyed || interactiveVisible) return@post
+      val messenger = serviceMessenger ?: return@post
+      val msg = Message.obtain(null, SourceBrowserFetchService.MSG_PAUSE_IDLE)
+      try {
+        messenger.send(msg)
+      } catch (_: Throwable) {}
+    }
+  }
+
   fun browserFetch(payloadJson: String): Boolean {
     if (destroyed) return false
     val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return false
@@ -823,10 +835,17 @@ internal class FetchSession(
   @Volatile var userCancelled: Boolean = false
   @Volatile var autoHiddenOnNav: Boolean = false
   @Volatile var destroyed: Boolean = false
+  @Volatile var paused: Boolean = false
+  var inFlightEvals: Int = 0
+  var loadingMainFrame: Boolean = false
+  var idlePauseRunnable: Runnable? = null
 }
 
 internal object BrowserFetchSessionPool {
-  private const val MAX_SESSIONS = 8
+  private const val MAX_SESSIONS = 4
+  private const val IDLE_PAUSE_DELAY_MS = 5000L
+  private const val NAV_FALLBACK_PAUSE_DELAY_MS = 15000L
+  private val mainHandler = Handler(Looper.getMainLooper())
   private val sessions = LinkedHashMap<String, FetchSession>(4, 0.75f, true)
   private var activeActivity: SourceBrowserFetchActivity? = null
   private var hiddenUpToToken: Long = 0L
@@ -835,6 +854,91 @@ internal object BrowserFetchSessionPool {
     val key = sourceId.ifEmpty { "default" }
     val session = sessions[key]
     return if (session != null && !session.destroyed) session else null
+  }
+
+  fun resumeSession(session: FetchSession) {
+    if (session.destroyed) return
+    session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+    session.idlePauseRunnable = null
+    session.paused = false
+    runCatching {
+      session.webView.resumeTimers()
+      session.webView.onResume()
+    }
+  }
+
+  private fun pauseTimersIfAllIdle() {
+    if (activeActivity != null) return
+    val live = sessions.values.filter { !it.destroyed }
+    if (live.isNotEmpty() && live.all { it.paused }) {
+      runCatching { live.first().webView.pauseTimers() }
+    }
+  }
+
+  fun pauseSessionIfIdle(session: FetchSession, forceImmediate: Boolean = false) {
+    if (session.destroyed) return
+    if (activeActivity?.currentSourceId == session.sourceId) return
+    if (!forceImmediate && (session.inFlightEvals > 0 || session.loadingMainFrame)) return
+    session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+    session.idlePauseRunnable = null
+    if (!session.paused) {
+      runCatching { session.webView.onPause() }
+      session.paused = true
+    }
+    pauseTimersIfAllIdle()
+  }
+
+  fun scheduleIdlePause(session: FetchSession, delayMs: Long = IDLE_PAUSE_DELAY_MS) {
+    session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+    session.idlePauseRunnable = null
+    if (session.destroyed) return
+    val runnable = Runnable {
+      session.idlePauseRunnable = null
+      pauseSessionIfIdle(session, forceImmediate = false)
+    }
+    session.idlePauseRunnable = runnable
+    mainHandler.postDelayed(runnable, delayMs)
+  }
+
+  fun scheduleNavFallbackPause(session: FetchSession) {
+    session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+    session.idlePauseRunnable = null
+    if (session.destroyed) return
+    val runnable = Runnable {
+      session.idlePauseRunnable = null
+      session.loadingMainFrame = false
+      pauseSessionIfIdle(session, forceImmediate = false)
+    }
+    session.idlePauseRunnable = runnable
+    mainHandler.postDelayed(runnable, NAV_FALLBACK_PAUSE_DELAY_MS)
+  }
+
+  fun pauseAllIdleSessions() {
+    val activeId = activeActivity?.currentSourceId
+    for (session in sessions.values) {
+      if (session.destroyed || session.sourceId == activeId) continue
+      session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+      session.idlePauseRunnable = null
+      if (!session.paused) {
+        runCatching { session.webView.onPause() }
+        session.paused = true
+      }
+    }
+    pauseTimersIfAllIdle()
+  }
+
+  fun pauseActivitySession(session: FetchSession) {
+    if (session.destroyed) return
+    session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+    session.idlePauseRunnable = null
+    if (!session.paused) {
+      runCatching { session.webView.onPause() }
+      session.paused = true
+    }
+    val live = sessions.values.filter { !it.destroyed }
+    if (live.isNotEmpty() && live.all { it.paused }) {
+      runCatching { session.webView.pauseTimers() }
+    }
   }
 
   fun getOrCreate(appContext: Context, sourceId: String): FetchSession {
@@ -854,12 +958,15 @@ internal object BrowserFetchSessionPool {
         session.lastStatus = 0
         session.loadError = null
         if (!url.isNullOrBlank() && url != "about:blank") {
+          session.loadingMainFrame = true
           autoHideOnNavigation(session)
         }
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
+        session.loadingMainFrame = false
         session.loadSeq += 1L
+        scheduleIdlePause(session)
       }
 
       override fun onReceivedHttpError(
@@ -878,8 +985,10 @@ internal object BrowserFetchSessionPool {
         error: WebResourceError?,
       ) {
         if (request?.isForMainFrame == true) {
+          session.loadingMainFrame = false
           session.loadError = "error.sourceBrowserFetchFailed"
           session.loadSeq += 1L
+          scheduleIdlePause(session)
         }
       }
 
@@ -1065,6 +1174,10 @@ internal object BrowserFetchSessionPool {
   private fun destroySession(session: FetchSession) {
     if (session.destroyed) return
     session.destroyed = true
+    session.idlePauseRunnable?.let { mainHandler.removeCallbacks(it) }
+    session.idlePauseRunnable = null
+    session.loadingMainFrame = false
+    session.inFlightEvals = 0
     val wv = session.webView
     runCatching {
       (wv.parent as? ViewGroup)?.removeView(wv)
@@ -1076,6 +1189,7 @@ internal object BrowserFetchSessionPool {
       wv.onPause()
       wv.destroy()
     }
+    pauseTimersIfAllIdle()
   }
 
   private fun clearIsolatedStorage() {
@@ -1134,6 +1248,9 @@ class SourceBrowserFetchService : Service() {
         val hideToken = data.getLong(EXTRA_HIDE_TOKEN, 0L)
         BrowserFetchSessionPool.clear(sourceId, hideToken)
       }
+      MSG_PAUSE_IDLE -> {
+        BrowserFetchSessionPool.pauseAllIdleSessions()
+      }
       MSG_OP -> {
         data.classLoader = ResultReceiver::class.java.classLoader
         val payloadJson = data.getString(EXTRA_PAYLOAD) ?: return
@@ -1182,11 +1299,10 @@ class SourceBrowserFetchService : Service() {
         session.autoHiddenOnNav = false
         val seqBefore = session.loadSeq
         BrowserFetchPolicy.injectCookies(url, obj.optJSONObject("cookies"))
-        runCatching {
-          wv.resumeTimers()
-          wv.onResume()
-        }
+        BrowserFetchSessionPool.resumeSession(session)
+        session.loadingMainFrame = true
         wv.loadUrl(url)
+        BrowserFetchSessionPool.scheduleNavFallbackPause(session)
         val nativeUrl = runCatching { wv.url.orEmpty() }.getOrDefault("")
         deliver(
           receiver,
@@ -1209,8 +1325,11 @@ class SourceBrowserFetchService : Service() {
           )
           return
         }
+        BrowserFetchSessionPool.resumeSession(session)
+        session.inFlightEvals += 1
         try {
           session.webView.evaluateJavascript(script) { raw ->
+            session.inFlightEvals = (session.inFlightEvals - 1).coerceAtLeast(0)
             if (session.destroyed) {
               deliver(
                 receiver,
@@ -1221,6 +1340,7 @@ class SourceBrowserFetchService : Service() {
               )
               return@evaluateJavascript
             }
+            BrowserFetchSessionPool.scheduleIdlePause(session)
             val value = BrowserFetchPolicy.unwrapEvalValue(raw)
             val nativeUrl = runCatching { session.webView.url.orEmpty() }.getOrDefault("")
             deliver(
@@ -1238,6 +1358,8 @@ class SourceBrowserFetchService : Service() {
             )
           }
         } catch (_: Throwable) {
+          session.inFlightEvals = (session.inFlightEvals - 1).coerceAtLeast(0)
+          BrowserFetchSessionPool.scheduleIdlePause(session)
           deliver(
             receiver,
             BrowserFetchPolicy.buildResultJson(ok = false, error = "error.sourceBrowserFetchFailed"),
@@ -1332,6 +1454,7 @@ class SourceBrowserFetchService : Service() {
   companion object {
     const val MSG_OP = 1
     const val MSG_CLEAR = 2
+    const val MSG_PAUSE_IDLE = 3
     const val EXTRA_PAYLOAD = "payload"
     const val EXTRA_RECEIVER = "receiver"
     const val EXTRA_RESULT_JSON = "resultJson"
@@ -1572,10 +1695,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     )
     webVeilView?.visibility = View.GONE
     slot.addView(wv, 0)
-    runCatching {
-      wv.resumeTimers()
-      wv.onResume()
-    }
+    BrowserFetchSessionPool.resumeSession(session)
   }
 
   internal fun hideSilentlyOnNavigation() {
@@ -1598,6 +1718,11 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
           (session.webView.parent as? ViewGroup)?.removeView(session.webView)
           session.contextWrapper.baseContext = applicationContext
         }
+        if (markCancelled) {
+          BrowserFetchSessionPool.pauseSessionIfIdle(session, forceImmediate = true)
+        } else {
+          BrowserFetchSessionPool.scheduleIdlePause(session)
+        }
       }
     }
   }
@@ -1605,8 +1730,8 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
   internal fun detachAndFinish(markCancelled: Boolean, silent: Boolean = false) {
     if (detached) return
     detached = true
-    detachCurrentWebView(markCancelled)
     BrowserFetchSessionPool.onActivityDetached(this)
+    detachCurrentWebView(markCancelled)
     if (!isFinishing && !isDestroyed) {
       finish()
       if (silent) {
@@ -1621,17 +1746,23 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     val session = attachedSession
     if (!detached && session != null && !session.destroyed && !isFinishing) {
       runCatching { session.webView.onPause() }
+      session.paused = true
     }
+  }
+
+  override fun onStop() {
+    val session = attachedSession
+    if (!detached && session != null && !session.destroyed && !isFinishing) {
+      BrowserFetchSessionPool.pauseActivitySession(session)
+    }
+    super.onStop()
   }
 
   override fun onResume() {
     super.onResume()
     val session = attachedSession
     if (!detached && session != null && !session.destroyed) {
-      runCatching {
-        session.webView.resumeTimers()
-        session.webView.onResume()
-      }
+      BrowserFetchSessionPool.resumeSession(session)
     }
   }
 

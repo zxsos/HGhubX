@@ -378,6 +378,8 @@ pub struct SourceCatalogConfig {
     pub channels: Vec<CatalogChannel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sorts: Vec<CatalogSort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub author_sorts: Vec<CatalogSort>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1616,6 +1618,15 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
             return Err(crate::i18n_err::fmt1(
                 "error.sourceManifestInvalidField",
                 "catalog.sorts",
+            ));
+        }
+        if cat.author_sorts.len() > 16
+            || cat.author_sorts.iter().any(|sort| !sort.is_valid())
+            || has_multiple_default_sorts(&cat.author_sorts)
+        {
+            return Err(crate::i18n_err::fmt1(
+                "error.sourceManifestInvalidField",
+                "catalog.authorSorts",
             ));
         }
         if cat.shortcuts.len() > 8 {

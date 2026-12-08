@@ -355,14 +355,14 @@ export function FeedPlayerShellChrome({
                 boxShadow: scrubbing ? "0 2px 12px rgba(0,0,0,.5)" : "none",
                 transition: "height .16s cubic-bezier(.2,0,0,1), background-color .16s ease, box-shadow .16s ease",
               }}>
-              <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} className="h-full rounded-full"
+              <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} active={active && fs && (!idle || scrubbing)} className="h-full rounded-full"
                 style={{
                   background: "var(--dyn-video-accent, #fff)",
                   boxShadow: scrubbing ? "0 0 12px var(--dyn-video-accent-glow, rgba(255,255,255,.55))" : "none",
-                  transition: scrubbing ? "none" : "transform .25s linear, background-color .16s ease",
+                  transition: scrubbing ? "none" : "background-color .16s ease",
                 }} />
             </div>
-            <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} position
+            <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} active={active && fs && (!idle || scrubbing)} position
               className="absolute top-1/2 rounded-full pointer-events-none"
               style={{
                 width: scrubbing ? 15 : 9,
@@ -399,7 +399,7 @@ export function FeedPlayerShellChrome({
                 <INext size={16} />
               </Button>
             )}
-            <PlaybackTime clock={playbackClock} duration={duration} padMinutes className="mobile-fs-time flex-1 min-w-0 truncate text-[12px] font-semibold hg-ink-2 tabular-nums" />
+            <PlaybackTime clock={playbackClock} duration={duration} padMinutes active={active && fs && !idle} className="mobile-fs-time flex-1 min-w-0 truncate text-[12px] font-semibold hg-ink-2 tabular-nums" />
             <div className="ml-auto flex items-center gap-2 shrink-0">
               {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && !isHidden("episodePicker") && (
                 landscapeStage ? (
@@ -513,6 +513,7 @@ export function FeedPlayerShellChrome({
 
           {duoSeatedActive && (
             <DuoSeatedDeck
+              active={duoSeatedActive}
               topStageHeight={duo.topStageHeight} hingeGap={duo.hingeGap}
               videoRef={videoRef} barRef={barRef} playbackClock={playbackClock}
               paused={paused} duration={duration} effRate={effRate}
