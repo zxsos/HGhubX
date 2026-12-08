@@ -81,6 +81,7 @@ pub async fn load_playlist(url: &str, prefix: &str, preheat: bool, skip_init: bo
             return Ok(hit);
         }
         let (final_url, ctype, raw_bytes) = fetch_bytes_with_url(url).await?;
+        let raw_bytes = crate::media_decrypt::transform_playlist_if_needed(url, raw_bytes).await?;
         let text = crate::media_unwrap::decode_playlist_response(&final_url, ctype.as_deref(), raw_bytes, scope.hls_unwrap).await?;
         let still_current = crate::media_range::playlist_cache_scope() == scope;
         let arc = Arc::new(crate::media_range::rewrite_playlist_core_opts(url, &final_url, &text, prefix, still_current, preheat, skip_init));

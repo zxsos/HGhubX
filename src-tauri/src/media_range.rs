@@ -69,8 +69,9 @@ pub(crate) fn playlist_cache_scope() -> PlaylistCacheScope {
 pub(crate) fn playlist_cache_key(scope: PlaylistCacheScope, prefix: &str, url: &str) -> String {
     let unwrap_tag = crate::media_unwrap::scope_tag(scope.hls_unwrap);
     let key_id = crate::media_referer::scoped_inline_key_id(url);
+    let dec_id = crate::media_referer::scoped_decrypt_plan_id(url);
     format!(
-        "{}:{}:{}:{unwrap_tag}:{key_id}:{prefix}|{url}",
+        "{}:{}:{}:{unwrap_tag}:{key_id}:{dec_id}:{prefix}|{url}",
         u8::from(scope.req_scope.strict),
         scope.req_scope.generation,
         scope.generation
@@ -250,8 +251,16 @@ fn rewrite_playlist_core_inner(
     } else {
         None
     };
-    let scoped_key = crate::media_referer::lookup_stream_inline_key(request_url)
-        .or_else(|| crate::media_referer::lookup_stream_inline_key(base_url));
+    let scoped_keys = {
+        let primary = crate::media_referer::lookup_stream_inline_keys(request_url);
+        if !primary.is_empty() || base_url == request_url {
+            primary
+        } else {
+            crate::media_referer::lookup_stream_inline_keys(base_url)
+        }
+    };
+    let has_decrypt_plan = crate::media_referer::scoped_decrypt_plan_id(request_url) != 0
+        || (base_url != request_url && crate::media_referer::scoped_decrypt_plan_id(base_url) != 0);
     let mut is_master = false;
     let mut after_stream_inf = false;
     let mut master_children = Vec::new();
@@ -263,7 +272,7 @@ fn rewrite_playlist_core_inner(
     let mut got_map = false;
     let mut next_is_byterange = false;
     let trimmed_text = text.trim_start_matches('\u{feff}');
-    let has_any_key_tag = scoped_key.is_some()
+    let has_any_key_tag = !scoped_keys.is_empty()
         && trimmed_text
             .lines()
             .any(|l| l.trim_start().starts_with("#EXT-X-KEY:"));
@@ -303,20 +312,18 @@ fn rewrite_playlist_core_inner(
                 continue;
             }
             if line.starts_with("#EXTINF:") && !is_master && !has_any_key_tag && !injected_key {
-                if let Some(ref sk) = scoped_key {
-                    if sk.match_uri.is_none() {
-                        out.push_str("#EXT-X-KEY:METHOD=AES-128,URI=\"");
-                        out.push_str(prefix);
-                        out.push_str("/seg?u=");
-                        let _ = write!(out, "{}", utf8_percent_encode(&sk.uri, NON_ALPHANUMERIC));
-                        out.push('"');
-                        if let Some(ref iv) = sk.iv {
-                            out.push_str(",IV=");
-                            out.push_str(iv);
-                        }
-                        out.push('\n');
-                        injected_key = true;
+                if let Some(sk) = scoped_keys.iter().find(|k| k.match_uri.is_none()) {
+                    out.push_str("#EXT-X-KEY:METHOD=AES-128,URI=\"");
+                    out.push_str(prefix);
+                    out.push_str("/seg?u=");
+                    let _ = write!(out, "{}", utf8_percent_encode(&sk.uri, NON_ALPHANUMERIC));
+                    out.push('"');
+                    if let Some(ref iv) = sk.iv {
+                        out.push_str(",IV=");
+                        out.push_str(iv);
                     }
+                    out.push('\n');
+                    injected_key = true;
                 }
             }
             if line.starts_with("#EXT-X-STREAM-INF:") || line.starts_with("#EXT-X-MEDIA:") {
@@ -349,10 +356,8 @@ fn rewrite_playlist_core_inner(
                         && !is_master
                         && !got_key
                         && is_non_none_key_line;
-                    let is_map_tag = index_prefetch
-                        && !is_master
-                        && !got_map
-                        && line.starts_with("#EXT-X-MAP:");
+                    let is_any_map_line = line.starts_with("#EXT-X-MAP:");
+                    let is_map_tag = index_prefetch && !is_master && !got_map && is_any_map_line;
                     let map_has_byterange =
                         is_map_tag && contains_ascii_icase(line, b"BYTERANGE=");
                     let mut append_scoped_iv: Option<&str> = None;
@@ -372,19 +377,28 @@ fn rewrite_playlist_core_inner(
                                     let raw_uri = uri.trim();
                                     let mut abs = absolutize_parsed(parsed_base.as_ref(), uri);
                                     let mut replaced_by_scoped_key = false;
-                                    if is_non_none_key_line && k.eq_ignore_ascii_case("URI") {
-                                        if let Some(ref sk) = scoped_key {
-                                            let matches = raw_uri
-                                                == crate::media_referer::INLINE_KEY_PLACEHOLDER
-                                                || sk.match_uri.is_none()
-                                                || sk.match_uri.as_deref() == Some(raw_uri)
-                                                || sk.match_uri.as_deref() == Some(abs.as_str());
-                                            if matches {
-                                                abs = sk.uri.clone();
-                                                replaced_by_scoped_key = true;
-                                                if !has_iv_attr {
-                                                    append_scoped_iv = sk.iv.as_deref();
-                                                }
+                                    if is_non_none_key_line
+                                        && k.eq_ignore_ascii_case("URI")
+                                        && !scoped_keys.is_empty()
+                                    {
+                                        let matched = scoped_keys
+                                            .iter()
+                                            .find(|sk| {
+                                                sk.match_uri.as_deref() == Some(raw_uri)
+                                                    || sk.match_uri.as_deref() == Some(abs.as_str())
+                                            })
+                                            .or_else(|| {
+                                                scoped_keys.iter().find(|sk| {
+                                                    raw_uri
+                                                        == crate::media_referer::INLINE_KEY_PLACEHOLDER
+                                                        || sk.match_uri.is_none()
+                                                })
+                                            });
+                                        if let Some(sk) = matched {
+                                            abs = sk.uri.clone();
+                                            replaced_by_scoped_key = true;
+                                            if !has_iv_attr {
+                                                append_scoped_iv = sk.iv.as_deref();
                                             }
                                         }
                                     }
@@ -406,15 +420,29 @@ fn rewrite_playlist_core_inner(
                                             if !master_children.contains(&abs) {
                                                 master_children.push(abs.clone());
                                             }
-                                            if scoped_key.is_some() {
-                                                crate::media_referer::propagate_stream_inline_key(
+                                            if !scoped_keys.is_empty() {
+                                                crate::media_referer::propagate_stream_inline_keys(
                                                     request_url,
                                                     &abs,
                                                 );
                                                 if base_url != request_url {
-                                                    crate::media_referer::propagate_stream_inline_key(
+                                                    crate::media_referer::propagate_stream_inline_keys(
                                                         base_url,
                                                         &abs,
+                                                    );
+                                                }
+                                            }
+                                            if has_decrypt_plan {
+                                                crate::media_referer::propagate_stream_decrypt_child(
+                                                    request_url,
+                                                    &abs,
+                                                    crate::media_referer::DecryptUrlRole::ChildPlaylist,
+                                                );
+                                                if base_url != request_url {
+                                                    crate::media_referer::propagate_stream_decrypt_child(
+                                                        base_url,
+                                                        &abs,
+                                                        crate::media_referer::DecryptUrlRole::ChildPlaylist,
                                                     );
                                                 }
                                             }
@@ -423,17 +451,33 @@ fn rewrite_playlist_core_inner(
                                                 init_urls.push(abs.clone());
                                             }
                                             got_key = true;
-                                        } else if is_map_tag && !got_map && k.eq_ignore_ascii_case("URI") {
-                                            if map_has_byterange {
-                                                if !byterange_seen.contains(abs.as_str()) {
-                                                    let arc: Arc<str> = Arc::from(abs.as_str());
-                                                    byterange_seen.insert(Arc::clone(&arc));
-                                                    byterange_urls.push(arc);
+                                        } else if is_any_map_line && k.eq_ignore_ascii_case("URI") {
+                                            if has_decrypt_plan {
+                                                crate::media_referer::propagate_stream_decrypt_child(
+                                                    request_url,
+                                                    &abs,
+                                                    crate::media_referer::DecryptUrlRole::Segment,
+                                                );
+                                                if base_url != request_url {
+                                                    crate::media_referer::propagate_stream_decrypt_child(
+                                                        base_url,
+                                                        &abs,
+                                                        crate::media_referer::DecryptUrlRole::Segment,
+                                                    );
                                                 }
-                                            } else if !init_urls.contains(&abs) {
-                                                init_urls.push(abs.clone());
                                             }
-                                            got_map = true;
+                                            if is_map_tag && !got_map {
+                                                if map_has_byterange {
+                                                    if !byterange_seen.contains(abs.as_str()) {
+                                                        let arc: Arc<str> = Arc::from(abs.as_str());
+                                                        byterange_seen.insert(Arc::clone(&arc));
+                                                        byterange_urls.push(arc);
+                                                    }
+                                                } else if !init_urls.contains(&abs) {
+                                                    init_urls.push(abs.clone());
+                                                }
+                                                got_map = true;
+                                            }
                                         }
                                     }
                                     out.push_str(k);
@@ -472,21 +516,51 @@ fn rewrite_playlist_core_inner(
                     if !master_children.contains(&absolute) {
                         master_children.push(absolute.clone());
                     }
-                    if scoped_key.is_some() {
-                        crate::media_referer::propagate_stream_inline_key(request_url, &absolute);
+                    if !scoped_keys.is_empty() {
+                        crate::media_referer::propagate_stream_inline_keys(request_url, &absolute);
                         if base_url != request_url {
-                            crate::media_referer::propagate_stream_inline_key(base_url, &absolute);
+                            crate::media_referer::propagate_stream_inline_keys(base_url, &absolute);
                         }
                     }
-                } else if next_is_byterange {
-                    next_is_byterange = false;
-                    if !byterange_seen.contains(absolute.as_str()) {
-                        let arc: Arc<str> = Arc::from(absolute.as_str());
-                        byterange_seen.insert(Arc::clone(&arc));
-                        byterange_urls.push(arc);
+                    if has_decrypt_plan {
+                        crate::media_referer::propagate_stream_decrypt_child(
+                            request_url,
+                            &absolute,
+                            crate::media_referer::DecryptUrlRole::ChildPlaylist,
+                        );
+                        if base_url != request_url {
+                            crate::media_referer::propagate_stream_decrypt_child(
+                                base_url,
+                                &absolute,
+                                crate::media_referer::DecryptUrlRole::ChildPlaylist,
+                            );
+                        }
                     }
-                } else if segments.len() < MAX_SEGMENTS_PER_PLAYLIST {
-                    segments.push(Arc::from(absolute.as_str()));
+                } else {
+                    if has_decrypt_plan {
+                        crate::media_referer::propagate_stream_decrypt_child(
+                            request_url,
+                            &absolute,
+                            crate::media_referer::DecryptUrlRole::Segment,
+                        );
+                        if base_url != request_url {
+                            crate::media_referer::propagate_stream_decrypt_child(
+                                base_url,
+                                &absolute,
+                                crate::media_referer::DecryptUrlRole::Segment,
+                            );
+                        }
+                    }
+                    if next_is_byterange {
+                        next_is_byterange = false;
+                        if !byterange_seen.contains(absolute.as_str()) {
+                            let arc: Arc<str> = Arc::from(absolute.as_str());
+                            byterange_seen.insert(Arc::clone(&arc));
+                            byterange_urls.push(arc);
+                        }
+                    } else if segments.len() < MAX_SEGMENTS_PER_PLAYLIST {
+                        segments.push(Arc::from(absolute.as_str()));
+                    }
                 }
             } else if next_is_byterange {
                 next_is_byterange = false;
@@ -698,6 +772,7 @@ pub(crate) fn media_error_code(err: &str) -> &'static str {
         || err.contains("MP4 saiz")
         || err.contains("MP4 moov")
         || err.contains("CENC MP4")
+        || err.contains("stream decrypt")
     {
         return "MEDIA_DECRYPT";
     }
@@ -1182,9 +1257,9 @@ fn range_cache_scope() -> RangeCacheScope {
 
 fn range_key_prefix(scope: RangeCacheScope, url: &str) -> String {
     let unwrap_tag = crate::media_unwrap::scope_tag(scope.hls_unwrap);
-    let cenc_id = crate::media_referer::scoped_mp4_cenc_key_id(url);
+    let dec_id = crate::media_referer::scoped_decrypt_plan_id(url);
     format!(
-        "{}:{}:{}:{unwrap_tag}:{cenc_id}:{url}|",
+        "{}:{}:{}:{unwrap_tag}:{dec_id}:{url}|",
         u8::from(scope.req_scope.strict),
         scope.req_scope.generation,
         scope.generation
@@ -1945,10 +2020,12 @@ enum CencIndexResolution {
     FallbackToSegment,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_cenc_bytes_window(
     url: &str,
     start: u64,
     end_exclusive: u64,
+    seg_pipe: Option<&Arc<crate::media_decrypt::ByteTransformPipeline>>,
     public_dns: bool,
     hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
     deadline: Instant,
@@ -2001,7 +2078,17 @@ async fn fetch_cenc_bytes_window(
                 let e = usize::try_from(end_exclusive)
                     .unwrap_or(bytes.len())
                     .min(bytes.len());
-                return Ok((bytes[s..e].to_vec(), total));
+                let mut slice = bytes[s..e].to_vec();
+                if let Some(pipe) = seg_pipe {
+                    slice = crate::media_decrypt::transform_window_async(
+                        Arc::clone(pipe),
+                        start,
+                        slice,
+                    )
+                    .await
+                    .map_err(RangeError::Fatal)?;
+                }
+                return Ok((slice, total));
             }
             RangeOutcome::Unsatisfiable { .. } | RangeOutcome::FallbackToSegment => {
                 return Err(RangeError::Fatal(
@@ -2010,6 +2097,11 @@ async fn fetch_cenc_bytes_window(
             }
         }
     }
+    if let Some(pipe) = seg_pipe {
+        out = crate::media_decrypt::transform_window_async(Arc::clone(pipe), start, out)
+            .await
+            .map_err(RangeError::Fatal)?;
+    }
     Ok((out, total))
 }
 
@@ -2017,7 +2109,9 @@ async fn fetch_cenc_bytes_window(
 async fn ensure_cenc_index(
     url: &str,
     scope: RangeCacheScope,
-    cenc: crate::media_referer::ScopedMp4CencKey,
+    plan_id: u64,
+    keyset: Arc<crate::media_cenc::Mp4CencKeySet>,
+    seg_pipe: Option<&Arc<crate::media_decrypt::ByteTransformPipeline>>,
     parsed: ParsedContentRange,
     current_bytes: &[u8],
     public_dns: bool,
@@ -2032,7 +2126,7 @@ async fn ensure_cenc_index(
         u8::from(scope.req_scope.strict),
         scope.req_scope.generation,
         scope.generation,
-        cenc.id
+        plan_id
     );
     if let Some(hit) = crate::media_cenc::get_cached_index(&cache_key) {
         return Ok(CencIndexResolution::Ready(hit));
@@ -2048,9 +2142,16 @@ async fn ensure_cenc_index(
                 .map_or(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64, |t| {
                     t.min(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64)
                 });
-            let (buf, head_total) =
-                fetch_cenc_bytes_window(url, 0, head_end, public_dns, hls_unwrap, deadline)
-                    .await?;
+            let (buf, head_total) = fetch_cenc_bytes_window(
+                url,
+                0,
+                head_end,
+                seg_pipe,
+                public_dns,
+                hls_unwrap,
+                deadline,
+            )
+            .await?;
             let slot = fetched_head.insert(buf);
             (slot.as_slice(), head_total.or(parsed.total))
         };
@@ -2066,8 +2167,7 @@ async fn ensure_cenc_index(
             crate::media_cenc::parse_moov_in_region_async(
                 head_slice[s..e].to_vec(),
                 moov_start,
-                cenc.key,
-                cenc.kid,
+                keyset,
             )
             .await
             .map_err(RangeError::Fatal)?
@@ -2093,6 +2193,7 @@ async fn ensure_cenc_index(
                     url,
                     start,
                     target_end,
+                    seg_pipe,
                     public_dns,
                     hls_unwrap,
                     deadline,
@@ -2100,7 +2201,7 @@ async fn ensure_cenc_index(
                 .await?;
                 buf
             };
-            crate::media_cenc::parse_moov_in_region_async(region, start, cenc.key, cenc.kid)
+            crate::media_cenc::parse_moov_in_region_async(region, start, keyset)
                 .await
                 .map_err(RangeError::Fatal)?
         }
@@ -2113,7 +2214,7 @@ async fn ensure_cenc_index(
                 head_slice.len() >= 64 || total_size.is_some_and(|t| head_slice.len() as u64 >= t);
             if definite
                 && range_cache_scope() == scope
-                && crate::media_referer::scoped_mp4_cenc_key_id(url) == cenc.id
+                && crate::media_referer::scoped_decrypt_plan_id(url) == plan_id
             {
                 crate::media_cenc::store_cached_index(cache_key, Arc::clone(&idx));
             }
@@ -2128,7 +2229,7 @@ async fn ensure_cenc_index(
         crate::media_cenc::ParsedMoov::Indexed(index) => {
             let arc = Arc::new(index);
             if range_cache_scope() == scope
-                && crate::media_referer::scoped_mp4_cenc_key_id(url) == cenc.id
+                && crate::media_referer::scoped_decrypt_plan_id(url) == plan_id
             {
                 crate::media_cenc::store_cached_index(cache_key, Arc::clone(&arc));
             }
@@ -2158,7 +2259,10 @@ async fn fetch_range_with_retries(
         };
     }
 
-    let cenc = crate::media_referer::lookup_stream_mp4_cenc_key(url);
+    let plan = crate::media_referer::lookup_stream_decrypt_with_role(url).and_then(|(p, role)| {
+        (role != crate::media_referer::DecryptUrlRole::ChildPlaylist).then_some(p)
+    });
+    let plan_id = plan.as_deref().map_or(0, |p| p.id);
     let parsed_url = url::Url::parse(url).ok();
     let host = parsed_url
         .as_ref()
@@ -2192,60 +2296,155 @@ async fn fetch_range_with_retries(
                         mut bytes,
                     } => {
                         let mut mime = infer_mime(url, ctype.as_deref());
-                        if let Some(cenc) = cenc {
-                            match ensure_cenc_index(
-                                url,
-                                scope,
-                                cenc,
-                                parsed,
-                                &bytes,
-                                using_public_dns,
-                                hls_unwrap,
-                                deadline,
-                            )
-                            .await
-                            {
-                                Ok(CencIndexResolution::Ready(index)) => {
-                                    let decrypted = !index.is_passthrough();
-                                    match crate::media_cenc::decrypt_window_async(
-                                        index,
-                                        parsed.start,
-                                        bytes,
-                                    )
-                                    .await
-                                    {
-                                        Ok(dec) => {
-                                            bytes = dec;
-                                            if decrypted && mime == "application/octet-stream" {
-                                                mime = "video/mp4".into();
-                                            }
-                                        }
-                                        Err(message) => {
-                                            return RangeFlightOutcome::Error {
-                                                status: 502,
-                                                message,
-                                            };
+                        if let Some(ref plan) = plan {
+                            if let Some(ref pipe) = plan.segment_bytes {
+                                bytes = match crate::media_decrypt::transform_window_async(
+                                    Arc::clone(pipe),
+                                    parsed.start,
+                                    bytes,
+                                )
+                                .await
+                                {
+                                    Ok(dec) => dec,
+                                    Err(message) => {
+                                        return RangeFlightOutcome::Error {
+                                            status: 502,
+                                            message,
+                                        };
+                                    }
+                                };
+                                if parsed.start == 0 {
+                                    if looks_like_playlist_prefix(&bytes) {
+                                        return RangeFlightOutcome::FallbackToSegment;
+                                    }
+                                    if mime == "application/octet-stream" {
+                                        let sniffed =
+                                            crate::media_unwrap::sniff_unwrapped_mime(&bytes);
+                                        if sniffed != "application/octet-stream" {
+                                            mime = sniffed.to_string();
                                         }
                                     }
                                 }
-                                Ok(CencIndexResolution::SkipTinyHeadProbe) => {}
-                                Ok(CencIndexResolution::FallbackToSegment) => {
-                                    return RangeFlightOutcome::FallbackToSegment;
-                                }
-                                Err(err) => {
-                                    let message = err.text().to_string();
-                                    return RangeFlightOutcome::Error {
-                                        status: proxy_err_status(&message),
-                                        message,
-                                    };
+                            }
+                            if let Some(ref keyset) = plan.mp4_cenc {
+                                match ensure_cenc_index(
+                                    url,
+                                    scope,
+                                    plan.id,
+                                    Arc::clone(keyset),
+                                    plan.segment_bytes.as_ref(),
+                                    parsed,
+                                    &bytes,
+                                    using_public_dns,
+                                    hls_unwrap,
+                                    deadline,
+                                )
+                                .await
+                                {
+                                    Ok(CencIndexResolution::Ready(index)) => {
+                                        let decrypted = !index.is_passthrough();
+                                        let need_cbc_expand = if index.has_cbc() {
+                                            let (a_start, raw_end) =
+                                                index.expand_cbc_window(parsed.start, parsed.end);
+                                            let a_end = parsed
+                                                .total
+                                                .map_or(raw_end, |t| raw_end.min(t.saturating_sub(1)));
+                                            (a_start < parsed.start || a_end > parsed.end)
+                                                .then_some((a_start, a_end))
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((a_start, a_end)) = need_cbc_expand {
+                                            let aligned_len = a_end
+                                                .saturating_sub(a_start)
+                                                .saturating_add(1);
+                                            if aligned_len > MAX_RANGE_CHUNK_BYTES as u64 {
+                                                return RangeFlightOutcome::FallbackToSegment;
+                                            }
+                                            let (aligned_raw, _) = match fetch_cenc_bytes_window(
+                                                url,
+                                                a_start,
+                                                a_end.saturating_add(1),
+                                                plan.segment_bytes.as_ref(),
+                                                using_public_dns,
+                                                hls_unwrap,
+                                                deadline,
+                                            )
+                                            .await
+                                            {
+                                                Ok(v) => v,
+                                                Err(err) => {
+                                                    let message = err.text().to_string();
+                                                    return RangeFlightOutcome::Error {
+                                                        status: proxy_err_status(&message),
+                                                        message,
+                                                    };
+                                                }
+                                            };
+                                            if aligned_raw.len() as u64 != aligned_len {
+                                                return RangeFlightOutcome::FallbackToSegment;
+                                            }
+                                            let aligned_dec =
+                                                match crate::media_cenc::decrypt_window_async(
+                                                    index,
+                                                    a_start,
+                                                    aligned_raw,
+                                                )
+                                                .await
+                                                {
+                                                    Ok(dec) => dec,
+                                                    Err(message) => {
+                                                        return RangeFlightOutcome::Error {
+                                                            status: 502,
+                                                            message,
+                                                        };
+                                                    }
+                                                };
+                                            let cut_s = (parsed.start - a_start) as usize;
+                                            let cut_e =
+                                                cut_s + (parsed.end - parsed.start + 1) as usize;
+                                            if cut_e > aligned_dec.len() {
+                                                return RangeFlightOutcome::FallbackToSegment;
+                                            }
+                                            bytes = aligned_dec[cut_s..cut_e].to_vec();
+                                        } else {
+                                            match crate::media_cenc::decrypt_window_async(
+                                                index,
+                                                parsed.start,
+                                                bytes,
+                                            )
+                                            .await
+                                            {
+                                                Ok(dec) => bytes = dec,
+                                                Err(message) => {
+                                                    return RangeFlightOutcome::Error {
+                                                        status: 502,
+                                                        message,
+                                                    };
+                                                }
+                                            }
+                                        }
+                                        if decrypted && mime == "application/octet-stream" {
+                                            mime = "video/mp4".into();
+                                        }
+                                    }
+                                    Ok(CencIndexResolution::SkipTinyHeadProbe) => {}
+                                    Ok(CencIndexResolution::FallbackToSegment) => {
+                                        return RangeFlightOutcome::FallbackToSegment;
+                                    }
+                                    Err(err) => {
+                                        let message = err.text().to_string();
+                                        return RangeFlightOutcome::Error {
+                                            status: proxy_err_status(&message),
+                                            message,
+                                        };
+                                    }
                                 }
                             }
                         }
                         let len = bytes.len();
                         let arc = Arc::new(bytes);
-                        if cenc.map_or(0, |k| k.id)
-                            == crate::media_referer::scoped_mp4_cenc_key_id(url)
-                        {
+                        if plan_id == crate::media_referer::scoped_decrypt_plan_id(url) {
                             store_cached_range(
                                 scope,
                                 url,
@@ -2268,28 +2467,31 @@ async fn fetch_range_with_retries(
                     }
                     RangeOutcome::FullBody { ctype, mut bytes } => {
                         let mut mime = infer_mime(url, ctype.as_deref());
-                        if let Some(cenc) = cenc {
-                            match crate::media_cenc::decrypt_mp4_async(bytes, cenc).await {
-                                Ok((dec, decrypted)) => {
-                                    bytes = dec;
-                                    if decrypted && mime == "application/octet-stream" {
-                                        mime = "video/mp4".into();
+                        if let Some(ref plan) = plan {
+                            if plan.has_segment_transform() {
+                                match crate::media_decrypt::decrypt_segment_buffer_async(
+                                    mime,
+                                    bytes,
+                                    Arc::clone(plan),
+                                )
+                                .await
+                                {
+                                    Ok((dec, new_mime)) => {
+                                        bytes = dec;
+                                        mime = new_mime;
                                     }
-                                }
-                                Err(message) => {
-                                    return RangeFlightOutcome::Error {
-                                        status: 502,
-                                        message,
-                                    };
+                                    Err(message) => {
+                                        return RangeFlightOutcome::Error {
+                                            status: 502,
+                                            message,
+                                        };
+                                    }
                                 }
                             }
                         }
                         let len = bytes.len() as u64;
                         let arc = Arc::new(bytes);
-                        if len > 0
-                            && cenc.map_or(0, |k| k.id)
-                                == crate::media_referer::scoped_mp4_cenc_key_id(url)
-                        {
+                        if len > 0 && plan_id == crate::media_referer::scoped_decrypt_plan_id(url) {
                             store_cached_range(
                                 scope,
                                 url,
@@ -2395,6 +2597,9 @@ async fn try_range(
     if looks_like_playlist_url(url)
         || crate::media_prefetch::is_tracked_segment(url)
         || crate::media_unwrap::should_bypass_range(hls_unwrap, url)
+        || crate::media_referer::lookup_stream_decrypt_with_role(url).is_some_and(|(plan, role)| {
+            role == crate::media_referer::DecryptUrlRole::ChildPlaylist || !plan.is_range_compatible()
+        })
     {
         return None;
     }
@@ -3068,7 +3273,7 @@ pub(crate) async fn open_stream_segment(
     if looks_like_playlist_url(&target)
         || crate::media_prefetch::is_tracked_segment(&target)
         || unwrap_active
-        || (!head && crate::media_referer::has_stream_mp4_cenc_key(&target))
+        || crate::media_referer::should_bypass_stream_for_decrypt(&target, head)
     {
         return StreamDecision::FallbackToBuffered;
     }

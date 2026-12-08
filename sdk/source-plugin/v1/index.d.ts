@@ -620,26 +620,112 @@ export interface SourcePlaybackHeaders {
   /** 仅接受合法 RFC 6454 http(s) origin（无路径、查询串、认证信息或私网主机），由宿主媒体代理附带。 */
   Origin?: string;
 }
-export type SourcePlaybackHlsKey =
+export interface SourcePlaybackDecryptHlsKeyEntry {
+  /** 16 字节 AES-128 HLS 密钥（默认支持 Base64/Base64URL、32 位 Hex 或 16 字节 ASCII）。 */
+  key: string;
+  encoding?: ImageDecryptKeyEncoding;
+  /** 可选 16 字节十六进制 IV（`0x` + 32 位十六进制或 32 位十六进制）。 */
+  iv?: string;
+  /** 可选；仅覆写匹配该 URI 的 `#EXT-X-KEY` 条目；省略时覆写本流所有非 NONE `#EXT-X-KEY`（或无 KEY 标签时自动注入）。 */
+  uri?: string;
+}
+export type SourcePlaybackHlsKey = string | SourcePlaybackDecryptHlsKeyEntry;
+export type SourcePlaybackDecryptHlsKey =
+  | ({ kind: "hls-key" } & SourcePlaybackDecryptHlsKeyEntry)
+  | {
+      kind: "hls-key";
+      /** 同一播放列表包含多个不同 `#EXT-X-KEY` URI 时按序声明（最多 8 项）。 */
+      entries: SourcePlaybackDecryptHlsKeyEntry[];
+    };
+export type SourcePlaybackDecryptMp4CencKeySpec =
   | string
   | {
-      /** 16 字节 AES-128 HLS 密钥（默认支持 Base64/Base64URL、32 位 Hex 或 16 字节 ASCII）。 */
+      /** 16 字节 ISO/IEC 23001-7 密钥。 */
       key: string;
       encoding?: ImageDecryptKeyEncoding;
-      /** 可选 16 字节十六进制 IV（`0x` + 32 位十六进制或 32 位十六进制）。 */
+    };
+export interface SourcePlaybackDecryptMp4Cenc {
+  kind: "mp4-cenc";
+  /** 可选加密方案过滤；省略或 `"auto"` 时自动按 `schm` 识别 `cenc`、`cens`、`cbc1`、`cbcs`。 */
+  scheme?: "auto" | "cenc" | "cens" | "cbc1" | "cbcs";
+  /** 单密钥或默认 16 字节密钥（默认支持 Base64/Base64URL、32 位 Hex 或 16 字节 ASCII）。 */
+  key?: string;
+  encoding?: ImageDecryptKeyEncoding;
+  /** 可选 16 字节 Key ID（32 位 Hex、标准 UUID 或 Base64）；指定时仅解密匹配该 KID 的轨道。 */
+  kid?: string;
+  /** 可选多轨道多 KID 密钥表（键为 16 字节 KID 的 Hex/UUID/Base64，最多 32 项）。 */
+  keys?: Record<string, SourcePlaybackDecryptMp4CencKeySpec>;
+}
+export type SourcePlaybackDecryptByteStep =
+  | {
+      op: "strip-prefix";
+      /** 固定剥离前导字节数（1～65536）。 */
+      bytes: number;
+    }
+  | {
+      op: "magic-scan";
+      /** 目标容器魔数；默认 `"auto"`（按序匹配 `m3u8`/`ts`/`fmp4`/`mp4`/`webm`）。 */
+      magic?: "auto" | "mp4" | "ts" | "fmp4" | "webm" | "m3u8";
+      /** 最大前导扫描字节数（16～65536，默认 8192）。 */
+      maxScanBytes?: number;
+    }
+  | {
+      op: "png-chunk";
+      /** 4 字节首字母小写 PNG 辅助 chunk 名。 */
+      chunk: string;
+      /** chunk 载荷编码，默认 `"flag-zlib"`。 */
+      encoding?: "flag-zlib" | "raw" | "zlib";
+    }
+  | {
+      op: "decompress";
+      /** 有界解压编码（播放列表上限 8 MiB、分片上限 64 MiB）。 */
+      codec: "gzip" | "zlib" | "deflate-raw";
+    }
+  | {
+      op: "xor";
+      /** 重复异或密钥（最长 256 字节）；支持原生 HTTP Range 随机访问窗口解密。 */
+      key: string;
+      encoding?: ImageDecryptKeyEncoding;
+      /** 可选起始字节偏移（0～65536，默认 0）。 */
+      offset?: number;
+      /** 可选最大作用字节数（1～67108864；省略表示直到流尾）。 */
+      limit?: number;
+    }
+  | {
+      op: "rc4";
+      /** RC4 密钥（最长 256 字节）。 */
+      key: string;
+      encoding?: ImageDecryptKeyEncoding;
+      offset?: number;
+      limit?: number;
+    }
+  | {
+      op: "aes";
+      /** `"ctr"` 支持原生 HTTP Range 随机访问窗口解密（128-bit 大端计数器）；`"cbc"`/`"ecb"` 走整包缓冲解密。 */
+      mode: "cbc" | "ctr" | "ecb";
+      /** 16 / 24 / 32 字节 AES-128/192/256 密钥。 */
+      key: string;
+      encoding?: ImageDecryptKeyEncoding;
+      /** `"cbc"` / `"ctr"` 必填 16 字节 IV；`"ecb"` 省略。 */
       iv?: string;
-      /** 可选；仅覆写匹配该 URI 的 `#EXT-X-KEY` 条目；省略时覆写本流所有非 NONE `#EXT-X-KEY`（或无 KEY 标签时自动注入）。 */
-      uri?: string;
+      /** 可选 IV 编码；省略时沿用 `encoding` 或自动识别。 */
+      ivEncoding?: ImageDecryptKeyEncoding;
+      /** `"cbc"`/`"ecb"` 默认 `"pkcs7"`；`"ctr"` 固定无填充。 */
+      padding?: "pkcs7" | "none";
+      offset?: number;
+      limit?: number;
     };
-export type SourcePlaybackMp4CencKey =
-  | string
-  | {
-      /** 16 字节 ISO BMFF CENC (`cenc` AES-128-CTR) 密钥（默认支持 Base64/Base64URL、32 位 Hex 或 16 字节 ASCII）。 */
-      key: string;
-      encoding?: ImageDecryptKeyEncoding;
-      /** 可选 16 字节 Key ID（32 位 Hex、标准 UUID 或 Base64）；指定时仅解密匹配该 KID 的轨道。 */
-      kid?: string;
-    };
+export interface SourcePlaybackDecryptBytes {
+  kind: "bytes";
+  /** 作用目标：默认 `"segment"`（直链或 HLS 分片/初始化段）；`"playlist"` 仅作用于播放列表；`"all"` 同时作用于播放列表与分片。 */
+  target?: "segment" | "playlist" | "all";
+  /** 按序执行的字节变换步骤（1～8 步）。 */
+  steps: SourcePlaybackDecryptByteStep[];
+}
+export type SourcePlaybackDecrypt =
+  | SourcePlaybackDecryptHlsKey
+  | SourcePlaybackDecryptMp4Cenc
+  | SourcePlaybackDecryptBytes;
 export interface SourcePlayback {
   id: SourceId | string;
   ep?: number | string;
@@ -655,10 +741,10 @@ export interface SourcePlayback {
   playlist?: string;
   /** 可选；用于解析内联 `playlist` 中相对分片/密钥 URI 的上游 HTTP(S) 基址（省略时回退使用 `video_url`）。 */
   playlistBaseUrl?: string;
-  /** 可选；单流作用域的 16 字节 AES-128 `#EXT-X-KEY` 密钥字节（仅驻留内存并经现有 `/seg` 路由按随机令牌分发，切源/清缓存即清空，绝不落盘或写入日志）。 */
+  /** 可选；统一的流级声明式解密管线（单条或最多 8 条有序数组，支持 `hls-key`、`mp4-cenc` 与可组合 `bytes` 变换）。宿主在返回前端前剥离该字段并按当前源与请求作用域驻留内存（随清缓存/切源/代理变更清空，绝不落盘或写入日志）。 */
+  decrypt?: SourcePlaybackDecrypt | SourcePlaybackDecrypt[];
+  /** 可选（兼容简写，等价于 `decrypt: { kind: "hls-key", ... }`）；单流作用域的 16 字节 AES-128 `#EXT-X-KEY` 密钥。 */
   hlsKey?: SourcePlaybackHlsKey;
-  /** 可选；单流作用域的 16 字节 MP4 CENC（`cenc` AES-128-CTR）密钥。由宿主在 `/seg` 代理层原位透明解密并支持按字节范围拖动（仅驻留内存、切源/清缓存即清空、绝不落盘或写入日志）。 */
-  mp4CencKey?: SourcePlaybackMp4CencKey;
   /** 可选流媒体请求头白名单（仅允许 Referer、User-Agent 与 Origin，其余头会被宿主静默丢弃）。 */
   headers?: SourcePlaybackHeaders;
 }

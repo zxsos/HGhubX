@@ -314,7 +314,6 @@ async fn unwrap_png_chunk_async(
 /// Extract and decode `chunk` from a PNG payload with checked chunk bounds and a
 /// bounded decompression cap. Non-PNG inputs or PNGs without `chunk` return the
 /// original buffer inside `UnwrapResult::NoMatchingChunk` without copying.
-#[allow(dead_code)]
 pub(crate) fn unwrap_png_chunk(
     bytes: Vec<u8>,
     spec: HlsUnwrapSpec,
@@ -379,7 +378,7 @@ fn looks_like_fmp4_at(bytes: &[u8], offset: usize) -> bool {
     }
 }
 
-fn find_ts_sync_offset(bytes: &[u8], max_scan_bytes: usize) -> Option<usize> {
+pub(crate) fn find_ts_sync_offset(bytes: &[u8], max_scan_bytes: usize) -> Option<usize> {
     if bytes.len() < 188 {
         return None;
     }
@@ -387,7 +386,7 @@ fn find_ts_sync_offset(bytes: &[u8], max_scan_bytes: usize) -> Option<usize> {
     (0..=limit).find(|&off| looks_like_mpeg_ts_at(bytes, off))
 }
 
-fn find_fmp4_offset(bytes: &[u8], max_scan_bytes: usize) -> Option<usize> {
+pub(crate) fn find_fmp4_offset(bytes: &[u8], max_scan_bytes: usize) -> Option<usize> {
     if bytes.len() < 16 {
         return None;
     }

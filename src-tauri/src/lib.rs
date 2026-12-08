@@ -25,6 +25,7 @@ mod logging;
 mod macos_titlebar;
 mod media;
 mod media_cenc;
+mod media_decrypt;
 mod media_dns;
 mod media_prefetch;
 mod media_range;

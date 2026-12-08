@@ -16,9 +16,10 @@
 //! `User-Agent` (single-line printable ASCII <= 256 bytes), and `Origin`
 //! (strict RFC 6454 `http(s)` origin, no path/query/userinfo/local hosts) are
 //! stored in a short-lived bounded cache cleared on line/proxy/source change.
-//! Inline HLS playlists and `#EXT-X-KEY` key bytes are stored strictly in
-//! memory under unguessable 128-bit tokens bound to the active source and
-//! request scope, never logged or persisted to disk, and cleared with caches.
+//! Inline HLS playlists, `#EXT-X-KEY` key bytes, and unified per-stream
+//! `PlayInfo.decrypt` plans are stored strictly in memory under unguessable
+//! tokens / scoped IDs bound to the active source and request scope, never
+//! logged or persisted to disk, and cleared with caches.
 
 use once_cell::sync::Lazy;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -44,9 +45,11 @@ const INLINE_MEDIA_TTL: Duration = Duration::from_secs(1800);
 const MAX_INLINE_PLAYLISTS: usize = 16;
 const MAX_INLINE_PLAYLIST_BYTES: usize = 1024 * 1024;
 const MAX_INLINE_PLAYLIST_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-const MAX_INLINE_KEYS: usize = 32;
+const MAX_INLINE_KEYS: usize = 64;
 const MAX_STREAM_INLINE_KEYS: usize = 64;
-const MAX_STREAM_CENC_KEYS: usize = 64;
+const MAX_DECRYPT_PLANS: usize = 32;
+const MAX_DECRYPT_BY_URL: usize = 64;
+const MAX_DECRYPT_SEG_INDEX: usize = 4096;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamHeaders {
@@ -153,22 +156,20 @@ pub(crate) struct ScopedInlineKey {
     pub match_uri: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecryptUrlRole {
+    Direct,
+    ChildPlaylist,
+    Segment,
+}
+
 #[derive(Clone)]
-struct StreamCencKeyEntry {
-    id: u64,
-    key: [u8; 16],
-    kid: Option<[u8; 16]>,
+struct StreamDecryptEntry {
+    plan: Arc<crate::media_decrypt::StreamDecryptPlan>,
     source_id: Option<String>,
     req_scope: crate::net::RequestScope,
     expires_at: Instant,
     last_used: Instant,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ScopedMp4CencKey {
-    pub id: u64,
-    pub key: [u8; 16],
-    pub kid: Option<[u8; 16]>,
 }
 
 static NO_REFERER_HOSTS: Lazy<Mutex<HashMap<String, Instant>>> =
@@ -184,14 +185,18 @@ static INLINE_PLAYLISTS: Lazy<Mutex<HashMap<String, InlinePlaylistEntry>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static INLINE_KEYS: Lazy<Mutex<HashMap<String, InlineKeyEntry>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
-static STREAM_INLINE_KEYS: Lazy<Mutex<HashMap<String, (String, Instant)>>> =
+static STREAM_INLINE_KEYS: Lazy<Mutex<HashMap<String, (Vec<String>, Instant)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static STREAM_INLINE_KEYS_LEN: AtomicUsize = AtomicUsize::new(0);
 static NEXT_INLINE_KEY_ID: AtomicU64 = AtomicU64::new(1);
-static STREAM_CENC_KEYS: Lazy<Mutex<HashMap<String, StreamCencKeyEntry>>> =
+static STREAM_DECRYPT_PLANS: Lazy<Mutex<HashMap<u64, StreamDecryptEntry>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
-static STREAM_CENC_KEYS_LEN: AtomicUsize = AtomicUsize::new(0);
-static NEXT_CENC_KEY_ID: AtomicU64 = AtomicU64::new(1);
+static STREAM_DECRYPT_BY_URL: Lazy<Mutex<HashMap<String, (u64, DecryptUrlRole, Instant)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_DECRYPT_SEG_INDEX: Lazy<Mutex<HashMap<u64, (u64, Instant)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_DECRYPT_LEN: AtomicUsize = AtomicUsize::new(0);
+static NEXT_DECRYPT_PLAN_ID: AtomicU64 = AtomicU64::new(1);
 
 fn lock_hosts() -> MutexGuard<'static, HashMap<String, Instant>> {
     NO_REFERER_HOSTS
@@ -223,14 +228,26 @@ fn lock_inline_keys() -> MutexGuard<'static, HashMap<String, InlineKeyEntry>> {
         .unwrap_or_else(|err| err.into_inner())
 }
 
-fn lock_stream_inline_keys() -> MutexGuard<'static, HashMap<String, (String, Instant)>> {
+fn lock_stream_inline_keys() -> MutexGuard<'static, HashMap<String, (Vec<String>, Instant)>> {
     STREAM_INLINE_KEYS
         .lock()
         .unwrap_or_else(|err| err.into_inner())
 }
 
-fn lock_stream_cenc_keys() -> MutexGuard<'static, HashMap<String, StreamCencKeyEntry>> {
-    STREAM_CENC_KEYS
+fn lock_decrypt_plans() -> MutexGuard<'static, HashMap<u64, StreamDecryptEntry>> {
+    STREAM_DECRYPT_PLANS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_decrypt_by_url() -> MutexGuard<'static, HashMap<String, (u64, DecryptUrlRole, Instant)>> {
+    STREAM_DECRYPT_BY_URL
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_decrypt_seg_index() -> MutexGuard<'static, HashMap<u64, (u64, Instant)>> {
+    STREAM_DECRYPT_SEG_INDEX
         .lock()
         .unwrap_or_else(|err| err.into_inner())
 }
@@ -474,136 +491,13 @@ fn extract_inline_key_token(url: &str) -> Option<&str> {
     is_valid_hex_token(token).then_some(token)
 }
 
-fn parse_hls_key_bytes(raw: &str, encoding: Option<&str>) -> Option<Vec<u8>> {
-    use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
-    use base64::Engine as _;
-
-    if raw.len() > 64 {
-        return None;
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-
-    let bytes = match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
-        Some("utf8") => raw.as_bytes().to_vec(),
-        Some("hex") => crate::source::manifest::decode_hex_bytes(raw).ok()?,
-        Some("base64") => {
-            let trimmed = raw.trim();
-            B64_STD
-                .decode(trimmed.as_bytes())
-                .or_else(|_| B64_URL.decode(trimmed.as_bytes()))
-                .ok()?
-        }
-        Some(_) => return None,
-        None => {
-            let trimmed = raw.trim();
-            if raw.len() == 16 && raw.is_ascii() {
-                raw.as_bytes().to_vec()
-            } else if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-                crate::source::manifest::decode_hex_bytes(trimmed).ok()?
-            } else {
-                B64_STD
-                    .decode(trimmed.as_bytes())
-                    .or_else(|_| B64_URL.decode(trimmed.as_bytes()))
-                    .ok()?
-            }
-        }
-    };
-    (bytes.len() == 16).then_some(bytes)
-}
-
-fn parse_hls_key_iv(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let hex = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-        .unwrap_or(trimmed);
-    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!("0x{}", hex.to_ascii_lowercase()))
-}
-
-fn parse_inline_hls_key(raw: &Value) -> Option<(Vec<u8>, Option<String>, Option<String>)> {
-    match raw {
-        Value::String(s) => {
-            let key = parse_hls_key_bytes(s, None)?;
-            Some((key, None, None))
-        }
-        Value::Object(map) => {
-            let key_raw = map.get("key").and_then(Value::as_str)?;
-            let encoding = match map.get("encoding") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(s.as_str()),
-                Some(_) => return None,
-            };
-            let key = parse_hls_key_bytes(key_raw, encoding)?;
-            let iv = match map.get("iv") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) if !s.trim().is_empty() => Some(parse_hls_key_iv(s)?),
-                Some(Value::String(_)) => None,
-                Some(_) => return None,
-            };
-            let match_uri = match map.get("uri") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty()
-                        || trimmed.len() > MAX_REFERER_BYTES
-                        || trimmed.chars().any(char::is_control)
-                    {
-                        return None;
-                    }
-                    Some(trimmed.to_string())
-                }
-                Some(_) => return None,
-            };
-            Some((key, iv, match_uri))
-        }
-        _ => None,
-    }
-}
-
-fn parse_cenc_kid_bytes(raw: &str) -> Option<[u8; 16]> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return None;
-    }
-    let hex_candidate = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-        .unwrap_or(trimmed);
-    let compact: String = hex_candidate.chars().filter(|&c| c != '-').collect();
-    if compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let bytes = crate::source::manifest::decode_hex_bytes(&compact).ok()?;
-        return bytes.try_into().ok();
-    }
-    let bytes = parse_hls_key_bytes(trimmed, Some("base64"))?;
-    bytes.try_into().ok()
-}
-
-fn parse_mp4_cenc_key(raw: &Value) -> Option<([u8; 16], Option<[u8; 16]>)> {
-    match raw {
-        Value::String(s) => {
-            let key: [u8; 16] = parse_hls_key_bytes(s, None)?.try_into().ok()?;
-            Some((key, None))
-        }
-        Value::Object(map) => {
-            let key_raw = map.get("key").and_then(Value::as_str)?;
-            let encoding = match map.get("encoding") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(s.as_str()),
-                Some(_) => return None,
-            };
-            let key: [u8; 16] = parse_hls_key_bytes(key_raw, encoding)?.try_into().ok()?;
-            let kid = match map.get("kid") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) if !s.trim().is_empty() => Some(parse_cenc_kid_bytes(s)?),
-                Some(Value::String(_)) => None,
-                Some(_) => return None,
-            };
-            Some((key, kid))
-        }
-        _ => None,
-    }
+    h
 }
 
 fn register_inline_playlist(text: String, base_url: Option<String>) -> Option<String> {
@@ -687,9 +581,9 @@ fn register_inline_key(
     Some(token)
 }
 
-fn bind_stream_inline_key(stream_url: &str, key_token: &str) {
+fn bind_stream_inline_keys(stream_url: &str, key_tokens: &[String]) {
     let key = url_cache_key(stream_url);
-    if key.is_empty() {
+    if key.is_empty() || key_tokens.is_empty() {
         return;
     }
     let now = Instant::now();
@@ -704,11 +598,11 @@ fn bind_stream_inline_key(stream_url: &str, key_token: &str) {
             map.remove(&oldest);
         }
     }
-    map.insert(key, (key_token.to_string(), now + INLINE_MEDIA_TTL));
+    map.insert(key, (key_tokens.to_vec(), now + INLINE_MEDIA_TTL));
     STREAM_INLINE_KEYS_LEN.store(map.len(), Ordering::Release);
 }
 
-fn unbind_stream_inline_key(stream_url: &str) {
+fn unbind_stream_inline_keys(stream_url: &str) {
     if STREAM_INLINE_KEYS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
@@ -749,42 +643,67 @@ pub(crate) fn resolve_inline_key(url: &str) -> Option<Arc<Vec<u8>>> {
     Some(Arc::clone(&entry.bytes))
 }
 
-pub(crate) fn lookup_stream_inline_key(playlist_url: &str) -> Option<ScopedInlineKey> {
+pub(crate) fn lookup_stream_inline_keys(playlist_url: &str) -> Vec<ScopedInlineKey> {
     if STREAM_INLINE_KEYS_LEN.load(Ordering::Acquire) == 0 {
-        return None;
+        return Vec::new();
     }
     let key = url_cache_key(playlist_url);
     if key.is_empty() {
-        return None;
+        return Vec::new();
     }
     let now = Instant::now();
-    let token = {
+    let Some(tokens) = ({
         let map = lock_stream_inline_keys();
         map.get(&key)
             .filter(|(_, exp)| now < *exp)
-            .map(|(t, _)| t.clone())?
+            .map(|(t, _)| t.clone())
+    }) else {
+        return Vec::new();
     };
     let active_source = crate::source::active_source_id_opt();
     let req_scope = crate::net::request_scope();
     let mut keys = lock_inline_keys();
-    let entry = keys.get_mut(&token)?;
-    if now >= entry.expires_at || entry.source_id != active_source || entry.req_scope != req_scope {
-        return None;
+    let mut out = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let Some(entry) = keys.get_mut(&token) else {
+            continue;
+        };
+        if now >= entry.expires_at
+            || entry.source_id != active_source
+            || entry.req_scope != req_scope
+        {
+            continue;
+        }
+        entry.last_used = now;
+        out.push(ScopedInlineKey {
+            id: entry.id,
+            uri: format!("{INLINE_KEY_PREFIX}{token}.key"),
+            iv: entry.iv.clone(),
+            match_uri: entry.match_uri.clone(),
+        });
     }
-    entry.last_used = now;
-    Some(ScopedInlineKey {
-        id: entry.id,
-        uri: format!("{INLINE_KEY_PREFIX}{token}.key"),
-        iv: entry.iv.clone(),
-        match_uri: entry.match_uri.clone(),
-    })
+    out
 }
 
 pub(crate) fn scoped_inline_key_id(playlist_url: &str) -> u64 {
-    lookup_stream_inline_key(playlist_url).map_or(0, |k| k.id)
+    let keys = lookup_stream_inline_keys(playlist_url);
+    match keys.as_slice() {
+        [] => 0,
+        [single] => single.id,
+        many => {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for k in many {
+                for b in k.id.to_le_bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            if h == 0 { 1 } else { h }
+        }
+    }
 }
 
-pub(crate) fn propagate_stream_inline_key(parent_url: &str, child_url: &str) {
+pub(crate) fn propagate_stream_inline_keys(parent_url: &str, child_url: &str) {
     if STREAM_INLINE_KEYS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
@@ -793,62 +712,105 @@ pub(crate) fn propagate_stream_inline_key(parent_url: &str, child_url: &str) {
         return;
     }
     let now = Instant::now();
-    let token = {
+    let tokens = {
         let map = lock_stream_inline_keys();
         map.get(&parent_key)
             .filter(|(_, exp)| now < *exp)
             .map(|(t, _)| t.clone())
     };
-    if let Some(token) = token {
-        bind_stream_inline_key(child_url, &token);
+    if let Some(tokens) = tokens {
+        bind_stream_inline_keys(child_url, &tokens);
     }
 }
 
-fn bind_stream_cenc_key(stream_url: &str, id: u64, key: [u8; 16], kid: Option<[u8; 16]>) {
-    let url_key = url_cache_key(stream_url);
-    if url_key.is_empty() {
-        return;
-    }
+fn register_decrypt_plan(plan: Arc<crate::media_decrypt::StreamDecryptPlan>) -> u64 {
+    let id = plan.id;
     let now = Instant::now();
-    let entry = StreamCencKeyEntry {
-        id,
-        key,
-        kid,
+    let entry = StreamDecryptEntry {
+        plan,
         source_id: crate::source::active_source_id_opt(),
         req_scope: crate::net::request_scope(),
         expires_at: now + INLINE_MEDIA_TTL,
         last_used: now,
     };
-    let mut map = lock_stream_cenc_keys();
-    map.retain(|_, e| now < e.expires_at);
-    if !map.contains_key(&url_key) && map.len() >= MAX_STREAM_CENC_KEYS {
-        if let Some(oldest) = map
+    let mut plans = lock_decrypt_plans();
+    plans.retain(|_, e| now < e.expires_at);
+    while plans.len() >= MAX_DECRYPT_PLANS {
+        let Some(oldest) = plans
             .iter()
             .min_by_key(|(_, e)| e.last_used)
+            .map(|(k, _)| *k)
+        else {
+            break;
+        };
+        plans.remove(&oldest);
+    }
+    plans.insert(id, entry);
+    STREAM_DECRYPT_LEN.store(plans.len(), Ordering::Release);
+    id
+}
+
+fn bind_stream_decrypt_url(stream_url: &str, plan_id: u64, role: DecryptUrlRole) {
+    let url_key = url_cache_key(stream_url);
+    if url_key.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut map = lock_decrypt_by_url();
+    map.retain(|_, (_, _, exp)| now < *exp);
+    if !map.contains_key(&url_key) && map.len() >= MAX_DECRYPT_BY_URL {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (_, _, exp))| *exp)
             .map(|(k, _)| k.clone())
         {
             map.remove(&oldest);
         }
     }
-    map.insert(url_key, entry);
-    STREAM_CENC_KEYS_LEN.store(map.len(), Ordering::Release);
+    map.insert(url_key, (plan_id, role, now + INLINE_MEDIA_TTL));
 }
 
-fn unbind_stream_cenc_key(stream_url: &str) {
-    if STREAM_CENC_KEYS_LEN.load(Ordering::Acquire) == 0 {
+fn bind_stream_decrypt_segment(seg_url: &str, plan_id: u64) {
+    let url_key = url_cache_key(seg_url);
+    if url_key.is_empty() {
+        return;
+    }
+    let hash = fnv1a_64(url_key.as_bytes());
+    let now = Instant::now();
+    let mut map = lock_decrypt_seg_index();
+    if map.len() >= MAX_DECRYPT_SEG_INDEX {
+        map.retain(|_, (_, exp)| now < *exp);
+        if !map.contains_key(&hash) && map.len() >= MAX_DECRYPT_SEG_INDEX {
+            // Drop expired or oldest ~25% batch to avoid O(N) eviction on every segment.
+            let target_keep = MAX_DECRYPT_SEG_INDEX * 3 / 4;
+            let mut entries: Vec<(u64, Instant)> = map.iter().map(|(&k, &(_, exp))| (k, exp)).collect();
+            entries.sort_unstable_by_key(|&(_, exp)| exp);
+            let remove_count = map.len().saturating_sub(target_keep);
+            for (k, _) in entries.into_iter().take(remove_count) {
+                map.remove(&k);
+            }
+        }
+    }
+    map.insert(hash, (plan_id, now + INLINE_MEDIA_TTL));
+}
+
+fn unbind_stream_decrypt_url(stream_url: &str) {
+    if STREAM_DECRYPT_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
     let url_key = url_cache_key(stream_url);
-    if !url_key.is_empty() {
-        let mut map = lock_stream_cenc_keys();
-        if map.remove(&url_key).is_some() {
-            STREAM_CENC_KEYS_LEN.store(map.len(), Ordering::Release);
-        }
+    if url_key.is_empty() {
+        return;
     }
+    lock_decrypt_by_url().remove(&url_key);
+    let hash = fnv1a_64(url_key.as_bytes());
+    lock_decrypt_seg_index().remove(&hash);
 }
 
-pub(crate) fn lookup_stream_mp4_cenc_key(url: &str) -> Option<ScopedMp4CencKey> {
-    if STREAM_CENC_KEYS_LEN.load(Ordering::Acquire) == 0 {
+pub(crate) fn lookup_stream_decrypt_with_role(
+    url: &str,
+) -> Option<(Arc<crate::media_decrypt::StreamDecryptPlan>, DecryptUrlRole)> {
+    if STREAM_DECRYPT_LEN.load(Ordering::Acquire) == 0 {
         return None;
     }
     let url_key = url_cache_key(url);
@@ -856,35 +818,89 @@ pub(crate) fn lookup_stream_mp4_cenc_key(url: &str) -> Option<ScopedMp4CencKey> 
         return None;
     }
     let now = Instant::now();
+    let hit = {
+        let map = lock_decrypt_by_url();
+        map.get(&url_key)
+            .filter(|(_, _, exp)| now < *exp)
+            .map(|&(id, role, _)| (id, role))
+    }
+    .or_else(|| {
+        let hash = fnv1a_64(url_key.as_bytes());
+        let map = lock_decrypt_seg_index();
+        map.get(&hash)
+            .filter(|(_, exp)| now < *exp)
+            .map(|&(id, _)| (id, DecryptUrlRole::Segment))
+    })?;
+
     let active_source = crate::source::active_source_id_opt();
     let req_scope = crate::net::request_scope();
-    let mut map = lock_stream_cenc_keys();
-    let entry = map.get_mut(&url_key)?;
+    let mut plans = lock_decrypt_plans();
+    let entry = plans.get_mut(&hit.0)?;
     if now >= entry.expires_at || entry.source_id != active_source || entry.req_scope != req_scope {
         return None;
     }
     entry.last_used = now;
-    Some(ScopedMp4CencKey {
-        id: entry.id,
-        key: entry.key,
-        kid: entry.kid,
-    })
+    Some((Arc::clone(&entry.plan), hit.1))
 }
 
-pub(crate) fn has_stream_mp4_cenc_key(url: &str) -> bool {
-    lookup_stream_mp4_cenc_key(url).is_some()
+pub(crate) fn lookup_stream_decrypt_plan(
+    url: &str,
+) -> Option<Arc<crate::media_decrypt::StreamDecryptPlan>> {
+    lookup_stream_decrypt_with_role(url).map(|(plan, _)| plan)
 }
 
-pub(crate) fn scoped_mp4_cenc_key_id(url: &str) -> u64 {
-    lookup_stream_mp4_cenc_key(url).map_or(0, |k| k.id)
+pub(crate) fn scoped_decrypt_plan_id(url: &str) -> u64 {
+    lookup_stream_decrypt_with_role(url).map_or(0, |(p, _)| p.id)
 }
 
-fn propagate_stream_cenc_key(initial_url: &str, final_url: &str) {
-    if STREAM_CENC_KEYS_LEN.load(Ordering::Acquire) == 0 {
+pub(crate) fn should_bypass_stream_for_decrypt(url: &str, head: bool) -> bool {
+    let Some((plan, role)) = lookup_stream_decrypt_with_role(url) else {
+        return false;
+    };
+    if role == DecryptUrlRole::ChildPlaylist {
+        return true;
+    }
+    if !plan.has_segment_transform() {
+        return false;
+    }
+    if head {
+        !plan.preserves_length()
+    } else {
+        true
+    }
+}
+
+pub(crate) fn propagate_stream_decrypt_child(
+    parent_url: &str,
+    child_url: &str,
+    role: DecryptUrlRole,
+) {
+    if STREAM_DECRYPT_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
-    if let Some(cenc) = lookup_stream_mp4_cenc_key(initial_url) {
-        bind_stream_cenc_key(final_url, cenc.id, cenc.key, cenc.kid);
+    let Some((plan, _)) = lookup_stream_decrypt_with_role(parent_url) else {
+        return;
+    };
+    match role {
+        DecryptUrlRole::Segment => bind_stream_decrypt_segment(child_url, plan.id),
+        DecryptUrlRole::Direct | DecryptUrlRole::ChildPlaylist => {
+            bind_stream_decrypt_url(child_url, plan.id, role);
+        }
+    }
+}
+
+fn propagate_stream_decrypt_redirect(initial_url: &str, final_url: &str) {
+    if STREAM_DECRYPT_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let Some((plan, role)) = lookup_stream_decrypt_with_role(initial_url) else {
+        return;
+    };
+    match role {
+        DecryptUrlRole::Segment => bind_stream_decrypt_segment(final_url, plan.id),
+        DecryptUrlRole::Direct | DecryptUrlRole::ChildPlaylist => {
+            bind_stream_decrypt_url(final_url, plan.id, role);
+        }
     }
 }
 
@@ -915,10 +931,10 @@ fn collect_play_info_urls(obj: &Map<String, Value>) -> Vec<String> {
     urls
 }
 
-/// Register per-stream headers, optional inline/decrypted HLS playlist, optional
-/// scoped single-stream `#EXT-X-KEY` material, and optional single-stream MP4 CENC
-/// decryption key from `PlayInfo`. Strips raw `playlist`, `playlistBaseUrl`, `hlsKey`,
-/// and `mp4CencKey` from `info` before returning over IPC to the WebView.
+/// Register per-stream headers, optional inline/decrypted HLS playlist, and
+/// unified `PlayInfo.decrypt` rules (plus backwards-compatible `hlsKey`).
+/// Strips raw `playlist`, `playlistBaseUrl`, `hlsKey`, `decrypt`, and legacy
+/// `mp4CencKey` from `info` before returning over IPC to the WebView.
 pub(crate) fn register_play_info_media(info: &mut Value) {
     let Some(obj) = info.as_object_mut() else {
         return;
@@ -926,7 +942,8 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
     let raw_playlist = obj.remove("playlist");
     let raw_playlist_base = obj.remove("playlistBaseUrl");
     let raw_hls_key = obj.remove("hlsKey");
-    let raw_mp4_cenc_key = obj.remove("mp4CencKey");
+    let raw_decrypt = obj.remove("decrypt");
+    let _ = obj.remove("mp4CencKey");
 
     let prior_urls = collect_play_info_urls(obj);
     let mut base_url_for_headers: Option<String> = None;
@@ -957,28 +974,72 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
     }
 
     let current_urls = collect_play_info_urls(obj);
-    if let Some((key_bytes, iv, match_uri)) = raw_hls_key.as_ref().and_then(parse_inline_hls_key) {
-        if let Some(token) = register_inline_key(key_bytes, iv, match_uri) {
-            for u in &current_urls {
-                bind_stream_inline_key(u, &token);
-            }
-        }
-    } else {
-        for u in &current_urls {
-            unbind_stream_inline_key(u);
+
+    let mut parsed_decrypt = raw_decrypt
+        .as_ref()
+        .map(crate::media_decrypt::parse_play_decrypt)
+        .unwrap_or(crate::media_decrypt::ParsedPlayDecrypt {
+            hls_keys: Vec::new(),
+            mp4_cenc: None,
+            playlist_steps: Vec::new(),
+            segment_steps: Vec::new(),
+        });
+    if let Some(legacy_key) = raw_hls_key
+        .as_ref()
+        .and_then(crate::media_decrypt::parse_legacy_hls_key)
+    {
+        if parsed_decrypt.hls_keys.len() < 8 {
+            parsed_decrypt.hls_keys.push(legacy_key);
         }
     }
 
-    if let Some((key, kid)) = raw_mp4_cenc_key.as_ref().and_then(parse_mp4_cenc_key) {
-        let id = NEXT_CENC_KEY_ID.fetch_add(1, Ordering::Relaxed);
+    let mut key_tokens = Vec::with_capacity(parsed_decrypt.hls_keys.len());
+    for entry in parsed_decrypt.hls_keys {
+        if let Some(token) = register_inline_key(entry.bytes, entry.iv, entry.match_uri) {
+            key_tokens.push(token);
+        }
+    }
+    if !key_tokens.is_empty() {
         for u in &current_urls {
-            if url::Url::parse(u).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")) {
-                bind_stream_cenc_key(u, id, key, kid);
+            bind_stream_inline_keys(u, &key_tokens);
+        }
+    } else {
+        for u in &current_urls {
+            unbind_stream_inline_keys(u);
+        }
+    }
+
+    let has_plan = parsed_decrypt.mp4_cenc.is_some()
+        || !parsed_decrypt.playlist_steps.is_empty()
+        || !parsed_decrypt.segment_steps.is_empty();
+    if has_plan {
+        let id = NEXT_DECRYPT_PLAN_ID.fetch_add(1, Ordering::Relaxed);
+        let plan = Arc::new(crate::media_decrypt::StreamDecryptPlan {
+            id,
+            mp4_cenc: parsed_decrypt.mp4_cenc.map(Arc::new),
+            playlist_bytes: (!parsed_decrypt.playlist_steps.is_empty()).then(|| {
+                Arc::new(crate::media_decrypt::ByteTransformPipeline {
+                    steps: parsed_decrypt.playlist_steps,
+                })
+            }),
+            segment_bytes: (!parsed_decrypt.segment_steps.is_empty()).then(|| {
+                Arc::new(crate::media_decrypt::ByteTransformPipeline {
+                    steps: parsed_decrypt.segment_steps,
+                })
+            }),
+        });
+        register_decrypt_plan(plan);
+        for u in &current_urls {
+            if is_inline_media_url(u)
+                || url::Url::parse(u)
+                    .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
+            {
+                bind_stream_decrypt_url(u, id, DecryptUrlRole::Direct);
             }
         }
     } else {
         for u in &current_urls {
-            unbind_stream_cenc_key(u);
+            unbind_stream_decrypt_url(u);
         }
     }
 
@@ -1183,7 +1244,8 @@ pub(crate) fn propagate_redirect_headers(
     if let Some(headers) = lookup_stream_headers(initial_url, initial_target) {
         remember_stream_headers(final_url.as_str(), &headers);
     }
-    propagate_stream_cenc_key(initial_url, final_url.as_str());
+    propagate_stream_inline_keys(initial_url, final_url.as_str());
+    propagate_stream_decrypt_redirect(initial_url, final_url.as_str());
 }
 
 fn is_same_host_relative(raw: &str) -> bool {
@@ -1452,10 +1514,12 @@ pub(crate) fn clear() {
         STREAM_INLINE_KEYS_LEN.store(0, Ordering::Release);
     }
     {
-        let mut keys = lock_stream_cenc_keys();
-        keys.clear();
-        STREAM_CENC_KEYS_LEN.store(0, Ordering::Release);
+        let mut plans = lock_decrypt_plans();
+        plans.clear();
+        STREAM_DECRYPT_LEN.store(0, Ordering::Release);
     }
+    lock_decrypt_by_url().clear();
+    lock_decrypt_seg_index().clear();
 }
 
 #[allow(dead_code)]

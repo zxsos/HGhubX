@@ -1,20 +1,21 @@
-//! Generic ISO BMFF Common Encryption (`cenc` AES-128-CTR) transparent MP4 decryptor.
+//! Generic ISO BMFF Common Encryption (ISO/IEC 23001-7) transparent MP4/fMP4 decryptor.
 //!
-//! When a source plugin returns an optional single-stream `mp4CencKey` in `PlayInfo`,
-//! `/seg` transparently decrypts `cenc`-protected MP4 tracks in-place while preserving
-//! exact file byte offsets and `Content-Length`:
-//! - Rewrites encrypted sample entry types (`encv`/`enca`) in-place to the original
-//!   fourCC from `sinf/frma` (e.g. `hvc1`, `avc1`, `mp4a`).
-//! - Converts encryption metadata boxes (`sinf`, `senc`, `saio`, `saiz`, `pssh`)
-//!   in-place into zero-filled `free` boxes so standard platform decoders (WebView,
-//!   AVFoundation, GStreamer, ExoPlayer) see a clean unencrypted MP4 without shifting
-//!   any `stco`/`co64` chunk offsets.
-//! - Supports both full-buffer decryption (`load_segment` / fragmented `moof` MP4s)
-//!   and arbitrary byte-range decryption (`try_range` on fast-start or EOF-`moov` MP4s)
-//!   via a cached, sorted per-sample index (`Mp4CencIndex`) using `aes::Aes128` CTR.
+//! Supports all four standard Common Encryption schemes (`cenc`, `cens`, `cbc1`, `cbcs`),
+//! single-key and multi-KID key maps (`Mp4CencKeySet`), fast-start and EOF-`moov` MP4 byte-range
+//! decryption (`Mp4CencIndex::decrypt_window`), fragmented MP4 (`moof`/`traf`/`trun`), and
+//! HLS-fMP4 split initialization + media segments (`#EXT-X-MAP` + `.m4s`) via a bounded
+//! per-stream `CENC_FRAG_TRACKS_CACHE`.
+//!
+//! Decryption operates in-place while preserving exact file byte offsets and `Content-Length`:
+//! - Rewrites encrypted sample entry types (`encv`/`enca`) in-place to the original fourCC
+//!   from `sinf/frma` (e.g. `hvc1`, `avc1`, `mp4a`).
+//! - Converts encryption metadata boxes (`sinf`, `senc`, `saio`, `saiz`, `pssh`) in-place
+//!   into zero-filled `free` boxes so platform decoders (WebView, AVFoundation, GStreamer,
+//!   ExoPlayer) consume a clean standard MP4 without shifting any `stco`/`co64` chunk offsets.
 
 use aes::cipher::consts::U16;
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::generic_array::GenericArray;
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use once_cell::sync::Lazy;
 use std::sync::{Arc, Mutex};
@@ -24,12 +25,70 @@ const MAX_CENC_SAMPLES: usize = 1_000_000;
 const MAX_CENC_SUBSAMPLES_TOTAL: usize = 4_000_000;
 const CENC_INDEX_CACHE_MAX_ITEMS: usize = 16;
 const CENC_INDEX_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const CENC_FRAG_CACHE_MAX_ITEMS: usize = 16;
+const CENC_FRAG_CACHE_MAX_BYTES: usize = 256 * 1024;
 const INLINE_DECRYPT_MAX_BYTES: usize = 64 * 1024;
 
 /// PIFF sample encryption UUID (`a2394f52-5a9b-4f14-a244-6c427c648df4`).
 const PIFF_SENC_UUID: [u8; 16] = [
     0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14, 0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4,
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CencScheme {
+    Cenc,
+    Cens,
+    Cbc1,
+    Cbcs,
+}
+
+impl CencScheme {
+    pub(crate) fn from_fourcc(fourcc: [u8; 4]) -> Option<Self> {
+        match &fourcc {
+            b"cenc" => Some(Self::Cenc),
+            b"cens" => Some(Self::Cens),
+            b"cbc1" => Some(Self::Cbc1),
+            b"cbcs" => Some(Self::Cbcs),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_str_name(raw: &str) -> Option<Option<Self>> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Some(None),
+            "cenc" => Some(Some(Self::Cenc)),
+            "cens" => Some(Some(Self::Cens)),
+            "cbc1" => Some(Some(Self::Cbc1)),
+            "cbcs" => Some(Some(Self::Cbcs)),
+            _ => None,
+        }
+    }
+
+    fn is_cbc(self) -> bool {
+        matches!(self, Self::Cbc1 | Self::Cbcs)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mp4CencKeySet {
+    pub scheme_filter: Option<CencScheme>,
+    pub default_key: Option<([u8; 16], Option<[u8; 16]>)>,
+    pub keys_by_kid: Vec<([u8; 16], [u8; 16])>,
+}
+
+impl Mp4CencKeySet {
+    pub(crate) fn resolve_key(&self, kid: [u8; 16]) -> Option<[u8; 16]> {
+        if let Some((_, key)) = self.keys_by_kid.iter().find(|(k, _)| *k == kid) {
+            return Some(*key);
+        }
+        if let Some((key, filter_kid)) = self.default_key {
+            if filter_kid.is_none() || filter_kid == Some(kid) {
+                return Some(key);
+            }
+        }
+        None
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BoxHeader {
@@ -59,6 +118,14 @@ struct SubsampleRange {
     enc_bytes: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TrackCencMeta {
+    key: [u8; 16],
+    scheme: CencScheme,
+    crypt_blocks: u8,
+    skip_blocks: u8,
+}
+
 #[derive(Clone, Debug)]
 struct EncryptedSample {
     offset: u64,
@@ -66,6 +133,7 @@ struct EncryptedSample {
     iv: [u8; 16],
     sub_start: u32,
     sub_count: u16,
+    track_idx: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -74,11 +142,13 @@ pub(crate) struct FragTrackInfo {
     default_sample_size: u32,
     iv_size: u8,
     constant_iv: [u8; 16],
+    meta: TrackCencMeta,
 }
 
 pub(crate) struct Mp4CencIndex {
-    key: [u8; 16],
     passthrough: bool,
+    has_cbc: bool,
+    tracks: Vec<TrackCencMeta>,
     patches: Vec<HeaderPatch>,
     samples: Vec<EncryptedSample>,
     subsamples: Vec<SubsampleRange>,
@@ -99,8 +169,20 @@ static CENC_INDEX_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Mp4CencIndex>>>> 
     ))
 });
 
+static CENC_FRAG_TRACKS_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<FragTrackInfo>>>>> =
+    Lazy::new(|| {
+        Mutex::new(crate::cache::LruCache::new(
+            CENC_FRAG_CACHE_MAX_ITEMS,
+            CENC_FRAG_CACHE_MAX_BYTES,
+        ))
+    });
+
 pub(crate) fn clear_cache() {
     CENC_INDEX_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    CENC_FRAG_TRACKS_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
@@ -119,6 +201,34 @@ pub(crate) fn store_cached_index(cache_key: String, index: Arc<Mp4CencIndex>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(cache_key, index, approx_bytes);
+}
+
+fn frag_tracks_cache_key(stream_id: u64) -> String {
+    let req = crate::net::request_scope();
+    format!("{}:{}:{stream_id}", u8::from(req.strict), req.generation)
+}
+
+fn get_cached_frag_tracks(stream_id: u64) -> Option<Arc<Vec<FragTrackInfo>>> {
+    if stream_id == 0 {
+        return None;
+    }
+    let key = frag_tracks_cache_key(stream_id);
+    CENC_FRAG_TRACKS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+}
+
+fn store_cached_frag_tracks(stream_id: u64, tracks: Vec<FragTrackInfo>) {
+    if stream_id == 0 || tracks.is_empty() {
+        return;
+    }
+    let approx = tracks.len() * std::mem::size_of::<FragTrackInfo>() + 64;
+    let key = frag_tracks_cache_key(stream_id);
+    CENC_FRAG_TRACKS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, Arc::new(tracks), approx);
 }
 
 fn read_u16_be(bytes: &[u8], off: usize) -> Option<u16> {
@@ -199,7 +309,10 @@ pub(crate) fn inspect_top_level_boxes(head: &[u8], total_file_size: Option<u64>)
         return TopLevelLayout::NotMp4;
     }
     let first_kind = &head[4..8];
-    if !matches!(first_kind, b"ftyp" | b"moov" | b"free" | b"wide" | b"mdat" | b"styp") {
+    if !matches!(
+        first_kind,
+        b"ftyp" | b"moov" | b"free" | b"wide" | b"mdat" | b"styp" | b"sidx" | b"moof"
+    ) {
         return TopLevelLayout::NotMp4;
     }
     let mut off: u64 = 0;
@@ -251,8 +364,10 @@ pub(crate) fn inspect_top_level_boxes(head: &[u8], total_file_size: Option<u64>)
             };
         }
         if box_end > head_len {
-            // Large leading `mdat` (or metadata/padding box) before a later `moov`.
-            if matches!(&kind, b"mdat" | b"free" | b"wide" | b"skip" | b"meta" | b"udta" | b"pdin") {
+            if matches!(
+                &kind,
+                b"mdat" | b"free" | b"wide" | b"skip" | b"meta" | b"udta" | b"pdin"
+            ) {
                 if let Some(total) = total_file_size {
                     if box_end < total && total - box_end <= MAX_CENC_MOOV_BYTES as u64 {
                         return TopLevelLayout::NeedMoovRange {
@@ -286,6 +401,8 @@ pub(crate) fn inspect_top_level_boxes(head: &[u8], total_file_size: Option<u64>)
 struct TencInfo {
     is_protected: bool,
     iv_size: u8,
+    crypt_blocks: u8,
+    skip_blocks: u8,
     kid: [u8; 16],
     constant_iv: [u8; 16],
 }
@@ -326,6 +443,11 @@ fn parse_sinf(bytes: &[u8], sinf: BoxHeader) -> Result<SinfInfo, String> {
                             return Err("malformed MP4 tenc box".into());
                         }
                         let version = bytes[p];
+                        let (crypt_blocks, skip_blocks) = if version >= 1 {
+                            ((bytes[p + 5] >> 4) & 0x0f, bytes[p + 5] & 0x0f)
+                        } else {
+                            (0, 0)
+                        };
                         let is_protected = bytes[p + 6] != 0;
                         let iv_size = bytes[p + 7];
                         if !matches!(iv_size, 0 | 8 | 16) {
@@ -334,7 +456,7 @@ fn parse_sinf(bytes: &[u8], sinf: BoxHeader) -> Result<SinfInfo, String> {
                         let mut kid = [0u8; 16];
                         kid.copy_from_slice(&bytes[p + 8..p + 24]);
                         let mut constant_iv = [0u8; 16];
-                        if version >= 1 && is_protected && iv_size == 0 {
+                        if is_protected && iv_size == 0 {
                             if plen < 25 {
                                 return Err("malformed MP4 tenc constant IV".into());
                             }
@@ -342,11 +464,14 @@ fn parse_sinf(bytes: &[u8], sinf: BoxHeader) -> Result<SinfInfo, String> {
                             if !matches!(civ_len, 8 | 16) || plen < 25 + civ_len {
                                 return Err("unsupported CENC constant IV size".into());
                             }
-                            constant_iv[..civ_len].copy_from_slice(&bytes[p + 25..p + 25 + civ_len]);
+                            constant_iv[..civ_len]
+                                .copy_from_slice(&bytes[p + 25..p + 25 + civ_len]);
                         }
                         tenc_info = Some(TencInfo {
                             is_protected,
                             iv_size,
+                            crypt_blocks,
+                            skip_blocks,
                             kid,
                             constant_iv,
                         });
@@ -761,8 +886,7 @@ fn push_free_box_patch(patches: &mut Vec<HeaderPatch>, box_file_offset: u64, hdr
 pub(crate) fn parse_moov(
     moov_bytes: &[u8],
     moov_file_offset: u64,
-    key: [u8; 16],
-    expected_kid: Option<[u8; 16]>,
+    keyset: &Mp4CencKeySet,
 ) -> Result<ParsedMoov, String> {
     let moov = read_box_header(moov_bytes, 0, moov_bytes.len())
         .filter(|b| &b.kind == b"moov")
@@ -771,10 +895,12 @@ pub(crate) fn parse_moov(
     let mut has_mvex = false;
     let mut trex_defaults: Vec<(u32, u32)> = Vec::new();
     let mut patches: Vec<HeaderPatch> = Vec::new();
+    let mut tracks: Vec<TrackCencMeta> = Vec::new();
     let mut samples: Vec<EncryptedSample> = Vec::new();
     let mut subsamples: Vec<SubsampleRange> = Vec::new();
     let mut frag_tracks: Vec<FragTrackInfo> = Vec::new();
     let mut any_encrypted_track = false;
+    let mut has_cbc = false;
 
     for top_child in iter_boxes(moov_bytes, moov.payload_start, moov.end) {
         if &top_child.kind == b"mvex" {
@@ -804,26 +930,34 @@ pub(crate) fn parse_moov(
         }
         let mut track_id = 0u32;
         let mut mdia_box = None;
+        let mut trak_senc_box = None;
+        let mut trak_piff_senc_box = None;
         for tc in iter_boxes(moov_bytes, trak.payload_start, trak.end) {
-            if &tc.kind == b"tkhd" {
-                track_id = parse_tkhd_track_id(moov_bytes, tc).unwrap_or(0);
-            } else if &tc.kind == b"mdia" {
-                mdia_box = Some(tc);
+            match &tc.kind {
+                b"tkhd" => track_id = parse_tkhd_track_id(moov_bytes, tc).unwrap_or(0),
+                b"mdia" => mdia_box = Some(tc),
+                b"senc" => trak_senc_box = Some(tc),
+                b"uuid"
+                    if tc.end - tc.payload_start >= 16
+                        && moov_bytes[tc.payload_start..tc.payload_start + 16]
+                            == PIFF_SENC_UUID =>
+                {
+                    trak_piff_senc_box = Some(tc);
+                }
+                _ => {}
             }
         }
-        let Some(mdia) = mdia_box else {
+        let Some(mdia) = mdia_box else { continue };
+        let Some(minf) = iter_boxes(moov_bytes, mdia.payload_start, mdia.end)
+            .into_iter()
+            .find(|b| &b.kind == b"minf")
+        else {
             continue;
         };
-        let minf = iter_boxes(moov_bytes, mdia.payload_start, mdia.end)
+        let Some(stbl) = iter_boxes(moov_bytes, minf.payload_start, minf.end)
             .into_iter()
-            .find(|b| &b.kind == b"minf");
-        let Some(minf) = minf else {
-            continue;
-        };
-        let stbl = iter_boxes(moov_bytes, minf.payload_start, minf.end)
-            .into_iter()
-            .find(|b| &b.kind == b"stbl");
-        let Some(stbl) = stbl else {
+            .find(|b| &b.kind == b"stbl")
+        else {
             continue;
         };
 
@@ -832,8 +966,8 @@ pub(crate) fn parse_moov(
         let mut stz2_box = None;
         let mut stsc_box = None;
         let mut stco_box = None;
-        let mut senc_box = None;
-        let mut piff_senc_box = None;
+        let mut senc_box = trak_senc_box;
+        let mut piff_senc_box = trak_piff_senc_box;
         let mut saiz_box = None;
         let mut saio_box = None;
         for sc in iter_boxes(moov_bytes, stbl.payload_start, stbl.end) {
@@ -857,14 +991,12 @@ pub(crate) fn parse_moov(
             }
         }
 
-        let Some(stsd) = stsd_box else {
-            continue;
-        };
+        let Some(stsd) = stsd_box else { continue };
         if stsd.end - stsd.payload_start < 8 {
             continue;
         }
         let entry_count = read_u32_be(moov_bytes, stsd.payload_start + 4).unwrap_or(0);
-        let mut track_tenc: Option<TencInfo> = None;
+        let mut track_match: Option<(TencInfo, TrackCencMeta)> = None;
         let mut eoff = stsd.payload_start + 8;
         for _ in 0..entry_count {
             let Some(entry) = read_box_header(moov_bytes, eoff, stsd.end) else {
@@ -877,35 +1009,47 @@ pub(crate) fn parse_moov(
             let Some(child_start) = sample_entry_child_offset(moov_bytes, entry) else {
                 continue;
             };
-            let sinf = iter_boxes(moov_bytes, child_start, entry.end)
+            let Some(sinf) = iter_boxes(moov_bytes, child_start, entry.end)
                 .into_iter()
-                .find(|b| &b.kind == b"sinf");
-            let Some(sinf) = sinf else {
+                .find(|b| &b.kind == b"sinf")
+            else {
                 continue;
             };
             let info = parse_sinf(moov_bytes, sinf)?;
             if !info.tenc.is_protected {
                 continue;
             }
-            if &info.scheme_type != b"cenc" {
-                let scheme = String::from_utf8_lossy(&info.scheme_type);
-                return Err(format!("unsupported MP4 encryption scheme: {scheme}"));
-            }
-            if let Some(want_kid) = expected_kid {
-                if info.tenc.kid != want_kid {
+            let Some(scheme) = CencScheme::from_fourcc(info.scheme_type) else {
+                let name = String::from_utf8_lossy(&info.scheme_type);
+                return Err(format!("unsupported MP4 encryption scheme: {name}"));
+            };
+            if let Some(want_scheme) = keyset.scheme_filter {
+                if scheme != want_scheme {
                     continue;
                 }
             }
+            let Some(track_key) = keyset.resolve_key(info.tenc.kid) else {
+                continue;
+            };
             any_encrypted_track = true;
+            if scheme.is_cbc() {
+                has_cbc = true;
+            }
             patches.push(HeaderPatch::ReplaceFourCc {
                 offset: moov_file_offset + entry.start as u64 + 4,
                 fourcc: info.orig_format,
             });
             push_free_box_patch(&mut patches, moov_file_offset + sinf.start as u64, sinf);
-            track_tenc = Some(info.tenc);
+            let meta = TrackCencMeta {
+                key: track_key,
+                scheme,
+                crypt_blocks: info.tenc.crypt_blocks,
+                skip_blocks: info.tenc.skip_blocks,
+            };
+            track_match = Some((info.tenc, meta));
         }
 
-        let Some(tenc) = track_tenc else {
+        let Some((tenc, meta)) = track_match else {
             continue;
         };
 
@@ -927,6 +1071,7 @@ pub(crate) fn parse_moov(
                 default_sample_size,
                 iv_size: tenc.iv_size,
                 constant_iv: tenc.constant_iv,
+                meta,
             });
             continue;
         }
@@ -934,6 +1079,12 @@ pub(crate) fn parse_moov(
         if sample_sizes.is_empty() {
             continue;
         }
+        if tracks.len() >= u8::MAX as usize {
+            return Err("MP4 CENC track count exceeds limit".into());
+        }
+        let track_idx = tracks.len() as u8;
+        tracks.push(meta);
+
         let stsc = stsc_box
             .map(|b| parse_stsc(moov_bytes, b))
             .transpose()?
@@ -975,6 +1126,12 @@ pub(crate) fn parse_moov(
                 &mut subsamples,
             )?
             .ok_or_else(|| "missing senc box in CENC MP4 track".to_string())?
+        } else if tenc.iv_size == 0 && meta.scheme == CencScheme::Cbcs {
+            // ISO/IEC 23001-7 cbcs allows omitting `senc` for full-sample constant-IV tracks (e.g. audio).
+            ParsedSencEntries {
+                ivs: vec![tenc.constant_iv; sample_sizes.len()],
+                sub_ranges: vec![(0, 0); sample_sizes.len()],
+            }
         } else {
             return Err("missing senc/saio metadata in CENC MP4 track".into());
         };
@@ -997,6 +1154,7 @@ pub(crate) fn parse_moov(
                 iv: senc_entries.ivs[i],
                 sub_start,
                 sub_count,
+                track_idx,
             });
         }
     }
@@ -1009,19 +1167,14 @@ pub(crate) fn parse_moov(
     }
 
     if !any_encrypted_track {
-        return Ok(ParsedMoov::Indexed(Mp4CencIndex {
-            key,
-            passthrough: true,
-            patches: Vec::new(),
-            samples: Vec::new(),
-            subsamples: Vec::new(),
-        }));
+        return Ok(ParsedMoov::Indexed(Mp4CencIndex::passthrough()));
     }
 
     samples.sort_unstable_by_key(|s| s.offset);
     Ok(ParsedMoov::Indexed(Mp4CencIndex {
-        key,
         passthrough: false,
+        has_cbc,
+        tracks,
         patches,
         samples,
         subsamples,
@@ -1044,7 +1197,7 @@ fn aes_ctr_xor_span(
     let mut block_idx = enc_byte_start / 16;
     let mut byte_in_block = (enc_byte_start % 16) as usize;
     let mut pos = 0usize;
-    let mut block = aes::cipher::generic_array::GenericArray::<u8, U16>::default();
+    let mut block = GenericArray::<u8, U16>::default();
 
     while pos < data.len() {
         let counter = base_counter.wrapping_add(block_idx).to_be_bytes();
@@ -1059,6 +1212,113 @@ fn aes_ctr_xor_span(
         pos += take;
         block_idx = block_idx.wrapping_add(1);
         byte_in_block = 0;
+    }
+}
+
+/// ISO/IEC 23001-7 `cens` pattern AES-128-CTR decryption on a window slice overlapping
+/// an encrypted range `[range_start, range_start + range_len)`. Returns the number of
+/// encrypted 16-byte blocks in the ENTIRE range so the caller can advance `ctr_block_base`.
+fn aes_cens_xor_window(
+    cipher: &Aes128,
+    iv: &[u8; 16],
+    ctr_block_base: u64,
+    crypt_blocks: u8,
+    skip_blocks: u8,
+    range_start: u64,
+    range_len: u64,
+    win_start: u64,
+    window: &mut [u8],
+) -> u64 {
+    let win_end = win_start.saturating_add(window.len() as u64);
+    let range_end = range_start.saturating_add(range_len);
+    let full_blocks = range_len / 16;
+    let c = crypt_blocks as u64;
+    let s = skip_blocks as u64;
+    if c == 0 || s == 0 {
+        let ov_start = range_start.max(win_start);
+        let ov_end = range_end.min(win_end);
+        if ov_start < ov_end {
+            let dst = (ov_start - win_start) as usize;
+            let len = (ov_end - ov_start) as usize;
+            let enc_byte = ctr_block_base
+                .saturating_mul(16)
+                .saturating_add(ov_start - range_start);
+            aes_ctr_xor_span(cipher, iv, enc_byte, &mut window[dst..dst + len]);
+        }
+        return range_len.div_ceil(16);
+    }
+
+    let cycle = c + s;
+    let total_enc_blocks = (full_blocks / cycle) * c + (full_blocks % cycle).min(c);
+    let enc_limit = range_start.saturating_add(full_blocks * 16);
+    let ov_start = range_start.max(win_start);
+    let ov_end = enc_limit.min(win_end);
+    if ov_start >= ov_end {
+        return total_enc_blocks;
+    }
+
+    let first_blk = (ov_start - range_start) / 16;
+    let last_blk = (ov_end - 1 - range_start) / 16;
+    let base_counter = u64::from_be_bytes([
+        iv[8], iv[9], iv[10], iv[11], iv[12], iv[13], iv[14], iv[15],
+    ]);
+    let mut block = GenericArray::<u8, U16>::default();
+    for blk in first_blk..=last_blk {
+        let pos_in_cycle = blk % cycle;
+        if pos_in_cycle >= c {
+            continue;
+        }
+        let ctr_idx = ctr_block_base + (blk / cycle) * c + pos_in_cycle;
+        let counter = base_counter.wrapping_add(ctr_idx).to_be_bytes();
+        block[..8].copy_from_slice(&iv[..8]);
+        block[8..16].copy_from_slice(&counter);
+        cipher.encrypt_block(&mut block);
+
+        let b_start = range_start + blk * 16;
+        let b_end = b_start + 16;
+        let s0 = b_start.max(ov_start);
+        let s1 = b_end.min(ov_end);
+        let in_blk = (s0 - b_start) as usize;
+        let dst = (s0 - win_start) as usize;
+        let len = (s1 - s0) as usize;
+        for i in 0..len {
+            window[dst + i] ^= block[in_blk + i];
+        }
+    }
+    total_enc_blocks
+}
+
+/// ISO/IEC 23001-7 `cbc1` / `cbcs` in-place decryption over a complete encrypted range
+/// slice (partial trailing `< 16` bytes are left clear per spec). Updates `chain_iv`
+/// when `chain_across_blocks` is true (`cbc1` carries across subsamples; `cbcs` resets).
+fn aes_cbc_decrypt_range_in_place(
+    cipher: &Aes128,
+    chain_iv: &mut [u8; 16],
+    crypt_blocks: u8,
+    skip_blocks: u8,
+    data: &mut [u8],
+) {
+    let full_blocks = data.len() / 16;
+    if full_blocks == 0 {
+        return;
+    }
+    let use_pattern = crypt_blocks > 0 && skip_blocks > 0;
+    let c = crypt_blocks as usize;
+    let cycle = (crypt_blocks as usize) + (skip_blocks as usize);
+    let mut block = GenericArray::<u8, U16>::default();
+    for blk in 0..full_blocks {
+        if use_pattern && (blk % cycle) >= c {
+            continue;
+        }
+        let off = blk * 16;
+        let mut next_iv = [0u8; 16];
+        next_iv.copy_from_slice(&data[off..off + 16]);
+        block.copy_from_slice(&next_iv);
+        cipher.decrypt_block(&mut block);
+        for i in 0..16 {
+            data[off + i] = block[i] ^ chain_iv[i];
+        }
+        *chain_iv = next_iv;
     }
 }
 
@@ -1094,8 +1354,9 @@ fn apply_patches_to_window(patches: &[HeaderPatch], win_start: u64, window: &mut
 impl Mp4CencIndex {
     pub(crate) fn passthrough() -> Self {
         Self {
-            key: [0u8; 16],
             passthrough: true,
+            has_cbc: false,
+            tracks: Vec::new(),
             patches: Vec::new(),
             samples: Vec::new(),
             subsamples: Vec::new(),
@@ -1106,14 +1367,49 @@ impl Mp4CencIndex {
         self.passthrough
     }
 
+    pub(crate) fn has_cbc(&self) -> bool {
+        self.has_cbc
+    }
+
+    /// For `cbc1`/`cbcs` streams, expand a requested inclusive byte range `[start, end]`
+    /// to cover the full boundaries of any overlapping CBC sample so CBC block chains
+    /// always have their preceding ciphertext block available.
+    pub(crate) fn expand_cbc_window(&self, start: u64, end_inclusive: u64) -> (u64, u64) {
+        if !self.has_cbc || self.samples.is_empty() {
+            return (start, end_inclusive);
+        }
+        let req_end_excl = end_inclusive.saturating_add(1);
+        let first_idx = self
+            .samples
+            .partition_point(|s| s.offset.saturating_add(s.len as u64) <= start);
+        let mut aligned_start = start;
+        let mut aligned_end_excl = req_end_excl;
+        for sample in &self.samples[first_idx..] {
+            if sample.offset >= req_end_excl {
+                break;
+            }
+            let Some(meta) = self.tracks.get(sample.track_idx as usize) else {
+                continue;
+            };
+            if meta.scheme.is_cbc() {
+                aligned_start = aligned_start.min(sample.offset);
+                aligned_end_excl = aligned_end_excl.max(sample.offset.saturating_add(sample.len as u64));
+            }
+        }
+        (aligned_start, aligned_end_excl.saturating_sub(1))
+    }
+
     fn estimated_bytes(&self) -> usize {
         self.samples.len() * std::mem::size_of::<EncryptedSample>()
             + self.subsamples.len() * std::mem::size_of::<SubsampleRange>()
             + self.patches.len() * std::mem::size_of::<HeaderPatch>()
+            + self.tracks.len() * std::mem::size_of::<TrackCencMeta>()
             + 256
     }
 
     /// Decrypt an arbitrary byte window `[win_start, win_start + window.len())` in-place.
+    /// For `cbc1`/`cbcs` tracks, callers should align `win_start..win_end` to full sample
+    /// boundaries via [`Self::expand_cbc_window`] so CBC chains remain intact.
     pub(crate) fn decrypt_window(&self, win_start: u64, window: &mut [u8]) {
         if self.passthrough || window.is_empty() {
             return;
@@ -1121,9 +1417,12 @@ impl Mp4CencIndex {
         let win_end = win_start.saturating_add(window.len() as u64);
         apply_patches_to_window(&self.patches, win_start, window);
 
-        let Ok(cipher) = Aes128::new_from_slice(&self.key) else {
-            return;
-        };
+        let ciphers: Vec<Option<Aes128>> = self
+            .tracks
+            .iter()
+            .map(|t| Aes128::new_from_slice(&t.key).ok())
+            .collect();
+
         let first_idx = self
             .samples
             .partition_point(|s| s.offset.saturating_add(s.len as u64) <= win_start);
@@ -1131,48 +1430,163 @@ impl Mp4CencIndex {
             if sample.offset >= win_end {
                 break;
             }
+            let Some(meta) = self.tracks.get(sample.track_idx as usize) else {
+                continue;
+            };
+            let Some(cipher) = ciphers
+                .get(sample.track_idx as usize)
+                .and_then(|c| c.as_ref())
+            else {
+                continue;
+            };
             let sample_end = sample.offset.saturating_add(sample.len as u64);
-            if sample.sub_count == 0 {
-                let ov_start = sample.offset.max(win_start);
-                let ov_end = sample_end.min(win_end);
-                if ov_start < ov_end {
-                    let enc_pos = ov_start - sample.offset;
-                    let dst_start = (ov_start - win_start) as usize;
-                    let len = (ov_end - ov_start) as usize;
-                    aes_ctr_xor_span(
-                        &cipher,
-                        &sample.iv,
-                        enc_pos,
-                        &mut window[dst_start..dst_start + len],
-                    );
-                }
-            } else {
-                let s0 = sample.sub_start as usize;
-                let s1 = s0.saturating_add(sample.sub_count as usize).min(self.subsamples.len());
-                let mut cursor = sample.offset;
-                let mut enc_pos = 0u64;
-                for sub in &self.subsamples[s0..s1] {
-                    cursor = cursor.saturating_add(sub.clear_bytes as u64);
-                    let enc_span_end = cursor.saturating_add(sub.enc_bytes as u64).min(sample_end);
-                    if sub.enc_bytes > 0 && cursor < enc_span_end {
-                        let ov_start = cursor.max(win_start);
-                        let ov_end = enc_span_end.min(win_end);
+
+            match meta.scheme {
+                CencScheme::Cenc => {
+                    if sample.sub_count == 0 {
+                        let ov_start = sample.offset.max(win_start);
+                        let ov_end = sample_end.min(win_end);
                         if ov_start < ov_end {
-                            let rel_enc = enc_pos.saturating_add(ov_start - cursor);
+                            let enc_pos = ov_start - sample.offset;
                             let dst_start = (ov_start - win_start) as usize;
                             let len = (ov_end - ov_start) as usize;
                             aes_ctr_xor_span(
-                                &cipher,
+                                cipher,
                                 &sample.iv,
-                                rel_enc,
+                                enc_pos,
                                 &mut window[dst_start..dst_start + len],
                             );
                         }
-                        enc_pos = enc_pos.saturating_add(enc_span_end - cursor);
+                    } else {
+                        let s0 = sample.sub_start as usize;
+                        let s1 = s0
+                            .saturating_add(sample.sub_count as usize)
+                            .min(self.subsamples.len());
+                        let mut cursor = sample.offset;
+                        let mut enc_pos = 0u64;
+                        for sub in &self.subsamples[s0..s1] {
+                            cursor = cursor.saturating_add(sub.clear_bytes as u64);
+                            let enc_span_end =
+                                cursor.saturating_add(sub.enc_bytes as u64).min(sample_end);
+                            if sub.enc_bytes > 0 && cursor < enc_span_end {
+                                let ov_start = cursor.max(win_start);
+                                let ov_end = enc_span_end.min(win_end);
+                                if ov_start < ov_end {
+                                    let rel_enc = enc_pos.saturating_add(ov_start - cursor);
+                                    let dst_start = (ov_start - win_start) as usize;
+                                    let len = (ov_end - ov_start) as usize;
+                                    aes_ctr_xor_span(
+                                        cipher,
+                                        &sample.iv,
+                                        rel_enc,
+                                        &mut window[dst_start..dst_start + len],
+                                    );
+                                }
+                                enc_pos = enc_pos.saturating_add(enc_span_end - cursor);
+                            }
+                            cursor = enc_span_end;
+                            if cursor >= sample_end {
+                                break;
+                            }
+                        }
                     }
-                    cursor = enc_span_end;
-                    if cursor >= sample_end {
-                        break;
+                }
+                CencScheme::Cens => {
+                    if sample.sub_count == 0 {
+                        aes_cens_xor_window(
+                            cipher,
+                            &sample.iv,
+                            0,
+                            meta.crypt_blocks,
+                            meta.skip_blocks,
+                            sample.offset,
+                            sample.len as u64,
+                            win_start,
+                            window,
+                        );
+                    } else {
+                        let s0 = sample.sub_start as usize;
+                        let s1 = s0
+                            .saturating_add(sample.sub_count as usize)
+                            .min(self.subsamples.len());
+                        let mut cursor = sample.offset;
+                        let mut ctr_blocks = 0u64;
+                        for sub in &self.subsamples[s0..s1] {
+                            cursor = cursor.saturating_add(sub.clear_bytes as u64);
+                            let enc_span_end =
+                                cursor.saturating_add(sub.enc_bytes as u64).min(sample_end);
+                            if sub.enc_bytes > 0 && cursor < enc_span_end {
+                                let used = aes_cens_xor_window(
+                                    cipher,
+                                    &sample.iv,
+                                    ctr_blocks,
+                                    meta.crypt_blocks,
+                                    meta.skip_blocks,
+                                    cursor,
+                                    enc_span_end - cursor,
+                                    win_start,
+                                    window,
+                                );
+                                ctr_blocks = ctr_blocks.saturating_add(used);
+                            }
+                            cursor = enc_span_end;
+                            if cursor >= sample_end {
+                                break;
+                            }
+                        }
+                    }
+                }
+                CencScheme::Cbc1 | CencScheme::Cbcs => {
+                    if sample.offset < win_start || sample_end > win_end {
+                        continue;
+                    }
+                    let is_cbcs = meta.scheme == CencScheme::Cbcs;
+                    let (cb, sb) = if is_cbcs {
+                        (meta.crypt_blocks, meta.skip_blocks)
+                    } else {
+                        (0, 0)
+                    };
+                    if sample.sub_count == 0 {
+                        let dst_start = (sample.offset - win_start) as usize;
+                        let dst_end = (sample_end - win_start) as usize;
+                        let mut iv = sample.iv;
+                        aes_cbc_decrypt_range_in_place(
+                            cipher,
+                            &mut iv,
+                            cb,
+                            sb,
+                            &mut window[dst_start..dst_end],
+                        );
+                    } else {
+                        let s0 = sample.sub_start as usize;
+                        let s1 = s0
+                            .saturating_add(sample.sub_count as usize)
+                            .min(self.subsamples.len());
+                        let mut cursor = sample.offset;
+                        let mut iv = sample.iv;
+                        for sub in &self.subsamples[s0..s1] {
+                            cursor = cursor.saturating_add(sub.clear_bytes as u64);
+                            let enc_span_end =
+                                cursor.saturating_add(sub.enc_bytes as u64).min(sample_end);
+                            if sub.enc_bytes > 0 && cursor < enc_span_end {
+                                if is_cbcs {
+                                    iv = sample.iv;
+                                }
+                                let dst_start = (cursor - win_start) as usize;
+                                let dst_end = (enc_span_end - win_start) as usize;
+                                aes_cbc_decrypt_range_in_place(
+                                    cipher,
+                                    &mut iv,
+                                    cb,
+                                    sb,
+                                    &mut window[dst_start..dst_end],
+                                );
+                            }
+                            cursor = enc_span_end;
+                            if cursor >= sample_end {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1182,18 +1596,27 @@ impl Mp4CencIndex {
 
 fn decrypt_fragmented_in_place(
     bytes: &mut [u8],
-    key: [u8; 16],
     moov_patches: &[HeaderPatch],
-    tracks: &[FragTrackInfo],
+    frag_tracks: &[FragTrackInfo],
 ) -> Result<bool, String> {
     let mut all_patches: Vec<HeaderPatch> = moov_patches.to_vec();
+    let mut tracks: Vec<TrackCencMeta> = Vec::with_capacity(frag_tracks.len());
+    let mut has_cbc = false;
+    for ft in frag_tracks {
+        if ft.meta.scheme.is_cbc() {
+            has_cbc = true;
+        }
+        tracks.push(ft.meta);
+    }
     let mut samples: Vec<EncryptedSample> = Vec::new();
     let mut subsamples: Vec<SubsampleRange> = Vec::new();
+    let mut saw_moof = false;
 
     for top in iter_boxes(bytes, 0, bytes.len()) {
         if &top.kind != b"moof" {
             continue;
         }
+        saw_moof = true;
         let moof_offset = top.start as u64;
         for traf in iter_boxes(bytes, top.payload_start, top.end) {
             if &traf.kind != b"traf" {
@@ -1227,7 +1650,11 @@ fn decrypt_fragmented_in_place(
             }
             let tf_flags = read_u24_be(bytes, tfhd.payload_start + 1).unwrap_or(0);
             let track_id = read_u32_be(bytes, tfhd.payload_start + 4).unwrap_or(0);
-            let Some(tinfo) = tracks.iter().find(|t| t.track_id == track_id) else {
+            let Some((track_idx, tinfo)) = frag_tracks
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.track_id == track_id)
+            else {
                 continue;
             };
             let mut tfoff = tfhd.payload_start + 8;
@@ -1252,32 +1679,48 @@ fn decrypt_fragmented_in_place(
 
             let senc_entries = if let Some(sb) = senc_box {
                 push_free_box_patch(&mut all_patches, sb.start as u64, sb);
-                parse_senc_payload(
+                Some(parse_senc_payload(
                     bytes,
                     sb.payload_start,
                     sb.end,
                     tinfo.iv_size,
                     tinfo.constant_iv,
                     &mut subsamples,
-                )?
+                )?)
             } else if let Some(pb) = piff_senc_box {
                 push_free_box_patch(&mut all_patches, pb.start as u64, pb);
-                parse_senc_payload(
+                Some(parse_senc_payload(
                     bytes,
                     pb.payload_start + 16,
                     pb.end,
                     tinfo.iv_size,
                     tinfo.constant_iv,
                     &mut subsamples,
+                )?)
+            } else if let (Some(zb), Some(ob)) = (saiz_box, saio_box) {
+                parse_saiz_saio_aux(
+                    bytes,
+                    0,
+                    zb,
+                    ob,
+                    tinfo.iv_size,
+                    tinfo.constant_iv,
+                    &mut subsamples,
                 )?
             } else {
-                continue;
+                None
             };
             if let Some(zb) = saiz_box {
                 push_free_box_patch(&mut all_patches, zb.start as u64, zb);
             }
             if let Some(ob) = saio_box {
                 push_free_box_patch(&mut all_patches, ob.start as u64, ob);
+            }
+            let allow_constant_iv = senc_entries.is_none()
+                && tinfo.iv_size == 0
+                && tinfo.meta.scheme == CencScheme::Cbcs;
+            if senc_entries.is_none() && !allow_constant_iv {
+                continue;
             }
 
             let mut senc_idx = 0usize;
@@ -1318,14 +1761,26 @@ fn decrypt_fragmented_in_place(
                     if has_cto {
                         toff += 4;
                     }
-                    if senc_idx < senc_entries.ivs.len() {
-                        let (sub_start, sub_count) = senc_entries.sub_ranges[senc_idx];
+                    if let Some(ref entries) = senc_entries {
+                        if senc_idx < entries.ivs.len() {
+                            let (sub_start, sub_count) = entries.sub_ranges[senc_idx];
+                            samples.push(EncryptedSample {
+                                offset: running_offset,
+                                len: sz,
+                                iv: entries.ivs[senc_idx],
+                                sub_start,
+                                sub_count,
+                                track_idx: track_idx as u8,
+                            });
+                        }
+                    } else if allow_constant_iv {
                         samples.push(EncryptedSample {
                             offset: running_offset,
                             len: sz,
-                            iv: senc_entries.ivs[senc_idx],
-                            sub_start,
-                            sub_count,
+                            iv: tinfo.constant_iv,
+                            sub_start: 0,
+                            sub_count: 0,
+                            track_idx: track_idx as u8,
                         });
                     }
                     senc_idx += 1;
@@ -1335,10 +1790,14 @@ fn decrypt_fragmented_in_place(
         }
     }
 
+    if !saw_moof && all_patches.is_empty() {
+        return Ok(false);
+    }
     samples.sort_unstable_by_key(|s| s.offset);
     let index = Mp4CencIndex {
-        key,
         passthrough: false,
+        has_cbc,
+        tracks,
         patches: all_patches,
         samples,
         subsamples,
@@ -1353,8 +1812,7 @@ fn decrypt_fragmented_in_place(
 pub(crate) fn parse_moov_in_region(
     region: &[u8],
     region_file_offset: u64,
-    key: [u8; 16],
-    expected_kid: Option<[u8; 16]>,
+    keyset: &Mp4CencKeySet,
 ) -> Result<ParsedMoov, String> {
     let moov = iter_boxes(region, 0, region.len())
         .into_iter()
@@ -1368,71 +1826,86 @@ pub(crate) fn parse_moov_in_region(
     parse_moov(
         &region[moov.start..moov.end],
         region_file_offset + moov.start as u64,
-        key,
-        expected_kid,
+        keyset,
     )
 }
 
 pub(crate) async fn parse_moov_in_region_async(
     region: Vec<u8>,
     region_file_offset: u64,
-    key: [u8; 16],
-    expected_kid: Option<[u8; 16]>,
+    keyset: Arc<Mp4CencKeySet>,
 ) -> Result<ParsedMoov, String> {
     if region.len() <= INLINE_DECRYPT_MAX_BYTES {
-        return parse_moov_in_region(&region, region_file_offset, key, expected_kid);
+        return parse_moov_in_region(&region, region_file_offset, &keyset);
     }
     tokio::task::spawn_blocking(move || {
-        parse_moov_in_region(&region, region_file_offset, key, expected_kid)
+        parse_moov_in_region(&region, region_file_offset, &keyset)
     })
     .await
     .map_err(|_| "MP4 CENC parse worker cancelled".to_string())?
 }
 
-/// Decrypt a complete MP4 buffer in-place. Returns `Ok(true)` if CENC tracks were decrypted,
-/// `Ok(false)` if the buffer was not an encrypted MP4 (left untouched).
-pub(crate) fn decrypt_mp4_in_place(
+/// Decrypt a complete MP4 / fMP4 / `#EXT-X-MAP` init segment / `.m4s` media segment buffer
+/// in-place. When `stream_id > 0`, fragmented `moov` track metadata from an init segment
+/// is cached under `stream_id` so subsequent `.m4s` `moof` segments decrypt seamlessly.
+pub(crate) fn decrypt_mp4_for_stream_in_place(
+    stream_id: u64,
     bytes: &mut [u8],
-    key: [u8; 16],
-    expected_kid: Option<[u8; 16]>,
+    keyset: &Mp4CencKeySet,
 ) -> Result<bool, String> {
     if bytes.len() < 16 {
         return Ok(false);
     }
-    let moov = iter_boxes(bytes, 0, bytes.len())
-        .into_iter()
-        .find(|b| &b.kind == b"moov");
-    let Some(moov) = moov else {
-        return Ok(false);
-    };
-    if moov.end - moov.start > MAX_CENC_MOOV_BYTES {
-        return Err("MP4 moov box exceeds safety size limit".into());
-    }
-    let parsed = parse_moov(&bytes[moov.start..moov.end], moov.start as u64, key, expected_kid)?;
-    match parsed {
-        ParsedMoov::Indexed(index) => {
-            if index.is_passthrough() {
-                return Ok(false);
+    let boxes = iter_boxes(bytes, 0, bytes.len());
+    if let Some(moov) = boxes.iter().find(|b| &b.kind == b"moov").copied() {
+        if moov.end - moov.start > MAX_CENC_MOOV_BYTES {
+            return Err("MP4 moov box exceeds safety size limit".into());
+        }
+        let parsed = parse_moov(&bytes[moov.start..moov.end], moov.start as u64, keyset)?;
+        return match parsed {
+            ParsedMoov::Indexed(index) => {
+                if index.is_passthrough() {
+                    return Ok(false);
+                }
+                index.decrypt_window(0, bytes);
+                Ok(true)
             }
-            index.decrypt_window(0, bytes);
-            Ok(true)
-        }
-        ParsedMoov::Fragmented { patches, tracks } => {
-            decrypt_fragmented_in_place(bytes, key, &patches, &tracks)
+            ParsedMoov::Fragmented { patches, tracks } => {
+                let has_moof = boxes.iter().any(|b| &b.kind == b"moof");
+                if stream_id > 0 && !tracks.is_empty() {
+                    store_cached_frag_tracks(stream_id, tracks.clone());
+                }
+                if has_moof {
+                    decrypt_fragmented_in_place(bytes, &patches, &tracks)
+                } else {
+                    // Standalone `#EXT-X-MAP` init segment: apply header patches only.
+                    apply_patches_to_window(&patches, 0, bytes);
+                    Ok(!patches.is_empty())
+                }
+            }
+        };
+    }
+
+    // Media-only `.m4s` segment (`styp`/`sidx`/`moof` without `moov`): reuse cached init track metadata.
+    if boxes.iter().any(|b| &b.kind == b"moof") {
+        if let Some(tracks) = get_cached_frag_tracks(stream_id) {
+            return decrypt_fragmented_in_place(bytes, &[], &tracks);
         }
     }
+    Ok(false)
 }
 
 pub(crate) async fn decrypt_mp4_async(
+    stream_id: u64,
     mut bytes: Vec<u8>,
-    cenc: crate::media_referer::ScopedMp4CencKey,
+    keyset: Arc<Mp4CencKeySet>,
 ) -> Result<(Vec<u8>, bool), String> {
     if bytes.len() <= INLINE_DECRYPT_MAX_BYTES {
-        let decrypted = decrypt_mp4_in_place(&mut bytes, cenc.key, cenc.kid)?;
+        let decrypted = decrypt_mp4_for_stream_in_place(stream_id, &mut bytes, &keyset)?;
         return Ok((bytes, decrypted));
     }
     tokio::task::spawn_blocking(move || {
-        let decrypted = decrypt_mp4_in_place(&mut bytes, cenc.key, cenc.kid)?;
+        let decrypted = decrypt_mp4_for_stream_in_place(stream_id, &mut bytes, &keyset)?;
         Ok::<(Vec<u8>, bool), String>((bytes, decrypted))
     })
     .await
