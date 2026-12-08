@@ -691,6 +691,16 @@ pub(crate) fn media_error_code(err: &str) -> &'static str {
             _ => {}
         }
     }
+    if err.contains("MP4 CENC")
+        || err.contains("MP4 encryption")
+        || err.contains("MP4 senc")
+        || err.contains("MP4 saio")
+        || err.contains("MP4 saiz")
+        || err.contains("MP4 moov")
+        || err.contains("CENC MP4")
+    {
+        return "MEDIA_DECRYPT";
+    }
     if err.contains("PNG playlist")
         || err.contains("PNG segment unwrap")
         || err.contains("segment unwrap")
@@ -1172,8 +1182,9 @@ fn range_cache_scope() -> RangeCacheScope {
 
 fn range_key_prefix(scope: RangeCacheScope, url: &str) -> String {
     let unwrap_tag = crate::media_unwrap::scope_tag(scope.hls_unwrap);
+    let cenc_id = crate::media_referer::scoped_mp4_cenc_key_id(url);
     format!(
-        "{}:{}:{}:{unwrap_tag}:{url}|",
+        "{}:{}:{}:{unwrap_tag}:{cenc_id}:{url}|",
         u8::from(scope.req_scope.strict),
         scope.req_scope.generation,
         scope.generation
@@ -1928,6 +1939,204 @@ fn build_unsatisfiable_body_response(content_range: &str) -> Response<MediaBody>
     resp
 }
 
+enum CencIndexResolution {
+    Ready(Arc<crate::media_cenc::Mp4CencIndex>),
+    SkipTinyHeadProbe,
+    FallbackToSegment,
+}
+
+async fn fetch_cenc_bytes_window(
+    url: &str,
+    start: u64,
+    end_exclusive: u64,
+    public_dns: bool,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+    deadline: Instant,
+) -> Result<(Vec<u8>, Option<u64>), RangeError> {
+    let want_len = end_exclusive.saturating_sub(start);
+    if want_len == 0 || want_len > crate::media_cenc::MAX_CENC_MOOV_BYTES as u64 {
+        return Err(RangeError::Fatal(
+            "MP4 moov box exceeds safety size limit".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity((want_len as usize).min(2 * 1024 * 1024));
+    let mut cur = start;
+    let mut total: Option<u64> = None;
+    while cur < end_exclusive && out.len() < crate::media_cenc::MAX_CENC_MOOV_BYTES {
+        let chunk_end = end_exclusive
+            .min(cur.saturating_add(MAX_RANGE_CHUNK_BYTES as u64))
+            .saturating_sub(1);
+        let req = UpstreamRange {
+            header: format!("bytes={cur}-{chunk_end}"),
+            starts_at_zero: cur == 0,
+            kind: ClampedRangeKind::Bounded {
+                start: cur,
+                end: chunk_end,
+            },
+        };
+        match fetch_range_once(url, &req, 1, public_dns, hls_unwrap, deadline).await? {
+            RangeOutcome::Partial { parsed, bytes, .. } => {
+                if parsed.start != cur {
+                    return Err(RangeError::Fatal(
+                        "MP4 CENC moov range start mismatch".into(),
+                    ));
+                }
+                total = total.or(parsed.total);
+                let got = bytes.len();
+                if out.len().saturating_add(got) > crate::media_cenc::MAX_CENC_MOOV_BYTES {
+                    return Err(RangeError::Fatal(
+                        "MP4 moov box exceeds safety size limit".into(),
+                    ));
+                }
+                out.extend_from_slice(&bytes);
+                cur = parsed.end.saturating_add(1);
+                if got == 0 || total.is_some_and(|t| cur >= t) {
+                    break;
+                }
+            }
+            RangeOutcome::FullBody { bytes, .. } => {
+                let full_len = bytes.len() as u64;
+                total = Some(full_len);
+                let s = usize::try_from(start).unwrap_or(bytes.len()).min(bytes.len());
+                let e = usize::try_from(end_exclusive)
+                    .unwrap_or(bytes.len())
+                    .min(bytes.len());
+                return Ok((bytes[s..e].to_vec(), total));
+            }
+            RangeOutcome::Unsatisfiable { .. } | RangeOutcome::FallbackToSegment => {
+                return Err(RangeError::Fatal(
+                    "MP4 CENC moov range unavailable".into(),
+                ));
+            }
+        }
+    }
+    Ok((out, total))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_cenc_index(
+    url: &str,
+    scope: RangeCacheScope,
+    cenc: crate::media_referer::ScopedMp4CencKey,
+    parsed: ParsedContentRange,
+    current_bytes: &[u8],
+    public_dns: bool,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+    deadline: Instant,
+) -> Result<CencIndexResolution, RangeError> {
+    if parsed.start == 0 && parsed.end < 8 {
+        return Ok(CencIndexResolution::SkipTinyHeadProbe);
+    }
+    let cache_key = format!(
+        "{}:{}:{}:{}:{url}",
+        u8::from(scope.req_scope.strict),
+        scope.req_scope.generation,
+        scope.generation,
+        cenc.id
+    );
+    if let Some(hit) = crate::media_cenc::get_cached_index(&cache_key) {
+        return Ok(CencIndexResolution::Ready(hit));
+    }
+
+    let mut fetched_head: Option<Vec<u8>> = None;
+    let (head_slice, total_size): (&[u8], Option<u64>) =
+        if parsed.start == 0 && current_bytes.len() >= 12 {
+            (current_bytes, parsed.total)
+        } else {
+            let head_end = parsed
+                .total
+                .map_or(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64, |t| {
+                    t.min(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64)
+                });
+            let (buf, head_total) =
+                fetch_cenc_bytes_window(url, 0, head_end, public_dns, hls_unwrap, deadline)
+                    .await?;
+            let slot = fetched_head.insert(buf);
+            (slot.as_slice(), head_total.or(parsed.total))
+        };
+
+    let layout = crate::media_cenc::inspect_top_level_boxes(head_slice, total_size);
+    let parsed_moov = match layout {
+        crate::media_cenc::TopLevelLayout::MoovComplete {
+            moov_start,
+            moov_end,
+        } => {
+            let s = moov_start as usize;
+            let e = moov_end as usize;
+            crate::media_cenc::parse_moov_in_region_async(
+                head_slice[s..e].to_vec(),
+                moov_start,
+                cenc.key,
+                cenc.kid,
+            )
+            .await
+            .map_err(RangeError::Fatal)?
+        }
+        crate::media_cenc::TopLevelLayout::NeedMoovRange { start, end } => {
+            let target_end = match end {
+                Some(e) => e,
+                None => start.saturating_add(crate::media_cenc::MAX_CENC_MOOV_BYTES as u64),
+            };
+            if target_end <= start
+                || target_end - start > crate::media_cenc::MAX_CENC_MOOV_BYTES as u64
+            {
+                return Err(RangeError::Fatal(
+                    "MP4 moov box exceeds safety size limit".into(),
+                ));
+            }
+            let region = if parsed.start <= start && parsed.end.saturating_add(1) >= target_end {
+                let s = (start - parsed.start) as usize;
+                let e = (target_end - parsed.start) as usize;
+                current_bytes[s..e].to_vec()
+            } else {
+                let (buf, _) = fetch_cenc_bytes_window(
+                    url,
+                    start,
+                    target_end,
+                    public_dns,
+                    hls_unwrap,
+                    deadline,
+                )
+                .await?;
+                buf
+            };
+            crate::media_cenc::parse_moov_in_region_async(region, start, cenc.key, cenc.kid)
+                .await
+                .map_err(RangeError::Fatal)?
+        }
+        crate::media_cenc::TopLevelLayout::Fragmented => {
+            return Ok(CencIndexResolution::FallbackToSegment);
+        }
+        crate::media_cenc::TopLevelLayout::NotMp4 => {
+            let idx = Arc::new(crate::media_cenc::Mp4CencIndex::passthrough());
+            let definite =
+                head_slice.len() >= 64 || total_size.is_some_and(|t| head_slice.len() as u64 >= t);
+            if definite
+                && range_cache_scope() == scope
+                && crate::media_referer::scoped_mp4_cenc_key_id(url) == cenc.id
+            {
+                crate::media_cenc::store_cached_index(cache_key, Arc::clone(&idx));
+            }
+            return Ok(CencIndexResolution::Ready(idx));
+        }
+    };
+
+    match parsed_moov {
+        crate::media_cenc::ParsedMoov::Fragmented { .. } => {
+            Ok(CencIndexResolution::FallbackToSegment)
+        }
+        crate::media_cenc::ParsedMoov::Indexed(index) => {
+            let arc = Arc::new(index);
+            if range_cache_scope() == scope
+                && crate::media_referer::scoped_mp4_cenc_key_id(url) == cenc.id
+            {
+                crate::media_cenc::store_cached_index(cache_key, Arc::clone(&arc));
+            }
+            Ok(CencIndexResolution::Ready(arc))
+        }
+    }
+}
+
 async fn fetch_range_with_retries(
     url: &str,
     req_range: &UpstreamRange,
@@ -1949,6 +2158,7 @@ async fn fetch_range_with_retries(
         };
     }
 
+    let cenc = crate::media_referer::lookup_stream_mp4_cenc_key(url);
     let parsed_url = url::Url::parse(url).ok();
     let host = parsed_url
         .as_ref()
@@ -1979,19 +2189,72 @@ async fn fetch_range_with_retries(
                     RangeOutcome::Partial {
                         ctype,
                         parsed,
-                        bytes,
+                        mut bytes,
                     } => {
-                        let mime = infer_mime(url, ctype.as_deref());
+                        let mut mime = infer_mime(url, ctype.as_deref());
+                        if let Some(cenc) = cenc {
+                            match ensure_cenc_index(
+                                url,
+                                scope,
+                                cenc,
+                                parsed,
+                                &bytes,
+                                using_public_dns,
+                                hls_unwrap,
+                                deadline,
+                            )
+                            .await
+                            {
+                                Ok(CencIndexResolution::Ready(index)) => {
+                                    let decrypted = !index.is_passthrough();
+                                    match crate::media_cenc::decrypt_window_async(
+                                        index,
+                                        parsed.start,
+                                        bytes,
+                                    )
+                                    .await
+                                    {
+                                        Ok(dec) => {
+                                            bytes = dec;
+                                            if decrypted && mime == "application/octet-stream" {
+                                                mime = "video/mp4".into();
+                                            }
+                                        }
+                                        Err(message) => {
+                                            return RangeFlightOutcome::Error {
+                                                status: 502,
+                                                message,
+                                            };
+                                        }
+                                    }
+                                }
+                                Ok(CencIndexResolution::SkipTinyHeadProbe) => {}
+                                Ok(CencIndexResolution::FallbackToSegment) => {
+                                    return RangeFlightOutcome::FallbackToSegment;
+                                }
+                                Err(err) => {
+                                    let message = err.text().to_string();
+                                    return RangeFlightOutcome::Error {
+                                        status: proxy_err_status(&message),
+                                        message,
+                                    };
+                                }
+                            }
+                        }
                         let len = bytes.len();
                         let arc = Arc::new(bytes);
-                        store_cached_range(
-                            scope,
-                            url,
-                            &req_range.header,
-                            &mime,
-                            parsed,
-                            Arc::clone(&arc),
-                        );
+                        if cenc.map_or(0, |k| k.id)
+                            == crate::media_referer::scoped_mp4_cenc_key_id(url)
+                        {
+                            store_cached_range(
+                                scope,
+                                url,
+                                &req_range.header,
+                                &mime,
+                                parsed,
+                                Arc::clone(&arc),
+                            );
+                        }
                         RangeFlightOutcome::Partial {
                             mime,
                             parsed,
@@ -2003,11 +2266,30 @@ async fn fetch_range_with_retries(
                     RangeOutcome::Unsatisfiable { content_range } => {
                         RangeFlightOutcome::Unsatisfiable { content_range }
                     }
-                    RangeOutcome::FullBody { ctype, bytes } => {
-                        let mime = infer_mime(url, ctype.as_deref());
+                    RangeOutcome::FullBody { ctype, mut bytes } => {
+                        let mut mime = infer_mime(url, ctype.as_deref());
+                        if let Some(cenc) = cenc {
+                            match crate::media_cenc::decrypt_mp4_async(bytes, cenc).await {
+                                Ok((dec, decrypted)) => {
+                                    bytes = dec;
+                                    if decrypted && mime == "application/octet-stream" {
+                                        mime = "video/mp4".into();
+                                    }
+                                }
+                                Err(message) => {
+                                    return RangeFlightOutcome::Error {
+                                        status: 502,
+                                        message,
+                                    };
+                                }
+                            }
+                        }
                         let len = bytes.len() as u64;
                         let arc = Arc::new(bytes);
-                        if len > 0 {
+                        if len > 0
+                            && cenc.map_or(0, |k| k.id)
+                                == crate::media_referer::scoped_mp4_cenc_key_id(url)
+                        {
                             store_cached_range(
                                 scope,
                                 url,
@@ -2786,6 +3068,7 @@ pub(crate) async fn open_stream_segment(
     if looks_like_playlist_url(&target)
         || crate::media_prefetch::is_tracked_segment(&target)
         || unwrap_active
+        || (!head && crate::media_referer::has_stream_mp4_cenc_key(&target))
     {
         return StreamDecision::FallbackToBuffered;
     }

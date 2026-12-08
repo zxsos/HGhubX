@@ -631,6 +631,15 @@ export type SourcePlaybackHlsKey =
       /** 可选；仅覆写匹配该 URI 的 `#EXT-X-KEY` 条目；省略时覆写本流所有非 NONE `#EXT-X-KEY`（或无 KEY 标签时自动注入）。 */
       uri?: string;
     };
+export type SourcePlaybackMp4CencKey =
+  | string
+  | {
+      /** 16 字节 ISO BMFF CENC (`cenc` AES-128-CTR) 密钥（默认支持 Base64/Base64URL、32 位 Hex 或 16 字节 ASCII）。 */
+      key: string;
+      encoding?: ImageDecryptKeyEncoding;
+      /** 可选 16 字节 Key ID（32 位 Hex、标准 UUID 或 Base64）；指定时仅解密匹配该 KID 的轨道。 */
+      kid?: string;
+    };
 export interface SourcePlayback {
   id: SourceId | string;
   ep?: number | string;
@@ -648,6 +657,8 @@ export interface SourcePlayback {
   playlistBaseUrl?: string;
   /** 可选；单流作用域的 16 字节 AES-128 `#EXT-X-KEY` 密钥字节（仅驻留内存并经现有 `/seg` 路由按随机令牌分发，切源/清缓存即清空，绝不落盘或写入日志）。 */
   hlsKey?: SourcePlaybackHlsKey;
+  /** 可选；单流作用域的 16 字节 MP4 CENC（`cenc` AES-128-CTR）密钥。由宿主在 `/seg` 代理层原位透明解密并支持按字节范围拖动（仅驻留内存、切源/清缓存即清空、绝不落盘或写入日志）。 */
+  mp4CencKey?: SourcePlaybackMp4CencKey;
   /** 可选流媒体请求头白名单（仅允许 Referer、User-Agent 与 Origin，其余头会被宿主静默丢弃）。 */
   headers?: SourcePlaybackHeaders;
 }

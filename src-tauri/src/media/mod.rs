@@ -39,6 +39,7 @@ pub const LOCAL_ORIGIN: &str = "hg://localhost";
 pub fn clear_caches() {
     crate::media_prefetch::clear();
     crate::media_referer::clear();
+    crate::media_cenc::clear_cache();
     image::clear_cache();
     hls::clear_cache();
     segment::clear_cache();

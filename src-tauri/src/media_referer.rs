@@ -46,6 +46,7 @@ const MAX_INLINE_PLAYLIST_BYTES: usize = 1024 * 1024;
 const MAX_INLINE_PLAYLIST_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INLINE_KEYS: usize = 32;
 const MAX_STREAM_INLINE_KEYS: usize = 64;
+const MAX_STREAM_CENC_KEYS: usize = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamHeaders {
@@ -152,6 +153,24 @@ pub(crate) struct ScopedInlineKey {
     pub match_uri: Option<String>,
 }
 
+#[derive(Clone)]
+struct StreamCencKeyEntry {
+    id: u64,
+    key: [u8; 16],
+    kid: Option<[u8; 16]>,
+    source_id: Option<String>,
+    req_scope: crate::net::RequestScope,
+    expires_at: Instant,
+    last_used: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScopedMp4CencKey {
+    pub id: u64,
+    pub key: [u8; 16],
+    pub kid: Option<[u8; 16]>,
+}
+
 static NO_REFERER_HOSTS: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static NO_REFERER_HOSTS_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -169,6 +188,10 @@ static STREAM_INLINE_KEYS: Lazy<Mutex<HashMap<String, (String, Instant)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static STREAM_INLINE_KEYS_LEN: AtomicUsize = AtomicUsize::new(0);
 static NEXT_INLINE_KEY_ID: AtomicU64 = AtomicU64::new(1);
+static STREAM_CENC_KEYS: Lazy<Mutex<HashMap<String, StreamCencKeyEntry>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_CENC_KEYS_LEN: AtomicUsize = AtomicUsize::new(0);
+static NEXT_CENC_KEY_ID: AtomicU64 = AtomicU64::new(1);
 
 fn lock_hosts() -> MutexGuard<'static, HashMap<String, Instant>> {
     NO_REFERER_HOSTS
@@ -202,6 +225,12 @@ fn lock_inline_keys() -> MutexGuard<'static, HashMap<String, InlineKeyEntry>> {
 
 fn lock_stream_inline_keys() -> MutexGuard<'static, HashMap<String, (String, Instant)>> {
     STREAM_INLINE_KEYS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_stream_cenc_keys() -> MutexGuard<'static, HashMap<String, StreamCencKeyEntry>> {
+    STREAM_CENC_KEYS
         .lock()
         .unwrap_or_else(|err| err.into_inner())
 }
@@ -533,6 +562,50 @@ fn parse_inline_hls_key(raw: &Value) -> Option<(Vec<u8>, Option<String>, Option<
     }
 }
 
+fn parse_cenc_kid_bytes(raw: &str) -> Option<[u8; 16]> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    let hex_candidate = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let compact: String = hex_candidate.chars().filter(|&c| c != '-').collect();
+    if compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let bytes = crate::source::manifest::decode_hex_bytes(&compact).ok()?;
+        return bytes.try_into().ok();
+    }
+    let bytes = parse_hls_key_bytes(trimmed, Some("base64"))?;
+    bytes.try_into().ok()
+}
+
+fn parse_mp4_cenc_key(raw: &Value) -> Option<([u8; 16], Option<[u8; 16]>)> {
+    match raw {
+        Value::String(s) => {
+            let key: [u8; 16] = parse_hls_key_bytes(s, None)?.try_into().ok()?;
+            Some((key, None))
+        }
+        Value::Object(map) => {
+            let key_raw = map.get("key").and_then(Value::as_str)?;
+            let encoding = match map.get("encoding") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return None,
+            };
+            let key: [u8; 16] = parse_hls_key_bytes(key_raw, encoding)?.try_into().ok()?;
+            let kid = match map.get("kid") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(parse_cenc_kid_bytes(s)?),
+                Some(Value::String(_)) => None,
+                Some(_) => return None,
+            };
+            Some((key, kid))
+        }
+        _ => None,
+    }
+}
+
 fn register_inline_playlist(text: String, base_url: Option<String>) -> Option<String> {
     if text.len() > MAX_INLINE_PLAYLIST_BYTES {
         return None;
@@ -731,6 +804,90 @@ pub(crate) fn propagate_stream_inline_key(parent_url: &str, child_url: &str) {
     }
 }
 
+fn bind_stream_cenc_key(stream_url: &str, id: u64, key: [u8; 16], kid: Option<[u8; 16]>) {
+    let url_key = url_cache_key(stream_url);
+    if url_key.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let entry = StreamCencKeyEntry {
+        id,
+        key,
+        kid,
+        source_id: crate::source::active_source_id_opt(),
+        req_scope: crate::net::request_scope(),
+        expires_at: now + INLINE_MEDIA_TTL,
+        last_used: now,
+    };
+    let mut map = lock_stream_cenc_keys();
+    map.retain(|_, e| now < e.expires_at);
+    if !map.contains_key(&url_key) && map.len() >= MAX_STREAM_CENC_KEYS {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(url_key, entry);
+    STREAM_CENC_KEYS_LEN.store(map.len(), Ordering::Release);
+}
+
+fn unbind_stream_cenc_key(stream_url: &str) {
+    if STREAM_CENC_KEYS_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let url_key = url_cache_key(stream_url);
+    if !url_key.is_empty() {
+        let mut map = lock_stream_cenc_keys();
+        if map.remove(&url_key).is_some() {
+            STREAM_CENC_KEYS_LEN.store(map.len(), Ordering::Release);
+        }
+    }
+}
+
+pub(crate) fn lookup_stream_mp4_cenc_key(url: &str) -> Option<ScopedMp4CencKey> {
+    if STREAM_CENC_KEYS_LEN.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let url_key = url_cache_key(url);
+    if url_key.is_empty() {
+        return None;
+    }
+    let now = Instant::now();
+    let active_source = crate::source::active_source_id_opt();
+    let req_scope = crate::net::request_scope();
+    let mut map = lock_stream_cenc_keys();
+    let entry = map.get_mut(&url_key)?;
+    if now >= entry.expires_at || entry.source_id != active_source || entry.req_scope != req_scope {
+        return None;
+    }
+    entry.last_used = now;
+    Some(ScopedMp4CencKey {
+        id: entry.id,
+        key: entry.key,
+        kid: entry.kid,
+    })
+}
+
+pub(crate) fn has_stream_mp4_cenc_key(url: &str) -> bool {
+    lookup_stream_mp4_cenc_key(url).is_some()
+}
+
+pub(crate) fn scoped_mp4_cenc_key_id(url: &str) -> u64 {
+    lookup_stream_mp4_cenc_key(url).map_or(0, |k| k.id)
+}
+
+fn propagate_stream_cenc_key(initial_url: &str, final_url: &str) {
+    if STREAM_CENC_KEYS_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if let Some(cenc) = lookup_stream_mp4_cenc_key(initial_url) {
+        bind_stream_cenc_key(final_url, cenc.id, cenc.key, cenc.kid);
+    }
+}
+
 fn collect_play_info_urls(obj: &Map<String, Value>) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
     for key in ["video_url", "video_url_hevc"] {
@@ -758,9 +915,10 @@ fn collect_play_info_urls(obj: &Map<String, Value>) -> Vec<String> {
     urls
 }
 
-/// Register per-stream headers, optional inline/decrypted HLS playlist, and optional
-/// scoped single-stream `#EXT-X-KEY` material from `PlayInfo`. Strips raw `playlist`,
-/// `playlistBaseUrl`, and `hlsKey` from `info` before returning over IPC to the WebView.
+/// Register per-stream headers, optional inline/decrypted HLS playlist, optional
+/// scoped single-stream `#EXT-X-KEY` material, and optional single-stream MP4 CENC
+/// decryption key from `PlayInfo`. Strips raw `playlist`, `playlistBaseUrl`, `hlsKey`,
+/// and `mp4CencKey` from `info` before returning over IPC to the WebView.
 pub(crate) fn register_play_info_media(info: &mut Value) {
     let Some(obj) = info.as_object_mut() else {
         return;
@@ -768,6 +926,7 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
     let raw_playlist = obj.remove("playlist");
     let raw_playlist_base = obj.remove("playlistBaseUrl");
     let raw_hls_key = obj.remove("hlsKey");
+    let raw_mp4_cenc_key = obj.remove("mp4CencKey");
 
     let prior_urls = collect_play_info_urls(obj);
     let mut base_url_for_headers: Option<String> = None;
@@ -807,6 +966,19 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
     } else {
         for u in &current_urls {
             unbind_stream_inline_key(u);
+        }
+    }
+
+    if let Some((key, kid)) = raw_mp4_cenc_key.as_ref().and_then(parse_mp4_cenc_key) {
+        let id = NEXT_CENC_KEY_ID.fetch_add(1, Ordering::Relaxed);
+        for u in &current_urls {
+            if url::Url::parse(u).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")) {
+                bind_stream_cenc_key(u, id, key, kid);
+            }
+        }
+    } else {
+        for u in &current_urls {
+            unbind_stream_cenc_key(u);
         }
     }
 
@@ -1011,6 +1183,7 @@ pub(crate) fn propagate_redirect_headers(
     if let Some(headers) = lookup_stream_headers(initial_url, initial_target) {
         remember_stream_headers(final_url.as_str(), &headers);
     }
+    propagate_stream_cenc_key(initial_url, final_url.as_str());
 }
 
 fn is_same_host_relative(raw: &str) -> bool {
@@ -1277,6 +1450,11 @@ pub(crate) fn clear() {
         let mut keys = lock_stream_inline_keys();
         keys.clear();
         STREAM_INLINE_KEYS_LEN.store(0, Ordering::Release);
+    }
+    {
+        let mut keys = lock_stream_cenc_keys();
+        keys.clear();
+        STREAM_CENC_KEYS_LEN.store(0, Ordering::Release);
     }
 }
 

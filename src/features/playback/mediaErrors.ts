@@ -74,6 +74,9 @@ function classifyProxyMediaError(proxyError?: string): string | null {
   if (raw === "MEDIA_UNWRAP_FAILED" || raw.includes("PNG playlist") || raw.includes("PNG segment unwrap")) {
     return formatErrorWithCode(tr("player.mediaUnwrapFailed"), "MEDIA_UNWRAP_FAILED");
   }
+  if (raw === "MEDIA_DECRYPT") {
+    return formatErrorWithCode(tr("player.mediaDecryptFailed"), "MEDIA_DECRYPT");
+  }
   const httpCode = /^(?:HTTP[_\s])(\d{3})\b/.exec(raw);
   if (httpCode) {
     const mapped = mediaHttpMessage(Number(httpCode[1]));

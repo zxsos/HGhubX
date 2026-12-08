@@ -65,10 +65,11 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
   `episodes` 的条目是 `{ ep_num, title, duration, status }`。集号用唯一的正整数并按实际选集
   顺序返回；不要为了填齐缺号伪造不存在的集。时长数值用秒。
 - `PlayInfo` 提供 `id`、`ep`、`title`、`duration`（秒，未知可填 `0`）和 `video_url`，可附
-  `video_url_hevc`、可选内联清单 `playlist`（及 `playlistBaseUrl`）、可选单流密钥 `hlsKey` 与可选 `headers?: { Referer?: string; "User-Agent"?: string; Origin?: string }`。返回 `streams.main` / `streams.hevc` 也可由客户端归一化为相应地址；
+  `video_url_hevc`、可选内联清单 `playlist`（及 `playlistBaseUrl`）、可选单流密钥 `hlsKey`、可选单流 MP4 CENC 密钥 `mp4CencKey` 与可选 `headers?: { Referer?: string; "User-Agent"?: string; Origin?: string }`。返回 `streams.main` / `streams.hevc` 也可由客户端归一化为相应地址；
   只返回 HEVC 时宿主会用它补主地址。旧包的 `ep_num` 仍可读取，新包优先用 `ep`。
   播放地址应直接返回上游 HTTPS 媒体地址（切勿拼接本地协议前缀），并符合 [宿主媒体规则](host.md)；
   当插件需在脚本内自行解密或组装 HLS 清单与 `#EXT-X-KEY` 时，可返回 `playlist`（以 `#EXTM3U` 开头、上限 1 MiB，可选 `playlistBaseUrl` 用于解析相对 URI）与/或 `hlsKey`（16 字节 AES-128 密钥，支持字符串或 `{ key, encoding?, iv?, uri? }`）：宿主在返回前端前剥离原始字段、仅在内存中按 128 位随机令牌绑定当前源与请求作用域（LRU 有界且随清缓存/切源/代理变更清空，绝不落盘或写入日志），并通过既有 `/hls` 与 `/seg` 本地路由在全平台一致改写与分发；
+  当插件提供的直链 MP4 采用 ISO BMFF Common Encryption（`cenc` AES-128-CTR）封装时，可返回 `mp4CencKey`（16 字节密钥，支持字符串或 `{ key, encoding?, kid? }`）：宿主在返回前端前剥离该字段并按当前源与请求作用域驻留内存（随清缓存/切源/代理变更清空，绝不落盘或写入日志），在 `/seg` 代理层原位解密加密轨道并改写 `encv`/`enca` 及加密元数据 box（保持字节偏移与 `Content-Length` 不变，支持快启/片尾 `moov` 字节范围拖动与分片 `moof` 整包解密）；
   `headers` 仅白名单放行合法 `https://` `Referer`（不含控制字符、认证信息或本机/私网主机）、单行可打印 ASCII `User-Agent`（最多 256 字节）与合法 RFC 6454 `http(s)` `Origin`（不含路径、查询串、认证信息或本机/私网主机），`Cookie`、`Authorization` 与其他任意请求头都会被宿主剥离丢弃；有效头仅缓存在短生命周期有界表中供本流 `/hls`、`/seg` 代理附带，并在切换线路、代理或视频源时清空。
   声明 `capabilities.playback.mp4` 提供 MP4 等直链时，上游建议支持标准 HTTP `Range` 请求以便拖动与分段加载；
   `capabilities.playback.subtitles` 为保留字段，当前客户端暂未消费外挂字幕。

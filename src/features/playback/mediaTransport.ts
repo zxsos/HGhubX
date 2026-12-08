@@ -5,6 +5,7 @@ import { tr } from "../../shared/i18n";
 type PlaybackSource = { engine: "hls.js" | "native"; url: string; route: string };
 
 const DIRECT_MEDIA_EXT_RE = /\.(?:mp4|m4v|webm|mov|ogv)$/i;
+const DIRECT_MEDIA_MIME_RE = /(?:^|[^a-z])video[_/](?:mp4|webm|quicktime|ogg|x-matroska)(?:$|[^a-z])/i;
 const HLS_PLAYLIST_EXT_RE = /\.(?:m3u8|m3u)$/i;
 
 /**
@@ -19,6 +20,8 @@ export function isDirectMediaUrl(src: string, preferDirect = false): boolean {
     }
     if (HLS_PLAYLIST_EXT_RE.test(parsed.pathname)) return false;
     if (DIRECT_MEDIA_EXT_RE.test(parsed.pathname)) return true;
+    const mimeHint = parsed.searchParams.get("mime_type") || parsed.searchParams.get("mime") || parsed.searchParams.get("content_type");
+    if (mimeHint && DIRECT_MEDIA_MIME_RE.test(mimeHint)) return true;
     return preferDirect;
   } catch {
     return false;
