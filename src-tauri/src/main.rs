@@ -1,6 +1,13 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 fn main() {
+    // 若已有运行中的主实例，尽早经 D-Bus 转发参数并附带 Wayland XDG_ACTIVATION_TOKEN，
+    // 跳过次级进程的 GPU 探测与 GTK/WebKit 初始化，避免合成器拦截后台主窗切到前台。
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    if hghubx_lib::linux_activation::try_forward_to_running_instance() {
+        return;
+    }
+
     // Linux 桌面图形与硬件解码节能策略：
     // 1. 单核显（Intel / AMD）机器在 GStreamer 1.20–1.22（如 Ubuntu 22.04 / Debian 12）上，
     //    `libgstva.so` 的 `va*dec` 优先级常低于 `libav` 的 CPU 软解 `avdec_*`，显式提权以启用零拷贝硬解；

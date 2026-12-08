@@ -17,6 +17,8 @@ mod ios_media_session;
 mod ios_source_browser;
 mod lines;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub mod linux_activation;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_http;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_webview;
@@ -389,6 +391,11 @@ fn allowed_frontend_origin(origin: &str) -> bool {
 
 #[cfg(all(desktop, not(target_env = "ohos")))]
 fn focus_main_window(app: &tauri::AppHandle) {
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        linux_activation::focus_main_window(app, None);
+    }
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -415,6 +422,11 @@ fn sanitize_deep_link(raw: &str) -> Option<&str> {
 
 #[cfg(not(target_os = "android"))]
 pub(crate) fn deliver_deep_link(app: &tauri::AppHandle, raw: &str) {
+    deliver_deep_link_inner(app, raw, true);
+}
+
+#[cfg(not(target_os = "android"))]
+fn deliver_deep_link_inner(app: &tauri::AppHandle, raw: &str, focus: bool) {
     use tauri::Emitter;
 
     let Some(trimmed) = sanitize_deep_link(raw) else {
@@ -422,7 +434,11 @@ pub(crate) fn deliver_deep_link(app: &tauri::AppHandle, raw: &str) {
     };
     source::commands::set_pending_deep_link(trimmed.to_string());
     #[cfg(all(desktop, not(target_env = "ohos")))]
-    focus_main_window(app);
+    if focus {
+        focus_main_window(app);
+    }
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    let _ = focus;
     let _ = app.emit("hg:deep-link", trimmed);
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(quoted) = serde_json::to_string(trimmed) {
@@ -494,12 +510,21 @@ pub fn run() {
     #[cfg(all(desktop, not(target_env = "ohos")))]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+            let (activation_token, args) = linux_activation::extract_activation_token(&argv);
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            let args: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
+
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+            linux_activation::focus_main_window(app, activation_token);
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
             focus_main_window(app);
-            if let Some(link) = argv.iter().skip(1).find_map(|a| sanitize_deep_link(a)) {
-                deliver_deep_link(app, link);
+
+            if let Some(link) = args.iter().copied().find_map(sanitize_deep_link) {
+                deliver_deep_link_inner(app, link, false);
             }
             let cwd_path = (!cwd.is_empty()).then(|| std::path::Path::new(cwd.as_str()));
-            for arg in argv.iter().skip(1) {
+            for arg in args {
                 source::file_import::enqueue_desktop_arg(
                     app,
                     std::ffi::OsStr::new(arg),

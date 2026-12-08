@@ -1760,6 +1760,7 @@ dependencies = [
  "dom_query",
  "flate2",
  "getrandom 0.3.4",
+ "gtk",
  "hyper-util",
  "libc",
  "objc2",
@@ -1793,6 +1794,7 @@ dependencies = [
  "windows-core",
  "windows-sys 0.61.2",
  "winreg",
+ "zbus",
 ]
 
 [[package]]

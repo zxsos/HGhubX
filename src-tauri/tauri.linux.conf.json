@@ -18,6 +18,7 @@
     ],
     "linux": {
       "deb": {
+        "desktopTemplate": "linux/hghubx.desktop",
         "depends": [
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
@@ -31,6 +32,7 @@
         ]
       },
       "rpm": {
+        "desktopTemplate": "linux/hghubx.desktop",
         "depends": [
           "webkit2gtk4.1",
           "gtk3",
