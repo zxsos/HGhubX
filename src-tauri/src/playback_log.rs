@@ -21,9 +21,110 @@ const MAX_FULL_PLAYBACK_FILE: usize = 32 * 1024 * 1024;
 const MAX_FULL_DEBUG: usize = 8 * 1024 * 1024;
 const FLUSH_BUFFER_BYTES: usize = 8 * 1024;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+const ASYNC_LOG_CHANNEL_CAP: usize = 512;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static LOG: Lazy<Mutex<Journal>> = Lazy::new(|| Mutex::new(Journal::default()));
+
+enum AsyncLogMsg {
+    Record {
+        event: String,
+        data: Value,
+        ts: String,
+        seq: u64,
+        strict: bool,
+    },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+static ASYNC_LOG_TX: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<AsyncLogMsg>>> =
+    std::sync::OnceLock::new();
+
+fn run_async_log_writer(rx: std::sync::mpsc::Receiver<AsyncLogMsg>) {
+    while let Ok(first) = rx.recv() {
+        match first {
+            AsyncLogMsg::Flush(ack) => {
+                if let Ok(mut log) = LOG.lock() {
+                    log.flush_writer();
+                }
+                let _ = ack.send(());
+            }
+            AsyncLogMsg::Record {
+                event,
+                data,
+                ts,
+                seq,
+                strict,
+            } => {
+                let mut pending_flush: Option<std::sync::mpsc::SyncSender<()>> = None;
+                if let Ok(mut log) = LOG.lock() {
+                    if log.enabled {
+                        let limit = log.playback_file_limit();
+                        if let Err(e) =
+                            log.append_prepared(&event, data, &ts, seq, strict, limit, false)
+                        {
+                            log.error = Some(e);
+                        }
+                    }
+                    // Coalesce immediately queued records under one lock acquisition.
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            AsyncLogMsg::Record {
+                                event,
+                                data,
+                                ts,
+                                seq,
+                                strict,
+                            } => {
+                                if log.enabled {
+                                    let limit = log.playback_file_limit();
+                                    if let Err(e) = log.append_prepared(
+                                        &event, data, &ts, seq, strict, limit, false,
+                                    ) {
+                                        log.error = Some(e);
+                                    }
+                                }
+                            }
+                            AsyncLogMsg::Flush(ack) => {
+                                log.flush_writer();
+                                pending_flush = Some(ack);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(ack) = pending_flush {
+                    let _ = ack.send(());
+                }
+            }
+        }
+    }
+}
+
+fn async_log_sender() -> Option<&'static std::sync::mpsc::SyncSender<AsyncLogMsg>> {
+    ASYNC_LOG_TX
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<AsyncLogMsg>(ASYNC_LOG_CHANNEL_CAP);
+            std::thread::Builder::new()
+                .name("hghubx-pblog".into())
+                .spawn(move || run_async_log_writer(rx))
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// Drain all queued `record()` events and flush the writer before inspecting, rotating,
+/// clearing, exporting, or exiting. Must NEVER be called while holding `LOG`.
+fn drain_async_writer() {
+    let Some(Some(tx)) = ASYNC_LOG_TX.get() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel::<()>(0);
+    if tx.send(AsyncLogMsg::Flush(ack_tx)).is_ok() {
+        let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+    }
+}
 
 struct Journal {
     dir: Option<PathBuf>,
@@ -379,15 +480,6 @@ impl Journal {
         self.append_inner(event, data, limit, false)
     }
 
-    fn append_buffered(
-        &mut self,
-        event: &str,
-        data: Value,
-        limit: Option<u64>,
-    ) -> Result<(), String> {
-        self.append_inner(event, data, limit, false)
-    }
-
     fn append_inner(
         &mut self,
         event: &str,
@@ -395,10 +487,26 @@ impl Journal {
         limit: Option<u64>,
         flush_now: bool,
     ) -> Result<(), String> {
+        let ts = crate::logging::utc_timestamp()?;
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let strict = crate::network_policy::strict_security();
+        self.append_prepared(event, data, &ts, seq, strict, limit, flush_now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_prepared(
+        &mut self,
+        event: &str,
+        data: Value,
+        ts: &str,
+        seq: u64,
+        strict: bool,
+        limit: Option<u64>,
+        flush_now: bool,
+    ) -> Result<(), String> {
         let dir = self.dir.clone().ok_or("error.logDirUninitialized")?;
         let path = dir.join("playback.log");
-        let ts = crate::logging::utc_timestamp()?;
-        let line = json!({ "ts": ts, "pid": std::process::id(), "seq": SEQ.fetch_add(1, Ordering::Relaxed), "event": event, "strict": crate::network_policy::strict_security(), "data": scrub(&data, 0) }).to_string() + "\n";
+        let line = json!({ "ts": ts, "pid": std::process::id(), "seq": seq, "event": event, "strict": strict, "data": scrub(&data, 0) }).to_string() + "\n";
         let line_len = line.len() as u64;
         if let Some(max_bytes) = limit {
             let current_len = if self.writer.is_some() && self.writer_path.as_deref() == Some(path.as_path()) {
@@ -529,6 +637,7 @@ fn app_version() -> &'static str {
 }
 
 pub fn bind(dir: &Path) {
+    drain_async_writer();
     if let Ok(mut log) = LOG.lock() {
         log.close_writer();
         log.dir = Some(dir.to_path_buf());
@@ -569,10 +678,25 @@ pub fn record(event: &str, data: Value) {
     if !enabled() {
         return;
     }
+    let Ok(ts) = crate::logging::utc_timestamp() else {
+        return;
+    };
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let strict = crate::network_policy::strict_security();
+    if let Some(tx) = async_log_sender() {
+        let _ = tx.try_send(AsyncLogMsg::Record {
+            event: event.to_string(),
+            data,
+            ts,
+            seq,
+            strict,
+        });
+        return;
+    }
     if let Ok(mut log) = LOG.lock() {
         if log.enabled {
             let limit = log.playback_file_limit();
-            if let Err(e) = log.append_buffered(event, data, limit) {
+            if let Err(e) = log.append_prepared(event, data, &ts, seq, strict, limit, false) {
                 log.error = Some(e);
             }
         }
@@ -582,6 +706,7 @@ pub fn record(event: &str, data: Value) {
 #[tauri::command]
 pub async fn playback_log_status() -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(|| {
+        drain_async_writer();
         Ok(LOG.lock().map_err(|_| "error.logLockFailed")?.status())
     })
     .await
@@ -591,6 +716,7 @@ pub async fn playback_log_status() -> Result<Status, String> {
 #[tauri::command]
 pub async fn playback_log_set(enabled: bool) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        drain_async_writer();
         let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
         let result = log.set(enabled);
         ENABLED.store(log.enabled, Ordering::Relaxed);
@@ -604,6 +730,7 @@ pub async fn playback_log_set(enabled: bool) -> Result<Status, String> {
 #[tauri::command]
 pub async fn playback_log_set_limit(limit_mb: u64) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        drain_async_writer();
         let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
         log.set_limit_mb(limit_mb)?;
         Ok(log.status())
@@ -615,6 +742,7 @@ pub async fn playback_log_set_limit(limit_mb: u64) -> Result<Status, String> {
 #[tauri::command]
 pub async fn playback_log_clear() -> Result<ClearReport, String> {
     tauri::async_runtime::spawn_blocking(|| {
+        drain_async_writer();
         let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
         log.clear_logs()
     })
@@ -623,6 +751,7 @@ pub async fn playback_log_clear() -> Result<ClearReport, String> {
 }
 
 pub fn flush() {
+    drain_async_writer();
     if let Ok(mut log) = LOG.lock() {
         log.flush_writer();
     }
@@ -637,6 +766,7 @@ pub async fn playback_log_write(entries: Vec<Entry>) -> Result<(), String> {
         return Err("error.logBatchTooLarge".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        drain_async_writer();
         let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
         if !log.enabled {
             return Ok(());
@@ -674,11 +804,13 @@ pub async fn playback_log_export_full(
     let app_io = app.clone();
     let filename_io = filename.clone();
     let (content, line_count, truncated, saved) = tauri::async_runtime::spawn_blocking(move || {
+        drain_async_writer();
         let dir = {
             let mut log = LOG.lock().map_err(|_| "error.logLockFailed")?;
             log.flush_writer();
             log.dir.clone().ok_or("error.logDirUninitialized")?
         };
+        crate::logging::flush();
         let (content, line_count, truncated) = export_full(&dir)?;
         let saved = write_export_file(&app_io, &dir, &filename_io, &content);
         Ok::<_, String>((content, line_count, truncated, saved))
@@ -1034,6 +1166,7 @@ fn current_line_host() -> String {
 
 /// 纯函数：组装全量脱敏 JSONL，供文件导出与系统分享使用。
 fn export_full(dir: &Path) -> Result<(String, usize, bool), String> {
+    crate::logging::flush();
     let host = current_line_host();
     let header = env_line(&host)?;
     let (mut body, playback_trunc) = read_playback_lines(dir)?;

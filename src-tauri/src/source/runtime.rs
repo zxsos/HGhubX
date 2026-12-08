@@ -52,7 +52,7 @@ const MAX_ASYNC_FETCH_PENDING: usize = 32;
 const BYTECODE_CACHE_MAX_ITEMS: usize = 16;
 const BYTECODE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const QUICKJS_MAX_CONCURRENT: usize = 10;
-const WARM_POOL_MAX_WORKERS: usize = 4;
+const WARM_POOL_MAX_WORKERS: usize = 6;
 const WARM_IDLE_TTL: Duration = Duration::from_secs(45);
 const WARM_GC_TRIGGER_BYTES: usize = 4 * 1024 * 1024;
 const WARM_MAX_RETAIN_MEMORY_BYTES: usize = 16 * 1024 * 1024;
@@ -587,11 +587,16 @@ async fn host_http_request_raw(
         } else {
             None
         };
-        if crate::proxy::mode() == crate::proxy::Mode::System {
-            crate::net_pool::ensure_proxy_caches_warm().await;
-        }
-        let proxy_active = crate::net::proxy_active(&current);
-        let use_public_dns = !proxy_active && crate::net::prefers_public_dns(&host);
+        let prefer_public = crate::net::prefers_public_dns(&host);
+        let prechecked_proxy = if prefer_public {
+            if crate::proxy::mode() == crate::proxy::Mode::System {
+                crate::net_pool::ensure_proxy_caches_warm().await;
+            }
+            Some(crate::net::proxy_active(&current))
+        } else {
+            None
+        };
+        let use_public_dns = prefer_public && !prechecked_proxy.unwrap_or(false);
         let resp = match send_host_attempt(
             &active_method,
             &current,
@@ -618,6 +623,8 @@ async fn host_http_request_raw(
                 } else {
                     crate::net_pool::heal_host_for_error(&first_err, &host);
                 }
+                let proxy_active =
+                    prechecked_proxy.unwrap_or_else(|| crate::net::proxy_active(&current));
                 let can_fallback = !proxy_active
                     && crate::media_dns::eligible(&current, &first_err)
                     && (is_idempotent || safe_pre_connect);
@@ -869,7 +876,6 @@ fn run_html_query_js<'js>(
             drop(borrow);
             return host_error_obj(ctx, "SRC_RUNTIME: inactive sandbox call".into());
         };
-        st.used_html_query = true;
         st.html_cache.get_or_parse(html)
     };
     let arr = Array::new(ctx.clone())?;
@@ -999,7 +1005,6 @@ struct ActiveCallState {
     crypto_vault: CryptoVault,
     html_cache: HtmlDocCache,
     owned_html_docs: Vec<Rc<Document>>,
-    used_html_query: bool,
     async_fetches: AsyncFetchState,
 }
 
@@ -1015,13 +1020,11 @@ impl CallStateGuard {
         }
     }
 
-    fn take_cleanup_flags(&self) -> (bool, bool) {
+    fn take_had_aborted(&self) -> bool {
         self.slot
             .borrow_mut()
             .take()
-            .map_or((false, false), |st| {
-                (st.used_html_query, !st.async_fetches.in_flight.is_empty())
-            })
+            .is_some_and(|st| !st.async_fetches.in_flight.is_empty())
     }
 }
 
@@ -2198,24 +2201,17 @@ fn make_crypto_fn<'js>(
     Function::new(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
-            let mut budget = MAX_SIMPLE_JS_NODES;
-            let parsed = match simple_js_to_serde(&req, 0, &mut budget) {
-                Ok(v) => v,
-                Err(SimpleJsConvertErr::Js(e)) => return Err(e),
-                Err(SimpleJsConvertErr::Limit) => {
-                    return host_error_obj(&ctx, "SRC_RUNTIME: crypto arguments too large".into());
-                }
-            };
-            let op_result = {
+            if call_state.borrow().is_none() {
+                return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+            }
+            match crypto::run_crypto_op_js(&ctx, &req, |vault_op| {
                 let mut borrow = call_state.borrow_mut();
                 let Some(st) = borrow.as_mut() else {
-                    drop(borrow);
-                    return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
+                    return Err("SRC_RUNTIME: inactive sandbox call".into());
                 };
-                crypto::run_crypto_op(&mut st.crypto_vault, &parsed)
-            };
-            match op_result {
-                Ok(v) => serde_value_to_js(&ctx, &v),
+                vault_op(&mut st.crypto_vault)
+            })? {
+                Ok(v) => Ok(v),
                 Err(e) => host_error_obj(&ctx, e),
             }
         },
@@ -2506,8 +2502,8 @@ const HOST_SHIM_JS: &str = r#"
       hash(opts) { return unwrapObj(raw.crypto(assign({}, opts, { op: "hash" }))); },
       hashHex(alg, data) {
         const req = typeof data === "string"
-          ? { op: "hash", alg: String(alg ?? ""), text: data }
-          : assign({}, data, { op: "hash", alg: String(alg ?? "") });
+          ? { op: "hashHex", alg: String(alg ?? ""), text: data }
+          : assign({}, data, { op: "hashHex", alg: String(alg ?? "") });
         return unwrapObj(raw.crypto(req)).hex;
       },
       randomBytes(len) { return unwrapObj(raw.crypto({ op: "randomBytes", len: len || 16 })); },
@@ -3195,7 +3191,6 @@ fn build_active_call_state(
             crypto_vault: CryptoVault::new(),
             html_cache: HtmlDocCache::new(),
             owned_html_docs: Vec::new(),
-            used_html_query: false,
             async_fetches,
         },
         fetch_rx,
@@ -3350,7 +3345,12 @@ impl WarmRuntime {
                         return Some("SRC_RUNTIME: inactive sandbox call".into());
                     };
                     st.store
-                        .kv_set(&st.source_id, &key, (!clear).then_some(val))
+                        .kv_set_with_handle(
+                            &st.source_id,
+                            &key,
+                            (!clear).then_some(val),
+                            Some(&st.fetch_handle),
+                        )
                         .err()
                 },
             )
@@ -3536,10 +3536,10 @@ impl WarmRuntime {
         let state_guard = CallStateGuard::install(&self.call_state, call_state_val);
 
         let Some(handles) = self.handles.as_ref() else {
-            let (used_html, had_aborted) = state_guard.take_cleanup_flags();
+            let had_aborted = state_guard.take_had_aborted();
             return (
                 Err("SRC_RUNTIME: missing invoker handle".to_string()),
-                used_html || had_aborted,
+                had_aborted,
                 deadline,
             );
         };
@@ -3909,36 +3909,21 @@ impl WarmRuntime {
             self.calls = self.calls.saturating_add(1);
         }
 
-        let (used_html, had_aborted) = state_guard.take_cleanup_flags();
+        let had_aborted = state_guard.take_had_aborted();
         let effective_deadline =
             deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
         drop(state_guard);
         drop(_int_guard);
-        (result, used_html || had_aborted, effective_deadline)
+        (result, had_aborted, effective_deadline)
     }
 
-    fn should_retain(
-        &self,
-        succeeded: bool,
-        used_html: bool,
-        job: &SandboxJob,
-        effective_deadline: Instant,
-    ) -> bool {
-        if !succeeded
-            || is_call_interrupted(&job.cancel_flag, job.active_epoch, effective_deadline)
-            || AUTH_SESSION_EPOCH.load(Ordering::Acquire) != self.key.session_epoch
-            || self.rt.is_job_pending()
-            || self.calls >= WARM_MAX_CALLS_PER_SLOT
-            || self.store_weak.strong_count() == 0
-        {
-            return false;
-        }
-        let used_before = self.rt.memory_usage().malloc_size.max(0) as usize;
-        if used_html || used_before >= WARM_GC_TRIGGER_BYTES {
-            self.rt.run_gc();
-        }
-        let used_after = self.rt.memory_usage().malloc_size.max(0) as usize;
-        used_after <= WARM_MAX_RETAIN_MEMORY_BYTES
+    fn base_retain_eligible(&self, succeeded: bool, was_interrupted: bool) -> bool {
+        succeeded
+            && !was_interrupted
+            && AUTH_SESSION_EPOCH.load(Ordering::Acquire) == self.key.session_epoch
+            && !self.rt.is_job_pending()
+            && self.calls < WARM_MAX_CALLS_PER_SLOT
+            && self.store_weak.strong_count() > 0
     }
 }
 
@@ -3956,12 +3941,27 @@ fn run_ephemeral_sandbox_job(job: SandboxJob) -> Result<Value, String> {
     res
 }
 
-fn execute_on_warm_worker(
+fn execute_and_reply_on_warm_worker(
+    worker_id: u64,
+    tx_self: &std::sync::mpsc::SyncSender<WarmWorkerJob>,
     warm_slot: &mut Option<WarmRuntime>,
     job: Box<SandboxJob>,
-) -> (Result<Value, String>, Option<RetainedWarmSlot>) {
+    reply: tokio::sync::oneshot::Sender<Result<Value, String>>,
+) {
+    let push_idle = |retained: Option<RetainedWarmSlot>| {
+        let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        pool.idle.push(WarmWorkerHandle {
+            id: worker_id,
+            tx: tx_self.clone(),
+            last_slot: retained,
+            last_used: Instant::now(),
+        });
+    };
+
     if is_source_switched(job.active_epoch) || job.cancel_flag.load(Ordering::Acquire) {
         let err = cancelled_or_timeout_err(job.active_epoch);
+        drop(job);
+        let _ = reply.send(Err(err));
         if warm_slot.as_ref().is_some_and(|s| {
             s.store_weak.strong_count() == 0
                 || AUTH_SESSION_EPOCH.load(Ordering::Acquire) != s.key.session_epoch
@@ -3971,8 +3971,8 @@ fn execute_on_warm_worker(
         let retained = warm_slot
             .as_ref()
             .map(|s| (s.key.clone(), s.store_weak.clone()));
-        drop(job);
-        return (Err(err), retained);
+        push_idle(retained);
+        return;
     }
     let deadline = Instant::now() + Duration::from_secs(job.timeout_secs);
 
@@ -3986,19 +3986,60 @@ fn execute_on_warm_worker(
             Ok(fresh) => *warm_slot = Some(fresh),
             Err(err) => {
                 drop(job);
-                return (Err(err), None);
+                push_idle(None);
+                let _ = reply.send(Err(err));
+                return;
             }
         }
     }
 
-    let (result, used_html, effective_deadline) = {
+    let (result, had_aborted, effective_deadline) = {
         let slot = warm_slot.as_mut().expect("warm slot initialized");
         slot.execute_call(&job, deadline)
     };
     let succeeded = result.is_ok();
-    let retain = warm_slot
+    let was_interrupted =
+        is_call_interrupted(&job.cancel_flag, job.active_epoch, effective_deadline);
+    let base_ok = warm_slot
         .as_ref()
-        .is_some_and(|slot| slot.should_retain(succeeded, used_html, &job, effective_deadline));
+        .is_some_and(|slot| slot.base_retain_eligible(succeeded, was_interrupted));
+    let used_before = warm_slot
+        .as_ref()
+        .map_or(0, |slot| slot.rt.memory_usage().malloc_size.max(0) as usize);
+    let needs_gc = base_ok && (had_aborted || used_before >= WARM_GC_TRIGGER_BYTES);
+    let fast_retain = base_ok && !needs_gc && used_before <= WARM_MAX_RETAIN_MEMORY_BYTES;
+
+    // Release `_permit` and job `Arc`s before replying/re-queuing.
+    drop(job);
+
+    if fast_retain {
+        let retained = warm_slot
+            .as_ref()
+            .map(|slot| (slot.key.clone(), slot.store_weak.clone()));
+        // Fast path (no GC / teardown): return to `idle` before replying so immediate sequential
+        // calls hit this warm worker without spawning an extra worker.
+        push_idle(retained);
+        let _ = reply.send(result);
+        return;
+    }
+
+    // Slow path (GC or runtime teardown): deliver the IPC reply FIRST so GC/teardown never
+    // stalls the caller on the critical path, then finish cleanup before returning to `idle`.
+    let _ = reply.send(result);
+    let retain = if base_ok {
+        warm_slot.as_ref().is_some_and(|slot| {
+            if slot.store_weak.strong_count() == 0 {
+                return false;
+            }
+            if needs_gc {
+                slot.rt.run_gc();
+            }
+            let used_after = slot.rt.memory_usage().malloc_size.max(0) as usize;
+            used_after <= WARM_MAX_RETAIN_MEMORY_BYTES
+        })
+    } else {
+        false
+    };
     let retained = if retain {
         warm_slot
             .as_ref()
@@ -4007,10 +4048,7 @@ fn execute_on_warm_worker(
         *warm_slot = None;
         None
     };
-    // Drop `job` (releasing `_permit` and store/package `Arc`s) and any evicted `warm_slot`
-    // before publishing this worker back to `WARM_POOL.idle` and waking the caller.
-    drop(job);
-    (result, retained)
+    push_idle(retained);
 }
 
 fn warm_worker_loop(
@@ -4059,20 +4097,7 @@ fn warm_worker_loop(
         };
 
         let WarmWorkerJob { job, reply } = worker_job;
-        let (result, retained) = execute_on_warm_worker(&mut warm_slot, job);
-
-        {
-            let mut pool = WARM_POOL.lock().unwrap_or_else(|e| e.into_inner());
-            pool.idle.push(WarmWorkerHandle {
-                id: worker_id,
-                tx: tx_self.clone(),
-                last_slot: retained,
-                last_used: Instant::now(),
-            });
-        }
-        // Send reply AFTER returning to `idle` so immediate sequential calls hit this warm worker
-        // instead of racing and spawning extra workers (safe because `sync_channel(1)` buffers).
-        let _ = reply.send(result);
+        execute_and_reply_on_warm_worker(worker_id, &tx_self, &mut warm_slot, job, reply);
     }
 }
 
