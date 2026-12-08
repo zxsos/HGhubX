@@ -1,16 +1,14 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 fn main() {
-    // Linux 混合显卡（Intel / AMD 核显 + NVIDIA 独显）机器上，WebKitGTK 的 GL 合成在核显侧，
-    // 而 GStreamer 默认选中 NVDEC 在 NVIDIA 独显侧，唤醒 18W 独显并产生 cudadownload →
-    // videoconvert → glupload 跨 GPU 逐帧拷贝，引发发热与卡顿。
-    // 先探测本机是否具备对应核显 VA-API 驱动与 GStreamer VA 插件，确认可用后再降级 NVDEC
-    // 并优先核显 VA 解码，避免缺失 VA-API 的机器静默回退至 100% CPU 软解。
-    // 注：在无硬件 AV1 解码的旧核显（如 Intel TigerLake-H 无 vaav1dec）上，仍降级 nvav1dec:0，
-    // 罕见 AV1 流宁可走轻量 CPU 解码（dav1ddec/av1dec）也不唤醒 18W 独显；支持 vaav1dec 的
-    // 新核显（Intel Arc / Gen12.5+、AMD RDNA3+）则直接命中 vaav1dec:MAX。
+    // Linux 桌面图形与硬件解码节能策略：
+    // 1. 单核显（Intel / AMD）机器在 GStreamer 1.20–1.22（如 Ubuntu 22.04 / Debian 12）上，
+    //    `libgstva.so` 的 `va*dec` 优先级常低于 `libav` 的 CPU 软解 `avdec_*`，显式提权以启用零拷贝硬解；
+    // 2. 混合显卡（Intel / AMD 核显驱动显示 + NVIDIA 独显）Optimus 机器上，降级全部 NVDEC 元素
+    //    并限制 EGL/Vulkan/CUDA 仅使用核显路径，避免 `10_nvidia.json` 与 `cuInit()` 唤醒 10–25W 独显。
+    //    在无硬件 AV1 解码的旧核显上仍降级 nvav1dec:0，宁走轻量 CPU 解码也不唤醒独显。
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-    linux_gpu::configure_optimus_decoder_ranks();
+    linux_gpu::configure_linux_gpu_and_decoders();
 
     hghubx_lib::run()
 }
@@ -21,11 +19,13 @@ mod linux_gpu {
     use std::path::{Path, PathBuf};
 
     #[derive(Clone, Copy)]
-    struct HybridIgpu {
+    struct DisplayIgpu {
+        has_nvidia: bool,
         intel: bool,
         amd: bool,
         render_node: Option<u32>,
         render128_is_nvidia: bool,
+        render128_is_igpu: bool,
     }
 
     #[derive(Clone, Copy)]
@@ -38,7 +38,8 @@ mod linux_gpu {
 
     const NV_DISABLE_RANKS: &str = concat!(
         "nvh264dec:0,nvh265dec:0,nvvp9dec:0,nvvp8dec:0,nvav1dec:0,",
-        "nvh264sldec:0,nvh265sldec:0,nvvp9sldec:0,nvvp8sldec:0,nvav1sldec:0",
+        "nvh264sldec:0,nvh265sldec:0,nvvp9sldec:0,nvvp8sldec:0,nvav1sldec:0,",
+        "nvjpegdec:0,nvmpeg2videodec:0,nvmpeg4videodec:0,nvmpegvideodec:0",
     );
 
     const GST_VA_DEFAULT_RANKS: &str =
@@ -46,6 +47,13 @@ mod linux_gpu {
 
     const GST_VAAPI_DEFAULT_RANKS: &str =
         "vaapih264dec:MAX,vaapih265dec:MAX,vaapivp9dec:MAX,vaapivp8dec:MAX,vaapiav1dec:MAX";
+
+    const DEFAULT_EGL_VENDOR_DIRS: &[&str] = &[
+        "/usr/share/glvnd/egl_vendor.d",
+        "/etc/glvnd/egl_vendor.d",
+        "/usr/local/share/glvnd/egl_vendor.d",
+        "/run/opengl-driver/share/glvnd/egl_vendor.d",
+    ];
 
     const DEFAULT_GST_PLUGIN_DIRS: &[&str] = &[
         "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
@@ -71,8 +79,8 @@ mod linux_gpu {
         "/run/opengl-driver/lib/dri",
     ];
 
-    pub(super) fn configure_optimus_decoder_ranks() {
-        // 用户已显式设置或启用 NVIDIA PRIME 渲染卸载时不做干预，保留覆盖与独显卸载能力
+    pub(super) fn configure_linux_gpu_and_decoders() {
+        // 用户已显式设置解码器优先级或启用 NVIDIA PRIME 渲染卸载时不做干预，保留覆盖与独显卸载能力
         if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some()
             || std::env::var("__NV_PRIME_RENDER_OFFLOAD").is_ok_and(|v| {
                 let trimmed = v.trim();
@@ -81,7 +89,7 @@ mod linux_gpu {
         {
             return;
         }
-        let Some(igpu) = hybrid_igpu_with_nvidia() else {
+        let Some(igpu) = detect_display_igpu() else {
             return;
         };
         let dri_dirs = collect_dri_dirs();
@@ -93,27 +101,93 @@ mod linux_gpu {
         };
         let rank_value = build_rank_value(plugin, igpu, &dri_dirs);
         std::env::set_var("GST_PLUGIN_FEATURE_RANK", rank_value);
+        if igpu.has_nvidia {
+            isolate_optimus_dgpu();
+        }
     }
 
-    fn build_rank_value(plugin: VaPluginKind, igpu: HybridIgpu, dri_dirs: &[PathBuf]) -> String {
-        match plugin {
-            VaPluginKind::GstVaapi => format!("{NV_DISABLE_RANKS},{GST_VAAPI_DEFAULT_RANKS}"),
+    fn find_mesa_egl_vendor_json() -> Option<PathBuf> {
+        for dir in DEFAULT_EGL_VENDOR_DIRS {
+            let preferred = Path::new(dir).join("50_mesa.json");
+            if preferred.is_file() {
+                return Some(preferred);
+            }
+        }
+        for dir in DEFAULT_EGL_VENDOR_DIRS {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            let mut entries: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "json") && p.is_file())
+                .collect();
+            entries.sort();
+            for path in entries {
+                let is_mesa_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase().contains("mesa"));
+                if is_mesa_name
+                    || std::fs::read_to_string(&path)
+                        .is_ok_and(|body| body.contains("libEGL_mesa.so"))
+                {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    /// 阻止 Optimus 笔记本上的 libglvnd EGL（`10_nvidia.json` 优先于 `50_mesa.json`）、
+    /// GStreamer nvcodec `cuInit()` 与 Vulkan ICD 探测把空闲的 NVIDIA 独显从 D3cold 唤醒。
+    fn isolate_optimus_dgpu() {
+        if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+            && std::env::var_os("__EGL_VENDOR_LIBRARY_DIRS").is_none()
+        {
+            if let Some(mesa_json) = find_mesa_egl_vendor_json() {
+                std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa_json);
+            }
+        }
+        if std::env::var_os("CUDA_VISIBLE_DEVICES").is_none() {
+            std::env::set_var("CUDA_VISIBLE_DEVICES", "");
+        }
+        if std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none()
+            && std::env::var_os("VK_DRIVER_FILES").is_none()
+            && std::env::var_os("VK_ICD_FILENAMES").is_none()
+        {
+            std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*nvidia*");
+        }
+    }
+
+    fn build_rank_value(plugin: VaPluginKind, igpu: DisplayIgpu, dri_dirs: &[PathBuf]) -> String {
+        let va_ranks = match plugin {
+            VaPluginKind::GstVaapi => GST_VAAPI_DEFAULT_RANKS.to_owned(),
             VaPluginKind::GstVa => match igpu.render_node {
                 Some(n) if n != 128 => {
                     let node_ranks = format!(
                         "varenderD{n}h264dec:MAX,varenderD{n}h265dec:MAX,varenderD{n}vp9dec:MAX,varenderD{n}vp8dec:MAX,varenderD{n}av1dec:MAX"
                     );
-                    // 当 NVIDIA 占 renderD128 且未装 nvidia-vaapi-driver 时，部分 GStreamer 版本会跳过
-                    // renderD128 将核显注册为默认 va*dec，另一些版本仍命名为 varenderD<N>*；双列可两头兜底，
-                    // 而装了 nvidia_drv_video.so 时只提权 varenderD<N>* 避免误提权独显。
-                    if igpu.render128_is_nvidia && !has_nvidia_va_driver(dri_dirs) {
-                        format!("{NV_DISABLE_RANKS},{node_ranks},{GST_VA_DEFAULT_RANKS}")
+                    // 当 renderD128 非核显（例如 NVIDIA 占 renderD128 且未装 nvidia-vaapi-driver，或虚拟显示节点占 renderD128）时，
+                    // 部分 GStreamer 版本会把核显注册为默认 va*dec，另一些版本命名为 varenderD<N>*；双列两头兜底。
+                    let include_default = if igpu.render128_is_nvidia {
+                        !has_nvidia_va_driver(dri_dirs)
                     } else {
-                        format!("{NV_DISABLE_RANKS},{node_ranks}")
+                        !igpu.render128_is_igpu
+                    };
+                    if include_default {
+                        format!("{node_ranks},{GST_VA_DEFAULT_RANKS}")
+                    } else {
+                        node_ranks
                     }
                 }
-                _ => format!("{NV_DISABLE_RANKS},{GST_VA_DEFAULT_RANKS}"),
+                _ => GST_VA_DEFAULT_RANKS.to_owned(),
             },
+        };
+        if igpu.has_nvidia {
+            format!("{NV_DISABLE_RANKS},{va_ranks}")
+        } else {
+            va_ranks
         }
     }
 
@@ -139,11 +213,10 @@ mod linux_gpu {
             .and_then(|dev| by_dev.get(&dev).copied())
     }
 
-    /// 检测「核显实际驱动显示 + NVIDIA 独显」的 Optimus 混合拓扑，避免台式机/MUX 独显直连误禁 NVDEC。
-    fn hybrid_igpu_with_nvidia() -> Option<HybridIgpu> {
-        if !Path::new("/sys/module/nvidia").exists() {
-            return None;
-        }
+    /// 检测实际驱动显示的 Intel/AMD 核显（含单核显及 Optimus 混合拓扑），
+    /// 台式机/MUX 由 NVIDIA 独显直连显示器时返回 `None`，避免误禁 NVDEC。
+    fn detect_display_igpu() -> Option<DisplayIgpu> {
+        let has_nvidia = Path::new("/sys/module/nvidia").exists();
         let drm = Path::new("/sys/class/drm");
         let rd = std::fs::read_dir(drm).ok()?;
         let mut cards: Vec<(String, PathBuf)> = Vec::new();
@@ -203,14 +276,22 @@ mod linux_gpu {
             }
         }
 
-        let render128_is_nvidia = std::fs::read_to_string(drm.join("renderD128/device/vendor"))
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("0x10de"));
+        let render128_vendor = std::fs::read_to_string(drm.join("renderD128/device/vendor")).ok();
+        let render128_is_nvidia = render128_vendor
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("0x10de"));
+        let render128_is_igpu = render128_vendor.as_deref().is_some_and(|v| {
+            let t = v.trim();
+            t.eq_ignore_ascii_case("0x8086") || t.eq_ignore_ascii_case("0x1002")
+        });
 
-        (intel || amd).then_some(HybridIgpu {
+        (intel || amd).then_some(DisplayIgpu {
+            has_nvidia,
             intel,
             amd,
             render_node: best_render,
             render128_is_nvidia,
+            render128_is_igpu,
         })
     }
 
@@ -239,7 +320,7 @@ mod linux_gpu {
     }
 
     /// 零子进程检查本机是否安装了对应核显的 VA-API 驱动（`*_drv_video.so`）。
-    fn has_igpu_va_driver(igpu: HybridIgpu, dirs: &[PathBuf]) -> bool {
+    fn has_igpu_va_driver(igpu: DisplayIgpu, dirs: &[PathBuf]) -> bool {
         if let Ok(explicit) = std::env::var("LIBVA_DRIVER_NAME") {
             let driver = explicit.trim();
             if !driver.is_empty() {
