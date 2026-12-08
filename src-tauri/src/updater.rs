@@ -839,8 +839,9 @@ async fn stream_apk(
         return Err(crate::i18n_err::key("error.updatePackageSizeExceeded"));
     }
 
-    let mut file = std::fs::File::create(part_path)
+    let file = std::fs::File::create(part_path)
         .map_err(|_| crate::i18n_err::key("error.updateCacheWriteFailed"))?;
+    let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
     let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
     let mut downloaded = 0_u64;
     let mut magic = [0_u8; 4];
@@ -881,7 +882,8 @@ async fn stream_apk(
             return Err(crate::i18n_err::key("error.updateSizeMismatch"));
         }
         hasher.update(&chunk);
-        file.write_all(&chunk)
+        writer
+            .write_all(&chunk)
             .map_err(|_| crate::i18n_err::key(write_error_key))?;
 
         if last_emit.elapsed() >= Duration::from_millis(120) {
@@ -916,7 +918,12 @@ async fn stream_apk(
             return Err(crate::i18n_err::key("error.updateIntegrityVerifyFailed"));
         }
     }
-    file.sync_all()
+    writer
+        .flush()
+        .map_err(|_| crate::i18n_err::key(write_error_key))?;
+    writer
+        .get_ref()
+        .sync_all()
         .map_err(|_| crate::i18n_err::key("error.updateCacheWriteFailed"))?;
     Ok((downloaded, actual_sha256))
 }

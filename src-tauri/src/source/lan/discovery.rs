@@ -105,6 +105,20 @@ static PLATFORM_LAN_INTERFACES: Lazy<Mutex<Vec<CandidateInterface>>> =
 static ACTIVE_LAN_SUBNETS: Lazy<Mutex<(Option<std::time::Instant>, Vec<(u32, u32)>)>> =
     Lazy::new(|| Mutex::new((None, Vec::new())));
 
+const LAN_IFACE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(8);
+
+static CACHED_LAN_INTERFACES: Lazy<Mutex<Option<(std::time::Instant, Vec<LanInterface>)>>> =
+    Lazy::new(|| Mutex::new(None));
+
+pub(crate) fn invalidate_lan_interface_cache() {
+    if let Ok(mut guard) = CACHED_LAN_INTERFACES.lock() {
+        *guard = None;
+    }
+    if let Ok(mut subnet_guard) = ACTIVE_LAN_SUBNETS.lock() {
+        subnet_guard.0 = None;
+    }
+}
+
 fn prefix_len_to_ipv4_netmask(prefix: u8) -> Ipv4Addr {
     if prefix == 0 || prefix > 32 {
         Ipv4Addr::new(255, 255, 255, 0)
@@ -184,9 +198,8 @@ pub(crate) fn set_platform_lan_interfaces(raw: Vec<PlatformLanInterfaceInput>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     *guard = validated;
-    if let Ok(mut subnet_guard) = ACTIVE_LAN_SUBNETS.lock() {
-        subnet_guard.0 = None;
-    }
+    drop(guard);
+    invalidate_lan_interface_cache();
 }
 
 fn platform_lan_candidates() -> Vec<CandidateInterface> {
@@ -1690,6 +1703,9 @@ fn enumerate_lan_interfaces_with_stats() -> (Vec<LanInterface>, LanDetectStats) 
 
     let list = finalize_candidates(chosen);
     update_active_lan_subnets(&list);
+    if let Ok(mut cache) = CACHED_LAN_INTERFACES.lock() {
+        *cache = Some((std::time::Instant::now(), list.clone()));
+    }
     native.stats.selected_count = list.len();
     native.stats.selected_subnet_class = list
         .first()
@@ -1698,8 +1714,30 @@ fn enumerate_lan_interfaces_with_stats() -> (Vec<LanInterface>, LanDetectStats) 
     (list, native.stats)
 }
 
+fn cached_lan_interfaces_fresh() -> Option<Vec<LanInterface>> {
+    let guard = CACHED_LAN_INTERFACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .filter(|(ts, _)| ts.elapsed() < LAN_IFACE_CACHE_TTL)
+        .map(|(_, list)| list.clone())
+}
+
 pub(crate) fn enumerate_lan_interfaces() -> Vec<LanInterface> {
+    if let Some(cached) = cached_lan_interfaces_fresh() {
+        return cached;
+    }
     enumerate_lan_interfaces_with_stats().0
+}
+
+pub(crate) async fn enumerate_lan_interfaces_async() -> Vec<LanInterface> {
+    if let Some(cached) = cached_lan_interfaces_fresh() {
+        return cached;
+    }
+    tokio::task::spawn_blocking(|| enumerate_lan_interfaces_with_stats().0)
+        .await
+        .unwrap_or_default()
 }
 
 pub(crate) fn filter_and_sort_interfaces(mut list: Vec<LanInterface>) -> Vec<LanInterface> {
@@ -1754,6 +1792,15 @@ pub(crate) fn detect_lan_ipv4s_with_diag() -> Vec<String> {
     list.into_iter().map(|i| i.ip.to_string()).collect()
 }
 
+/// Async fresh LAN IPv4 detection (invalidates cache and offloads OS/fallback probes
+/// to `spawn_blocking`, warming `CACHED_LAN_INTERFACES` for immediate UDP pulses).
+pub(crate) async fn detect_lan_ipv4s_with_diag_async() -> Vec<String> {
+    invalidate_lan_interface_cache();
+    tokio::task::spawn_blocking(detect_lan_ipv4s_with_diag)
+        .await
+        .unwrap_or_default()
+}
+
 pub(crate) fn detect_lan_ipv4() -> String {
     detect_lan_ipv4s().into_iter().next().unwrap_or_default()
 }
@@ -1779,11 +1826,50 @@ pub(crate) fn decode_v2_beacon(buf: &[u8]) -> Option<LanBeaconPacket> {
     Some(pkt)
 }
 
+#[cfg(target_os = "windows")]
+fn disable_udp_connreset(sock: &Socket) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SIO_UDP_CONNRESET, SOCKET};
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAIoctl(
+            s: SOCKET,
+            dw_io_control_code: u32,
+            lpv_in_buffer: *const core::ffi::c_void,
+            cb_in_buffer: u32,
+            lpv_out_buffer: *mut core::ffi::c_void,
+            cb_out_buffer: u32,
+            lpcb_bytes_returned: *mut u32,
+            lp_overlapped: *mut core::ffi::c_void,
+            lp_completion_routine: *const core::ffi::c_void,
+        ) -> i32;
+    }
+    let enable: u32 = 0; // FALSE
+    let mut bytes_returned: u32 = 0;
+    // SAFETY: `sock` is a valid UDP SOCKET, `enable` is a 4-byte BOOL buffer,
+    // and NULL overlapped/completion args invoke synchronous ioctl.
+    unsafe {
+        let _ = WSAIoctl(
+            sock.as_raw_socket() as SOCKET,
+            SIO_UDP_CONNRESET,
+            (&enable as *const u32).cast(),
+            core::mem::size_of::<u32>() as u32,
+            core::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            core::ptr::null_mut(),
+            core::ptr::null(),
+        );
+    }
+}
+
 pub(crate) fn bind_udp_discovery_socket(preferred_port: u16) -> Result<TokioUdpSocket, String> {
     let try_bind = |port: u16| -> Result<TokioUdpSocket, std::io::Error> {
         let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         let _ = sock.set_reuse_address(true);
         let _ = sock.set_broadcast(true);
+        #[cfg(target_os = "windows")]
+        disable_udp_connreset(&sock);
         let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
         sock.bind(&addr.into())?;
         sock.set_nonblocking(true)?;
@@ -1833,7 +1919,7 @@ pub(crate) async fn send_discovery_pulse(
 ) -> Option<String> {
     #[cfg(not(target_os = "ios"))]
     let _ = ios_subnet_sweep;
-    let nics = enumerate_lan_interfaces();
+    let nics = enumerate_lan_interfaces_async().await;
     let mut local_net_err: Option<String> = None;
     let mut any_sent = false;
 
@@ -1935,7 +2021,7 @@ pub(crate) async fn send_discovery_pulse(
 }
 
 pub(crate) async fn send_bye_burst(udp: &TokioUdpSocket, bye_pkt: &[u8], peer_ips: &[Ipv4Addr]) {
-    let nics = enumerate_lan_interfaces();
+    let nics = enumerate_lan_interfaces_async().await;
     for _ in 0..2 {
         #[cfg(not(target_os = "ios"))]
         {
