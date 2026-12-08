@@ -56,6 +56,25 @@ export function releaseMediaElement(video: HTMLVideoElement): void {
   video.load();
 }
 
+let verifiedIosOrigin: string | null = null;
+let iosOriginListenersBound = false;
+
+function invalidateIosMediaOrigin(): void {
+  verifiedIosOrigin = null;
+}
+
+function ensureIosOriginInvalidation(): void {
+  if (iosOriginListenersBound || typeof window === "undefined") return;
+  iosOriginListenersBound = true;
+  window.addEventListener("hg:proxy-changed", invalidateIosMediaOrigin);
+  window.addEventListener("hg:line-changed", invalidateIosMediaOrigin);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) invalidateIosMediaOrigin();
+    });
+  }
+}
+
 /** Native AVFoundation cannot fetch WKURLSchemeHandler's hg:// resources. */
 export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSource, callbacks: {
   isCurrent: () => boolean;
@@ -63,8 +82,14 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
   onError: (message: string) => void;
 }) {
   let disposed = false;
+  let attachedOrigin: string | null = null;
+  let detachOriginProbes: (() => void) | null = null;
   const current = () => !disposed && callbacks.isCurrent();
-  const clear = () => releaseMediaElement(video);
+  const clear = () => {
+    detachOriginProbes?.();
+    detachOriginProbes = null;
+    releaseMediaElement(video);
+  };
   clear();
   const attach = (url: string) => {
     if (!current()) return;
@@ -73,19 +98,54 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
     video.src = url;
     callbacks.onReady();
   };
-  if (platform === "ios") {
-    // Ask only when native playback needs it. Each attempt can retry a failed server start.
-    void invoke<string>("media_http_origin").then(origin => {
-      if (!current()) return;
-      const parsed = new URL(origin);
-      if (!parsed.port || !parsed.href.startsWith(`http://127.0.0.1:${parsed.port}/`)
-        || parsed.pathname === "/" || parsed.search || parsed.hash) {
-        throw new Error("Invalid local media origin");
+  const attachIosOrigin = (origin: string) => {
+    attachedOrigin = origin;
+    const onLive = () => {
+      if (!current() || !attachedOrigin) return;
+      verifiedIosOrigin = attachedOrigin;
+      video.removeEventListener("loadedmetadata", onLive);
+      video.removeEventListener("loadeddata", onLive);
+      video.removeEventListener("canplay", onLive);
+      video.removeEventListener("playing", onLive);
+    };
+    const onErr = () => {
+      if (attachedOrigin && verifiedIosOrigin === attachedOrigin) {
+        invalidateIosMediaOrigin();
       }
-      attach(`${origin.replace(/\/$/, "")}${source.route}`);
-    }).catch(() => {
-      if (current()) callbacks.onError(tr("player.localMediaServiceFailedToStart"));
-    });
+    };
+    video.addEventListener("loadedmetadata", onLive);
+    video.addEventListener("loadeddata", onLive);
+    video.addEventListener("canplay", onLive);
+    video.addEventListener("playing", onLive);
+    video.addEventListener("error", onErr);
+    detachOriginProbes = () => {
+      video.removeEventListener("loadedmetadata", onLive);
+      video.removeEventListener("loadeddata", onLive);
+      video.removeEventListener("canplay", onLive);
+      video.removeEventListener("playing", onLive);
+      video.removeEventListener("error", onErr);
+    };
+    attach(`${origin}${source.route}`);
+  };
+  if (platform === "ios") {
+    ensureIosOriginInvalidation();
+    if (verifiedIosOrigin) {
+      attachIosOrigin(verifiedIosOrigin);
+    } else {
+      // Ask only when native playback needs it. Each attempt can retry a failed server start.
+      void invoke<string>("media_http_origin").then(origin => {
+        if (!current()) return;
+        const parsed = new URL(origin);
+        if (!parsed.port || !parsed.href.startsWith(`http://127.0.0.1:${parsed.port}/`)
+          || parsed.pathname === "/" || parsed.search || parsed.hash) {
+          throw new Error("Invalid local media origin");
+        }
+        attachIosOrigin(origin.replace(/\/$/, ""));
+      }).catch(() => {
+        invalidateIosMediaOrigin();
+        if (current()) callbacks.onError(tr("player.localMediaServiceFailedToStart"));
+      });
+    }
   } else attach(source.url);
   return () => {
     disposed = true;

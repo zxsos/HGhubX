@@ -2737,12 +2737,13 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     let imageSource: image.ImageSource | null = null;
     try {
       const helper = new util.Base64Helper();
-      const bytes: Uint8Array = helper.decodeSync(base64);
+      const bytes: Uint8Array = await helper.decode(base64);
       if (bytes.byteLength === 0) {
         return null;
       }
-      const copy: Uint8Array = bytes.slice();
-      const buf: ArrayBuffer = copy.buffer as ArrayBuffer;
+      const buf: ArrayBuffer = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
+        ? (bytes.buffer as ArrayBuffer)
+        : (bytes.slice().buffer as ArrayBuffer);
       imageSource = image.createImageSource(buf);
       const opts: image.DecodingOptions = {
         editable: false,

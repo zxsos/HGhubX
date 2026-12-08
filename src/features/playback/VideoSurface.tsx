@@ -7,7 +7,7 @@ import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { connectNativeMedia, playbackSource, releaseMediaElement } from "./mediaTransport";
 import { getBufferedAheadSeconds, registerActivePlaybackVideo } from "./nextEpisodePreheat";
 import { hlsErrorMessage, mediaErrorMessage } from "./mediaErrors";
-import { mediaHost, mediaResource, observeHls, registerHlsVersion, usePlayerDiagnostics } from "../../shared/diagnostics/playbackDiagnostics";
+import { mediaHost, mediaResource, observeHls, playbackLogEnabled, registerHlsVersion, usePlayerDiagnostics } from "../../shared/diagnostics/playbackDiagnostics";
 import { usePlaybackActivity } from "./usePlaybackActivity";
 import { beginIosAudioPlaybackPrep, isIosAudioSessionPlaybackReady, syncIosWebAudioSession } from "./mediaSession";
 import { isNativePipActive, subscribeNativePip } from "./nativePip";
@@ -612,7 +612,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       .catch(() => { /* Native <video> remains the fallback. */ });
     return () => { cancelled = true; };
   }, [active, querySuperResolution, SuperResolutionCanvas]);
-  const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) }, platform === "ios");
+  const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, sourceUrl: src }, platform === "ios");
   const traceRef = useRef(trace);
   traceRef.current = trace;
   const mutedRef = useRef(muted);
@@ -1140,7 +1140,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     const attachNative = () => {
       if (disposed || latestSource.current !== src || videoRef.current !== video) return;
       destroyPooledHls();
-      trace("source.load", { engine: "native", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
+      if (playbackLogEnabled()) trace("source.load", { engine: "native", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
       disconnectNative = connectNativeMedia(video, { ...source, engine: "native" }, {
         isCurrent: () => !disposed && latestSource.current === src && videoRef.current === video,
         onReady: () => { if (activity.isPlayWanted() && !resume) activity.play("native_autoplay", true); },
@@ -1169,10 +1169,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       if (canReuse && pooled) {
         hls = pooled.hls;
         hls.config.startPosition = startPos;
-        trace("source.load", { engine: "hls.js", reused: true, auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
+        if (playbackLogEnabled()) trace("source.load", { engine: "hls.js", reused: true, auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
       } else {
         destroyPooledHls();
-        trace("source.load", { engine: "hls.js", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
+        if (playbackLogEnabled()) trace("source.load", { engine: "hls.js", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
         hls = new Hls(createHlsConfig(startPos));
         observeHls(hls, trace, Hls.Events);
         hlsPoolRef.current = { hls, ctor: Hls, video, configKey: HLS_CONFIG_KEY, tainted: false };

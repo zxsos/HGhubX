@@ -282,13 +282,13 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
   const gridColumns = tvGridColumnsForAspect(coverAspect, isPostChannel);
   const visibleTagGroups = useMemo(
     () => tags
-      .map((group) => ({ ...group, tags: group.tags.filter((tag) => !preferences.isTagBlocked(tag.name)) }))
+      .map((group) => ({ ...group, tags: group.tags.filter((tag) => !prefsRef.current.isTagBlocked(tag.name)) }))
       .filter((group) => group.tags.length > 0),
-    [tags, preferences],
+    [tags, preferences.revision],
   );
   const visibleItems = useMemo(
-    () => items.filter((c) => !preferences.blockReason(c.tags)),
-    [items, preferences],
+    () => items.filter((c) => !prefsRef.current.blockReason(c.tags)),
+    [items, preferences.revision],
   );
   const { gridRef, start, end, gridStyle, onFocusCapture, revealEnd } = useGridWindow({
     total: visibleItems.length,
@@ -370,7 +370,7 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
           onFocusCapture={onFocusCapture}
         >
           {windowedItems.map((content, offset) => (
-            <TvCard key={contentKey(content)} content={content} onOpen={onOpen} itemIndex={start + offset} />
+            <TvCard key={contentKey(content)} content={content} onOpen={onOpen} itemIndex={start + offset} preFiltered />
           ))}
         </div>
       )}
