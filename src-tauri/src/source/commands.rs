@@ -1119,6 +1119,7 @@ pub async fn source_activate(
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     super::browser_fetch::clear_all(Some(&app));
+    super::clearance::clear_transient_except(snap.active_source_id.as_deref());
     sync_active_source_side_effects().await;
     Ok(snap)
 }
@@ -1156,6 +1157,7 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
     if removed {
         super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
         super::browser_fetch::clear_for_source(Some(&app), &removed_id);
+        let _ = super::clearance::clear_all_for_source(&removed_id);
     }
     sync_active_source_side_effects().await;
     Ok(snap)
@@ -1195,6 +1197,7 @@ pub async fn source_remove_many(
     super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     for removed_id in &removed_ids {
         super::browser_fetch::clear_for_source(Some(&app), removed_id);
+        let _ = super::clearance::clear_all_for_source(removed_id);
     }
     sync_active_source_side_effects().await;
     Ok(snap)
@@ -1399,6 +1402,251 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
         item_count,
         sample_title,
         error,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSiteVerifyResult {
+    pub verified: bool,
+    pub native_verified: bool,
+    pub status: super::clearance::SourceCookieStatus,
+}
+
+fn resolve_site_access_fixed_origins(source_id: &str, pkg: &SourcePackage) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if_valid = |raw: &str| {
+        if super::manifest::is_wildcard_origin(raw) {
+            return;
+        }
+        if let Ok(parsed) = crate::network_policy::parse_target(raw) {
+            if parsed.scheme() == "https" {
+                let origin = parsed.origin().ascii_serialization();
+                let key = origin.to_ascii_lowercase();
+                if seen.insert(key) {
+                    out.push(origin);
+                }
+            }
+        }
+    };
+
+    if active_source_id_opt().as_deref() == Some(source_id) {
+        let current = crate::net::base();
+        if !current.is_empty() {
+            if let Ok(parsed) = crate::network_policy::parse_target(&current) {
+                if parsed.scheme() == "https"
+                    && pkg
+                        .manifest
+                        .network
+                        .origins
+                        .iter()
+                        .any(|entry| super::manifest::origin_entry_matches(&parsed, entry))
+                {
+                    push_if_valid(parsed.as_str());
+                }
+            }
+        }
+        for mirror in crate::lines::trusted_mirrors_snapshot() {
+            if let Ok(parsed) = crate::network_policy::parse_target(&mirror) {
+                if parsed.scheme() == "https"
+                    && pkg
+                        .manifest
+                        .network
+                        .origins
+                        .iter()
+                        .any(|entry| super::manifest::origin_entry_matches(&parsed, entry))
+                {
+                    push_if_valid(parsed.as_str());
+                }
+            }
+        }
+    }
+
+    for raw in &pkg.manifest.network.origins {
+        push_if_valid(raw);
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn source_cookie_status(
+    id: String,
+) -> Result<super::clearance::SourceCookieStatus, String> {
+    let trimmed = id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceNotFound"));
+    }
+    let store = store_arc();
+    tokio::task::spawn_blocking(move || {
+        if store.get_package(&trimmed).is_none() {
+            return Err(crate::i18n_err::key("error.sourceNotFound"));
+        }
+        Ok(super::clearance::status_for_source(&trimmed))
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
+}
+
+#[tauri::command]
+pub async fn source_import_cookies(
+    app: tauri::AppHandle,
+    id: String,
+    raw: String,
+) -> Result<super::clearance::SourceCookieStatus, String> {
+    let trimmed = id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceNotFound"));
+    }
+    let store = store_arc();
+    let clear_id = trimmed.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        let pkg = store
+            .get_package(&trimmed)
+            .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
+        let fixed_origins = resolve_site_access_fixed_origins(&trimmed, &pkg);
+        super::clearance::import_manual_cookies(&trimmed, &raw, &fixed_origins)
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    super::browser_fetch::clear_for_source(Some(&app), &clear_id);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn source_clear_cookies(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<super::clearance::SourceCookieStatus, String> {
+    let trimmed = id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceNotFound"));
+    }
+    let store = store_arc();
+    let clear_id = trimmed.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        if store.get_package(&trimmed).is_none() {
+            return Err(crate::i18n_err::key("error.sourceNotFound"));
+        }
+        super::clearance::clear_all_for_source(&trimmed)?;
+        Ok(super::clearance::status_for_source(&trimmed))
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    super::browser_fetch::clear_for_source(Some(&app), &clear_id);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn source_verify_site(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<SourceSiteVerifyResult, String> {
+    let trimmed = id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(crate::i18n_err::key("error.sourceNotFound"));
+    }
+    let store = store_arc();
+    let read_id = trimmed.clone();
+    let pkg = tokio::task::spawn_blocking(move || store.get_package(&read_id))
+        .await
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
+        .ok_or_else(|| crate::i18n_err::key("error.sourceNotFound"))?;
+
+    let fixed_origins = resolve_site_access_fixed_origins(&trimmed, &pkg);
+    let Some(entry_origin) = fixed_origins.first().cloned() else {
+        return Err(crate::i18n_err::key("error.sourceBrowserNoOrigin"));
+    };
+    let entry_url = crate::network_policy::parse_target(&entry_origin)?;
+
+    let mut allowed_origins = pkg.manifest.network.origins.clone();
+    let mut navigation_origins = pkg.manifest.network.origins.clone();
+    navigation_origins.extend(pkg.manifest.network.media_origins.clone());
+    let mut cookie_origins = pkg.manifest.network.origins.clone();
+    for origin in &fixed_origins {
+        if !allowed_origins.iter().any(|o| o.eq_ignore_ascii_case(origin)) {
+            allowed_origins.push(origin.clone());
+        }
+        if !navigation_origins
+            .iter()
+            .any(|o| o.eq_ignore_ascii_case(origin))
+        {
+            navigation_origins.push(origin.clone());
+        }
+        if !cookie_origins.iter().any(|o| o.eq_ignore_ascii_case(origin)) {
+            cookie_origins.push(origin.clone());
+        }
+    }
+
+    // Clear stale WebView and transient clearance state for this source so verification starts clean.
+    super::clearance::clear_transient_for_source(&trimmed);
+    super::browser_fetch::clear_for_source(Some(&app), &trimmed);
+    let manual_cookies =
+        super::clearance::manual_cookies_for_origin(&trimmed, &entry_url, &cookie_origins);
+    let bf_req = super::browser_fetch::BrowserFetchRequest {
+        source_id: trimmed.clone(),
+        source_name: pkg.manifest.name.clone(),
+        url: entry_url.as_str().to_string(),
+        headers: HashMap::new(),
+        request_cookies: manual_cookies,
+        allowed_origins: allowed_origins.clone(),
+        navigation_origins,
+        cookie_origins: cookie_origins.clone(),
+        timeout_ms: 25_000,
+        wait_for_selector: None,
+        wait_ms: 0,
+        render: true,
+        allow_interactive: true,
+        cancel_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        cancel_notify: Arc::new(tokio::sync::Notify::new()),
+    };
+
+    let bf_resp = super::browser_fetch::execute(bf_req).await?;
+    if super::browser_fetch::looks_like_challenge_page(bf_resp.status, "", &bf_resp.text) {
+        return Err(crate::i18n_err::key("error.sourceSiteVerifyIncomplete"));
+    }
+
+    let final_url = url::Url::parse(&bf_resp.url).unwrap_or(entry_url);
+    let final_origin = final_url.origin().ascii_serialization();
+    super::clearance::record_clearance(
+        &trimmed,
+        &final_origin,
+        &bf_resp.cookies,
+        bf_resp.user_agent.as_deref(),
+    );
+
+    let prepared = super::clearance::prepare_http_request(
+        &trimmed,
+        &final_url,
+        &cookie_origins,
+        &std::collections::BTreeMap::new(),
+    );
+    let native_verified = super::runtime::probe_http_clearance_recheck(
+        final_url.as_str(),
+        &allowed_origins,
+        &cookie_origins,
+        prepared.cookies,
+        prepared.learned_ua.as_deref(),
+    )
+    .await
+    .unwrap_or(false);
+
+    if !native_verified {
+        super::clearance::mark_prefer_browser(
+            &trimmed,
+            &final_origin,
+            bf_resp.cookies.get("cf_clearance").cloned(),
+        );
+    } else if active_source_id_opt().as_deref() != Some(trimmed.as_str()) {
+        // Native HTTP already works with synced clearance; release idle WebView for inactive source.
+        super::browser_fetch::clear_if_touched(Some(&app), &trimmed);
+    }
+
+    let status = super::clearance::status_for_source(&trimmed);
+    Ok(SourceSiteVerifyResult {
+        verified: true,
+        native_verified,
+        status,
     })
 }
 

@@ -123,6 +123,7 @@ pub async fn api_logout(app: tauri::AppHandle, state: State<'_, Api>, expected_u
         return Err("error.accountStateChanged".into());
     }
     crate::source::browser_fetch::clear_all(Some(&app));
+    crate::source::clearance::clear_transient_all();
     Ok(json!({ "ok": true }))
 }
 

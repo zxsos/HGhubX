@@ -5,6 +5,7 @@ pub(crate) mod browser;
 pub(crate) mod browser_fetch;
 #[cfg(all(desktop, not(target_env = "ohos")))]
 pub(crate) mod browser_fetch_desktop;
+pub(crate) mod clearance;
 pub(crate) mod commands;
 pub(crate) mod crypto;
 pub(crate) mod file_import;
@@ -37,6 +38,7 @@ pub(crate) fn peer_store_arc() -> Arc<PeerStore> {
 pub fn bind(app_data_dir: &Path) {
     STORE.bind(app_data_dir);
     PEER_STORE.bind(app_data_dir);
+    clearance::bind(app_data_dir);
     crate::net::sync_base_for_source(&active_default_origin(), true);
 }
 

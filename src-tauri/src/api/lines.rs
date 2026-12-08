@@ -99,6 +99,7 @@ pub async fn proxy_set(mode: String, url: String) -> Result<Value, String> {
     }
     crate::net::refresh_client();
     crate::source::browser_fetch::clear_all(None);
+    crate::source::clearance::clear_transient_all();
     let state = tokio::task::spawn_blocking(crate::net::proxy_state)
         .await
         .map_err(|_| "error.proxyStateTaskFailed".to_string())?;

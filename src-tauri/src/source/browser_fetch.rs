@@ -319,6 +319,7 @@ pub(crate) struct BrowserFetchResponse {
     pub cookies: BTreeMap<String, String>,
     pub cookie_header: String,
     pub text: String,
+    pub user_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -329,6 +330,7 @@ pub(crate) struct RawFetchOutcome {
     pub content_type: Option<String>,
     pub text: String,
     pub cookies: HashMap<String, String>,
+    pub user_agent: Option<String>,
     pub oversized: bool,
     pub error: Option<String>,
 }
@@ -348,6 +350,8 @@ struct DomSnapshot {
     oversized: bool,
     #[serde(default)]
     scrubbed: bool,
+    #[serde(default)]
+    user_agent: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -365,6 +369,8 @@ struct FastFetchPollPayload {
     ct: String,
     #[serde(default)]
     cf: String,
+    #[serde(default)]
+    ua: String,
     #[serde(default)]
     oversized: bool,
     #[serde(default)]
@@ -754,10 +760,15 @@ pub(crate) fn looks_like_challenge_page(status: u16, title: &str, html: &str) ->
         || title_lower.contains("checking your browser")
         || title_lower.contains("verifying you are human")
         || title_lower.contains("one more step")
+        || title_lower.contains("please wait")
+        || title_lower.contains("un instant")
+        || title_lower.contains("einen moment")
         || title_lower.contains("请稍候")
         || title_lower.contains("請稍候")
         || title_lower.contains("安全检查")
         || title_lower.contains("安全檢查")
+        || title_lower.contains("しばらくお待ちください")
+        || title_lower.contains("잠시만 기다리")
         || title_lower.contains("ddos-guard")
     {
         return true;
@@ -807,6 +818,49 @@ pub(crate) fn looks_like_challenge_page(status: u16, title: &str, html: &str) ->
     false
 }
 
+/// Detects whether a native HTTP response was intercepted by an anti-bot or Cloudflare
+/// challenge interstitial (avoiding false positives on JSON API 403s and passive `200 OK`
+/// telemetry scripts).
+pub(crate) fn is_http_challenge_response(
+    status: u16,
+    headers: &HashMap<String, String>,
+    body: &str,
+) -> bool {
+    if headers
+        .get("cf-mitigated")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge"))
+    {
+        return true;
+    }
+    if looks_like_challenge_page(status, "", body) {
+        return true;
+    }
+    if matches!(status, 403 | 503) {
+        let is_cf_server = headers
+            .get("server")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("cloudflare"));
+        let is_json = headers
+            .get("content-type")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("json"))
+            || matches!(body.trim_start().as_bytes().first(), Some(b'{' | b'['));
+        if is_cf_server && !is_json && body.len() < 64 * 1024 {
+            let boundary = floor_char_boundary(body, 16 * 1024);
+            let head = body[..boundary].to_ascii_lowercase();
+            let looks_html = head.contains("<html") || head.contains("<!doctype");
+            if looks_html
+                && (headers.contains_key("cf-ray")
+                    || head.contains("cloudflare")
+                    || head.contains("ray id")
+                    || head.contains("challenge")
+                    || head.contains("enable javascript"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Harmonizes the outer challenge shell with HGhubX's active theme, isolates ONLY the
 /// verification widget (hiding site banners/domain copy/Ray ID footers without altering
 /// cross-origin iframes or closed Shadow DOM hosts), and installs an outgoing `beforeunload`
@@ -851,7 +905,7 @@ fn needs_custom_header_refetch(safe_headers: &BTreeMap<String, String>) -> bool 
 pub(crate) fn build_dom_snapshot_script(wait_for_selector: Option<&str>) -> String {
     let sel_json = serde_json::to_string(&wait_for_selector).unwrap_or_else(|_| "null".into());
     format!(
-        r#"(function(sel){{try{{var d=document.documentElement;var scrubbed=Boolean(d&&d.getAttribute('data-hg-bf-scrub')==='1');var h=d?d.outerHTML:'';var max={max};var oversized=false;if(h.length>max){{oversized=true;}}else if(h.length>{fast_safe}){{var bytes=typeof TextEncoder==='function'?new TextEncoder().encode(h).length:unescape(encodeURIComponent(h)).length;oversized=bytes>max;}}var found=!sel;if(sel){{try{{found=Boolean(document.querySelector(sel));}}catch(_){{found=false;}}}}return JSON.stringify({{title:String(document.title||''),readyState:String(document.readyState||''),html:oversized?'':h,selectorFound:found,oversized:oversized,scrubbed:scrubbed}});}}catch(e){{return JSON.stringify({{title:'',readyState:'',html:'',selectorFound:false,oversized:false,scrubbed:false}});}}}})({sel_json})"#,
+        r#"(function(sel){{try{{var d=document.documentElement;var scrubbed=Boolean(d&&d.getAttribute('data-hg-bf-scrub')==='1');var h=d?d.outerHTML:'';var max={max};var oversized=false;if(h.length>max){{oversized=true;}}else if(h.length>{fast_safe}){{var bytes=typeof TextEncoder==='function'?new TextEncoder().encode(h).length:unescape(encodeURIComponent(h)).length;oversized=bytes>max;}}var found=!sel;if(sel){{try{{found=Boolean(document.querySelector(sel));}}catch(_){{found=false;}}}}return JSON.stringify({{title:String(document.title||''),readyState:String(document.readyState||''),html:oversized?'':h,selectorFound:found,oversized:oversized,scrubbed:scrubbed,userAgent:String(navigator.userAgent||'')}});}}catch(e){{return JSON.stringify({{title:'',readyState:'',html:'',selectorFound:false,oversized:false,scrubbed:false,userAgent:''}});}}}})({sel_json})"#,
         max = MAX_RESPONSE_BYTES,
         fast_safe = MAX_RESPONSE_BYTES / 3,
     )
@@ -867,7 +921,7 @@ fn build_fast_fetch_start_script(
     let url_json = serde_json::to_string(target_url).unwrap_or_else(|_| "\"\"".into());
     let hdrs_json = serde_json::to_string(safe_headers).unwrap_or_else(|_| "{}".into());
     format!(
-        r#"(function(tid,targetUrl,hdrs,timeoutMs,maxBytes){{try{{var sym=Symbol.for('__hg_bf_t');var map=window[sym];if(!map){{map=Object.create(null);window[sym]=map;}}var entry={{done:false}};map[tid]=entry;var opts={{method:'GET',credentials:'include',redirect:'follow'}};var h=Object.create(null);var hasH=false;var hasAccept=false;var isXhr=false;for(var k in hdrs){{if(!Object.prototype.hasOwnProperty.call(hdrs,k))continue;if(k==='referer'){{opts.referrer=hdrs[k];continue;}}if(k==='accept')hasAccept=true;if(k==='x-requested-with')isXhr=true;h[k]=hdrs[k];hasH=true;}}if(!hasAccept){{h['accept']=isXhr?'text/html, */*; q=0.01':'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';hasH=true;}}if(hasH)opts.headers=h;var ctrl=typeof AbortController==='function'?new AbortController():null;var timer=null;if(ctrl){{opts.signal=ctrl.signal;timer=setTimeout(function(){{try{{ctrl.abort();}}catch(_){{}}}},timeoutMs);}}var sweep=setTimeout(function(){{try{{delete map[tid];}}catch(_){{}}}},timeoutMs+5000);var finish=function(res){{if(timer!==null){{clearTimeout(timer);timer=null;}}if(!entry.done){{entry.done=true;res.done=true;map[tid]=res;}}}};var decodeBytes=function(u8){{if(!u8||u8.byteLength===0)return '';if(typeof TextDecoder==='function'){{return new TextDecoder('utf-8',{{fatal:false}}).decode(u8);}}var parts=[];for(var i=0;i<u8.length;i+=8192){{parts.push(String.fromCharCode.apply(null,u8.subarray(i,i+8192)));}}return decodeURIComponent(escape(parts.join('')));}};fetch(targetUrl,opts).then(function(resp){{var status=Number(resp.status)||0;var url=String(resp.url||'');var ct='';var cf='';var cl=0;try{{ct=String(resp.headers.get('content-type')||'');}}catch(_){{}}try{{cf=String(resp.headers.get('cf-mitigated')||'');}}catch(_){{}}try{{cl=Number(resp.headers.get('content-length')||0)||0;}}catch(_){{}}if(cl>maxBytes){{if(ctrl){{try{{ctrl.abort();}}catch(_){{}}}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:true,body:''}});return;}}if(resp.body&&typeof resp.body.getReader==='function'){{var reader=resp.body.getReader();var chunks=[];var total=0;var pump=function(){{return reader.read().then(function(step){{if(step.done){{var merged=new Uint8Array(total);var off=0;for(var i=0;i<chunks.length;i++){{merged.set(chunks[i],off);off+=chunks[i].byteLength;}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:false,body:decodeBytes(merged)}});return;}}var chunk=step.value;if(chunk&&chunk.byteLength){{total+=chunk.byteLength;if(total>maxBytes){{try{{reader.cancel();}}catch(_){{}}if(ctrl){{try{{ctrl.abort();}}catch(_){{}}}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:true,body:''}});return;}}chunks.push(chunk);}}return pump();}});}};return pump();}}return resp.arrayBuffer().then(function(buf){{if(buf.byteLength>maxBytes){{finish({{status:status,url:url,ct:ct,cf:cf,oversized:true,body:''}});return;}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:false,body:decodeBytes(new Uint8Array(buf))}});}});}}).catch(function(e){{finish({{netError:String((e&&(e.name||e.message))||'fetch_error')}});}});void sweep;return 'started';}}catch(e){{return 'err:'+String((e&&e.message)||e);}}}})({tid_json},{url_json},{hdrs_json},{timeout_ms},{MAX_RESPONSE_BYTES})"#,
+        r#"(function(tid,targetUrl,hdrs,timeoutMs,maxBytes){{try{{var sym=Symbol.for('__hg_bf_t');var map=window[sym];if(!map){{map=Object.create(null);window[sym]=map;}}var entry={{done:false}};map[tid]=entry;var ua=String(navigator.userAgent||'');var opts={{method:'GET',credentials:'include',redirect:'follow'}};var h=Object.create(null);var hasH=false;var hasAccept=false;var isXhr=false;for(var k in hdrs){{if(!Object.prototype.hasOwnProperty.call(hdrs,k))continue;if(k==='referer'){{opts.referrer=hdrs[k];continue;}}if(k==='accept')hasAccept=true;if(k==='x-requested-with')isXhr=true;h[k]=hdrs[k];hasH=true;}}if(!hasAccept){{h['accept']=isXhr?'text/html, */*; q=0.01':'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';hasH=true;}}if(hasH)opts.headers=h;var ctrl=typeof AbortController==='function'?new AbortController():null;var timer=null;if(ctrl){{opts.signal=ctrl.signal;timer=setTimeout(function(){{try{{ctrl.abort();}}catch(_){{}}}},timeoutMs);}}var sweep=setTimeout(function(){{try{{delete map[tid];}}catch(_){{}}}},timeoutMs+5000);var finish=function(res){{if(timer!==null){{clearTimeout(timer);timer=null;}}if(!entry.done){{entry.done=true;res.done=true;res.ua=ua;map[tid]=res;}}}};var decodeBytes=function(u8){{if(!u8||u8.byteLength===0)return '';if(typeof TextDecoder==='function'){{return new TextDecoder('utf-8',{{fatal:false}}).decode(u8);}}var parts=[];for(var i=0;i<u8.length;i+=8192){{parts.push(String.fromCharCode.apply(null,u8.subarray(i,i+8192)));}}return decodeURIComponent(escape(parts.join('')));}};fetch(targetUrl,opts).then(function(resp){{var status=Number(resp.status)||0;var url=String(resp.url||'');var ct='';var cf='';var cl=0;try{{ct=String(resp.headers.get('content-type')||'');}}catch(_){{}}try{{cf=String(resp.headers.get('cf-mitigated')||'');}}catch(_){{}}try{{cl=Number(resp.headers.get('content-length')||0)||0;}}catch(_){{}}if(cl>maxBytes){{if(ctrl){{try{{ctrl.abort();}}catch(_){{}}}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:true,body:''}});return;}}if(resp.body&&typeof resp.body.getReader==='function'){{var reader=resp.body.getReader();var chunks=[];var total=0;var pump=function(){{return reader.read().then(function(step){{if(step.done){{var merged=new Uint8Array(total);var off=0;for(var i=0;i<chunks.length;i++){{merged.set(chunks[i],off);off+=chunks[i].byteLength;}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:false,body:decodeBytes(merged)}});return;}}var chunk=step.value;if(chunk&&chunk.byteLength){{total+=chunk.byteLength;if(total>maxBytes){{try{{reader.cancel();}}catch(_){{}}if(ctrl){{try{{ctrl.abort();}}catch(_){{}}}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:true,body:''}});return;}}chunks.push(chunk);}}return pump();}});}};return pump();}}return resp.arrayBuffer().then(function(buf){{if(buf.byteLength>maxBytes){{finish({{status:status,url:url,ct:ct,cf:cf,oversized:true,body:''}});return;}}finish({{status:status,url:url,ct:ct,cf:cf,oversized:false,body:decodeBytes(new Uint8Array(buf))}});}});}}).catch(function(e){{finish({{netError:String((e&&(e.name||e.message))||'fetch_error')}});}});void sweep;return 'started';}}catch(e){{return 'err:'+String((e&&e.message)||e);}}}})({tid_json},{url_json},{hdrs_json},{timeout_ms},{MAX_RESPONSE_BYTES})"#,
     )
 }
 
@@ -999,6 +1053,11 @@ pub(crate) fn finalize_response(
     let mut headers = HashMap::new();
     headers.insert("content-type".to_string(), content_type);
 
+    let user_agent = raw
+        .user_agent
+        .as_deref()
+        .and_then(super::clearance::sanitize_user_agent);
+
     Ok(BrowserFetchResponse {
         ok: (200..300).contains(&status),
         status,
@@ -1007,6 +1066,7 @@ pub(crate) fn finalize_response(
         cookies: filtered_cookies,
         cookie_header,
         text: raw.text,
+        user_agent,
     })
 }
 
@@ -2039,6 +2099,7 @@ async fn attempt_fast_fetch(
             content_type,
             text: payload.body,
             cookies,
+            user_agent: super::clearance::sanitize_user_agent(&payload.ua),
             oversized: false,
             error: None,
         }));
@@ -2897,6 +2958,7 @@ async fn run_full_page_warmup(
         content_type: Some("text/html; charset=utf-8".to_string()),
         text: final_snap.html,
         cookies,
+        user_agent: super::clearance::sanitize_user_agent(&final_snap.user_agent),
         oversized: final_snap.oversized,
         error: None,
     })
@@ -3316,6 +3378,7 @@ mod tests {
             content_type: None,
             text: "x".repeat(MAX_RESPONSE_BYTES + 1),
             cookies: HashMap::new(),
+            user_agent: None,
             oversized: false,
             error: None,
         };
@@ -3334,6 +3397,7 @@ mod tests {
             content_type: Some("application/json; charset=utf-8".into()),
             text: "{\"ok\":true}".into(),
             cookies: cookies.clone(),
+            user_agent: None,
             oversized: false,
             error: None,
         };
@@ -3353,6 +3417,7 @@ mod tests {
             content_type: None,
             text: "<html>ok</html>".into(),
             cookies,
+            user_agent: None,
             oversized: false,
             error: None,
         };
@@ -3383,6 +3448,7 @@ mod tests {
                 content_type: None,
                 text: "<html>ok</html>".into(),
                 cookies: cookies2,
+                user_agent: None,
                 oversized: false,
                 error: None,
             },

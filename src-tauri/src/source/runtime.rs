@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak as RcWeak};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak as ArcWeak};
 use std::time::{Duration, Instant};
 
@@ -965,12 +965,34 @@ struct AsyncFetchCompletion {
     outcome: Result<AsyncFetchPayload, String>,
 }
 
+struct DynamicBrowserGuard {
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl DynamicBrowserGuard {
+    fn new(counter: Option<Arc<AtomicUsize>>) -> Self {
+        if let Some(ref c) = counter {
+            c.fetch_add(1, Ordering::AcqRel);
+        }
+        Self { counter }
+    }
+}
+
+impl Drop for DynamicBrowserGuard {
+    fn drop(&mut self) {
+        if let Some(ref c) = self.counter {
+            c.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 struct AsyncFetchState {
     next_id: u64,
     tx: tokio::sync::mpsc::UnboundedSender<AsyncFetchCompletion>,
     sem: Arc<tokio::sync::Semaphore>,
     in_flight: HashMap<u64, tokio::task::AbortHandle>,
     in_flight_browser: usize,
+    dynamic_browser_in_flight: Arc<AtomicUsize>,
 }
 
 impl AsyncFetchState {
@@ -983,6 +1005,7 @@ impl AsyncFetchState {
                 sem: Arc::new(tokio::sync::Semaphore::new(MAX_ASYNC_FETCH_CONCURRENT)),
                 in_flight: HashMap::new(),
                 in_flight_browser: 0,
+                dynamic_browser_in_flight: Arc::new(AtomicUsize::new(0)),
             },
             rx,
         )
@@ -1376,6 +1399,332 @@ fn browser_fetch_response_to_js<'js>(
     Ok(obj.into_value())
 }
 
+fn merge_manual_cookies_for_browser_req(
+    source_id: &str,
+    raw_url: &str,
+    cookie_origins: &[String],
+    request_cookies: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return request_cookies;
+    };
+    let mut merged = super::clearance::manual_cookies_for_origin(source_id, &parsed, cookie_origins);
+    if merged.is_empty() {
+        return request_cookies;
+    }
+    for (k, v) in request_cookies {
+        if merged.len() < super::clearance::MAX_COOKIES_PER_ORIGIN || merged.contains_key(&k) {
+            merged.insert(k, v);
+        }
+    }
+    merged
+}
+
+fn sync_browser_response_clearance(
+    source_id: &str,
+    cookie_origins: &[String],
+    resp: &super::browser_fetch::BrowserFetchResponse,
+) {
+    if cookie_origins.is_empty() {
+        return;
+    }
+    if super::browser_fetch::looks_like_challenge_page(resp.status, "", &resp.text) {
+        return;
+    }
+    let Ok(final_url) = url::Url::parse(&resp.url) else {
+        return;
+    };
+    if !origin_allowed(&final_url, cookie_origins) {
+        return;
+    }
+    let final_origin = origin_string(&final_url);
+    super::clearance::record_clearance(
+        source_id,
+        &final_origin,
+        &resp.cookies,
+        resp.user_agent.as_deref(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_http_with_clearance(
+    source_id: String,
+    source_name: String,
+    parsed: ParsedFetchRequest,
+    allowed_origins: Vec<String>,
+    navigation_origins: Vec<String>,
+    publish_origins: Vec<String>,
+    cookie_origins: Vec<String>,
+    allow_interactive_browser: bool,
+    remaining: Duration,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    active_epoch: Option<u64>,
+    dynamic_browser_in_flight: Option<Arc<AtomicUsize>>,
+) -> (Result<AsyncFetchPayload, String>, u64) {
+    let parsed_url = url::Url::parse(&parsed.url).ok();
+    let origin_key = parsed_url.as_ref().map(origin_string);
+    let cookies_eligible = parsed_url
+        .as_ref()
+        .is_some_and(|u| !cookie_origins.is_empty() && origin_allowed(u, &cookie_origins))
+        && !is_publish_only_url(&parsed.url, &publish_origins, &cookie_origins);
+    let browser_fallback_eligible = cookies_eligible
+        && parsed.method.trim().eq_ignore_ascii_case("GET")
+        && !parsed.as_base64
+        && parsed.follow_redirects
+        && parsed.body.is_none();
+
+    if browser_fallback_eligible {
+        if let Some(ref origin) = origin_key {
+            if super::clearance::should_prefer_browser(&source_id, origin) {
+                let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight.clone());
+                let bf_started = Instant::now();
+                let merged_browser_cookies = merge_manual_cookies_for_browser_req(
+                    &source_id,
+                    &parsed.url,
+                    &cookie_origins,
+                    parsed.request_cookies,
+                );
+                let bf_req = super::browser_fetch::BrowserFetchRequest {
+                    source_id: source_id.clone(),
+                    source_name,
+                    url: parsed.url,
+                    headers: parsed.headers,
+                    request_cookies: merged_browser_cookies,
+                    allowed_origins,
+                    navigation_origins,
+                    cookie_origins: cookie_origins.clone(),
+                    timeout_ms: parsed
+                        .timeout_ms
+                        .max(super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS),
+                    wait_for_selector: None,
+                    wait_ms: 0,
+                    render: false,
+                    allow_interactive: allow_interactive_browser,
+                    cancel_flag,
+                    cancel_notify,
+                };
+                let res = execute_cancellable_browser_fetch(bf_req, active_epoch).await;
+                let elapsed_ms = bf_started.elapsed().as_millis().min(125_000) as u64;
+                if let Ok(ref resp) = res {
+                    sync_browser_response_clearance(&source_id, &cookie_origins, resp);
+                }
+                return (res.map(AsyncFetchPayload::Browser), elapsed_ms);
+            }
+        }
+    }
+
+    let prepared = match parsed_url.as_ref() {
+        Some(u) if cookies_eligible => super::clearance::prepare_http_request(
+            &source_id,
+            u,
+            &cookie_origins,
+            &parsed.request_cookies,
+        ),
+        _ => super::clearance::PreparedHttpClearance {
+            cookies: parsed.request_cookies.clone(),
+            learned_ua: None,
+            sent_cf_clearance: None,
+        },
+    };
+    let mut http_headers = parsed.headers.clone();
+    if let Some(ref ua) = prepared.learned_ua {
+        let has_ua = http_headers
+            .keys()
+            .any(|k| k.trim().eq_ignore_ascii_case("user-agent"));
+        if !has_ua {
+            http_headers.insert("User-Agent".to_string(), ua.clone());
+        }
+    }
+
+    let req_timeout_secs = (parsed.timeout_ms / 1000)
+        .clamp(2, 20)
+        .min(remaining.as_secs().max(1));
+    let request = host_http_request_raw(
+        &parsed.method,
+        &parsed.url,
+        &http_headers,
+        parsed.body.as_deref(),
+        Some(allowed_origins.as_slice()),
+        cookie_origins.as_slice(),
+        prepared.cookies,
+        parsed.follow_redirects,
+        MAX_REQUEST_BODY_BYTES,
+        MAX_RESPONSE_BYTES,
+        req_timeout_secs,
+        parsed.as_base64,
+    );
+    let http_res = run_cancellable_http_request(
+        request,
+        remaining,
+        &cancel_flag,
+        &cancel_notify,
+        active_epoch,
+    )
+    .await;
+
+    let resp = match http_res {
+        Ok(r) => r,
+        Err(e) => return (Err(e), 0),
+    };
+
+    if !browser_fallback_eligible
+        || !super::browser_fetch::is_http_challenge_response(
+            resp.status,
+            &resp.headers,
+            &resp.text,
+        )
+    {
+        return (Ok(AsyncFetchPayload::Http(resp)), 0);
+    }
+
+    let Some(origin) = origin_key else {
+        return (Ok(AsyncFetchPayload::Http(resp)), 0);
+    };
+    if super::clearance::is_in_failure_cooldown(&source_id, &origin) {
+        return (Ok(AsyncFetchPayload::Http(resp)), 0);
+    }
+
+    let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight);
+    let bf_started = Instant::now();
+    let merged_browser_cookies = merge_manual_cookies_for_browser_req(
+        &source_id,
+        &parsed.url,
+        &cookie_origins,
+        parsed.request_cookies,
+    );
+    let bf_req = super::browser_fetch::BrowserFetchRequest {
+        source_id: source_id.clone(),
+        source_name,
+        url: parsed.url,
+        headers: parsed.headers,
+        request_cookies: merged_browser_cookies,
+        allowed_origins,
+        navigation_origins,
+        cookie_origins: cookie_origins.clone(),
+        timeout_ms: parsed
+            .timeout_ms
+            .max(super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS),
+        wait_for_selector: None,
+        wait_ms: 0,
+        render: false,
+        allow_interactive: allow_interactive_browser,
+        cancel_flag,
+        cancel_notify,
+    };
+    let bf_res = execute_cancellable_browser_fetch(bf_req, active_epoch).await;
+    let elapsed_ms = bf_started.elapsed().as_millis().min(125_000) as u64;
+
+    match bf_res {
+        Ok(bf_resp) => {
+            if super::browser_fetch::looks_like_challenge_page(
+                bf_resp.status,
+                "",
+                &bf_resp.text,
+            ) {
+                super::clearance::record_solve_failure(&source_id, &origin);
+                return (Ok(AsyncFetchPayload::Http(resp)), elapsed_ms);
+            }
+            let final_origin = url::Url::parse(&bf_resp.url)
+                .ok()
+                .map(|u| origin_string(&u))
+                .unwrap_or_else(|| origin.clone());
+            let new_cf = bf_resp.cookies.get("cf_clearance").cloned();
+            let same_cf_rejected = prepared.sent_cf_clearance.is_some()
+                && prepared.sent_cf_clearance == new_cf;
+            let no_cookie_pass = new_cf.is_none() && bf_resp.ok;
+            super::clearance::record_clearance(
+                &source_id,
+                &final_origin,
+                &bf_resp.cookies,
+                bf_resp.user_agent.as_deref(),
+            );
+            if final_origin != origin {
+                if let Some(ua) = bf_resp.user_agent.as_deref() {
+                    super::clearance::record_clearance(
+                        &source_id,
+                        &origin,
+                        &BTreeMap::new(),
+                        Some(ua),
+                    );
+                }
+            }
+            if same_cf_rejected || no_cookie_pass {
+                super::clearance::mark_prefer_browser(&source_id, &final_origin, new_cf.clone());
+                if final_origin != origin {
+                    super::clearance::mark_prefer_browser(&source_id, &origin, new_cf);
+                }
+            }
+            if crate::playback_log::enabled() {
+                crate::playback_log::record(
+                    "bfetch.http_upgrade_ok",
+                    json!({
+                        "status": bf_resp.status,
+                        "cookies": bf_resp.cookies.len(),
+                        "has_ua": bf_resp.user_agent.is_some(),
+                        "prefer_browser": same_cf_rejected || no_cookie_pass,
+                        "elapsed_ms": elapsed_ms,
+                    }),
+                );
+            }
+            (Ok(AsyncFetchPayload::Browser(bf_resp)), elapsed_ms)
+        }
+        Err(e) => {
+            super::clearance::record_solve_failure(&source_id, &origin);
+            let propagate = e == "SRC_CANCELLED"
+                || e == crate::i18n_err::key("error.sourceBrowserFetchCancelled")
+                || (allow_interactive_browser
+                    && e == crate::i18n_err::key(
+                        "error.sourceBrowserFetchInteractiveUnsupportedTv",
+                    ));
+            if propagate {
+                (Err(e), elapsed_ms)
+            } else {
+                (Ok(AsyncFetchPayload::Http(resp)), elapsed_ms)
+            }
+        }
+    }
+}
+
+/// Runs a native Rust HTTP recheck using synced clearance cookies and learned User-Agent to verify
+/// whether direct HTTP passes without triggering an anti-bot challenge.
+pub(crate) async fn probe_http_clearance_recheck(
+    raw_url: &str,
+    allowed_origins: &[String],
+    cookie_origins: &[String],
+    cookies: BTreeMap<String, String>,
+    learned_ua: Option<&str>,
+) -> Result<bool, String> {
+    let mut headers = HashMap::new();
+    headers.insert(
+        "Accept".to_string(),
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".to_string(),
+    );
+    if let Some(ua) = learned_ua.and_then(super::clearance::sanitize_user_agent) {
+        headers.insert("User-Agent".to_string(), ua);
+    }
+    let resp = host_http_request_raw(
+        "GET",
+        raw_url,
+        &headers,
+        None,
+        Some(allowed_origins),
+        cookie_origins,
+        cookies,
+        true,
+        MAX_REQUEST_BODY_BYTES,
+        MAX_RESPONSE_BYTES,
+        10,
+        false,
+    )
+    .await?;
+    Ok(!super::browser_fetch::is_http_challenge_response(
+        resp.status,
+        &resp.headers,
+        &resp.text,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_browser_fetch_for_call<'js>(
     ctx: &Ctx<'js>,
@@ -1402,12 +1751,20 @@ fn run_browser_fetch_for_call<'js>(
         return host_error_obj(ctx, "SRC_CANCELLED".to_string());
     }
     let started = Instant::now();
+    let merged_cookies = merge_manual_cookies_for_browser_req(
+        &source_id,
+        &url,
+        &cookie_origins,
+        request_cookies,
+    );
+    let sync_source_id = source_id.clone();
+    let sync_cookie_origins = cookie_origins.clone();
     let bf_req = super::browser_fetch::BrowserFetchRequest {
         source_id,
         source_name,
         url,
         headers,
-        request_cookies,
+        request_cookies: merged_cookies,
         allowed_origins,
         navigation_origins,
         cookie_origins,
@@ -1425,7 +1782,10 @@ fn run_browser_fetch_for_call<'js>(
     let next = prev.saturating_add(elapsed_ms).min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
     deadline_extra_ms.store(next, Ordering::Release);
     match result {
-        Ok(resp) => browser_fetch_response_to_js(ctx, resp),
+        Ok(resp) => {
+            sync_browser_response_clearance(&sync_source_id, &sync_cookie_origins, &resp);
+            browser_fetch_response_to_js(ctx, resp)
+        }
         Err(e) => host_error_obj(ctx, e),
     }
 }
@@ -1788,33 +2148,31 @@ fn make_fetch_fn<'js>(
             if remaining.is_zero() || cancel_flag.load(Ordering::Acquire) {
                 return host_error_obj(&ctx, "NET_TIMEOUT".to_string());
             }
-            let req_timeout_secs = (parsed.timeout_ms / 1000)
-                .clamp(2, 20)
-                .min(remaining.as_secs().max(1));
-            let origins = fetch_origins.as_slice();
-            let request = host_http_request_raw(
-                &parsed.method,
-                &parsed.url,
-                &parsed.headers,
-                parsed.body.as_deref(),
-                Some(origins),
-                cookie_origins.as_slice(),
-                parsed.request_cookies,
-                parsed.follow_redirects,
-                MAX_REQUEST_BODY_BYTES,
-                MAX_RESPONSE_BYTES,
-                req_timeout_secs,
-                parsed.as_base64,
-            );
-            let result = fetch_handle.block_on(run_cancellable_http_request(
-                request,
+            let (result, bf_elapsed_ms) = fetch_handle.block_on(execute_http_with_clearance(
+                source_id,
+                source_name,
+                parsed,
+                fetch_origins.as_ref().clone(),
+                navigation_origins.as_ref().clone(),
+                publish_origins.as_ref().clone(),
+                cookie_origins.as_ref().clone(),
+                allow_interactive_browser,
                 remaining,
-                &cancel_flag,
-                &cancel_notify,
+                cancel_flag,
+                cancel_notify,
                 active_epoch,
+                None,
             ));
+            if bf_elapsed_ms > 0 {
+                let prev = deadline_extra_ms.load(Ordering::Acquire);
+                let next = prev
+                    .saturating_add(bf_elapsed_ms)
+                    .min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
+                deadline_extra_ms.store(next, Ordering::Release);
+            }
             match result {
-                Ok(resp) => host_http_response_to_js(&ctx, resp),
+                Ok(AsyncFetchPayload::Http(resp)) => host_http_response_to_js(&ctx, resp),
+                Ok(AsyncFetchPayload::Browser(resp)) => browser_fetch_response_to_js(&ctx, resp),
                 Err(e) => host_error_obj(&ctx, e),
             }
         },
@@ -1845,6 +2203,7 @@ fn make_fetch_async_start_fn<'js>(
                 active_epoch,
                 tx,
                 sem,
+                dynamic_browser_in_flight,
             ) = {
                 let borrow = call_state.borrow();
                 let Some(st) = borrow.as_ref() else {
@@ -1875,6 +2234,7 @@ fn make_fetch_async_start_fn<'js>(
                     st.active_epoch,
                     st.async_fetches.tx.clone(),
                     Arc::clone(&st.async_fetches.sem),
+                    Arc::clone(&st.async_fetches.dynamic_browser_in_flight),
                 )
             };
             if is_source_switched(active_epoch) {
@@ -1954,13 +2314,21 @@ fn make_fetch_async_start_fn<'js>(
                     }
                 };
 
-                let outcome = if route_via_browser {
+                let (outcome, extra_browser_elapsed_ms) = if route_via_browser {
+                    let merged_cookies = merge_manual_cookies_for_browser_req(
+                        &source_id,
+                        &parsed.url,
+                        &cookie_origins,
+                        parsed.request_cookies,
+                    );
+                    let sync_sid = source_id.clone();
+                    let sync_origins = cookie_origins.clone();
                     let bf_req = super::browser_fetch::BrowserFetchRequest {
                         source_id,
                         source_name,
                         url: parsed.url,
                         headers: parsed.headers,
-                        request_cookies: parsed.request_cookies,
+                        request_cookies: merged_cookies,
                         allowed_origins: fetch_origins,
                         navigation_origins,
                         cookie_origins,
@@ -1972,49 +2340,41 @@ fn make_fetch_async_start_fn<'js>(
                         cancel_flag: Arc::clone(&cancel_flag),
                         cancel_notify: Arc::clone(&cancel_notify),
                     };
-                    execute_cancellable_browser_fetch(bf_req, active_epoch)
-                        .await
-                        .map(AsyncFetchPayload::Browser)
+                    let res = execute_cancellable_browser_fetch(bf_req, active_epoch).await;
+                    if let Ok(ref resp) = res {
+                        sync_browser_response_clearance(&sync_sid, &sync_origins, resp);
+                    }
+                    (res.map(AsyncFetchPayload::Browser), 0)
                 } else {
                     let eff_deadline =
                         deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
                     let rem = eff_deadline.saturating_duration_since(Instant::now());
                     if is_source_switched(active_epoch) {
-                        Err("SRC_CANCELLED".to_string())
+                        (Err("SRC_CANCELLED".to_string()), 0)
                     } else if rem.is_zero() || cancel_flag.load(Ordering::Acquire) {
-                        Err("NET_TIMEOUT".to_string())
+                        (Err("NET_TIMEOUT".to_string()), 0)
                     } else {
-                        let req_timeout_secs = (parsed.timeout_ms / 1000)
-                            .clamp(2, 20)
-                            .min(rem.as_secs().max(1));
-                        let request = host_http_request_raw(
-                            &parsed.method,
-                            &parsed.url,
-                            &parsed.headers,
-                            parsed.body.as_deref(),
-                            Some(fetch_origins.as_slice()),
-                            cookie_origins.as_slice(),
-                            parsed.request_cookies,
-                            parsed.follow_redirects,
-                            MAX_REQUEST_BODY_BYTES,
-                            MAX_RESPONSE_BYTES,
-                            req_timeout_secs,
-                            parsed.as_base64,
-                        );
-                        run_cancellable_http_request(
-                            request,
+                        execute_http_with_clearance(
+                            source_id,
+                            source_name,
+                            parsed,
+                            fetch_origins,
+                            navigation_origins,
+                            publish_origins,
+                            cookie_origins,
+                            allow_interactive_browser,
                             rem,
-                            &cancel_flag,
-                            &cancel_notify,
+                            Arc::clone(&cancel_flag),
+                            Arc::clone(&cancel_notify),
                             active_epoch,
+                            Some(dynamic_browser_in_flight),
                         )
                         .await
-                        .map(AsyncFetchPayload::Http)
                     }
                 };
                 let browser_elapsed_ms = browser_started
                     .map(|s| s.elapsed().as_millis().min(125_000) as u64)
-                    .unwrap_or(0);
+                    .unwrap_or(extra_browser_elapsed_ms);
                 drop(permit);
                 let _ = tx.send(AsyncFetchCompletion {
                     id: fetch_id,
@@ -3663,12 +4023,13 @@ impl WarmRuntime {
                         break 'event_loop;
                     }
 
-                    let (in_flight_count, in_flight_browser) = {
+                    let (in_flight_count, in_flight_browser, dynamic_browser_in_flight) = {
                         let borrow = self.call_state.borrow();
-                        borrow.as_ref().map_or((0, 0), |st| {
+                        borrow.as_ref().map_or((0, 0, None), |st| {
                             (
                                 st.async_fetches.in_flight.len(),
                                 st.async_fetches.in_flight_browser,
+                                Some(Arc::clone(&st.async_fetches.dynamic_browser_in_flight)),
                             )
                         })
                     };
@@ -3683,9 +4044,15 @@ impl WarmRuntime {
                             break 'event_loop;
                         }
                         Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                            let has_dynamic_browser = dynamic_browser_in_flight
+                                .as_ref()
+                                .is_some_and(|c| c.load(Ordering::Acquire) > 0)
+                                || super::browser_fetch::is_interactive_open(&job.pkg.manifest.id);
                             let eff_deadline = deadline
                                 + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
-                            let wait_limit = if in_flight_browser > 0 {
+                            let mut extended_for_browser =
+                                in_flight_browser > 0 || has_dynamic_browser;
+                            let mut wait_limit = if extended_for_browser {
                                 Duration::from_millis(MAX_BROWSER_FETCH_DEADLINE_EXT_MS)
                             } else {
                                 let rem = eff_deadline.saturating_duration_since(Instant::now());
@@ -3695,10 +4062,11 @@ impl WarmRuntime {
                                 }
                                 rem
                             };
-                            let wait_started = (in_flight_browser > 0).then(Instant::now);
+                            let mut wait_started = extended_for_browser.then(Instant::now);
                             let cancel_flag = &job.cancel_flag;
                             let cancel_notify = &job.cancel_notify;
                             let active_epoch = job.active_epoch;
+                            let source_id_ref = job.pkg.manifest.id.as_str();
                             let res = job.handle.block_on(async {
                                 let notified = cancel_notify.notified();
                                 tokio::pin!(notified);
@@ -3709,20 +4077,43 @@ impl WarmRuntime {
                                 if cancel_flag.load(Ordering::Acquire) {
                                     return Err("SRC_TIMEOUT".to_string());
                                 }
-                                if let Some(expected_epoch) = active_epoch {
-                                    tokio::select! {
-                                        biased;
-                                        _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
-                                        _ = &mut notified => Err("SRC_TIMEOUT".to_string()),
-                                        _ = tokio::time::sleep(wait_limit) => Err("SRC_TIMEOUT".to_string()),
-                                        msg = fetch_rx.recv() => msg.ok_or_else(|| "SRC_RUNTIME: async fetch channel closed".to_string()),
-                                    }
-                                } else {
-                                    tokio::select! {
-                                        biased;
-                                        _ = &mut notified => Err("SRC_TIMEOUT".to_string()),
-                                        _ = tokio::time::sleep(wait_limit) => Err("SRC_TIMEOUT".to_string()),
-                                        msg = fetch_rx.recv() => msg.ok_or_else(|| "SRC_RUNTIME: async fetch channel closed".to_string()),
+                                loop {
+                                    let step = if let Some(expected_epoch) = active_epoch {
+                                        tokio::select! {
+                                            biased;
+                                            _ = wait_active_source_switch(expected_epoch) => Err(Some("SRC_CANCELLED".to_string())),
+                                            _ = &mut notified => Err(Some("SRC_TIMEOUT".to_string())),
+                                            _ = tokio::time::sleep(wait_limit) => Err(None),
+                                            msg = fetch_rx.recv() => msg.ok_or_else(|| Some("SRC_RUNTIME: async fetch channel closed".to_string())),
+                                        }
+                                    } else {
+                                        tokio::select! {
+                                            biased;
+                                            _ = &mut notified => Err(Some("SRC_TIMEOUT".to_string())),
+                                            _ = tokio::time::sleep(wait_limit) => Err(None),
+                                            msg = fetch_rx.recv() => msg.ok_or_else(|| Some("SRC_RUNTIME: async fetch channel closed".to_string())),
+                                        }
+                                    };
+                                    match step {
+                                        Ok(comp) => return Ok(comp),
+                                        Err(Some(err)) => return Err(err),
+                                        Err(None) => {
+                                            let dynamic_active = dynamic_browser_in_flight
+                                                .as_ref()
+                                                .is_some_and(|c| c.load(Ordering::Acquire) > 0)
+                                                || super::browser_fetch::is_interactive_open(
+                                                    source_id_ref,
+                                                );
+                                            if !extended_for_browser && dynamic_active {
+                                                extended_for_browser = true;
+                                                wait_started = Some(Instant::now());
+                                                wait_limit = Duration::from_millis(
+                                                    MAX_BROWSER_FETCH_DEADLINE_EXT_MS,
+                                                );
+                                                continue;
+                                            }
+                                            return Err("SRC_TIMEOUT".to_string());
+                                        }
                                     }
                                 }
                             });
@@ -4243,7 +4634,6 @@ async fn invoke_source_in_scope(
         Ok(permit) => permit,
         Err(())
             if allow_interactive_browser
-                && pkg.manifest.network.is_browser_mode()
                 && super::browser_fetch::is_interactive_open(&pkg.manifest.id) =>
         {
             match acquire_quickjs_permit_once(
