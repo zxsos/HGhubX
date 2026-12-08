@@ -24,7 +24,7 @@ use once_cell::sync::Lazy;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -148,16 +148,20 @@ pub(crate) struct ScopedInlineKey {
 
 static NO_REFERER_HOSTS: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static NO_REFERER_HOSTS_LEN: AtomicUsize = AtomicUsize::new(0);
 static STREAM_HEADERS_BY_URL: Lazy<Mutex<HashMap<String, (StreamHeaders, Instant)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_HEADERS_BY_URL_LEN: AtomicUsize = AtomicUsize::new(0);
 static STREAM_HEADERS_BY_HOST: Lazy<Mutex<HashMap<String, (StreamHeaders, Instant)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_HEADERS_BY_HOST_LEN: AtomicUsize = AtomicUsize::new(0);
 static INLINE_PLAYLISTS: Lazy<Mutex<HashMap<String, InlinePlaylistEntry>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static INLINE_KEYS: Lazy<Mutex<HashMap<String, InlineKeyEntry>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static STREAM_INLINE_KEYS: Lazy<Mutex<HashMap<String, (String, Instant)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_INLINE_KEYS_LEN: AtomicUsize = AtomicUsize::new(0);
 static NEXT_INLINE_KEY_ID: AtomicU64 = AtomicU64::new(1);
 
 fn lock_hosts() -> MutexGuard<'static, HashMap<String, Instant>> {
@@ -221,6 +225,7 @@ fn host_cache_key(target: &url::Url) -> Option<String> {
 
 fn insert_bounded_headers(
     map: &mut HashMap<String, (StreamHeaders, Instant)>,
+    len: &AtomicUsize,
     key: String,
     headers: StreamHeaders,
     now: Instant,
@@ -236,6 +241,7 @@ fn insert_bounded_headers(
         }
     }
     map.insert(key, (headers, now + STREAM_HEADERS_TTL));
+    len.store(map.len(), Ordering::Release);
 }
 
 pub(crate) fn validate_stream_referer(raw: &str) -> Option<String> {
@@ -339,7 +345,13 @@ fn remember_stream_host(host_key: String, headers: &StreamHeaders) {
         return;
     }
     let now = Instant::now();
-    insert_bounded_headers(&mut lock_stream_hosts(), host_key, headers.clone(), now);
+    insert_bounded_headers(
+        &mut lock_stream_hosts(),
+        &STREAM_HEADERS_BY_HOST_LEN,
+        host_key,
+        headers.clone(),
+        now,
+    );
 }
 
 pub(crate) fn remember_stream_headers(url: &str, headers: &StreamHeaders) {
@@ -349,26 +361,48 @@ pub(crate) fn remember_stream_headers(url: &str, headers: &StreamHeaders) {
     let now = Instant::now();
     let url_key = url_cache_key(url);
     if !url_key.is_empty() {
-        insert_bounded_headers(&mut lock_stream_urls(), url_key, headers.clone(), now);
+        insert_bounded_headers(
+            &mut lock_stream_urls(),
+            &STREAM_HEADERS_BY_URL_LEN,
+            url_key,
+            headers.clone(),
+            now,
+        );
     }
     if let Ok(parsed) = url::Url::parse(url) {
         if matches!(parsed.scheme(), "http" | "https") {
             if let Some(host_key) = host_cache_key(&parsed) {
-                insert_bounded_headers(&mut lock_stream_hosts(), host_key, headers.clone(), now);
+                insert_bounded_headers(
+                    &mut lock_stream_hosts(),
+                    &STREAM_HEADERS_BY_HOST_LEN,
+                    host_key,
+                    headers.clone(),
+                    now,
+                );
             }
         }
     }
 }
 
 fn forget_stream_headers(url: &str) {
-    let key = url_cache_key(url);
-    if !key.is_empty() {
-        lock_stream_urls().remove(&key);
+    if STREAM_HEADERS_BY_URL_LEN.load(Ordering::Acquire) > 0 {
+        let key = url_cache_key(url);
+        if !key.is_empty() {
+            let mut urls = lock_stream_urls();
+            if urls.remove(&key).is_some() {
+                STREAM_HEADERS_BY_URL_LEN.store(urls.len(), Ordering::Release);
+            }
+        }
     }
-    if let Ok(parsed) = url::Url::parse(url) {
-        if matches!(parsed.scheme(), "http" | "https") {
-            if let Some(host_key) = host_cache_key(&parsed) {
-                lock_stream_hosts().remove(&host_key);
+    if STREAM_HEADERS_BY_HOST_LEN.load(Ordering::Acquire) > 0 {
+        if let Ok(parsed) = url::Url::parse(url) {
+            if matches!(parsed.scheme(), "http" | "https") {
+                if let Some(host_key) = host_cache_key(&parsed) {
+                    let mut hosts = lock_stream_hosts();
+                    if hosts.remove(&host_key).is_some() {
+                        STREAM_HEADERS_BY_HOST_LEN.store(hosts.len(), Ordering::Release);
+                    }
+                }
             }
         }
     }
@@ -592,12 +626,19 @@ fn bind_stream_inline_key(stream_url: &str, key_token: &str) {
         }
     }
     map.insert(key, (key_token.to_string(), now + INLINE_MEDIA_TTL));
+    STREAM_INLINE_KEYS_LEN.store(map.len(), Ordering::Release);
 }
 
 fn unbind_stream_inline_key(stream_url: &str) {
+    if STREAM_INLINE_KEYS_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
     let key = url_cache_key(stream_url);
     if !key.is_empty() {
-        lock_stream_inline_keys().remove(&key);
+        let mut map = lock_stream_inline_keys();
+        if map.remove(&key).is_some() {
+            STREAM_INLINE_KEYS_LEN.store(map.len(), Ordering::Release);
+        }
     }
 }
 
@@ -630,6 +671,9 @@ pub(crate) fn resolve_inline_key(url: &str) -> Option<Arc<Vec<u8>>> {
 }
 
 pub(crate) fn lookup_stream_inline_key(playlist_url: &str) -> Option<ScopedInlineKey> {
+    if STREAM_INLINE_KEYS_LEN.load(Ordering::Acquire) == 0 {
+        return None;
+    }
     let key = url_cache_key(playlist_url);
     if key.is_empty() {
         return None;
@@ -662,6 +706,9 @@ pub(crate) fn scoped_inline_key_id(playlist_url: &str) -> u64 {
 }
 
 pub(crate) fn propagate_stream_inline_key(parent_url: &str, child_url: &str) {
+    if STREAM_INLINE_KEYS_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
     let parent_key = url_cache_key(parent_url);
     if parent_key.is_empty() {
         return;
@@ -810,11 +857,42 @@ pub(crate) fn register_play_info_headers(info: &Value) {
     }
 }
 
-fn image_target_allowed(target: &url::Url, allowed_origins: &[String]) -> bool {
-    if allowed_origins.is_empty() || target.scheme() != "https" {
+fn ends_with_dot_suffix_ascii_icase(host: &str, suffix: &str) -> bool {
+    let bytes = host.as_bytes();
+    let sbytes = suffix.as_bytes();
+    bytes.eq_ignore_ascii_case(sbytes)
+        || (bytes.len() > sbytes.len()
+            && bytes[bytes.len() - sbytes.len() - 1] == b'.'
+            && bytes[bytes.len() - sbytes.len()..].eq_ignore_ascii_case(sbytes))
+}
+
+fn strict_https_target_ok(target: &url::Url) -> bool {
+    if target.scheme() != "https"
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.as_str().chars().any(char::is_control)
+    {
         return false;
     }
-    if crate::network_policy::parse_target_with_mode(target.as_str(), true).is_err() {
+    match target.host() {
+        Some(url::Host::Ipv4(ip)) => crate::network_policy::allowed_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => crate::network_policy::allowed_ip(ip.into()),
+        Some(url::Host::Domain(name)) => {
+            if name.contains('*') {
+                return false;
+            }
+            let trimmed = name.trim_end_matches('.');
+            !crate::network_policy::is_internal_webview_host(trimmed)
+                && !["localhost", "local", "internal", "home.arpa"]
+                    .iter()
+                    .any(|suffix| ends_with_dot_suffix_ascii_icase(trimmed, suffix))
+        }
+        None => false,
+    }
+}
+
+fn image_target_allowed(target: &url::Url, allowed_origins: &[String]) -> bool {
+    if allowed_origins.is_empty() || !strict_https_target_ok(target) {
         return false;
     }
     allowed_origins
@@ -858,23 +936,33 @@ pub(crate) fn resolve_image_headers(
 }
 
 fn lookup_stream_headers(url: &str, target: Option<&url::Url>) -> Option<StreamHeaders> {
+    let has_urls = STREAM_HEADERS_BY_URL_LEN.load(Ordering::Acquire) > 0;
+    let has_hosts = STREAM_HEADERS_BY_HOST_LEN.load(Ordering::Acquire) > 0;
+    if !has_urls && !has_hosts {
+        return None;
+    }
     let now = Instant::now();
-    let url_key = url_cache_key(url);
-    if !url_key.is_empty() {
-        let hit = lock_stream_urls()
-            .get(&url_key)
-            .filter(|(_, expires)| now < *expires)
-            .map(|(h, _)| h.clone());
-        if hit.is_some() {
-            return hit;
+    if has_urls {
+        let url_key = url_cache_key(url);
+        if !url_key.is_empty() {
+            let hit = lock_stream_urls()
+                .get(&url_key)
+                .filter(|(_, expires)| now < *expires)
+                .map(|(h, _)| h.clone());
+            if hit.is_some() {
+                return hit;
+            }
         }
     }
-    target.and_then(host_cache_key).and_then(|host_key| {
-        lock_stream_hosts()
-            .get(&host_key)
-            .filter(|(_, expires)| now < *expires)
-            .map(|(h, _)| h.clone())
-    })
+    if has_hosts {
+        return target.and_then(host_cache_key).and_then(|host_key| {
+            lock_stream_hosts()
+                .get(&host_key)
+                .filter(|(_, expires)| now < *expires)
+                .map(|(h, _)| h.clone())
+        });
+    }
+    None
 }
 
 pub(crate) fn resolve_media_headers(
@@ -914,11 +1002,27 @@ pub(crate) fn propagate_redirect_headers(
     }
 }
 
+fn is_same_host_relative(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with("//") || s.bytes().any(|b| b < 0x20 || b == b'\\') {
+        return false;
+    }
+    for b in s.bytes() {
+        match b {
+            b'/' | b'?' | b'#' => return true,
+            b':' => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Active single-pass HLS header propagator so playlist rewrite/indexing does not
 /// re-scan and re-parse every segment URL a second time.
 pub(crate) struct HlsHeaderPropagator {
     headers: StreamHeaders,
     seen_hosts: HashSet<String>,
+    base_prefix: Option<String>,
     added: usize,
 }
 
@@ -929,30 +1033,73 @@ impl HlsHeaderPropagator {
         if let Some(base_host) = parsed_base.and_then(host_cache_key) {
             seen_hosts.insert(base_host);
         }
+        let base_prefix = parsed_base.and_then(|u| {
+            if !matches!(u.scheme(), "http" | "https") {
+                return None;
+            }
+            let host = u.host_str()?;
+            if host.is_empty() {
+                return None;
+            }
+            Some(match u.port() {
+                Some(port) => format!("{}://{host}:{port}/", u.scheme()),
+                None => format!("{}://{host}/", u.scheme()),
+            })
+        });
         Some(Self {
             headers,
             seen_hosts,
+            base_prefix,
             added: 0,
         })
     }
 
-    pub(crate) fn note_url(&mut self, url_str: &str) {
+    pub(crate) fn note_parsed_url(&mut self, target: &url::Url) {
         if self.added >= MAX_PROPAGATED_HLS_HOSTS {
             return;
         }
-        let Ok(target) = url::Url::parse(url_str) else {
-            return;
-        };
         if !matches!(target.scheme(), "http" | "https") {
             return;
         }
-        let Some(host_key) = host_cache_key(&target) else {
+        let Some(host_key) = host_cache_key(target) else {
             return;
         };
         if self.seen_hosts.insert(host_key.clone()) {
             remember_stream_host(host_key, &self.headers);
             self.added += 1;
         }
+    }
+
+    pub(crate) fn note_url(&mut self, url_str: &str) {
+        if self.added >= MAX_PROPAGATED_HLS_HOSTS {
+            return;
+        }
+        if self
+            .base_prefix
+            .as_deref()
+            .is_some_and(|prefix| url_str.starts_with(prefix))
+        {
+            return;
+        }
+        let Ok(target) = url::Url::parse(url_str) else {
+            return;
+        };
+        self.note_parsed_url(&target);
+    }
+
+    pub(crate) fn note_playlist_url(
+        &mut self,
+        raw_uri: &str,
+        abs_url: &str,
+        has_parsed_base: bool,
+    ) {
+        if self.added >= MAX_PROPAGATED_HLS_HOSTS {
+            return;
+        }
+        if has_parsed_base && is_same_host_relative(raw_uri) {
+            return;
+        }
+        self.note_url(abs_url);
     }
 }
 
@@ -996,13 +1143,13 @@ pub(crate) fn propagate_hls_headers(playlist_url: &str, text: &str) {
             if prop.added >= MAX_PROPAGATED_HLS_HOSTS {
                 return;
             }
-            let resolved = if uri.starts_with("http://") || uri.starts_with("https://") {
-                url::Url::parse(uri).ok()
-            } else {
-                parsed_base.as_ref().and_then(|b| b.join(uri).ok())
-            };
-            if let Some(target) = resolved {
-                prop.note_url(target.as_str());
+            if parsed_base.is_some() && is_same_host_relative(uri) {
+                continue;
+            }
+            if uri.starts_with("http://") || uri.starts_with("https://") {
+                prop.note_url(uri);
+            } else if let Some(target) = parsed_base.as_ref().and_then(|b| b.join(uri).ok()) {
+                prop.note_parsed_url(&target);
             }
         }
     }
@@ -1018,6 +1165,9 @@ fn is_cross_origin(base_origin: &str, target: &url::Url) -> bool {
 }
 
 fn omits_referer(base_origin: &str, host: &str, now: Instant) -> bool {
+    if NO_REFERER_HOSTS_LEN.load(Ordering::Acquire) == 0 {
+        return false;
+    }
     let key = cache_key(base_origin, host);
     lock_hosts().get(&key).is_some_and(|expires| now < *expires)
 }
@@ -1026,13 +1176,15 @@ pub(crate) fn initial_referer(base_origin: &str, target: Option<&url::Url>) -> O
     if base_origin.is_empty() {
         return None;
     }
-    if let Some(target_url) = target {
-        if is_cross_origin(base_origin, target_url)
-            && target_url
-                .host_str()
-                .is_some_and(|host| omits_referer(base_origin, host, Instant::now()))
-        {
-            return None;
+    if NO_REFERER_HOSTS_LEN.load(Ordering::Acquire) > 0 {
+        if let Some(target_url) = target {
+            if is_cross_origin(base_origin, target_url)
+                && target_url
+                    .host_str()
+                    .is_some_and(|host| omits_referer(base_origin, host, Instant::now()))
+            {
+                return None;
+            }
         }
     }
     Some(format!("{base_origin}/"))
@@ -1076,25 +1228,45 @@ pub(crate) fn remember_no_referer(base_origin: &str, target: Option<&url::Url>) 
         }
     }
     hosts.insert(key, now + NO_REFERER_TTL);
+    NO_REFERER_HOSTS_LEN.store(hosts.len(), Ordering::Release);
 }
 
 pub(crate) fn forget_no_referer(base_origin: &str, target: Option<&url::Url>) {
-    if base_origin.is_empty() {
+    if base_origin.is_empty() || NO_REFERER_HOSTS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
     let Some(host) = target.and_then(|target_url| target_url.host_str()) else {
         return;
     };
-    lock_hosts().remove(&cache_key(base_origin, host));
+    let mut hosts = lock_hosts();
+    if hosts.remove(&cache_key(base_origin, host)).is_some() {
+        NO_REFERER_HOSTS_LEN.store(hosts.len(), Ordering::Release);
+    }
 }
 
 pub(crate) fn clear() {
-    lock_hosts().clear();
-    lock_stream_urls().clear();
-    lock_stream_hosts().clear();
+    {
+        let mut hosts = lock_hosts();
+        hosts.clear();
+        NO_REFERER_HOSTS_LEN.store(0, Ordering::Release);
+    }
+    {
+        let mut urls = lock_stream_urls();
+        urls.clear();
+        STREAM_HEADERS_BY_URL_LEN.store(0, Ordering::Release);
+    }
+    {
+        let mut hosts = lock_stream_hosts();
+        hosts.clear();
+        STREAM_HEADERS_BY_HOST_LEN.store(0, Ordering::Release);
+    }
     lock_inline_playlists().clear();
     lock_inline_keys().clear();
-    lock_stream_inline_keys().clear();
+    {
+        let mut keys = lock_stream_inline_keys();
+        keys.clear();
+        STREAM_INLINE_KEYS_LEN.store(0, Ordering::Release);
+    }
 }
 
 #[allow(dead_code)]
@@ -1154,7 +1326,7 @@ pub(crate) async fn get_with_fallback_for(
         }
         let retry_remaining = deadline.saturating_duration_since(Instant::now());
         if retry_remaining >= Duration::from_secs(2) {
-            let retry_timeout = retry_remaining.min(Duration::from_secs(11));
+            let retry_timeout = retry_remaining.min(Duration::from_secs(if is_image { 6 } else { 11 }));
             let without_ref = resolved.without_referer();
             let retry_resp = crate::net::get_with_dns_headers(
                 url,

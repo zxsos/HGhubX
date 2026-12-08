@@ -8,8 +8,8 @@
 //! without buffering the entire media file into memory.
 
 use crate::media::{
-    apply_byte_range, get_cached_segment, load_segment, load_segment_raw, proxy_err_status,
-    rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
+    apply_byte_range, get_cached_segment, load_segment, load_segment_raw_with_unwrap,
+    proxy_err_status, rewrite_playlist, segment_response, PROXIED_MEDIA_CACHE_CONTROL,
 };
 use crate::net::{
     base, client_for_dns, err_text, heal_client, mark_public_dns, prefers_public_dns,
@@ -18,7 +18,7 @@ use crate::network_policy;
 use once_cell::sync::Lazy;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -52,12 +52,18 @@ pub(crate) struct PlaylistCacheScope {
     pub(crate) hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
 }
 
-pub(crate) fn playlist_cache_scope() -> PlaylistCacheScope {
+pub(crate) fn playlist_cache_scope_with(
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+) -> PlaylistCacheScope {
     PlaylistCacheScope {
         req_scope: crate::net::request_scope(),
         generation: PL_CACHE_GENERATION.load(Ordering::Acquire),
-        hls_unwrap: crate::source::active_hls_unwrap(),
+        hls_unwrap,
     }
+}
+
+pub(crate) fn playlist_cache_scope() -> PlaylistCacheScope {
+    playlist_cache_scope_with(crate::source::active_hls_unwrap())
 }
 
 pub(crate) fn playlist_cache_key(scope: PlaylistCacheScope, prefix: &str, url: &str) -> String {
@@ -228,6 +234,7 @@ fn rewrite_playlist_core_inner(
     let mut init_urls = Vec::new();
     let mut segments: Vec<Arc<str>> = Vec::new();
     let mut byterange_urls: Vec<Arc<str>> = Vec::new();
+    let mut byterange_seen: HashSet<Arc<str>> = HashSet::new();
     let mut got_key = false;
     let mut got_map = false;
     let mut next_is_byterange = false;
@@ -365,7 +372,11 @@ fn rewrite_playlist_core_inner(
                                     }
                                     if index_prefetch && !raw_uri.is_empty() && is_http_url(&abs) {
                                         if let Some(prop) = propagator.as_mut() {
-                                            prop.note_url(&abs);
+                                            prop.note_playlist_url(
+                                                raw_uri,
+                                                &abs,
+                                                parsed_base.is_some(),
+                                            );
                                         }
                                         if is_media_tag && k.eq_ignore_ascii_case("URI") {
                                             if !master_children.contains(&abs) {
@@ -390,8 +401,10 @@ fn rewrite_playlist_core_inner(
                                             got_key = true;
                                         } else if is_map_tag && !got_map && k.eq_ignore_ascii_case("URI") {
                                             if map_has_byterange {
-                                                if !byterange_urls.iter().any(|u| u.as_ref() == abs.as_str()) {
-                                                    byterange_urls.push(Arc::from(abs.as_str()));
+                                                if !byterange_seen.contains(abs.as_str()) {
+                                                    let arc: Arc<str> = Arc::from(abs.as_str());
+                                                    byterange_seen.insert(Arc::clone(&arc));
+                                                    byterange_urls.push(arc);
                                                 }
                                             } else if !init_urls.contains(&abs) {
                                                 init_urls.push(abs.clone());
@@ -428,7 +441,7 @@ fn rewrite_playlist_core_inner(
             }
             if index_prefetch && is_http_url(&absolute) {
                 if let Some(prop) = propagator.as_mut() {
-                    prop.note_url(&absolute);
+                    prop.note_playlist_url(line, &absolute, parsed_base.is_some());
                 }
                 if is_master || after_stream_inf {
                     after_stream_inf = false;
@@ -443,8 +456,10 @@ fn rewrite_playlist_core_inner(
                     }
                 } else if next_is_byterange {
                     next_is_byterange = false;
-                    if !byterange_urls.iter().any(|u| u.as_ref() == absolute.as_str()) {
-                        byterange_urls.push(Arc::from(absolute.as_str()));
+                    if !byterange_seen.contains(absolute.as_str()) {
+                        let arc: Arc<str> = Arc::from(absolute.as_str());
+                        byterange_seen.insert(Arc::clone(&arc));
+                        byterange_urls.push(arc);
                     }
                 } else if segments.len() < MAX_SEGMENTS_PER_PLAYLIST {
                     segments.push(Arc::from(absolute.as_str()));
@@ -549,6 +564,44 @@ impl MediaBody {
             Self::SharedStr(s) => Arc::try_unwrap(s)
                 .map(String::into_bytes)
                 .unwrap_or_else(|arc| arc.as_bytes().to_vec()),
+        }
+    }
+
+    /// Convert to `Cow<'static, [u8]>` without copying `MediaBody::Static` slices.
+    pub(crate) fn into_cow(self) -> std::borrow::Cow<'static, [u8]> {
+        match self {
+            Self::Static(s) => std::borrow::Cow::Borrowed(s),
+            other => std::borrow::Cow::Owned(other.into_vec()),
+        }
+    }
+
+    /// Async `Cow` conversion for `hg://` custom-protocol responses: borrows
+    /// `Static` zero-copy, moves owned/unique buffers inline, and offloads
+    /// `>256 KiB` shared-cache clones onto Tokio's blocking pool so multi-MiB
+    /// copies do not stall async network workers.
+    pub(crate) async fn into_cow_async(self) -> std::borrow::Cow<'static, [u8]> {
+        const OFFLOAD_COPY_THRESHOLD: usize = 256 * 1024;
+        match self {
+            Self::Static(s) => std::borrow::Cow::Borrowed(s),
+            Self::Owned(v) => std::borrow::Cow::Owned(v),
+            Self::Shared { data, start, end }
+                if end.saturating_sub(start) > OFFLOAD_COPY_THRESHOLD
+                    && (Arc::strong_count(&data) > 1 || !(start == 0 && end == data.len())) =>
+            {
+                let body = Self::Shared { data, start, end };
+                tokio::task::spawn_blocking(move || body.into_cow())
+                    .await
+                    .unwrap_or(std::borrow::Cow::Borrowed(&[]))
+            }
+            Self::SharedStr(s)
+                if s.len() > OFFLOAD_COPY_THRESHOLD && Arc::strong_count(&s) > 1 =>
+            {
+                let body = Self::SharedStr(s);
+                tokio::task::spawn_blocking(move || body.into_cow())
+                    .await
+                    .unwrap_or(std::borrow::Cow::Borrowed(&[]))
+            }
+            other => other.into_cow(),
         }
     }
 }
@@ -1078,12 +1131,18 @@ type RangeFlightCell = tokio::sync::OnceCell<RangeFlightOutcome>;
 static RANGE_LOADING: Lazy<Mutex<HashMap<String, Weak<RangeFlightCell>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-fn range_cache_scope() -> RangeCacheScope {
+fn range_cache_scope_with(
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+) -> RangeCacheScope {
     RangeCacheScope {
         req_scope: crate::net::request_scope(),
         generation: RANGE_CACHE_GENERATION.load(Ordering::Acquire),
-        hls_unwrap: crate::source::active_hls_unwrap(),
+        hls_unwrap,
     }
+}
+
+fn range_cache_scope() -> RangeCacheScope {
+    range_cache_scope_with(crate::source::active_hls_unwrap())
 }
 
 fn range_key_prefix(scope: RangeCacheScope, url: &str) -> String {
@@ -2019,9 +2078,13 @@ where
     result
 }
 
-async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Response<MediaBody>> {
+async fn try_range(
+    url: &str,
+    range: Option<&str>,
+    origin: &str,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+) -> Option<Response<MediaBody>> {
     let raw_range = range?;
-    let hls_unwrap = crate::source::active_hls_unwrap();
     if looks_like_playlist_url(url)
         || crate::media_prefetch::is_tracked_segment(url)
         || crate::media_unwrap::should_bypass_range(hls_unwrap, url)
@@ -2031,7 +2094,7 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
     let req_range = parse_and_clamp_range(raw_range)?;
     crate::media_prefetch::on_segment_access(url);
 
-    let scope = range_cache_scope();
+    let scope = range_cache_scope_with(hls_unwrap);
     if let Some(hit) = lookup_cached_range(scope, url, &req_range) {
         return Some(build_partial_body_response(
             &hit.mime,
@@ -2096,7 +2159,7 @@ pub(crate) async fn prefetch_variant_playlist(
     if get_cached_playlist(&pl_key).is_some() {
         return;
     }
-    let Ok((ctype, bytes)) = load_segment_raw(url).await else {
+    let Ok((ctype, bytes)) = load_segment_raw_with_unwrap(url, pl_scope.hls_unwrap).await else {
         return;
     };
     if playlist_cache_scope() != pl_scope
@@ -2147,7 +2210,8 @@ pub(crate) async fn serve_segment(
             None => respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store"),
         };
     }
-    let pl_scope = playlist_cache_scope();
+    let hls_unwrap = crate::source::active_hls_unwrap();
+    let pl_scope = playlist_cache_scope_with(hls_unwrap);
     let may_be_cached_pl =
         looks_like_playlist_url(url) || PL_CACHE_NON_EXT_COUNT.load(Ordering::Relaxed) > 0;
     let pl_key = may_be_cached_pl.then(|| playlist_cache_key(pl_scope, origin, url));
@@ -2164,21 +2228,21 @@ pub(crate) async fn serve_segment(
             );
         }
     }
-    let loaded = if let Some((ctype, bytes)) = get_cached_segment(url) {
+    let loaded = if let Some((ctype, bytes)) = get_cached_segment(url, hls_unwrap) {
         if !preheat {
             crate::media_prefetch::on_segment_access(url);
         }
         Ok((Some(ctype), bytes))
     } else {
         if !preheat {
-            if let Some(resp) = try_range(url, range, origin).await {
+            if let Some(resp) = try_range(url, range, origin, hls_unwrap).await {
                 return resp;
             }
         }
         if preheat {
-            load_segment_raw(url).await
+            load_segment_raw_with_unwrap(url, hls_unwrap).await
         } else {
-            load_segment(url).await
+            load_segment(url, hls_unwrap).await
         }
     };
     match loaded {
@@ -2662,7 +2726,7 @@ pub(crate) async fn open_stream_segment(
     }
     let hls_unwrap = crate::source::active_hls_unwrap();
     let unwrap_active = hls_unwrap.is_some();
-    if let Some((ctype, bytes)) = get_cached_segment(&target) {
+    if let Some((ctype, bytes)) = get_cached_segment(&target, hls_unwrap) {
         let is_playlist = is_playlist_mime(Some(&ctype))
             || bytes.starts_with(b"#EXTM3U")
             || bytes.starts_with(b"\xef\xbb\xbf#EXTM3U");

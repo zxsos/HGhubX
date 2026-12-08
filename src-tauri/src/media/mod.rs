@@ -17,7 +17,7 @@ pub(crate) use response::fixture_response;
 use hls::{dec, load_playlist};
 pub(crate) use hls::rewrite_playlist;
 use image::load_image;
-pub(crate) use segment::{get_cached_segment, is_cached_segment, load_segment, load_segment_raw};
+pub(crate) use segment::{get_cached_segment, is_cached_segment, load_segment, load_segment_raw, load_segment_raw_with_unwrap};
 use response::PROXIED_IMAGE_CACHE_CONTROL;
 pub(crate) use response::{apply_byte_range, respond, segment_response, PROXIED_MEDIA_CACHE_CONTROL};
 pub(super) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -75,8 +75,9 @@ pub(crate) fn proxy_err_status(err: &str) -> u16 {
 ///
 /// `origin` 是本平台自定义协议的完整基址，见 [`LOCAL_ORIGIN`]；用于改写 m3u8 里的
 /// 分片与 key 地址。正常情况下调用方直接传 [`LOCAL_ORIGIN`]。
-pub async fn handle(path: &str, query: &str, origin: &str, range: Option<&str>) -> Response<Vec<u8>> {
-    handle_body(path, query, origin, range).await.map(MediaBody::into_vec)
+pub async fn handle(path: &str, query: &str, origin: &str, range: Option<&str>) -> Response<std::borrow::Cow<'static, [u8]>> {
+    let (parts, body) = handle_body(path, query, origin, range).await.into_parts();
+    Response::from_parts(parts, body.into_cow_async().await)
 }
 
 pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Option<&str>) -> Response<MediaBody> {
