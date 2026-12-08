@@ -634,8 +634,11 @@ class MainActivity : TauriActivity() {
   private var insetsRetriesScheduledFor: WebView? = null
   private var lastPushedInsetsScript = ""
   private var lastPushedInsetsWebView: WebView? = null
+  private val deepLinkLock = Any()
   @Volatile private var pendingDeepLink: String? = null
   private var deepLinkGen = 0L
+  private var deepLinkDeliveredGen = 0L
+  private var deepLinkDeliveredWebView: WebView? = null
   private var backWebView: WebView? = null
   private var backRequest = 0L
   private var pendingUpdateInstall = false
@@ -1250,6 +1253,17 @@ class MainActivity : TauriActivity() {
       if (isFinishing || isDestroyed) return "[]"
       return LanNetworkBridge.getLanInterfacesJson(this@MainActivity)
     }
+
+    @JavascriptInterface
+    fun takeDeepLink(): String? {
+      if (isFinishing || isDestroyed) return null
+      return synchronized(deepLinkLock) {
+        val link = pendingDeepLink ?: return@synchronized null
+        pendingDeepLink = null
+        ++deepLinkGen
+        link
+      }
+    }
   }
 
   private fun attachWebViewBridges(webView: WebView) {
@@ -1274,6 +1288,9 @@ class MainActivity : TauriActivity() {
     if (SourceFileImports.hasPending()) {
       dispatchSourceFileEvent()
     }
+    if (pendingDeepLink != null) {
+      deliverDeepLinkToWebView(webView)
+    }
   }
 
   private fun findWebView(view: View?): WebView? {
@@ -1287,48 +1304,71 @@ class MainActivity : TauriActivity() {
   }
 
   private fun extractDeepLink(intent: Intent?): String? {
-    val forwarded = intent?.getStringExtra(EXTRA_FORWARDED_DEEP_LINK)?.trim()
+    if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+    val forwarded = intent.getStringExtra(EXTRA_FORWARDED_DEEP_LINK)?.trim()
     if (!forwarded.isNullOrEmpty()) {
-      intent?.removeExtra(EXTRA_FORWARDED_DEEP_LINK)
+      intent.removeExtra(EXTRA_FORWARDED_DEEP_LINK)
       if (forwarded.startsWith("hghubx://", ignoreCase = true)) return forwarded
     }
-    val raw = intent?.dataString?.trim() ?: return null
+    val raw = intent.dataString?.trim() ?: return null
     return raw.takeIf { it.startsWith("hghubx://", ignoreCase = true) }
   }
 
   private fun captureDeepLink(intent: Intent?) {
     val raw = extractDeepLink(intent) ?: return
-    ++deepLinkGen
-    pendingDeepLink = raw
+    synchronized(deepLinkLock) {
+      ++deepLinkGen
+      pendingDeepLink = raw
+    }
     findViewById<View>(android.R.id.content)?.let { deliverDeepLink(it) }
   }
 
+  private fun markDeepLinkHandled(gen: Long, link: String) {
+    synchronized(deepLinkLock) {
+      if (deepLinkGen == gen && pendingDeepLink == link) {
+        pendingDeepLink = null
+        ++deepLinkGen
+      }
+    }
+  }
+
   private fun deliverDeepLink(content: View) {
-    val link = pendingDeepLink ?: return
     val wv = currentWebView() ?: findWebView(content) ?: return
-    val gen = deepLinkGen
-    // Clear pendingDeepLink once handed to an attached WebView so subsequent layout/inset
-    // passes never re-trigger JS evaluation bursts.
-    pendingDeepLink = null
+    deliverDeepLinkToWebView(wv)
+  }
+
+  private fun deliverDeepLinkToWebView(wv: WebView) {
+    val payload = synchronized(deepLinkLock) {
+      val current = pendingDeepLink ?: return@synchronized null
+      // Deduplicate per (deepLinkGen, webView) while keeping pendingDeepLink intact so
+      // slow cold starts can still pull via AppBridge.takeDeepLink() without layout/inset
+      // passes re-triggering JS evaluation bursts.
+      if (deepLinkDeliveredGen == deepLinkGen && deepLinkDeliveredWebView === wv) return@synchronized null
+      deepLinkDeliveredGen = deepLinkGen
+      deepLinkDeliveredWebView = wv
+      current to deepLinkGen
+    } ?: return
+    val (link, gen) = payload
     val quoted = JSONObject.quote(link)
     val js = "(function(){if(window.__HG_DEEP_LINK_HANDLED__===" + quoted + ")return true;" +
       "window.__HG_DEEP_LINK__=" + quoted +
       ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + quoted + "}));" +
       "return window.__HG_DEEP_LINK_HANDLED__===" + quoted + ";})();"
-    wv.evaluateJavascript(js) { handled ->
-      if (handled == "true" && deepLinkGen == gen) {
-        ++deepLinkGen
-      }
-    }
-    for (delay in longArrayOf(350L, 1200L)) {
-      wv.postDelayed({
-        if (deepLinkGen != gen || isFinishing || isDestroyed) return@postDelayed
+    val evaluate = Runnable {
+      if (isFinishing || isDestroyed) return@Runnable
+      val stillCurrent = synchronized(deepLinkLock) { deepLinkGen == gen && pendingDeepLink == link }
+      if (!stillCurrent) return@Runnable
+      try {
         wv.evaluateJavascript(js) { handled ->
-          if (handled == "true" && deepLinkGen == gen) {
-            ++deepLinkGen
+          if (handled == "true") {
+            markDeepLinkHandled(gen, link)
           }
         }
-      }, delay)
+      } catch (_: Throwable) {}
+    }
+    wv.post(evaluate)
+    for (delay in longArrayOf(350L, 1200L)) {
+      wv.postDelayed(evaluate, delay)
     }
   }
 
@@ -1556,7 +1596,11 @@ class MainActivity : TauriActivity() {
     }
     ++orientationToken
     ++bgResumeToken
-    ++deepLinkGen
+    synchronized(deepLinkLock) {
+      ++deepLinkGen
+      pendingDeepLink = null
+      deepLinkDeliveredWebView = null
+    }
     portraitWaitPending = false
     stopPortraitWaiter()
     DynamicColorBridge.clearWebViewCache(backWebView)
@@ -1770,6 +1814,7 @@ class MainActivity : TauriActivity() {
     "5e400ef489248a82c39fe34a8e8f09ea5ba979672c323577edf3bd5434084257",
     "fafdefdd0deab111d9ca7cb29fe66ca23d8fdf4f4a08852527cd9bc5cb7080f4",
     "17f3504aff3af3889fdb524f7f59d0952b5a4930c1c294bdbf5c0321ce37dced",
+    "1fac13f6ff47fb0b0d49edb704af736527aad12f8320a45daa07fc7ee6ca640b",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {
