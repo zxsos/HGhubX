@@ -8,11 +8,12 @@ pub async fn api_popular_authors(
     state: State<'_, Api>,
     page: u32,
     size: u32,
+    sort: Option<String>,
 ) -> Result<Value, String> {
     let page = page.max(1);
     let size = size.clamp(1, 100);
     match state
-        .source_call("popularAuthors", json!({ "page": page, "size": size }))
+        .source_call("popularAuthors", json!({ "page": page, "size": size, "sort": sort }))
         .await
     {
         Ok(v) => Ok(v),

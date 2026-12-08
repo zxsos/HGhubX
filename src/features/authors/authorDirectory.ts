@@ -93,14 +93,14 @@ const pageNumber = (value: unknown): number => {
 const pageCount = (pagination: Record<string, unknown> | null): number =>
   pageNumber(pagination?.pages ?? pagination?.total_pages ?? pagination?.page_count ?? pagination?.last_page);
 
-const readStored = (key: string): AuthorDirectory | null => {
+const readStored = (key: string, preserveOrder: boolean): AuthorDirectory | null => {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") as
       { key?: unknown; total?: unknown; supported?: unknown; items?: unknown } | null;
     if (!stored || stored.key !== key || stored.supported !== true || !Array.isArray(stored.items)) return null;
     const items = stored.items.map(asAuthor).filter((item): item is AuthorItem => !!item);
     if (!items.length) return null;
-    return { items: sortAuthors(items), total: Math.max(pageNumber(stored.total), items.length), supported: true };
+    return { items: preserveOrder ? items : sortAuthors(items), total: Math.max(pageNumber(stored.total), items.length), supported: true };
   } catch {
     return null;
   }
@@ -121,11 +121,15 @@ export function subscribeAuthors(listener: (directory: AuthorDirectory, key: str
   return () => { listeners.delete(listener); };
 }
 
-async function load(sourceKey: string, requestId: number): Promise<AuthorDirectory> {
-  const first = await api.popularAuthors(1, DIRECTORY_PAGE_SIZE);
+/** Cache/storage key for a directory load; a server sort gets its own entry. */
+export const authorDirectoryKey = (sourceKey: string, sort?: string): string =>
+  sort ? `${sourceKey}:${sort}` : sourceKey;
+
+async function load(key: string, requestId: number, sort?: string, preserveOrder = false): Promise<AuthorDirectory> {
+  const first = await api.popularAuthors(1, DIRECTORY_PAGE_SIZE, sort);
   if (first?.supported === false) {
     const unsupported: AuthorDirectory = { items: [], total: 0, supported: false };
-    if (requestId === latestRequestId) publish(sourceKey, unsupported);
+    if (requestId === latestRequestId) publish(key, unsupported);
     return unsupported;
   }
   const result = new Map<number, AuthorItem>();
@@ -135,7 +139,9 @@ async function load(sourceKey: string, requestId: number): Promise<AuthorDirecto
   const paginationTotal = pageNumber(first?.pagination?.total);
 
   const buildSnapshot = () => {
-    const sorted = sortAuthors([...result.values()]);
+    // A non-default server sort is the plugin's own order; re-sorting by
+    // followers here would destroy it. The default order keeps the old behavior.
+    const sorted = preserveOrder ? [...result.values()] : sortAuthors([...result.values()]);
     const total = Math.max(paginationTotal, sorted.length);
     return { items: sorted, total, supported: true } as AuthorDirectory;
   };
@@ -143,8 +149,8 @@ async function load(sourceKey: string, requestId: number): Promise<AuthorDirecto
   if (pages <= 1) {
     const directory = buildSnapshot();
     if (requestId === latestRequestId) {
-      writeStored(sourceKey, directory);
-      publish(sourceKey, directory);
+      writeStored(key, directory);
+      publish(key, directory);
     }
     return directory;
   }
@@ -152,7 +158,7 @@ async function load(sourceKey: string, requestId: number): Promise<AuthorDirecto
   // Publish page 1 immediately so the UI renders top authors after a single RTT,
   // then backfill remaining pages concurrently in bounded batches.
   if (requestId === latestRequestId) {
-    publish(sourceKey, buildSnapshot());
+    publish(key, buildSnapshot());
   }
 
   for (let start = 2; start <= pages; start += PAGE_CONCURRENCY) {
@@ -162,7 +168,7 @@ async function load(sourceKey: string, requestId: number): Promise<AuthorDirecto
       batchPages.push(page);
     }
     const settled = await Promise.allSettled(
-      batchPages.map((page) => api.popularAuthors(page, DIRECTORY_PAGE_SIZE)),
+      batchPages.map((page) => api.popularAuthors(page, DIRECTORY_PAGE_SIZE, sort)),
     );
     if (requestId !== latestRequestId) break;
     let added = false;
@@ -183,15 +189,15 @@ async function load(sourceKey: string, requestId: number): Promise<AuthorDirecto
       added = true;
     }
     if (added && start + PAGE_CONCURRENCY <= pages) {
-      publish(sourceKey, buildSnapshot());
+      publish(key, buildSnapshot());
     }
     if (stopEarly) break;
   }
 
   const directory = buildSnapshot();
   if (requestId === latestRequestId) {
-    writeStored(sourceKey, directory);
-    publish(sourceKey, directory);
+    writeStored(key, directory);
+    publish(key, directory);
   }
   return directory;
 }
@@ -199,20 +205,27 @@ async function load(sourceKey: string, requestId: number): Promise<AuthorDirecto
 /**
  * Load the author directory once per source/line key and reuse it across search
  * and the all-authors page. Only an explicit refresh bypasses the cache.
+ *
+ * `sort` is the effective non-default server sort key: callers pass `undefined`
+ * for the default sort, so a set sort always means a non-default server order
+ * whose plugin order is preserved verbatim (no followers re-sort) and which
+ * gets its own cache/storage entry.
  */
-export function loadAuthors(sourceKey: string, force = false): Promise<AuthorDirectory> {
-  if (!force && cache?.key === sourceKey) return cache.promise;
+export function loadAuthors(sourceKey: string, force = false, sort?: string): Promise<AuthorDirectory> {
+  const key = authorDirectoryKey(sourceKey, sort);
+  const preserveOrder = sort !== undefined && sort !== "";
+  if (!force && cache?.key === key) return cache.promise;
   const requestId = ++latestRequestId;
   if (!force) {
-    const stored = readStored(sourceKey);
+    const stored = readStored(key, preserveOrder);
     if (stored) {
-      cachedEntry = { key: sourceKey, directory: stored };
-      cache = { key: sourceKey, promise: Promise.resolve(stored) };
+      cachedEntry = { key, directory: stored };
+      cache = { key, promise: Promise.resolve(stored) };
       return cache.promise;
     }
   }
-  const promise = load(sourceKey, requestId);
-  cache = { key: sourceKey, promise };
+  const promise = load(key, requestId, sort, preserveOrder);
+  cache = { key, promise };
   promise.catch(() => { if (cache?.promise === promise) cache = null; });
   return promise;
 }

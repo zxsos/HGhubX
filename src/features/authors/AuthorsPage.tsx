@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { api, fmt, isMobile } from "../../shared/api/api";
+import { api, catalogSortDefaultKey, fmt, isMobile } from "../../shared/api/api";
 import { useAccount, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Button, Surface } from "../../shared/ui/ios/controls";
@@ -7,13 +7,15 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
+import { VideoSortMenu, type ServerSortOption } from "../../shared/ui/VideoSortMenu";
+import { resolveCatalogSortTab } from "../../shared/model/videoSort";
 import { IBack, IHeart, IHeartF, IRefresh, ISearch, IUserF } from "../../shared/ui/icons";
 import { tr, useLocale } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { AuthorChip } from "./AuthorChip";
 import { useAuthorFollow } from "./useAuthorFollow";
-import { asAuthor, loadAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
+import { asAuthor, authorDirectoryKey, loadAuthors, MAX_FOLLOWED_AUTHORS, subscribeAuthors, type AuthorDirectory, type AuthorItem } from "./authorDirectory";
 
 const AUTHORS_CHUNK_SIZE = 120;
 
@@ -38,7 +40,25 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const sentinelRef = useRef<HTMLDivElement>(null);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const canFollow = !capabilities.account || accountFeatures.following;
-  const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
+  const sourceId = activeSource?.id ?? "default";
+  const baseKey = `${sourceId}:${lineEpoch}`;
+  // Server author sorts (catalog.authorSorts): when the source declares them,
+  // the directory offers them in the header menu.
+  const authorSorts = useMemo<ServerSortOption[]>(
+    () => (activeSource?.catalog?.authorSorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
+    [activeSource?.catalog?.authorSorts],
+  );
+  const hasAuthorSorts = authorSorts.length > 0;
+  const defaultAuthorSort = hasAuthorSorts ? catalogSortDefaultKey(activeSource?.catalog?.authorSorts) : "";
+  // The user's explicit sort choice, tagged with the source it was chosen for.
+  // A choice from another source is ignored, so switching sources always falls
+  // back to the new source's default sort instead of reusing a stale key.
+  const [sortChoice, setSortChoice] = useState<{ sourceId: string; key: string } | null>(null);
+  const authorSort = sortChoice?.sourceId === sourceId ? sortChoice.key : defaultAuthorSort;
+  // The loader only receives a sort for a non-default server order; the default
+  // keeps the existing followers re-sort and cache key.
+  const loaderSort = authorSort === defaultAuthorSort ? undefined : authorSort;
+  const cacheKey = authorDirectoryKey(baseKey, loaderSort);
   useEffect(() => { setFilterQuery(""); setFollowEditing(false); setVisibleCount(AUTHORS_CHUNK_SIZE); }, [cacheKey]);
 
   const accept = useCallback((directory: AuthorDirectory) => {
@@ -57,10 +77,18 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       return;
     }
     setLoading(true); setError("");
-    try { accept(await loadAuthors(cacheKey, force)); }
+    try { accept(await loadAuthors(baseKey, force, loaderSort)); }
     catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
     finally { setLoading(false); }
-  }, [accept, cacheKey, canAuthors]);
+  }, [accept, baseKey, canAuthors, loaderSort]);
+
+  const changeAuthorSort = (value: string) => {
+    if (value === authorSort) return;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setSortChoice({ sourceId, key: value });
+    setVisibleCount(AUTHORS_CHUNK_SIZE);
+    // The load effect re-runs when the sort changes and reloads the directory.
+  };
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => subscribeAuthors((directory, key) => {
@@ -165,6 +193,10 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
         </div>
         {capabilities.search && (
           <Button aria-label={tr("common.search")} onClick={() => setSearching(true)} className="ios-nav-btn"><ISearch size={18} /></Button>
+        )}
+        {hasAuthorSorts && canAuthors && supported && (
+          <VideoSortMenu value="default" direction="desc" onChange={() => {}}
+            serverOptions={authorSorts} serverValue={authorSort} onServerChange={changeAuthorSort} />
         )}
         {canAuthors && supported && (
           <Button aria-label={tr("authors.refreshAuthors")} disabled={loading} aria-busy={loading} onClick={() => void load(true)} className="ios-nav-btn">{loading ? <Loader className="w-4 h-4" /> : <IRefresh size={18} />}</Button>

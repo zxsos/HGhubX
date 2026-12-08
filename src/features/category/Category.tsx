@@ -18,7 +18,7 @@ import { tr } from "../../shared/i18n";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
-import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
+import { resolveCatalogSortTab, sortVideosByMetric, type CatalogSortTab, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 
 export const CHANNELS: readonly { cate: string; name: string; Icon: typeof IFilm }[] = [];
 
@@ -90,7 +90,6 @@ const configuredLimit = (channel?: ResolvedChannel) => {
 
 type PreviewEntry = { loading: boolean; error?: string; videos?: VideoCard[]; posts?: Post[] };
 type PreviewSnapshot = { scope: string; byChannel: ReadonlyMap<string, PreviewEntry> };
-type SortTab = { key: string; name: string; isDefault: boolean };
 
 const ChannelVideoRowShelf = memo(function ChannelVideoRowShelf({ label, active, visible, channelIndex, title, push }: {
   label: string;
@@ -348,20 +347,6 @@ function PreviewStatus({ name, error, onRetry }: { name: string; error?: string;
 }
 
 /* ================= 频道详情页 ================= */
-function sortLabel(sort: string): string {
-  if (sort === "latest" || sort === "new") return tr("category.recentlyUpdated");
-  if (sort === "hot" || sort === "hot_window") return tr("category.trendingNow");
-  if (sort === "random" || sort === "recommend") return tr("category.featured");
-  return sort;
-}
-
-/** Named source sorts keep their API key; legacy string sorts still use the shell label. */
-function resolveSortTab(sort: CatalogSort): SortTab {
-  if (typeof sort === "string") return { key: sort, name: sortLabel(sort), isDefault: false };
-  const key = sort.key.trim();
-  return { key, name: sort.name?.trim() || sortLabel(key), isDefault: sort.default === true };
-}
-
 const METRIC_PAGE_SIZE = 100;
 const METRIC_MAX_PAGES = 30;
 
@@ -382,9 +367,9 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       activeSource?.catalog?.shortcuts?.find((c) => c.id === cate),
     [activeSource, cate],
   );
-  const channelSorts = useMemo<SortTab[]>(
+  const channelSorts = useMemo<CatalogSortTab[]>(
     () => (sorts?.length ? [...sorts] : channelMeta?.sorts?.length ? [...channelMeta.sorts] : [])
-      .map(resolveSortTab).filter((tab) => tab.key),
+      .map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
     [sorts, channelMeta],
   );
   const isFeedChannel = cate === "__feed__";
@@ -397,8 +382,8 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     [channelSorts],
   );
   const defaultSort = channelSorts.find((tab) => tab.isDefault)?.key ?? channelSorts[0]?.key ?? "";
-  const listSorts = useMemo<SortTab[]>(
-    () => (activeSource?.catalog?.sorts ?? []).map(resolveSortTab).filter((tab) => tab.key),
+  const listSorts = useMemo<CatalogSortTab[]>(
+    () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
     [activeSource?.catalog?.sorts],
   );
   const hasListSorts = !isFeedChannel && listSorts.length > 0;
