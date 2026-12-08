@@ -1951,8 +1951,52 @@ if (existsSync(gradlePath)) {
       gradleNext = gradleNext.slice(0, closeIdx) + packagingBlock + gradleNext.slice(closeIdx);
     }
   }
+  if (!gradleNext.includes("// hghubx-wry-webview-client-thread-safety")) {
+    const wryThreadSafetyBlock = `
+// hghubx-wry-webview-client-thread-safety
+// wry 0.57.x generates RustWebViewClient with an unsynchronized mutableMapOf() written from
+// Chromium's multi-threaded IO pool inside shouldInterceptRequest; harden it before Kotlin compile.
+val hghubxJavaSrcDir = layout.projectDirectory.dir("src/main/java").asFile
+val patchWryWebViewClient = tasks.register("patchWryWebViewClient") {
+    mustRunAfter(tasks.matching { it.name.startsWith("rustBuild") })
+    doLast {
+        if (!hghubxJavaSrcDir.exists()) return@doLast
+        hghubxJavaSrcDir.walkTopDown()
+            .filter { it.isFile && it.name == "RustWebViewClient.kt" }
+            .forEach { target ->
+                val original = target.readText(Charsets.UTF_8)
+                var updated = original
+                updated = updated.replace(
+                    "private val interceptedState = mutableMapOf<String, Boolean>()",
+                    "private val interceptedState = java.util.concurrent.ConcurrentHashMap<String, Boolean>()"
+                )
+                updated = updated.replace(
+                    "    private var lastInterceptedUrl: Uri? = null",
+                    "    @Volatile private var lastInterceptedUrl: Uri? = null"
+                )
+                updated = updated.replace(
+                    "    private var pendingUrlRedirect: String? = null",
+                    "    @Volatile private var pendingUrlRedirect: String? = null"
+                )
+                updated = updated.replace(
+                    "            interceptedState[request.url.toString()] = response != null",
+                    "            if (request.isForMainFrame) { interceptedState[request.url.toString()] = response != null }"
+                )
+                if (updated != original) {
+                    target.writeText(updated, Charsets.UTF_8)
+                    println("[hghubx] Patched \${target.name} for thread-safe shouldInterceptRequest")
+                }
+            }
+    }
+}
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach {
+    dependsOn(patchWryWebViewClient)
+}
+`;
+    gradleNext = gradleNext.trimEnd() + "\n" + wryThreadSafetyBlock;
+  }
   if (gradleNext !== gradleRaw) {
     writeFileSync(gradlePath, gradleNext);
   }
-  console.log("[splash] Android 构建体积优化（R8 资源裁剪 / 语言筛选 / .so 压缩 / ProGuard keep）已写入 build.gradle.kts");
+  console.log("[splash] Android 构建体积优化与 Wry RustWebViewClient 并发安全补丁已写入 build.gradle.kts");
 }

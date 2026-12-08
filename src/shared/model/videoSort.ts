@@ -1,3 +1,4 @@
+import type { CatalogSort } from "../api/api";
 import type { VideoCard } from "../api/types";
 import type { MessageKey } from "../i18n";
 
@@ -19,6 +20,24 @@ export function videoSortLabel(metric: VideoSortMetric, tr: (key: MessageKey) =>
     case "score": return tr("shared.rating");
     default: return tr("shared.default");
   }
+}
+
+/** A source-declared list sort resolved to a menu option. */
+export type CatalogSortTab = { key: string; name: string; isDefault: boolean };
+
+/** Display label for a legacy string sort key. */
+export function catalogSortLabel(sort: string, tr: (key: MessageKey) => string): string {
+  if (sort === "latest" || sort === "new") return tr("category.recentlyUpdated");
+  if (sort === "hot" || sort === "hot_window") return tr("category.trendingNow");
+  if (sort === "random" || sort === "recommend") return tr("category.featured");
+  return sort;
+}
+
+/** Named source sorts keep their API key; legacy string sorts use the shell label. */
+export function resolveCatalogSortTab(sort: CatalogSort, tr: (key: MessageKey) => string): CatalogSortTab {
+  if (typeof sort === "string") return { key: sort, name: catalogSortLabel(sort, tr), isDefault: false };
+  const key = sort.key.trim();
+  return { key, name: sort.name?.trim() || catalogSortLabel(key, tr), isDefault: sort.default === true };
 }
 
 /**

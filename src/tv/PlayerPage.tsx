@@ -4,7 +4,7 @@ import { tr, trDynamic, useLocale } from "../shared/i18n";
 import VideoSurface, { preloadHls, type VideoHandle } from "../features/playback/VideoSurface";
 import { createPlaybackClock, type PlaybackClock } from "../features/playback/playbackClock";
 import { formatNetSpeed, useMediaSpeed } from "../features/playback/BufferingIndicator";
-import { preheatHlsStart, rememberAttemptedKey, shouldPreheatNext } from "../features/playback/nextEpisodePreheat";
+import { isCurrentPlaybackBufferedSmoothly, preheatHlsStart, rememberAttemptedKey, shouldPreheatNext } from "../features/playback/nextEpisodePreheat";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
@@ -109,6 +109,16 @@ function IconBack() {
     </svg>
   );
 }
+
+const TvPlayerLoadingBadge = memo(function TvPlayerLoadingBadge({ active }: { active: boolean }) {
+  useLocale();
+  const { bytesPerSec } = useMediaSpeed(active);
+  return (
+    <div className="tv-player-loading" role="status">
+      {bytesPerSec !== null ? tr("tv.loading", formatNetSpeed(bytesPerSec)) : tr("common.loadingPending")}
+    </div>
+  );
+});
 
 const TvPlayerProgress = memo(function TvPlayerProgress({
   playbackClock,
@@ -264,8 +274,12 @@ export default function PlayerPage({
   const loaded = sourceReady && prepared?.request === request ? prepared : null;
   const item = denied?.request === request ? denied.content : loaded?.content ?? { ...content, title: tr("tv.loadingFromCurrentSource"), cover: "", description: undefined };
   const blocked = preferences.blockReason(item.tags);
-  const { bytesPerSec: tvSpeedBps } = useMediaSpeed(waiting && !error && !blocked);
   const mediaSrc = loaded ? (quality === "hevc" ? loaded.streams.hevc || loaded.streams.main : loaded.streams.main) : "";
+  const surfaceKey = `${sourceKey}:${key}`;
+  const mountedSurfaceKeyRef = useRef("");
+  if (blocked || !sourceReady) mountedSurfaceKeyRef.current = "";
+  else if (mediaSrc) mountedSurfaceKeyRef.current = surfaceKey;
+  const keepSurfaceMounted = !blocked && sourceReady && (Boolean(mediaSrc) || mountedSurfaceKeyRef.current === surfaceKey);
   const session = loaded ? `${request}:${loaded.serial}:${quality}` : "";
   const latest = useRef({ request, session, blocked, onProgress, onMetadata, onBack, onPartChange, onPreferencesChange });
   latest.current = { request, session, blocked, onProgress, onMetadata, onBack, onPartChange, onPreferencesChange };
@@ -625,6 +639,12 @@ export default function PlayerPage({
   };
   const changeQuality = (next: Quality) => {
     if (next === quality || next === "hevc" && !loaded?.streams.hevc) return;
+    const nextSrc = loaded ? (next === "hevc" ? loaded.streams.hevc || loaded.streams.main : loaded.streams.main) : "";
+    if (nextSrc && nextSrc === mediaSrc) {
+      setQuality(next);
+      persistPreferences({ rate, quality: next });
+      return;
+    }
     persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = ""; pendingNotice.current = "";
     setError(""); setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setQuality(next);
     persistPreferences({ rate, quality: next });
@@ -712,10 +732,10 @@ export default function PlayerPage({
 
   return (
     <section ref={playerRootRef} className="tv-player" data-tv-modal={`player:${key}`} aria-label={tr("tv.player", item.title)}>
-      {!blocked && loaded && mediaSrc && (
+      {keepSurfaceMounted && (
         <TvErrorBoundary name="tv-video-surface" inline resetKeys={[session]} onBack={exit}>
           <VideoSurface
-            key={session}
+            key={surfaceKey}
             ref={video}
             src={mediaSrc}
             preferDirect={preferDirect}
@@ -748,7 +768,7 @@ export default function PlayerPage({
                 setOutroCountdown(5);
                 return;
               }
-              if (playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded && shouldPreheatNext(value, clock.current.duration)) {
+              if (playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded && isCurrentPlaybackBufferedSmoothly() && shouldPreheatNext(value, clock.current.duration)) {
                 const nextPart = loaded.parts[loaded.parts.findIndex(candidate => candidate.id === part) + 1];
                 const cached = nextPart ? prefetched.current.get(`${sourceKey}:${key}:${preferences.revision}:${nextPart.id}`) : undefined;
                 const nextUrl = cached ? (quality === "hevc" ? cached.streams.hevc || cached.streams.main : cached.streams.main) : "";
@@ -811,9 +831,7 @@ export default function PlayerPage({
             </div>
           )}
           {waiting && !error && (
-            <div className="tv-player-loading" role="status">
-              {tvSpeedBps !== null ? tr("tv.loading", formatNetSpeed(tvSpeedBps)) : tr("common.loadingPending")}
-            </div>
+            <TvPlayerLoadingBadge active />
           )}
           {error && (
             <div className="tv-player-message" role="alert">

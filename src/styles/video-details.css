@@ -74,8 +74,7 @@ html[data-cover-aspect="square"] .video-details-cover { --detail-cover-w:88px; b
 .mobile-playback-dock { display:flex; align-items:center; gap:10px; margin:12px calc(var(--feed-sar,var(--sar,0px)) + 12px) 0 calc(var(--sal,0px) + 12px); pointer-events:none; }
 .mobile-playback-dock>* { pointer-events:auto; }
 .mobile-playback-episodes.ios-button,.mobile-playback-fullscreen.ios-button,.mobile-playback-quick.ios-button { min-height:46px; border:1px solid rgb(255 255 255 / .12); border-radius:16px; background:rgb(18 22 29 / .84); color:#fff; box-shadow:0 4px 14px rgb(0 0 0 / .24); }
-.mobile-playback-dock-home>.ios-button { background:rgba(18,22,29,.58); box-shadow:0 2px 8px rgba(0,0,0,.18); text-shadow:0 1px 3px rgba(0,0,0,.9); }
-.mobile-playback-dock-home>.ios-button>svg { filter:drop-shadow(0 1px 2px rgba(0,0,0,.85)); }
+.mobile-playback-dock-home>.ios-button { background:rgba(18,22,29,.62); box-shadow:0 2px 8px rgba(0,0,0,.18); text-shadow:0 1px 3px rgba(0,0,0,.9); }
 .mobile-playback-episodes.ios-button { flex:1; min-width:0; padding:0 15px; display:flex; align-items:center; gap:8px; font-size:14px; font-weight:650; }
 .mobile-playback-episodes>span { flex:1; min-width:0; overflow:hidden; text-align:left; text-overflow:ellipsis; white-space:nowrap; }
 .mobile-playback-fullscreen.ios-button,.mobile-playback-quick.ios-button { flex:none; padding:0; display:grid; place-items:center; }
@@ -271,30 +270,30 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .mobile-playback-fullscreen.ios-button { width:44px; }
   .mobile-playback-quick.ios-button { width:38px; }
 }
-/* Android WebView (Skia/Viz), HarmonyOS ArkWeb, iOS WKWebView, and Linux WebKitGTK:
-   disable backdrop-filter readbacks over live hardware <video> surfaces to avoid flicker and GPU heat (#240). */
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-episodes.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-fullscreen.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-quick.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-clean-lock.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-current-quality,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-top-tool-btn,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-context-search,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-md,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-xl,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-sm,
+/* All platforms: disable backdrop-filter readbacks over live hardware <video> surfaces to preserve direct scanout and prevent GPU heat (#240). */
+.player-root .mobile-playback-episodes.ios-button,
+.player-root .mobile-playback-fullscreen.ios-button,
+.player-root .mobile-playback-quick.ios-button,
+.player-root .mobile-clean-lock.ios-button,
+.player-root .feed-current-quality,
+.player-root .feed-top-tool-btn,
+.player-root .feed-context-search,
+.player-root .backdrop-blur-md,
+.player-root .backdrop-blur-xl,
+.player-root .backdrop-blur-sm,
 .player-root .backdrop-blur-2xl,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-md,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-sm,
+.post-player .backdrop-blur-md,
+.post-player .backdrop-blur-xl,
+.post-player .backdrop-blur-sm,
 .post-player .backdrop-blur-2xl {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-dock-home>.ios-button { background: rgba(18, 22, 29, .62); }
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-clean-lock.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-current-quality:not(.is-static),
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-top-tool-btn:not(.is-active),
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
+.player-root .mobile-playback-dock-home>.ios-button { background: rgba(18, 22, 29, .62); }
+.player-root .mobile-clean-lock.ios-button,
+.player-root .feed-current-quality:not(.is-static),
+.player-root .feed-top-tool-btn:not(.is-active),
+.player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
 
 @media (pointer: fine) {
   .content-tag-link.ios-button { min-height: 34px; padding: 6px 11px; border-radius: 10px; }
