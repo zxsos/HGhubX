@@ -330,7 +330,7 @@ export default function Player({
           />
 
           {errMsg && (
-            <div role="alert" className="absolute left-2 top-2 right-2 z-30 max-w-[min(360px,calc(100%-16px))] rounded-xl bg-black/80 px-3 py-2 text-[12px] leading-snug text-red-300 border border-white/15 backdrop-blur-md">
+            <div role="alert" className="absolute left-2 top-2 right-2 z-30 max-w-[min(360px,calc(100%-16px))] rounded-xl bg-black/88 px-3 py-2 text-[12px] leading-snug text-red-300 border border-white/15">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-all flex-1 min-w-0">{errMsg}</span>
                 <Button onClick={retry} disabled={!active} className="shrink-0 min-h-8 px-3 rounded-full bg-white text-[#191919] text-[12px] font-semibold pressable">{tr("common.retry")}</Button>
@@ -348,7 +348,7 @@ export default function Player({
           {!playing && !waiting && !errMsg && !controlsLocked && (
             <Button onClick={toggle} aria-label={tr("settings.group.playback")}
               className="absolute inset-0 flex items-center justify-center">
-              <span className="w-16 h-16 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center elev-2 pressable">
+              <span className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center elev-2 pressable">
                 <IPlayF size={26} className="text-white ml-0.5" />
               </span>
             </Button>

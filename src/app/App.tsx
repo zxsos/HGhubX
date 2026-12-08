@@ -94,7 +94,7 @@ function OverlayLoading({ label }: { label: string }) {
       role="dialog"
       aria-modal="true"
       aria-label={label}
-      className="fixed inset-0 z-[260] grid place-items-center bg-black/45 backdrop-blur-sm"
+      className="fixed inset-0 z-[260] grid place-items-center bg-black/55"
     >
       <div className="rounded-(--r-lg) bg-s1 px-6 py-5 elev-2">
         <Loader label={label} />
@@ -1798,6 +1798,20 @@ export default function App() {
     requestOpenSourceSwitcher();
   }, [sourceSwitchAvailable]);
   const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen || lanOpen;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const syncPageHidden = () => {
+      if (document.hidden) root.dataset.pageHidden = "true";
+      else delete root.dataset.pageHidden;
+    };
+    syncPageHidden();
+    document.addEventListener("visibilitychange", syncPageHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", syncPageHidden);
+      delete root.dataset.pageHidden;
+    };
+  }, []);
 
   useEffect(() => {
     if (sourceSwitcherOpen) setSourceSwitcherVisited(true);

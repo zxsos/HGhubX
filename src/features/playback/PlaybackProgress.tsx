@@ -79,7 +79,11 @@ export function PlaybackTime({ clock, duration, padMinutes = false, active = tru
 }) {
   const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
   const live = active && docVisible;
-  const time = useSyncExternalStore(live ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
+  const getSecondSnapshot = () => {
+    const value = clock.getSnapshot();
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  };
+  const time = useSyncExternalStore(live ? clock.subscribe : noopSubscribe, getSecondSnapshot, getSecondSnapshot);
   const format = (value: number) => {
     if (!padMinutes) return fmtTime(value);
     const safe = Number.isFinite(value) && value > 0 ? value : 0;

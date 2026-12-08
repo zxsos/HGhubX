@@ -115,12 +115,21 @@
   animation: lan-breathe 6.5s ease-in-out infinite alternate;
 }
 
+html[data-page-hidden="true"] .lan-space-stage.is-idle .lan-space-orbits,
 .ios-layer-hidden .lan-space-stage.is-idle .lan-space-orbits,
-.ios-tab-idle .lan-space-stage.is-idle .lan-space-orbits,
+.ios-tab-pane-hidden .lan-space-stage.is-idle .lan-space-orbits,
+.ios-tab-pane-warm .lan-space-stage.is-idle .lan-space-orbits,
 [hidden] .lan-space-stage.is-idle .lan-space-orbits,
 [inert] .lan-space-stage.is-idle .lan-space-orbits,
 [aria-hidden="true"] .lan-space-stage.is-idle .lan-space-orbits,
-html.native-pip .lan-space-stage.is-idle .lan-space-orbits {
+html.native-pip .lan-space-stage.is-idle .lan-space-orbits,
+html[data-page-hidden="true"] .lan-space-refresh.is-spinning svg,
+.ios-layer-hidden .lan-space-refresh.is-spinning svg,
+.ios-tab-pane-hidden .lan-space-refresh.is-spinning svg,
+.ios-tab-pane-warm .lan-space-refresh.is-spinning svg,
+[hidden] .lan-space-refresh.is-spinning svg,
+[inert] .lan-space-refresh.is-spinning svg,
+html.native-pip .lan-space-refresh.is-spinning svg {
   animation-play-state: paused;
 }
 

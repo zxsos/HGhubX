@@ -378,6 +378,8 @@ pub struct SourceCatalogConfig {
     pub channels: Vec<CatalogChannel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sorts: Vec<CatalogSort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub author_sorts: Vec<CatalogSort>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -510,12 +512,15 @@ pub struct SourceSignature {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct CachedCodeSha256(std::sync::OnceLock<String>);
+pub(crate) struct CachedCodeSha256 {
+    code_sha256: std::sync::OnceLock<String>,
+    manifest_info_digest: std::sync::OnceLock<[u8; 32]>,
+}
 
 impl Clone for CachedCodeSha256 {
     fn clone(&self) -> Self {
-        // Start uninitialized on deep clone so mutating `code` afterwards never returns a stale digest;
-        // `Arc<SourcePackage>` clones share the initialized cache in place.
+        // Start uninitialized on deep clone so mutating `code` or `manifest` afterwards never
+        // returns a stale digest; `Arc<SourcePackage>` clones share the initialized cache in place.
         Self::default()
     }
 }
@@ -544,7 +549,7 @@ pub struct SourcePackage {
 
 impl SourcePackage {
     pub(crate) fn code_sha256(&self) -> &str {
-        self.code_sha256.0.get_or_init(|| {
+        self.code_sha256.code_sha256.get_or_init(|| {
             let digest = ring::digest::digest(&ring::digest::SHA256, self.code.as_bytes());
             let mut hex = String::with_capacity(64);
             for b in digest.as_ref() {
@@ -552,6 +557,34 @@ impl SourcePackage {
                 let _ = write!(&mut hex, "{b:02x}");
             }
             hex
+        })
+    }
+
+    pub(crate) fn manifest_info_digest(&self) -> [u8; 32] {
+        *self.code_sha256.manifest_info_digest.get_or_init(|| {
+            let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
+            let feed_str = |h: &mut ring::digest::Context, s: &str| {
+                h.update(&(s.len() as u64).to_le_bytes());
+                h.update(s.as_bytes());
+            };
+            let feed_slice = |h: &mut ring::digest::Context, items: &[String]| {
+                h.update(&(items.len() as u64).to_le_bytes());
+                for item in items {
+                    feed_str(h, item);
+                }
+            };
+            feed_str(&mut hasher, &self.manifest.name);
+            feed_slice(&mut hasher, &self.manifest.network.origins);
+            feed_slice(&mut hasher, &self.manifest.network.media_origins);
+            feed_slice(&mut hasher, &self.manifest.network.publish_origins);
+            hasher.update(&[
+                u8::from(self.manifest.capabilities.lines),
+                u8::from(self.manifest.network.is_browser_mode()),
+            ]);
+            let digest = hasher.finish();
+            let mut out = [0u8; 32];
+            out.copy_from_slice(digest.as_ref());
+            out
         })
     }
 }
@@ -1585,6 +1618,15 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
             return Err(crate::i18n_err::fmt1(
                 "error.sourceManifestInvalidField",
                 "catalog.sorts",
+            ));
+        }
+        if cat.author_sorts.len() > 16
+            || cat.author_sorts.iter().any(|sort| !sort.is_valid())
+            || has_multiple_default_sorts(&cat.author_sorts)
+        {
+            return Err(crate::i18n_err::fmt1(
+                "error.sourceManifestInvalidField",
+                "catalog.authorSorts",
             ));
         }
         if cat.shortcuts.len() > 8 {

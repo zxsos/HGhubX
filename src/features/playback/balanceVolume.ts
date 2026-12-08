@@ -225,7 +225,7 @@ function resetAnalysis(chain: Chain, resetGain = false) {
 }
 
 function tick(chain: Chain) {
-  if (!chain.enabled || chain.ctx.state !== "running" || chain.video.paused || chain.video.seeking) return;
+  if (!chain.enabled || chain.ctx.state !== "running" || chain.video.paused || chain.video.seeking || chain.video.readyState < 3) return;
   if (chain.video.muted || chain.video.volume <= 0) return;
   if (performance.now() < chain.settleUntil) return;
 
@@ -371,6 +371,7 @@ function waitForReadableSource(video: HTMLVideoElement, ctx: AudioContext) {
   video.addEventListener("loadedmetadata", onSource, { once: true });
   video.addEventListener("play", onSource, { once: true });
   pendingSource.set(video, cleanup);
+  scheduleContextIdleCheck(ctx);
 }
 
 function waitForGesture(video: HTMLVideoElement, ctx: AudioContext) {
@@ -409,6 +410,7 @@ function attach(video: HTMLVideoElement, ctx: AudioContext) {
   if (eligibility === "opaque") {
     clearPending(video);
     setState(video, "unsupported");
+    scheduleContextIdleCheck(ctx);
     return;
   }
   clearPending(video);
@@ -550,6 +552,9 @@ export function disposeBalanceVolume(video: HTMLVideoElement | null) {
   clearPending(video);
   if (!video.isConnected) {
     destroyChain(video);
+    if (sharedContext && sharedContext.state === "running") {
+      scheduleContextIdleCheck(sharedContext);
+    }
     return;
   }
   // Under React StrictMode simulated cleanup, the <video> remains connected and will be reused;
@@ -569,7 +574,12 @@ export function setBalanceVolume(video: HTMLVideoElement | null, enabled: boolea
     clearPending(video);
     const chain = chains.get(video);
     if (chain) disableChain(chain);
-    else setState(video, "off");
+    else {
+      setState(video, "off");
+      if (sharedContext && sharedContext.state === "running") {
+        scheduleContextIdleCheck(sharedContext);
+      }
+    }
     return;
   }
 
@@ -583,6 +593,9 @@ export function setBalanceVolume(video: HTMLVideoElement | null, enabled: boolea
   if (eligibility === "opaque") {
     clearPending(video);
     setState(video, "unsupported");
+    if (sharedContext && sharedContext.state === "running") {
+      scheduleContextIdleCheck(sharedContext);
+    }
     return;
   }
 

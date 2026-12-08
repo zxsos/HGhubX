@@ -300,15 +300,18 @@ export function TvModal({
     if (!body) return;
     let rafId = 0;
     const measure = () => {
-      rafId = 0;
       const hasOverflow = body.scrollHeight > body.clientHeight + 2
         && body.scrollTop + body.clientHeight < body.scrollHeight - 2;
       setOverflowing((prev) => (prev === hasOverflow ? prev : hasOverflow));
     };
     const scheduleMeasure = () => {
       if (rafId) return;
-      rafId = window.requestAnimationFrame(measure);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
     };
+    measure();
     scheduleMeasure();
     body.addEventListener("scroll", scheduleMeasure, { passive: true });
     let ro: ResizeObserver | null = null;

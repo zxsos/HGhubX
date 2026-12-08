@@ -1,9 +1,10 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
+import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -135,8 +136,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay, autoPip, setAutoPip,
     strictSecurity, strictSecurityReady, securityPending, setStrictSecurity,
   } = usePreferences();
+  const covered = useContext(PageCoveredContext);
   const { favs } = useAccount();
-  const history = useHistory(true);
+  const history = useHistory(!covered);
   const { capabilities, activeSource } = useSourceState();
   const { stack } = useNavigationStack();
   const toast = useToast();
@@ -426,9 +428,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         ? (visibleGroupSet.has(group) && !searchCollapsed.has(group))
         : openGroups.has(group)
   );
-  const sourcesVisible = isGroupVisible("sources");
-  const lanVisible = isGroupVisible("lan");
-  const networkVisible = isGroupVisible("network");
+  const sourcesVisible = !covered && isGroupVisible("sources");
+  const lanVisible = !covered && isGroupVisible("lan");
+  const networkVisible = !covered && isGroupVisible("network");
   useEffect(() => {
     if (sourcesVisible) setSourcesGroupVisited(true);
   }, [sourcesVisible]);
@@ -1105,7 +1107,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       <ScrollEdgeButtons
         target={scrollRef}
         inset="page"
-        active={!about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
+        active={!covered && !about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
       />
 
       {capabilities.lines && (lineVisited || lineOpen) && (

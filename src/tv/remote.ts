@@ -539,7 +539,15 @@ export function installRemoteController() {
     const root = trackedModals.size ? surface() : document;
     const active = document.activeElement as HTMLElement | null;
     // O(1) short-circuit when the currently focused control is still visible and valid.
-    if (active && typeof active.matches === "function" && visible(active) && root.contains(active) && active.matches(selector)) return;
+    if (
+      active
+      && active !== document.body
+      && active.isConnected
+      && typeof active.matches === "function"
+      && root.contains(active)
+      && active.matches(selector)
+      && visible(active)
+    ) return;
     const regions = Array.from(root.querySelectorAll<HTMLElement>('[data-tv-region]'));
     const candidateRegion = regions.find(r => visible(r) && r.dataset.tvRegion === last?.region);
     const regionList = candidateRegion ? focusables(candidateRegion) : [];
@@ -564,36 +572,62 @@ export function installRemoteController() {
     repairRaf = window.requestAnimationFrame(runRepair);
   };
   new MutationObserver(records => {
-    let attrOrModalChanged = false;
+    const active = document.activeElement as HTMLElement | null;
+    let modalChanged = false;
+    let hasRemovals = false;
+    let activeAttrChanged = false;
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
       if (record.type === "attributes") {
-        attrOrModalChanged = true;
         if (record.attributeName === "data-tv-modal" && record.target instanceof HTMLElement) {
+          modalChanged = true;
           if (record.target.hasAttribute("data-tv-modal")) trackedModals.add(record.target);
           else trackedModals.delete(record.target);
+        } else if (active && record.target instanceof Node && (record.target === active || record.target.contains(active))) {
+          activeAttrChanged = true;
         }
       } else if (record.type === "childList") {
         for (let j = 0; j < record.addedNodes.length; j++) {
-          if (trackModalsInSubtree(record.addedNodes[j])) attrOrModalChanged = true;
+          if (trackModalsInSubtree(record.addedNodes[j])) modalChanged = true;
         }
-        if (trackedModals.size) {
-          for (let j = 0; j < record.removedNodes.length; j++) {
-            if (untrackModalsInSubtree(record.removedNodes[j])) attrOrModalChanged = true;
+        if (record.removedNodes.length > 0) {
+          hasRemovals = true;
+          if (trackedModals.size) {
+            for (let j = 0; j < record.removedNodes.length; j++) {
+              if (untrackModalsInSubtree(record.removedNodes[j])) modalChanged = true;
+            }
           }
         }
       }
     }
     if (lastContentFocus && !lastContentFocus.element.isConnected) lastContentFocus = null;
-    if (!pendingRestore && !attrOrModalChanged) {
-      const active = document.activeElement as HTMLElement | null;
-      if (
-        active
-        && active.isConnected
-        && typeof active.matches === "function"
-        && active.matches(selector)
-        && !active.closest('[hidden], [aria-hidden="true"], [inert]')
-      ) {
+    if (applyPendingRestore()) {
+      if (repairRaf) {
+        window.cancelAnimationFrame(repairRaf);
+        repairRaf = 0;
+      }
+      return;
+    }
+    // O(1) layout-free short-circuit when the focused control stays inside the active surface and valid;
+    // pure unrelated node insertions cannot hide an already-focused control, avoiding sync getClientRects() reflows.
+    if (
+      active
+      && active !== document.body
+      && active.isConnected
+      && typeof active.matches === "function"
+      && active.matches(selector)
+      && !modalChanged
+      && !activeAttrChanged
+      && !hasRemovals
+      && !active.closest('[hidden], [aria-hidden="true"], [inert]')
+    ) {
+      if (!trackedModals.size) return;
+      if (trackedModals.size === 1) {
+        const onlyModal = trackedModals.values().next().value;
+        if (onlyModal && onlyModal.isConnected && !onlyModal.closest('[hidden], [aria-hidden="true"], [inert]') && onlyModal.contains(active)) {
+          return;
+        }
+      } else if (surface().contains(active)) {
         return;
       }
     }

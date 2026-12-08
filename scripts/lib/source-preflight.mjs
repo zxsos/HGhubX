@@ -672,6 +672,7 @@ export function validateSourcePackage(pkg) {
     catalogList(catalog.shortcuts, "manifest.catalog.shortcuts", 8);
     catalogList(catalog.channels, "manifest.catalog.channels", 24, true);
     sortList(catalog.sorts, "manifest.catalog.sorts");
+    sortList(catalog.authorSorts, "manifest.catalog.authorSorts");
   }
   if (!absent(manifest.links)) {
     const links = object(manifest.links, "manifest.links");
