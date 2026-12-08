@@ -7,7 +7,8 @@
 
 use super::browser_fetch::{
     app_handle, app_theme_dark, build_challenge_presentation_script, is_browser_fetch_label,
-    url_allowed_for_navigation, DriverEvalResult, DriverNavResult, BROWSER_FETCH_PREFIX,
+    is_challenge_retry_url, url_allowed_for_navigation, DriverEvalResult, DriverNavResult,
+    BROWSER_FETCH_PREFIX,
 };
 use once_cell::sync::Lazy;
 use std::collections::{BTreeMap, HashMap};
@@ -371,7 +372,10 @@ pub(crate) fn allow_webview_navigation(label: &str, url: &url::Url) -> bool {
 }
 
 pub(crate) fn on_page_load_started(label: &str, url: &url::Url) {
-    if !is_browser_fetch_label(label) || url.as_str() == "about:blank" {
+    if !is_browser_fetch_label(label)
+        || url.as_str() == "about:blank"
+        || is_challenge_retry_url(url)
+    {
         return;
     }
     let session = {
@@ -388,6 +392,7 @@ pub(crate) fn on_page_load_started(label: &str, url: &url::Url) {
         s.auto_hidden_on_nav.store(true, Ordering::Release);
         if let Some(app) = app_handle() {
             if let Some(win) = app.get_webview_window(label) {
+                let _ = win.set_always_on_top(false);
                 let _ = win.hide();
                 let _ = win.set_skip_taskbar(true);
                 #[cfg(target_os = "windows")]
@@ -431,6 +436,7 @@ pub(crate) fn on_window_close_requested(label: &str) -> bool {
         s.cancel_notify.notify_waiters();
         if let Some(app) = app_handle() {
             if let Some(win) = app.get_webview_window(label) {
+                let _ = win.set_always_on_top(false);
                 let _ = win.hide();
                 let _ = win.set_skip_taskbar(true);
                 #[cfg(target_os = "windows")]
@@ -496,6 +502,8 @@ pub(crate) fn focus_active_window() {
     };
     if let Some(label) = active_label {
         if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.set_focusable(true);
+            let _ = win.set_always_on_top(true);
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_focus();
@@ -715,6 +723,22 @@ fn ensure_session_window(
 
     if let Some(proxy_url) = resolved_custom_proxy_url() {
         builder = builder.proxy_url(proxy_url);
+    }
+
+    // Attach to the main window on Linux (GTK `transient_for` -> Wayland `xdg_toplevel_set_parent`)
+    // and Windows (Win32 owned window) so the verification dialog stays reliably stacked above the
+    // main window without ever auto-showing while hidden. macOS is intentionally excluded here
+    // because tao's `addChildWindow:ordered:` would immediately display a `.visible(false)` window;
+    // macOS relies on `set_always_on_top(true)` while interactive verification is visible.
+    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
+    if let Some(main_win) = app.get_webview_window("main") {
+        builder = match builder.parent(&main_win) {
+            Ok(parented) => parented,
+            Err(_) => {
+                on_window_destroyed(&label);
+                return Err(crate::i18n_err::key("error.sourceBrowserFetchFailed"));
+            }
+        };
     }
 
     #[cfg(target_os = "windows")]
@@ -1138,13 +1162,34 @@ pub(crate) async fn set_visible(
             )));
             center_over_main(&app, &win);
         }
+        // Emit the main-window backdrop state BEFORE presenting/focusing the verification window
+        // so mounting `<BrowserVerifyOverlay>` cannot pull focus back to `main` after show.
+        emit_verify_ui_state(&app, true, title);
+        // Restore `accept_focus` on Linux before first map (builder starts with `.focused(false)`).
+        let _ = win.set_focusable(true);
+        let _ = win.set_always_on_top(true);
         let _ = win.set_skip_taskbar(false);
         let _ = win.show();
         let _ = win.set_focus();
-        emit_verify_ui_state(&app, true, title);
+        // On Linux GTK, `tao::Window::set_visible(true)` dispatches asynchronously over the main
+        // loop channel and `set_focus()` is a no-op until `get_visible()` flips to true; re-issue
+        // `set_focus()` once the map request has settled if interactive verification is still open.
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        {
+            let deferred_session = session.clone();
+            let deferred_win = win.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                if deferred_session.interactive_active.load(Ordering::Acquire) {
+                    let _ = deferred_win.set_focusable(true);
+                    let _ = deferred_win.set_focus();
+                }
+            });
+        }
     } else {
         session.interactive_active.store(false, Ordering::Release);
         session.auto_hidden_on_nav.store(false, Ordering::Release);
+        let _ = win.set_always_on_top(false);
         let _ = win.hide();
         let _ = win.set_skip_taskbar(true);
         #[cfg(target_os = "windows")]

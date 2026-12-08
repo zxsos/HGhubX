@@ -37,6 +37,7 @@ pub(crate) const MAX_BROWSER_FETCH_WAIT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_SELECTOR_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
 pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 4_000;
+const REOPEN_INTERACTIVE_GRACE_MS: u64 = 800;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const FAST_FETCH_MAX_CONCURRENCY: usize = 2;
 const FAST_FETCH_COOLDOWN_SECS: u64 = 120;
@@ -206,6 +207,29 @@ pub(crate) fn app_handle() -> Option<tauri::AppHandle> {
 
 pub(crate) fn is_browser_fetch_label(label: &str) -> bool {
     label.starts_with(BROWSER_FETCH_PREFIX)
+}
+
+/// Returns `true` while `source_id` currently has an interactive browser-mode verification UI open.
+pub(crate) fn is_interactive_open(source_id: &str) -> bool {
+    let session = {
+        let guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(source_id).and_then(Weak::upgrade)
+    };
+    session.is_some_and(|s| s.interactive_open.load(Ordering::Acquire))
+}
+
+/// Returns `true` when a main-frame navigation targets an obvious challenge-platform reload or
+/// retry (rather than a post-clearance target redirect such as `__cf_chl_tk=`), so platform
+/// drivers keep the verification window open instead of flashing it closed mid-challenge.
+#[cfg_attr(not(all(desktop, not(target_env = "ohos"))), allow(dead_code))]
+pub(crate) fn is_challenge_retry_url(url: &url::Url) -> bool {
+    let path_lower = url.path().to_ascii_lowercase();
+    if path_lower.starts_with("/cdn-cgi/challenge") {
+        return true;
+    }
+    url.query_pairs().any(|(k, _)| {
+        k.eq_ignore_ascii_case("__cf_chl_rt_tk") || k.eq_ignore_ascii_case("__cf_chl_f_tk")
+    })
 }
 
 /// Shared evaluation result returned by all thin platform drivers.
@@ -2545,8 +2569,13 @@ async fn run_full_page_warmup(
             ever_saw_challenge = true;
             challenge_cleared_polls = 0;
             let first = *challenge_first_seen.get_or_insert(now);
+            let grace_ms = if visible_guard.ever_shown {
+                REOPEN_INTERACTIVE_GRACE_MS
+            } else {
+                AUTO_SETTLE_GRACE_MS
+            };
             if !visible_guard.shown
-                && now.duration_since(first) >= Duration::from_millis(AUTO_SETTLE_GRACE_MS)
+                && now.duration_since(first) >= Duration::from_millis(grace_ms)
             {
                 if !req.allow_interactive {
                     visible_guard.abort_cleanup().await;
@@ -2613,9 +2642,18 @@ async fn run_full_page_warmup(
             continue;
         }
 
-        // Silently hide the verification UI as soon as the page leaves the challenge state,
+        let is_blank_transition = snap.html.len() < CHALLENGE_MIN_SETTLED_HTML_BYTES
+            && snap.title.trim().is_empty()
+            && !looks_like_pre_wrapped_text(&snap.html);
+
+        // Silently hide the verification UI once the page has genuinely left the challenge state
+        // (never on 403/429/503 statuses, mid-reload blank frames, or partial `interactive` chunks),
         // BEFORE waiting for stability polls or `wait_ms`, so target HTML never flashes visibly.
-        if visible_guard.shown && !matches!(eval.status, 403 | 429 | 503) {
+        if visible_guard.shown
+            && !matches!(eval.status, 403 | 429 | 503)
+            && !is_blank_transition
+            && snap.ready_state == "complete"
+        {
             visible_guard.hide_now().await;
         }
 
@@ -2626,10 +2664,7 @@ async fn run_full_page_warmup(
                 challenge_cleared_polls = 0;
                 continue;
             }
-            if snap.html.len() < CHALLENGE_MIN_SETTLED_HTML_BYTES
-                && snap.title.trim().is_empty()
-                && !looks_like_pre_wrapped_text(&snap.html)
-            {
+            if is_blank_transition {
                 challenge_cleared_polls = 0;
                 continue;
             }

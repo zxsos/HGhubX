@@ -62,7 +62,7 @@ export default function BrowserVerifyOverlay() {
   };
 
   return (
-    <Modal open onClose={cancelVerify} label={tr("source.browserVerifyTitle")} width={360}>
+    <Modal open onClose={cancelVerify} dismissible={false} label={tr("source.browserVerifyTitle")} width={360}>
       <DialogHeader
         title={tr("source.browserVerifyTitle")}
         subtitle={state.title ? tr("source.browserVerifyInProgress", state.title) : undefined}

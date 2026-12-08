@@ -4169,6 +4169,29 @@ fn try_dispatch_warm(
     }
 }
 
+async fn acquire_quickjs_permit_once(
+    wait: Duration,
+    active_epoch: Option<u64>,
+) -> Result<Result<tokio::sync::OwnedSemaphorePermit, ()>, String> {
+    if let Some(expected_epoch) = active_epoch {
+        tokio::select! {
+            biased;
+            _ = wait_active_source_switch(expected_epoch) => Err("SRC_CANCELLED".to_string()),
+            res = tokio::time::timeout(wait, Arc::clone(&QUICKJS_SEM).acquire_owned()) => match res {
+                Ok(Ok(permit)) => Ok(Ok(permit)),
+                Ok(Err(_)) => Err("SRC_RUNTIME: sandbox semaphore closed".to_string()),
+                Err(_) => Ok(Err(())),
+            },
+        }
+    } else {
+        match tokio::time::timeout(wait, Arc::clone(&QUICKJS_SEM).acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(Ok(permit)),
+            Ok(Err(_)) => Err("SRC_RUNTIME: sandbox semaphore closed".to_string()),
+            Err(_) => Ok(Err(())),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn invoke_source_in_scope(
     store: Arc<SourceStore>,
@@ -4189,27 +4212,28 @@ async fn invoke_source_in_scope(
     let fallback_owned = fallback.map(|(fb_method, fb_input)| (fb_method.to_string(), fb_input));
     let handle = tokio::runtime::Handle::current();
     let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
-    let permit = if let Some(expected_epoch) = active_epoch {
-        tokio::select! {
-            biased;
-            _ = wait_active_source_switch(expected_epoch) => {
-                return Err("SRC_CANCELLED".to_string());
+    let has_line_context = line_context.is_some();
+    let allow_interactive_browser =
+        has_line_context && !matches!(method, "init" | "discoverMirrors" | "probeLine");
+    let permit = match acquire_quickjs_permit_once(Duration::from_secs(timeout), active_epoch).await?
+    {
+        Ok(permit) => permit,
+        Err(())
+            if allow_interactive_browser
+                && pkg.manifest.network.is_browser_mode()
+                && super::browser_fetch::is_interactive_open(&pkg.manifest.id) =>
+        {
+            match acquire_quickjs_permit_once(
+                Duration::from_millis(super::browser_fetch::INTERACTIVE_VERIFY_MAX_WAIT_MS),
+                active_epoch,
+            )
+            .await?
+            {
+                Ok(permit) => permit,
+                Err(()) => return Err("SRC_TIMEOUT".to_string()),
             }
-            res = tokio::time::timeout(
-                Duration::from_secs(timeout),
-                Arc::clone(&QUICKJS_SEM).acquire_owned(),
-            ) => res
-                .map_err(|_| "SRC_TIMEOUT".to_string())?
-                .map_err(|_| "SRC_RUNTIME: sandbox semaphore closed".to_string())?,
         }
-    } else {
-        tokio::time::timeout(
-            Duration::from_secs(timeout),
-            Arc::clone(&QUICKJS_SEM).acquire_owned(),
-        )
-        .await
-        .map_err(|_| "SRC_TIMEOUT".to_string())?
-        .map_err(|_| "SRC_RUNTIME: sandbox semaphore closed".to_string())?
+        Err(()) => return Err("SRC_TIMEOUT".to_string()),
     };
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -4219,7 +4243,6 @@ async fn invoke_source_in_scope(
         notify: Arc::clone(&cancel_notify),
     };
 
-    let has_line_context = line_context.is_some();
     let mut allowed_origins = pkg.manifest.network.origins.clone();
     let mut navigation_origins = pkg.manifest.network.origins.clone();
     navigation_origins.extend(pkg.manifest.network.media_origins.clone());
@@ -4261,8 +4284,6 @@ async fn invoke_source_in_scope(
         }
         None => (None, String::new()),
     };
-    let allow_interactive_browser = has_line_context
-        && !matches!(method, "init" | "discoverMirrors" | "probeLine");
     let base_url = if !active_line.is_empty()
         && url::Url::parse(&active_line)
             .ok()
