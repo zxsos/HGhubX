@@ -348,6 +348,7 @@ fn init_bounded_tokio_runtime() {
 #[cfg_attr(target_env = "ohos", tauri::ohos::entry_point)]
 pub fn run() {
     logging::install_panic_hook(net::redact_error_proxy_auth);
+    let _ = rustls::crypto::ring::default_provider().install_default();
     init_bounded_tokio_runtime();
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]

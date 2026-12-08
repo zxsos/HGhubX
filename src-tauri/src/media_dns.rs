@@ -97,9 +97,13 @@ pub(crate) async fn resolve(
     host: &str,
     port: u16,
 ) -> Result<Resolution, String> {
+    let url = url::Url::parse_with_params(
+        &format!("https://{HOST}/resolve"),
+        &[("name", host), ("type", "A")],
+    )
+    .map_err(|_| "NET_DNS_DOH:request_failed")?;
     let mut response = http
-        .get(format!("https://{HOST}/resolve"))
-        .query(&[("name", host), ("type", "A")])
+        .get(url)
         .timeout(Duration::from_secs(4))
         .send()
         .await

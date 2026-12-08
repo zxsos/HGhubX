@@ -26,6 +26,7 @@ pub const UA: &str =
 /// underlying connection`（浏览器却是通的，因为它每次都重读系统代理）。所以这里允许重建。
 pub(crate) fn build_client(host: &str, addrs: &[SocketAddr], route: &ProxyRoute) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
+        .tls_backend_preconfigured(crate::net_pool::rustls_client_config()?)
         .user_agent(UA)
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))

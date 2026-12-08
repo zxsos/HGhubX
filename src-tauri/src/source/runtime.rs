@@ -3760,7 +3760,11 @@ mod fetch_base64_tests {
             sock.write_all(&server_bytes).await.unwrap();
         });
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::net_pool::rustls_client_config().unwrap())
+            .no_proxy()
+            .build()
+            .unwrap();
         let resp = client.get(format!("http://{addr}/captcha.png")).send().await.unwrap();
         let out = decode_host_http_response(
             resp,
@@ -3828,7 +3832,11 @@ mod fetch_base64_tests {
             );
             sock.write_all(raw.as_bytes()).await.unwrap();
         });
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::net_pool::rustls_client_config().unwrap())
+            .no_proxy()
+            .build()
+            .unwrap();
         let resp = client.get(format!("http://{addr}/login")).send().await.unwrap();
         let mut collected = BTreeMap::new();
         let mut active = BTreeMap::from([("stale".into(), "old".into())]);

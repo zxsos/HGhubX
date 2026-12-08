@@ -30,7 +30,7 @@
   `mark_public_dns()`、`refresh_client()`、`refresh_client_if_transport_changed()`、`heal_proxy_transport()`、
   `RequestScope`、`request_scope()`、`refresh_media_scope()`、`get_with_dns()`
   （共享状态与代次定义于 [`src-tauri/src/net/mod.rs`](../../src-tauri/src/net/mod.rs)）；
-  `reqwest` 精简启用 `rustls-tls`、`system-proxy`、`socks`、`gzip`、`json`、`http2`（不含 `brotli`/`charset`）。
+  `reqwest`（0.13）精简启用 `rustls-no-provider`、`system-proxy`、`socks`、`gzip`、`json`、`http2`（不含 `brotli`/`charset`/`query`），并通过 `net_pool::rustls_client_config()` 预配置复用已有 `ring` 与 `webpki-roots`（不引入 `aws-lc-rs`，不依赖 Android JNI 或 HarmonyOS 系统证书路径）。
 - 代理配置：[`src-tauri/src/proxy.rs`](../../src-tauri/src/proxy.rs) 的 `Mode`、`Config`、
   `bind()`、`set()`、`normalize_proxy()`、`write_atomic()`；系统探测在
   [`src-tauri/src/net/proxy_env.rs`](../../src-tauri/src/net/proxy_env.rs) 的

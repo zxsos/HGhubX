@@ -825,6 +825,32 @@ static DNS_FLIGHTS: Lazy<Mutex<HashMap<(PoolKey, String), Weak<DnsFlight>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static LAST_HOST_HEAL: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static RUSTLS_CONFIG: Lazy<Result<rustls::ClientConfig, ()>> = Lazy::new(|| {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| ())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(cfg)
+});
+
+/// Shared rustls `ClientConfig` backed by `ring` + Mozilla `webpki-roots` with HTTP/2 ALPN.
+///
+/// Passed via `tls_backend_preconfigured` so `reqwest 0.13` (`rustls-no-provider`) avoids
+/// `aws-lc-rs` and does not invoke `rustls-platform-verifier` (which requires Android JVM/Kotlin
+/// initialization and OS CA files absent in OpenHarmony sandboxes).
+pub(crate) fn rustls_client_config() -> Result<rustls::ClientConfig, String> {
+    RUSTLS_CONFIG
+        .as_ref()
+        .cloned()
+        .map_err(|_| "error.httpClientBuildFailed".to_string())
+}
 
 fn build_pooled_client(
     key: &PoolKey,
@@ -832,6 +858,7 @@ fn build_pooled_client(
 ) -> Result<Arc<PooledClient>, String> {
     let resolver = Arc::new(PinnedDnsResolver::new(key.proxy_active));
     let mut builder = reqwest::Client::builder()
+        .tls_backend_preconfigured(rustls_client_config()?)
         .user_agent(crate::net::UA)
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))
