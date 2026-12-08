@@ -21,6 +21,7 @@ import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
+import { SourceSiteAccessPanel } from "./SourceSiteAccessPanel";
 import { SourceSelect } from "./SourceSelect";
 import {
   assignSourcesToGroup, EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry,
@@ -120,6 +121,16 @@ function IGlobe({ size = 15 }: { size?: number }) {
   );
 }
 
+function IShield({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />
+      <path d="m9.5 12.2 1.8 1.8 3.5-3.8" />
+    </svg>
+  );
+}
+
 type OpenSourceMenu = {
   id: string;
   trigger: HTMLButtonElement;
@@ -136,6 +147,7 @@ type MenuPosition = {
 type OrganizationView =
   | { kind: "groups" }
   | { kind: "source"; id: string; name: string }
+  | { kind: "siteAccess"; id: string; name: string }
   | { kind: "share"; name: string; url: string };
 const SOURCE_ACTION = isMobile ? "min-h-11 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium";
 
@@ -904,6 +916,22 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           <span className="src-menu-label">{tr("source.openBrowser")}</span>
         </Button>
       )}
+      {!isDemoOfflineSource(activeMenuSource) && (hasBrowsableSourceOrigin(activeMenuSource.origins) || activeMenuSource.active) && (
+        <Button
+          role="menuitem"
+          disabled={sourceActionsBusy}
+          className="src-menu-item"
+          onClick={() => {
+            const trigger = openMenu.trigger;
+            const { id, name } = activeMenuSource;
+            closeMenu(false);
+            showOrganizationView({ kind: "siteAccess", id, name }, trigger);
+          }}
+        >
+          <span className="src-menu-icon" aria-hidden="true"><IShield size={15} /></span>
+          <span className="src-menu-label">{tr("source.siteAccess")}</span>
+        </Button>
+      )}
       {activeMenuSource.updateUrls.length > 0 && (
         <Button
           role="menuitem"
@@ -999,6 +1027,8 @@ export default function SourceManager({ open, onClose, embedded = false }: {
         <div className={embedded ? "p-5" : "flex-1 min-h-0 scroll-y overflow-y-auto p-4"}>
           {organizationView.kind === "groups"
             ? <SourceGroupsPanel organization={organization} commit={commitOrganization} />
+            : organizationView.kind === "siteAccess"
+              ? <SourceSiteAccessPanel key={organizationView.id} sourceId={organizationView.id} />
             : organizationView.kind === "share"
               ? <div className="space-y-3">
                   <p className="text-[13px] text-mut">{tr("source.shareLinkExpiresHint")}</p>

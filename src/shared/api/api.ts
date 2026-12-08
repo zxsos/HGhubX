@@ -481,6 +481,14 @@ export const api = {
   sourceCheckUpdate: (id: string) => call<SourceUpdateOutcome>("source_check_update", { id }),
   sourceTest: (id: string, query?: string) =>
     call<SourceTestOutcome>("source_test", { id, query: query ?? null }),
+  sourceCookieStatus: (id: string) =>
+    call<SourceCookieStatus>("source_cookie_status", { id }),
+  sourceImportCookies: (id: string, raw: string) =>
+    call<SourceCookieStatus>("source_import_cookies", { id, raw }),
+  sourceClearCookies: (id: string) =>
+    call<SourceCookieStatus>("source_clear_cookies", { id }),
+  sourceVerifySite: (id: string) =>
+    call<SourceSiteVerifyResult>("source_verify_site", { id }),
   sourceTakeDeepLink: () => call<string | null>("source_take_deep_link"),
   sourceOpenBrowser: (sourceId: string, labels: SourceBrowserLabels) =>
     call<SourceBrowserLaunch>("source_open_browser", { sourceId, labels }),
@@ -950,6 +958,21 @@ export type SourceTestOutcome = {
   itemCount: number;
   sampleTitle?: string | null;
   error?: string | null;
+};
+
+export type SourceCookieStatus = {
+  cookieCount: number;
+  manualCount: number;
+  clearanceCount: number;
+  hasClearance: boolean;
+  hasLearnedUa: boolean;
+  preferBrowser: boolean;
+};
+
+export type SourceSiteVerifyResult = {
+  verified: boolean;
+  nativeVerified: boolean;
+  status: SourceCookieStatus;
 };
 
 export type SubscriptionSitePreview = {
