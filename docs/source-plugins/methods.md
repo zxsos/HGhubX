@@ -88,11 +88,11 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 | `topic` | `{ slug, page, size }` | `{ topic: TopicCard, videos: Page<VideoCard>, related?: TopicCard[] }`；`slug` 来自专题列表。 |
 | `tags` | `{}` | `{ categories: TagGroup[] }`；若条目省略 `video_count`，标准版「全部标签」页会并发调用 `tagVideos(tag.name, 1, 1)` 探测非空标签，慢源建议填准 `video_count`。 |
 | `hotTags` | `{}` | `{ items: { name, slug }[] }`；按源返回的顺序展示。 |
-| `tagVideos` | `{ tag, page, size, sort }` | `Page<VideoCard>`；标准版标签页点击与空标签探测传入的 `tag` 均为 **`TagItem.name`**（显示名，不是 `id` 或 `slug`）；`sort` 可为 `"latest"`、`"hot"` 或 `null`。 |
+| `tagVideos` | `{ tag, page, size, sort }` | `Page<VideoCard>`；标准版标签页点击与空标签探测传入的 `tag` 均为 **`TagItem.name`**（显示名，不是 `id` 或 `slug`）；`sort` 可为 `"latest"`、`"hot"`、`null`，或源声明的顶层 `catalog.sorts` 中任一 key（声明时标准版标签页在排序菜单中显示声明的选项，选中后把该 key 作为 `sort` 传入）。 |
 | `rank` | `{ kind }` | `{ type, items: RankItem[] }`；`kind` 为 `"hot"`、`"recommend"` 或 `"potential"`；建议每项补齐 `metrics`。 |
 | `searchHot` | `{}` | `{ items: { video_id, title, plays }[] }`；`plays` 为展示文本。 |
 | `related` | `{ id }` | `{ items: VideoCard[] }`；`detail.related` 启用时在影片详情链路使用。 |
-| `popularAuthors` | `{ page, size }` | `{ items: UserProfile[], pagination? }`；作者目录分页应提供 `pagination`，单页列表可以省略。未实现时宿主会标为 `supported: false`。 |
+| `popularAuthors` | `{ page, size, sort? }` | `{ items: UserProfile[], pagination? }`；作者目录分页应提供 `pagination`，单页列表可以省略。未实现时宿主会标为 `supported: false`。源声明顶层 `catalog.authorSorts` 时，作者目录页将当前选中项（含默认项）的 key 作为 `sort` 传入并保留源返回顺序；未声明或搜索页预览入口省略 `sort`。 |
 | `user` | `{ id }` | `UserProfile`；返回作者资料。 |
 | `userStats` | `{ id }` | `{ user_id, like_count, following, followers, video_count, post_count }`。 |
 | `userVideos` | `{ id, page, size }` | `Page<VideoCard>`。 |

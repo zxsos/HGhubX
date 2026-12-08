@@ -150,7 +150,8 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
     };
     /* Touch events use native listeners because Pointer Events are cancelled once the browser
        takes over native scrolling; mouse and pen input still uses the Pointer Events above.
-       Attach non-passive touchmove lazily only while a qualifying touch is in progress. */
+       Bind non-passive touchmove lazily during an active qualifying touch so vertical list
+       scrolling stays compositor-threaded whenever no swipe/pull-to-close gesture is live. */
     const begin = (event: TouchEvent) => {
       clearClickSuppression();
       if (event.touches.length !== 1) {

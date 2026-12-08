@@ -467,9 +467,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         ? (visibleGroupSet.has(group) && !searchCollapsed.has(group))
         : openGroups.has(group)
   );
-  const sourcesVisible = isGroupVisible("sources");
-  const lanVisible = isGroupVisible("lan");
-  const networkVisible = isGroupVisible("network");
+  const sourcesVisible = !covered && isGroupVisible("sources");
+  const lanVisible = !covered && isGroupVisible("lan");
+  const networkVisible = !covered && isGroupVisible("network");
   useEffect(() => {
     if (sourcesVisible) setSourcesGroupVisited(true);
   }, [sourcesVisible]);
@@ -1171,7 +1171,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       <ScrollEdgeButtons
         target={scrollRef}
         inset="page"
-        active={!about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
+        active={!covered && !about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
       />
 
       {capabilities.lines && (lineVisited || lineOpen) && (

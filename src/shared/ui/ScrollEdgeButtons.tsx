@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from "react";
 import { tr } from "../i18n";
 import { triggerHaptic } from "../lib/haptics";
+import { PageCoveredContext } from "../model/pageVisibility";
 import { IToBottom, IToTop } from "./icons";
 import { Button } from "./ios/controls";
 import "../../styles/scroll-edge-buttons.css";
@@ -70,6 +71,8 @@ function safeMatches(el: Element | null | undefined, selector: string): boolean 
 }
 
 export function ScrollEdgeButtons({ target, active = true, inset = "page" }: ScrollEdgeButtonsProps) {
+  const covered = useContext(PageCoveredContext);
+  const effectiveActive = active && !covered;
   const [metrics, setMetrics] = useState<EdgeMetrics>(EMPTY_METRICS);
   const [revealed, setRevealed] = useState(false);
   const [engaged, setEngaged] = useState(false);
@@ -81,8 +84,8 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
   const focusedRef = useRef(false);
   const engagedRef = useRef(false);
   const lastScrollTopRef = useRef(0);
-  const activeRef = useRef(active);
-  activeRef.current = active;
+  const activeRef = useRef(effectiveActive);
+  activeRef.current = effectiveActive;
   const dirtyRef = useRef(true);
   const boundRef = useRef<{
     el: HTMLElement;
@@ -139,7 +142,7 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
   useEffect(() => disposeBound, [disposeBound]);
 
   useEffect(() => {
-    if (!active) {
+    if (!effectiveActive) {
       boundRef.current?.cancelRafs();
       clearHideTimer();
       hoveredRef.current = false;
@@ -335,11 +338,11 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
       },
     };
     scheduleMeasure();
-  }, [active, target, armHideTimer, clearHideTimer, disposeBound]);
+  }, [effectiveActive, target, armHideTimer, clearHideTimer, disposeBound]);
 
   const showTop = metrics.scrollable && metrics.canTop;
   const showBottom = metrics.scrollable && metrics.canBottom;
-  const visible = active && revealed && (showTop || showBottom);
+  const visible = effectiveActive && revealed && (showTop || showBottom);
 
   useEffect(() => {
     let changed = false;

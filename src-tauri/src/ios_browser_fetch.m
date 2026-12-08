@@ -370,6 +370,7 @@ static UIViewController *hg_bf_top_presenter(void) {
     if (self.hostedWebView != nil) {
         [self.hostedWebView removeFromSuperview];
         self.hostedWebView.translatesAutoresizingMaskIntoConstraints = NO;
+        self.hostedWebView.hidden = NO;
         self.hostedWebView.alpha = 1.0;
         self.hostedWebView.userInteractionEnabled = YES;
         [self.contentSlot insertSubview:self.hostedWebView belowSubview:veil];
@@ -448,6 +449,10 @@ static void hg_bf_dismiss_modal_vc(
 @property (nonatomic, assign) BOOL pendingPresent;
 @property (nonatomic, copy) void (^pendingPresentCancel)(void);
 @property (nonatomic, weak) HGBrowserFetchModalController *modalVC;
+@property (nonatomic, assign) NSUInteger inFlightOps;
+@property (nonatomic, assign) BOOL navigationInFlight;
+@property (nonatomic, assign) BOOL isHibernated;
+@property (nonatomic, assign) uint64_t idleToken;
 - (instancetype)initWithSourceId:(NSString *)sourceId;
 - (void)navigateToURL:(NSURL *)url
        allowedOrigins:(NSArray<NSString *> *)origins
@@ -456,16 +461,77 @@ static void hg_bf_dismiss_modal_vc(
                   ctx:(void *)ctx
                    cb:(hghubx_ios_bf_cb)cb;
 - (void)evalScript:(NSString *)script ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
-- (void)showModalWithTitle:(NSString *)title ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
+- (void)showModalWithTitle:(NSString *)title dark:(BOOL)dark ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
 - (void)dismissModalReattach:(BOOL)reattach
                     animated:(BOOL)animated
                   completion:(void (^)(void))completion;
 - (void)getCookiesForTargetURL:(NSString *)targetUrlStr ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
+- (void)hibernateHiddenIfIdleForce:(BOOL)force;
 - (void)wipeAndDestroy;
 @end
 
+static const NSUInteger kHGBfMaxSessions = 4;
+static const NSTimeInterval kHGBfIdleHibernateSec = 5.0;
+static const NSTimeInterval kHGBfNavFallbackHibernateSec = 15.0;
 static NSMutableDictionary<NSString *, HGBrowserFetchSession *> *gSessions = nil;
+static NSMutableArray<NSString *> *gSessionOrder = nil;
 static __weak HGBrowserFetchSession *gActiveModalSession = nil;
+static id gBgLifecycleObserver = nil;
+
+static void hg_bf_ensure_lifecycle_observer(void) {
+    if (gBgLifecycleObserver != nil) return;
+    gBgLifecycleObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidEnterBackgroundNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        if (gSessions == nil) return;
+        for (HGBrowserFetchSession *session in [gSessions allValues]) {
+            [session hibernateHiddenIfIdleForce:YES];
+        }
+    }];
+}
+
+static void hg_bf_touch_lru(NSString *sourceId) {
+    if (sourceId.length == 0) return;
+    if (gSessionOrder == nil) gSessionOrder = [NSMutableArray array];
+    [gSessionOrder removeObject:sourceId];
+    [gSessionOrder addObject:sourceId];
+}
+
+static void hg_bf_evict_overflow_if_needed(void) {
+    if (gSessions == nil || gSessionOrder == nil) return;
+    while (gSessions.count >= kHGBfMaxSessions) {
+        NSString *victimId = nil;
+        NSString *fallbackId = nil;
+        for (NSString *sid in gSessionOrder) {
+            HGBrowserFetchSession *s = gSessions[sid];
+            if (s == nil) {
+                victimId = sid;
+                break;
+            }
+            if (s == gActiveModalSession || s.modalShown || s.pendingPresent) {
+                continue;
+            }
+            if (fallbackId == nil) {
+                fallbackId = sid;
+            }
+            if (s.inFlightOps == 0 && !s.navigationInFlight) {
+                victimId = sid;
+                break;
+            }
+        }
+        NSString *targetId = victimId ?: fallbackId;
+        if (targetId == nil) break;
+        [gSessionOrder removeObject:targetId];
+        HGBrowserFetchSession *victim = gSessions[targetId];
+        [gSessions removeObjectForKey:targetId];
+        if (victim != nil) {
+            [victim wipeAndDestroy];
+        }
+    }
+}
 
 @implementation HGBrowserFetchSession
 
@@ -476,39 +542,74 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
         WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
         cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
         cfg.allowsInlineMediaPlayback = YES;
-        _webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 390, 720) configuration:cfg];
+        _webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
         _webView.navigationDelegate = self;
         _webView.UIDelegate = self;
         _webView.opaque = YES;
         _webView.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:1.0];
-        [self attachHidden];
+        [self attachHiddenWithFrame:CGRectZero hidden:YES];
     }
     return self;
 }
 
-- (void)attachHidden {
+- (void)attachHiddenWithFrame:(CGRect)frame hidden:(BOOL)hidden {
     UIWindow *win = hg_bf_key_window();
-    if (win == nil || self.webView == nil) return;
-    [self.webView removeFromSuperview];
-    self.webView.translatesAutoresizingMaskIntoConstraints = YES;
-    self.webView.frame = CGRectMake(0, 0, 390, 720);
-    self.webView.alpha = 0.01;
+    if (self.webView == nil) return;
+    if (win != nil && self.webView.superview != win) {
+        [self.webView removeFromSuperview];
+        self.webView.translatesAutoresizingMaskIntoConstraints = YES;
+        [win insertSubview:self.webView atIndex:0];
+    } else {
+        self.webView.translatesAutoresizingMaskIntoConstraints = YES;
+    }
+    self.webView.frame = frame;
+    self.webView.hidden = hidden;
+    self.webView.alpha = hidden ? 0.0 : 0.01;
     self.webView.userInteractionEnabled = NO;
-    [win insertSubview:self.webView atIndex:0];
+    self.isHibernated = hidden;
 }
 
-- (void)ensureAttachedHiddenIfNotVisible {
+- (void)ensureAttachedHiddenActiveForNavigation:(BOOL)forNavigation {
+    self.idleToken += 1;
     if (self.modalShown || self.modalVC != nil) {
         return;
     }
-    UIWindow *win = hg_bf_key_window();
-    if (win == nil || self.webView == nil) return;
-    if (self.webView.superview == win) {
-        self.webView.alpha = 0.01;
-        self.webView.userInteractionEnabled = NO;
+    CGRect targetFrame = forNavigation
+        ? CGRectMake(0, 0, 390, 720)
+        : (self.isHibernated ? CGRectMake(0, 0, 1, 1) : self.webView.frame);
+    if (CGRectIsEmpty(targetFrame)) {
+        targetFrame = forNavigation ? CGRectMake(0, 0, 390, 720) : CGRectMake(0, 0, 1, 1);
+    }
+    [self attachHiddenWithFrame:targetFrame hidden:NO];
+}
+
+- (void)hibernateHiddenIfIdleForce:(BOOL)force {
+    if (self.modalShown || self.modalVC != nil || self.pendingPresent || self.webView == nil) {
         return;
     }
-    [self attachHidden];
+    if (!force && (self.inFlightOps > 0 || self.navigationInFlight)) {
+        return;
+    }
+    self.idleToken += 1;
+    [self attachHiddenWithFrame:CGRectZero hidden:YES];
+}
+
+- (void)scheduleIdleHibernateAfter:(NSTimeInterval)delay {
+    if (self.modalShown || self.modalVC != nil || self.pendingPresent || self.webView == nil) {
+        return;
+    }
+    self.idleToken += 1;
+    uint64_t tok = self.idleToken;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * (double)NSEC_PER_SEC)),
+        dispatch_get_main_queue(),
+        ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf.idleToken != tok) return;
+            [strongSelf hibernateHiddenIfIdleForce:NO];
+        }
+    );
 }
 
 - (void)dismissModalReattach:(BOOL)reattach
@@ -543,7 +644,8 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
         modal.hostedWebView = nil;
     }
     if (reattach) {
-        [self attachHidden];
+        [self attachHiddenWithFrame:CGRectMake(0, 0, 390, 720) hidden:NO];
+        [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
     }
     hg_bf_dismiss_modal_vc(modal, animated, completion);
 }
@@ -569,7 +671,7 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
         modal.onUserClose = nil;
         modal.hostedWebView = nil;
     }
-    [self attachHidden];
+    [self attachHiddenWithFrame:CGRectZero hidden:YES];
     hg_bf_dismiss_modal_vc(modal, YES, nil);
 }
 
@@ -695,7 +797,7 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
         if (gActiveModalSession == self) {
             gActiveModalSession = nil;
         }
-        [self attachHidden];
+        [self attachHiddenWithFrame:CGRectZero hidden:YES];
         finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchUnavailable" });
         return;
     }
@@ -714,6 +816,10 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
         finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchUnavailable" });
         return;
     }
+
+    self.idleToken += 1;
+    self.isHibernated = NO;
+    self.webView.hidden = NO;
 
     if (title.length > 0) {
         self.barTitle = title;
@@ -776,6 +882,8 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
                    cb:(hghubx_ios_bf_cb)cb {
     self.generation += 1;
     uint64_t gen = self.generation;
+    self.idleToken += 1;
+    self.navigationInFlight = YES;
     self.userCancelled = NO;
     self.autoHiddenOnNav = NO;
     self.lastStatus = 0;
@@ -790,6 +898,10 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
     void (^beginLoad)(void) = ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf == nil || strongSelf.webView == nil || strongSelf.generation != gen) {
+            if (strongSelf != nil && strongSelf.generation == gen) {
+                strongSelf.navigationInFlight = NO;
+                [strongSelf scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
+            }
             hg_bf_invoke_json_cb(cb, ctx, @{
                 @"nativeUrl": @"",
                 @"status": @0,
@@ -798,8 +910,20 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
             });
             return;
         }
-        [strongSelf ensureAttachedHiddenIfNotVisible];
+        [strongSelf ensureAttachedHiddenActiveForNavigation:YES];
         [strongSelf.webView loadRequest:[NSURLRequest requestWithURL:url]];
+        // Fallback idle timer in case a navigation never triggers didFinish/didFail.
+        uint64_t navGen = gen;
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHGBfNavFallbackHibernateSec * (double)NSEC_PER_SEC)),
+            dispatch_get_main_queue(),
+            ^{
+                __strong typeof(weakSelf) later = weakSelf;
+                if (later == nil || later.generation != navGen || !later.navigationInFlight) return;
+                later.navigationInFlight = NO;
+                [later hibernateHiddenIfIdleForce:NO];
+            }
+        );
         NSInteger clampedStatus =
             (strongSelf.lastStatus >= 0 && strongSelf.lastStatus <= 65535) ? strongSelf.lastStatus : 0;
         NSMutableDictionary *res = [NSMutableDictionary dictionaryWithDictionary:@{
@@ -869,6 +993,8 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
         return;
     }
 
+    [self ensureAttachedHiddenActiveForNavigation:NO];
+    self.inFlightOps += 1;
     __weak typeof(self) weakSelf = self;
     [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -883,6 +1009,10 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
             });
             return;
         }
+        if (strongSelf.inFlightOps > 0) {
+            strongSelf.inFlightOps -= 1;
+        }
+        [strongSelf scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
         id val = (error == nil && [result isKindOfClass:[NSString class]]) ? result : [NSNull null];
         NSInteger clampedStatus =
             (strongSelf.lastStatus >= 0 && strongSelf.lastStatus <= 65535) ? strongSelf.lastStatus : 0;
@@ -972,6 +1102,10 @@ static __weak HGBrowserFetchSession *gActiveModalSession = nil;
 
 - (void)wipeAndDestroy {
     self.generation += 1;
+    self.idleToken += 1;
+    self.inFlightOps = 0;
+    self.navigationInFlight = NO;
+    self.isHibernated = YES;
     [self dismissModalReattach:NO animated:NO completion:nil];
     WKWebView *wv = self.webView;
     self.webView = nil;
@@ -1032,7 +1166,9 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)webView;
     (void)navigation;
+    self.navigationInFlight = NO;
     self.loadSeq += 1;
+    [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
 }
 
 - (void)webView:(WKWebView *)webView
@@ -1043,8 +1179,10 @@ didFailProvisionalNavigation:(WKNavigation *)navigation
     if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) {
         return;
     }
+    self.navigationInFlight = NO;
     self.loadError = @"error.sourceBrowserFetchFailed";
     self.loadSeq += 1;
+    [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
 }
 
 - (void)webView:(WKWebView *)webView
@@ -1055,14 +1193,18 @@ didFailNavigation:(WKNavigation *)navigation
     if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) {
         return;
     }
+    self.navigationInFlight = NO;
     self.loadError = @"error.sourceBrowserFetchFailed";
     self.loadSeq += 1;
+    [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     (void)webView;
+    self.navigationInFlight = NO;
     self.loadError = @"error.sourceBrowserFetchFailed";
     self.loadSeq += 1;
+    [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
 }
 
 #pragma mark - WKUIDelegate
@@ -1140,12 +1282,16 @@ int hghubx_ios_bf_navigate(const char *payload_json, void *ctx, hghubx_ios_bf_cb
     NSDictionary *reqCookies = [cfg[@"cookies"] isKindOfClass:[NSDictionary class]] ? cfg[@"cookies"] : @{};
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        hg_bf_ensure_lifecycle_observer();
         if (gSessions == nil) gSessions = [NSMutableDictionary dictionary];
+        if (gSessionOrder == nil) gSessionOrder = [NSMutableArray array];
         HGBrowserFetchSession *session = gSessions[sourceId];
         if (session == nil) {
+            hg_bf_evict_overflow_if_needed();
             session = [[HGBrowserFetchSession alloc] initWithSourceId:sourceId];
             gSessions[sourceId] = session;
         }
+        hg_bf_touch_lru(sourceId);
         [session navigateToURL:url
                 allowedOrigins:origins
                        cookies:reqCookies
@@ -1175,6 +1321,7 @@ int hghubx_ios_bf_eval(const char *source_id, const char *script_utf8, void *ctx
             });
             return;
         }
+        hg_bf_touch_lru(sid);
         [session evalScript:script ctx:ctx cb:cb];
     });
     return 1;
@@ -1210,6 +1357,7 @@ int hghubx_ios_bf_set_visible(
             });
             return;
         }
+        hg_bf_touch_lru(sid);
         [session showModalWithTitle:title dark:(dark != 0) ctx:ctx cb:cb];
     });
     return 1;
@@ -1232,6 +1380,7 @@ int hghubx_ios_bf_get_cookies(
             hg_bf_invoke_json_cb(cb, ctx, @{});
             return;
         }
+        hg_bf_touch_lru(sid);
         [session getCookiesForTargetURL:targetUrlStr ctx:ctx cb:cb];
     });
     return 1;
@@ -1247,6 +1396,7 @@ void hghubx_ios_bf_clear(const char *source_id) {
         if (clearAll) {
             NSArray<HGBrowserFetchSession *> *all = [gSessions allValues];
             [gSessions removeAllObjects];
+            [gSessionOrder removeAllObjects];
             for (HGBrowserFetchSession *s in all) {
                 [s wipeAndDestroy];
             }
@@ -1254,6 +1404,7 @@ void hghubx_ios_bf_clear(const char *source_id) {
             HGBrowserFetchSession *s = gSessions[sid];
             if (s != nil) {
                 [gSessions removeObjectForKey:sid];
+                [gSessionOrder removeObject:sid];
                 [s wipeAndDestroy];
             }
         }

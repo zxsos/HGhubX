@@ -13,13 +13,16 @@ use once_cell::sync::Lazy;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 const VERIFY_WIN_WIDTH: f64 = 420.0;
 const VERIFY_WIN_HEIGHT: f64 = 280.0;
 const VERIFY_WIN_MIN_WIDTH: f64 = 340.0;
 const VERIFY_WIN_MIN_HEIGHT: f64 = 240.0;
+const MAX_DESKTOP_SESSIONS: usize = 2;
+#[cfg(target_os = "windows")]
+const WINDOWS_IDLE_SUSPEND_DELAY: Duration = Duration::from_secs(10);
 
 fn emit_verify_ui_state(app: &tauri::AppHandle, open: bool, title: &str) {
     let _ = app.emit(
@@ -120,6 +123,151 @@ pub(crate) fn configure_linux_ephemeral_webview(win: &tauri::WebviewWindow) {
     });
 }
 
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn configure_linux_hidden_fetch_webview(win: &tauri::WebviewWindow) {
+    configure_linux_ephemeral_webview(win);
+    use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt, WebsiteDataManagerExt};
+    let _ = win.with_webview(move |platform| {
+        let inner = platform.inner();
+        if let Some(settings) = inner.settings() {
+            settings.set_enable_page_cache(false);
+            settings.set_enable_smooth_scrolling(false);
+        }
+        if inner
+            .website_data_manager()
+            .is_some_and(|dm| dm.is_ephemeral())
+        {
+            if let Some(ctx) = inner.context() {
+                ctx.set_cache_model(CacheModel::DocumentViewer);
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn configure_windows_hidden_fetch_webview(win: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use windows_core::Interface;
+    let _ = win.with_webview(move |platform| {
+        let controller = platform.controller();
+        let _ = unsafe { controller.SetIsVisible(false) };
+        if let Ok(wv) = unsafe { controller.CoreWebView2() } {
+            if let Ok(wv19) = wv.cast::<ICoreWebView2_19>() {
+                let _ = unsafe {
+                    wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+                };
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn windows_set_controller_visible(win: &tauri::WebviewWindow, visible: bool) {
+    let _ = win.with_webview(move |platform| {
+        let _ = unsafe { platform.controller().SetIsVisible(visible) };
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn windows_mark_active(session: &DesktopSession, win: &tauri::WebviewWindow, make_visible: bool) {
+    session.activity_seq.fetch_add(1, Ordering::AcqRel);
+    let need_resume = session.suspend_requested.swap(false, Ordering::AcqRel);
+    if !need_resume && !make_visible {
+        return;
+    }
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows_core::Interface;
+    let _ = win.with_webview(move |platform| {
+        let controller = platform.controller();
+        if make_visible {
+            let _ = unsafe { controller.SetIsVisible(true) };
+        }
+        if need_resume {
+            if let Ok(wv) = unsafe { controller.CoreWebView2() } {
+                if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
+                    let _ = unsafe { wv3.Resume() };
+                }
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn schedule_idle_suspend(source_id: &str) {
+    let session = {
+        let guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .by_source
+            .get(source_id)
+            .and_then(|lbl| guard.by_label.get(lbl).cloned())
+    };
+    let Some(session) = session else {
+        return;
+    };
+    if session.interactive_active.load(Ordering::Acquire) {
+        return;
+    }
+    let seq = session.activity_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let label = session.label.clone();
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            tokio::time::sleep(WINDOWS_IDLE_SUSPEND_DELAY).await;
+            if session.activity_seq.load(Ordering::Acquire) != seq
+                || session.interactive_active.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let still_current = {
+                let guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+                guard.by_label.contains_key(&label)
+            };
+            if !still_current {
+                return;
+            }
+            let Some(app) = app_handle() else {
+                return;
+            };
+            let Some(win) = app.get_webview_window(&label) else {
+                return;
+            };
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+            use webview2_com::TrySuspendCompletedHandler;
+            use windows_core::Interface;
+            let activity_seq = Arc::clone(&session.activity_seq);
+            let interactive_active = Arc::clone(&session.interactive_active);
+            let suspend_requested = Arc::clone(&session.suspend_requested);
+            let _ = win.with_webview(move |platform| {
+                if activity_seq.load(Ordering::Acquire) != seq
+                    || interactive_active.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                let controller = platform.controller();
+                let _ = unsafe { controller.SetIsVisible(false) };
+                if let Ok(wv) = unsafe { controller.CoreWebView2() } {
+                    if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
+                        suspend_requested.store(true, Ordering::Release);
+                        let sr_cb = Arc::clone(&suspend_requested);
+                        let handler = TrySuspendCompletedHandler::create(Box::new(
+                            move |err, is_successful| {
+                                if err.is_err() || !is_successful {
+                                    sr_cb.store(false, Ordering::Release);
+                                }
+                                Ok(())
+                            },
+                        ));
+                        if unsafe { wv3.TrySuspend(&handler) }.is_err() {
+                            suspend_requested.store(false, Ordering::Release);
+                        }
+                    }
+                }
+            });
+        });
+    }
+}
+
 pub(crate) fn apply_theme_to_open_windows(dark: bool) {
     let Some(app) = app_handle() else {
         return;
@@ -156,6 +304,11 @@ struct DesktopSession {
     auto_hidden_on_nav: Arc<AtomicBool>,
     user_cancelled: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
+    last_used: Arc<Mutex<Instant>>,
+    #[cfg(target_os = "windows")]
+    activity_seq: Arc<AtomicU64>,
+    #[cfg(target_os = "windows")]
+    suspend_requested: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     data_dir: Option<std::path::PathBuf>,
 }
@@ -237,6 +390,8 @@ pub(crate) fn on_page_load_started(label: &str, url: &url::Url) {
             if let Some(win) = app.get_webview_window(label) {
                 let _ = win.hide();
                 let _ = win.set_skip_taskbar(true);
+                #[cfg(target_os = "windows")]
+                windows_set_controller_visible(&win, false);
             }
             emit_verify_ui_state(&app, false, "");
         }
@@ -278,6 +433,8 @@ pub(crate) fn on_window_close_requested(label: &str) -> bool {
             if let Some(win) = app.get_webview_window(label) {
                 let _ = win.hide();
                 let _ = win.set_skip_taskbar(true);
+                #[cfg(target_os = "windows")]
+                windows_set_controller_visible(&win, false);
             }
             emit_verify_ui_state(&app, false, "");
         }
@@ -431,10 +588,28 @@ fn lookup_session_window(
     };
     let session = existing?;
     if let Some(win) = app.get_webview_window(&session.label) {
+        if let Ok(mut ts) = session.last_used.lock() {
+            *ts = Instant::now();
+        }
         return Some((session, win));
     }
     on_window_destroyed(&session.label);
     None
+}
+
+pub(crate) fn park_blank(source_id: &str) -> bool {
+    let Some(app) = app_handle() else {
+        return true;
+    };
+    let Some((session, win)) = lookup_session_window(&app, source_id) else {
+        return true;
+    };
+    #[cfg(target_os = "windows")]
+    windows_mark_active(&session, &win, false);
+    #[cfg(not(target_os = "windows"))]
+    let _ = &session;
+    let blank = url::Url::parse("about:blank").expect("valid about:blank");
+    win.navigate(blank).is_ok()
 }
 
 fn ensure_session_window(
@@ -448,6 +623,42 @@ fn ensure_session_window(
             *nav = navigation_origins.to_vec();
         }
         return Ok((session, win));
+    }
+
+    let evict_sources: Vec<String> = {
+        let active_id = super::commands::active_source_id_opt();
+        let guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.by_source.len() >= MAX_DESKTOP_SESSIONS {
+            let mut candidates: Vec<(Instant, String)> = guard
+                .by_label
+                .values()
+                .filter(|s| {
+                    s.source_id != source_id
+                        && active_id.as_deref() != Some(s.source_id.as_str())
+                        && !s.interactive_active.load(Ordering::Acquire)
+                })
+                .map(|s| {
+                    let ts = s
+                        .last_used
+                        .lock()
+                        .map(|t| *t)
+                        .unwrap_or_else(|_| Instant::now());
+                    (ts, s.source_id.clone())
+                })
+                .collect();
+            candidates.sort_by_key(|(ts, _)| *ts);
+            let need = guard.by_source.len() + 1 - MAX_DESKTOP_SESSIONS;
+            candidates
+                .into_iter()
+                .take(need)
+                .map(|(_, id)| id)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    for evict_id in evict_sources {
+        super::browser_fetch::clear_for_source(Some(app), &evict_id);
     }
 
     let seq = NEXT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
@@ -465,6 +676,11 @@ fn ensure_session_window(
         auto_hidden_on_nav: Arc::new(AtomicBool::new(false)),
         user_cancelled: Arc::new(AtomicBool::new(false)),
         cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        last_used: Arc::new(Mutex::new(Instant::now())),
+        #[cfg(target_os = "windows")]
+        activity_seq: Arc::new(AtomicU64::new(0)),
+        #[cfg(target_os = "windows")]
+        suspend_requested: Arc::new(AtomicBool::new(false)),
         #[cfg(target_os = "windows")]
         data_dir: data_dir.clone(),
     };
@@ -510,7 +726,9 @@ fn ensure_session_window(
     match builder.build() {
         Ok(win) => {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-            configure_linux_ephemeral_webview(&win);
+            configure_linux_hidden_fetch_webview(&win);
+            #[cfg(target_os = "windows")]
+            configure_windows_hidden_fetch_webview(&win);
             Ok((session, win))
         }
         Err(_) => {
@@ -531,6 +749,12 @@ extern "C" {
 }
 
 #[cfg(target_os = "macos")]
+struct MacOsEvalCtx {
+    tx: tokio::sync::oneshot::Sender<(u16, Option<String>, String)>,
+    wk: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+}
+
+#[cfg(target_os = "macos")]
 extern "C" fn macos_eval_trampoline(
     ctx: *mut std::ffi::c_void,
     result_utf8: *const std::ffi::c_char,
@@ -538,9 +762,7 @@ extern "C" fn macos_eval_trampoline(
     if ctx.is_null() {
         return;
     }
-    let tx = unsafe {
-        Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<(u16, Option<String>, String)>)
-    };
+    let eval_ctx = unsafe { Box::from_raw(ctx as *mut MacOsEvalCtx) };
     let value = if result_utf8.is_null() {
         None
     } else {
@@ -549,7 +771,32 @@ extern "C" fn macos_eval_trampoline(
             .ok()
             .map(str::to_owned)
     };
-    let _ = tx.send((0, value, String::new()));
+    let inline_url = if let Some(ref wk) = eval_ctx.wk {
+        unsafe {
+            use objc2::rc::Retained;
+            use objc2::runtime::AnyObject;
+            let ns_url: Option<Retained<AnyObject>> = objc2::msg_send![&**wk, URL];
+            ns_url
+                .and_then(|u| {
+                    let abs: Option<Retained<AnyObject>> = objc2::msg_send![&*u, absoluteString];
+                    abs.and_then(|s| {
+                        let ptr: *const std::ffi::c_char = objc2::msg_send![&*s, UTF8String];
+                        if ptr.is_null() {
+                            None
+                        } else {
+                            std::ffi::CStr::from_ptr(ptr)
+                                .to_str()
+                                .ok()
+                                .map(str::to_owned)
+                        }
+                    })
+                })
+                .unwrap_or_default()
+        }
+    } else {
+        String::new()
+    };
+    let _ = eval_ctx.tx.send((0, value, inline_url));
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -662,6 +909,8 @@ pub(crate) async fn navigate(
         url::Url::parse(url).map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))?;
 
     let (session, win) = ensure_session_window(&app, source_id, allowed_origins, title)?;
+    #[cfg(target_os = "windows")]
+    windows_mark_active(&session, &win, false);
     session.user_cancelled.store(false, Ordering::Release);
     session.interactive_active.store(false, Ordering::Release);
     session.auto_hidden_on_nav.store(false, Ordering::Release);
@@ -728,6 +977,11 @@ pub(crate) async fn eval_js(source_id: &str, script: &str) -> Result<DriverEvalR
 
     let script_owned = script.to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<(u16, Option<String>, String)>();
+    #[cfg(target_os = "windows")]
+    let win_need_resume = {
+        session.activity_seq.fetch_add(1, Ordering::AcqRel);
+        session.suspend_requested.swap(false, Ordering::AcqRel)
+    };
 
     let dispatch_res = win.with_webview(move |platform| {
         #[cfg(target_os = "linux")]
@@ -758,11 +1012,18 @@ pub(crate) async fn eval_js(source_id: &str, script: &str) -> Result<DriverEvalR
 
         #[cfg(target_os = "windows")]
         {
-            use webview2_com::ExecuteScriptCompletedHandler;
-            use windows_core::HSTRING;
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+            use webview2_com::{take_pwstr, ExecuteScriptCompletedHandler};
+            use windows_core::{Interface, HSTRING, PWSTR};
             let controller = platform.controller();
             let webview = unsafe { controller.CoreWebView2() };
             if let Ok(wv) = webview {
+                if win_need_resume {
+                    if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
+                        let _ = unsafe { wv3.Resume() };
+                    }
+                }
+                let wv_for_url = wv.clone();
                 let js = HSTRING::from(script_owned.as_str());
                 let handler = ExecuteScriptCompletedHandler::create(Box::new(move |err, res| {
                     let unwrapped = if err.is_ok() {
@@ -770,7 +1031,13 @@ pub(crate) async fn eval_js(source_id: &str, script: &str) -> Result<DriverEvalR
                     } else {
                         None
                     };
-                    let _ = tx.send((0, unwrapped, String::new()));
+                    let mut uri = PWSTR::null();
+                    let inline_url = if unsafe { wv_for_url.Source(&mut uri) }.is_ok() {
+                        take_pwstr(uri)
+                    } else {
+                        String::new()
+                    };
+                    let _ = tx.send((0, unwrapped, inline_url));
                     Ok(())
                 }));
                 if unsafe { wv.ExecuteScript(&js, &handler) }.is_err() {
@@ -786,7 +1053,12 @@ pub(crate) async fn eval_js(source_id: &str, script: &str) -> Result<DriverEvalR
             let wk = platform.inner();
             let cleaned: Vec<u8> = script_owned.bytes().filter(|&b| b != 0).collect();
             if let Ok(c_script) = std::ffi::CString::new(cleaned) {
-                let boxed = Box::new(tx);
+                let wk_retained =
+                    unsafe { objc2::rc::Retained::retain(wk as *mut objc2::runtime::AnyObject) };
+                let boxed = Box::new(MacOsEvalCtx {
+                    tx,
+                    wk: wk_retained,
+                });
                 let ctx_ptr = Box::into_raw(boxed) as *mut std::ffi::c_void;
                 unsafe {
                     hghubx_macos_eval_js(wk, c_script.as_ptr(), ctx_ptr, macos_eval_trampoline);
@@ -851,6 +1123,8 @@ pub(crate) async fn set_visible(
     };
 
     if visible {
+        #[cfg(target_os = "windows")]
+        windows_mark_active(&session, &win, true);
         if !title.is_empty() {
             let _ = win.set_title(title);
         }
@@ -873,6 +1147,8 @@ pub(crate) async fn set_visible(
         session.auto_hidden_on_nav.store(false, Ordering::Release);
         let _ = win.hide();
         let _ = win.set_skip_taskbar(true);
+        #[cfg(target_os = "windows")]
+        windows_set_controller_visible(&win, false);
         emit_verify_ui_state(&app, false, "");
     }
     Ok(())
@@ -885,9 +1161,13 @@ pub(crate) async fn get_cookies(
     let Some(app) = app_handle() else {
         return Err(crate::i18n_err::key("error.sourceBrowserFetchUnavailable"));
     };
-    let Some((_, win)) = lookup_session_window(&app, source_id) else {
+    let Some((session, win)) = lookup_session_window(&app, source_id) else {
         return Ok(HashMap::new());
     };
+    #[cfg(target_os = "windows")]
+    windows_mark_active(&session, &win, false);
+    #[cfg(not(target_os = "windows"))]
+    let _ = &session;
     let Ok(parsed_url) = url::Url::parse(target_url) else {
         return Ok(HashMap::new());
     };

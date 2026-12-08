@@ -110,7 +110,6 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
      in landscape (#181). */
   const rotatedHost = fsHost ? null : (registeredRotatedHost ?? document.querySelector(".player-root.fs-landscape"));
   const host = fsHost || rotatedHost;
-  const disableBlur = platform === "android" || platform === "harmony" || platform === "ios" || platform === "linux";
   const resolvedBottomOffset = bottomOffset ?? (isMobile ? 96 : 24);
   const content = (
     <div role="status" aria-live="polite" aria-atomic="true"
@@ -125,7 +124,7 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
         t.line ? (
           <div
             key={t.id}
-            className={`a-toast pointer-events-auto relative flex items-center gap-2.5 max-w-full ${disableBlur ? "bg-s2" : "bg-s4/80 backdrop-blur-2xl"} rounded-[16px] pl-2 pr-3 py-2 elev-3 ring-1 ring-white/10`}
+            className="a-toast pointer-events-auto relative flex items-center gap-2.5 max-w-full bg-s2 rounded-[16px] pl-2 pr-3 py-2 elev-3 ring-1 ring-white/10"
           >
             <span
               className={`grid place-items-center size-9 rounded-[12px] shrink-0 ${
@@ -160,7 +159,7 @@ export function ToastHost({ bottomOffset }: { bottomOffset?: number } = {}) {
             </div>
           </div>
         ) : (
-          <Surface key={t.id} className={`a-toast pointer-events-auto flex items-center gap-2.5 max-w-full ${disableBlur ? "bg-s2" : "bg-s4/95 backdrop-blur-md"} rounded-(--r-sm) pl-3.5 pr-4 py-2.5 elev-3`}>
+          <Surface key={t.id} className="a-toast pointer-events-auto flex items-center gap-2.5 max-w-full bg-s2 rounded-(--r-sm) pl-3.5 pr-4 py-2.5 elev-3">
             {t.icon === "ok" && <ICheck size={16} className="text-mint shrink-0" />}
             {t.icon === "heart" && <IHeartF size={16} className="text-neon shrink-0" />}
             {t.icon === "star" && <IStarF size={16} className="text-amber shrink-0" />}
@@ -209,6 +208,24 @@ function getShimmerObserver(): IntersectionObserver | null {
     document.addEventListener("visibilitychange", syncAllShimmers);
   }
   return shimmerObserver;
+}
+
+export function observeShimmer(el: HTMLElement, fallbackVisible = false): () => void {
+  const observer = getShimmerObserver();
+  if (!observer) {
+    syncShimmerElement(el, fallbackVisible);
+    return () => {
+      el.removeAttribute("data-shimmer");
+    };
+  }
+  el.setAttribute("data-shimmer", "paused");
+  shimmerIntersecting.set(el, false);
+  observer.observe(el);
+  return () => {
+    shimmerIntersecting.delete(el);
+    observer.unobserve(el);
+    el.removeAttribute("data-shimmer");
+  };
 }
 
 export function Img({ src, fallbacks, alt = "", className = "", eager = false, fetchPriority, raw = false, loadingIndicator = false, adaptive = false, coverRole = "video", shimmer = true, onError }: {
@@ -270,19 +287,7 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
     if (!wantShimmer) return;
     const el = shimmerRef.current;
     if (!el) return;
-    const observer = getShimmerObserver();
-    if (!observer) {
-      syncShimmerElement(el, eager);
-      return;
-    }
-    el.setAttribute("data-shimmer", "paused");
-    shimmerIntersecting.set(el, false);
-    observer.observe(el);
-    return () => {
-      shimmerIntersecting.delete(el);
-      observer.unobserve(el);
-      el.removeAttribute("data-shimmer");
-    };
+    return observeShimmer(el, eager);
   }, [wantShimmer, eager]);
   const handleError = () => {
     if (!isLast) { setIndex(index + 1); setAttempt(0); return; }
@@ -391,8 +396,14 @@ export function ConfirmDialog({
 
 /* ——— 3:4 海报网格与横排骨架屏（匹配 MediaCard 尺寸，避免 CLS） ——— */
 function PosterCardSkeleton() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    return observeShimmer(el, true);
+  }, []);
   return (
-    <div className="ios-poster-skeleton" aria-hidden="true">
+    <div ref={ref} className="ios-poster-skeleton" aria-hidden="true">
       <div className="ios-poster-skeleton-art shimmer" />
       <div className="ios-poster-skeleton-line shimmer" />
       <div className="ios-poster-skeleton-line is-sub shimmer" />
