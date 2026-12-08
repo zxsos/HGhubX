@@ -1393,9 +1393,13 @@ fn fallback_rfc1918_interfaces(
         }
     };
 
+    let mut found_on_link = false;
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     for target in proc_net_route_probe_targets() {
-        try_target(&target);
+        if try_target(&target) {
+            found_on_link = true;
+        }
     }
 
     const FAST_TARGETS: &[&str] = &[
@@ -1424,13 +1428,15 @@ fn fallback_rfc1918_interfaces(
         "172.31.0.1:80",
     ];
     for target in FAST_TARGETS {
-        try_target(target);
+        if try_target(target) {
+            found_on_link = true;
+        }
     }
 
     // If none of the common router subnets matched on-link (e.g. a VPN intercepts default routes
     // and the router uses an uncommon `192.168.X.0/24` or `172.Y.0.0/16` subnet), run a fast
     // zero-packet local route table sweep across all `192.168.0..=255.1` and `172.16..=31.0.1`.
-    if on_link.is_empty() {
+    if !found_on_link {
         for third in 0u8..=255u8 {
             if matches!(
                 third,
@@ -1440,11 +1446,12 @@ fn fallback_rfc1918_interfaces(
             }
             let target = format!("192.168.{third}.1:80");
             if try_target(&target) {
+                found_on_link = true;
                 break;
             }
         }
     }
-    if on_link.is_empty() {
+    if !found_on_link {
         for second in 17u8..=30u8 {
             let target = format!("172.{second}.0.1:80");
             if try_target(&target) {
