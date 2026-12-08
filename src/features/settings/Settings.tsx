@@ -1,9 +1,10 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
+import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -37,7 +38,7 @@ import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
-import { formatLocaleOptionSummary, N_, tr, trDynamic, useLocaleCatalog } from "../../shared/i18n";
+import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale, useLocaleCatalog } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { SourceSelect } from "./SourceSelect";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -119,10 +120,15 @@ function SettingsOptionPicker({
   );
 }
 
+function LanguageSectionSummary() {
+  const catalog = useLocaleCatalog();
+  return <>{formatLocaleOptionSummary(catalog.activeMeta)}</>;
+}
+
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "content" }) {
-  const localeCatalog = useLocaleCatalog();
-  const locale = localeCatalog.locale;
+  const covered = useContext(PageCoveredContext);
+  const locale = useLocale();
   const hapticLevel = useHapticLevel();
   const {
     theme, themePreference, setTheme,
@@ -136,12 +142,32 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     strictSecurity, strictSecurityReady, securityPending, setStrictSecurity,
   } = usePreferences();
   const { favs } = useAccount();
-  const history = useHistory(true);
+  const initialGroup: SettingGroup | undefined = initialSection === "content" ? "content" : undefined;
+  const [openGroups, setOpenGroups] = useState(() => new Set<SettingGroup>(initialGroup ? [initialGroup] : []));
+  const [activeGroup, setActiveGroup] = useState<SettingGroup>(initialGroup ?? "general");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<SettingGroup>());
+  const [containerWide, setContainerWide] = useState(
+    () => typeof window === "undefined" || (window.innerWidth >= 760 && window.innerHeight > 520),
+  );
+  const normalizedSearch = searchQuery.trim();
+  const searchActive = normalizedSearch.length > 0;
+  const wideDesktop = wide && containerWide;
+  const masterDetail = wideDesktop && !searchActive;
+  const storageSubscribed = !covered && (
+    masterDetail
+      ? activeGroup === "storage"
+      : searchActive
+        ? !searchCollapsed.has("storage")
+        : openGroups.has("storage")
+  );
+  const history = useHistory(storageSubscribed);
   const { capabilities, activeSource } = useSourceState();
   const { stack } = useNavigationStack();
   const toast = useToast();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
   const startupTabs = ([
     ...(capabilities.home ? [["home", tr("nav.home")] as const] : []),
@@ -184,23 +210,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagReport, setDiagReport] = useState<string | null>(null);
   const [copyingReport, setCopyingReport] = useState(false);
-  const initialGroup: SettingGroup | undefined = initialSection === "content" ? "content" : undefined;
-  const [openGroups, setOpenGroups] = useState(() => new Set<SettingGroup>(initialGroup ? [initialGroup] : []));
-  const [activeGroup, setActiveGroup] = useState<SettingGroup>(initialGroup ?? "general");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<SettingGroup>());
   const pageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const railJumpUntil = useRef(0);
-  const [containerWide, setContainerWide] = useState(
-    () => typeof window === "undefined" || (window.innerWidth >= 760 && window.innerHeight > 520),
-  );
-  const normalizedSearch = searchQuery.trim();
-  const searchActive = normalizedSearch.length > 0;
-  const wideDesktop = wide && containerWide;
-  const masterDetail = wideDesktop && !searchActive;
   const masterDetailRef = useRef(masterDetail);
   masterDetailRef.current = masterDetail;
 
@@ -285,17 +300,18 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     return () => cancelAnimationFrame(frame);
   }, [initialGroup]);
 
-  useEffect(() => { void initPlaybackLog(); }, []);
-
   const sourceHint = activeSource ? `${activeSource.name} v${activeSource.version}` : "";
-  const readLine = () => { api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo"))); };
-  const refreshPeers = () => {
+  const readLine = useCallback(() => {
+    api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo")));
+  }, []);
+  const refreshPeers = useCallback(() => {
     void api.lanListPeers().then((list) => setPairedCount(list.length)).catch(() => {
       void api.tvPeerList().then((list) => setPairedCount(list.length)).catch(() => {});
     });
-  };
-  const readCache = () =>
-    api.cacheStats().then((s) => { if (s && typeof s.usedBytes === "number") setCacheInfo(s); }).catch(() => {});
+  }, []);
+  const readCache = useCallback(() =>
+    api.cacheStats().then((s) => { if (s && typeof s.usedBytes === "number") setCacheInfo(s); }).catch(() => {}),
+  []);
   const formatCacheBytes = (bytes: number) => {
     if (bytes >= 1024 * 1024 * 1024) {
       return `${(bytes / (1024 * 1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 * 1024 ? 1 : 2).replace(/\.0+$/, "")} GB`;
@@ -310,23 +326,50 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     ? (cacheInfo.unlimited || cacheInfo.limitMb === 0 ? 0 : (cacheInfo.limitMb ?? Math.round(cacheInfo.limitBytes / (1024 * 1024))))
     : 128;
   const cacheUnlimited = cacheLimitMb === 0;
+  // Defer heavy section summary IPCs (disk cache scan, LAN peers, playback log) past first paint.
   useEffect(() => {
-    refreshPeers();
-    void readCache();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let cancelled = false;
+    let timerId: number | undefined;
+    let idleId: number | undefined;
+    const run = () => {
+      if (cancelled) return;
+      void initPlaybackLog();
+      refreshPeers();
+      void readCache();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(run, { timeout: 220 });
+    } else {
+      timerId = window.setTimeout(run, 120);
+    }
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [refreshPeers, readCache]);
   useEffect(() => {
     const syncNetwork = () => { if (capabilities.lines) readLine(); setAutoLineOn(autoLineEnabled()); };
-    syncNetwork();
+    setAutoLineOn(autoLineEnabled());
+    let rafId: number | null = null;
+    if (capabilities.lines) {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        readLine();
+      });
+    }
     window.addEventListener("hg:line-changed", syncNetwork);
     window.addEventListener("hg:auto-line-changed", syncNetwork);
     window.addEventListener("hg:source-changed", syncNetwork);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener("hg:line-changed", syncNetwork);
       window.removeEventListener("hg:auto-line-changed", syncNetwork);
       window.removeEventListener("hg:source-changed", syncNetwork);
     };
-  }, [capabilities.lines]);
+  }, [capabilities.lines, readLine]);
 
   const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
@@ -335,7 +378,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     : undefined;
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
   const generalSummary = [themeSummary, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
-  const languageSummary = formatLocaleOptionSummary(localeCatalog.activeMeta);
+  const languageSummaryText = formatLocaleOptionSummary(getLocaleMeta(locale));
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
   const hasBalanceVolume = isBalanceVolumeSupported();
@@ -375,7 +418,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
       {
         general: generalSummary,
-        language: languageSummary,
+        language: languageSummaryText,
         playback: playbackSummary,
         controls: controlsSummary,
         content: contentSummary,
@@ -387,11 +430,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         about: aboutSummary,
       },
     ),
-    // locale/catalog triggers recomputation when switching language or refreshing pack names
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      normalizedSearch, locale, localeCatalog.installed, localeCatalog.registry, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, androidUiStyleSupported, dynamicColorSupported, hasAutoPip,
-      generalSummary, languageSummary, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
+      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, androidUiStyleSupported, dynamicColorSupported, hasAutoPip,
+      generalSummary, languageSummaryText, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
     ],
   );
   const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
@@ -441,8 +482,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   const selectGroup = (group: SettingGroup) => {
     setActiveGroup(group);
-    if (group === "diagnostics") void refreshPlaybackLogStatus();
+    if (group === "diagnostics") void initPlaybackLog().then(() => refreshPlaybackLogStatus());
     if (group === "storage") void readCache();
+    if (group === "lan") refreshPeers();
+    if (group === "network" && capabilities.lines && !lineLoaded) readLine();
     if (masterDetail) {
       scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
       return;
@@ -456,48 +499,65 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     });
   };
 
-  const handleScroll = (scroller: HTMLDivElement) => {
-    setScrolled(scroller.scrollTop > 4);
-    if (masterDetail || !showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
-    const scrollerTop = scroller.getBoundingClientRect().top;
-    const viewportH = scroller.clientHeight;
-    const maxScroll = Math.max(0, scroller.scrollHeight - viewportH);
-    if (scroller.scrollTop <= 4) {
-      const first = visibleGroups[0];
-      setActiveGroup((previous) => (previous === first ? previous : first));
-      return;
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
     }
-    const bandBottom = Math.min(440, Math.max(180, viewportH * 0.55));
-    const entries: { group: SettingGroup; top: number; bottom: number }[] = [];
-    for (const group of visibleGroups) {
-      const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      entries.push({ group, top: rect.top - scrollerTop, bottom: rect.bottom - scrollerTop });
-    }
-    if (!entries.length) return;
-    let current: SettingGroup = entries[0].group;
-    let bestOverlap = -1;
-    for (const entry of entries) {
-      const overlap = Math.max(0, Math.min(entry.bottom, bandBottom) - Math.max(entry.top, 0));
-      if (overlap > bestOverlap) {
-        bestOverlap = overlap;
-        current = entry.group;
+  }, []);
+
+  const handleScroll = () => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const nextScrolled = scroller.scrollTop > 4;
+      if (scrolledRef.current !== nextScrolled) {
+        scrolledRef.current = nextScrolled;
+        setScrolled(nextScrolled);
       }
-    }
-    if (bestOverlap <= 0) {
+      if (masterDetailRef.current || !showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      const viewportH = scroller.clientHeight;
+      const maxScroll = Math.max(0, scroller.scrollHeight - viewportH);
+      if (scroller.scrollTop <= 4) {
+        const first = visibleGroups[0];
+        setActiveGroup((previous) => (previous === first ? previous : first));
+        return;
+      }
+      const bandBottom = Math.min(440, Math.max(180, viewportH * 0.55));
+      const entries: { group: SettingGroup; top: number; bottom: number }[] = [];
+      for (const group of visibleGroups) {
+        const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        entries.push({ group, top: rect.top - scrollerTop, bottom: rect.bottom - scrollerTop });
+      }
+      if (!entries.length) return;
+      let current: SettingGroup = entries[0].group;
+      let bestOverlap = -1;
       for (const entry of entries) {
-        if (entry.top <= bandBottom) current = entry.group;
+        const overlap = Math.max(0, Math.min(entry.bottom, bandBottom) - Math.max(entry.top, 0));
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          current = entry.group;
+        }
       }
-    }
-    if (maxScroll > 16 && scroller.scrollTop >= maxScroll - 6) {
-      const visibleOpen = entries.filter((entry) => openGroups.has(entry.group) && entry.bottom > 0 && entry.top < viewportH);
-      current = visibleOpen.length > 0 ? visibleOpen[visibleOpen.length - 1].group : entries[entries.length - 1].group;
-    }
-    setActiveGroup((previous) => (previous === current ? previous : current));
+      if (bestOverlap <= 0) {
+        for (const entry of entries) {
+          if (entry.top <= bandBottom) current = entry.group;
+        }
+      }
+      if (maxScroll > 16 && scroller.scrollTop >= maxScroll - 6) {
+        const visibleOpen = entries.filter((entry) => openGroups.has(entry.group) && entry.bottom > 0 && entry.top < viewportH);
+        current = visibleOpen.length > 0 ? visibleOpen[visibleOpen.length - 1].group : entries[entries.length - 1].group;
+      }
+      setActiveGroup((previous) => (previous === current ? previous : current));
+    });
   };
 
-  const section = (group: SettingGroup, summary: string | undefined, children: ReactNode) => {
+  const section = (group: SettingGroup, summary: ReactNode, renderBody: () => ReactNode) => {
     if (searchActive && !visibleGroupSet.has(group)) return null;
     const isOpen = isGroupVisible(group);
     return (
@@ -510,9 +570,15 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         open={isOpen}
         pane={masterDetail}
         active={masterDetail ? activeGroup === group : isOpen}
+        eagerMount={group === "diagnostics"}
         onToggle={() => {
           const opening = !isOpen;
-          if (opening && group === "diagnostics") void refreshPlaybackLogStatus();
+          if (opening) {
+            if (group === "diagnostics") void initPlaybackLog().then(() => refreshPlaybackLogStatus());
+            if (group === "storage") void readCache();
+            if (group === "lan") refreshPeers();
+            if (group === "network" && capabilities.lines && !lineLoaded) readLine();
+          }
           if (searchActive) {
             setSearchCollapsed((previous) => {
               const next = new Set(previous);
@@ -529,7 +595,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           }
         }}
       >
-        {children}
+        {renderBody}
       </SettingsSection>
     );
   };
@@ -552,7 +618,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           </div>
         </div>
       )}
-      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={(e) => handleScroll(e.currentTarget)}>
+      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={handleScroll}>
         <div ref={contentRef} className={`${columnClass} ios-settings-content`}>
           <div className="ios-settings-search">
             <LocalSearchInput
@@ -595,7 +661,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                   onAction={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}
                 />
               ) : <>
-          {section("general", generalSummary, <>
+          {section("general", generalSummary, () => <>
             <div className="ios-appearance-row items-center">
               <span className="ios-setting-icon">{themePreference === "system" ? <IRefresh size={16} /> : theme === "dark" ? <IMoon size={16} /> : <ISun size={16} />}</span>
               <div className="flex-1">
@@ -717,11 +783,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             </div>
           </>)}
 
-          {section("language", languageSummary, (
+          {section("language", <LanguageSectionSummary />, () => (
             <LanguageSettings open={isGroupVisible("language")} />
           ))}
 
-          {section("playback", playbackSummary, <>
+          {section("playback", playbackSummary, () => <>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVolMute size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -792,11 +858,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             <IdleControlsSetting />
           </>)}
 
-          {isMobile && section("controls", controlsSummary, <PlaybackControlSettings />)}
+          {isMobile && section("controls", controlsSummary, () => <PlaybackControlSettings />)}
 
-          {section("content", contentSummary, <ContentPreferencesSettings />)}
+          {section("content", contentSummary, () => <ContentPreferencesSettings />)}
 
-          {section("sources", sourceSummary, wideDesktop ? (
+          {section("sources", sourceSummary, () => (wideDesktop ? (
             (sourcesGroupVisited || sourcesVisible) ? (
               <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
                 <SourceManager embedded open={sourcesVisible} onClose={() => {}} />
@@ -811,9 +877,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          ))}
+          )))}
 
-          {section("lan", lanSummary, wideDesktop ? (
+          {section("lan", lanSummary, () => (wideDesktop ? (
             (lanGroupVisited || lanVisible) ? (
               <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
                 <LanInterconnect
@@ -833,9 +899,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          ))}
+          )))}
 
-          {section("network", networkSummary, <>
+          {section("network", networkSummary, () => <>
             {capabilities.lines && (
               <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
                 <span className="ios-setting-icon"><IBoltF size={16} /></span>
@@ -888,7 +954,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             </div>
           </>)}
 
-          {section("storage", dataSummary, <>
+          {section("storage", dataSummary, () => <>
             <div className="ios-settings-row bg-s2/60 cursor-default" data-readonly="true">
               <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-(--r-sm) bg-s3 text-mut" aria-hidden="true">
                 <IHeart size={16} />
@@ -949,7 +1015,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             </Button>
           </>)}
 
-          {section("diagnostics", diagSummary, <>
+          {section("diagnostics", diagSummary, () => <>
             {/* 打不开时先点这里：把 DNS / 代理 / HTTP 结果复制给维护者 */}
             <Button disabled={diagnosing} onClick={async () => {
               setDiagnosing(true);
@@ -1076,7 +1142,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               {playbackLog.path}
             </SettingsDisclosure>}
           </>)}
-          {section("about", aboutSummary, <>
+          {section("about", aboutSummary, () => <>
             <AppUpdateSettings available={appUpdate} />
             <Button onClick={() => setAbout(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IInfo size={16} /></span>

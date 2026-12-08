@@ -364,6 +364,15 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     void load(false);
   }, [active, filtering, ids.length, hiddenCount, loading, done, error, load, revision]);
   const loadNextFilteredPage = () => { autoFill.current = 1; void load(false); };
+  const loadingStateRef = useRef(loading);
+  loadingStateRef.current = loading;
+  const doneRef = useRef(done);
+  doneRef.current = done;
+  const handleNearEnd = useCallback(() => {
+    if (!loadingStateRef.current && !doneRef.current && Date.now() >= retryAt.current) {
+      void load(false);
+    }
+  }, [load]);
 
 
   return (
@@ -376,7 +385,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         <ErrorBoundary name="home-feed" edition="standard" resetKeys={[refreshCycle, feedScope]} onReset={() => setRefreshCycle((cycle) => cycle + 1)}>
           <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
             <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
-              onNearEnd={() => { if (!loading && !done && Date.now() >= retryAt.current) void load(false); }} />
+              onNearEnd={handleNearEnd} />
           </Suspense>
         </ErrorBoundary>
       ) : hiddenCount > 0 ? (

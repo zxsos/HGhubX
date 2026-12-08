@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
+import { memo, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from "react";
 import { Button } from "../../shared/ui/ios/controls";
 import { fmt } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
@@ -98,7 +98,7 @@ type Props = {
   topTools?: ReactNode;
 };
 
-export default function FeedItemChrome({
+const FeedItemChrome = memo(function FeedItemChrome({
   isActive, pageActive = true, isDesktop, fs, clean, controlsLocked, idle, rotated, mode, kind, title, index, effectiveLength, bottomInset,
   curEp, duration, meta, post, desktopScrubbing = false,
   landscapeVideo, capsuleOn, zoom, setZoom,
@@ -454,4 +454,6 @@ export default function FeedItemChrome({
       )}
     </>
   );
-}
+});
+
+export default FeedItemChrome;

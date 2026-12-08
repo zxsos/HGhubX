@@ -56,6 +56,7 @@ export function useAutoLoadMore({
     };
 
     let io: IntersectionObserver | null = null;
+    let raf: number | null = null;
     if (typeof IntersectionObserver !== "undefined") {
       io = new IntersectionObserver(
         (entries) => {
@@ -66,14 +67,14 @@ export function useAutoLoadMore({
       io.observe(sentinel);
     } else {
       scroller.addEventListener("scroll", onScroll, { passive: true });
+      raf = window.requestAnimationFrame(() => {
+        raf = null;
+        if (nearSentinel()) fire();
+      });
     }
 
-    const raf = window.requestAnimationFrame(() => {
-      if (nearSentinel()) fire();
-    });
-
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (raf !== null) window.cancelAnimationFrame(raf);
       if (scrollRaf !== null) window.cancelAnimationFrame(scrollRaf);
       if (!io) scroller.removeEventListener("scroll", onScroll);
       io?.disconnect();

@@ -17,6 +17,9 @@ const HINT_POSITIONS: readonly (readonly [number, number])[] = [
   [34, 34], [66, 38], [50, 56], [36, 66], [64, 64], [48, 38],
 ];
 
+const STANDARD_SHIFT_SELECTOR = ".ios-mobile-nav .hg-glass, .mobile-video-action-rail, .desktop-social, .win-sidebar";
+const TV_SHIFT_SELECTOR = ".tv-sidebar, .tv-player-controls";
+
 function hasActiveVideoPlayback(): boolean {
   const videos = document.querySelectorAll("video");
   for (const video of videos) {
@@ -31,11 +34,20 @@ function prefersReducedMotion(): boolean {
     && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function clearRootOledState() {
+function clearShiftTargets(targets: Set<HTMLElement>) {
+  for (const el of targets) {
+    el.style.removeProperty("--oled-shift-x");
+    el.style.removeProperty("--oled-shift-y");
+  }
+  targets.clear();
+}
+
+function clearRootOledState(targets?: Set<HTMLElement>) {
   const root = document.documentElement;
   delete root.dataset.oledGuard;
   root.style.removeProperty("--oled-shift-x");
   root.style.removeProperty("--oled-shift-y");
+  if (targets) clearShiftTargets(targets);
 }
 
 type Props = {
@@ -66,53 +78,105 @@ export default function OledBurnInGuard({
 
   const dimTimerRef = useRef<number | undefined>(undefined);
   const lastMoveRef = useRef(0);
+  const lastActivityRescheduleRef = useRef(0);
+  const playingVideosRef = useRef<Set<HTMLVideoElement>>(new Set());
+  const shiftTargetsRef = useRef<Set<HTMLElement>>(new Set());
 
   const clearTimers = useCallback(() => {
     window.clearTimeout(dimTimerRef.current);
     dimTimerRef.current = undefined;
   }, []);
 
-  const reschedule = useCallback(() => {
-    clearTimers();
-    if (!active || document.hidden) return;
+  const hasTrackedPlayingVideo = useCallback(() => {
+    const videos = playingVideosRef.current;
+    if (videos.size === 0) return false;
+    for (const v of videos) {
+      if (!v.isConnected || v.paused || v.ended) {
+        videos.delete(v);
+      } else if (v.readyState >= 2) {
+        return true;
+      }
+    }
+    return false;
+  }, []);
 
-    if (hasActiveVideoPlayback()) {
+  const syncPlayingVideosFromDom = useCallback(() => {
+    const videos = playingVideosRef.current;
+    videos.clear();
+    for (const video of document.querySelectorAll("video")) {
+      if (!video.paused && !video.ended) videos.add(video);
+    }
+  }, []);
+
+  const reschedule = useCallback((throttle = false) => {
+    if (!active || document.hidden) {
+      clearTimers();
+      return;
+    }
+
+    if (hasTrackedPlayingVideo()) {
+      clearTimers();
       if (dimmedRef.current) setDimmed(false);
       return;
     }
 
+    if (throttle && dimTimerRef.current !== undefined) {
+      const now = Date.now();
+      if (now - lastActivityRescheduleRef.current < POINTER_MOVE_THROTTLE_MS) return;
+      lastActivityRescheduleRef.current = now;
+    } else {
+      lastActivityRescheduleRef.current = Date.now();
+    }
+
+    clearTimers();
     if (dimAfterMs > 0 && !dimmedRef.current) {
       dimTimerRef.current = window.setTimeout(() => {
+        dimTimerRef.current = undefined;
         if (!document.hidden && !hasActiveVideoPlayback()) {
           setDimmed(true);
         }
       }, dimAfterMs);
     }
-  }, [active, clearTimers, dimAfterMs]);
+  }, [active, clearTimers, dimAfterMs, hasTrackedPlayingVideo]);
 
   const wakeFromDim = useCallback(() => {
     dimmedRef.current = false;
     setDimmed(false);
-    reschedule();
+    reschedule(false);
   }, [reschedule]);
 
   useEffect(() => {
     if (!active) {
       clearTimers();
-      clearRootOledState();
+      playingVideosRef.current.clear();
+      clearRootOledState(shiftTargetsRef.current);
       setDimmed(false);
       return;
     }
 
     const root = document.documentElement;
     root.dataset.oledGuard = "on";
+    const shiftSelector = edition === "tv" ? TV_SHIFT_SELECTOR : STANDARD_SHIFT_SELECTOR;
     let shiftIdx = 0;
     const applyShift = (idx: number) => {
       const [x, y] = SHIFT_PATH[idx % SHIFT_PATH.length];
-      root.style.setProperty("--oled-shift-x", `${x}px`);
-      root.style.setProperty("--oled-shift-y", `${y}px`);
+      const sx = `${x}px`;
+      const sy = `${y}px`;
+      const tracked = shiftTargetsRef.current;
+      for (const el of tracked) {
+        if (!el.isConnected) tracked.delete(el);
+      }
+      // Write shift custom properties directly onto the few HUD chrome targets
+      // instead of :root so each 60s tick avoids full-document style recalculation.
+      const nodes = document.querySelectorAll<HTMLElement>(shiftSelector);
+      for (const el of nodes) {
+        tracked.add(el);
+        el.style.setProperty("--oled-shift-x", sx);
+        el.style.setProperty("--oled-shift-y", sy);
+      }
     };
     applyShift(0);
+    syncPlayingVideosFromDom();
 
     let shiftInterval: number | undefined;
     const stopShiftInterval = () => {
@@ -133,65 +197,83 @@ export default function OledBurnInGuard({
 
     const onActivity = () => {
       if (dimmedRef.current) return;
-      reschedule();
+      reschedule(true);
     };
     const onThrottledActivity = () => {
       if (dimmedRef.current) return;
       const now = Date.now();
       if (now - lastMoveRef.current < POINTER_MOVE_THROTTLE_MS) return;
       lastMoveRef.current = now;
-      reschedule();
+      reschedule(true);
     };
-    const onMediaChange = () => {
-      reschedule();
+    const onMediaPlay = (event: Event) => {
+      if (event.target instanceof HTMLVideoElement) {
+        playingVideosRef.current.add(event.target);
+      }
+      reschedule(false);
+    };
+    const onMediaStop = (event: Event) => {
+      if (event.target instanceof HTMLVideoElement) {
+        playingVideosRef.current.delete(event.target);
+      }
+      reschedule(false);
     };
     const onVisibility = () => {
       if (document.hidden) {
         stopShiftInterval();
         clearTimers();
       } else {
+        syncPlayingVideosFromDom();
         startShiftInterval();
-        reschedule();
+        reschedule(false);
       }
     };
 
+    const usePointer = typeof PointerEvent !== "undefined";
     const unsubscribeActivity = subscribeActivity?.(onActivity);
-    window.addEventListener("pointerdown", onActivity, { passive: true, capture: true });
-    window.addEventListener("touchstart", onActivity, { passive: true, capture: true });
+    if (usePointer) {
+      window.addEventListener("pointerdown", onActivity, { passive: true, capture: true });
+    } else {
+      window.addEventListener("touchstart", onActivity, { passive: true, capture: true });
+    }
     if (!subscribeActivity) {
       window.addEventListener("keydown", onActivity, { passive: true, capture: true });
     }
     window.addEventListener("wheel", onThrottledActivity, { passive: true, capture: true });
     window.addEventListener("scroll", onThrottledActivity, { passive: true, capture: true });
     window.addEventListener("pointermove", onThrottledActivity, { passive: true });
-    document.addEventListener("play", onMediaChange, true);
-    document.addEventListener("playing", onMediaChange, true);
-    document.addEventListener("pause", onMediaChange, true);
-    document.addEventListener("ended", onMediaChange, true);
+    document.addEventListener("play", onMediaPlay, true);
+    document.addEventListener("playing", onMediaPlay, true);
+    document.addEventListener("pause", onMediaStop, true);
+    document.addEventListener("ended", onMediaStop, true);
     document.addEventListener("visibilitychange", onVisibility);
 
-    reschedule();
+    reschedule(false);
 
     return () => {
       stopShiftInterval();
       clearTimers();
+      playingVideosRef.current.clear();
       unsubscribeActivity?.();
-      window.removeEventListener("pointerdown", onActivity, true);
-      window.removeEventListener("touchstart", onActivity, true);
+      if (usePointer) {
+        window.removeEventListener("pointerdown", onActivity, true);
+      } else {
+        window.removeEventListener("touchstart", onActivity, true);
+      }
       if (!subscribeActivity) {
         window.removeEventListener("keydown", onActivity, true);
       }
       window.removeEventListener("wheel", onThrottledActivity, true);
       window.removeEventListener("scroll", onThrottledActivity, true);
       window.removeEventListener("pointermove", onThrottledActivity);
-      document.removeEventListener("play", onMediaChange, true);
-      document.removeEventListener("playing", onMediaChange, true);
-      document.removeEventListener("pause", onMediaChange, true);
-      document.removeEventListener("ended", onMediaChange, true);
+      document.removeEventListener("play", onMediaPlay, true);
+      document.removeEventListener("playing", onMediaPlay, true);
+      document.removeEventListener("pause", onMediaStop, true);
+      document.removeEventListener("ended", onMediaStop, true);
       document.removeEventListener("visibilitychange", onVisibility);
-      clearRootOledState();
+      clearRootOledState(shiftTargetsRef.current);
     };
-  }, [active, clearTimers, reschedule, subscribeActivity]);
+  }, [active, edition, clearTimers, reschedule, subscribeActivity, syncPlayingVideosFromDom]);
 
   // While dimmed, intercept the first key press (including TV remote / Escape / native Back) to wake cleanly.
   useLayoutEffect(() => {
