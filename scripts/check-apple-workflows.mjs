@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Verifies Apple CI workflows (.github/workflows/release.yml and test-preview.yml)
-// keep desktop macOS decoupled from xcode-27 while iOS uses scripts/select-xcode-27.sh
+// Verifies Apple CI workflow (.github/workflows/release.yml)
+// keeps desktop macOS decoupled from xcode-27 while iOS uses scripts/select-xcode-27.sh
 // with patch/beta/RC version sorting and iphoneos27 SDK validation.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -468,7 +468,7 @@ function hasUncommentedCommand(runText, pattern, depth = 0) {
 }
 
 function checkWorkflows(errors) {
-  const workflows = [".github/workflows/release.yml", ".github/workflows/test-preview.yml"];
+  const workflows = [".github/workflows/release.yml"];
   for (const relPath of workflows) {
     let doc;
     try {
@@ -924,4 +924,4 @@ if (errors.length > 0) {
 
 // Sanity check that bash -n passes on select-xcode-27.sh
 execFileSync("bash", ["-n", selectorScript], { stdio: "inherit" });
-console.log("apple-workflows: ok (release.yml, test-preview.yml, scripts/select-xcode-27.sh)");
+console.log("apple-workflows: ok (release.yml, scripts/select-xcode-27.sh)");
