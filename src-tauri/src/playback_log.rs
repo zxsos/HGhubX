@@ -690,7 +690,10 @@ pub fn record(event: &str, data: Value) {
     if !enabled() {
         return;
     }
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+    if let Some(handle) = tokio::runtime::Handle::try_current()
+        .ok()
+        .or_else(crate::runtime_handle)
+    {
         let spawn_drain = {
             let Ok(mut pending) = PENDING_RECORDS.lock() else {
                 return;
@@ -827,6 +830,7 @@ pub async fn playback_log_export_full(
             log.flush_writer();
             log.dir.clone().ok_or("error.logDirUninitialized")?
         };
+        crate::logging::flush();
         let (content, line_count, truncated) = export_full(&dir)?;
         let saved = write_export_file(&app_io, &dir, &filename_io, &content);
         Ok::<_, String>((content, line_count, truncated, saved))
@@ -1182,6 +1186,7 @@ fn current_line_host() -> String {
 
 /// 纯函数：组装全量脱敏 JSONL，供文件导出与系统分享使用。
 fn export_full(dir: &Path) -> Result<(String, usize, bool), String> {
+    crate::logging::flush();
     let host = current_line_host();
     let header = env_line(&host)?;
     let (mut body, playback_trunc) = read_playback_lines(dir)?;

@@ -22,37 +22,69 @@ import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
   @Volatile private var pendingUpdateInstall = false
+  private val deepLinkLock = Any()
   @Volatile private var pendingDeepLink: String? = null
+  private var deepLinkGen = 0L
+  private var deepLinkDeliveredGen = 0L
+  private var deepLinkDeliveredWebView: WebView? = null
   private var mainWebView: WebView? = null
   private var webViewTimersPaused = false
   private lateinit var browserFetchClient: BrowserFetchClient
 
   private fun captureDeepLink(intent: Intent?) {
     try {
-      val raw = intent?.dataString ?: return
+      if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+      val raw = intent.dataString?.trim() ?: return
       if (raw.startsWith("hghubx://", ignoreCase = true)) {
-        pendingDeepLink = raw
+        synchronized(deepLinkLock) {
+          ++deepLinkGen
+          pendingDeepLink = raw
+        }
         deliverDeepLink()
       }
     } catch (_: Throwable) {}
   }
 
+  private fun markDeepLinkHandled(gen: Long, link: String) {
+    synchronized(deepLinkLock) {
+      if (deepLinkGen == gen && pendingDeepLink == link) {
+        pendingDeepLink = null
+        ++deepLinkGen
+      }
+    }
+  }
+
   private fun deliverDeepLink() {
-    val link = pendingDeepLink ?: return
     val wv = mainWebView ?: return
+    val payload = synchronized(deepLinkLock) {
+      val current = pendingDeepLink ?: return@synchronized null
+      if (deepLinkDeliveredGen == deepLinkGen && deepLinkDeliveredWebView === wv) return@synchronized null
+      deepLinkDeliveredGen = deepLinkGen
+      deepLinkDeliveredWebView = wv
+      current to deepLinkGen
+    } ?: return
+    val (link, gen) = payload
     try {
       val quoted = JSONObject.quote(link)
-      val js = "(function(){window.__HG_DEEP_LINK__=" + quoted +
-        ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + quoted + "}));})();"
-      wv.post { try { wv.evaluateJavascript(js, null) } catch (_: Throwable) {} }
+      val js = "(function(){if(window.__HG_DEEP_LINK_HANDLED__===" + quoted + ")return true;" +
+        "window.__HG_DEEP_LINK__=" + quoted +
+        ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + quoted + "}));" +
+        "return window.__HG_DEEP_LINK_HANDLED__===" + quoted + ";})();"
+      val evaluate = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
+        val stillCurrent = synchronized(deepLinkLock) { deepLinkGen == gen && pendingDeepLink == link }
+        if (!stillCurrent) return@Runnable
+        try {
+          wv.evaluateJavascript(js) { handled ->
+            if (handled == "true") {
+              markDeepLinkHandled(gen, link)
+            }
+          }
+        } catch (_: Throwable) {}
+      }
+      wv.post(evaluate)
       for (delay in longArrayOf(400L, 1400L)) {
-        wv.postDelayed({
-          try {
-            val cur = pendingDeepLink ?: return@postDelayed
-            val q = JSONObject.quote(cur)
-            wv.evaluateJavascript("(function(){if(window.__HG_DEEP_LINK_HANDLED__===" + q + ")return;window.__HG_DEEP_LINK__=" + q + ";window.dispatchEvent(new CustomEvent('hg:deep-link',{detail:" + q + "}));})();", null)
-          } catch (_: Throwable) {}
-        }, delay)
+        wv.postDelayed(evaluate, delay)
       }
     } catch (_: Throwable) {}
   }
@@ -145,35 +177,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private fun dirBytes(file: File?, depth: Int = 0): Long {
-    if (file == null || depth > 8) return 0L
-    val list = file.listFiles() ?: return if (file.isFile) file.length() else 0L
-    var total = 0L
-    for (child in list) {
-      if (child.isDirectory) total += dirBytes(child, depth + 1)
-      else if (child.isFile) total += child.length()
-    }
-    return total
-  }
-
   inner class TvCacheBridge(private val webView: WebView) {
     @JavascriptInterface
     fun clearWebCache(): Long {
       return try {
-        val root = cacheDir
-        val before = dirBytes(root)
-        val latch = CountDownLatch(1)
         webView.post {
           try {
             webView.clearCache(true)
-          } finally {
-            latch.countDown()
-          }
+          } catch (_: Throwable) {}
         }
-        latch.await(3, TimeUnit.SECONDS)
-        try { Thread.sleep(180) } catch (_: InterruptedException) {}
-        val after = dirBytes(root)
-        (before - after).coerceAtLeast(0L)
+        0L
       } catch (_: Throwable) {
         -1L
       }
@@ -209,10 +222,26 @@ class MainActivity : TauriActivity() {
       if (isFinishing || isDestroyed) return "[]"
       return LanNetworkBridge.getLanInterfacesJson(this@MainActivity)
     }
+
+    @JavascriptInterface
+    fun takeDeepLink(): String? {
+      if (isFinishing || isDestroyed) return null
+      return synchronized(deepLinkLock) {
+        val link = pendingDeepLink ?: return@synchronized null
+        pendingDeepLink = null
+        ++deepLinkGen
+        link
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try {
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+      } catch (_: Throwable) {}
+    }
     mainWebView = webView
     webViewTimersPaused = false
     try { webView.resumeTimers() } catch (_: Throwable) {}
@@ -272,6 +301,11 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    synchronized(deepLinkLock) {
+      ++deepLinkGen
+      pendingDeepLink = null
+      deepLinkDeliveredWebView = null
+    }
     webViewTimersPaused = false
     if (::browserFetchClient.isInitialized) {
       browserFetchClient.destroy()

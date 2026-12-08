@@ -14,6 +14,7 @@ import { IBoltF, ICheck, IClose, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from
 import { tr } from "../i18n";
 import { useAndroidMd3Enabled } from "../lib/dynamicColor";
 import {
+  getActiveCoverAspect,
   getActiveCoverAspectEpoch,
   getCachedCoverRatio,
   recordCoverDimensions,
@@ -238,12 +239,11 @@ export function Img({ src, fallbacks, alt = "", className = "", eager = false, f
 function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingIndicator, adaptive, coverRole, shimmer, onError }: {
   urls: string[]; alt: string; className: string; eager: boolean; fetchPriority?: "high" | "low" | "auto"; raw: boolean; loadingIndicator: boolean; adaptive: boolean; coverRole: CoverRole; shimmer: boolean; onError?: () => void;
 }) {
-  const frameAspect = useCoverAspect();
+  const frameAspect = useCoverAspect(adaptive);
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState(false);
   const [index, setIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const [ratioByUrl, setRatioByUrl] = useState<Record<string, number>>({});
   const sourceEpochRef = useRef(getActiveCoverAspectEpoch());
   const imgRef = useRef<HTMLImageElement>(null);
   const shimmerRef = useRef<HTMLDivElement>(null);
@@ -253,8 +253,16 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
   /* 封面走本地解密代理，网络抖动会偶发失败：主地址失败时依次切换备选地址，无更多备选后按上限重试再落到占位。
      代理入口只读 `u`，多余查询参数会被忽略，用它做重试的缓存戳。 */
   const retryUrl = !url || raw || attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}r=${attempt}`;
-  const coverRatio = !err && Boolean(url) ? (ratioByUrl[url] ?? getCachedCoverRatio(url)) : undefined;
+  const ratioRef = useRef<{ url: string; ratio: number | undefined }>({
+    url,
+    ratio: adaptive && url ? getCachedCoverRatio(url) : undefined,
+  });
+  if (ratioRef.current.url !== url) {
+    ratioRef.current = { url, ratio: adaptive && url ? getCachedCoverRatio(url) : undefined };
+  }
+  const coverRatio = adaptive && !err && Boolean(url) ? (ratioRef.current.ratio ?? getCachedCoverRatio(url)) : undefined;
   const useContain = adaptive && coverRatio !== undefined && shouldContainCoverForAspect(coverRatio, frameAspect);
+  const [, setContainState] = useState(useContain);
   const wantShimmer = shimmer && Boolean(url) && !ok && !err;
   const syncLoaded = (img: HTMLImageElement) => {
     if (adaptive && url && img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -264,7 +272,9 @@ function ImageLoad({ urls, alt, className, eager, fetchPriority, raw, loadingInd
         sourceEpoch: sourceEpochRef.current,
       });
       const ratio = img.naturalWidth / img.naturalHeight;
-      setRatioByUrl((prev) => (prev[url] === ratio ? prev : { ...prev, [url]: ratio }));
+      ratioRef.current = { url, ratio };
+      const nextContain = shouldContainCoverForAspect(ratio, getActiveCoverAspect());
+      setContainState((prev) => (prev === nextContain ? prev : nextContain));
     }
     setOk(true);
     setErr(false);

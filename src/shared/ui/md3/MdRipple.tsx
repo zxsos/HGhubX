@@ -213,27 +213,55 @@ function onTriggerPointerLeave(event: PointerEvent): void {
   finishActivePress(true);
 }
 
+const NO_RIPPLE_CLASSES = [
+  "ios-switch",
+  "ios-overlay-backdrop",
+  "ios-mobile-nav-item",
+  "win-caption-tool",
+  "ios-poster",
+] as const;
+
+function isImplicitButtonRippleTarget(el: HTMLElement): boolean {
+  if (el.getAttribute("data-ui") !== "button") return false;
+  if (el.getAttribute("role") === "switch") return false;
+  for (let i = 0; i < NO_RIPPLE_CLASSES.length; i += 1) {
+    if (el.classList.contains(NO_RIPPLE_CLASSES[i])) return false;
+  }
+  return true;
+}
+
 function resolveRippleTarget(target: EventTarget | null): {
   surface: HTMLElement;
   trigger: HTMLElement;
   centered: boolean;
 } | null {
-  const element = target instanceof Element
+  let current: Element | null = target instanceof Element
     ? target
     : target instanceof Node
       ? target.parentElement
       : null;
-  if (!element) return null;
-  const trigger = element.closest<HTMLElement>("[data-md3-ripple], [data-md3-ripple-for]");
-  if (!trigger) return null;
-  if (trigger.hasAttribute("data-md3-ripple")) {
-    return { surface: trigger, trigger, centered: false };
+  while (current) {
+    if (current instanceof HTMLElement) {
+      if (current.hasAttribute("data-md3-ripple-for")) {
+        const forClass = current.getAttribute("data-md3-ripple-for");
+        if (forClass) {
+          const surface = current.querySelector<HTMLElement>(`.${forClass}`);
+          if (surface) return { surface, trigger: current, centered: true };
+        }
+        return null;
+      }
+      if (current.hasAttribute("data-md3-ripple")) {
+        const val = current.getAttribute("data-md3-ripple");
+        if (val === "0" || val === "false") return null;
+        return { surface: current, trigger: current, centered: false };
+      }
+      if (isImplicitButtonRippleTarget(current)) {
+        return { surface: current, trigger: current, centered: false };
+      }
+    }
+    current = current.parentElement;
   }
-  const forClass = trigger.getAttribute("data-md3-ripple-for");
-  if (!forClass) return null;
-  const surface = trigger.querySelector<HTMLElement>(`.${forClass}`);
-  if (!surface) return null;
-  return { surface, trigger, centered: true };
+  return null;
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {

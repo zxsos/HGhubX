@@ -1,6 +1,6 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
@@ -39,6 +39,9 @@ const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
 const SNAPSHOT_COALESCE_MS = 1000;
 const HYDRATE_UI_BATCH_SIZE = 24;
 const HYDRATE_UI_FLUSH_MS = 250;
+const TAIL_HYDRATE_UI_BATCH_SIZE = 48;
+const TAIL_HYDRATE_UI_FLUSH_MS = 1000;
+const TAIL_HYDRATE_IDLE_DELAY_MS = 180;
 const FILTER_MENU_GAP = 8;
 const FILTER_MENU_MARGIN = 12;
 const PULL_REFRESHING_HEIGHT = 40;
@@ -46,6 +49,8 @@ const PULL_TRIGGER_HEIGHT = 50;
 const PULL_MAX_HEIGHT = 88;
 const PULL_DAMPING_DISTANCE = 100;
 const PULL_SETTLE_MS = 220;
+
+const getMediaItemKey = (item: { id: number }) => item.id;
 
 type FilterMenuPlacement = {
   top: number;
@@ -93,6 +98,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     ready: false,
   });
   const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
   const filterWrapRef = useRef<HTMLDivElement>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
   const filterButtonRef = useRef<HTMLButtonElement>(null);
@@ -172,7 +178,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     videoIds: [...favsRef.current, ...historyRef.current.map(row => row.id)],
     postIds: postFavsRef.current,
   });
-  const flushCoalescedSnapshot = useCallback((flushDisk = true) => {
+  const flushCoalescedSnapshot = useCallback((flushDisk = true, deferWrite = false) => {
     if (snapshotWriteTimerRef.current !== undefined) {
       window.clearTimeout(snapshotWriteTimerRef.current);
       snapshotWriteTimerRef.current = undefined;
@@ -189,6 +195,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             ...(Object.keys(pending.posts).length > 0 ? { posts: pending.posts } : {}),
           },
           keepSnapshot(),
+          deferWrite ? { defer: true } : undefined,
         );
       }
     }
@@ -197,7 +204,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountGeneration]);
-  const queueSnapshotPatch = useCallback((patch: { videos?: Record<number, Detail>; posts?: Record<number, Post> }) => {
+  const queueSnapshotPatch = useCallback((patch: { videos?: Record<number, Detail>; posts?: Record<number, Post> }, deferWrite = false) => {
     if (!sourceReadyRef.current || !snapshotScopeRef.current.sourceId) return;
     if (accountGeneration() !== mountGenerationRef.current) return;
     const pending = pendingSnapshotRef.current;
@@ -219,8 +226,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     if (snapshotWriteTimerRef.current === undefined) {
       snapshotWriteTimerRef.current = window.setTimeout(() => {
         snapshotWriteTimerRef.current = undefined;
-        flushCoalescedSnapshot(false);
-      }, SNAPSHOT_COALESCE_MS);
+        flushCoalescedSnapshot(false, deferWrite);
+      }, deferWrite ? SNAPSHOT_COALESCE_MS * 2 : SNAPSHOT_COALESCE_MS);
     }
   }, [accountGeneration, flushCoalescedSnapshot]);
   useEffect(() => {
@@ -277,6 +284,9 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const [failedIds, setFailedIds] = useState<number[]>([]);
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [tailHydrating, setTailHydrating] = useState(false);
+  const urgentHydrateRef = useRef(false);
+  const wakeTailRef = useRef<(() => void) | null>(null);
   const [pullStage, setPullStage] = useState<"idle" | "pulling" | "ready">("idle");
   const pullDistanceRef = useRef(0);
   const [pullRefreshing, setPullRefreshing] = useState(false);
@@ -967,8 +977,6 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     }
     return map;
   }, [history]);
-  const favoriteUnwatchedCount = (id: number, detail: Detail) =>
-    unwatchedEpisodeCount(detail, historyById.get(id));
   const favoriteWatchStateOf = (id: number, detail: Detail) =>
     favoriteWatchState(detail, historyById.get(id));
   const filteredFavIds = useMemo(
@@ -1013,7 +1021,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     () => (tab === "history" ? history.map((h) => h.id) : showingPosts ? postFavs : filteredFavIds),
     [tab, history, showingPosts, postFavs, filteredFavIds],
   );
-  const baseVisibleIds = baseIds.slice(0, limits[limitKey]);
+  const baseVisibleIds = useMemo(() => baseIds.slice(0, limits[limitKey]), [baseIds, limits, limitKey]);
   const deferredLocalQuery = useDeferredValue(localQuery);
   const normalizedLocalQuery = deferredLocalQuery.trim().toLowerCase();
   const localQueryTokens = useMemo(
@@ -1045,32 +1053,38 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const failedSet = useMemo(() => new Set(failedIds), [failedIds]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const hasMore = !hasLocalQuery && visibleIds.length < ids.length;
-  const videoCards = !showingPosts ? visibleIds.map(id => viewVideoCache[id]).filter((card): card is Detail => !!card) : [];
-  const postCards = showingPosts ? visibleIds.map(id => viewPostCache[id]).filter((card): card is Post => !!card) : [];
+  const videoCards = useMemo(
+    () => (!showingPosts ? visibleIds.map(id => viewVideoCache[id]).filter((card): card is Detail => !!card) : []),
+    [showingPosts, visibleIds, viewVideoCache],
+  );
+  const postCards = useMemo(
+    () => (showingPosts ? visibleIds.map(id => viewPostCache[id]).filter((card): card is Post => !!card) : []),
+    [showingPosts, visibleIds, viewPostCache],
+  );
   const cardsCount = showingPosts ? postCards.length : videoCards.length;
   const failed = useMemo(() => failedIds.filter(id => visibleSet.has(id)), [failedIds, visibleSet]);
-  // Filter pills show live category counts, so every favorite detail is needed
-  // even before the user selects a filter. Local text filtering never triggers
-  // additional network hydration beyond baseVisibleIds/favs.
+  // Hydrate visible cards + continueWatching first; pace remaining full-library
+  // favorites in background batches unless a filter/menu requires immediate counts.
   const filterNeedsAllDetails = refreshFavorites;
+  const filterUrgent = favFilter !== "all" || favSeriesFilter !== "all" || filterMenuOpen;
+  urgentHydrateRef.current = filterUrgent;
   const hydrateIds = filterNeedsAllDetails ? favs : baseVisibleIds;
   const hydrateKey = hydrateIds.join(",");
-  const filteringHydrating = filterNeedsAllDetails && loading
+  const filteringHydrating = filterNeedsAllDetails
+    && (loading || (tailHydrating && filterUrgent))
     && favs.some(id => !viewVideoCache[id] && !failedSet.has(id));
   const filterFailedIds = useMemo(
     () => (filterNeedsAllDetails ? failedIds.filter(id => favSet.has(id)) : []),
     [filterNeedsAllDetails, failedIds, favSet],
   );
   const filterEmpty = filterNeedsAllDetails && (favFilter !== "all" || favSeriesFilter !== "all")
-    && favs.length > 0 && !loading && !filterFailedIds.length && filteredFavIds.length === 0;
+    && favs.length > 0 && !loading && !tailHydrating && !filterFailedIds.length && filteredFavIds.length === 0;
   const favoriteStateUnknown = tab === "fav" && !!user && accountFeatures.favorites && !accountSync.favoritesKnown && favs.length === 0 && postFavs.length === 0;
   const favoritesStillUnknown = tab === "fav" && !!user && accountFeatures.favorites && !accountSync.favoritesKnown;
   const favoriteSyncFailed = favoriteStateUnknown && !accountSync.busy;
   const syncingFavorites = favoriteStateUnknown && !favoriteSyncFailed;
   const localFilterEmpty = hasLocalQuery && baseIds.length > 0 && ids.length === 0;
   const hasActiveFavItems = showingPosts ? postFavs.length > 0 : favs.length > 0;
-  /** 观看记录里这条的进度（我的收藏与观看历史共享） */
-  const progressOf = (id: number) => historyById.get(id);
   /* 最近一条未看完的观看记录：先读本地快照/内存缓存秒显，再对未覆盖在当前列表里的单条记录后台重验封面与标题。 */
   const continueWatching = useMemo(() => {
     if (!history.length) return null;
@@ -1151,8 +1165,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   }, [active, sourceReady, continueWatchingId, showingPosts, hydrateKey, reload]);
 
   useEffect(() => {
-    if (!favs.length || loading || pullRefreshing) return;
+    wakeTailRef.current?.();
+  }, [limits, limitKey, filterUrgent]);
+
+  useEffect(() => {
+    if (!favs.length || loading || tailHydrating || pullRefreshing) return;
     const toSeed: Record<number, number> = {};
+    let seedCount = 0;
     for (const id of favs) {
       if (favEpCounts[id] !== undefined) continue;
       const detail = videoCache[id];
@@ -1161,15 +1180,41 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       if (latest <= 0) continue;
       const unwatched = unwatchedNewEpisodes(detail, historyById.get(id), undefined);
       toSeed[id] = Math.max(1, latest - unwatched);
+      seedCount += 1;
     }
-    if (Object.keys(toSeed).length > 0) seedFavoriteEpisodes(toSeed);
-  }, [favs, videoCache, historyById, favEpCounts, seedFavoriteEpisodes, loading, pullRefreshing]);
+    if (seedCount > 0) seedFavoriteEpisodes(toSeed);
+  }, [favs, videoCache, historyById, favEpCounts, seedFavoriteEpisodes, loading, tailHydrating, pullRefreshing]);
 
   useEffect(() => {
     // Keep validated favorite ids across tab switches; returning to Profile must
     // not revalidate every favorite. Pull-to-refresh clears this set explicitly.
     if (!active || !sourceReady) return;
     let alive = true;
+    let cancelIdleWait: (() => void) | null = null;
+    const waitIdleStep = () => new Promise<void>((resolve) => {
+      if (!alive) { resolve(); return; }
+      let done = false;
+      let timerId: number | undefined;
+      let idleId: number | undefined;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timerId !== undefined) window.clearTimeout(timerId);
+        if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
+          window.cancelIdleCallback(idleId);
+        }
+        if (wakeTailRef.current === finish) wakeTailRef.current = null;
+        if (cancelIdleWait === finish) cancelIdleWait = null;
+        resolve();
+      };
+      wakeTailRef.current = finish;
+      cancelIdleWait = finish;
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(finish, { timeout: TAIL_HYDRATE_IDLE_DELAY_MS });
+      } else {
+        timerId = window.setTimeout(finish, TAIL_HYDRATE_IDLE_DELAY_MS);
+      }
+    });
     const targetIds = filterNeedsAllDetails ? favs : baseVisibleIds;
     const missing = showingPosts
       ? targetIds.filter(id => !postCacheRef.current[id])
@@ -1177,10 +1222,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const generation = accountGeneration();
     const netRev = networkRevision.current;
     const canCommit = () => mounted.current && accountGeneration() === generation && networkRevision.current === netRev;
-    const visibleSlice = new Set(targetIds.slice(0, limitsRef.current[limitKey]));
+    const initialLimit = limitsRef.current[limitKey];
+    const visibleSlice = new Set(targetIds.slice(0, initialLimit));
+    const continueId = continueWatchingIdRef.current;
     setFailedIds([]);
-    if (!missing.length) { setLoading(false); return; }
+    if (!missing.length) {
+      setLoading(false);
+      setTailHydrating(false);
+      return;
+    }
     setLoading(true);
+    setTailHydrating(false);
     if (showingPosts) {
       void (async () => {
         const failedList: number[] = [];
@@ -1243,21 +1295,38 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           if (urgent) apply();
           else startTransition(apply);
         };
-        // Keep existing cards visible while revalidating. Coalesce offscreen/revalidation
-        // batches into low-priority transitions and debounced snapshot writes to avoid stutter.
-        for (let offset = 0; offset < missing.length; offset += 6) {
-          const batch = missing.slice(offset, offset + 6);
+        // Prioritize currently visible cards (+ continueWatching) immediately; pace any offscreen
+        // full-library tail gently when no filter is active to avoid main-thread storms.
+        const priorityMissing: number[] = [];
+        const tailMissing: number[] = [];
+        const targetIndexById = new Map<number, number>();
+        for (let i = 0; i < targetIds.length; i += 1) {
+          targetIndexById.set(targetIds[i], i);
+        }
+        for (const id of missing) {
+          if (visibleSlice.has(id) || (continueId !== null && id === continueId)) {
+            priorityMissing.push(id);
+          } else {
+            tailMissing.push(id);
+          }
+        }
+        const runVideoBatch = async (batch: number[], isBackgroundTail: boolean) => {
           const results = await Promise.allSettled(batch.map(id => fetchVideoDetail(id)));
           if (!alive) {
             if (canCommit()) flushUiVideos(false);
-            return;
+            return false;
           }
           const loaded: Record<number, Detail> = {};
           let hasUncachedVisible = false;
+          const currentLimit = limitsRef.current[limitKey];
           results.forEach((result, index) => {
             const id = batch[index];
             if (result.status === "fulfilled" && result.value) {
-              if (!viewVideoCacheRef.current[id] && visibleSlice.has(id)) hasUncachedVisible = true;
+              const idx = targetIndexById.get(id);
+              const inCurrentWindow = idx !== undefined && idx < currentLimit;
+              if (!viewVideoCacheRef.current[id] && (visibleSlice.has(id) || inCurrentWindow)) {
+                hasUncachedVisible = true;
+              }
               loaded[id] = result.value;
               bufferedVideos[id] = result.value;
               bufferedCount += 1;
@@ -1266,19 +1335,62 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             } else if (!viewVideoCacheRef.current[id]) failedList.push(id);
           });
           if (Object.keys(loaded).length > 0) {
-            queueSnapshotPatch({ videos: loaded });
+            const urgentNow = !isBackgroundTail || urgentHydrateRef.current;
+            queueSnapshotPatch({ videos: loaded }, !urgentNow);
             const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            const batchCap = urgentNow ? HYDRATE_UI_BATCH_SIZE : TAIL_HYDRATE_UI_BATCH_SIZE;
+            const flushInterval = urgentNow ? HYDRATE_UI_FLUSH_MS : TAIL_HYDRATE_UI_FLUSH_MS;
             if (hasUncachedVisible) flushUiVideos(true);
-            else if (bufferedCount >= HYDRATE_UI_BATCH_SIZE || now - lastUiFlushAt >= HYDRATE_UI_FLUSH_MS) flushUiVideos(false);
+            else if (bufferedCount >= batchCap || now - lastUiFlushAt >= flushInterval) flushUiVideos(false);
           }
+          return true;
+        };
+        for (let offset = 0; offset < priorityMissing.length; offset += 6) {
+          const ok = await runVideoBatch(priorityMissing.slice(offset, offset + 6), false);
+          if (!ok) return;
+        }
+        if (tailMissing.length === 0) {
+          flushUiVideos(true);
+          flushCoalescedSnapshot(true);
+          setFailedIds(failedList);
+          setLoading(false);
+          setTailHydrating(false);
+          return;
+        }
+        flushUiVideos(true);
+        if (!urgentHydrateRef.current) {
+          flushCoalescedSnapshot(false, true);
+          setLoading(false);
+          setTailHydrating(true);
+        }
+        for (let offset = 0; offset < tailMissing.length; offset += 6) {
+          const batch = tailMissing.slice(offset, offset + 6);
+          const currentLimit = limitsRef.current[limitKey];
+          const batchVisibleNow = batch.some(id => {
+            const idx = targetIndexById.get(id);
+            return idx !== undefined && idx < currentLimit;
+          });
+          if (!urgentHydrateRef.current && !batchVisibleNow) {
+            await waitIdleStep();
+            if (!alive) {
+              if (canCommit()) flushUiVideos(false);
+              return;
+            }
+          }
+          const ok = await runVideoBatch(batch, true);
+          if (!ok) return;
         }
         flushUiVideos(true);
         flushCoalescedSnapshot(true);
         setFailedIds(failedList);
         setLoading(false);
+        setTailHydrating(false);
       })();
     }
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      cancelIdleWait?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, sourceReady, hydrateKey, tab, showingPosts, refreshFavorites, filterNeedsAllDetails, reload]);
 
@@ -1380,6 +1492,40 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       startTime: resume.startTime,
     });
   }, [toggleSelection]);
+  const renderPostCard = useCallback((p: Post) => {
+    const reason = blockReason(p.tags);
+    return <MediaCard itemId={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post"
+      subtitle={p.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(p.hot))}
+      selectionMode={selectionMode} selected={selectedSet.has(p.id)} onLongPressId={beginSelection}
+      onOpenId={handleOpenPostCard} />;
+  }, [blockReason, selectionMode, selectedSet, beginSelection, handleOpenPostCard]);
+
+  const renderVideoCard = useCallback((c: Detail) => {
+    const progress = historyById.get(c.id);
+    const reason = blockReason(c.tags);
+    const latestCount = detailEpisodeCount(c);
+    const unwatchedLeft = tab === "fav" ? unwatchedEpisodeCount(c, progress) : 0;
+    const tagLine = c.tags?.slice(0, 2).join(" · ");
+    const episodeTotal = latestCount || c.episode_count;
+    const cardBadge = tab === "fav" && favFilter === "watching"
+      ? tr("account.unwatchedEps", unwatchedLeft)
+      : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
+    return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
+      badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
+      subtitle={tagLine}
+      progress={formatWatchProgress(progress, latestCount, c.is_finished)}
+      selectionMode={selectionMode} selected={selectedSet.has(c.id)} onLongPressId={beginSelection}
+      onOpenId={handleOpenVideoCard} />;
+  }, [historyById, blockReason, tab, favFilter, selectionMode, selectedSet, beginSelection, handleOpenVideoCard]);
+
+  const handleProfileScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const next = e.currentTarget.scrollTop > 4;
+    if (scrolledRef.current !== next) {
+      scrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
+
   const exitSelectionMode = () => {
     setManaging(false);
     setSelectedIds([]);
@@ -1696,7 +1842,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       </div>
 
       <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }}
-        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
+        onScroll={handleProfileScroll}
         className={`ios-page-body flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
         <div className="relative min-h-full flex flex-col">
         {isMobile && (
@@ -2054,39 +2200,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             <VirtualMediaGrid
               items={postCards}
               wide={wide}
-              scopeKey={`profile-posts:${tab}:${localQuery}`}
-              getKey={(p) => p.id}
-              renderItem={(p) => {
-                const reason = blockReason(p.tags);
-                return <MediaCard itemId={p.id} blockedReason={reason} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post"
-                  subtitle={p.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(p.hot))}
-                  selectionMode={selectionMode} selected={selectedSet.has(p.id)} onLongPressId={beginSelection}
-                  onOpenId={handleOpenPostCard} />;
-              }}
+              scopeKey={`profile-posts:${tab}:${deferredLocalQuery}`}
+              getKey={getMediaItemKey}
+              renderItem={renderPostCard}
             />
           ) : !showingPosts && videoCards.length ? (
             <VirtualMediaGrid
               items={videoCards}
               wide={wide}
-              scopeKey={`profile-videos:${tab}:${favFilter}:${favSeriesFilter}:${localQuery}`}
-              getKey={(c) => c.id}
-              renderItem={(c) => {
-                const progress = progressOf(c.id);
-                const reason = blockReason(c.tags);
-                const latestCount = detailEpisodeCount(c);
-                const unwatchedLeft = tab === "fav" ? favoriteUnwatchedCount(c.id, c) : 0;
-                const tagLine = c.tags?.slice(0, 2).join(" · ");
-                const episodeTotal = latestCount || c.episode_count;
-                const cardBadge = tab === "fav" && favFilter === "watching"
-                  ? tr("account.unwatchedEps", unwatchedLeft)
-                  : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
-                return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
-                  badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
-                  subtitle={tagLine}
-                  progress={formatWatchProgress(progress, latestCount, c.is_finished)}
-                  selectionMode={selectionMode} selected={selectedSet.has(c.id)} onLongPressId={beginSelection}
-                  onOpenId={handleOpenVideoCard} />;
-              }}
+              scopeKey={`profile-videos:${tab}:${favFilter}:${favSeriesFilter}:${deferredLocalQuery}`}
+              getKey={getMediaItemKey}
+              renderItem={renderVideoCard}
             />
           ) : localFilterEmpty ? (
             <Empty

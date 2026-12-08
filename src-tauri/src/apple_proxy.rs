@@ -6,15 +6,45 @@ pub(crate) fn routes_target(matcher: &Matcher, target: &str) -> bool {
     proxy_info(matcher, target).is_some()
 }
 
-/// Returns `Some((proxy_host, uses_local_dns_socks))` when `matcher` intercepts `target`.
-pub(crate) fn proxy_info(matcher: &Matcher, target: &str) -> Option<(Option<String>, bool)> {
-    let uri = target.parse::<tauri::http::Uri>().ok()?;
-    let intercept = matcher.intercept(&uri)?;
+fn intercept_info(
+    intercept: hyper_util::client::proxy::matcher::Intercept,
+) -> (Option<String>, bool) {
     let proxy_uri = intercept.uri();
     let local_dns_socks = proxy_uri
         .scheme_str()
         .is_some_and(|s| s.eq_ignore_ascii_case("socks4") || s.eq_ignore_ascii_case("socks5"));
-    Some((proxy_uri.host().map(str::to_owned), local_dns_socks))
+    (proxy_uri.host().map(str::to_owned), local_dns_socks)
+}
+
+/// Returns `Some((proxy_host, uses_local_dns_socks))` when `matcher` intercepts `target`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn proxy_info(matcher: &Matcher, target: &str) -> Option<(Option<String>, bool)> {
+    let uri = target.parse::<tauri::http::Uri>().ok()?;
+    Some(intercept_info(matcher.intercept(&uri)?))
+}
+
+/// Fast path for an already-parsed `url::Url`: `Matcher::intercept` only inspects scheme & host,
+/// so build a minimal `Uri` without re-parsing long CDN paths or query strings.
+pub(crate) fn proxy_info_url(matcher: &Matcher, target: &url::Url) -> Option<(Option<String>, bool)> {
+    let scheme = match target.scheme() {
+        "http" => tauri::http::uri::Scheme::HTTP,
+        "https" => tauri::http::uri::Scheme::HTTPS,
+        _ => return None,
+    };
+    let host = target.host_str()?;
+    let uri = host
+        .parse::<tauri::http::uri::Authority>()
+        .ok()
+        .and_then(|authority| {
+            tauri::http::Uri::builder()
+                .scheme(scheme)
+                .authority(authority)
+                .path_and_query("/")
+                .build()
+                .ok()
+        })
+        .or_else(|| target.as_str().parse::<tauri::http::Uri>().ok())?;
+    Some(intercept_info(matcher.intercept(&uri)?))
 }
 
 #[cfg(test)]

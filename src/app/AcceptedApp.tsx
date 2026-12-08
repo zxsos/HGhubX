@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import App from "./App";
-import { isMobile, platform } from "../shared/api/api";
+import { isMobile, platform, type SourceStateSnapshot } from "../shared/api/api";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
@@ -104,27 +104,135 @@ function LazyOledBurnInGuard() {
   );
 }
 
-function SourceGate() {
+function NativeVerifyTitleSync() {
   const locale = useLocale();
   useEffect(() => {
     syncNativeVerifyTitle(tr("source.browserVerifyTitle"));
   }, [locale]);
-  const { sourceState, activeSource, refreshSourceState } = useSourceState();
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  return null;
+}
+
+function PreSourceShell({
+  sourceState,
+  readyForApp,
+  settingsOpen,
+  setSettingsOpen,
+  refreshSourceState,
+  hasPendingImport,
+}: {
+  sourceState: SourceStateSnapshot;
+  readyForApp: boolean;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
+  refreshSourceState: () => void;
+  hasPendingImport: boolean;
+}) {
   const [wide, setWide] = useState(() => window.innerWidth >= 600);
   const updateDialogOpen = useAppUpdateDialog() !== null;
-  const [pendingDeepLink, clearPendingDeepLink] = usePendingDeepLink();
-  const [pendingSourceFile, clearPendingSourceFile] = usePendingSourceFile();
-
-  useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
-
-  useEffect(() => installAndroidBrowserFetchBridge(), []);
+  const hasBackConsumer = useHasBackConsumer();
+  const settingsLayerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth >= 600);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  const closePreSourceSettings = useCallback(() => {
+    setSettingsOpen(false);
+    refreshSourceState();
+  }, [setSettingsOpen, refreshSourceState]);
+
+  useEdgeSwipeBack(settingsLayerRef, isMobile && settingsOpen, closePreSourceSettings);
+
+  const preSourceBackRef = useRef<() => void>(() => {});
+  preSourceBackRef.current = () => {
+    if (runBack()) return;
+    if (settingsOpen) {
+      closePreSourceSettings();
+      return;
+    }
+    if (platform === "android") {
+      exitApp().catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
+        if (e.key === "Escape") t.blur();
+        return;
+      }
+      if (e.key === "Escape") preSourceBackRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    const unsubNative = subscribeNativeBack(platform, () => preSourceBackRef.current());
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      unsubNative();
+    };
+  }, []);
+
+  useEffect(() => {
+    syncOhosBackIntercept(platform, hasBackConsumer || settingsOpen);
+  }, [hasBackConsumer, settingsOpen]);
+
+  return (
+    <div className={`fixed inset-0 ${isMobile ? "bg-bg" : "flex flex-col bg-canvas win-root"} plat-${platform}`} style={preSourceShellStyle()}>
+      {!isMobile && (
+        <Suspense fallback={<div className="win-titlebar shrink-0 w-full" aria-hidden />}>
+          <DesktopWindowBar />
+        </Suspense>
+      )}
+      <div className={isMobile ? "absolute inset-0" : "relative flex-1 min-h-0 overflow-hidden bg-bg"}>
+        {!readyForApp && (
+          <div
+            className={`absolute inset-0 ${settingsOpen ? "ios-layer-hidden" : ""}`}
+            aria-hidden={settingsOpen || undefined}
+            inert={settingsOpen || undefined}
+          >
+            <Suspense fallback={null}>
+              <SourceOnboarding
+                state={sourceState}
+                onChanged={refreshSourceState}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
+            </Suspense>
+          </div>
+        )}
+        {settingsOpen && (
+          <div ref={settingsLayerRef} className="absolute inset-0 bg-bg z-10">
+            <Suspense fallback={null}>
+              <Settings wide={wide} onBack={closePreSourceSettings} />
+            </Suspense>
+          </div>
+        )}
+        {!(settingsOpen || updateDialogOpen || hasPendingImport) && (
+          <Suspense fallback={null}>
+            <QuickLanguageBar surface="launch" />
+          </Suspense>
+        )}
+        <ToastHost />
+      </div>
+      {!isMobile && (platform === "windows" || platform === "linux") && (
+        <Suspense fallback={null}>
+          <ResizeHandles />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+
+function SourceGate() {
+  const { sourceState, activeSource, refreshSourceState } = useSourceState();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pendingDeepLink, clearPendingDeepLink] = usePendingDeepLink();
+  const [pendingSourceFile, clearPendingSourceFile] = usePendingSourceFile();
+
+  useEffect(() => watchUpdateChecks(checkAppUpdateInBackground), []);
+
+  useEffect(() => installAndroidBrowserFetchBridge(), []);
 
   const readyForApp =
     sourceState === "unsupported" ||
@@ -141,95 +249,19 @@ function SourceGate() {
     }
   }, [autoLineSupported]);
 
-  const hasBackConsumer = useHasBackConsumer();
-  const settingsLayerRef = useRef<HTMLDivElement>(null);
-  const closePreSourceSettings = useCallback(() => {
-    setSettingsOpen(false);
-    refreshSourceState();
-  }, [refreshSourceState]);
-  useEdgeSwipeBack(settingsLayerRef, isMobile && showPreSource && settingsOpen, closePreSourceSettings);
-
-  const preSourceBackRef = useRef<() => void>(() => {});
-  preSourceBackRef.current = () => {
-    if (runBack()) return;
-    if (settingsOpen) {
-      closePreSourceSettings();
-      return;
-    }
-    if (platform === "android") {
-      exitApp().catch(() => {});
-    }
-  };
-
-  useEffect(() => {
-    if (sourceState === null || !showPreSource) return undefined;
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
-        if (e.key === "Escape") t.blur();
-        return;
-      }
-      if (e.key === "Escape") preSourceBackRef.current();
-    };
-    window.addEventListener("keydown", onKey);
-    const unsubNative = subscribeNativeBack(platform, () => preSourceBackRef.current());
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      unsubNative();
-    };
-  }, [sourceState, showPreSource]);
-
-  useEffect(() => {
-    if (sourceState === null || !showPreSource) return;
-    syncOhosBackIntercept(platform, hasBackConsumer || settingsOpen);
-  }, [sourceState, showPreSource, hasBackConsumer, settingsOpen]);
-
   if (sourceState === null) return null;
   return (
     <>
+      <NativeVerifyTitleSync />
       {showPreSource ? (
-        <div className={`fixed inset-0 ${isMobile ? "bg-bg" : "flex flex-col bg-canvas win-root"} plat-${platform}`} style={preSourceShellStyle()}>
-          {!isMobile && (
-            <Suspense fallback={<div className="win-titlebar shrink-0 w-full" aria-hidden />}>
-              <DesktopWindowBar />
-            </Suspense>
-          )}
-          <div className={isMobile ? "absolute inset-0" : "relative flex-1 min-h-0 overflow-hidden bg-bg"}>
-            {!readyForApp && (
-              <div
-                className={`absolute inset-0 ${settingsOpen ? "ios-layer-hidden" : ""}`}
-                aria-hidden={settingsOpen || undefined}
-                inert={settingsOpen || undefined}
-              >
-                <Suspense fallback={null}>
-                  <SourceOnboarding
-                    state={sourceState}
-                    onChanged={refreshSourceState}
-                    onOpenSettings={() => setSettingsOpen(true)}
-                  />
-                </Suspense>
-              </div>
-            )}
-            {settingsOpen && (
-              <div ref={settingsLayerRef} className="absolute inset-0 bg-bg z-10">
-                <Suspense fallback={null}>
-                  <Settings wide={wide} onBack={closePreSourceSettings} />
-                </Suspense>
-              </div>
-            )}
-            {!(settingsOpen || updateDialogOpen || Boolean(pendingDeepLink || pendingSourceFile)) && (
-              <Suspense fallback={null}>
-                <QuickLanguageBar surface="launch" />
-              </Suspense>
-            )}
-            <ToastHost />
-          </div>
-          {!isMobile && (platform === "windows" || platform === "linux") && (
-            <Suspense fallback={null}>
-              <ResizeHandles />
-            </Suspense>
-          )}
-        </div>
+        <PreSourceShell
+          sourceState={sourceState}
+          readyForApp={readyForApp}
+          settingsOpen={settingsOpen}
+          setSettingsOpen={setSettingsOpen}
+          refreshSourceState={refreshSourceState}
+          hasPendingImport={Boolean(pendingDeepLink || pendingSourceFile)}
+        />
       ) : (
         <ErrorBoundary name="app-shell" edition="standard">
           <App />

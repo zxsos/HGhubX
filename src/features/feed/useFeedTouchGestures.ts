@@ -129,6 +129,9 @@ export function useFeedTouchGestures({
     });
   }, [applyZoomTransform]);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const lastMoveArmAtRef = useRef(0);
+  const lastBarWakeAtRef = useRef(0);
+  const lastBarTraceAtRef = useRef(0);
 
   useEffect(() => {
     if (zoomRafRef.current) {
@@ -292,6 +295,7 @@ export function useFeedTouchGestures({
     const revealOnly = autoIdle && !clean && !idle;
     if (revealOnly) wake();
     else arm();
+    lastMoveArmAtRef.current = Date.now();
     const width = point.width || 1;
     const zone = getGestureZone(point.x, point.width);
     const pointerId = e.pointerId;
@@ -331,7 +335,11 @@ export function useFeedTouchGestures({
     const rotation = g?.rotation ?? p?.rotation ?? (rotated ? 90 : 0);
     const point = getHoldPoint(e.clientX, e.clientY, rect, rotation);
     if (pointersRef.current.has(e.pointerId)) {
-      arm();
+      const now = Date.now();
+      if (now - lastMoveArmAtRef.current >= 200) {
+        lastMoveArmAtRef.current = now;
+        arm();
+      }
       pointersRef.current.set(e.pointerId, { x: point.x, y: point.y });
     }
     if (p && pointersRef.current.size >= 2) {
@@ -585,14 +593,23 @@ export function useFeedTouchGestures({
     barPointerId.current = e.pointerId;
     setBarDragging(true);
     wake();
+    lastBarWakeAtRef.current = Date.now();
+    lastBarTraceAtRef.current = 0;
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
     barSeekTo(e.clientX, e.clientY);
   };
   const onBarMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!barScrub.current || (barPointerId.current !== null && e.pointerId !== barPointerId.current)) return;
     e.stopPropagation();
-    wake();
-    videoRef.current?.trace("seek.input.move", { input: "mobile_bar" });
+    const now = Date.now();
+    if (now - lastBarWakeAtRef.current >= 200) {
+      lastBarWakeAtRef.current = now;
+      wake();
+    }
+    if (now - lastBarTraceAtRef.current >= 200) {
+      lastBarTraceAtRef.current = now;
+      videoRef.current?.trace("seek.input.move", { input: "mobile_bar" });
+    }
     barSeekTo(e.clientX, e.clientY);
   };
   const onBarUp = (e: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {

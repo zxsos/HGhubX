@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
 import { N_, tr, trDynamic, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
@@ -19,6 +19,74 @@ type HomeRow = (
 
 type SpotlightItem = { content: TvContent; resumeText?: string };
 
+type SpotlightStore = {
+  get: () => string | null;
+  set: (next: string | null) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
+function createSpotlightStore(): SpotlightStore {
+  let value: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next) => {
+      if (value === next) return;
+      value = next;
+      listeners.forEach((fn) => fn());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+const HomeSpotlight = memo(function HomeSpotlight({
+  store,
+  spotlightMap,
+  defaultSpotlight,
+}: {
+  store: SpotlightStore;
+  spotlightMap: Map<string, SpotlightItem>;
+  defaultSpotlight: SpotlightItem | null;
+}) {
+  useLocale();
+  const focusedKey = useSyncExternalStore(store.subscribe, store.get);
+  const spotlight = (focusedKey ? spotlightMap.get(focusedKey) : undefined) ?? defaultSpotlight;
+  if (!spotlight) return null;
+  return (
+    <div className="tv-spotlight" aria-hidden="true">
+      {spotlight.content.cover && (
+        <div className="tv-spotlight-backdrop">
+          <TvCoverImg src={spotlight.content.cover} fallbacks={spotlight.content.coverFallbacks} loading="eager" />
+        </div>
+      )}
+      <div className="tv-spotlight-copy">
+        <div className="tv-spotlight-title">{spotlight.content.title}</div>
+        <div className="tv-spotlight-meta">
+          {!!spotlight.content.score && (
+            <span className="tv-spotlight-score">{spotlight.content.score.toFixed(1)}</span>
+          )}
+          <span className="tv-spotlight-eps">
+            {spotlight.content.kind === "post"
+              ? tr("common.posts")
+              : spotlight.content.episodeCount
+                ? tr("tv.eps", spotlight.content.episodeCount)
+                : tr("tv.viewDetails")}
+          </span>
+          {spotlight.resumeText && (
+            <span className="tv-spotlight-resume">{spotlight.resumeText}</span>
+          )}
+        </div>
+        {spotlight.content.description && (
+          <p className="tv-spotlight-desc">{spotlight.content.description}</p>
+        )}
+      </div>
+    </div>
+  );
+});
+
 function formatError(cause: unknown): string {
   const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
   const cleaned = raw.replace(/^Error:\s*/i, "").trim();
@@ -34,7 +102,9 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const [retry, setRetry] = useState(0);
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const spotlightStoreRef = useRef<SpotlightStore | null>(null);
+  if (!spotlightStoreRef.current) spotlightStoreRef.current = createSpotlightStore();
+  const spotlightStore = spotlightStoreRef.current;
   const fulfilled = useRef("");
   const spotlightTimerRef = useRef(0);
   const lastSpotlightMoveRef = useRef(0);
@@ -162,8 +232,6 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
 
   useEffect(() => () => { window.clearTimeout(spotlightTimerRef.current); }, []);
 
-  const spotlight = (focusedKey ? spotlightMap.get(focusedKey) : undefined) ?? defaultSpotlight;
-
   const handleTrackFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
     const card = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-tv-focus]");
     const key = card?.getAttribute("data-tv-focus");
@@ -174,50 +242,21 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
     window.clearTimeout(spotlightTimerRef.current);
     spotlightTimerRef.current = 0;
     if (!rapid) {
-      setFocusedKey(key);
+      spotlightStore.set(key);
       return;
     }
     spotlightTimerRef.current = window.setTimeout(() => {
       spotlightTimerRef.current = 0;
-      setFocusedKey(key);
+      spotlightStore.set(key);
     }, SPOTLIGHT_DEBOUNCE_MS);
-  }, []);
+  }, [spotlightStore]);
 
   return (
     <>
       <header className="tv-page-heading">
         <h1>{tr("nav.home")}</h1>
       </header>
-      {spotlight && (
-        <div className="tv-spotlight" aria-hidden="true">
-          {spotlight.content.cover && (
-            <div className="tv-spotlight-backdrop">
-              <TvCoverImg src={spotlight.content.cover} fallbacks={spotlight.content.coverFallbacks} loading="eager" />
-            </div>
-          )}
-          <div className="tv-spotlight-copy">
-            <div className="tv-spotlight-title">{spotlight.content.title}</div>
-            <div className="tv-spotlight-meta">
-              {!!spotlight.content.score && (
-                <span className="tv-spotlight-score">{spotlight.content.score.toFixed(1)}</span>
-              )}
-              <span className="tv-spotlight-eps">
-                {spotlight.content.kind === "post"
-                  ? tr("common.posts")
-                  : spotlight.content.episodeCount
-                    ? tr("tv.eps", spotlight.content.episodeCount)
-                    : tr("tv.viewDetails")}
-              </span>
-              {spotlight.resumeText && (
-                <span className="tv-spotlight-resume">{spotlight.resumeText}</span>
-              )}
-            </div>
-            {spotlight.content.description && (
-              <p className="tv-spotlight-desc">{spotlight.content.description}</p>
-            )}
-          </div>
-        </div>
-      )}
+      <HomeSpotlight store={spotlightStore} spotlightMap={spotlightMap} defaultSpotlight={defaultSpotlight} />
       {canHome && (busy || error || visibleRows.length === 0) && (
         <TvStatus
           busy={busy}
@@ -253,7 +292,7 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
                   />
                 );
               }
-              return <TvCard key={key} content={content} onOpen={onOpen} />;
+              return <TvCard key={key} content={content} onOpen={onOpen} preFiltered />;
             })}
           </div>
         </section>

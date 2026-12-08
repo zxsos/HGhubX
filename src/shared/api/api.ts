@@ -91,8 +91,56 @@ export const playlist = (url: string) => `${LOCAL}/hls?u=${encodeURIComponent(ur
 
 /* ── 调用封装 ───────────────────────────────────────────── */
 
+const DEBUG_LOG_BATCH_LIMIT = 16;
+const DEBUG_LOG_BATCH_BYTES = 8192;
+const DEBUG_LOG_FLUSH_MS = 200;
+const DEBUG_LOG_URGENT_RE = /^\[(?:error|reject|error-boundary|env)\]/;
+
+let debugLogQueue: string[] = [];
+let debugLogQueueChars = 0;
+let debugLogTimer: ReturnType<typeof setTimeout> | null = null;
+let debugLogLifecycleBound = false;
+
+export function flushDebugLog(): Promise<void> {
+  if (debugLogTimer !== null) {
+    clearTimeout(debugLogTimer);
+    debugLogTimer = null;
+  }
+  if (!debugLogQueue.length) return Promise.resolve();
+  const payload = debugLogQueue.join("\n");
+  debugLogQueue = [];
+  debugLogQueueChars = 0;
+  return invoke("debug_log", { msg: payload }).then(() => undefined, () => undefined);
+}
+
+function ensureDebugLogLifecycle(): void {
+  if (debugLogLifecycleBound || typeof window === "undefined") return;
+  debugLogLifecycleBound = true;
+  window.addEventListener("pagehide", () => { void flushDebugLog(); });
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) void flushDebugLog();
+    });
+  }
+}
+
 /** 写一行到应用数据目录 debug.log（用户反馈「打不开」时要的就是它） */
-export const logLine = (msg: string) => invoke("debug_log", { msg }).catch(() => {});
+export const logLine = (msg: string): Promise<void> => {
+  if (DEBUG_LOG_URGENT_RE.test(msg)) {
+    void flushDebugLog();
+    return invoke("debug_log", { msg }).then(() => undefined, () => undefined);
+  }
+  ensureDebugLogLifecycle();
+  debugLogQueue.push(msg);
+  debugLogQueueChars += msg.length + 1;
+  if (debugLogQueue.length >= DEBUG_LOG_BATCH_LIMIT || debugLogQueueChars >= DEBUG_LOG_BATCH_BYTES) {
+    return flushDebugLog();
+  }
+  if (debugLogTimer === null) {
+    debugLogTimer = setTimeout(() => { void flushDebugLog(); }, DEBUG_LOG_FLUSH_MS);
+  }
+  return Promise.resolve();
+};
 
 /** 只读命令：链路抖动时可以安全重试一次；写操作绝不重试（避免重复提交） */
 const READ_ONLY = new Set([

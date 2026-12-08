@@ -33,12 +33,16 @@ struct SegmentScope {
     hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
 }
 
-fn segment_scope() -> SegmentScope {
+fn segment_scope_with(hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>) -> SegmentScope {
     SegmentScope {
         request: crate::net::request_scope(),
         cache_generation: SEG_CACHE_GENERATION.load(Ordering::Acquire),
-        hls_unwrap: crate::source::active_hls_unwrap(),
+        hls_unwrap,
     }
+}
+
+fn segment_scope() -> SegmentScope {
+    segment_scope_with(crate::source::active_hls_unwrap())
 }
 
 fn segment_cache_key(scope: SegmentScope, url: &str) -> String {
@@ -146,21 +150,30 @@ where
     result
 }
 
-pub(crate) fn get_cached_segment(url: &str) -> Option<(String, Arc<Vec<u8>>)> { cached_segment(segment_scope(), url) }
+pub(crate) fn get_cached_segment(url: &str, hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>) -> Option<(String, Arc<Vec<u8>>)> {
+    cached_segment(segment_scope_with(hls_unwrap), url)
+}
 pub(crate) fn is_cached_segment(url: &str) -> bool {
     let key = segment_cache_key(segment_scope(), url);
     super::lock(&KEY_CACHE).contains(&key) || super::lock(&SEG_CACHE).contains(&key)
 }
 
 /// 分片 / AES Key 带内存缓存：拖动进度条时避免重复拉取同一片造成卡顿；同时触发滑窗并发预读。
-pub async fn load_segment(url: &str) -> SegmentResult {
+pub async fn load_segment(url: &str, hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>) -> SegmentResult {
     let _player_wait = crate::media_prefetch::enter_player_wait(url);
     crate::media_prefetch::on_segment_access(url);
-    load_segment_raw(url).await
+    load_segment_raw_with_unwrap(url, hls_unwrap).await
 }
 
 pub(crate) async fn load_segment_raw(url: &str) -> SegmentResult {
-    let scope = segment_scope();
+    load_segment_raw_with_unwrap(url, crate::source::active_hls_unwrap()).await
+}
+
+pub(crate) async fn load_segment_raw_with_unwrap(
+    url: &str,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+) -> SegmentResult {
+    let scope = segment_scope_with(hls_unwrap);
     if let Some((ctype, hit)) = cached_segment(scope, url) {
         return Ok((Some(ctype), hit));
     }

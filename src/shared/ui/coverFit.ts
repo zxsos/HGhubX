@@ -217,8 +217,15 @@ export function subscribeCoverAspect(listener: () => void): () => void {
   };
 }
 
-export function useCoverAspect(): CoverAspect {
-  return useSyncExternalStore(subscribeCoverAspect, getActiveCoverAspect, getActiveCoverAspect);
+const NOOP_COVER_ASPECT_SUBSCRIBE = () => () => {};
+const DEFAULT_COVER_ASPECT = (): CoverAspect => "portrait";
+
+export function useCoverAspect(enabled = true): CoverAspect {
+  return useSyncExternalStore(
+    enabled ? subscribeCoverAspect : NOOP_COVER_ASPECT_SUBSCRIBE,
+    enabled ? getActiveCoverAspect : DEFAULT_COVER_ASPECT,
+    enabled ? getActiveCoverAspect : DEFAULT_COVER_ASPECT,
+  );
 }
 
 function evaluateVotes(counts: AspectCounts, total: number): void {
