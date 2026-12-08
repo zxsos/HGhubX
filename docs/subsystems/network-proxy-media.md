@@ -55,7 +55,7 @@
   跨源媒体 Referer 回退与白名单流请求头缓存：[`src-tauri/src/media_referer.rs`](../../src-tauri/src/media_referer.rs) 的 `get_with_fallback()`、`resolve_media_headers()`、`sanitize_play_headers()`、`register_play_info_headers()`、`propagate_redirect_headers()`、`HlsHeaderPropagator`、`propagate_hls_headers()`、`initial_referer()`、`can_retry_without_referer()`、`remember_no_referer()`、`forget_no_referer()`、`clear()`；
   HLS 并发预读：[`src-tauri/src/media_prefetch.rs`](../../src-tauri/src/media_prefetch.rs) 的
   `on_playlist()`、`on_parsed_playlist()`、`activate_playlist()`、`enter_player_wait()`、`mark_oversized()`、`mark_cached()`、`on_segment_access()`、`is_tracked_segment()`、`clear()`（按 `AbortHandle` 原地 `retain` 清理并中止过期在途预读，同时通过活跃播放器等待计数保护正被 `segment::coalesce` 共享的在途任务不被误杀）。
-- 有界 Tokio 运行时与 Linux 混合显卡解码器优先级：[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 在启动 Tauri 前通过 `OnceLock` + `tauri::async_runtime::set()` 注册单实例有界 Tokio 运行时（`worker_threads = cores.clamp(2, 4)`、`max_blocking_threads(32)`、`thread_keep_alive(5s)`）；[`src-tauri/src/main.rs`](../../src-tauri/src/main.rs) 的 `linux_gpu::configure_optimus_decoder_ranks()`。
+- 有界 Tokio 运行时与 Linux 混合显卡解码器优先级：[`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) 在启动 Tauri 前通过 `OnceLock` + `tauri::async_runtime::set()` 注册单实例有界 Tokio 运行时（`worker_threads = cores.clamp(2, 4)`、`max_blocking_threads(128)`、`thread_keep_alive(5s)`，为 QuickJS 嵌套 `block_on`、无法取消的慢速 OS `getaddrinfo` 与 `sync_native_media_session` 保留阻塞池余量并在空闲 5 秒后回收线程）；[`src-tauri/src/main.rs`](../../src-tauri/src/main.rs) 的 `linux_gpu::configure_optimus_decoder_ranks()`。
 - 诊断、脱敏与错误层：[`src-tauri/src/net_diag.rs`](../../src-tauri/src/net_diag.rs) 的
   `diagnose()`、`proxy_state()`、`test_proxy()`；
   [`src-tauri/src/net/redact.rs`](../../src-tauri/src/net/redact.rs) 的

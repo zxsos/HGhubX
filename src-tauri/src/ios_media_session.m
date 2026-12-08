@@ -45,10 +45,11 @@ static const CFTimeInterval kRecentPlayingWindowSec = 2.0;
 // Host AVAudioSession and WebKit.GPU during an active mute -> unmute transition.
 static const CFTimeInterval kUnmuteSelfInterruptionGraceSec = 0.6;
 
-// Grace windows before deactivating AVAudioSession on pause so transient pauses
-// during mute -> unmute (600ms), seek, or background track switching do not churn
-// CoreAudio, while genuine pauses release the audio HAL and notify other apps.
-static const int64_t kFgPauseDeactivateGraceMs = 1500;
+// Grace window before deactivating AVAudioSession on a background pause so brief
+// background track-switch buffering does not churn CoreAudio, while genuine
+// background pauses release the audio HAL and notify other apps. Foreground pauses
+// keep exclusive Playback warm so resuming never triggers Ambient -> Playback
+// self-interruption against WKWebView.GPUProcess.
 static const int64_t kBgPauseDeactivateGraceMs = 4000;
 
 // Short delay after entering background so WKWebView's own background auto-pause
@@ -223,6 +224,37 @@ static void hg_schedule_audio_session_sync(void) {
     });
 }
 
+static void hg_schedule_background_deactivation(void) {
+    if (gAudioQueue == nil) {
+        return;
+    }
+    __block UIBackgroundTaskIdentifier deactivateTask = UIBackgroundTaskInvalid;
+    void (^endDeactivateTask)(void) = ^{
+        UIBackgroundTaskIdentifier tid = deactivateTask;
+        deactivateTask = UIBackgroundTaskInvalid;
+        if (tid != UIBackgroundTaskInvalid) {
+            @try {
+                [[UIApplication sharedApplication] endBackgroundTask:tid];
+            } @catch (NSException *exception) {
+                (void)exception;
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        @try {
+            deactivateTask = [[UIApplication sharedApplication]
+                beginBackgroundTaskWithName:@"hghubx.audio-deactivate"
+                          expirationHandler:endDeactivateTask];
+        } @catch (NSException *exception) {
+            (void)exception;
+        }
+    }
+    dispatch_async(gAudioQueue, ^{
+        hg_apply_desired_audio_session();
+        dispatch_async(dispatch_get_main_queue(), endDeactivateTask);
+    });
+}
+
 static void hg_schedule_pause_deactivation(uint64_t gen, int64_t delayMs) {
     if (gAudioQueue == nil) {
         return;
@@ -233,7 +265,7 @@ static void hg_schedule_pause_deactivation(uint64_t gen, int64_t delayMs) {
         ^{
             BOOL shouldApply = NO;
             @synchronized(gMediaLock) {
-                if (gPauseDeactivateGen != gen || !gSessionActive || gPlaying || gInterruptedWhilePlaying) {
+                if (gPauseDeactivateGen != gen || !gSessionActive || !gInBackground || gPlaying || gInterruptedWhilePlaying) {
                     return;
                 }
                 CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -294,15 +326,20 @@ static void hg_handle_interruption(NSNotification *note) {
             return;
         }
         // iOS has already deactivated our AVAudioSession on interruption begin.
-        // Reset our applied state without calling setActive:NO so a subsequent manual
-        // resume (or InterruptionTypeEnded without ShouldResume) re-activates Playback
+        // Reset our applied state asynchronously on gAudioQueue (never blocking UIKit
+        // main thread on gAudioSessionOpLock) without calling setActive:NO so a subsequent
+        // manual resume (or InterruptionTypeEnded without ShouldResume) re-activates Playback
         // cleanly and backgrounding while interrupted never emits spurious deactivation.
-        @synchronized(gAudioSessionOpLock) {
-            if (gAppliedAudioEpoch < epoch) {
-                gAppliedAudioMode = HGAudioModeInactive;
-                gEverInterruptedOthers = NO;
-                gAppliedAudioEpoch = epoch;
-            }
+        if (gAudioQueue != nil) {
+            dispatch_async(gAudioQueue, ^{
+                @synchronized(gAudioSessionOpLock) {
+                    if (gAppliedAudioEpoch < epoch) {
+                        gAppliedAudioMode = HGAudioModeInactive;
+                        gEverInterruptedOthers = NO;
+                        gAppliedAudioEpoch = epoch;
+                    }
+                }
+            });
         }
         hg_end_background_task();
         if (shouldPause) {
@@ -400,13 +437,11 @@ static void hg_handle_did_enter_background(void) {
     BOOL shouldKeepBgAudio = NO;
     BOOL wasInterrupted = NO;
     uint64_t gen = 0;
-    uint64_t epoch = 0;
     @synchronized(gMediaLock) {
         gInBackground = YES;
         gSuppressSelfInterruptionUntil = 0;
         gPauseDeactivateGen += 1;
         gAudioModeEpoch += 1;
-        epoch = gAudioModeEpoch;
         wasInterrupted = gInterruptedWhilePlaying;
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         BOOL recentlyPlaying =
@@ -417,7 +452,7 @@ static void hg_handle_did_enter_background(void) {
             gBgTransitionGen += 1;
             gen = gBgTransitionGen;
             gDesiredAudioMode = HGAudioModeExclusivePlayback;
-            gAudioNeedsReassert = NO;
+            gAudioNeedsReassert = YES;
         } else {
             gDesiredAudioMode = HGAudioModeInactive;
             gAudioNeedsReassert = NO;
@@ -426,27 +461,14 @@ static void hg_handle_did_enter_background(void) {
     if (!shouldKeepBgAudio) {
         hg_end_background_task();
         if (!wasInterrupted) {
-            @synchronized(gAudioSessionOpLock) {
-                if (epoch >= gAppliedAudioEpoch) {
-                    if (gAppliedAudioMode != HGAudioModeInactive) {
-                        hg_deactivate_audio_session_locked();
-                    }
-                    gAppliedAudioEpoch = epoch;
-                }
-            }
+            hg_schedule_background_deactivation();
         }
         return;
     }
 
-    // Re-assert AVAudioSession synchronously before applicationDidEnterBackground returns
-    // so iOS preserves background audio eligibility under UIBackgroundModes=audio.
-    @synchronized(gAudioSessionOpLock) {
-        if (epoch >= gAppliedAudioEpoch) {
-            hg_activate_playback_session_locked();
-            gAppliedAudioEpoch = epoch;
-        }
-    }
-
+    // Begin the short background task before scheduling AVAudioSession re-assertion
+    // on gAudioQueue so UIKit main thread never blocks on CoreAudio XPC while iOS
+    // keeps the process awake for the foreground-to-background audio handoff.
     hg_end_background_task();
     UIBackgroundTaskIdentifier taskId = UIBackgroundTaskInvalid;
     @try {
@@ -475,6 +497,7 @@ static void hg_handle_did_enter_background(void) {
             }
         }
     }
+    hg_schedule_audio_session_sync();
 
     // WKWebView frequently auto-pauses <video> upon backgrounding even with an active
     // AVAudioSession. Emit a single guarded "bg_resume" check; JS only resumes if
@@ -517,8 +540,8 @@ static void hg_handle_will_enter_foreground(void) {
     @synchronized(gMediaLock) {
         gInBackground = NO;
         gBgTransitionGen += 1;
+        gPauseDeactivateGen += 1;
         if (gSessionActive && gPlaying && !gMuted) {
-            gPauseDeactivateGen += 1;
             gDesiredAudioMode = HGAudioModeExclusivePlayback;
             gAudioNeedsReassert = YES;
             gAudioModeEpoch += 1;
@@ -625,7 +648,7 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted) {
                 gSuppressSelfInterruptionUntil = 0;
             } else {
                 gDesiredAudioMode = HGAudioModeExclusivePlayback;
-                if ((wasMuted || prevDesired != HGAudioModeExclusivePlayback) && !gInBackground) {
+                if ((wasMuted || prevDesired != HGAudioModeExclusivePlayback || gAudioNeedsReassert) && !gInBackground) {
                     gSuppressSelfInterruptionUntil =
                         CFAbsoluteTimeGetCurrent() + kUnmuteSelfInterruptionGraceSec;
                 }
@@ -641,14 +664,14 @@ void hghubx_ios_media_sync(int playing, int background_play, int muted) {
             gSuppressSelfInterruptionUntil = 0;
             shouldSync = YES;
         } else if (gSessionActive && !isMuted && prevDesired == HGAudioModeExclusivePlayback) {
-            // Delay pause deactivation beyond the 600ms mute -> unmute self-interruption window
-            // (and brief background track-switch buffering) so genuine pauses cleanly release
-            // AVAudioSession with NotifyOthersOnDeactivation without breaking unmute transitions.
-            gPauseDeactivateGen += 1;
-            pauseDeactivateGen = gPauseDeactivateGen;
-            pauseDeactivateDelayMs = (isBg && gInBackground)
-                ? kBgPauseDeactivateGraceMs
-                : kFgPauseDeactivateGraceMs;
+            // Only schedule delayed deactivation when paused in background (opt-in background
+            // audio paused remotely/transiently). Foreground pauses keep exclusive Playback
+            // warm until muted, backgrounded, or cleared.
+            if (isBg && gInBackground) {
+                gPauseDeactivateGen += 1;
+                pauseDeactivateGen = gPauseDeactivateGen;
+                pauseDeactivateDelayMs = kBgPauseDeactivateGraceMs;
+            }
         }
     }
 

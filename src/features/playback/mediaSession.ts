@@ -116,7 +116,7 @@ const VOLUME_DEBOUNCE_MS = 120;
 const BG_PAUSE_GRACE_MS = 4500;
 const INACTIVE_RELEASE_GRACE_MS = 300;
 const IOS_RECENT_PLAYING_WINDOW_MS = 2000;
-const IOS_UNMUTE_SYNC_TIMEOUT_MS = 150;
+const IOS_UNMUTE_SYNC_TIMEOUT_MS = 450;
 const DEFAULT_SEEK_STEP_SECS = 10;
 const JPEG_PREFIX = "data:image/jpeg;base64,";
 
@@ -149,8 +149,21 @@ let lastNativeBgActive: boolean | null = null;
 let lastNativeBgBridge: AndroidMediaBridge | undefined;
 let lastIosSyncDigest = "";
 let iosNativeSessionActive = false;
-let iosPendingUnmute = false;
+let iosPlaybackApplied = false;
+let iosPendingUnmuteLegacy = false;
+let iosAudioPrepSeq = 0;
+const activeIosAudioPreps = new Set<number>();
 let iosNativeIpcTail: Promise<void> = Promise.resolve();
+
+function isIosAudioPrepPending(): boolean {
+  return iosPendingUnmuteLegacy || activeIosAudioPreps.size > 0;
+}
+
+/** True when iOS native exclusive Playback session is confirmed active for the given backgroundPlay flag. */
+export function isIosAudioSessionPlaybackReady(backgroundPlay: boolean): boolean {
+  if (!isIos) return true;
+  return iosNativeSessionActive && iosPlaybackApplied && lastIosSyncDigest === `1:${backgroundPlay ? 1 : 0}:0`;
+}
 let lastHarmonySyncDigest = "";
 let lastHarmonySyncPosMs = 0;
 let lastHarmonySyncAtMs = 0;
@@ -446,6 +459,10 @@ function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
         owner.handlers.onPlay();
         break;
       case "pause":
+        if (isIos) {
+          lastIosSyncDigest = "";
+          iosPlaybackApplied = false;
+        }
         owner.handlers.onPause();
         break;
       case "toggle":
@@ -705,28 +722,30 @@ function enqueueIosNativeIpc(run: () => Promise<unknown>): Promise<void> {
 }
 
 /** Clear the pending iOS unmute flag once `video.muted = false` has been applied or cancelled. */
-export function finishIosUnmute(): void {
-  iosPendingUnmute = false;
+export function finishIosUnmute(invalidateDigest = false): void {
+  iosPendingUnmuteLegacy = false;
+  if (invalidateDigest) {
+    lastIosSyncDigest = "";
+    iosPlaybackApplied = false;
+  }
 }
 
-/**
- * Pre-activate iOS AVAudioSession as exclusive Playback BEFORE clearing `video.muted`,
- * so native category/active transitions complete before WebKit.GPU starts unmuted audio.
- */
-export async function prepareIosUnmute(backgroundPlay: boolean): Promise<void> {
-  if (!isIos) return;
-  iosPendingUnmute = true;
+function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean): Promise<void> {
   syncIosWebAudioSession(false);
-  if (!hasTauriInvoke()) return;
+  if (!hasTauriInvoke()) {
+    iosPlaybackApplied = true;
+    return Promise.resolve();
+  }
   const owner = activeOwner;
   const bg = owner ? owner.backgroundPlay : backgroundPlay;
   const iosDigest = `1:${bg ? 1 : 0}:0`;
   let waitTask: Promise<void>;
-  if (iosDigest === lastIosSyncDigest && iosNativeSessionActive) {
+  if (!forceSync && iosDigest === lastIosSyncDigest && iosNativeSessionActive && iosPlaybackApplied) {
     waitTask = iosNativeIpcTail;
   } else {
     lastIosSyncDigest = iosDigest;
     iosNativeSessionActive = true;
+    iosPlaybackApplied = false;
     const dur = owner ? safeDuration(owner.duration) : 0;
     const pos = owner ? safePosition(owner.position, dur) : 0;
     const payload: NativeMediaSessionState = {
@@ -744,9 +763,15 @@ export async function prepareIosUnmute(backgroundPlay: boolean): Promise<void> {
       artworkKey: owner?.artwork?.key ?? "",
       artworkBase64: undefined,
     };
-    waitTask = enqueueIosNativeIpc(() => invoke("sync_native_media_session", { state: payload }));
+    waitTask = enqueueIosNativeIpc(() =>
+      Promise.resolve(invoke("sync_native_media_session", { state: payload })).then(() => {
+        if (iosNativeSessionActive && lastIosSyncDigest === iosDigest) {
+          iosPlaybackApplied = true;
+        }
+      }),
+    );
   }
-  await Promise.race([
+  return Promise.race([
     waitTask,
     new Promise<void>((resolve) => {
       if (typeof window !== "undefined") window.setTimeout(resolve, IOS_UNMUTE_SYNC_TIMEOUT_MS);
@@ -755,33 +780,83 @@ export async function prepareIosUnmute(backgroundPlay: boolean): Promise<void> {
   ]);
 }
 
+/**
+ * Begin a token-tracked iOS exclusive `AVAudioSession` activation BEFORE unmuting or
+ * starting/resuming unmuted `<video>` playback so host activation completes before
+ * WebKit.GPU starts audio output.
+ */
+export function beginIosAudioPlaybackPrep(
+  backgroundPlay: boolean,
+  forceSync = true,
+): { done: Promise<void>; finish: (invalidateDigest?: boolean) => void } {
+  if (!isIos) {
+    return { done: Promise.resolve(), finish: () => {} };
+  }
+  const token = ++iosAudioPrepSeq;
+  activeIosAudioPreps.add(token);
+  let finished = false;
+  const finish = (invalidateDigest = false) => {
+    if (finished) return;
+    finished = true;
+    activeIosAudioPreps.delete(token);
+    if (invalidateDigest) {
+      lastIosSyncDigest = "";
+      iosPlaybackApplied = false;
+    }
+  };
+  const done = syncIosPlaybackActivation(backgroundPlay, forceSync);
+  return { done, finish };
+}
+
+/**
+ * Pre-activate iOS AVAudioSession as exclusive Playback BEFORE clearing `video.muted`,
+ * so native category/active transitions complete before WebKit.GPU starts unmuted audio.
+ */
+export async function prepareIosUnmute(backgroundPlay: boolean, forceSync = true): Promise<void> {
+  if (!isIos) return;
+  iosPendingUnmuteLegacy = true;
+  await syncIosPlaybackActivation(backgroundPlay, forceSync);
+}
+
 function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition = false): void {
   if (isIos && hasTauriInvoke()) {
-    // iOS Control Center / Lockscreen / Dynamic Island read metadata, artwork, and position
-    // from Web navigator.mediaSession; only sync (playing, backgroundPlay, muted) transitions to
-    // native AVAudioSession so 1.5s position ticks never spam IPC.
-    const iosDigest = `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}`;
-    if (iosDigest !== lastIosSyncDigest) {
-      lastIosSyncDigest = iosDigest;
-      iosNativeSessionActive = true;
-      const dur = safeDuration(owner.duration);
-      const pos = safePosition(owner.position, dur);
-      const payload: NativeMediaSessionState = {
-        title: owner.title,
-        artist: owner.artist,
-        album: owner.album,
-        playing: owner.playing,
-        positionMs: Math.round(pos * 1000),
-        durationMs: Math.round(dur * 1000),
-        playbackRate: safeRate(owner.playbackRate),
-        canPrev: owner.canPrev,
-        canNext: owner.canNext,
-        backgroundPlay: owner.backgroundPlay,
-        muted: owner.muted,
-        artworkKey: owner.artwork?.key ?? "",
-        artworkBase64: undefined,
-      };
-      void enqueueIosNativeIpc(() => invoke("sync_native_media_session", { state: payload }));
+    // While an unmute or unmuted-play pre-activation is in flight, keep its
+    // `playing: true, muted: false` sync authoritative until `<video>` finishes starting.
+    if (!(isIosAudioPrepPending() && !owner.muted && !owner.playing)) {
+      // iOS Control Center / Lockscreen / Dynamic Island read metadata, artwork, and position
+      // from Web navigator.mediaSession; only sync (playing, backgroundPlay, muted) transitions to
+      // native AVAudioSession so 1.5s position ticks never spam IPC.
+      const iosDigest = `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}`;
+      if (iosDigest !== lastIosSyncDigest) {
+        lastIosSyncDigest = iosDigest;
+        iosNativeSessionActive = true;
+        if (owner.muted) iosPlaybackApplied = false;
+        const dur = safeDuration(owner.duration);
+        const pos = safePosition(owner.position, dur);
+        const payload: NativeMediaSessionState = {
+          title: owner.title,
+          artist: owner.artist,
+          album: owner.album,
+          playing: owner.playing,
+          positionMs: Math.round(pos * 1000),
+          durationMs: Math.round(dur * 1000),
+          playbackRate: safeRate(owner.playbackRate),
+          canPrev: owner.canPrev,
+          canNext: owner.canNext,
+          backgroundPlay: owner.backgroundPlay,
+          muted: owner.muted,
+          artworkKey: owner.artwork?.key ?? "",
+          artworkBase64: undefined,
+        };
+        const activatingPlayback = owner.playing && !owner.muted;
+        void enqueueIosNativeIpc(() =>
+          Promise.resolve(invoke("sync_native_media_session", { state: payload })).then(() => {
+            if (activatingPlayback && iosNativeSessionActive && lastIosSyncDigest === iosDigest) {
+              iosPlaybackApplied = true;
+            }
+          }),
+        );
+      }
     }
   }
 
@@ -1047,7 +1122,9 @@ function releaseMediaSession(ownerId: number): void {
   syncNativeBgActive(false);
   const hadIosSession = iosNativeSessionActive;
   iosNativeSessionActive = false;
-  iosPendingUnmute = false;
+  iosPlaybackApplied = false;
+  iosPendingUnmuteLegacy = false;
+  activeIosAudioPreps.clear();
   lastIosSyncDigest = "";
   lastHarmonySyncDigest = "";
   lastHarmonySyncPosMs = 0;
@@ -1248,6 +1325,10 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         clearBgPauseTimer();
         bgKeepAliveRef.current = false;
         stoppedHiddenRef.current = false;
+        if (isIos) {
+          lastIosSyncDigest = "";
+          iosPlaybackApplied = false;
+        }
         if (activeOwner?.ownerId === ownerId) {
           activeOwner.bgKeepAlive = false;
         }
@@ -1277,7 +1358,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
     const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
     const rawMuted = video ? isVideoEffectivelyMuted(video) : Boolean(cur.muted);
-    const isMuted = isIos && iosPendingUnmute && !cur.muted && (!video || video.volume > VOLUME_MUTE_EPSILON) ? false : rawMuted;
+    const isMuted = isIos && isIosAudioPrepPending() && !cur.muted && (!video || video.volume > VOLUME_MUTE_EPSILON) ? false : rawMuted;
     if (isPlaying) {
       recentPlayingAtRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
     } else if (!video || video.ended || !isVideoPlayWanted(video)) {

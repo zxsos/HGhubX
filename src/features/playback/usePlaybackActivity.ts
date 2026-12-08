@@ -9,13 +9,14 @@ export const BACKGROUND_SUSPEND_DELAY_MS = 30_000;
 /** Keep asynchronous autoplay and error recovery subject to the latest page activity. */
 export function usePlaybackActivity(
   videoRef: RefObject<HTMLVideoElement | null>, hlsRef: RefObject<Hls | null>,
-  { active, autoPlay, src, trace, backgroundPlay = false, backgroundSuspendDelayMs = BACKGROUND_SUSPEND_DELAY_MS }: {
+  { active, autoPlay, src, trace, backgroundPlay = false, backgroundSuspendDelayMs = BACKGROUND_SUSPEND_DELAY_MS, beforePlay }: {
     active: boolean;
     autoPlay: boolean;
     src: string;
     trace: (event: string, data?: Record<string, unknown>) => void;
     backgroundPlay?: boolean;
     backgroundSuspendDelayMs?: number;
+    beforePlay?: (video: HTMLVideoElement, source: string, isStillCurrent: () => boolean) => Promise<void> | void;
   },
 ) {
   const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
@@ -31,10 +32,11 @@ export function usePlaybackActivity(
   const effectiveActive = active && (!docHidden || nativePip || bgKeepAlive);
   const pipActive = webPip || (nativePip && active);
   const shouldBackgroundSuspend = docHidden && !bgKeepAlive && !pipActive;
-  const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, bgActive, bgKeepAlive, trace });
-  latest.current = { active: effectiveActive, propActive: active, backgroundPlay, bgActive, bgKeepAlive, trace };
+  const latest = useRef({ active: effectiveActive, propActive: active, backgroundPlay, bgActive, bgKeepAlive, trace, beforePlay });
+  latest.current = { active: effectiveActive, propActive: active, backgroundPlay, bgActive, bgKeepAlive, trace, beforePlay };
   const wanted = useRef(autoPlay);
   const mounted = useRef(true);
+  const playSeq = useRef(0);
   const previous = useRef(effectiveActive);
   const suspendedByHidden = useRef(false);
   useLayoutEffect(() => { wanted.current = autoPlay; }, [src, autoPlay]);
@@ -69,6 +71,7 @@ export function usePlaybackActivity(
   const suspend = useCallback((source?: string, syncWantedFromElement = true) => {
     const v = videoRef.current;
     if (!v || inPip(v)) return false;
+    playSeq.current += 1;
     if (syncWantedFromElement && v.readyState >= 2) wanted.current = !v.paused;
     v.pause();
     const hls = hlsRef.current;
@@ -107,11 +110,30 @@ export function usePlaybackActivity(
       const target = v.currentTime > 0 ? v.currentTime : (hls.config.startPosition >= 0 ? hls.config.startPosition : -1);
       hls.startLoad(target);
     }
-    latest.current.trace("play.request", { source });
-    v.play().then(() => {
-      // The page may have changed while play() was pending.
-      if (!mounted.current || (!latest.current.active && !inPip(v))) v.pause();
-    }).catch(e => latest.current.trace("play.rejected", { source, error_name: e?.name }));
+    const seq = ++playSeq.current;
+    const isStillCurrent = () =>
+      playSeq.current === seq
+      && mounted.current
+      && (latest.current.active || inPip(v))
+      && wanted.current;
+    const runPlay = () => {
+      if (playSeq.current !== seq) return;
+      if (!mounted.current || (!latest.current.active && !inPip(v)) || !wanted.current) {
+        latest.current.trace("play.blocked", { source, inactive: !latest.current.active, play_wanted: wanted.current });
+        return;
+      }
+      latest.current.trace("play.request", { source });
+      v.play().then(() => {
+        // The page or explicit pause intent may have changed while play() was pending.
+        if (!mounted.current || (!latest.current.active && !inPip(v)) || !wanted.current) v.pause();
+      }).catch(e => latest.current.trace("play.rejected", { source, error_name: e?.name }));
+    };
+    const prep = latest.current.beforePlay?.(v, source, isStillCurrent);
+    if (prep && typeof (prep as PromiseLike<void>).then === "function") {
+      void Promise.resolve(prep).then(runPlay, runPlay);
+      return;
+    }
+    runPlay();
   }, [videoRef, hlsRef]);
 
   const resume = useCallback((source: string) => {
@@ -126,6 +148,7 @@ export function usePlaybackActivity(
   }, [play, videoRef, hlsRef]);
 
   const pause = useCallback((source = "handle") => {
+    playSeq.current += 1;
     wanted.current = false;
     latest.current.trace("pause.request", { source });
     const v = videoRef.current;
@@ -184,6 +207,7 @@ export function usePlaybackActivity(
     }
     if (dismissed) wanted.current = false;
     if (v && !inPip(v)) {
+      playSeq.current += 1;
       v.pause();
       if (hlsRef.current?.levels.length) hlsRef.current.stopLoad();
       latest.current.trace("page.suspended", {
@@ -295,6 +319,7 @@ export function usePlaybackActivity(
     v.addEventListener("enterpictureinpicture", onEnterPip);
     v.addEventListener("leavepictureinpicture", onLeavePip);
     return () => {
+      playSeq.current += 1;
       mounted.current = false;
       unregisterPlayWanted();
       v.removeEventListener("play", guard);
