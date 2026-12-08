@@ -447,20 +447,27 @@ pub(crate) fn deliver_deep_link(app: &tauri::AppHandle, raw: &str) {
     }
 }
 
+static TOKIO_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn runtime_handle() -> Option<tokio::runtime::Handle> {
+    tokio::runtime::Handle::try_current()
+        .ok()
+        .or_else(|| TOKIO_RUNTIME.get().map(|rt| rt.handle().clone()))
+}
+
 fn init_bounded_tokio_runtime() {
-    static TOKIO_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
-        std::sync::OnceLock::new();
     if TOKIO_RUNTIME.get().is_some() {
         return;
     }
     let workers = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(2)
-        .clamp(2, 4);
+        .clamp(2, 8);
     if let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .max_blocking_threads(128)
-        .thread_keep_alive(std::time::Duration::from_secs(5))
+        .thread_keep_alive(std::time::Duration::from_secs(30))
         .enable_all()
         .build()
     {
@@ -968,6 +975,7 @@ pub fn run() {
             }
             source::flush_kv();
             playback_log::flush();
+            logging::flush();
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = event {

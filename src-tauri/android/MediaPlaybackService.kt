@@ -26,6 +26,7 @@ import android.os.SystemClock
 import android.util.Base64
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import org.json.JSONObject
 
@@ -722,9 +723,16 @@ class MediaPlaybackService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val controlCharsRegex = Regex("[\\u0000-\\u001F]+")
     private var pendingState: MediaSessionState? = null
+    private var pendingStateSeq = 0L
     private var activeService: WeakReference<MediaPlaybackService>? = null
     private var dispatcherToken: Any? = null
     private var actionDispatcher: ((String, Long?, Long?) -> Unit)? = null
+    private val updateSeq = AtomicLong(0L)
+    private val clearedUpTo = AtomicLong(0L)
+
+    private val stateExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "hghubx-media-state").apply { isDaemon = true }
+    }
 
     private val artworkExecutor = Executors.newSingleThreadExecutor { runnable ->
       Thread(runnable, "hghubx-media-art").apply { isDaemon = true }
@@ -767,70 +775,78 @@ class MediaPlaybackService : Service() {
 
     fun update(context: Context, payloadJson: String) {
       if (payloadJson.isEmpty() || payloadJson.length > MAX_ARTWORK_BASE64_CHARS + 4096) return
-      if (payloadJson.length <= 512 && payloadJson.contains("\"positionOnly\"")) {
-        val result = tryApplyPositionOnly(payloadJson)
-        if (result.isPositionOnly) {
-          val patched = result.update ?: return
-          mainHandler.post {
-            val running = synchronized(lock) { activeService?.get() }
-            if (running != null && !running.destroyed) {
-              running.applyState(
-                patched.state,
-                forceForeground = false,
-                forcePosition = patched.forcePosition,
-              )
-            }
-          }
-          return
-        }
-      }
-      val parsed = parseState(payloadJson) ?: return
       val appCtx = context.applicationContext
-      val merged = synchronized(lock) {
-        val prev = pendingState
-        val next = if (
-          parsed.state.artworkBase64.isEmpty() &&
-          parsed.state.artworkKey.isNotEmpty() &&
-          prev != null &&
-          prev.artworkKey == parsed.state.artworkKey &&
-          prev.artworkBase64.isNotEmpty()
-        ) {
-          parsed.state.copy(artworkBase64 = prev.artworkBase64)
-        } else {
-          parsed.state
-        }
-        pendingState = next
-        next
-      }
-      mainHandler.post {
-        val running = synchronized(lock) { activeService?.get() }
-        if (running != null && !running.destroyed) {
-          running.applyState(merged, forceForeground = false, forcePosition = parsed.forcePosition)
-          return@post
-        }
-        // Only spin up the service once playback is actually playing; paused updates stay queued until active.
-        if (!merged.playing) return@post
-        val intent = Intent(appCtx, MediaPlaybackService::class.java).setAction(ACTION_SYNC)
-        try {
-          appCtx.startService(intent)
-        } catch (_: IllegalStateException) {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-              intent.putExtra(EXTRA_FOREGROUND_START, true)
-              appCtx.startForegroundService(intent)
-            } catch (e: IllegalStateException) {
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Api31Guard.isStartNotAllowed(e)) {
-                // Background start blocked on Android 12+; degrade silently without crashing.
+      val seq = updateSeq.incrementAndGet()
+      stateExecutor.execute {
+        if (seq < clearedUpTo.get()) return@execute
+        if (payloadJson.length <= 512 && payloadJson.contains("\"positionOnly\"")) {
+          val result = tryApplyPositionOnly(payloadJson, seq)
+          if (result.isPositionOnly) {
+            val patched = result.update ?: return@execute
+            mainHandler.post {
+              if (seq < clearedUpTo.get()) return@post
+              val running = synchronized(lock) { activeService?.get() }
+              if (running != null && !running.destroyed) {
+                running.applyState(
+                  patched.state,
+                  forceForeground = false,
+                  forcePosition = patched.forcePosition,
+                )
               }
-            } catch (_: SecurityException) {
-            } catch (_: Throwable) {}
+            }
+            return@execute
           }
-        } catch (_: SecurityException) {
-        } catch (_: Throwable) {}
+        }
+        val parsed = parseState(payloadJson) ?: return@execute
+        val merged = synchronized(lock) {
+          if (seq < clearedUpTo.get()) return@synchronized null
+          val prev = pendingState
+          val next = if (
+            parsed.state.artworkBase64.isEmpty() &&
+            parsed.state.artworkKey.isNotEmpty() &&
+            prev != null &&
+            prev.artworkKey == parsed.state.artworkKey &&
+            prev.artworkBase64.isNotEmpty()
+          ) {
+            parsed.state.copy(artworkBase64 = prev.artworkBase64)
+          } else {
+            parsed.state
+          }
+          pendingState = next
+          pendingStateSeq = seq
+          next
+        } ?: return@execute
+        mainHandler.post {
+          if (seq < clearedUpTo.get()) return@post
+          val running = synchronized(lock) { activeService?.get() }
+          if (running != null && !running.destroyed) {
+            running.applyState(merged, forceForeground = false, forcePosition = parsed.forcePosition)
+            return@post
+          }
+          // Only spin up the service once playback is actually playing; paused updates stay queued until active.
+          if (!merged.playing) return@post
+          val intent = Intent(appCtx, MediaPlaybackService::class.java).setAction(ACTION_SYNC)
+          try {
+            appCtx.startService(intent)
+          } catch (_: IllegalStateException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              try {
+                intent.putExtra(EXTRA_FOREGROUND_START, true)
+                appCtx.startForegroundService(intent)
+              } catch (e: IllegalStateException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Api31Guard.isStartNotAllowed(e)) {
+                  // Background start blocked on Android 12+; degrade silently without crashing.
+                }
+              } catch (_: SecurityException) {
+              } catch (_: Throwable) {}
+            }
+          } catch (_: SecurityException) {
+          } catch (_: Throwable) {}
+        }
       }
     }
 
-    private fun tryApplyPositionOnly(rawJson: String): PositionOnlyResult {
+    private fun tryApplyPositionOnly(rawJson: String, seq: Long): PositionOnlyResult {
       return try {
         val obj = JSONObject(rawJson)
         if (!obj.optBoolean("positionOnly", false)) {
@@ -848,18 +864,23 @@ class MediaPlaybackService : Service() {
         val playing = obj.optBoolean("playing", true)
         val forcePosition = obj.optBoolean("forcePosition", false)
         val merged = synchronized(lock) {
-          val prev = pendingState
-          if (prev == null) {
+          if (seq < clearedUpTo.get()) {
             null
           } else {
-            val next = prev.copy(
-              playing = playing,
-              positionMs = positionMs,
-              durationMs = if (durationMs > 0L) durationMs else prev.durationMs,
-              playbackRate = playbackRate,
-            )
-            pendingState = next
-            next
+            val prev = pendingState
+            if (prev == null) {
+              null
+            } else {
+              val next = prev.copy(
+                playing = playing,
+                positionMs = positionMs,
+                durationMs = if (durationMs > 0L) durationMs else prev.durationMs,
+                playbackRate = playbackRate,
+              )
+              pendingState = next
+              pendingStateSeq = seq
+              next
+            }
           }
         }
         PositionOnlyResult(
@@ -873,10 +894,15 @@ class MediaPlaybackService : Service() {
 
     fun clear(context: Context) {
       val appCtx = context.applicationContext
+      val clearSeq = updateSeq.incrementAndGet()
+      clearedUpTo.set(clearSeq)
       synchronized(lock) {
         pendingState = null
+        pendingStateSeq = clearSeq
       }
       mainHandler.post {
+        val superseded = synchronized(lock) { pendingState != null && pendingStateSeq > clearSeq }
+        if (superseded) return@post
         val running = synchronized(lock) { activeService?.get() }
         if (running != null && !running.destroyed) {
           running.teardownAndStop()

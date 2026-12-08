@@ -8,8 +8,9 @@
 use crate::media_unwrap::{decode_image_response, image_kind};
 use crate::net::fetch_image_bytes;
 use once_cell::sync::Lazy;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, Weak};
+use std::time::Duration;
 
 static IMG_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<u8>>>>> =
     Lazy::new(|| Mutex::new(crate::cache::LruCache::new(IMG_CACHE_MAX, IMG_CACHE_MAX_BYTES)));
@@ -20,9 +21,65 @@ type ImageLoad = tokio::sync::OnceCell<ImageResult>;
 type ImageFlights = HashMap<(u64, String), Weak<ImageLoad>>;
 static IMG_LOADING: Lazy<Mutex<ImageFlights>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static IMG_GENERATION: AtomicU64 = AtomicU64::new(0);
-static IMG_FETCH_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+const IMG_FETCH_CONCURRENCY: usize = 16;
+const IMG_WAIT_QUEUE_MAX: usize = 64;
+const IMG_WAIT_TIMEOUT: Duration = Duration::from_secs(7);
 const IMG_CACHE_MAX: usize = 240;
 const IMG_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+// Bounded LIFO (newest-first) concurrency gate so visible viewport covers are
+// never starved by scrolled-past offscreen requests, with permit transfer
+// carried inside the oneshot payload so cancellation/timeout cannot leak slots.
+struct LifoGate(Mutex<(usize, VecDeque<tokio::sync::oneshot::Sender<LifoPermit>>)>);
+struct LifoPermit(Option<&'static LifoGate>);
+
+impl Drop for LifoPermit {
+    fn drop(&mut self) {
+        if let Some(gate) = self.0.take() { gate.release(); }
+    }
+}
+
+impl LifoGate {
+    const fn new(capacity: usize) -> Self { Self(Mutex::new((capacity, VecDeque::new()))) }
+
+    async fn acquire(&'static self) -> Result<LifoPermit, String> {
+        let (rx, evicted) = {
+            let mut g = super::lock(&self.0);
+            if g.0 > 0 { g.0 -= 1; return Ok(LifoPermit(Some(self))); }
+            g.1.retain(|tx| !tx.is_closed());
+            let evicted = (g.1.len() >= IMG_WAIT_QUEUE_MAX).then(|| g.1.pop_front()).flatten();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            g.1.push_back(tx);
+            (rx, evicted)
+        };
+        drop(evicted);
+        match tokio::time::timeout(IMG_WAIT_TIMEOUT, rx).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) | Err(_) => Err("NET_TIMEOUT".to_string()),
+        }
+    }
+
+    fn release(&'static self) {
+        let mut permit = LifoPermit(Some(self));
+        loop {
+            let waiter = {
+                let mut g = super::lock(&self.0);
+                loop {
+                    match g.1.pop_back() {
+                        Some(tx) if tx.is_closed() => continue,
+                        Some(tx) => break Some(tx),
+                        None => { g.0 += 1; permit.0 = None; return; }
+                    }
+                }
+            };
+            if let Some(tx) = waiter {
+                match tx.send(permit) { Ok(()) => return, Err(returned) => permit = returned }
+            }
+        }
+    }
+}
+
+static IMG_FETCH_GATE: LifoGate = LifoGate::new(IMG_FETCH_CONCURRENCY);
 
 /// 取封面：命中缓存直接返回；同地址的进行中请求共享下载和解密结果。
 pub async fn load_image(url: &str) -> ImageResult {
@@ -33,19 +90,26 @@ pub async fn load_image(url: &str) -> ImageResult {
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
+    let flight_key = (generation, cache_key.clone());
     let loading = {
         let mut requests = super::lock(&IMG_LOADING);
         requests.retain(|_, request| request.strong_count() > 0);
-        let key = (generation, cache_key.clone());
-        if let Some(request) = requests.get(&key).and_then(Weak::upgrade) {
+        if let Some(request) = requests.get(&flight_key).and_then(Weak::upgrade) {
             request
         } else {
             let request = Arc::new(ImageLoad::new());
-            requests.insert(key, Arc::downgrade(&request));
+            requests.insert(flight_key.clone(), Arc::downgrade(&request));
             request
         }
     };
-    loading.get_or_init(|| download_image(url, &cache_key, req_scope, generation)).await.clone()
+    let result = loading.get_or_init(|| download_image(url, &cache_key, req_scope, generation)).await.clone();
+    if result.is_err() {
+        let mut requests = super::lock(&IMG_LOADING);
+        if requests.get(&flight_key).and_then(Weak::upgrade).is_some_and(|r| Arc::ptr_eq(&r, &loading)) {
+            requests.remove(&flight_key);
+        }
+    }
+    result
 }
 
 async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::RequestScope, generation: u64) -> ImageResult {
@@ -54,7 +118,7 @@ async fn download_image(url: &str, cache_key: &str, req_scope: crate::net::Reque
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
-    let _permit = IMG_FETCH_SEM.acquire().await.map_err(|_| "image fetch semaphore closed".to_string())?;
+    let _permit = IMG_FETCH_GATE.acquire().await?;
     let (_, bytes) = fetch_image_bytes(url).await?;
     let (kind, plain) = decode_image_response(bytes, crate::source::active_image_decrypt()).await?;
     let arc = Arc::new(plain);

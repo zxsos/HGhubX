@@ -37,16 +37,15 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
-    with_retry_for_host(retry, "", f).await
+    with_retry_for_host(if retry { 3 } else { 1 }, "", f).await
 }
 
-async fn with_retry_for_host<F, Fut, T>(retry: bool, host: &str, mut f: F) -> Result<T, String>
+async fn with_retry_for_host<F, Fut, T>(attempts: usize, host: &str, mut f: F) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
     let mut last = String::from("network error");
-    let attempts = if retry { 3 } else { 1 };
     for attempt in 0..attempts {
         match f().await {
             Ok(v) => return Ok(v),
@@ -113,9 +112,10 @@ async fn fetch_bytes_inner(url: &str, is_image: bool, identity_encoding: bool) -
             .ok()
             .is_some_and(|routes| routes.prefers_public(&host, Instant::now())),
     );
+    let (max_attempts, wall_secs, attempt_secs) = if is_image { (2, 10, 6) } else { (3, 22, 11) };
     // Keep total fetch+retry wall-clock strictly below Android wry's 30s custom-protocol channel timeout.
-    let deadline = Instant::now() + Duration::from_secs(22);
-    with_retry_for_host(true, &host, || {
+    let deadline = Instant::now() + Duration::from_secs(wall_secs);
+    with_retry_for_host(max_attempts, &host, || {
         attempt += 1;
         let attempt = attempt;
         let resource = resource.clone();
@@ -128,7 +128,7 @@ async fn fetch_bytes_inner(url: &str, is_image: bool, identity_encoding: bool) -
             if remaining < Duration::from_secs(2) {
                 return Err("NET_TIMEOUT".to_string());
             }
-            let attempt_timeout = remaining.min(Duration::from_secs(11));
+            let attempt_timeout = remaining.min(Duration::from_secs(attempt_secs));
             let using_public_dns = public_dns.load(Ordering::Relaxed);
             let started = Instant::now();
             let res_id = || if resource.is_empty() { crate::playback_log::resource_id(&url) } else { resource.clone() };

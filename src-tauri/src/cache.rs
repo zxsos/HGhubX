@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_LIMIT_MB: u64 = 128;
 const MIN_FINITE_LIMIT_MB: u64 = 32;
@@ -193,7 +194,7 @@ fn drain_deferred_drops(mut guard: DeferredDrainGuard) {
 /// drainer so callers never stall on `munmap` / allocator teardown while holding cache mutexes.
 #[inline(never)]
 fn defer_drop<T: Send + 'static>(payload: T, bytes: usize) {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+    let Some(handle) = crate::runtime_handle() else {
         drop(payload);
         return;
     };
@@ -475,15 +476,17 @@ fn dir_bytes_recursive(dir: &Path, depth: usize) -> u64 {
     };
     let mut total = 0u64;
     for entry in entries.flatten() {
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+        let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if ft.is_symlink() {
             continue;
         }
-        if meta.is_file() {
-            total = total.saturating_add(meta.len());
-        } else if meta.is_dir() {
+        if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        } else if ft.is_dir() {
             total = total.saturating_add(dir_bytes_recursive(&entry.path(), depth + 1));
         }
     }
@@ -531,11 +534,21 @@ const OHOS_ARKWEB_CACHE_SUBDIRS: &[&str] = &[
     "web/GPUCache",
 ];
 
-fn disk_cache_bytes(app: &tauri::AppHandle) -> u64 {
-    use tauri::Manager;
-    let Ok(cache_dir) = app.path().app_cache_dir() else {
-        return 0;
-    };
+const DISK_CACHE_STATS_TTL: Duration = Duration::from_secs(2);
+
+struct DiskCacheStatsEntry {
+    dir: PathBuf,
+    bytes: u64,
+    measured_at: Instant,
+}
+
+static DISK_CACHE_STATS: Lazy<Mutex<Option<DiskCacheStatsEntry>>> = Lazy::new(|| Mutex::new(None));
+
+fn invalidate_disk_cache_stats() {
+    *DISK_CACHE_STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn measure_disk_cache_bytes(cache_dir: &Path) -> u64 {
     #[cfg(target_os = "windows")]
     {
         // On Windows, app_cache_dir() equals %LOCALAPPDATA%\<id>, which also contains
@@ -557,26 +570,27 @@ fn disk_cache_bytes(app: &tauri::AppHandle) -> u64 {
         // Session Storage, IndexedDB, Cookies). Measure only non-web entries plus pure
         // ArkWeb HTTP/Code/GPU cache subdirectories to stay aligned with clear_all().
         let mut total = 0u64;
-        if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+        if let Ok(entries) = std::fs::read_dir(cache_dir) {
             for entry in entries.flatten() {
-                let path = entry.path();
-                if path
+                if entry
                     .file_name()
-                    .and_then(|s| s.to_str())
+                    .to_str()
                     .is_some_and(|name| name.eq_ignore_ascii_case("web") || name.to_ascii_lowercase().starts_with("web"))
                 {
                     continue;
                 }
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                let Ok(ft) = entry.file_type() else {
                     continue;
                 };
-                if meta.file_type().is_symlink() {
+                if ft.is_symlink() {
                     continue;
                 }
-                if meta.is_file() {
-                    total = total.saturating_add(meta.len());
-                } else if meta.is_dir() {
-                    total = total.saturating_add(dir_bytes_recursive(&path, 1));
+                if ft.is_file() {
+                    if let Ok(meta) = entry.metadata() {
+                        total = total.saturating_add(meta.len());
+                    }
+                } else if ft.is_dir() {
+                    total = total.saturating_add(dir_bytes_recursive(&entry.path(), 1));
                 }
             }
         }
@@ -587,8 +601,31 @@ fn disk_cache_bytes(app: &tauri::AppHandle) -> u64 {
     }
     #[cfg(not(any(target_os = "windows", target_env = "ohos")))]
     {
-        dir_bytes_recursive(&cache_dir, 0)
+        dir_bytes_recursive(cache_dir, 0)
     }
+}
+
+fn disk_cache_bytes(app: &tauri::AppHandle) -> u64 {
+    use tauri::Manager;
+    let Ok(cache_dir) = app.path().app_cache_dir() else {
+        return 0;
+    };
+    {
+        let guard = DISK_CACHE_STATS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref entry) = *guard {
+            if entry.dir == cache_dir && entry.measured_at.elapsed() < DISK_CACHE_STATS_TTL {
+                return entry.bytes;
+            }
+        }
+    }
+    let bytes = measure_disk_cache_bytes(&cache_dir);
+    let mut guard = DISK_CACHE_STATS.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(DiskCacheStatsEntry {
+        dir: cache_dir,
+        bytes,
+        measured_at: Instant::now(),
+    });
+    bytes
 }
 
 pub fn cache_stats(app: &tauri::AppHandle) -> CacheStatsReport {
@@ -728,6 +765,7 @@ pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, Str
         false
     };
 
+    invalidate_disk_cache_stats();
     let app_after = app.clone();
     let after = tokio::task::spawn_blocking(move || cache_stats(&app_after).used_bytes)
         .await

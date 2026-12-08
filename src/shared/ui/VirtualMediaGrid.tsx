@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { PageCoveredContext } from "../model/pageVisibility";
 
 /** Lists up to this length render directly without windowing overhead. */
@@ -13,6 +13,7 @@ interface GridGeometry {
   colWidth: number;
   rowGap: number;
   estRowHeight: number;
+  aspectFactor: number;
 }
 
 interface RowRange {
@@ -73,6 +74,7 @@ function measureGridGeometry(el: HTMLElement, wide: boolean): GridGeometry | nul
         colWidth: first,
         rowGap,
         estRowHeight: estimateRowHeight(first, aspectFactor),
+        aspectFactor,
       };
     }
   }
@@ -84,6 +86,7 @@ function measureGridGeometry(el: HTMLElement, wide: boolean): GridGeometry | nul
     colWidth,
     rowGap,
     estRowHeight: estimateRowHeight(colWidth, aspectFactor),
+    aspectFactor,
   };
 }
 
@@ -148,7 +151,7 @@ function computeSpacers(
   return { paddingTop: Math.round(top), paddingBottom: Math.round(bottom) };
 }
 
-export function VirtualMediaGrid<T>({
+function VirtualMediaGridInner<T>({
   items,
   wide = false,
   getKey,
@@ -161,9 +164,14 @@ export function VirtualMediaGrid<T>({
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
 
+  const itemsLengthRef = useRef(items.length);
+  itemsLengthRef.current = items.length;
+
   const virtualized = items.length > MEDIA_GRID_VIRTUALIZE_THRESHOLD;
   const gridRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
+  const gridOffsetTopRef = useRef<number | null>(null);
+  const viewportHRef = useRef(0);
   const rowHeightsRef = useRef<Map<number, number>>(new Map());
   const calibratedRef = useRef(false);
   const prevRenderedRangeRef = useRef<RowRange | null>(null);
@@ -173,12 +181,16 @@ export function VirtualMediaGrid<T>({
     length: items.length,
   });
 
-  const [geometry, setGeometry] = useState<GridGeometry>(() => ({
-    columns: wide ? 5 : 2,
-    colWidth: wide ? 180 : 172,
-    rowGap: 24,
-    estRowHeight: estimateRowHeight(wide ? 180 : 172, readCoverAspectFactor()),
-  }));
+  const [geometry, setGeometry] = useState<GridGeometry>(() => {
+    const aspectFactor = readCoverAspectFactor();
+    return {
+      columns: wide ? 5 : 2,
+      colWidth: wide ? 180 : 172,
+      rowGap: 24,
+      estRowHeight: estimateRowHeight(wide ? 180 : 172, aspectFactor),
+      aspectFactor,
+    };
+  });
   const geometryRef = useRef(geometry);
   geometryRef.current = geometry;
 
@@ -219,16 +231,30 @@ export function VirtualMediaGrid<T>({
   }
   prevDatasetRef.current = { scopeKey, firstKey: currentFirstKey, length: items.length };
 
-  const syncWindow = useCallback((nextGeo?: GridGeometry) => {
+  const syncWindow = useCallback((nextGeo?: GridGeometry, refreshOffset = false) => {
     if (coveredRef.current) return;
     const gridEl = gridRef.current;
-    if (!gridEl || gridEl.clientWidth <= 0) return;
+    if (!gridEl) return;
     const scroller = scrollerRef.current ?? findScrollParent(gridEl);
-    if (!scroller || scroller.clientHeight <= 0) return;
+    if (!scroller) return;
     scrollerRef.current = scroller;
 
+    if (refreshOffset || gridOffsetTopRef.current === null || viewportHRef.current <= 0) {
+      if (gridEl.clientWidth <= 0) return;
+      const viewportH = scroller.clientHeight;
+      if (viewportH <= 0) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const gridRect = gridEl.getBoundingClientRect();
+      viewportHRef.current = viewportH;
+      gridOffsetTopRef.current = gridRect.top - scrollerRect.top + scroller.scrollTop;
+    }
+
+    const viewportH = viewportHRef.current;
+    const gridOffsetTop = gridOffsetTopRef.current;
+    if (viewportH <= 0 || gridOffsetTop === null) return;
+
     const geo = nextGeo ?? geometryRef.current;
-    const rows = Math.ceil(items.length / Math.max(1, geo.columns));
+    const rows = Math.ceil(itemsLengthRef.current / Math.max(1, geo.columns));
     if (rows <= 0) {
       if (rangeRef.current.startRow !== 0 || rangeRef.current.endRow !== 0) {
         setRange({ startRow: 0, endRow: 0 });
@@ -236,20 +262,18 @@ export function VirtualMediaGrid<T>({
       return;
     }
 
-    const scrollerRect = scroller.getBoundingClientRect();
-    const gridRect = gridEl.getBoundingClientRect();
-    const viewportH = scroller.clientHeight;
+    const scrollTop = scroller.scrollTop;
     const overscan = Math.max(MIN_OVERSCAN_PX, Math.round(viewportH * OVERSCAN_VIEWPORT_RATIO));
-    // Grid-local coordinates of the scroller viewport + overscan band.
-    const relTop = scrollerRect.top - gridRect.top - overscan;
-    const relBottom = scrollerRect.bottom - gridRect.top + overscan;
+    // Grid-local coordinates of the scroller viewport + overscan band derived from cached offset.
+    const relTop = scrollTop - gridOffsetTop - overscan;
+    const relBottom = scrollTop - gridOffsetTop + viewportH + overscan;
 
     const next = computeVisibleRowRange(rows, rowHeightsRef.current, geo.estRowHeight, geo.rowGap, relTop, relBottom);
     const prev = rangeRef.current;
     if (prev.startRow !== next.startRow || prev.endRow !== next.endRow) {
       setRange(next);
     }
-  }, [items.length]);
+  }, []);
 
   const measureAndSyncGeometry = useCallback(() => {
     if (coveredRef.current) return;
@@ -261,23 +285,37 @@ export function VirtualMediaGrid<T>({
     const columnsChanged = prev.columns !== measured.columns;
     const widthChanged = Math.abs(prev.colWidth - measured.colWidth) > 0.75;
     const gapChanged = Math.abs(prev.rowGap - measured.rowGap) > 0.5;
-    if (columnsChanged || widthChanged || gapChanged) {
+    const aspectChanged = prev.aspectFactor !== measured.aspectFactor;
+    if (columnsChanged || widthChanged || gapChanged || aspectChanged) {
       rowHeightsRef.current.clear();
       calibratedRef.current = false;
       prevRenderedRangeRef.current = null;
       geometryRef.current = measured;
       setGeometry(measured);
-      syncWindow(measured);
+      syncWindow(measured, true);
     } else {
-      syncWindow(prev);
+      syncWindow(prev, true);
     }
   }, [wide, syncWindow]);
 
-  // Synchronously measure layout on mount / virtualization activation / item-count or wide changes.
+  // Synchronously measure layout on mount / virtualization activation / wide change;
+  // appends reuse cached geometry without re-querying getComputedStyle.
+  const lastGeoTriggerRef = useRef<{ virtualized: boolean; covered: boolean; wide: boolean; scopeKey: string | number } | null>(null);
   useLayoutEffect(() => {
-    if (!virtualized || covered) return;
-    measureAndSyncGeometry();
-  }, [virtualized, covered, wide, items.length, scopeKey, measureAndSyncGeometry]);
+    if (!virtualized || covered) {
+      lastGeoTriggerRef.current = { virtualized, covered, wide, scopeKey };
+      return;
+    }
+    const prev = lastGeoTriggerRef.current;
+    const needsFullMeasure = !prev || !prev.virtualized || prev.covered || prev.wide !== wide;
+    const scopeChanged = !prev || prev.scopeKey !== scopeKey;
+    lastGeoTriggerRef.current = { virtualized, covered, wide, scopeKey };
+    if (needsFullMeasure) {
+      measureAndSyncGeometry();
+    } else {
+      syncWindow(undefined, scopeChanged);
+    }
+  }, [virtualized, covered, wide, items.length, scopeKey, measureAndSyncGeometry, syncWindow]);
 
   // After LayerBox uncovers the page and restores scrollTop in its parent useLayoutEffect,
   // verify our window matches the restored scrollTop and current viewport width.
@@ -297,6 +335,7 @@ export function VirtualMediaGrid<T>({
     if (!gridEl) return undefined;
     const scroller = findScrollParent(gridEl);
     scrollerRef.current = scroller;
+    gridOffsetTopRef.current = null;
 
     let scrollRaf: number | null = null;
     const onScroll = () => {
@@ -310,8 +349,38 @@ export function VirtualMediaGrid<T>({
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => {
-        if (!coveredRef.current) measureAndSyncGeometry();
+      let lastGridWidth = gridEl.clientWidth;
+      let lastScrollerWidth = scroller?.clientWidth ?? 0;
+      let lastScrollerHeight = scroller?.clientHeight ?? 0;
+      ro = new ResizeObserver((entries) => {
+        if (coveredRef.current) return;
+        let gridWidthChanged = false;
+        let scrollerSizeChanged = false;
+        for (const entry of entries) {
+          if (entry.target === gridEl) {
+            const w = entry.contentRect.width;
+            if (Math.abs(w - lastGridWidth) > 0.5) {
+              lastGridWidth = w;
+              gridWidthChanged = true;
+            }
+          } else if (scroller && entry.target === scroller) {
+            const w = entry.contentRect.width;
+            const h = entry.contentRect.height;
+            if (Math.abs(w - lastScrollerWidth) > 0.5) {
+              lastScrollerWidth = w;
+              gridWidthChanged = true;
+            }
+            if (Math.abs(h - lastScrollerHeight) > 0.5) {
+              lastScrollerHeight = h;
+              scrollerSizeChanged = true;
+            }
+          }
+        }
+        if (gridWidthChanged) {
+          measureAndSyncGeometry();
+        } else if (scrollerSizeChanged) {
+          syncWindow(undefined, true);
+        }
       });
       ro.observe(gridEl);
       if (scroller) ro.observe(scroller);
@@ -342,30 +411,52 @@ export function VirtualMediaGrid<T>({
 
   const effectiveStartRow = virtualized ? Math.max(0, Math.min(range.startRow, totalRows)) : 0;
   const effectiveEndRow = virtualized ? Math.max(effectiveStartRow, Math.min(range.endRow, totalRows)) : totalRows;
+  const cols = Math.max(1, geometry.columns);
+  const startIndex = effectiveStartRow * cols;
+  const endIndex = Math.min(items.length, effectiveEndRow * cols);
+  const firstRenderedKey = startIndex < endIndex ? getKey(items[startIndex], startIndex) : undefined;
 
-  // Batch-measure rendered row heights in a single read pass and anchor scroll when upward expansion shifts rows.
+  // Measure only uncached rows in a single read pass and anchor scroll when upward expansion shifts rows.
   useLayoutEffect(() => {
     if (!virtualized || covered) return;
+    const rowCount = effectiveEndRow - effectiveStartRow;
+    if (rowCount <= 0) {
+      prevRenderedRangeRef.current = { startRow: effectiveStartRow, endRow: effectiveEndRow };
+      return;
+    }
+
+    const heights = rowHeightsRef.current;
+    let hasUncached = false;
+    for (let r = effectiveStartRow; r < effectiveEndRow; r += 1) {
+      if (!heights.has(r)) {
+        hasUncached = true;
+        break;
+      }
+    }
+    if (!hasUncached) {
+      prevRenderedRangeRef.current = { startRow: effectiveStartRow, endRow: effectiveEndRow };
+      return;
+    }
+
     const gridEl = gridRef.current;
     if (!gridEl || gridEl.clientWidth <= 0) return;
 
-    const cols = Math.max(1, geometry.columns);
     const children = gridEl.children;
-    const rowCount = effectiveEndRow - effectiveStartRow;
-    if (rowCount <= 0 || children.length === 0) {
+    if (children.length === 0) {
       prevRenderedRangeRef.current = { startRow: effectiveStartRow, endRow: effectiveEndRow };
       return;
     }
 
     const prevRange = prevRenderedRangeRef.current;
     const prevStart = prevRange ? prevRange.startRow : effectiveStartRow;
-    const heights = rowHeightsRef.current;
     const est = geometry.estRowHeight;
     let topAnchorDelta = 0;
     let measuredSum = 0;
     let measuredCount = 0;
 
     for (let lr = 0; lr < rowCount; lr += 1) {
+      const globalRow = effectiveStartRow + lr;
+      if (heights.has(globalRow)) continue;
       const cStart = lr * cols;
       if (cStart >= children.length) break;
       const cEnd = Math.min(children.length, cStart + cols);
@@ -375,14 +466,10 @@ export function VirtualMediaGrid<T>({
         if (h > maxH) maxH = h;
       }
       if (maxH <= 0) continue;
-      const globalRow = effectiveStartRow + lr;
-      const prevH = heights.get(globalRow);
       if (globalRow < prevStart) {
-        topAnchorDelta += maxH - (prevH ?? est);
+        topAnchorDelta += maxH - est;
       }
-      if (prevH === undefined || Math.abs(maxH - prevH) > 0.5) {
-        heights.set(globalRow, maxH);
-      }
+      heights.set(globalRow, maxH);
       measuredSum += maxH;
       measuredCount += 1;
     }
@@ -403,7 +490,7 @@ export function VirtualMediaGrid<T>({
         setGeometry((prev) => (prev.estRowHeight === avg ? prev : { ...prev, estRowHeight: avg }));
       }
     }
-  }, [virtualized, covered, effectiveStartRow, effectiveEndRow, geometry.columns, geometry.estRowHeight, items]);
+  }, [virtualized, covered, effectiveStartRow, effectiveEndRow, cols, geometry.estRowHeight, scopeKey, items.length, firstRenderedKey]);
 
   const gridClass = `ios-media-grid ${wide ? "is-wide" : ""} ${className}`.trim();
 
@@ -417,9 +504,6 @@ export function VirtualMediaGrid<T>({
     );
   }
 
-  const cols = Math.max(1, geometry.columns);
-  const startIndex = effectiveStartRow * cols;
-  const endIndex = Math.min(items.length, effectiveEndRow * cols);
   const { paddingTop, paddingBottom } = computeSpacers(
     totalRows,
     effectiveStartRow,
@@ -453,3 +537,5 @@ export function VirtualMediaGrid<T>({
     </div>
   );
 }
+
+export const VirtualMediaGrid = memo(VirtualMediaGridInner) as typeof VirtualMediaGridInner;

@@ -778,48 +778,69 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   // pure composited transform for rapid back-and-forth switches, then hibernate to
   // content-visibility:hidden + inert after TAB_WARM_STANDBY_MS (or immediately on
   // stack cover, document.hidden, native PiP, or keyboard Tab navigation).
-  const [warmState, setWarmState] = useState<{ lastTab: Tab; tabs: ReadonlySet<Tab> }>(() => ({
-    lastTab: tab,
-    tabs: EMPTY_WARM_TABS,
-  }));
-  let effectiveWarmTabs = warmState.tabs;
-  if (covered || !pageActive) {
-    effectiveWarmTabs = EMPTY_WARM_TABS;
-    if (warmState.tabs.size > 0 || warmState.lastTab !== tab) {
-      setWarmState({ lastTab: tab, tabs: EMPTY_WARM_TABS });
+  // Managed via refs + useLayoutEffect to avoid render-time setState double-renders
+  // and skip React re-renders when hibernating warm panes after 4s.
+  const warmTabsRef = useRef<Set<Tab>>(new Set());
+  const prevWarmTabRef = useRef<Tab>(tab);
+  const prevWarmScopeRef = useRef(sourceScope);
+
+  let effectiveWarmTabs: ReadonlySet<Tab> = EMPTY_WARM_TABS;
+  if (!covered && pageActive && prevWarmScopeRef.current === sourceScope) {
+    if (prevWarmTabRef.current !== tab) {
+      const prev = prevWarmTabRef.current;
+      const nextTabs = new Set(warmTabsRef.current);
+      nextTabs.delete(tab);
+      if (visited.has(prev) && availableTabs.includes(prev) && !isNativePipActive()) {
+        nextTabs.add(prev);
+      }
+      effectiveWarmTabs = nextTabs;
+    } else {
+      effectiveWarmTabs = warmTabsRef.current;
     }
-  } else if (warmState.lastTab !== tab) {
-    const prev = warmState.lastTab;
-    const nextTabs = new Set(warmState.tabs);
-    nextTabs.delete(tab);
-    if (visited.has(prev) && availableTabs.includes(prev) && !isNativePipActive()) {
-      nextTabs.add(prev);
-    }
-    effectiveWarmTabs = nextTabs;
-    setWarmState({ lastTab: tab, tabs: nextTabs });
   }
 
+  const warmSnapshotRef = useRef<ReadonlySet<Tab>>(effectiveWarmTabs);
+  warmSnapshotRef.current = effectiveWarmTabs;
+  const swipingRef = useRef(swiping);
+  swipingRef.current = swiping;
+  const swipeVisibleTabsRef = useRef(swipeVisual.visibleTabs);
+  swipeVisibleTabsRef.current = swipeVisual.visibleTabs;
+
   useLayoutEffect(() => {
-    if (!effectiveWarmTabs.size || typeof document === "undefined") return;
-    const activeEl = document.activeElement;
-    if (!(activeEl instanceof HTMLElement)) return;
-    for (const key of effectiveWarmTabs) {
-      if (localPaneElsRef.current[key]?.contains(activeEl)) {
-        activeEl.blur();
-        break;
+    prevWarmTabRef.current = tab;
+    prevWarmScopeRef.current = sourceScope;
+    const nextWarm = new Set<Tab>(warmSnapshotRef.current);
+    warmTabsRef.current = nextWarm;
+
+    if (!nextWarm.size) return undefined;
+    if (typeof document !== "undefined") {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement) {
+        for (const key of nextWarm) {
+          if (localPaneElsRef.current[key]?.contains(activeEl)) {
+            activeEl.blur();
+            break;
+          }
+        }
       }
     }
-  }, [tab, effectiveWarmTabs]);
 
-  useEffect(() => {
-    setWarmState(prev => (prev.tabs.size > 0 ? { lastTab: prev.lastTab, tabs: EMPTY_WARM_TABS } : prev));
-  }, [sourceScope]);
-
-  useEffect(() => {
-    if (!warmState.tabs.size) return undefined;
     const hibernate = () => {
-      setWarmState(prev => (prev.tabs.size > 0 ? { lastTab: prev.lastTab, tabs: EMPTY_WARM_TABS } : prev));
+      const current = warmTabsRef.current;
+      if (!current.size) return;
+      const toHide = Array.from(current);
+      current.clear();
+      const inSwipe = swipingRef.current ? swipeVisibleTabsRef.current : [];
+      for (const key of toHide) {
+        if (key === tab || inSwipe.includes(key)) continue;
+        const el = localPaneElsRef.current[key];
+        if (!el) continue;
+        el.classList.remove("ios-tab-pane-warm", "ios-tab-active", "bg-black", "bg-bg", "overflow-hidden");
+        el.classList.add("ios-tab-pane-hidden");
+        el.inert = true;
+      }
     };
+
     const timer = window.setTimeout(hibernate, TAB_WARM_STANDBY_MS);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Tab") hibernate();
@@ -838,7 +859,20 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
       document.removeEventListener("visibilitychange", onVisibility);
       unsubPip();
     };
-  }, [warmState.tabs]);
+  }, [tab, covered, pageActive, sourceScope]);
+
+  // Reconcile DOM inert directly after imperative hibernate() mutations so returning
+  // to a hibernated tab cannot stay stuck inert when Fiber's memoizedProps.inert stayed false.
+  useLayoutEffect(() => {
+    const inSwipe = swiping ? swipeVisual.visibleTabs : [];
+    const panes = localPaneElsRef.current;
+    for (const key of ["home", "search", "category", "profile"] as const) {
+      const el = panes[key];
+      if (!el) continue;
+      const shouldBeInert = covered || (tab !== key && !warmTabsRef.current.has(key) && !inSwipe.includes(key));
+      if (el.inert !== shouldBeInert) el.inert = shouldBeInert;
+    }
+  }, [tab, covered, pageActive, sourceScope, swiping, swipeVisual.visibleTabs]);
 
   const wasCoveredRef = useRef(covered);
   const [restoredTab, setRestoredTab] = useState<Tab | null>(null);
@@ -1764,8 +1798,24 @@ const DesktopShortcutsHost = memo(function DesktopShortcutsHost({
   );
 });
 
+function useDelayedUnmount(open: boolean): boolean {
+  const [rendered, setRendered] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      return;
+    }
+    if (!rendered) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
+  return open || rendered;
+}
+
 /* ============ 入口 ============ */
-export default function App() {
+const App = memo(function App() {
   useLocale();
   const { stack, push, pop } = useNavigationStack();
   const { setTab } = useNavigationActions();
@@ -1780,7 +1830,7 @@ export default function App() {
   const quickOverlay = useQuickOverlay();
   const [sourceSwitcherVisited, setSourceSwitcherVisited] = useState(false);
   const [sourceManagerOpen, setSourceManagerOpen] = useState(false);
-  const [sourceManagerVisited, setSourceManagerVisited] = useState(false);
+  const sourceManagerMounted = useDelayedUnmount(sourceManagerOpen);
   const [linePickerVisited, setLinePickerVisited] = useState(false);
   const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -1797,6 +1847,19 @@ export default function App() {
     if (!sourceSwitchAvailable) return;
     requestOpenSourceSwitcher();
   }, [sourceSwitchAvailable]);
+  const handleManageSources = useCallback(() => {
+    closeQuickOverlay();
+    setSourceManagerOpen(true);
+  }, []);
+  const handleCloseSourceManager = useCallback(() => setSourceManagerOpen(false), []);
+  const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const handleCloseLan = useCallback(() => { setLanOpen(false); setLanInitialTarget(null); }, []);
+  const handleDismissHandoff = useCallback(() => setIncomingHandoff(null), []);
+  const handleGoReceiveSource = useCallback(() => {
+    setIncomingHandoff(null);
+    setLanInitialTarget(null);
+    setLanOpen(true);
+  }, []);
   const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen || lanOpen;
 
   useEffect(() => {
@@ -2049,17 +2112,13 @@ export default function App() {
           <SourceQuickSwitcher
             open={sourceSwitcherOpen}
             onClose={closeQuickOverlay}
-            onManage={() => {
-              closeQuickOverlay();
-              setSourceManagerVisited(true);
-              setSourceManagerOpen(true);
-            }}
+            onManage={handleManageSources}
           />
         </Suspense>
       )}
-      {sourceSwitchAvailable && sourceManagerVisited && (
+      {sourceSwitchAvailable && sourceManagerMounted && (
         <Suspense fallback={sourceManagerOpen ? <OverlayLoading label={tr("common.manageSources")} /> : null}>
-          <SourceManager open={sourceManagerOpen} onClose={() => setSourceManagerOpen(false)} />
+          <SourceManager open={sourceManagerOpen} onClose={handleCloseSourceManager} />
         </Suspense>
       )}
       {capabilities.lines && (linePickerVisited || linePickerOpen) && (
@@ -2075,7 +2134,7 @@ export default function App() {
       {!isMobile && (shortcutsVisited || shortcutsOpen) && (
         <DesktopShortcutsHost
           open={shortcutsOpen}
-          onClose={() => setShortcutsOpen(false)}
+          onClose={handleCloseShortcuts}
           canPlay={capabilities.playback.hls || capabilities.playback.mp4}
           canSearch={capabilities.search}
           canComments={capabilities.detail.comments}
@@ -2098,7 +2157,7 @@ export default function App() {
           <LanInterconnect
             open={lanOpen}
             initialTarget={lanInitialTarget}
-            onClose={() => { setLanOpen(false); setLanInitialTarget(null); }}
+            onClose={handleCloseLan}
             onSourcesChanged={refreshSourceState}
           />
         </Suspense>
@@ -2108,17 +2167,15 @@ export default function App() {
           <LanHandoffBanner
             handoff={incomingHandoff}
             busy={handoffBusy}
-            onDismiss={() => setIncomingHandoff(null)}
+            onDismiss={handleDismissHandoff}
             onPlayNow={handlePlayHandoff}
-            onGoReceiveSource={() => {
-              setIncomingHandoff(null);
-              setLanInitialTarget(null);
-              setLanOpen(true);
-            }}
+            onGoReceiveSource={handleGoReceiveSource}
           />
         </Suspense>
       )}
       <AppToastHost />
     </>
   );
-}
+});
+
+export default App;

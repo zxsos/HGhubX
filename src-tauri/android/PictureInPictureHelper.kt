@@ -252,6 +252,8 @@ class PictureInPictureHelper(
   }
 
   private var state: PipState = PipState()
+  private var paramsApplied = false
+  @Volatile private var cachedSupported: Boolean? = null
   private var receiverRegistered = false
   private var released = false
 
@@ -267,12 +269,18 @@ class PictureInPictureHelper(
   }
 
   fun isSupported(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-    return try {
-      context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-    } catch (_: Throwable) {
+    cachedSupported?.let { return it }
+    val supported = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       false
+    } else {
+      try {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+      } catch (_: Throwable) {
+        false
+      }
     }
+    cachedSupported = supported
+    return supported
   }
 
   fun isInPipMode(activity: Activity): Boolean {
@@ -309,12 +317,17 @@ class PictureInPictureHelper(
     if (released || !isSupported(activity)) return
     if (!receiverRegistered) register(activity)
     val parsed = parseState(payloadJson) ?: return
+    if (paramsApplied && parsed == state) return
     state = parsed
-    Api26Pip.applyParams(activity, webView, parsed)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isInPipMode(activity)) {
+      Api26Pip.applyParams(activity, webView, parsed)
+      paramsApplied = true
+    }
   }
 
   fun clearState(activity: Activity) {
     state = PipState()
+    paramsApplied = false
     if (released || !isSupported(activity)) return
     Api26Pip.clearParams(activity)
   }
@@ -339,6 +352,7 @@ class PictureInPictureHelper(
   fun release(activity: Activity) {
     released = true
     state = PipState()
+    paramsApplied = false
     if (receiverRegistered) {
       receiverRegistered = false
       try {
@@ -348,7 +362,7 @@ class PictureInPictureHelper(
   }
 
   private fun sanitizeLabel(raw: String?, fallback: String): String {
-    val clean = (raw ?: "").replace(Regex("[\\u0000-\\u001f]+"), " ").trim().take(32)
+    val clean = (raw ?: "").replace(CONTROL_CHARS_REGEX, " ").trim().take(32)
     return if (clean.isNotEmpty()) clean else fallback
   }
 
@@ -393,6 +407,7 @@ class PictureInPictureHelper(
 
   companion object {
     private const val LOG_TAG = "HGhubXPip"
+    private val CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001f]+")
 
     private const val ACTION_PIP_PREV = "com.hghubx.app.action.PIP_PREV"
     private const val ACTION_PIP_TOGGLE = "com.hghubx.app.action.PIP_TOGGLE"

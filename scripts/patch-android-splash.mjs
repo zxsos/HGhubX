@@ -597,9 +597,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import java.io.File
 import java.lang.ref.WeakReference
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -610,6 +611,9 @@ class MainActivity : TauriActivity() {
     const val EXTRA_FORWARDED_DEEP_LINK = "com.hghubx.app.forwardedDeepLink"
     private val activeLock = Any()
     private var primaryRef: WeakReference<MainActivity>? = null
+    private val hapticExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "hghubx-haptic").apply { isDaemon = true }
+    }
 
     fun activeInstance(): MainActivity? = synchronized(activeLock) {
       primaryRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
@@ -630,8 +634,14 @@ class MainActivity : TauriActivity() {
   private var isDuplicateInstance = false
   private var barsStyle = ""
   private var imeBottom = 0
+  private var lastLayoutImeBottom = -1
+  private var lastLayoutWebViewHeight = -1
+  private var pendingImeLayoutCheck = false
+  private val webViewScreenPos = IntArray(2)
   private var hookedWebView: WebView? = null
   private var insetsRetriesScheduledFor: WebView? = null
+  private var insetsAppliedFor: WebView? = null
+  private val insetsRetryRunnables = ArrayList<Runnable>(3)
   private var lastPushedInsetsScript = ""
   private var lastPushedInsetsWebView: WebView? = null
   private val deepLinkLock = Any()
@@ -817,35 +827,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private fun dirBytes(file: File?, depth: Int = 0): Long {
-    if (file == null || depth > 8) return 0L
-    val list = file.listFiles() ?: return if (file.isFile) file.length() else 0L
-    var total = 0L
-    for (child in list) {
-      if (child.isDirectory) total += dirBytes(child, depth + 1)
-      else if (child.isFile) total += child.length()
-    }
-    return total
-  }
-
   private inner class CacheBridge(private val webView: WebView) {
     @JavascriptInterface
     fun clearWebCache(): Long {
       return try {
-        val root = cacheDir
-        val before = dirBytes(root)
-        val latch = CountDownLatch(1)
         webView.post {
           try {
             webView.clearCache(true)
-          } finally {
-            latch.countDown()
-          }
+          } catch (_: Throwable) {}
         }
-        latch.await(3, TimeUnit.SECONDS)
-        try { Thread.sleep(180) } catch (_: InterruptedException) {}
-        val after = dirBytes(root)
-        (before - after).coerceAtLeast(0L)
+        0L
       } catch (_: Throwable) {
         -1L
       }
@@ -853,24 +844,63 @@ class MainActivity : TauriActivity() {
   }
 
   private class HapticBridge(private val context: Context) {
+    private val pendingPulse = AtomicLong(0L)
+    @Volatile private var initialized = false
+    private var cachedVibrator: Vibrator? = null
+    private var cachedHasVibrator = false
+    private var cachedHasAmplitude = false
+
     @Suppress("DEPRECATION")
-    @JavascriptInterface
-    fun vibrate(durationMs: Int, amplitude: Int) {
+    private fun ensureVibrator() {
+      if (initialized) return
       try {
-        val ms = durationMs.coerceIn(1, 80).toLong()
-        val amp = amplitude.coerceIn(1, 255)
         val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
           val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
           vm?.defaultVibrator
         } else {
           context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        } ?: return
-        if (!vibrator.hasVibrator()) return
+        }
+        val hasVib = vibrator?.hasVibrator() == true
+        val hasAmp = hasVib && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator!!.hasAmplitudeControl()
+        cachedVibrator = if (hasVib) vibrator else null
+        cachedHasVibrator = hasVib
+        cachedHasAmplitude = hasAmp
+      } catch (_: Throwable) {
+        cachedVibrator = null
+        cachedHasVibrator = false
+        cachedHasAmplitude = false
+      } finally {
+        initialized = true
+      }
+    }
+
+    @Suppress("DEPRECATION")
+    private val dispatchTask = Runnable {
+      val packed = pendingPulse.getAndSet(0L)
+      if (packed == 0L) return@Runnable
+      try {
+        ensureVibrator()
+        val vibrator = cachedVibrator ?: return@Runnable
+        if (!cachedHasVibrator) return@Runnable
+        val ms = (packed ushr 16).coerceIn(1L, 80L)
+        val amp = (packed and 0xFFFFL).toInt().coerceIn(1, 255)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          val effAmp = if (vibrator.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE
+          val effAmp = if (cachedHasAmplitude) amp else VibrationEffect.DEFAULT_AMPLITUDE
           vibrator.vibrate(VibrationEffect.createOneShot(ms, effAmp))
         } else {
           vibrator.vibrate(ms)
+        }
+      } catch (_: Throwable) {}
+    }
+
+    @JavascriptInterface
+    fun vibrate(durationMs: Int, amplitude: Int) {
+      try {
+        val ms = durationMs.coerceIn(1, 80)
+        val amp = amplitude.coerceIn(1, 255)
+        val packed = (ms.toLong() shl 16) or amp.toLong()
+        if (pendingPulse.getAndSet(packed) == 0L) {
+          hapticExecutor.execute(dispatchTask)
         }
       } catch (_: Throwable) {}
     }
@@ -1307,12 +1337,21 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try {
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+      } catch (_: Throwable) {}
+    }
+    cancelInsetsRetries(hookedWebView)
     backWebView = webView
     webViewTimersPaused = false
     try { webView.resumeTimers() } catch (_: Throwable) {}
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
     insetsRetriesScheduledFor = null
+    insetsAppliedFor = null
+    lastLayoutImeBottom = -1
+    lastLayoutWebViewHeight = -1
     attachWebViewBridges(webView)
     if (SourceFileImports.hasPending()) {
       dispatchSourceFileEvent()
@@ -1444,10 +1483,31 @@ class MainActivity : TauriActivity() {
       Rect().also { webView.getWindowVisibleDisplayFrame(it) }.bottom
     }
     // Count only the part still covered if Android already resized the WebView.
-    val position = IntArray(2)
-    webView.getLocationOnScreen(position)
-    val overlap = (position[1] + webView.height - keyboardTop).coerceIn(0, webView.height)
+    webView.getLocationOnScreen(webViewScreenPos)
+    val overlap = (webViewScreenPos[1] + webView.height - keyboardTop).coerceIn(0, webView.height)
     return (overlap / webView.resources.displayMetrics.density.coerceAtLeast(1f)).roundToInt()
+  }
+
+  private fun cancelInsetsRetries(wv: WebView?) {
+    if (insetsRetryRunnables.isEmpty()) return
+    for (r in insetsRetryRunnables) {
+      wv?.removeCallbacks(r)
+      mainHandler.removeCallbacks(r)
+    }
+    insetsRetryRunnables.clear()
+  }
+
+  private val imeLayoutCheckRunnable = Runnable {
+    pendingImeLayoutCheck = false
+    if (isFinishing || isDestroyed) return@Runnable
+    val content = findViewById<View>(android.R.id.content) ?: return@Runnable
+    val wv = currentWebView() ?: findWebView(content)
+    val curH = wv?.height ?: -1
+    if ((insetsAppliedFor == null && insetsRetriesScheduledFor == null) ||
+        imeBottom != lastLayoutImeBottom ||
+        curH != lastLayoutWebViewHeight) {
+      pushInsets(content)
+    }
   }
 
   private fun pushDynamicColor(content: View) {
@@ -1458,27 +1518,38 @@ class MainActivity : TauriActivity() {
   private fun pushInsets(content: View, force: Boolean = false) {
     if (barsStyle.isEmpty()) return
     val wv = currentWebView() ?: findWebView(content) ?: return
+    lastLayoutImeBottom = imeBottom
+    lastLayoutWebViewHeight = wv.height
+    attachWebViewBridges(wv)
     val keyboard = keyboardOverlap(wv)
-    val keyboardStyle = if (keyboard > 0) "s.setProperty('--native-ime-overlap','\${keyboard}px');"
-      else "s.removeProperty('--native-ime-overlap');"
-    val script = "(function(){var s=document.documentElement&&document.documentElement.style;if(!s)return;" +
-      barsStyle + keyboardStyle + "})();"
+    val keyboardStyle = if (keyboard > 0) "p('--native-ime-overlap','\${keyboard}px');"
+      else "if(s.getPropertyValue('--native-ime-overlap'))s.removeProperty('--native-ime-overlap');"
+    val script = "(function(){var s=document.documentElement&&document.documentElement.style;if(!s)return 0;" +
+      "function p(k,v){if(s.getPropertyValue(k)!==v)s.setProperty(k,v);}" +
+      barsStyle + keyboardStyle + "return document.getElementById('root')?1:0;})();"
     if (force || wv !== lastPushedInsetsWebView || script != lastPushedInsetsScript) {
       lastPushedInsetsWebView = wv
       lastPushedInsetsScript = script
-      wv.evaluateJavascript(script, null)
+      wv.evaluateJavascript(script) { result ->
+        if (result == "1" && hookedWebView === wv) {
+          insetsAppliedFor = wv
+          cancelInsetsRetries(wv)
+        }
+      }
     }
     if (pendingDeepLink != null) {
       deliverDeepLink(content)
     }
-    attachWebViewBridges(wv)
-    if (insetsRetriesScheduledFor !== wv) {
+    if (insetsRetriesScheduledFor !== wv && insetsAppliedFor !== wv) {
+      cancelInsetsRetries(insetsRetriesScheduledFor)
       insetsRetriesScheduledFor = wv
       for (delay in longArrayOf(150L, 600L, 1500L)) {
-        wv.postDelayed({
-          if (isFinishing || isDestroyed || hookedWebView !== wv) return@postDelayed
+        val retry = Runnable {
+          if (isFinishing || isDestroyed || hookedWebView !== wv || insetsAppliedFor === wv) return@Runnable
           pushInsets(content, force = true)
-        }, delay)
+        }
+        insetsRetryRunnables.add(retry)
+        wv.postDelayed(retry, delay)
       }
     }
   }
@@ -1661,8 +1732,14 @@ class MainActivity : TauriActivity() {
     portraitWaitPending = false
     stopPortraitWaiter()
     DynamicColorBridge.clearWebViewCache(backWebView)
+    cancelInsetsRetries(hookedWebView)
+    findViewById<View>(android.R.id.content)?.removeCallbacks(imeLayoutCheckRunnable)
+    pendingImeLayoutCheck = false
+    lastLayoutImeBottom = -1
+    lastLayoutWebViewHeight = -1
     hookedWebView = null
     insetsRetriesScheduledFor = null
+    insetsAppliedFor = null
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
     backgroundPlayActive = false
@@ -1771,15 +1848,23 @@ class MainActivity : TauriActivity() {
       val left = (bars.left / density).roundToInt()
       imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       barsStyle =
-        "s.setProperty('--native-sat','\${top}px');" +
-          "s.setProperty('--native-sar','\${right}px');" +
-          "s.setProperty('--native-sab','\${bottom}px');" +
-          "s.setProperty('--native-sal','\${left}px');"
+        "p('--native-sat','\${top}px');" +
+          "p('--native-sar','\${right}px');" +
+          "p('--native-sab','\${bottom}px');" +
+          "p('--native-sal','\${left}px');"
       pushInsets(content)
       insets
     }
     content.viewTreeObserver.addOnGlobalLayoutListener {
-      if (insetsRetriesScheduledFor == null || imeBottom > 0) pushInsets(content)
+      val wv = currentWebView()
+      val curH = wv?.height ?: -1
+      if ((insetsAppliedFor == null && insetsRetriesScheduledFor == null) ||
+          (imeBottom > 0 && (imeBottom != lastLayoutImeBottom || curH != lastLayoutWebViewHeight))) {
+        if (!pendingImeLayoutCheck) {
+          pendingImeLayoutCheck = true
+          content.postOnAnimation(imeLayoutCheckRunnable)
+        }
+      }
     }
     ViewCompat.requestApplyInsets(content)
   }
@@ -1879,6 +1964,7 @@ class MainActivity : TauriActivity() {
     "17f3504aff3af3889fdb524f7f59d0952b5a4930c1c294bdbf5c0321ce37dced",
     "1fac13f6ff47fb0b0d49edb704af736527aad12f8320a45daa07fc7ee6ca640b",
     "7df5c0f008a4302b89251a3f07e15f538a57510cf8f591dea782a0520f697e79",
+    "11f920df3c0474e9bd18be82512638d99979064d632524988850d600e46f11fb",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

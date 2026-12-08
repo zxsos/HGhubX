@@ -163,14 +163,27 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   display: flex;
   flex-direction: column;
   gap: .6rem;
-  background: #08090b;
+  background: transparent;
   box-shadow: none;
-  border-right: 1px solid rgba(255, 255, 255, .07);
-  overflow: hidden;
+  overflow: visible;
+  contain: layout style;
 }
-.tv-sidebar:focus-within {
+.tv-sidebar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
   width: calc(10.6rem + var(--tv-inset-x, 3vw));
-  box-shadow: .75rem 0 1.6rem rgba(0, 0, 0, .58);
+  background: #08090b;
+  border-right: 1px solid rgba(255, 255, 255, .07);
+  transform: translate3d(-6.8rem, 0, 0);
+  transition: transform 160ms var(--tv-ease);
+  pointer-events: none;
+  z-index: -1;
+}
+.tv-sidebar:focus-within::before {
+  transform: translate3d(0, 0, 0);
 }
 .tv-sidebar-scrim {
   position: fixed;
@@ -195,10 +208,14 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   flex-shrink: 0;
   white-space: nowrap;
   padding: .6rem;
+  width: 100%;
   min-width: 2.6rem;
   background: transparent;
   color: #8b939d;
   border-radius: var(--tv-radius-sm);
+}
+.tv-sidebar:focus-within button {
+  width: 9rem;
 }
 .tv-sidebar button[aria-current="page"] {
   background: transparent;
@@ -224,7 +241,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   outline: 2px solid transparent;
   outline-offset: 0;
 }
-.tv-sidebar button span, .tv-brand span { opacity: 0; transition: opacity 120ms ease; }
+.tv-sidebar button span, .tv-brand span { opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 .tv-sidebar:focus-within button span, .tv-sidebar:focus-within .tv-brand span { opacity: 1; }
 .tv-nav-settings { margin-top: auto; }
 
@@ -234,6 +251,7 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   gap: .6rem;
   white-space: nowrap;
   margin-bottom: 1.4rem;
+  pointer-events: none;
 }
 .tv-brand > svg { width: 1.8rem; height: 1.8rem; flex-shrink: 0; }
 .tv-brand span { font-weight: 700; }
@@ -468,7 +486,6 @@ button svg { width: 1.5rem; height: 1.5rem; flex-shrink: 0; }
   position: relative;
   background: linear-gradient(160deg, #20252d, #121519);
   border: 1px solid rgba(255, 255, 255, .1);
-  transition: box-shadow 160ms var(--tv-ease), border-color 160ms var(--tv-ease);
 }
 .tv-card:focus .tv-card-art {
   border-color: transparent;
@@ -2271,10 +2288,10 @@ html[data-oled-guard="on"] .tv-player-controls {
     scroll-behavior: auto !important;
   }
   button,
+  .tv-sidebar::before,
   .tv-sidebar button span,
   .tv-brand span,
   .tv-sidebar-scrim,
-  .tv-card-art,
   .tv-card-progress-fill,
   .tv-update-bar-fill,
   .tv-pin-dot,

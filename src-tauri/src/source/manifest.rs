@@ -1385,11 +1385,11 @@ pub(crate) fn parse_wildcard_origin(raw: &str) -> Option<String> {
         return None;
     }
     let lower = rest.to_ascii_lowercase();
-    let labels: Vec<&str> = lower.split('.').collect();
-    if labels.len() < 2 {
-        return None;
-    }
-    for label in &labels {
+    let mut label_count = 0usize;
+    let mut last_label = "";
+    for label in lower.split('.') {
+        label_count += 1;
+        last_label = label;
         if label.is_empty() || label.len() > 63 {
             return None;
         }
@@ -1401,10 +1401,7 @@ pub(crate) fn parse_wildcard_origin(raw: &str) -> Option<String> {
             return None;
         }
     }
-    if labels
-        .last()
-        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if label_count < 2 || last_label.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     if lower.parse::<std::net::IpAddr>().is_ok() {
@@ -1419,7 +1416,7 @@ pub(crate) fn parse_wildcard_origin(raw: &str) -> Option<String> {
     }
     if ["localhost", "local", "internal", "home.arpa"]
         .iter()
-        .any(|suffix| lower == *suffix || lower.ends_with(&format!(".{suffix}")))
+        .any(|suffix| lower == *suffix || (lower.len() > suffix.len() && lower.ends_with(suffix) && lower.as_bytes()[lower.len() - suffix.len() - 1] == b'.'))
     {
         return None;
     }
@@ -1430,21 +1427,69 @@ pub(crate) fn is_wildcard_origin(raw: &str) -> bool {
     parse_wildcard_origin(raw).is_some()
 }
 
-pub(crate) fn origin_entry_matches(target: &url::Url, entry: &str) -> bool {
-    if let Some(base_domain) = parse_wildcard_origin(entry) {
-        if target.scheme() != "https" || target.port().is_some() {
-            return false;
+fn fast_exact_origin_match(target: &url::Url, entry: &str) -> Option<bool> {
+    let (scheme, rest) = entry.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty()
+        || !authority.is_ascii()
+        || authority
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b'[' | b']' | b'%' | b'\\') || b <= b' ')
+    {
+        return None;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (h, Some(p.parse::<u16>().ok()?))
         }
-        let Some(url::Host::Domain(raw_host)) = target.host() else {
-            return false;
-        };
-        let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
-        let suffix_len = base_domain.len() + 1;
-        return host.len() > suffix_len
-            && host.ends_with(&base_domain)
-            && host.as_bytes()[host.len() - suffix_len] == b'.'
-            && !host.starts_with('.')
-            && !host[..host.len() - suffix_len].ends_with('.');
+        None => (authority, None),
+    };
+    if host.is_empty() || host.ends_with('.') {
+        return None;
+    }
+    if !scheme.eq_ignore_ascii_case(target.scheme()) {
+        return Some(false);
+    }
+    let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    let entry_port = port.unwrap_or(default_port);
+    if target.port_or_known_default() != Some(entry_port) {
+        return Some(false);
+    }
+    Some(target.host_str().is_some_and(|th| th.eq_ignore_ascii_case(host)))
+}
+
+pub(crate) fn origin_entry_matches(target: &url::Url, entry: &str) -> bool {
+    if entry
+        .as_bytes()
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://*."))
+    {
+        if let Some(base_domain) = parse_wildcard_origin(entry) {
+            if target.scheme() != "https" || target.port().is_some() {
+                return false;
+            }
+            let Some(url::Host::Domain(raw_host)) = target.host() else {
+                return false;
+            };
+            let host = raw_host.trim_end_matches('.');
+            let suffix_len = base_domain.len() + 1;
+            return host.len() > suffix_len
+                && host.as_bytes()[host.len() - base_domain.len()..]
+                    .eq_ignore_ascii_case(base_domain.as_bytes())
+                && host.as_bytes()[host.len() - suffix_len] == b'.'
+                && !host.starts_with('.')
+                && !host[..host.len() - suffix_len].ends_with('.');
+        }
+        return false;
+    }
+    if let Some(matched) = fast_exact_origin_match(target, entry) {
+        return matched;
     }
     let target_origin = target.origin().ascii_serialization();
     url::Url::parse(entry)

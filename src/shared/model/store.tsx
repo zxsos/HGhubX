@@ -610,8 +610,11 @@ export type PreferencesState = Pick<
   | "srTestDeblock" | "setSrTestDeblock"
   | "srTestGrain" | "setSrTestGrain"
   | "srTestFaceMask" | "setSrTestFaceMask"
-  | "searchHist" | "addSearch" | "removeSearch" | "clearSearchHist"
   | "strictSecurity" | "strictSecurityReady" | "securityPending" | "cliRelaxed" | "setStrictSecurity"
+>;
+export type SearchHistoryState = Pick<
+  Store,
+  "searchHist" | "addSearch" | "removeSearch" | "clearSearchHist"
 >;
 export type SourceStateValue = Pick<
   Store,
@@ -628,6 +631,7 @@ const LoginModalCtx = createContext<LoginModalState>(null as unknown as LoginMod
 const AccountScopeCtx = createContext<AccountScopeState>(null as unknown as AccountScopeState);
 const AccountCtx = createContext<AccountState>(null as unknown as AccountState);
 const PreferencesCtx = createContext<PreferencesState>(null as unknown as PreferencesState);
+const SearchHistoryCtx = createContext<SearchHistoryState>(null as unknown as SearchHistoryState);
 const SourceStateCtx = createContext<SourceStateValue>(null as unknown as SourceStateValue);
 
 export const useStore = () => useContext(Ctx);
@@ -645,6 +649,7 @@ export const useLoginModal = () => useContext(LoginModalCtx);
 export const useAccountScope = () => useContext(AccountScopeCtx);
 export const useAccount = () => useContext(AccountCtx);
 export const usePreferences = () => useContext(PreferencesCtx);
+export const useSearchHistory = () => useContext(SearchHistoryCtx);
 export const useSourceState = () => useContext(SourceStateCtx);
 let seq = 0;
 
@@ -1490,7 +1495,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     srTestDeblock, setSrTestDeblock,
     srTestGrain, setSrTestGrain,
     srTestFaceMask, setSrTestFaceMask,
-    searchHist: p.searchHist, addSearch, removeSearch, clearSearchHist,
     strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,
   }), [
     theme, themePreference, setTheme,
@@ -1516,13 +1520,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     backgroundPlay, setBackgroundPlay,
     autoPip, setAutoPip,
     srTestScale, srTestDetailGain, srTestPortraitContrast, srTestDeblock, srTestGrain, srTestFaceMask,
-    p.searchHist, addSearch, removeSearch, clearSearchHist,
     strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity,
   ]);
+
+  const searchHistoryValue = useMemo<SearchHistoryState>(() => ({
+    searchHist: p.searchHist, addSearch, removeSearch, clearSearchHist,
+  }), [p.searchHist, addSearch, removeSearch, clearSearchHist]);
 
   const value = useMemo<Store>(() => ({
     platform: envPlatform,
     ...preferencesValue,
+    ...searchHistoryValue,
     ...navigationValue,
     ...accountValue,
     ...loginModalValue,
@@ -1531,7 +1539,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...sourceStateValue,
     get history() { return getHistorySnapshot(); },
     get toasts() { return toastList; }, toast,
-  }), [preferencesValue, navigationValue, accountValue, loginModalValue, playbackChromeValue, playbackAudioValue, sourceStateValue, toast]);
+  }), [preferencesValue, searchHistoryValue, navigationValue, accountValue, loginModalValue, playbackChromeValue, playbackAudioValue, sourceStateValue, toast]);
 
   return (
     <SourceStateCtx.Provider value={sourceStateValue}>
@@ -1544,7 +1552,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 <AccountScopeCtx.Provider value={accountScopeValue}>
                   <AccountCtx.Provider value={accountValue}>
                     <PreferencesCtx.Provider value={preferencesValue}>
-                      <Ctx.Provider value={value}>{children}</Ctx.Provider>
+                      <SearchHistoryCtx.Provider value={searchHistoryValue}>
+                        <Ctx.Provider value={value}>{children}</Ctx.Provider>
+                      </SearchHistoryCtx.Provider>
                     </PreferencesCtx.Provider>
                   </AccountCtx.Provider>
                 </AccountScopeCtx.Provider>

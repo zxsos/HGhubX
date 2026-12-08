@@ -2,6 +2,7 @@ import type { Plugin } from "vite";
 import postcss, { type Plugin as PostcssPlugin } from "postcss";
 import presetEnv from "postcss-preset-env";
 import { transform } from "lightningcss";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 function findClosingParen(input: string, openIndex: number): number {
@@ -319,6 +320,76 @@ export function createStripPadScaffoldPlugin(prefix: string): PostcssPlugin {
   };
 }
 
+export const MODERN_CSS_TARGETS = {
+  chrome: 111 << 16,
+  safari: (16 << 16) | (2 << 8),
+};
+
+function hash8(content: string | Uint8Array): string {
+  return createHash("sha256").update(content).digest("hex").slice(0, 8);
+}
+
+/**
+ * Legacy-only PostCSS pass: fold Tailwind v4's `@layer properties` fallback block
+ * into `@layer theme` (layer 0) so cascade-layer polyfill stays at 4 layers max
+ * (`theme`, `base`, `components`, `utilities`) instead of 5, avoiding depth-4
+ * `:not(#\#)` on `*, ::before, ::after` and depth-5 on unlayered rules.
+ */
+export const foldPropertiesLayer: PostcssPlugin = {
+  postcssPlugin: "hghubx-fold-properties-layer",
+  Once(root) {
+    root.walkAtRules("layer", (atRule) => {
+      if (!atRule.nodes || atRule.nodes.length === 0) {
+        const names = atRule.params
+          .split(",")
+          .map((part) => part.trim())
+          .filter((name) => name.length > 0 && name !== "properties");
+        if (names.length === 0) {
+          atRule.remove();
+        } else {
+          atRule.params = names.join(", ");
+        }
+        return;
+      }
+      if (atRule.params.trim() === "properties") {
+        atRule.params = "theme";
+      }
+    });
+  },
+};
+
+export function findLegacyMainCssAsset<T extends BundleItemLike>(
+  bundle: Record<string, T>,
+): (T & { type: "asset"; source: string | Uint8Array }) | null {
+  const items = Object.values(bundle);
+  const legacy = items.find(
+    (item) => item.type === "asset" && /(?:^|\/)(?:style|index)-legacy-[^/]+\.css$/.test(item.fileName),
+  );
+  if (legacy && legacy.source !== undefined) {
+    return legacy as T & { type: "asset"; source: string | Uint8Array };
+  }
+  return findMainCssAsset(bundle);
+}
+
+function buildDualCssLoaderSnippet(modernHref: string, legacyHref: string): string {
+  // Keep ES5-only and free of literal `<` inside the script body so Tauri's
+  // HTML CSP hasher and legacy WebViews parse it identically.
+  const modernLit = JSON.stringify(modernHref);
+  const legacyLit = JSON.stringify(legacyHref);
+  return (
+    `<script>(function(){var m=typeof CSSLayerBlockRule==="function"` +
+    `&&typeof CSS!=="undefined"&&typeof CSS.supports==="function"` +
+    `&&CSS.supports("height","100dvh")` +
+    `&&CSS.supports("color","color-mix(in srgb,red,blue)")` +
+    `&&CSS.supports("translate","0");` +
+    `window.__HG_MODERN_CSS__=m;` +
+    `var h=m?${modernLit}:${legacyLit};` +
+    `if(document.readyState==="loading"){document.write("\\x3clink rel=\\"stylesheet\\" href=\\""+h+"\\"\\x3e");}` +
+    `else{var l=document.createElement("link");l.rel="stylesheet";l.href=h;document.head.appendChild(l);}` +
+    `})();</script><noscript><link rel="stylesheet" href="${legacyHref}"></noscript>`
+  );
+}
+
 export function legacyCss(options: LegacyCssOptions = {}): Plugin {
   const chrome = options.chrome ?? 66;
   const safari = options.safari;
@@ -357,12 +428,13 @@ export function legacyCss(options: LegacyCssOptions = {}): Plugin {
       );
       if (cssAssets.length === 0) return;
 
-      const processAndMinify = async (
+      const processLegacyAndMinify = async (
         fileName: string,
         cssInput: string,
         extraPlugins: PostcssPlugin[] = [],
       ): Promise<Uint8Array> => {
         const result = await postcss([
+          foldPropertiesLayer,
           legacyValueFallbacks,
           makePresetEnv(),
           ...extraPlugins,
@@ -376,41 +448,70 @@ export function legacyCss(options: LegacyCssOptions = {}): Plugin {
         }).code;
       };
 
-      // Single-bundle (TV or cssCodeSplit:false): transform every CSS asset directly with compatibility fallbacks.
-      if (isTv || cssAssets.length === 1) {
+      // TV edition: single Chrome 60 stylesheet with static <link rel="stylesheet">.
+      if (isTv) {
         for (const asset of cssAssets) {
           const source = typeof asset.source === "string"
             ? asset.source
             : Buffer.from(asset.source).toString("utf8");
-          asset.source = await processAndMinify(asset.fileName, `${source}\n${compatibility}`);
+          asset.source = await processLegacyAndMinify(asset.fileName, `${source}\n${compatibility}`);
         }
         return;
       }
 
-      // Split standard CSS: process main entry stylesheet first (with legacy-webview.css),
-      // then pad every lazy-route CSS chunk to the exact same cascade-layer `:not(#\#)` rank
-      // without duplicating legacy-webview.css into each chunk.
-      const mainAsset = findMainCssAsset(bundle);
+      // Standard edition (cssCodeSplit: false): emit dual modern (native @layer, zero :not(#\#),
+      // no legacy-webview.css) + legacy (Chrome 66 / Safari 13) stylesheets selected at boot.
+      const mainAsset = cssAssets.length === 1 ? cssAssets[0] : findMainCssAsset(bundle);
       if (!mainAsset) {
-        throw new Error("hghubx-legacy-css: main entry stylesheet not found in split CSS bundle");
+        throw new Error("hghubx-legacy-css: main entry stylesheet not found in bundle");
       }
       const mainRaw = typeof mainAsset.source === "string"
         ? mainAsset.source
         : Buffer.from(mainAsset.source).toString("utf8");
-      const mainMinified = await processAndMinify(mainAsset.fileName, `${mainRaw}\n${compatibility}`);
-      mainAsset.source = mainMinified;
 
-      const mainCssText = Buffer.from(mainMinified).toString("utf8");
-      const layers = measureMainCssCascadeLayers(mainCssText);
-      const padScaffold = buildCascadeLayerPadScaffold(layers, "split");
-      const stripSplitPad = createStripPadScaffoldPlugin("split");
+      const modernMinified = transform({
+        filename: mainAsset.fileName,
+        code: Buffer.from(mainRaw),
+        targets: MODERN_CSS_TARGETS,
+        minify: true,
+      }).code;
+      const legacyMinified = await processLegacyAndMinify(
+        mainAsset.fileName,
+        `${mainRaw}\n${compatibility}`,
+      );
 
-      for (const asset of cssAssets) {
-        if (asset.fileName === mainAsset.fileName) continue;
-        const source = typeof asset.source === "string"
-          ? asset.source
-          : Buffer.from(asset.source).toString("utf8");
-        asset.source = await processAndMinify(asset.fileName, `${padScaffold}\n${source}`, [stripSplitPad]);
+      mainAsset.source = modernMinified;
+      const legacyFileName = `assets/style-legacy-${hash8(legacyMinified)}.css`;
+      this.emitFile({
+        type: "asset",
+        fileName: legacyFileName,
+        source: legacyMinified,
+      });
+
+      const htmlAsset = Object.values(bundle).find(
+        (item): item is Extract<typeof item, { type: "asset" }> =>
+          item.type === "asset" && /(?:^|\/)index\.html$/.test(item.fileName),
+      );
+      if (htmlAsset && htmlAsset.source !== undefined) {
+        const html = typeof htmlAsset.source === "string"
+          ? htmlAsset.source
+          : Buffer.from(htmlAsset.source).toString("utf8");
+        const escapedFile = mainAsset.fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const linkRe = new RegExp(
+          `<link\\b[^>]*\\bhref=["']([^"']*${escapedFile})["'][^>]*>`,
+          "i",
+        );
+        const match = linkRe.exec(html);
+        if (!match) {
+          throw new Error(`hghubx-legacy-css: could not locate <link> for ${mainAsset.fileName} in index.html`);
+        }
+        const modernHref = match[1];
+        const prefix = modernHref.slice(0, modernHref.length - mainAsset.fileName.length);
+        const legacyHref = `${prefix}${legacyFileName}`;
+        htmlAsset.source = html.replace(
+          match[0],
+          buildDualCssLoaderSnippet(modernHref, legacyHref),
+        );
       }
     },
   };

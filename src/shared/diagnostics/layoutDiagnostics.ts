@@ -1,8 +1,8 @@
 import { logLine, platform } from "../api/api";
 import { resolveIosDuoLayout } from "../lib/iosDuo";
-import { tracePlayback } from "./playbackDiagnostics";
+import { playbackLogEnabled, subscribePlaybackLog, tracePlayback } from "./playbackDiagnostics";
 
-/* 只测量 iOS 视口几何；单次插入三探针并在同一布局周期内批量读取，不产生交错回流。 */
+/* 只测量 iOS 视口几何；仅在开启播放诊断日志时采样，单次插入三探针并在同一布局周期内批量读取，不产生交错回流。 */
 export function installLayoutDiagnostics() {
   if (platform !== "ios") return;
   const n = (value: number) => Math.round(value * 100) / 100;
@@ -13,7 +13,7 @@ export function installLayoutDiagnostics() {
   let last = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const sample = (reason: string) => {
-    if (!document.body || document.visibilityState !== "visible") return;
+    if (!playbackLogEnabled() || !document.body || document.visibilityState !== "visible") return;
     const fixedProbe = document.createElement("div");
     fixedProbe.style.cssText = "position:fixed;top:0;bottom:0;left:0;width:0;box-sizing:border-box;visibility:hidden;pointer-events:none;contain:strict;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)";
     const vhProbe = document.createElement("div");
@@ -55,11 +55,19 @@ export function installLayoutDiagnostics() {
     }
   };
   const schedule = (reason: string) => {
+    if (!playbackLogEnabled()) return;
     clearTimeout(timer);
-    timer = setTimeout(() => requestAnimationFrame(() => sample(reason)), 80);
+    timer = setTimeout(() => {
+      if (!playbackLogEnabled()) return;
+      requestAnimationFrame(() => sample(reason));
+    }, 80);
   };
   const scheduleIdleSample = (reason: string) => {
-    const run = () => requestAnimationFrame(() => sample(reason));
+    if (!playbackLogEnabled()) return;
+    const run = () => {
+      if (!playbackLogEnabled()) return;
+      requestAnimationFrame(() => sample(reason));
+    };
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
     };
@@ -69,12 +77,16 @@ export function installLayoutDiagnostics() {
       window.setTimeout(run, 120);
     }
   };
-  // Defer initial startup measurement until LaunchAnimation clears data-hg-launching so
-  // the cold-start reveal never pays a forced synchronous layout during animation frames.
-  const root = document.documentElement;
-  if (!root.hasAttribute("data-hg-launching")) {
-    scheduleIdleSample("startup");
-  } else {
+  let startupObserved = false;
+  const scheduleStartupSample = (reason: string) => {
+    if (!playbackLogEnabled()) return;
+    const root = document.documentElement;
+    if (!root.hasAttribute("data-hg-launching")) {
+      scheduleIdleSample(reason);
+      return;
+    }
+    if (startupObserved) return;
+    startupObserved = true;
     let settled = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
     let launchObserver: MutationObserver | null = null;
@@ -83,7 +95,7 @@ export function installLayoutDiagnostics() {
       settled = true;
       clearTimeout(fallbackTimer);
       launchObserver?.disconnect();
-      scheduleIdleSample("startup");
+      scheduleIdleSample(reason);
     };
     if (typeof MutationObserver !== "undefined") {
       launchObserver = new MutationObserver(() => {
@@ -92,7 +104,20 @@ export function installLayoutDiagnostics() {
       launchObserver.observe(root, { attributes: true, attributeFilter: ["data-hg-launching"] });
     }
     fallbackTimer = setTimeout(finishStartup, 2400);
+  };
+  // Defer initial startup measurement until LaunchAnimation clears data-hg-launching and
+  // playback diagnostics are actually enabled so normal runs never pay DOM probe reflows.
+  if (playbackLogEnabled()) {
+    scheduleStartupSample("startup");
   }
+  subscribePlaybackLog(() => {
+    if (playbackLogEnabled()) {
+      scheduleStartupSample("log-enabled");
+    } else {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  });
   window.addEventListener("resize", () => schedule("resize"));
   window.visualViewport?.addEventListener("resize", () => schedule("visualViewport.resize"));
   window.addEventListener("orientationchange", () => schedule("orientationchange"));

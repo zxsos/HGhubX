@@ -134,6 +134,7 @@ const isSourceUnsupported = (error: unknown) => {
 const FOCUS_REFRESH_DEBOUNCE_MS = 300;
 const AUTO_REFRESH_COOLDOWN_MS = 5_000;
 const HISTORY_PERSIST_DEBOUNCE_MS = 10_000;
+const MAX_LOCAL_HISTORY = 1000;
 
 const idSetCache = new WeakMap<readonly number[], ReadonlySet<number>>();
 function idSetOf(list: readonly number[]): ReadonlySet<number> {
@@ -979,16 +980,16 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       favEpCounts = { ...favEpCounts, [id]: nextEp };
     }
     const historyOnly = favEpCounts === s.data.favEpCounts;
-    const isFrequentProgressTick = Boolean(previous && !changed && time !== undefined && historyOnly);
     const nextHistory: WatchProgress[] = [row];
-    for (let i = 0; i < s.data.history.length; i++) {
+    for (let i = 0; i < s.data.history.length && nextHistory.length < MAX_LOCAL_HISTORY; i++) {
       const item = s.data.history[i];
       if (item.id !== id) nextHistory.push(item);
     }
-    const nextLocalHistory = s.data.localHistory[0] === id ? s.data.localHistory : selected(s.data.localHistory, id, true);
+    const rawLocalHistory = s.data.localHistory[0] === id ? s.data.localHistory : selected(s.data.localHistory, id, true);
+    const nextLocalHistory = rawLocalHistory.length > MAX_LOCAL_HISTORY ? rawLocalHistory.slice(0, MAX_LOCAL_HISTORY) : rawLocalHistory;
     persist(
       { ...s.data, history: nextHistory, dirtyHistory, localHistory: nextLocalHistory, favEpCounts },
-      { defer: isFrequentProgressTick, historyOnly },
+      { defer: historyOnly, historyOnly },
     );
     if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
   }, [currentGeneration, currentClearVersion]);

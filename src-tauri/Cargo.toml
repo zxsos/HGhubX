@@ -135,18 +135,31 @@ rquickjs = { version = "0.14", features = ["bindgen"] }
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "z"
+opt-level = 2
 strip = true
 
-# Keep global opt-level = "z" for small installers, while compiling CPU-bound script,
-# HTML/JSON parsing, compression, and AES cover decryption crates at opt-level = 3.
+# Keep cold dependencies (Tauri/wry/tao/platform bindings) at opt-level = "z" for small installers,
+# compile hghubx_lib at opt-level = 2, and compile CPU-bound TLS/HTTP2/async/script/HTML/JSON/
+# compression/crypto crates at opt-level = 3.
+[profile.release.package."*"]
+opt-level = "z"
+
 [profile.release.package.rquickjs-sys]
+opt-level = 3
+
+[profile.release.package.rquickjs-core]
+opt-level = 3
+
+[profile.release.package.rquickjs]
 opt-level = 3
 
 [profile.release.package.dom_query]
 opt-level = 3
 
 [profile.release.package.html5ever]
+opt-level = 3
+
+[profile.release.package.serde]
 opt-level = 3
 
 [profile.release.package.serde_json]
@@ -159,4 +172,43 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.rustls]
+opt-level = 3
+
+[profile.release.package.rustls-webpki]
+opt-level = 3
+
+[profile.release.package.h2]
+opt-level = 3
+
+[profile.release.package.hyper]
+opt-level = 3
+
+[profile.release.package.hyper-util]
+opt-level = 3
+
+[profile.release.package.httparse]
+opt-level = 3
+
+[profile.release.package.reqwest]
+opt-level = 3
+
+[profile.release.package.tokio]
+opt-level = 3
+
+[profile.release.package.bytes]
+opt-level = 3
+
+[profile.release.package.base64]
+opt-level = 3
+
+[profile.release.package.url]
+opt-level = 3
+
+[profile.release.package.percent-encoding]
 opt-level = 3

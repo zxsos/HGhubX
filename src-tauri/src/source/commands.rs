@@ -203,7 +203,7 @@ pub(crate) async fn import_source_raw(
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     Ok(summary)
 }
 
@@ -286,7 +286,7 @@ async fn import_bundle_packages(
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
         emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
-        sync_active_source_side_effects();
+        sync_active_source_side_effects().await;
         return Ok(SourceResolveResult::Imported {
             summary: Box::new(summary),
         });
@@ -377,7 +377,7 @@ async fn import_bundle_packages(
     }
 
     if !imported.is_empty() {
-        sync_active_source_side_effects();
+        sync_active_source_side_effects().await;
     }
     emit_transfer_progress(app, "import", "installing", total, total, Some(100));
     let active_source_id = store.snapshot().active_source_id;
@@ -518,7 +518,7 @@ async fn resolve_import_raw(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     Ok(SourceResolveResult::Imported { summary: Box::new(summary) })
 }
 
@@ -693,7 +693,7 @@ pub async fn source_import_subscription(
         return Err(first_err);
     }
 
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     let active_source_id = store.snapshot().active_source_id;
     Ok(SubscriptionImportOutcome {
         imported,
@@ -702,11 +702,14 @@ pub async fn source_import_subscription(
     })
 }
 
-fn sync_active_source_side_effects() {
+async fn sync_active_source_side_effects() {
     super::runtime::cancel_active_source_calls();
     crate::media::clear_caches();
     let origin = active_default_origin();
-    crate::net::sync_base_for_source(&origin, false);
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::net::sync_base_for_source(&origin, false);
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -720,7 +723,7 @@ pub async fn source_activate(
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     super::browser_fetch::clear_all(Some(&app));
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     Ok(snap)
 }
 
@@ -730,7 +733,7 @@ pub async fn source_rollback(id: String) -> Result<InstalledSourceSummary, Strin
     let res = tokio::task::spawn_blocking(move || store.rollback(&id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     Ok(res)
 }
 
@@ -758,7 +761,7 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
         super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
         super::browser_fetch::clear_for_source(Some(&app), &removed_id);
     }
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     Ok(snap)
 }
 
@@ -797,7 +800,7 @@ pub async fn source_remove_many(
     for removed_id in &removed_ids {
         super::browser_fetch::clear_for_source(Some(&app), removed_id);
     }
-    sync_active_source_side_effects();
+    sync_active_source_side_effects().await;
     Ok(snap)
 }
 
@@ -924,7 +927,11 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                     super::runtime::cancel_active_source_calls();
                     crate::media::clear_caches();
                     if origins_changed || crate::net::base().is_empty() {
-                        crate::net::sync_base_for_source(&active_default_origin(), false);
+                        let origin = active_default_origin();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            crate::net::sync_base_for_source(&origin, false);
+                        })
+                        .await;
                     }
                 }
                 return Ok(SourceUpdateOutcome {
@@ -1003,16 +1010,8 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
 
 pub(crate) fn active_origins() -> Vec<String> {
     store_arc()
-        .active_package()
-        .map(|p| {
-            p.manifest
-                .network
-                .origins
-                .iter()
-                .filter(|o| !super::manifest::is_wildcard_origin(o))
-                .cloned()
-                .collect()
-        })
+        .active_snapshot()
+        .map(|s| s.fixed_origins.clone())
         .unwrap_or_default()
 }
 
@@ -1034,23 +1033,22 @@ pub(crate) fn installed_source_origins() -> Vec<(String, Vec<String>)> {
 
 pub(crate) fn active_allowed_origins() -> Vec<String> {
     store_arc()
-        .active_package()
-        .map(|p| {
-            let mut origins = p.manifest.network.origins.clone();
-            origins.extend(p.manifest.network.publish_origins.iter().cloned());
-            origins
-        })
+        .active_snapshot()
+        .map(|s| s.allowed_origins.clone())
         .unwrap_or_default()
 }
 
 pub(crate) fn active_default_origin() -> String {
-    active_origins().into_iter().next().unwrap_or_default()
+    store_arc()
+        .active_snapshot()
+        .map(|s| s.default_origin.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn active_source_id() -> String {
     store_arc()
-        .active_package()
-        .map(|p| p.manifest.id.clone())
+        .active_snapshot()
+        .map(|s| s.package.manifest.id.clone())
         .unwrap_or_default()
 }
 
@@ -1061,8 +1059,8 @@ pub(crate) fn active_source_id_opt() -> Option<String> {
 
 pub(crate) fn active_supports_account() -> bool {
     store_arc()
-        .active_package()
-        .map(|p| p.manifest.capabilities.account)
+        .active_snapshot()
+        .map(|s| s.package.manifest.capabilities.account)
         .unwrap_or(true)
 }
 
@@ -1145,21 +1143,15 @@ pub(crate) fn accepts_persisted_line(
 }
 
 pub(crate) fn active_image_decrypt() -> Option<super::manifest::ImageDecryptSpec> {
-    let pkg = store_arc().active_package()?;
-    let cfg = pkg.manifest.media.as_ref()?.image_decrypt.as_ref()?;
-    super::manifest::parse_image_decrypt(cfg).ok()
+    store_arc().active_snapshot()?.image_decrypt.clone()
 }
 
 pub(crate) fn active_image_headers() -> Option<super::manifest::ImageHeadersPolicy> {
-    let pkg = store_arc().active_package()?;
-    let media = pkg.manifest.media.as_ref()?;
-    super::manifest::parse_image_headers(media, &pkg.manifest.network).ok().flatten()
+    store_arc().active_snapshot()?.image_headers.clone()
 }
 
 pub(crate) fn active_hls_unwrap() -> Option<super::manifest::HlsUnwrapSpec> {
-    let pkg = store_arc().active_package()?;
-    let cfg = pkg.manifest.media.as_ref()?.hls_unwrap.as_ref()?;
-    super::manifest::parse_hls_unwrap(cfg).ok()
+    store_arc().active_snapshot()?.hls_unwrap
 }
 
 pub(crate) async fn invoke_active(
