@@ -6,7 +6,7 @@
 
 use super::crypto::{constant_time_str_eq, random_b64url};
 use super::discovery::{
-    bind_udp_discovery_socket, detect_lan_ipv4, enumerate_lan_interfaces, is_rfc1918_ipv4,
+    bind_udp_discovery_socket, detect_lan_ipv4, enumerate_lan_interfaces, is_allowed_lan_ipv4,
     DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC,
 };
 use super::http::{post_lan_http_text, query_param, write_json, write_response, MAX_SYNC_BODY_BYTES};
@@ -730,7 +730,7 @@ pub async fn tv_peer_discover() -> Result<Vec<DiscoveredTv>, String> {
     }
     if targets.len() == 1 {
         if let Ok(lan_ip) = detect_lan_ipv4().parse::<Ipv4Addr>() {
-            if is_rfc1918_ipv4(lan_ip) {
+            if is_allowed_lan_ipv4(lan_ip) {
                 let [a, b, c, _] = lan_ip.octets();
                 targets.push(SocketAddr::from((Ipv4Addr::new(a, b, c, 255), DISCOVERY_UDP_PORT)));
             }
@@ -739,7 +739,7 @@ pub async fn tv_peer_discover() -> Result<Vec<DiscoveredTv>, String> {
     let local_peers = peer_store_arc().list_summaries();
     for p in &local_peers {
         if let Ok(ip) = p.last_ip.parse::<Ipv4Addr>() {
-            if is_rfc1918_ipv4(ip) {
+            if is_allowed_lan_ipv4(ip) {
                 let addr = SocketAddr::from((ip, DISCOVERY_UDP_PORT));
                 if !targets.contains(&addr) {
                     targets.push(addr);
@@ -773,7 +773,7 @@ pub async fn tv_peer_discover() -> Result<Vec<DiscoveredTv>, String> {
             res = sock.recv_from(&mut buf) => {
                 let Ok((len, src)) = res else { break; };
                 let SocketAddr::V4(v4) = src else { continue; };
-                if !is_rfc1918_ipv4(*v4.ip()) {
+                if !is_allowed_lan_ipv4(*v4.ip()) {
                     continue;
                 }
                 let Ok(v) = serde_json::from_slice::<Value>(&buf[..len]) else { continue; };
@@ -844,7 +844,7 @@ fn validate_lan_push_target(raw: &str) -> Result<(Ipv4Addr, u16, String), String
         return Err(crate::i18n_err::key("error.lanTvHttpOnly"));
     }
     let ip = match parsed.host() {
-        Some(url::Host::Ipv4(addr)) if is_rfc1918_ipv4(addr) => addr,
+        Some(url::Host::Ipv4(addr)) if is_allowed_lan_ipv4(addr) => addr,
         _ => return Err(crate::i18n_err::key("error.lanPrivateIpv4Only")),
     };
     let port = parsed
@@ -1143,7 +1143,7 @@ pub async fn tv_peer_pair_code(
         .trim()
         .parse()
         .map_err(|_| crate::i18n_err::key("error.lanTvIpInvalid"))?;
-    if !is_rfc1918_ipv4(ipv4) {
+    if !is_allowed_lan_ipv4(ipv4) {
         return Err(crate::i18n_err::key("error.lanPrivateIpv4Only"));
     }
     if port < 1024 {
@@ -1186,7 +1186,7 @@ pub async fn tv_peer_sync(
     let ipv4: Ipv4Addr = target_ip_str
         .parse()
         .map_err(|_| crate::i18n_err::key("error.lanTvIpUnavailable"))?;
-    if !is_rfc1918_ipv4(ipv4) {
+    if !is_allowed_lan_ipv4(ipv4) {
         return Err(crate::i18n_err::key("error.lanPrivateIpv4Only"));
     }
     let port = port_override.filter(|p| *p >= 1024).unwrap_or(peer.last_port);

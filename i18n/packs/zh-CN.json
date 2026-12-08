@@ -753,7 +753,7 @@
     "error.lanPeerUnpaired": "对端已取消配对，请重新连接",
     "error.lanPeerVerifyFailed": "对端身份校验失败，已中止连接",
     "error.lanPendingRequestExpired": "连接请求已过期或不存在",
-    "error.lanPrivateIpv4Only": "仅支持局域网私有 IPv4 地址（10.x / 172.16-31.x / 192.168.x）",
+    "error.lanPrivateIpv4Only": "仅支持当前局域网或私有网段 IPv4 地址",
     "error.lanQrInvalidRefresh": "配对二维码已失效，请在电视端刷新",
     "error.lanRandomKeyFailed": "生成配对密钥失败",
     "error.lanReadResponseFailed": "读取对端响应失败：{0}",

@@ -611,7 +611,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
     rawInput: string,
     opts?: { code?: string; wantRemember?: boolean },
   ): Promise<LanConnectResult> => {
-    const target = parseLanQrTarget(rawInput);
+    const target = parseLanQrTarget(rawInput, sessionInfoRef.current?.ips);
     if (!target) {
       const err = new Error(tr("error.lanInvalidAddressOrQr"));
       if (mountedRef.current) setError(err.message);

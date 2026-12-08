@@ -753,7 +753,7 @@
     "error.lanPeerUnpaired": "對端已取消配對，請重新連線",
     "error.lanPeerVerifyFailed": "對端身分校驗失敗，已中止連線",
     "error.lanPendingRequestExpired": "連線請求已過期或不存在",
-    "error.lanPrivateIpv4Only": "僅支援區域網路私有 IPv4 位址（10.x / 172.16-31.x / 192.168.x）",
+    "error.lanPrivateIpv4Only": "僅支援目前區域網路或私有網段 IPv4 位址",
     "error.lanQrInvalidRefresh": "配對 QR Code 已失效，請在電視端重新整理",
     "error.lanRandomKeyFailed": "產生配對金鑰失敗",
     "error.lanReadResponseFailed": "讀取對端回應失敗：{0}",

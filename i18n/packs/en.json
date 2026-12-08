@@ -753,7 +753,7 @@
     "error.lanPeerUnpaired": "Peer was unpaired; please reconnect",
     "error.lanPeerVerifyFailed": "Peer identity verification failed; connection aborted",
     "error.lanPendingRequestExpired": "Connection request expired or no longer exists",
-    "error.lanPrivateIpv4Only": "Only private LAN IPv4 addresses (10.x / 172.16-31.x / 192.168.x) are allowed",
+    "error.lanPrivateIpv4Only": "Only IPv4 addresses on your local LAN or private subnets are allowed",
     "error.lanQrInvalidRefresh": "Pairing QR code expired; refresh it on TV",
     "error.lanRandomKeyFailed": "Failed to generate pairing key",
     "error.lanReadResponseFailed": "Failed to read response from peer: {0}",

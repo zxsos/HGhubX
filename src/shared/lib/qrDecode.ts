@@ -26,13 +26,57 @@ type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => BarcodeDetecto
 let jsQrPromise: Promise<JsQrFn> | null = null;
 let detectorInstance: BarcodeDetectorInstance | null | false = null;
 
-export function isRfc1918Ipv4(host: string): boolean {
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
   const parts = host.split(".");
-  if (parts.length !== 4) return false;
+  if (parts.length !== 4) return null;
   const nums = parts.map((p) => (/^(?:0|[1-9]\d{0,2})$/.test(p) ? Number(p) : -1));
-  if (nums.some((n) => n < 0 || n > 255)) return false;
-  const [a, b] = nums;
+  if (nums.some((n) => n < 0 || n > 255)) return null;
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+export function isRfc1918Ipv4(host: string): boolean {
+  const octets = parseIpv4Octets(host);
+  if (!octets) return false;
+  const [a, b] = octets;
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+function isForbiddenLanIpv4Octets([a, b]: [number, number, number, number]): boolean {
+  return (
+    a === 0
+    || a === 127
+    || (a === 169 && b === 254)
+    || (a === 198 && (b === 18 || b === 19))
+    || (a === 100 && b >= 64 && b <= 127)
+    || a >= 224
+  );
+}
+
+/**
+ * Validates a LAN target IPv4 address on the frontend before handing it to Rust (which
+ * authoritatively enforces RFC1918, RFC 6890 `192.0.0.0/24`, or exact OS on-link subnet match).
+ * Always rejects loopback, link-local, FakeIP, CGNAT, multicast, and reserved ranges.
+ */
+export function isAllowedLanTargetIpv4(host: string, localIps?: readonly string[]): boolean {
+  const octets = parseIpv4Octets(host);
+  if (!octets || isForbiddenLanIpv4Octets(octets)) return false;
+  const [a, b, c] = octets;
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    return true;
+  }
+  if (a === 192 && b === 0 && c === 0) {
+    return true;
+  }
+  if (localIps && localIps.length > 0) {
+    return localIps.some((localIp) => {
+      const localOctets = parseIpv4Octets(localIp.trim());
+      if (!localOctets || isForbiddenLanIpv4Octets(localOctets)) return false;
+      return localOctets[0] === a && localOctets[1] === b;
+    });
+  }
+  // When local NICs are not yet known in the frontend (e.g. top-level QR scanner),
+  // allow non-forbidden unicast IPv4 and let Rust enforce the exact active LAN subnet.
+  return true;
 }
 
 function parseLanPort(rawPort: string): number | null {
@@ -41,8 +85,8 @@ function parseLanPort(rawPort: string): number | null {
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
 }
 
-/** Validate an ephemeral TV LAN push URL (`http://<rfc1918-ip>:<port>=1024+/?t=<token>`). */
-export function parseTvLanTarget(raw: string): TvLanTarget | null {
+/** Validate an ephemeral TV LAN push URL (`http://<lan-ip>:<port>=1024+/?t=<token>`). */
+export function parseTvLanTarget(raw: string, localIps?: readonly string[]): TvLanTarget | null {
   const trimmed = raw.trim();
   if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
   let u: URL;
@@ -52,7 +96,7 @@ export function parseTvLanTarget(raw: string): TvLanTarget | null {
     return null;
   }
   if (u.protocol !== "http:" || u.username || u.password) return null;
-  if (!isRfc1918Ipv4(u.hostname)) return null;
+  if (!isAllowedLanTargetIpv4(u.hostname, localIps)) return null;
   const port = parseLanPort(u.port);
   if (port === null) return null;
   const token = u.searchParams.get("t") ?? "";
@@ -62,12 +106,13 @@ export function parseTvLanTarget(raw: string): TvLanTarget | null {
 
 /**
  * Parse a LAN interconnect target from:
- * - v1 QR URL: `http://<rfc1918>:<port>/?t=<tok>`
- * - v2 QR URL: `http://<rfc1918>:<port>/?t=<tok>&v=2`
- * - Manual `ip:port` (optionally with trailing space/# + 4-digit PIN) or bare `http://<rfc1918>:<port>/`
- * Strictly enforces RFC1918 IPv4 and port >= 1024 (rejects loopback, FakeIP, public IPs, and non-root paths).
+ * - v1 QR URL: `http://<lan-ip>:<port>/?t=<tok>`
+ * - v2 QR URL: `http://<lan-ip>:<port>/?t=<tok>&v=2`
+ * - Manual `ip:port` (optionally with trailing space/# + 4-digit PIN) or bare `http://<lan-ip>:<port>/`
+ * Rejects loopback, FakeIP, CGNAT, link-local, multicast, non-root paths, and ports < 1024;
+ * Rust authoritatively restricts custom subnets to the active local LAN interface's exact subnet.
  */
-export function parseLanQrTarget(raw: string): LanQrTarget | null {
+export function parseLanQrTarget(raw: string, localIps?: readonly string[]): LanQrTarget | null {
   const trimmed = raw.trim();
   if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
 
@@ -79,7 +124,7 @@ export function parseLanQrTarget(raw: string): LanQrTarget | null {
       return null;
     }
     if (u.protocol !== "http:" || u.username || u.password) return null;
-    if (!isRfc1918Ipv4(u.hostname)) return null;
+    if (!isAllowedLanTargetIpv4(u.hostname, localIps)) return null;
     const port = parseLanPort(u.port);
     if (port === null) return null;
     if (u.pathname && u.pathname !== "/") return null;
@@ -122,7 +167,7 @@ export function parseLanQrTarget(raw: string): LanQrTarget | null {
   const manualMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?:(?:\s+|#)(\d{4}))?$/.exec(trimmed);
   if (!manualMatch) return null;
   const [, ip, rawPort, code] = manualMatch;
-  if (!isRfc1918Ipv4(ip)) return null;
+  if (!isAllowedLanTargetIpv4(ip, localIps)) return null;
   const port = parseLanPort(rawPort);
   if (port === null) return null;
   return {
