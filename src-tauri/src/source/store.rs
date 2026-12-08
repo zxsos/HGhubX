@@ -1168,6 +1168,16 @@ impl SourceStore {
     }
 
     pub fn kv_set(&self, source_id: &str, key: &str, val: Option<String>) -> Result<(), String> {
+        self.kv_set_with_handle(source_id, key, val, None)
+    }
+
+    pub fn kv_set_with_handle(
+        &self,
+        source_id: &str,
+        key: &str,
+        val: Option<String>,
+        handle: Option<&tokio::runtime::Handle>,
+    ) -> Result<(), String> {
         if key.len() > 128 {
             return Err(crate::i18n_err::key("error.sourceStorageKeyTooLong"));
         }
@@ -1175,7 +1185,9 @@ impl SourceStore {
             return Err(crate::i18n_err::key("error.sourceStorageValueTooLarge"));
         }
         self.ensure_kv_loaded(source_id);
-        let async_handle = tokio::runtime::Handle::try_current().ok();
+        let async_handle = handle
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok());
         let (has_root, spawn_flush) = {
             let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
             let map = g.kv.entry(source_id.to_string()).or_default();

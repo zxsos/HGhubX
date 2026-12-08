@@ -197,6 +197,29 @@ pub(crate) fn rewrite_playlist_core(
         preheat,
         true,
         None,
+        None,
+    )
+}
+
+pub(crate) fn rewrite_playlist_core_opts(
+    request_url: &str,
+    base_url: &str,
+    text: &str,
+    prefix: &str,
+    index_prefetch: bool,
+    preheat: bool,
+    skip_init: bool,
+) -> String {
+    rewrite_playlist_core_inner(
+        request_url,
+        base_url,
+        text,
+        prefix,
+        index_prefetch,
+        preheat,
+        true,
+        None,
+        Some(skip_init),
     )
 }
 
@@ -210,6 +233,7 @@ fn rewrite_playlist_core_inner(
     preheat: bool,
     allow_master_child_prefetch: bool,
     expected_active: Option<(u64, u64)>,
+    explicit_skip_init: Option<bool>,
 ) -> String {
     use crate::media_prefetch::{contains_ascii_icase, ParsedPlaylist, MAX_SEGMENTS_PER_PLAYLIST};
     use std::fmt::Write as _;
@@ -488,6 +512,7 @@ fn rewrite_playlist_core_inner(
             },
             preheat,
             expected_active,
+            explicit_skip_init,
         );
     }
 
@@ -1445,7 +1470,7 @@ fn url_path_slice(url: &str) -> &str {
     }
 }
 
-fn looks_like_playlist_url(url: &str) -> bool {
+pub(crate) fn looks_like_playlist_url(url: &str) -> bool {
     let path = url_path_slice(url);
     ends_with_ascii_icase(path, b".M3U8") || ends_with_ascii_icase(path, b".M3U")
 }
@@ -2153,6 +2178,7 @@ pub(crate) async fn prefetch_variant_playlist(
     prefix: &str,
     clear_epoch: u64,
     group_id: u64,
+    skip_init: bool,
 ) {
     let pl_scope = playlist_cache_scope();
     let pl_key = playlist_cache_key(pl_scope, prefix, url);
@@ -2185,6 +2211,7 @@ pub(crate) async fn prefetch_variant_playlist(
         false,
         false,
         Some((clear_epoch, group_id)),
+        Some(skip_init),
     );
     store_cached_playlist(pl_scope, pl_key, url, Arc::new(rewritten));
 }

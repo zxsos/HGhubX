@@ -81,21 +81,21 @@ pub(crate) fn edge_redirect_target(
     network_policy::redirect_target(current, location)
 }
 
-/// 拉原始字节（m3u8 / 分片），保留重定向后的最终 URL。
+/// 拉原始字节（分片 / 嵌套子清单），非清单二进制分片请求 `Accept-Encoding: identity`。
 pub async fn fetch_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String> {
-    fetch_bytes_inner(url, false).await.map(|(_, ctype, bytes)| (ctype, bytes))
+    fetch_bytes_inner(url, false, !crate::media_range::looks_like_playlist_url(url)).await.map(|(_, ctype, bytes)| (ctype, bytes))
 }
 
-/// 拉封面图片字节（按激活源声明的受限 `media.imageHeaders` 附加防盗链头）。
+/// 拉封面图片字节（按激活源声明的受限 `media.imageHeaders` 附加防盗链头，请求 `identity` 避免无效解压）。
 pub async fn fetch_image_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String> {
-    fetch_bytes_inner(url, true).await.map(|(_, ctype, bytes)| (ctype, bytes))
+    fetch_bytes_inner(url, true, true).await.map(|(_, ctype, bytes)| (ctype, bytes))
 }
 
 pub async fn fetch_bytes_with_url(url: &str) -> Result<(String, Option<String>, Vec<u8>), String> {
-    fetch_bytes_inner(url, false).await
+    fetch_bytes_inner(url, false, false).await
 }
 
-async fn fetch_bytes_inner(url: &str, is_image: bool) -> Result<(String, Option<String>, Vec<u8>), String> {
+async fn fetch_bytes_inner(url: &str, is_image: bool, identity_encoding: bool) -> Result<(String, Option<String>, Vec<u8>), String> {
     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
     let resource = if crate::playback_log::enabled() { crate::playback_log::resource_id(url) } else { String::new() };
     let mut attempt = 0;
@@ -146,6 +146,7 @@ async fn fetch_bytes_inner(url: &str, is_image: bool) -> Result<(String, Option<
                     deadline,
                     using_public_dns,
                     is_image,
+                    identity_encoding,
                 )
                 .await?;
                 status = Some(resp.status().as_u16());

@@ -99,8 +99,8 @@ export interface SourceManifest {
     /** 可选封面比例提示：默认 "auto"（客户端按实际加载封面自动识别并缓存）；也可显式声明 "portrait"（3:4）、"landscape"（16:9）或 "square"（1:1）。 */
     coverAspect?: SourceCoverAspect;
   };
-  /** List sort options for the channel sort menu (see `catalogSortDefaultKey`). */
-  catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[]; sorts?: CatalogSort[] };
+  /** List sort options (`sorts` for channel/tag menus, `authorSorts` for author directory; see `catalogSortDefaultKey`). */
+  catalog?: { shortcuts?: CatalogShortcut[]; channels?: CatalogChannel[]; sorts?: CatalogSort[]; authorSorts?: CatalogSort[] };
   links?: { videoIdPathPattern?: string };
   account?: SourceAccountConfig;
 }
@@ -842,7 +842,7 @@ export interface SourcePlugin {
   topic?: SourceMethod<SourcePageRequest & { slug: string }, SourceTopicDetail>;
   tags?: SourceMethod<NoInput, { categories: SourceTagGroup[] }>;
   hotTags?: SourceMethod<NoInput, SourceItems<{ name: string; slug: string }>>;
-  /** 标准版「全部标签」页传入的 tag 为 SourceTag.name（显示名），而非 id 或 slug。 */
+  /** 标准版「全部标签」页传入的 tag 为 SourceTag.name（显示名），而非 id 或 slug；声明顶层 catalog.sorts 时 sort 可为其中任一 key。 */
   tagVideos?: SourceMethod<SourcePageRequest & { tag: string; sort?: string | null }, SourcePage<SourceVideoCard>>;
   rank?: SourceMethod<{ kind: "hot" | "recommend" | "potential" }, SourceItems<SourceRankItem> & { type: string }>;
   searchHot?: SourceMethod<NoInput, SourceItems<{ video_id: SourceId; title: string; plays: string }>>;
@@ -858,7 +858,8 @@ export interface SourcePlugin {
   postTag?: SourceMethod<SourcePageRequest & { tag: string }, SourcePage<SourcePost>>;
   postComments?: SourceMethod<ById & SourcePageRequest, Omit<SourceCommentPage, "ep"> & { ep?: number }>;
 
-  popularAuthors?: SourceMethod<SourcePageRequest, SourceItems<SourceDirectoryAuthor> & { pagination?: SourcePagination; supported?: boolean }>;
+  /** 声明顶层 catalog.authorSorts 时传入当前选中的排序 key；未声明或搜索页预览入口省略 sort。 */
+  popularAuthors?: SourceMethod<SourcePageRequest & { sort?: string | null }, SourceItems<SourceDirectoryAuthor> & { pagination?: SourcePagination; supported?: boolean }>;
   user?: SourceMethod<ById, SourceUser>;
   userStats?: SourceMethod<ById, { user_id: SourceId; like_count: number; following: number; followers: number; video_count: number; post_count: number }>;
   userVideos?: SourceMethod<ById & SourcePageRequest, SourcePage<SourceVideoCard>>;

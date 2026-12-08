@@ -68,7 +68,7 @@ pub(crate) fn install_cold_start_file_open_hook() {
     }
 }
 
-/// Stores the `AppHandle` during `setup` and drains any cold-start file URLs already captured.
+/// Stores the `AppHandle` during `setup` and drains any cold-start file or deep-link URLs already captured.
 pub(crate) fn bind_file_open_app(app: tauri::AppHandle) {
     let _ = FILE_OPEN_APP.set(app.clone());
     drain_cold_start_file_urls(&app);
@@ -84,7 +84,11 @@ fn drain_cold_start_file_urls(app: &tauri::AppHandle) {
     }
     for raw in urls {
         if let Ok(parsed) = url::Url::parse(&raw) {
-            crate::source::file_import::enqueue_file_url(app, &parsed);
+            if parsed.scheme().eq_ignore_ascii_case("file") {
+                crate::source::file_import::enqueue_file_url(app, &parsed);
+            } else if parsed.scheme().eq_ignore_ascii_case("hghubx") {
+                crate::deliver_deep_link(app, &raw);
+            }
         }
     }
 }
@@ -211,6 +215,23 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         let scroll: Retained<UIScrollView> = msg_send![view, scrollView];
         let parent = view.superview();
         let window = view.window();
+
+        // After initial HTML has painted (`nudge_frame == true` on PageLoadEvent::Finished),
+        // restore WKWebView + scrollView opacity (wry forces `opaque = NO` to prevent a
+        // pre-paint white flash) so CoreAnimation skips per-frame full-screen alpha blending
+        // and unlocks direct hardware video overlay scanout.
+        if nudge_frame {
+            let bg: Option<Retained<objc2::runtime::AnyObject>> = msg_send![view, backgroundColor];
+            if let Some(bg) = bg {
+                let _: () = msg_send![&*scroll, setBackgroundColor: &*bg];
+            }
+            if !view.isOpaque() {
+                view.setOpaque(true);
+            }
+            if !scroll.isOpaque() {
+                scroll.setOpaque(true);
+            }
+        }
 
         let mut layout_changed = false;
 

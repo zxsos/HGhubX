@@ -217,7 +217,8 @@
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   }
 
-  /* —— 2. MD3 SVG Variable-Stroke CircularProgressIndicator —— */
+  /* —— 2. MD3 Compositor-Only Dual-Semicircle CircularProgressIndicator —— */
+  /* Uses pure transform: rotate(...) on two clipped static SVG semicircles (zero main-thread stroke-dasharray/dashoffset repaints). */
   @keyframes md3-progress-rotate {
     0% {
       transform: rotate(0deg);
@@ -227,23 +228,60 @@
     }
   }
 
-  @keyframes md3-progress-dash {
-    0% {
-      stroke-dasharray: 1, 113.1;
-      stroke-dashoffset: 0;
+  @keyframes md3-progress-layer-rotate {
+    12.5% {
+      transform: rotate(135deg);
+    }
+    25% {
+      transform: rotate(270deg);
+    }
+    37.5% {
+      transform: rotate(405deg);
     }
     50% {
-      stroke-dasharray: 84.8, 113.1;
-      stroke-dashoffset: -28.3;
+      transform: rotate(540deg);
+    }
+    62.5% {
+      transform: rotate(675deg);
+    }
+    75% {
+      transform: rotate(810deg);
+    }
+    87.5% {
+      transform: rotate(945deg);
     }
     100% {
-      stroke-dasharray: 1, 113.1;
-      stroke-dashoffset: -112.1;
+      transform: rotate(1080deg);
+    }
+  }
+
+  @keyframes md3-progress-left-spin {
+    0% {
+      transform: rotate(265deg);
+    }
+    50% {
+      transform: rotate(135deg);
+    }
+    100% {
+      transform: rotate(265deg);
+    }
+  }
+
+  @keyframes md3-progress-right-spin {
+    0% {
+      transform: rotate(125deg);
+    }
+    50% {
+      transform: rotate(255deg);
+    }
+    100% {
+      transform: rotate(125deg);
     }
   }
 
   html.theme-md3 .ios-loader.md3-circular-progress,
   html.theme-md3 .ios-loader.md3-circular-progress.spinner {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -280,7 +318,8 @@
     color: var(--dyn-video-accent, #ffffff);
   }
 
-  html.theme-md3 .md3-circular-progress-svg {
+  html.theme-md3 .md3-circular-progress-spinner {
+    position: relative;
     display: block;
     width: 100%;
     height: 100%;
@@ -288,10 +327,99 @@
     animation: md3-progress-rotate 1.568s linear infinite;
   }
 
-  html.theme-md3 .md3-circular-progress-arc {
-    stroke-dasharray: 84.8, 113.1;
-    stroke-dashoffset: 0;
-    animation: md3-progress-dash 1.333s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  html.theme-md3 .md3-circular-progress-layer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: block;
+    transform-origin: center center;
+    animation: md3-progress-layer-rotate 5.332s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  html.theme-md3 .md3-circular-progress-clip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 50%;
+    overflow: hidden;
+  }
+
+  html.theme-md3 .md3-circular-progress-clip-left {
+    left: 0;
+  }
+
+  html.theme-md3 .md3-circular-progress-clip-right {
+    right: 0;
+  }
+
+  html.theme-md3 .md3-circular-progress-gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 48%;
+    width: 4%;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  html.theme-md3 .md3-circular-progress-svg {
+    position: absolute;
+    top: 0;
+    display: block;
+    width: 200%;
+    height: 100%;
+    transform-origin: center center;
+  }
+
+  html.theme-md3 .md3-circular-progress-arc-left {
+    left: 0;
+    transform: rotate(265deg);
+    animation: md3-progress-left-spin 1.333s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  html.theme-md3 .md3-circular-progress-arc-right {
+    left: -100%;
+    transform: rotate(125deg);
+    animation: md3-progress-right-spin 1.333s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  html.theme-md3 .md3-circular-progress-gap-svg {
+    left: -1200%;
+    width: 2500%;
+    transform: rotate(260deg);
+  }
+
+  html.theme-md3[data-page-hidden="true"] .md3-circular-progress-spinner,
+  html.theme-md3[data-page-hidden="true"] .md3-circular-progress-layer,
+  html.theme-md3[data-page-hidden="true"] .md3-circular-progress-arc-left,
+  html.theme-md3[data-page-hidden="true"] .md3-circular-progress-arc-right,
+  html.theme-md3 .ios-layer-hidden .md3-circular-progress-spinner,
+  html.theme-md3 .ios-layer-hidden .md3-circular-progress-layer,
+  html.theme-md3 .ios-layer-hidden .md3-circular-progress-arc-left,
+  html.theme-md3 .ios-layer-hidden .md3-circular-progress-arc-right,
+  html.theme-md3 .ios-tab-pane-hidden .md3-circular-progress-spinner,
+  html.theme-md3 .ios-tab-pane-hidden .md3-circular-progress-layer,
+  html.theme-md3 .ios-tab-pane-hidden .md3-circular-progress-arc-left,
+  html.theme-md3 .ios-tab-pane-hidden .md3-circular-progress-arc-right,
+  html.theme-md3 .ios-tab-pane-warm .md3-circular-progress-spinner,
+  html.theme-md3 .ios-tab-pane-warm .md3-circular-progress-layer,
+  html.theme-md3 .ios-tab-pane-warm .md3-circular-progress-arc-left,
+  html.theme-md3 .ios-tab-pane-warm .md3-circular-progress-arc-right,
+  html.theme-md3 [hidden] .md3-circular-progress-spinner,
+  html.theme-md3 [hidden] .md3-circular-progress-layer,
+  html.theme-md3 [hidden] .md3-circular-progress-arc-left,
+  html.theme-md3 [hidden] .md3-circular-progress-arc-right,
+  html.theme-md3 [inert] .md3-circular-progress-spinner,
+  html.theme-md3 [inert] .md3-circular-progress-layer,
+  html.theme-md3 [inert] .md3-circular-progress-arc-left,
+  html.theme-md3 [inert] .md3-circular-progress-arc-right,
+  html.theme-md3.native-pip .md3-circular-progress-spinner,
+  html.theme-md3.native-pip .md3-circular-progress-layer,
+  html.theme-md3.native-pip .md3-circular-progress-arc-left,
+  html.theme-md3.native-pip .md3-circular-progress-arc-right {
+    animation-play-state: paused !important;
   }
 
   /* —— 3. MD3 Small FAB (ScrollEdgeButtons) —— */
@@ -382,15 +510,20 @@
       animation: none !important;
     }
 
-    html.theme-md3 .md3-circular-progress-svg {
+    html.theme-md3 .md3-circular-progress-spinner,
+    html.theme-md3 .md3-circular-progress-layer {
       animation: none !important;
       transform: none;
     }
 
-    html.theme-md3 .md3-circular-progress-arc {
+    html.theme-md3 .md3-circular-progress-arc-left {
       animation: none !important;
-      stroke-dasharray: 84.8, 113.1;
-      stroke-dashoffset: 0;
+      transform: rotate(135deg);
+    }
+
+    html.theme-md3 .md3-circular-progress-arc-right {
+      animation: none !important;
+      transform: rotate(255deg);
     }
 
     html.theme-md3 .scroll-edge-controls .scroll-edge-btn.ios-button {

@@ -67,6 +67,7 @@ pub(crate) struct ResolvedMediaHeaders {
     pub origin: Option<String>,
     pub custom_referer: bool,
     pub image_allowed_origins: Option<Arc<Vec<String>>>,
+    pub identity_encoding: bool,
 }
 
 impl ResolvedMediaHeaders {
@@ -77,6 +78,7 @@ impl ResolvedMediaHeaders {
             origin: None,
             custom_referer: false,
             image_allowed_origins: None,
+            identity_encoding: false,
         }
     }
 
@@ -87,6 +89,7 @@ impl ResolvedMediaHeaders {
             origin: self.origin.clone(),
             custom_referer: false,
             image_allowed_origins: self.image_allowed_origins.clone(),
+            identity_encoding: self.identity_encoding,
         }
     }
 
@@ -95,6 +98,9 @@ impl ResolvedMediaHeaders {
         mut request: reqwest::RequestBuilder,
         target: &url::Url,
     ) -> reqwest::RequestBuilder {
+        if self.identity_encoding {
+            request = request.header(reqwest::header::ACCEPT_ENCODING, "identity");
+        }
         if let Some(ref allowed) = self.image_allowed_origins {
             // Re-verify target on every hop so redirects outside allowed image origins
             // never receive manifest-declared hotlink headers.
@@ -915,6 +921,7 @@ pub(crate) fn resolve_image_headers(
                     origin: None,
                     custom_referer: true,
                     image_allowed_origins: allowed,
+                    identity_encoding: false,
                 };
             }
             return ResolvedMediaHeaders {
@@ -923,6 +930,7 @@ pub(crate) fn resolve_image_headers(
                 origin: None,
                 custom_referer: false,
                 image_allowed_origins: allowed,
+                identity_encoding: false,
             };
         }
     }
@@ -932,6 +940,7 @@ pub(crate) fn resolve_image_headers(
         origin: None,
         custom_referer: false,
         image_allowed_origins: None,
+        identity_encoding: false,
     }
 }
 
@@ -978,6 +987,7 @@ pub(crate) fn resolve_media_headers(
             origin: custom.and_then(|h| h.origin),
             custom_referer: true,
             image_allowed_origins: None,
+            identity_encoding: false,
         };
     }
     ResolvedMediaHeaders {
@@ -986,6 +996,7 @@ pub(crate) fn resolve_media_headers(
         origin: custom.and_then(|h| h.origin),
         custom_referer: false,
         image_allowed_origins: None,
+        identity_encoding: false,
     }
 }
 
@@ -1278,9 +1289,10 @@ pub(crate) async fn get_with_fallback(
     deadline: Instant,
     public_dns: bool,
 ) -> Result<reqwest::Response, String> {
-    get_with_fallback_for(url, resource, attempt, timeout, deadline, public_dns, false).await
+    get_with_fallback_for(url, resource, attempt, timeout, deadline, public_dns, false, false).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn get_with_fallback_for(
     url: &str,
     resource: &str,
@@ -1289,14 +1301,16 @@ pub(crate) async fn get_with_fallback_for(
     deadline: Instant,
     public_dns: bool,
     is_image: bool,
+    identity_encoding: bool,
 ) -> Result<reqwest::Response, String> {
     let base_origin = crate::net::base();
     let initial_target = url::Url::parse(url).ok();
-    let resolved = if is_image {
+    let mut resolved = if is_image {
         resolve_image_headers(&base_origin, url, initial_target.as_ref())
     } else {
         resolve_media_headers(&base_origin, url, initial_target.as_ref())
     };
+    resolved.identity_encoding = identity_encoding;
     let mut resp = crate::net::get_with_dns_headers(
         url,
         timeout,

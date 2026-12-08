@@ -1,7 +1,7 @@
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { api, fmt, isMobile } from "../../shared/api/api";
+import { api, catalogSortDefaultKey, fmt, isMobile } from "../../shared/api/api";
 import type { Post, TagGroup, TopicCard, TopicDetail, VideoCard } from "../../shared/api/types";
 import { ACTION_TOAST_SLOT, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_TAG_LENGTH, useContentPreferences } from "../../shared/model/contentPreferences";
@@ -14,10 +14,10 @@ import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { IBack, IFireF, ILayers, IPin, IPinF, IRefresh, ISearch, ITag } from "../../shared/ui/icons";
 import { tr, useLocale } from "../../shared/i18n";
-import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
+import { VideoSortMenu, type ServerSortOption } from "../../shared/ui/VideoSortMenu";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { TagStatusMenu, type WorkStatus } from "./TagStatusMenu";
-import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
+import { resolveCatalogSortTab, sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 import { loadTagDirectory, peekTagDirectory } from "./useNonEmptyTags";
 import { triggerHaptic } from "../../shared/lib/haptics";
 
@@ -709,9 +709,10 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
 
 /* ================= 标签视频页 ================= */
 export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string; onBack: () => void; wide: boolean }) {
+  const locale = useLocale();
   const { push } = useNavigationActions();
   const toast = useToast();
-  const { lineEpoch, capabilities } = useSourceState();
+  const { lineEpoch, capabilities, activeSource } = useSourceState();
   const { preferences, storageError, isTagBlocked, blockTags, unblockTag, blockReason, isTagPinned, togglePinnedTag } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
@@ -724,6 +725,21 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
   const [videos, setVideos] = useState<VideoCard[]>([]);
   const [metricSort, setMetricSort] = useState<VideoSortMetric>("default");
   const [metricDirection, setMetricDirection] = useState<VideoSortDirection>("desc");
+  // Server list sorts (catalog.sorts): when the source declares them, the tag
+  // page offers them in place of the local metric menu (Category.tsx pattern).
+  const listSorts = useMemo<ServerSortOption[]>(
+    () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
+    [activeSource?.catalog?.sorts, locale],
+  );
+  const hasListSorts = listSorts.length > 0;
+  const defaultOrderSort = hasListSorts ? catalogSortDefaultKey(activeSource?.catalog?.sorts) : "";
+  const [orderSort, setOrderSort] = useState(defaultOrderSort);
+  // The video loaders read the current server sort through these refs so they
+  // always see the latest key without re-creating the load callbacks.
+  const orderSortRef = useRef(orderSort);
+  const hasListSortsRef = useRef(hasListSorts);
+  orderSortRef.current = orderSort;
+  hasListSortsRef.current = hasListSorts;
   const [workStatus, setWorkStatus] = useState<WorkStatus>("all");
   const [metricVisible, setMetricVisible] = useState(20);
   const [allVideosLoaded, setAllVideosLoaded] = useState(false);
@@ -781,8 +797,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     let totalPages = 1;
     let requestedPages = 1;
     const fetchTagVideos = async (pageNum: number, pageSize: number) => {
+      const serverSort = hasListSortsRef.current ? orderSortRef.current : "";
       try {
-        return await api.tagVideos(tag, pageNum, pageSize);
+        return serverSort
+          ? await api.tagVideos(tag, pageNum, pageSize, serverSort)
+          : await api.tagVideos(tag, pageNum, pageSize);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error ?? "");
         if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED" || /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i.test(msg)) {
@@ -829,8 +848,8 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
       setVideoErr(message);
       setAllVideosLoaded(false);
     } finally {
-      allVideosLoading.current = false;
       if (sequence.current.video === token) {
+        allVideosLoading.current = false;
         busy.current.video = false;
         setVideoLoading(false);
       }
@@ -847,7 +866,10 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
       if (kind === "video") {
         let result;
         try {
-          result = await api.tagVideos(tag, next, 20);
+          const serverSort = hasListSortsRef.current ? orderSortRef.current : "";
+          result = serverSort
+            ? await api.tagVideos(tag, next, 20, serverSort)
+            : await api.tagVideos(tag, next, 20);
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error ?? "");
           if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED" || /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i.test(msg)) {
@@ -928,6 +950,26 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     if (allVideosLoaded) return;
     void loadAllVideos();
   };
+  const changeOrderSort = (value: string) => {
+    if (value === orderSort) return;
+    if (scrollContainer.current) scrollContainer.current.scrollTop = 0;
+    // The video loaders read the sort through this ref; sync it before the
+    // state settles so the reload below already uses the new key.
+    orderSortRef.current = value;
+    setOrderSort(value);
+    setVideoErr("");
+    if (metricSort !== "default") {
+      setMetricSort("default");
+      setMetricDirection("desc");
+      metricLoaded.current = false;
+    }
+    setVideos([]); setLoadedVideoTag(""); setVideoPage(0); setVideoPages(1); setVideoTotal(0);
+    setAllVideosLoaded(false);
+    setMetricVisible(20);
+    allVideosLoading.current = false;
+    if (workStatus !== "all") void loadAllVideos();
+    else void load("video", 1, true);
+  };
   const changeWorkStatus = (value: WorkStatus) => {
     if (value === workStatus) return;
     if (scrollContainer.current) scrollContainer.current.scrollTop = 0;
@@ -944,12 +986,14 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     setVideoPage(0); setPostPage(0); setVideoPages(1); setPostPages(1); setVideoTotal(0); setPostTotal(0);
     setVideoLoading(true); setPostLoading(capabilities.posts); setVideoErr(""); setPostErr("");
     setVideoEmptyStreak(0); setPostEmptyStreak(0);
+    orderSortRef.current = defaultOrderSort;
+    setOrderSort(defaultOrderSort);
     if (scrollContainer.current) scrollContainer.current.scrollTop = 0;
     void load("video", 1, true);
     if (capabilities.posts) void load("post", 1, true);
     else setLoadedPostTag(tag);
     return () => { sequence.current.video++; sequence.current.post++; busy.current.video = false; busy.current.post = false; };
-  }, [load, tag, lineEpoch, capabilities.posts]);
+  }, [load, tag, lineEpoch, capabilities.posts, defaultOrderSort]);
   useEffect(() => { setVideoEmptyStreak(0); setPostEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
   const videoAutoLoadPaused = filtering && videoEmptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
   const postAutoLoadPaused = filtering && postEmptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
@@ -958,7 +1002,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     sentinelRef: videoSentinel,
     enabled: !videoErr && !videoLoading
       && (localPaging ? metricVisible < sortedVideos.length : videoPage < videoPages && !videoAutoLoadPaused),
-    watchKey: `${videoPage}:${videoPages}:${videos.length}:${metricSort}:${metricDirection}:${workStatus}:${metricVisible}:${allVideosLoaded}`,
+    watchKey: `${videoPage}:${videoPages}:${videos.length}:${metricSort}:${metricDirection}:${workStatus}:${orderSort}:${metricVisible}:${allVideosLoaded}`,
     onLoadMore: () => {
       if (localPaging) {
         setMetricVisible(count => Math.min(count + 20, sortedVideos.length));
@@ -1026,13 +1070,20 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           {storageError && <p role="alert" className="mt-2 text-[13px] text-danger">{storageError}</p>}
         </Surface>
         {videoLoading && !visibleVideos.length && <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} className="mb-6" />}
+        {!visibleVideos.length && hasListSorts && !videoLoading && (currentVideos || Boolean(videoErr)) && (
+          <div className="mb-3 flex items-center gap-2">
+            <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
+              serverOptions={listSorts} serverValue={orderSort} onServerChange={changeOrderSort} />
+          </div>
+        )}
         {videoErr && !visibleVideos.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} />}
         {visibleVideos.length > 0 && <section className="mb-6">
           <div className="mb-3 flex items-center gap-2">
             <TagStatusMenu total={videoTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
-            <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
+            <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
+              serverOptions={hasListSorts ? listSorts : undefined} serverValue={orderSort} onServerChange={changeOrderSort} />
           </div>
-          <Masonry videos={visibleVideos} scopeKey={`tag-video:${tag}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: name })} />
+          <Masonry videos={visibleVideos} scopeKey={`tag-video:${tag}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${orderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: name })} />
         </section>}
         <div ref={videoSentinel} className="h-2" aria-hidden="true" />
         {videoErr && visibleVideos.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("discover.failedToLoadVideosWithValue", videoErr)}</span><Button onClick={() => void (localPaging ? loadAllVideos() : load("video", videoPage + 1))} className="px-3 text-primary">{tr("common.retry")}</Button></div>}

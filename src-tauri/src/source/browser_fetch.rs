@@ -138,6 +138,7 @@ struct SourceSession {
     interactive_open: AtomicBool,
     interactive_gen: AtomicU64,
     fast_challenge_streak: AtomicU64,
+    in_flight: AtomicU64,
     fast_sem: Arc<tokio::sync::Semaphore>,
     rw: tokio::sync::RwLock<WarmState>,
 }
@@ -149,6 +150,7 @@ impl SourceSession {
             interactive_open: AtomicBool::new(false),
             interactive_gen: AtomicU64::new(0),
             fast_challenge_streak: AtomicU64::new(0),
+            in_flight: AtomicU64::new(0),
             fast_sem: Arc::new(tokio::sync::Semaphore::new(FAST_FETCH_MAX_CONCURRENCY)),
             rw: tokio::sync::RwLock::new(WarmState::default()),
         }
@@ -162,6 +164,16 @@ static SOURCE_SESSIONS: Lazy<Mutex<HashMap<String, Weak<SourceSession>>>> =
 /// Strong references retained ONLY while a source has a live warmed WebView session;
 /// cleared immediately on `clear_for_source` / `clear_all`.
 static WARMED_SESSIONS: Lazy<Mutex<HashMap<String, Arc<SourceSession>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Upper bound on concurrent live hidden browser_fetch sessions across sources.
+/// Evicts the least-recently-used non-active, non-interactive source when exceeded so
+/// testing/switching sources cannot accumulate idle hidden WebView processes.
+const MAX_LIVE_BROWSER_SESSIONS: usize = 2;
+
+/// Tracks every `source_id` that has touched the browser_fetch driver since its last clear,
+/// paired with its last-used timestamp for LRU eviction.
+static LIVE_SESSIONS_LRU: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(any(target_os = "android", test))]
@@ -842,7 +854,7 @@ fn build_fast_fetch_poll_script(tid: &str) -> String {
     )
 }
 
-const DOM_SCRUB_SCRIPT: &str = r#"(function(){try{window.stop();}catch(_){}try{var maxId=setTimeout(function(){},0);var start=Math.max(0,maxId-2000);for(var i=start;i<=maxId;i++){try{clearTimeout(i);}catch(_){}try{clearInterval(i);}catch(_){}}}catch(_){}try{var media=document.querySelectorAll('video,audio,iframe');for(var j=0;j<media.length;j++){var el=media[j];try{if(el.pause)el.pause();}catch(_){}try{el.removeAttribute('src');if(el.load)el.load();}catch(_){}try{if(el.parentNode)el.parentNode.removeChild(el);}catch(_){}}}catch(_){}var wrote=false;try{document.open();document.write('<!doctype html><html data-hg-bf-scrub="1"><head><meta charset="utf-8"><title></title></head><body></body></html>');document.close();wrote=Boolean(document.documentElement&&document.documentElement.getAttribute('data-hg-bf-scrub')==='1');}catch(_){try{if(document.documentElement){document.documentElement.setAttribute('data-hg-bf-scrub','1');}}catch(__){}}return wrote?'ok':'no';})()"#;
+const DOM_SCRUB_SCRIPT: &str = r#"(function(){try{window.stop();}catch(_){}try{var maxId=setTimeout(function(){},0);var start=Math.max(0,maxId-2000);for(var i=start;i<=maxId;i++){try{clearTimeout(i);}catch(_){}try{clearInterval(i);}catch(_){}}}catch(_){}try{if(typeof requestAnimationFrame==='function'&&typeof cancelAnimationFrame==='function'){var maxRaf=requestAnimationFrame(function(){});var rStart=Math.max(0,maxRaf-500);for(var r=rStart;r<=maxRaf;r++){try{cancelAnimationFrame(r);}catch(_){}}}}catch(_){}try{var media=document.querySelectorAll('video,audio,iframe');for(var j=0;j<media.length;j++){var el=media[j];try{if(el.pause)el.pause();}catch(_){}try{el.removeAttribute('src');if(el.load)el.load();}catch(_){}try{if(el.parentNode)el.parentNode.removeChild(el);}catch(_){}}}catch(_){}var wrote=false;try{document.open();document.write('<!doctype html><html data-hg-bf-scrub="1"><head><meta charset="utf-8"><title></title></head><body></body></html>');document.close();wrote=Boolean(document.documentElement&&document.documentElement.getAttribute('data-hg-bf-scrub')==='1');}catch(_){try{if(document.documentElement){document.documentElement.setAttribute('data-hg-bf-scrub','1');}}catch(__){}}return wrote?'ok':'no';})()"#;
 
 fn map_driver_error(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -986,6 +998,10 @@ fn session_for_source(source_id: &str) -> Arc<SourceSession> {
 }
 
 fn invalidate_session_state(source_id: &str) {
+    {
+        let mut lru = LIVE_SESSIONS_LRU.lock().unwrap_or_else(|e| e.into_inner());
+        lru.remove(source_id);
+    }
     let warmed = {
         let mut w = WARMED_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         w.remove(source_id)
@@ -1016,6 +1032,10 @@ fn invalidate_session_state(source_id: &str) {
 
 fn invalidate_all_session_states() {
     let new_global = GLOBAL_CLEAR_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    {
+        let mut lru = LIVE_SESSIONS_LRU.lock().unwrap_or_else(|e| e.into_inner());
+        lru.clear();
+    }
     let drained: Vec<Arc<SourceSession>> = {
         let mut w = WARMED_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         w.drain().map(|(_, s)| s).collect()
@@ -1092,6 +1112,65 @@ pub(crate) fn on_window_destroyed(label: &str) {
     #[cfg(not(all(desktop, not(target_env = "ohos"))))]
     {
         let _ = label;
+    }
+}
+
+fn is_live_session(source_id: &str) -> bool {
+    let lru = LIVE_SESSIONS_LRU.lock().unwrap_or_else(|e| e.into_inner());
+    lru.contains_key(source_id)
+}
+
+fn touch_live_session_and_evict(source_id: &str) {
+    let evict_ids: Vec<String> = {
+        let mut lru = LIVE_SESSIONS_LRU.lock().unwrap_or_else(|e| e.into_inner());
+        lru.insert(source_id.to_string(), Instant::now());
+        if lru.len() <= MAX_LIVE_BROWSER_SESSIONS {
+            Vec::new()
+        } else {
+            let active_id = super::commands::active_source_id_opt();
+            let sessions_guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut candidates: Vec<(Instant, String)> = lru
+                .iter()
+                .filter(|(id, _)| {
+                    id.as_str() != source_id
+                        && active_id.as_deref() != Some(id.as_str())
+                        && !sessions_guard
+                            .get(id.as_str())
+                            .and_then(Weak::upgrade)
+                            .is_some_and(|s| {
+                                s.interactive_open.load(Ordering::Acquire)
+                                    || s.in_flight.load(Ordering::Acquire) > 0
+                            })
+                })
+                .map(|(id, ts)| (*ts, id.clone()))
+                .collect();
+            drop(sessions_guard);
+            candidates.sort_by_key(|(ts, _)| *ts);
+            let excess = lru.len().saturating_sub(MAX_LIVE_BROWSER_SESSIONS);
+            let picked: Vec<String> = candidates
+                .into_iter()
+                .take(excess)
+                .map(|(_, id)| id)
+                .collect();
+            for id in &picked {
+                lru.remove(id);
+            }
+            picked
+        }
+    };
+    for id in evict_ids {
+        clear_for_source(None, &id);
+    }
+}
+
+pub(crate) fn clear_if_touched(app: Option<&tauri::AppHandle>, source_id: &str) {
+    let touched = is_live_session(source_id)
+        || WARMED_SESSIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(source_id);
+    if touched {
+        clear_for_source(app, source_id);
     }
 }
 
@@ -1942,42 +2021,113 @@ async fn attempt_fast_fetch(
     }
 }
 
+async fn park_blank_or_clear(source_id: &str) {
+    let parked = {
+        #[cfg(all(desktop, not(target_env = "ohos")))]
+        {
+            browser_fetch_desktop::park_blank(source_id)
+        }
+        #[cfg(target_os = "ios")]
+        {
+            tokio::time::timeout(
+                Duration::from_millis(1_500),
+                crate::ios_browser_fetch::navigate(
+                    source_id,
+                    "about:blank",
+                    &[],
+                    &BTreeMap::new(),
+                    "",
+                ),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok())
+        }
+        #[cfg(target_env = "ohos")]
+        {
+            tokio::time::timeout(
+                Duration::from_millis(1_500),
+                crate::ohos_window::bf_navigate(
+                    source_id,
+                    "about:blank",
+                    &[],
+                    &BTreeMap::new(),
+                    "",
+                ),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok())
+        }
+        #[cfg(target_os = "android")]
+        {
+            let mut payload = serde_json::Map::new();
+            payload.insert("op".into(), serde_json::Value::String("navigate".into()));
+            payload.insert("sourceId".into(), serde_json::Value::String(source_id.into()));
+            payload.insert("url".into(), serde_json::Value::String("about:blank".into()));
+            payload.insert("allowedOrigins".into(), serde_json::Value::Array(Vec::new()));
+            payload.insert("cookies".into(), serde_json::Value::Object(serde_json::Map::new()));
+            payload.insert("title".into(), serde_json::Value::String(String::new()));
+            android_rpc(payload, Duration::from_millis(1_500), None, None)
+                .await
+                .is_ok_and(|r| r.ok)
+        }
+    };
+    if !parked {
+        clear_for_source(None, source_id);
+    }
+}
+
 async fn best_effort_scrub(source_id: &str) {
     let timeout = Duration::from_millis(1_500);
-    #[cfg(all(desktop, not(target_env = "ohos")))]
-    {
-        let _ = tokio::time::timeout(
-            timeout,
-            browser_fetch_desktop::eval_js(source_id, DOM_SCRUB_SCRIPT),
-        )
-        .await;
-    }
-    #[cfg(target_os = "ios")]
-    {
-        let _ = tokio::time::timeout(
-            timeout,
-            crate::ios_browser_fetch::eval_js(source_id, DOM_SCRUB_SCRIPT),
-        )
-        .await;
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        let _ = tokio::time::timeout(
-            timeout,
-            crate::ohos_window::bf_eval_js(source_id, DOM_SCRUB_SCRIPT),
-        )
-        .await;
-    }
-    #[cfg(target_os = "android")]
-    {
-        let mut payload = serde_json::Map::new();
-        payload.insert("op".into(), serde_json::Value::String("eval".into()));
-        payload.insert("sourceId".into(), serde_json::Value::String(source_id.into()));
-        payload.insert(
-            "script".into(),
-            serde_json::Value::String(DOM_SCRUB_SCRIPT.into()),
-        );
-        let _ = android_rpc(payload, timeout, None, None).await;
+    let scrubbed = {
+        #[cfg(all(desktop, not(target_env = "ohos")))]
+        {
+            tokio::time::timeout(
+                timeout,
+                browser_fetch_desktop::eval_js(source_id, DOM_SCRUB_SCRIPT),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|ev| ev.value.as_deref() == Some("ok"))
+        }
+        #[cfg(target_os = "ios")]
+        {
+            tokio::time::timeout(
+                timeout,
+                crate::ios_browser_fetch::eval_js(source_id, DOM_SCRUB_SCRIPT),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|ev| ev.value.as_deref() == Some("ok"))
+        }
+        #[cfg(target_env = "ohos")]
+        {
+            tokio::time::timeout(
+                timeout,
+                crate::ohos_window::bf_eval_js(source_id, DOM_SCRUB_SCRIPT),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|ev| ev.value.as_deref() == Some("ok"))
+        }
+        #[cfg(target_os = "android")]
+        {
+            let mut payload = serde_json::Map::new();
+            payload.insert("op".into(), serde_json::Value::String("eval".into()));
+            payload.insert("sourceId".into(), serde_json::Value::String(source_id.into()));
+            payload.insert(
+                "script".into(),
+                serde_json::Value::String(DOM_SCRUB_SCRIPT.into()),
+            );
+            android_rpc(payload, timeout, None, None)
+                .await
+                .is_ok_and(|res| res.ok && res.value.as_deref() == Some("ok"))
+        }
+    };
+    if !scrubbed && is_live_session(source_id) {
+        park_blank_or_clear(source_id).await;
     }
 }
 
@@ -2606,7 +2756,6 @@ async fn run_full_page_warmup(
                 && native_url_matches_origin(&ev.native_url, &final_origin)
         }
         Err(_) => {
-            best_effort_scrub(&req.source_id).await;
             visible_guard.disarm_scrub();
             false
         }
@@ -2693,6 +2842,18 @@ async fn run_full_page_warmup(
     } else {
         HashMap::new()
     };
+
+    // If post-warmup DOM scrub failed, never leave an un-scrubbed target page live inside the
+    // hidden WebView (its JS timers/rAF/WebGL would burn CPU indefinitely). Park on `about:blank`
+    // (preserving solved cookies) or tear down the session if parking fails.
+    if !scrub_ok
+        && session.clear_epoch.load(Ordering::Acquire) == start_clear_epoch
+        && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == start_global_epoch
+    {
+        state.warmed_origin = None;
+        state.webview_touched = false;
+        park_blank_or_clear(&req.source_id).await;
+    }
 
     Ok(RawFetchOutcome {
         ok: true,
@@ -2788,10 +2949,39 @@ async fn acquire_write_guard<'a>(
     }
 }
 
+struct InFlightGuard {
+    source_id: String,
+    session: Arc<SourceSession>,
+}
+
+impl InFlightGuard {
+    fn new(source_id: &str, session: &Arc<SourceSession>) -> Self {
+        session.in_flight.fetch_add(1, Ordering::AcqRel);
+        Self {
+            source_id: source_id.to_string(),
+            session: Arc::clone(session),
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let prev = self.session.in_flight.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 {
+            #[cfg(target_os = "windows")]
+            browser_fetch_desktop::schedule_idle_suspend(&self.source_id);
+            #[cfg(not(target_os = "windows"))]
+            let _ = &self.source_id;
+        }
+    }
+}
+
 /// Entry point called from the QuickJS host (`host.browserFetch` or `network.mode = "browser"`).
 pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
     let plan = validate_request(&req)?;
     let session = session_for_source(&req.source_id);
+    let _in_flight = InFlightGuard::new(&req.source_id, &session);
+    touch_live_session_and_evict(&req.source_id);
     let req_started = Instant::now();
 
     let mut observed_epoch: u64 = 0;

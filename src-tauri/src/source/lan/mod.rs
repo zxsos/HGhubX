@@ -24,10 +24,10 @@ use crypto::{
     EphemeralKeypair, ReplayCache, SessionCipher,
 };
 use discovery::{
-    bind_udp_discovery_socket, decode_v2_beacon, detect_lan_ipv4, detect_lan_ipv4s_with_diag,
-    encode_v2_beacon, is_allowed_lan_ipv4, is_allowed_lan_peer_ip, send_bye_burst,
-    send_discovery_pulse, set_platform_lan_interfaces, LanBeaconPacket, PlatformLanInterfaceInput,
-    DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC, PREFERRED_TCP_PORT,
+    bind_udp_discovery_socket, decode_v2_beacon, detect_lan_ipv4, detect_lan_ipv4s_with_diag_async,
+    encode_v2_beacon, invalidate_lan_interface_cache, is_allowed_lan_ipv4, is_allowed_lan_peer_ip,
+    send_bye_burst, send_discovery_pulse, set_platform_lan_interfaces, LanBeaconPacket,
+    PlatformLanInterfaceInput, DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC, PREFERRED_TCP_PORT,
 };
 use http::{
     handle_tcp_connection, post_encrypted_rpc, post_lan_http_bytes, IpRateLimiter,
@@ -66,6 +66,44 @@ const ACTIVE_PROBE_BACKOFF_SECS: [u64; 4] = [2, 5, 15, 30];
 const PASSIVE_MAINTENANCE_SECS: u64 = 60;
 const DISCOVER_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(800);
 const MAX_ACTIVE_SESSIONS: usize = 8;
+const UDP_RECV_MAX_CONSECUTIVE_ERRS: u8 = 5;
+const UDP_RECV_ERR_BACKOFF_MS: [u64; 3] = [50, 200, 500];
+const IOS_FULL_SWEEP_INTERVAL_EMPTY: Duration = Duration::from_secs(30);
+const IOS_FULL_SWEEP_INTERVAL_WITH_PEERS: Duration = Duration::from_secs(105);
+
+fn is_fatal_udp_recv_error(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::InvalidInput
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(
+        err.raw_os_error(),
+        Some(
+            libc::EBADF
+                | libc::ENOTSOCK
+                | libc::ENOTCONN
+                | libc::EINVAL
+                | libc::ENETDOWN
+                | libc::ENETRESET
+                | libc::EPIPE
+        )
+    ) {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    if matches!(
+        err.raw_os_error(),
+        Some(10009 | 10022 | 10038 | 10050 | 10052 | 10057)
+    ) {
+        return true;
+    }
+    false
+}
 
 /* ───────────────────── Event Sink (Production Tauri + Test Collector) ───────────────────── */
 
@@ -908,6 +946,8 @@ impl LanRuntime {
             let mut buf = [0u8; 1024];
             let mut backoff_idx: usize = 0;
             let mut burst_pending = active_probe;
+            let mut consecutive_recv_errs: u8 = 0;
+            let mut last_ios_sweep = active_probe.then(Instant::now);
             // Disarmed (`None`) in passive mode with empty `seen_peers` so idle background
             // listening registers zero Tokio timers and causes zero periodic wakeups.
             let mut timer: Option<Pin<Box<tokio::time::Sleep>>> =
@@ -922,6 +962,7 @@ impl LanRuntime {
                             if reset {
                                 backoff_idx = 0;
                                 burst_pending = false;
+                                last_ios_sweep = Some(Instant::now());
                             }
                         } else {
                             backoff_idx = 0;
@@ -945,7 +986,17 @@ impl LanRuntime {
                                 }
                                 if let Ok(probe) = rt.build_beacon_bytes("probe") {
                                     let known = rt.known_peer_ipv4s();
-                                    let _ = send_discovery_pulse(&sock_loop, &probe, &known, true, true).await;
+                                    let min_sweep_gap = if rt.has_seen_peers() {
+                                        IOS_FULL_SWEEP_INTERVAL_WITH_PEERS
+                                    } else {
+                                        IOS_FULL_SWEEP_INTERVAL_EMPTY
+                                    };
+                                    let ios_sweep = last_ios_sweep
+                                        .is_none_or(|ts| ts.elapsed() >= min_sweep_gap);
+                                    let _ = send_discovery_pulse(&sock_loop, &probe, &known, true, ios_sweep).await;
+                                    if ios_sweep {
+                                        last_ios_sweep = Some(Instant::now());
+                                    }
                                 }
                                 backoff_idx = (backoff_idx + 1).min(ACTIVE_PROBE_BACKOFF_SECS.len() - 1);
                             }
@@ -955,20 +1006,48 @@ impl LanRuntime {
                         timer = arm_udp_timer(&rt, backoff_idx, burst_pending);
                     }
                     pkt = sock_loop.recv_from(&mut buf) => {
-                        let Ok((len, src_addr)) = pkt else { continue; };
-                        rt.handle_udp_packet(&sock_loop, &buf[..len], src_addr).await;
-                        if !rt.is_discoverable() {
-                            let has_seen = rt.has_seen_peers();
-                            if has_seen && timer.is_none() {
-                                timer = Some(Box::pin(tokio::time::sleep(
-                                    Duration::from_secs(PASSIVE_MAINTENANCE_SECS),
-                                )));
-                            } else if !has_seen && timer.is_some() {
-                                timer = None;
+                        match pkt {
+                            Ok((len, src_addr)) => {
+                                consecutive_recv_errs = 0;
+                                rt.handle_udp_packet(&sock_loop, &buf[..len], src_addr).await;
+                                if !rt.is_discoverable() {
+                                    let has_seen = rt.has_seen_peers();
+                                    if has_seen && timer.is_none() {
+                                        timer = Some(Box::pin(tokio::time::sleep(
+                                            Duration::from_secs(PASSIVE_MAINTENANCE_SECS),
+                                        )));
+                                    } else if !has_seen && timer.is_some() {
+                                        timer = None;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                consecutive_recv_errs = consecutive_recv_errs.saturating_add(1);
+                                if is_fatal_udp_recv_error(&err)
+                                    || consecutive_recv_errs >= UDP_RECV_MAX_CONSECUTIVE_ERRS
+                                {
+                                    break;
+                                }
+                                let delay_idx = usize::from(consecutive_recv_errs - 1)
+                                    .min(UDP_RECV_ERR_BACKOFF_MS.len() - 1);
+                                let backoff = Duration::from_millis(UDP_RECV_ERR_BACKOFF_MS[delay_idx]);
+                                tokio::select! {
+                                    _ = &mut stop_rx => break,
+                                    _ = tokio::time::sleep(backoff) => {}
+                                }
                             }
                         }
                     }
                 }
+            }
+            // Drop stale socket reference on exit so `udp_stop_tx.is_closed()` self-heals cleanly.
+            let mut handles = rt.handles.lock().unwrap_or_else(|e| e.into_inner());
+            if handles
+                .udp_socket
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &sock_loop))
+            {
+                handles.udp_socket = None;
             }
         });
 
@@ -1247,7 +1326,7 @@ impl LanRuntime {
         let ips = if loopback_test_mode {
             vec!["127.0.0.1".into()]
         } else {
-            detect_lan_ipv4s_with_diag()
+            detect_lan_ipv4s_with_diag_async().await
         };
         let primary_ip = ips.first().cloned().unwrap_or_default();
 
@@ -1402,7 +1481,7 @@ impl LanRuntime {
                 .persist_peer_store(move |s| s.update_config(Some(clean), None, "tv"))
                 .await;
         }
-        let ips = detect_lan_ipv4s_with_diag();
+        let ips = detect_lan_ipv4s_with_diag_async().await;
         let ip = ips.first().cloned().unwrap_or_default();
         {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -1542,6 +1621,7 @@ impl LanRuntime {
         };
 
         if should_pulse {
+            invalidate_lan_interface_cache();
             let udp_opt = {
                 let handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
                 if handles
