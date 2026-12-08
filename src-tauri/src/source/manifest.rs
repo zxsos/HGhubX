@@ -6,6 +6,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 pub const SHARE_CODE_PREFIX: &str = "hghubx-src://";
@@ -26,6 +27,14 @@ pub const MAX_CODE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ORIGINS: usize = 64;
 pub const MAX_PUBLISH_ORIGINS: usize = 16;
 pub const MAX_UPDATE_URLS: usize = 8;
+pub const MAX_IMAGE_XOR_KEY_BYTES: usize = 256;
+pub const MAX_IMAGE_OFFSET_BYTES: u32 = 64 * 1024;
+pub const MAX_IMAGE_LIMIT_BYTES: u32 = 16 * 1024 * 1024;
+pub const MAX_IMAGE_STRIP_BYTES: u32 = 64 * 1024;
+pub const MIN_IMAGE_SCAN_BYTES: u32 = 16;
+pub const MAX_IMAGE_SCAN_BYTES: u32 = 4096;
+pub const MAX_HLS_STRIP_BYTES: u32 = 64 * 1024;
+pub const MAX_HLS_SCAN_BYTES: u32 = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -132,16 +141,80 @@ pub struct SourceCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct ImageDecryptConfig {
     pub algorithm: String,
-    pub key: String,
-    pub iv: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iv: Option<String>,
+    /// Key material encoding (`"utf8"`, `"hex"`, or `"base64"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_encoding: Option<String>,
+    /// Optional byte offset for `xor` (`0..=65536`, default `0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Optional byte length cap for `xor` (`1..=16777216`; omitted = to end of payload).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Optional fixed prefix byte count to strip for `prefix-strip` (`1..=65536`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_bytes: Option<u32>,
+    /// Optional max scan prefix window for `magic-scan` / `prefix-strip` (`16..=4096`, default `4096`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_scan_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageDecryptSpec {
+    Aes128Cbc {
+        key: [u8; 16],
+        iv: [u8; 16],
+    },
+    Aes128Ecb {
+        key: [u8; 16],
+    },
+    Aes256Cbc {
+        key: [u8; 32],
+        iv: [u8; 16],
+    },
+    Aes256Ecb {
+        key: [u8; 32],
+    },
+    Xor {
+        key: Vec<u8>,
+        offset: usize,
+        limit: Option<usize>,
+    },
+    PrefixStrip {
+        strip_bytes: usize,
+    },
+    MagicScan {
+        max_scan_bytes: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageHeadersPolicy {
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HlsUnwrapConfig {
     pub kind: String,
-    pub chunk: String,
-    pub encoding: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// Fixed leading byte count to strip for `kind: "prefix-strip"` (`1..=65536`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_bytes: Option<u32>,
+    /// Max prefix scan window for `kind: "ts-sync"` (`1..=8192`, default `8192`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_scan_bytes: Option<u32>,
+    /// For `kind: "ts-sync"`, also allow ISO BMFF fMP4 (`ftyp`/`styp`/`moof`) fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_fmp4: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,15 +238,18 @@ impl HlsUnwrapEncoding {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HlsUnwrapSpec {
-    pub chunk: [u8; 4],
-    pub encoding: HlsUnwrapEncoding,
-}
-
-impl HlsUnwrapSpec {
-    pub fn chunk_str(&self) -> &str {
-        std::str::from_utf8(&self.chunk).unwrap_or("????")
-    }
+pub enum HlsUnwrapSpec {
+    PngChunk {
+        chunk: [u8; 4],
+        encoding: HlsUnwrapEncoding,
+    },
+    PrefixStrip {
+        strip_bytes: usize,
+    },
+    TsSync {
+        max_scan_bytes: usize,
+        allow_fmp4: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -187,6 +263,12 @@ pub struct SourceMediaConfig {
     /// When omitted or `"auto"`, clients infer and cache the source's cover aspect automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_aspect: Option<String>,
+    /// Optional allowed origins / strict wildcard origins for applying `imageHeaders` on `/img`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_hosts: Vec<String>,
+    /// Optional safe hotlink headers for `/img` (strictly limited to `Referer` and `User-Agent`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub image_headers: BTreeMap<String, String>,
 }
 
 impl SourceMediaConfig {
@@ -1456,11 +1538,26 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     validate_origin_list("network.mediaOrigins", &pkg.manifest.network.media_origins, MAX_ORIGINS, true)?;
     validate_origin_list("network.publishOrigins", &pkg.manifest.network.publish_origins, MAX_PUBLISH_ORIGINS, false)?;
     validate_origin_list("updateUrls", &pkg.update_urls, MAX_UPDATE_URLS, false)?;
-    if let Some(dec) = pkg.manifest.media.as_ref().and_then(|m| m.image_decrypt.as_ref()) {
-        parse_image_decrypt_bytes(dec)?;
-    }
-    if let Some(unwrap) = pkg.manifest.media.as_ref().and_then(|m| m.hls_unwrap.as_ref()) {
-        parse_hls_unwrap(unwrap)?;
+    if let Some(media) = pkg.manifest.media.as_ref() {
+        if let Some(dec) = media.image_decrypt.as_ref() {
+            parse_image_decrypt(dec)?;
+        }
+        if let Some(unwrap) = media.hls_unwrap.as_ref() {
+            parse_hls_unwrap(unwrap)?;
+        }
+        if !media.image_hosts.is_empty() {
+            validate_origin_list("media.imageHosts", &media.image_hosts, MAX_ORIGINS, true)?;
+            for raw in &media.image_hosts {
+                if !is_wildcard_origin(raw) {
+                    crate::network_policy::parse_target_with_mode(raw, true).map_err(|e| {
+                        crate::i18n_err::fmt3("error.sourceFieldInvalidUrl", "media.imageHosts", raw, e)
+                    })?;
+                }
+            }
+        }
+        if !media.image_headers.is_empty() {
+            parse_image_headers(media, &pkg.manifest.network)?;
+        }
     }
     if let Some(raw_aspect) = pkg
         .manifest
@@ -1613,65 +1710,379 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyMaterialEncoding {
+    Utf8,
+    Hex,
+    Base64,
+}
+
+fn parse_key_encoding(raw: Option<&str>) -> Result<Option<KeyMaterialEncoding>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("utf8") {
+        Ok(Some(KeyMaterialEncoding::Utf8))
+    } else if trimmed.eq_ignore_ascii_case("hex") {
+        Ok(Some(KeyMaterialEncoding::Hex))
+    } else if trimmed.eq_ignore_ascii_case("base64") {
+        Ok(Some(KeyMaterialEncoding::Base64))
+    } else {
+        Err(crate::i18n_err::fmt1(
+            "error.sourceManifestInvalidField",
+            "media.imageDecrypt.keyEncoding",
+        ))
+    }
+}
+
+pub(crate) fn decode_hex_bytes(raw: &str) -> Result<Vec<u8>, ()> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > MAX_IMAGE_XOR_KEY_BYTES * 2 || !s.len().is_multiple_of(2) {
+        return Err(());
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = (pair[0] as char).to_digit(16).ok_or(())?;
+        let lo = (pair[1] as char).to_digit(16).ok_or(())?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+fn decode_b64_any(raw: &str) -> Result<Vec<u8>, ()> {
+    use base64::engine::general_purpose::STANDARD as B64_STD;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err(());
+    }
+    B64_STD
+        .decode(trimmed.as_bytes())
+        .or_else(|_| B64_URL.decode(trimmed.as_bytes()))
+        .map_err(|_| ())
+}
+
 pub fn decode_16_bytes(raw: &str) -> Result<[u8; 16], String> {
     if raw.len() == 16 && raw.is_ascii() {
         let mut out = [0u8; 16];
         out.copy_from_slice(raw.as_bytes());
         return Ok(out);
     }
-    use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
-    let bytes = B64_STD
-        .decode(raw.trim().as_bytes())
-        .or_else(|_| B64_URL.decode(raw.trim().as_bytes()))
+    let bytes = decode_b64_any(raw)
         .map_err(|_| crate::i18n_err::key("error.sourceImageDecryptInvalidEncoding"))?;
     bytes
         .try_into()
         .map_err(|_| crate::i18n_err::key("error.sourceImageDecryptInvalidLength"))
 }
 
-pub fn parse_image_decrypt_bytes(cfg: &ImageDecryptConfig) -> Result<([u8; 16], [u8; 16]), String> {
-    if !cfg.algorithm.eq_ignore_ascii_case("aes-128-cbc") {
+fn decode_fixed_key_material<const N: usize>(
+    raw: &str,
+    encoding: Option<KeyMaterialEncoding>,
+    field: &str,
+) -> Result<[u8; N], String> {
+    let bytes = match encoding {
+        None => {
+            if N == 16 {
+                let b = decode_16_bytes(raw)?;
+                let mut out = [0u8; N];
+                out.copy_from_slice(&b);
+                return Ok(out);
+            }
+            if raw.len() == N && raw.is_ascii() {
+                raw.as_bytes().to_vec()
+            } else {
+                decode_b64_any(raw)
+                    .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field))?
+            }
+        }
+        Some(KeyMaterialEncoding::Utf8) => raw.as_bytes().to_vec(),
+        Some(KeyMaterialEncoding::Hex) => decode_hex_bytes(raw)
+            .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field))?,
+        Some(KeyMaterialEncoding::Base64) => decode_b64_any(raw)
+            .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field))?,
+    };
+    bytes.try_into().map_err(|_| {
+        if N == 16 && encoding.is_none() {
+            crate::i18n_err::key("error.sourceImageDecryptInvalidLength")
+        } else {
+            crate::i18n_err::fmt1("error.sourceManifestInvalidField", field)
+        }
+    })
+}
+
+fn decode_xor_key_material(
+    raw: &str,
+    encoding: KeyMaterialEncoding,
+) -> Result<Vec<u8>, String> {
+    let field = "media.imageDecrypt.key";
+    let bytes = match encoding {
+        KeyMaterialEncoding::Utf8 => raw.as_bytes().to_vec(),
+        KeyMaterialEncoding::Hex => decode_hex_bytes(raw)
+            .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field))?,
+        KeyMaterialEncoding::Base64 => decode_b64_any(raw)
+            .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field))?,
+    };
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_XOR_KEY_BYTES {
         return Err(crate::i18n_err::fmt1(
-            "error.sourceImageDecryptUnsupportedAlg",
-            &cfg.algorithm,
+            "error.sourceManifestInvalidField",
+            field,
         ));
     }
-    Ok((decode_16_bytes(&cfg.key)?, decode_16_bytes(&cfg.iv)?))
+    Ok(bytes)
+}
+
+pub fn parse_image_decrypt(cfg: &ImageDecryptConfig) -> Result<ImageDecryptSpec, String> {
+    let alg = cfg.algorithm.trim().to_ascii_lowercase();
+    let enc = parse_key_encoding(cfg.key_encoding.as_deref())?;
+    let invalid = |field: &str| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field);
+
+    match alg.as_str() {
+        "aes-128-cbc" => {
+            if cfg.offset.is_some()
+                || cfg.limit.is_some()
+                || cfg.strip_bytes.is_some()
+                || cfg.max_scan_bytes.is_some()
+            {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            let key_raw = cfg.key.as_deref().ok_or_else(|| invalid("media.imageDecrypt.key"))?;
+            let iv_raw = cfg.iv.as_deref().ok_or_else(|| invalid("media.imageDecrypt.iv"))?;
+            let key = decode_fixed_key_material::<16>(key_raw, enc, "media.imageDecrypt.key")?;
+            let iv = decode_fixed_key_material::<16>(iv_raw, enc, "media.imageDecrypt.iv")?;
+            Ok(ImageDecryptSpec::Aes128Cbc { key, iv })
+        }
+        "aes-128-ecb" => {
+            if cfg.iv.is_some()
+                || cfg.offset.is_some()
+                || cfg.limit.is_some()
+                || cfg.strip_bytes.is_some()
+                || cfg.max_scan_bytes.is_some()
+            {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            let key_raw = cfg.key.as_deref().ok_or_else(|| invalid("media.imageDecrypt.key"))?;
+            let key = decode_fixed_key_material::<16>(key_raw, enc, "media.imageDecrypt.key")?;
+            Ok(ImageDecryptSpec::Aes128Ecb { key })
+        }
+        "aes-256-cbc" => {
+            if cfg.offset.is_some()
+                || cfg.limit.is_some()
+                || cfg.strip_bytes.is_some()
+                || cfg.max_scan_bytes.is_some()
+            {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            let key_raw = cfg.key.as_deref().ok_or_else(|| invalid("media.imageDecrypt.key"))?;
+            let iv_raw = cfg.iv.as_deref().ok_or_else(|| invalid("media.imageDecrypt.iv"))?;
+            let key = decode_fixed_key_material::<32>(key_raw, enc, "media.imageDecrypt.key")?;
+            let iv = decode_fixed_key_material::<16>(iv_raw, enc, "media.imageDecrypt.iv")?;
+            Ok(ImageDecryptSpec::Aes256Cbc { key, iv })
+        }
+        "aes-256-ecb" => {
+            if cfg.iv.is_some()
+                || cfg.offset.is_some()
+                || cfg.limit.is_some()
+                || cfg.strip_bytes.is_some()
+                || cfg.max_scan_bytes.is_some()
+            {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            let key_raw = cfg.key.as_deref().ok_or_else(|| invalid("media.imageDecrypt.key"))?;
+            let key = decode_fixed_key_material::<32>(key_raw, enc, "media.imageDecrypt.key")?;
+            Ok(ImageDecryptSpec::Aes256Ecb { key })
+        }
+        "xor" => {
+            if cfg.iv.is_some() || cfg.strip_bytes.is_some() || cfg.max_scan_bytes.is_some() {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            let key_raw = cfg.key.as_deref().ok_or_else(|| invalid("media.imageDecrypt.key"))?;
+            let key = decode_xor_key_material(key_raw, enc.unwrap_or(KeyMaterialEncoding::Utf8))?;
+            let offset = cfg.offset.unwrap_or(0);
+            if offset > MAX_IMAGE_OFFSET_BYTES {
+                return Err(invalid("media.imageDecrypt.offset"));
+            }
+            if let Some(limit) = cfg.limit {
+                if !(1..=MAX_IMAGE_LIMIT_BYTES).contains(&limit) {
+                    return Err(invalid("media.imageDecrypt.limit"));
+                }
+            }
+            Ok(ImageDecryptSpec::Xor {
+                key,
+                offset: offset as usize,
+                limit: cfg.limit.map(|l| l as usize),
+            })
+        }
+        "prefix-strip" => {
+            if cfg.key.is_some()
+                || cfg.iv.is_some()
+                || cfg.key_encoding.is_some()
+                || cfg.offset.is_some()
+                || cfg.limit.is_some()
+            {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            if let Some(strip) = cfg.strip_bytes {
+                if cfg.max_scan_bytes.is_some() {
+                    return Err(invalid("media.imageDecrypt"));
+                }
+                if !(1..=MAX_IMAGE_STRIP_BYTES).contains(&strip) {
+                    return Err(invalid("media.imageDecrypt.stripBytes"));
+                }
+                Ok(ImageDecryptSpec::PrefixStrip {
+                    strip_bytes: strip as usize,
+                })
+            } else {
+                let max_scan = cfg.max_scan_bytes.unwrap_or(MAX_IMAGE_SCAN_BYTES);
+                if !(MIN_IMAGE_SCAN_BYTES..=MAX_IMAGE_SCAN_BYTES).contains(&max_scan) {
+                    return Err(invalid("media.imageDecrypt.maxScanBytes"));
+                }
+                Ok(ImageDecryptSpec::MagicScan {
+                    max_scan_bytes: max_scan as usize,
+                })
+            }
+        }
+        "magic-scan" => {
+            if cfg.key.is_some()
+                || cfg.iv.is_some()
+                || cfg.key_encoding.is_some()
+                || cfg.offset.is_some()
+                || cfg.limit.is_some()
+                || cfg.strip_bytes.is_some()
+            {
+                return Err(invalid("media.imageDecrypt"));
+            }
+            let max_scan = cfg.max_scan_bytes.unwrap_or(MAX_IMAGE_SCAN_BYTES);
+            if !(MIN_IMAGE_SCAN_BYTES..=MAX_IMAGE_SCAN_BYTES).contains(&max_scan) {
+                return Err(invalid("media.imageDecrypt.maxScanBytes"));
+            }
+            Ok(ImageDecryptSpec::MagicScan {
+                max_scan_bytes: max_scan as usize,
+            })
+        }
+        _ => Err(crate::i18n_err::fmt1(
+            "error.sourceImageDecryptUnsupportedAlg",
+            &cfg.algorithm,
+        )),
+    }
+}
+
+pub fn parse_image_headers(
+    media: &SourceMediaConfig,
+    network: &SourceNetwork,
+) -> Result<Option<ImageHeadersPolicy>, String> {
+    if media.image_headers.is_empty() {
+        return Ok(None);
+    }
+    let invalid = || crate::i18n_err::fmt1("error.sourceManifestInvalidField", "media.imageHeaders");
+    let mut referer: Option<String> = None;
+    let mut user_agent: Option<String> = None;
+    for (raw_key, raw_val) in &media.image_headers {
+        let key = raw_key.trim();
+        if key.eq_ignore_ascii_case("referer") {
+            if referer.is_some() {
+                return Err(invalid());
+            }
+            let val = crate::media_referer::validate_stream_referer(raw_val).ok_or_else(invalid)?;
+            referer = Some(val);
+        } else if key.eq_ignore_ascii_case("user-agent") {
+            if user_agent.is_some() {
+                return Err(invalid());
+            }
+            let val = crate::media_referer::validate_stream_user_agent(raw_val).ok_or_else(invalid)?;
+            user_agent = Some(val);
+        } else {
+            // Strictly reject Cookie, Authorization, Host, and any non-whitelisted header.
+            return Err(invalid());
+        }
+    }
+    let allowed_origins = if !media.image_hosts.is_empty() {
+        media.image_hosts.clone()
+    } else {
+        network
+            .origins
+            .iter()
+            .chain(network.media_origins.iter())
+            .cloned()
+            .collect()
+    };
+    Ok(Some(ImageHeadersPolicy {
+        referer,
+        user_agent,
+        allowed_origins,
+    }))
 }
 
 pub fn parse_hls_unwrap(cfg: &HlsUnwrapConfig) -> Result<HlsUnwrapSpec, String> {
-    if !cfg.kind.eq_ignore_ascii_case("png-chunk") {
-        return Err(crate::i18n_err::fmt1(
-            "error.sourceManifestInvalidField",
-            "media.hlsUnwrap.kind",
-        ));
+    let invalid = |field: &str| crate::i18n_err::fmt1("error.sourceManifestInvalidField", field);
+    let kind = cfg.kind.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "png-chunk" => {
+            if cfg.strip_bytes.is_some()
+                || cfg.max_scan_bytes.is_some()
+                || cfg.allow_fmp4.is_some()
+            {
+                return Err(invalid("media.hlsUnwrap"));
+            }
+            let chunk_raw = cfg.chunk.as_deref().ok_or_else(|| invalid("media.hlsUnwrap.chunk"))?;
+            let chunk_bytes = chunk_raw.as_bytes();
+            if chunk_bytes.len() != 4
+                || !chunk_bytes[0].is_ascii_lowercase()
+                || !chunk_bytes.iter().all(u8::is_ascii_alphabetic)
+            {
+                return Err(invalid("media.hlsUnwrap.chunk"));
+            }
+            let chunk: [u8; 4] = chunk_bytes
+                .try_into()
+                .map_err(|_| invalid("media.hlsUnwrap.chunk"))?;
+            let enc_raw = cfg
+                .encoding
+                .as_deref()
+                .ok_or_else(|| invalid("media.hlsUnwrap.encoding"))?;
+            let encoding = if enc_raw.eq_ignore_ascii_case("flag-zlib") {
+                HlsUnwrapEncoding::FlagZlib
+            } else if enc_raw.eq_ignore_ascii_case("raw") {
+                HlsUnwrapEncoding::Raw
+            } else if enc_raw.eq_ignore_ascii_case("zlib") {
+                HlsUnwrapEncoding::Zlib
+            } else {
+                return Err(invalid("media.hlsUnwrap.encoding"));
+            };
+            Ok(HlsUnwrapSpec::PngChunk { chunk, encoding })
+        }
+        "prefix-strip" => {
+            if cfg.chunk.is_some()
+                || cfg.encoding.is_some()
+                || cfg.max_scan_bytes.is_some()
+                || cfg.allow_fmp4.is_some()
+            {
+                return Err(invalid("media.hlsUnwrap"));
+            }
+            let strip = cfg
+                .strip_bytes
+                .ok_or_else(|| invalid("media.hlsUnwrap.stripBytes"))?;
+            if !(1..=MAX_HLS_STRIP_BYTES).contains(&strip) {
+                return Err(invalid("media.hlsUnwrap.stripBytes"));
+            }
+            Ok(HlsUnwrapSpec::PrefixStrip {
+                strip_bytes: strip as usize,
+            })
+        }
+        "ts-sync" => {
+            if cfg.chunk.is_some() || cfg.encoding.is_some() || cfg.strip_bytes.is_some() {
+                return Err(invalid("media.hlsUnwrap"));
+            }
+            let max_scan = cfg.max_scan_bytes.unwrap_or(MAX_HLS_SCAN_BYTES);
+            if !(1..=MAX_HLS_SCAN_BYTES).contains(&max_scan) {
+                return Err(invalid("media.hlsUnwrap.maxScanBytes"));
+            }
+            Ok(HlsUnwrapSpec::TsSync {
+                max_scan_bytes: max_scan as usize,
+                allow_fmp4: cfg.allow_fmp4.unwrap_or(false),
+            })
+        }
+        _ => Err(invalid("media.hlsUnwrap.kind")),
     }
-    let chunk_bytes = cfg.chunk.as_bytes();
-    if chunk_bytes.len() != 4
-        || !chunk_bytes[0].is_ascii_lowercase()
-        || !chunk_bytes.iter().all(u8::is_ascii_alphabetic)
-    {
-        return Err(crate::i18n_err::fmt1(
-            "error.sourceManifestInvalidField",
-            "media.hlsUnwrap.chunk",
-        ));
-    }
-    let chunk: [u8; 4] = chunk_bytes
-        .try_into()
-        .map_err(|_| crate::i18n_err::fmt1("error.sourceManifestInvalidField", "media.hlsUnwrap.chunk"))?;
-    let encoding = if cfg.encoding.eq_ignore_ascii_case("flag-zlib") {
-        HlsUnwrapEncoding::FlagZlib
-    } else if cfg.encoding.eq_ignore_ascii_case("raw") {
-        HlsUnwrapEncoding::Raw
-    } else if cfg.encoding.eq_ignore_ascii_case("zlib") {
-        HlsUnwrapEncoding::Zlib
-    } else {
-        return Err(crate::i18n_err::fmt1(
-            "error.sourceManifestInvalidField",
-            "media.hlsUnwrap.encoding",
-        ));
-    };
-    Ok(HlsUnwrapSpec { chunk, encoding })
 }
 
 #[cfg(test)]

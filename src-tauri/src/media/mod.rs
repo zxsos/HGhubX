@@ -102,9 +102,13 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
         crate::playback_log::record("proxy.begin", serde_json::json!({"route": route, "resource": crate::playback_log::resource_id(&target)}));
     }
     let response = match path {
-        "/img" => match load_image(&target).await {
-            Ok((kind, bytes)) => serve_cached_body(&kind, bytes, range, PROXIED_IMAGE_CACHE_CONTROL),
-            Err(e) => respond_error(proxy_err_status(&e), e),
+        "/img" => if crate::media_referer::is_inline_media_url(&target) {
+            respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store")
+        } else {
+            match load_image(&target).await {
+                Ok((kind, bytes)) => serve_cached_body(&kind, bytes, range, PROXIED_IMAGE_CACHE_CONTROL),
+                Err(e) => respond_error(proxy_err_status(&e), e),
+            }
         },
         "/hls" => match load_playlist(&target, origin, preheat).await {
             Ok(text) => respond_body(200, "application/vnd.apple.mpegurl", MediaBody::SharedStr(text), "no-store"),

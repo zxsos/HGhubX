@@ -72,7 +72,7 @@ pub(crate) use client::{
     prefers_public_dns, proxy_active, request_scope, ProxyRoute, RequestScope,
 };
 pub use crate::net_diag::{diagnose, proxy_state, test_proxy};
-pub use edge::{fetch_bytes, fetch_bytes_with_url};
+pub use edge::{fetch_bytes, fetch_bytes_with_url, fetch_image_bytes};
 #[cfg(test)]
 pub(crate) use edge::edge_redirect_target;
 pub use line::{

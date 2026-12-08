@@ -5,18 +5,67 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 
 export type HlsUnwrapEncoding = "flag-zlib" | "raw" | "zlib";
 
+export type ImageDecryptKeyEncoding = "utf8" | "hex" | "base64";
+
+export type ImageDecryptConfig =
+  | { algorithm: "aes-128-cbc"; key: string; iv: string; keyEncoding?: ImageDecryptKeyEncoding }
+  | { algorithm: "aes-128-ecb"; key: string; keyEncoding?: ImageDecryptKeyEncoding }
+  | { algorithm: "aes-256-cbc"; key: string; iv: string; keyEncoding?: ImageDecryptKeyEncoding }
+  | { algorithm: "aes-256-ecb"; key: string; keyEncoding?: ImageDecryptKeyEncoding }
+  | {
+      algorithm: "xor";
+      /** 重复异或密钥（按 keyEncoding 解码后 1~256 字节）。 */
+      key: string;
+      /** 密钥编码，默认 "utf8"，可选 "hex" | "base64"。 */
+      keyEncoding?: ImageDecryptKeyEncoding;
+      /** 起始字节偏移（0~65536，默认 0）。 */
+      offset?: number;
+      /** 最多参与异或的字节数（1~16777216；省略则持续至末尾）。 */
+      limit?: number;
+    }
+  | {
+      /** 剥离固定前缀字节（stripBytes），或省略 stripBytes 时按图片魔数扫描前 maxScanBytes（<= 4096）字节。 */
+      algorithm: "prefix-strip";
+      stripBytes?: number;
+      maxScanBytes?: number;
+    }
+  | {
+      /** 扫描前 maxScanBytes（16~4096，默认 4096）字节定位 JPEG/PNG/WebP/GIF/AVIF/HEIF 魔数并剥离前缀。 */
+      algorithm: "magic-scan";
+      maxScanBytes?: number;
+    };
+
+export interface SourceImageHeaders {
+  /** 仅接受公网且不含控制字符/认证信息的 https:// 地址（最多 2048 字节）。 */
+  Referer?: string;
+  /** 仅接受单行可打印 ASCII（最多 256 字节）。 */
+  "User-Agent"?: string;
+}
+
 export type SourceNetworkMode = "http" | "browser";
 
 export type SourceCoverAspect = "portrait" | "landscape" | "square" | "auto";
 
-export interface HlsUnwrapConfig {
-  /** 从 PNG 响应的自定义辅助 chunk 提取 HLS 播放列表或分片字节。 */
-  kind: "png-chunk";
-  /** 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 类型名（如 `hlSd`）。 */
-  chunk: string;
-  /** chunk 载荷编码：`flag-zlib`（首字节 0x00 原文 / 0x01 zlib）、`raw` 或 `zlib`。 */
-  encoding: HlsUnwrapEncoding;
-}
+export type HlsUnwrapConfig =
+  | {
+      /** 从 PNG 响应的自定义辅助 chunk 提取 HLS 播放列表或分片字节。 */
+      kind: "png-chunk";
+      /** 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 类型名（如 `hlSd`）。 */
+      chunk: string;
+      /** chunk 载荷编码：`flag-zlib`（首字节 0x00 原文 / 0x01 zlib）、`raw` 或 `zlib`。 */
+      encoding: HlsUnwrapEncoding;
+    }
+  | {
+      /** 从伪装图片/自定义前缀封装的 HLS 分片剥离固定 N 字节前缀（1~65536；自动跳过 m3u8 清单与小体积密钥）。 */
+      kind: "prefix-strip";
+      stripBytes: number;
+    }
+  | {
+      /** 在前 maxScanBytes（1~8192，默认 8192）字节内扫描 188 字节步进 MPEG-TS `0x47` 同步节拍，可选回退识别 fMP4（`ftyp`/`styp`/`moof`）。 */
+      kind: "ts-sync";
+      maxScanBytes?: number;
+      allowFmp4?: boolean;
+    };
 
 export interface SourceManifest {
   schemaVersion: 1;
@@ -40,9 +89,13 @@ export interface SourceManifest {
   };
   capabilities: SourceCapabilities;
   media?: {
-    imageDecrypt?: { algorithm: "aes-128-cbc"; key: string; iv: string };
-    /** 可选；仅在 HLS 播放列表或分片封装在 PNG 辅助 chunk 时声明。 */
+    imageDecrypt?: ImageDecryptConfig;
+    /** 可选；仅在 HLS 播放列表或分片使用 PNG 辅助 chunk 或伪装图片头封装时声明。 */
     hlsUnwrap?: HlsUnwrapConfig;
+    /** 可选；仅对匹配这些 HTTPS origin（或 `https://*.domain.tld` 通配符）的封面附加 `imageHeaders`；省略时默认限定于 `network.origins` 与 `network.mediaOrigins`。 */
+    imageHosts?: string[];
+    /** 可选；/img 封面防盗链安全请求头白名单（仅允许 Referer 与 User-Agent，严格拒绝 Cookie、Authorization、Host 及其他头）。 */
+    imageHeaders?: SourceImageHeaders;
     /** 可选封面比例提示：默认 "auto"（客户端按实际加载封面自动识别并缓存）；也可显式声明 "portrait"（3:4）、"landscape"（16:9）或 "square"（1:1）。 */
     coverAspect?: SourceCoverAspect;
   };
@@ -564,7 +617,20 @@ export interface SourcePlaybackHeaders {
   Referer?: string;
   /** 仅接受单行可打印 ASCII（最多 256 字节），由宿主媒体代理附带。 */
   "User-Agent"?: string;
+  /** 仅接受合法 RFC 6454 http(s) origin（无路径、查询串、认证信息或私网主机），由宿主媒体代理附带。 */
+  Origin?: string;
 }
+export type SourcePlaybackHlsKey =
+  | string
+  | {
+      /** 16 字节 AES-128 HLS 密钥（默认支持 Base64/Base64URL、32 位 Hex 或 16 字节 ASCII）。 */
+      key: string;
+      encoding?: ImageDecryptKeyEncoding;
+      /** 可选 16 字节十六进制 IV（`0x` + 32 位十六进制或 32 位十六进制）。 */
+      iv?: string;
+      /** 可选；仅覆写匹配该 URI 的 `#EXT-X-KEY` 条目；省略时覆写本流所有非 NONE `#EXT-X-KEY`（或无 KEY 标签时自动注入）。 */
+      uri?: string;
+    };
 export interface SourcePlayback {
   id: SourceId | string;
   ep?: number | string;
@@ -572,11 +638,17 @@ export interface SourcePlayback {
   /** 视频时长（秒）；未知时建议返回 0。 */
   duration?: number;
   title: string;
-  /** 可播放时必须有非空上游 HTTPS 地址（勿写本地协议前缀）；也可经 video_url_hevc 或 streams.main / streams.hevc 返回。 */
+  /** 可播放时必须有非空上游 HTTPS 地址（勿写本地协议前缀）；也可经 video_url_hevc、streams.main / streams.hevc 或内联 playlist 返回。 */
   video_url?: string;
   video_url_hevc?: string;
   streams?: { main?: string; hevc?: string; preview?: string };
-  /** 可选流媒体请求头白名单（仅允许 Referer 与 User-Agent，其余头会被宿主静默丢弃）。 */
+  /** 可选；插件已解密/拼装好的内联 `#EXTM3U` 播放列表文本（上限 1 MiB）。由宿主驻留内存并经现有 `/hls` 路由改写分发，绝不落盘或写入日志。 */
+  playlist?: string;
+  /** 可选；用于解析内联 `playlist` 中相对分片/密钥 URI 的上游 HTTP(S) 基址（省略时回退使用 `video_url`）。 */
+  playlistBaseUrl?: string;
+  /** 可选；单流作用域的 16 字节 AES-128 `#EXT-X-KEY` 密钥字节（仅驻留内存并经现有 `/seg` 路由按随机令牌分发，切源/清缓存即清空，绝不落盘或写入日志）。 */
+  hlsKey?: SourcePlaybackHlsKey;
+  /** 可选流媒体请求头白名单（仅允许 Referer、User-Agent 与 Origin，其余头会被宿主静默丢弃）。 */
   headers?: SourcePlaybackHeaders;
 }
 

@@ -334,12 +334,230 @@ function isCanonicalEncoding(value, encoding, size) {
   return decoded.length === size && decoded.toString(encoding) === value;
 }
 
-function imageMaterial(value, field) {
+function isCanonicalBase64InRange(value, minBytes, maxBytes) {
+  for (const encoding of ["base64", "base64url"]) {
+    const decoded = Buffer.from(value, encoding);
+    if (decoded.length >= minBytes && decoded.length <= maxBytes && decoded.toString(encoding) === value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseKeyEncoding(value, field) {
+  if (absent(value)) return null;
+  const enc = trim(string(value, field)).toLowerCase();
+  if (!["utf8", "hex", "base64"].includes(enc)) {
+    fail(field, "必须是 utf8、hex 或 base64");
+  }
+  return enc;
+}
+
+function fixedImageMaterial(value, size, encoding, field) {
   const raw = string(value, field);
-  if (raw.length === 16 && !/[^\x00-\x7f]/u.test(raw)) return;
+  if (encoding === "utf8") {
+    if (Buffer.byteLength(raw, "utf8") !== size) fail(field, `必须是 ${size} 字节 UTF-8`);
+    return;
+  }
   const normalized = trim(raw);
-  if (!isCanonicalEncoding(normalized, "base64", 16) && !isCanonicalEncoding(normalized, "base64url", 16)) {
-    fail(field, "必须是 16 字节 ASCII，或解码为 16 字节的 Base64 / Base64URL");
+  if (encoding === "hex") {
+    if (normalized.length !== size * 2 || !/^[0-9a-fA-F]+$/u.test(normalized)) {
+      fail(field, `必须是 ${size * 2} 位十六进制字符串`);
+    }
+    return;
+  }
+  if (encoding === "base64") {
+    if (!isCanonicalEncoding(normalized, "base64", size) && !isCanonicalEncoding(normalized, "base64url", size)) {
+      fail(field, `必须是解码为 ${size} 字节的 Base64 / Base64URL`);
+    }
+    return;
+  }
+  if (raw.length === size && !/[^\x00-\x7f]/u.test(raw)) return;
+  if (!isCanonicalEncoding(normalized, "base64", size) && !isCanonicalEncoding(normalized, "base64url", size)) {
+    fail(field, `必须是 ${size} 字节 ASCII，或解码为 ${size} 字节的 Base64 / Base64URL`);
+  }
+}
+
+function xorKeyMaterial(value, encoding, field) {
+  const raw = string(value, field);
+  const effective = encoding ?? "utf8";
+  if (effective === "utf8") {
+    const len = Buffer.byteLength(raw, "utf8");
+    if (len < 1 || len > 256) fail(field, "必须是 1 至 256 字节 UTF-8");
+    return;
+  }
+  const normalized = trim(raw);
+  if (effective === "hex") {
+    if (!normalized || normalized.length % 2 !== 0 || normalized.length > 512 || !/^[0-9a-fA-F]+$/u.test(normalized)) {
+      fail(field, "必须是偶数位十六进制字符串（1 至 256 字节）");
+    }
+    return;
+  }
+  if (!isCanonicalBase64InRange(normalized, 1, 256)) {
+    fail(field, "必须是解码为 1 至 256 字节的 Base64 / Base64URL");
+  }
+}
+
+function isDisallowedPrivateOrLocalHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/gu, "").replace(/\.+$/u, "").toLowerCase();
+  if (!host || INTERNAL_WEBVIEW_HOSTS.has(host)) return true;
+  if (RESERVED_LOCAL_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+  if (v4) {
+    const [a, b, c] = v4.slice(1).map(Number);
+    if (a === 198 && (b === 18 || b === 19)) return false;
+    return a === 0 || a === 10 || a === 127 || a >= 224
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 192 && b === 0 && (c === 0 || c === 2))
+      || (a === 192 && b === 88 && c === 99)
+      || (a === 198 && b === 51 && c === 100)
+      || (a === 203 && b === 0 && c === 113);
+  }
+  if (host.includes(":")) {
+    const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(host);
+    if (mapped) return isDisallowedPrivateOrLocalHost(mapped[1]);
+    const parts = host.split(":");
+    const first = Number.parseInt(parts[0] || "0", 16);
+    const second = Number.parseInt(parts[1] || "0", 16);
+    if (Number.isNaN(first) || Number.isNaN(second)) return true;
+    const globalUnicast = (first & 0xe000) === 0x2000
+      && first !== 0x2002
+      && !(first === 0x2001 && (second < 0x0200 || second === 0x0db8))
+      && !(first === 0x3fff && second < 0x1000);
+    return !globalUnicast;
+  }
+  return false;
+}
+
+function validateImageDecrypt(value) {
+  const path = "manifest.media.imageDecrypt";
+  const decrypt = object(value, path);
+  const alg = trim(string(decrypt.algorithm, `${path}.algorithm`)).toLowerCase();
+  const encoding = parseKeyEncoding(decrypt.keyEncoding, `${path}.keyEncoding`);
+  const forbid = (names) => {
+    for (const name of names) {
+      if (!absent(decrypt[name])) fail(`${path}.${name}`, `算法 ${alg} 不支持该字段`);
+    }
+  };
+  if (alg === "aes-128-cbc") {
+    forbid(["offset", "limit", "stripBytes", "maxScanBytes"]);
+    fixedImageMaterial(decrypt.key, 16, encoding, `${path}.key`);
+    fixedImageMaterial(decrypt.iv, 16, encoding, `${path}.iv`);
+  } else if (alg === "aes-128-ecb") {
+    forbid(["iv", "offset", "limit", "stripBytes", "maxScanBytes"]);
+    fixedImageMaterial(decrypt.key, 16, encoding, `${path}.key`);
+  } else if (alg === "aes-256-cbc") {
+    forbid(["offset", "limit", "stripBytes", "maxScanBytes"]);
+    fixedImageMaterial(decrypt.key, 32, encoding, `${path}.key`);
+    fixedImageMaterial(decrypt.iv, 16, encoding, `${path}.iv`);
+  } else if (alg === "aes-256-ecb") {
+    forbid(["iv", "offset", "limit", "stripBytes", "maxScanBytes"]);
+    fixedImageMaterial(decrypt.key, 32, encoding, `${path}.key`);
+  } else if (alg === "xor") {
+    forbid(["iv", "stripBytes", "maxScanBytes"]);
+    xorKeyMaterial(decrypt.key, encoding, `${path}.key`);
+    if (!absent(decrypt.offset) && (!Number.isInteger(decrypt.offset) || decrypt.offset < 0 || decrypt.offset > 65536)) {
+      fail(`${path}.offset`, "必须是 0 至 65536 之间的整数");
+    }
+    if (!absent(decrypt.limit) && (!Number.isInteger(decrypt.limit) || decrypt.limit < 1 || decrypt.limit > 16777216)) {
+      fail(`${path}.limit`, "必须是 1 至 16777216 之间的整数");
+    }
+  } else if (alg === "prefix-strip") {
+    forbid(["key", "iv", "keyEncoding", "offset", "limit"]);
+    if (!absent(decrypt.stripBytes)) {
+      forbid(["maxScanBytes"]);
+      if (!Number.isInteger(decrypt.stripBytes) || decrypt.stripBytes < 1 || decrypt.stripBytes > 65536) {
+        fail(`${path}.stripBytes`, "必须是 1 至 65536 之间的整数");
+      }
+    } else if (!absent(decrypt.maxScanBytes)
+      && (!Number.isInteger(decrypt.maxScanBytes) || decrypt.maxScanBytes < 16 || decrypt.maxScanBytes > 4096)) {
+      fail(`${path}.maxScanBytes`, "必须是 16 至 4096 之间的整数");
+    }
+  } else if (alg === "magic-scan") {
+    forbid(["key", "iv", "keyEncoding", "offset", "limit", "stripBytes"]);
+    if (!absent(decrypt.maxScanBytes)
+      && (!Number.isInteger(decrypt.maxScanBytes) || decrypt.maxScanBytes < 16 || decrypt.maxScanBytes > 4096)) {
+      fail(`${path}.maxScanBytes`, "必须是 16 至 4096 之间的整数");
+    }
+  } else {
+    fail(`${path}.algorithm`, "必须是 aes-128-cbc、aes-128-ecb、aes-256-cbc、aes-256-ecb、xor、prefix-strip 或 magic-scan");
+  }
+}
+
+function validateHlsUnwrap(value) {
+  const path = "manifest.media.hlsUnwrap";
+  const unwrap = object(value, path);
+  const kind = trim(string(unwrap.kind, `${path}.kind`)).toLowerCase();
+  const forbid = (names) => {
+    for (const name of names) {
+      if (!absent(unwrap[name])) fail(`${path}.${name}`, `模式 ${kind} 不支持该字段`);
+    }
+  };
+  if (kind === "png-chunk") {
+    forbid(["stripBytes", "maxScanBytes", "allowFmp4"]);
+    const chunk = string(unwrap.chunk, `${path}.chunk`);
+    if (!/^[a-z][A-Za-z]{3}$/u.test(chunk)) {
+      fail(`${path}.chunk`, "必须是 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 名");
+    }
+    const encoding = string(unwrap.encoding, `${path}.encoding`).toLowerCase();
+    if (!["flag-zlib", "raw", "zlib"].includes(encoding)) {
+      fail(`${path}.encoding`, "必须是 flag-zlib、raw 或 zlib");
+    }
+  } else if (kind === "prefix-strip") {
+    forbid(["chunk", "encoding", "maxScanBytes", "allowFmp4"]);
+    if (!Number.isInteger(unwrap.stripBytes) || unwrap.stripBytes < 1 || unwrap.stripBytes > 65536) {
+      fail(`${path}.stripBytes`, "必须是 1 至 65536 之间的整数");
+    }
+  } else if (kind === "ts-sync") {
+    forbid(["chunk", "encoding", "stripBytes"]);
+    if (!absent(unwrap.maxScanBytes)
+      && (!Number.isInteger(unwrap.maxScanBytes) || unwrap.maxScanBytes < 1 || unwrap.maxScanBytes > 8192)) {
+      fail(`${path}.maxScanBytes`, "必须是 1 至 8192 之间的整数");
+    }
+    if (!absent(unwrap.allowFmp4) && !isBoolean(unwrap.allowFmp4)) {
+      fail(`${path}.allowFmp4`, "必须是布尔值");
+    }
+  } else {
+    fail(`${path}.kind`, "必须是 png-chunk、prefix-strip 或 ts-sync");
+  }
+}
+
+function validateImageHeaders(value) {
+  const path = "manifest.media.imageHeaders";
+  const headers = object(value, path);
+  let sawReferer = false;
+  let sawUa = false;
+  for (const [rawKey, rawVal] of Object.entries(headers)) {
+    const key = trim(rawKey).toLowerCase();
+    const val = trim(string(rawVal, `${path}.${rawKey}`));
+    if (key === "referer") {
+      if (sawReferer) fail(path, "Referer 不能重复声明");
+      sawReferer = true;
+      if (!val || Buffer.byteLength(val, "utf8") > 2048 || /\p{Cc}/u.test(val)) {
+        fail(`${path}.${rawKey}`, "必须是 1 至 2048 字节且不含控制字符的 HTTPS 地址");
+      }
+      let parsed;
+      try {
+        parsed = new URL(val);
+      } catch {
+        fail(`${path}.${rawKey}`, "必须是有效的 HTTPS 地址");
+      }
+      if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password
+        || isDisallowedPrivateOrLocalHost(parsed.hostname)) {
+        fail(`${path}.${rawKey}`, "必须是公网且不含认证信息的 HTTPS 地址");
+      }
+    } else if (key === "user-agent") {
+      if (sawUa) fail(path, "User-Agent 不能重复声明");
+      sawUa = true;
+      if (!val || val.length > 256 || !/^[\x20-\x7e]+$/u.test(val)) {
+        fail(`${path}.${rawKey}`, "必须是 1 至 256 字节的单行可见 ASCII");
+      }
+    } else {
+      fail(`${path}.${rawKey}`, "仅允许 Referer 与 User-Agent（禁止 Cookie、Authorization、Host 及其他头）");
+    }
   }
 }
 
@@ -423,26 +641,24 @@ export function validateSourcePackage(pkg) {
   if (!absent(manifest.media)) {
     const media = object(manifest.media, "manifest.media");
     if (!absent(media.imageDecrypt)) {
-      const decrypt = object(media.imageDecrypt, "manifest.media.imageDecrypt");
-      if (string(decrypt.algorithm, "manifest.media.imageDecrypt.algorithm").toLowerCase() !== "aes-128-cbc") {
-        fail("manifest.media.imageDecrypt.algorithm", "必须是 aes-128-cbc");
-      }
-      imageMaterial(decrypt.key, "manifest.media.imageDecrypt.key");
-      imageMaterial(decrypt.iv, "manifest.media.imageDecrypt.iv");
+      validateImageDecrypt(media.imageDecrypt);
     }
     if (!absent(media.hlsUnwrap)) {
-      const unwrap = object(media.hlsUnwrap, "manifest.media.hlsUnwrap");
-      if (string(unwrap.kind, "manifest.media.hlsUnwrap.kind").toLowerCase() !== "png-chunk") {
-        fail("manifest.media.hlsUnwrap.kind", "必须是 png-chunk");
+      validateHlsUnwrap(media.hlsUnwrap);
+    }
+    if (!absent(media.imageHosts)) {
+      urls(media.imageHosts, "manifest.media.imageHosts", 64, true);
+      for (let i = 0; i < media.imageHosts.length; i++) {
+        const raw = media.imageHosts[i];
+        if (/^https:\/\/\*\./i.test(raw)) continue;
+        const parsed = new URL(raw);
+        if (isDisallowedPrivateOrLocalHost(parsed.hostname)) {
+          fail(`manifest.media.imageHosts[${i}]`, "不能使用内网、回环或保留主机");
+        }
       }
-      const chunk = string(unwrap.chunk, "manifest.media.hlsUnwrap.chunk");
-      if (!/^[a-z][A-Za-z]{3}$/u.test(chunk)) {
-        fail("manifest.media.hlsUnwrap.chunk", "必须是 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 名");
-      }
-      const encoding = string(unwrap.encoding, "manifest.media.hlsUnwrap.encoding").toLowerCase();
-      if (!["flag-zlib", "raw", "zlib"].includes(encoding)) {
-        fail("manifest.media.hlsUnwrap.encoding", "必须是 flag-zlib、raw 或 zlib");
-      }
+    }
+    if (!absent(media.imageHeaders)) {
+      validateImageHeaders(media.imageHeaders);
     }
     if (!absent(media.coverAspect)) {
       const aspect = string(media.coverAspect, "manifest.media.coverAspect").toLowerCase();

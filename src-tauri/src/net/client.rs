@@ -470,15 +470,15 @@ pub(crate) async fn get_with_dns(
     referer: Option<&str>,
     public_dns: bool,
 ) -> Result<reqwest::Response, String> {
-    get_with_dns_headers(raw, timeout, accept, referer, None, public_dns).await
+    let headers = crate::media_referer::ResolvedMediaHeaders::from_referer(referer);
+    get_with_dns_headers(raw, timeout, accept, &headers, public_dns).await
 }
 
 pub(crate) async fn get_with_dns_headers(
     raw: &str,
     timeout: Duration,
     accept: Option<&str>,
-    referer: Option<&str>,
-    user_agent: Option<&str>,
+    headers: &crate::media_referer::ResolvedMediaHeaders,
     public_dns: bool,
 ) -> Result<reqwest::Response, String> {
     tokio::time::timeout(timeout, async {
@@ -499,12 +499,7 @@ pub(crate) async fn get_with_dns_headers(
             if let Some(value) = accept {
                 request = request.header("Accept", value);
             }
-            if let Some(value) = referer {
-                request = request.header("Referer", value);
-            }
-            if let Some(value) = user_agent {
-                request = request.header(reqwest::header::USER_AGENT, value);
-            }
+            request = headers.apply(request, &target);
             let response = request.send().await.map_err(|e| err_text(&e))?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);

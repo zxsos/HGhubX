@@ -1,5 +1,7 @@
-//! Cross-origin media `Referer` fallback, short-lived per-host memory, and
-//! whitelisted per-stream playback headers (`Referer` / `User-Agent` only).
+//! Cross-origin media `Referer` fallback, short-lived per-host memory,
+//! whitelisted per-stream playback headers (`Referer` / `User-Agent` / `Origin`),
+//! manifest-scoped `/img` hotlink headers, and bounded in-memory inline HLS
+//! playlists & single-stream `#EXT-X-KEY` material.
 //!
 //! Some upstream media CDNs require the active site's `Referer` for hotlink
 //! protection, while third-party CDNs hosted outside the active site origin
@@ -10,14 +12,20 @@
 //! the current transport scope.
 //!
 //! When a source plugin returns optional `PlayInfo.headers`, only validated
-//! `Referer` (strict HTTPS URL, no control chars/userinfo/local hosts) and
-//! `User-Agent` (single-line printable ASCII <= 256 bytes) are stored in a
-//! short-lived bounded cache cleared on line/proxy/source change.
+//! `Referer` (strict HTTPS URL, no control chars/userinfo/local hosts),
+//! `User-Agent` (single-line printable ASCII <= 256 bytes), and `Origin`
+//! (strict RFC 6454 `http(s)` origin, no path/query/userinfo/local hosts) are
+//! stored in a short-lived bounded cache cleared on line/proxy/source change.
+//! Inline HLS playlists and `#EXT-X-KEY` key bytes are stored strictly in
+//! memory under unguessable 128-bit tokens bound to the active source and
+//! request scope, never logged or persisted to disk, and cleared with caches.
 
 use once_cell::sync::Lazy;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const NO_REFERER_TTL: Duration = Duration::from_secs(600);
@@ -26,25 +34,116 @@ const STREAM_HEADERS_TTL: Duration = Duration::from_secs(600);
 const MAX_STREAM_HEADER_ENTRIES: usize = 64;
 const MAX_REFERER_BYTES: usize = 2048;
 const MAX_USER_AGENT_BYTES: usize = 256;
+const MAX_ORIGIN_BYTES: usize = 512;
 const MAX_PROPAGATED_HLS_HOSTS: usize = 16;
+
+pub(crate) const INLINE_PLAYLIST_PREFIX: &str = "hg-inline://playlist/";
+pub(crate) const INLINE_KEY_PREFIX: &str = "hg-inline://key/";
+pub(crate) const INLINE_KEY_PLACEHOLDER: &str = "hg-inline://key";
+const INLINE_MEDIA_TTL: Duration = Duration::from_secs(1800);
+const MAX_INLINE_PLAYLISTS: usize = 16;
+const MAX_INLINE_PLAYLIST_BYTES: usize = 1024 * 1024;
+const MAX_INLINE_PLAYLIST_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INLINE_KEYS: usize = 32;
+const MAX_STREAM_INLINE_KEYS: usize = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamHeaders {
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    pub origin: Option<String>,
 }
 
 impl StreamHeaders {
     pub(crate) fn is_empty(&self) -> bool {
-        self.referer.is_none() && self.user_agent.is_none()
+        self.referer.is_none() && self.user_agent.is_none() && self.origin.is_none()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ResolvedMediaHeaders {
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    pub origin: Option<String>,
     pub custom_referer: bool,
+    pub image_allowed_origins: Option<Arc<Vec<String>>>,
+}
+
+impl ResolvedMediaHeaders {
+    pub(crate) fn from_referer(referer: Option<&str>) -> Self {
+        Self {
+            referer: referer.map(str::to_owned),
+            user_agent: None,
+            origin: None,
+            custom_referer: false,
+            image_allowed_origins: None,
+        }
+    }
+
+    pub(crate) fn without_referer(&self) -> Self {
+        Self {
+            referer: None,
+            user_agent: self.user_agent.clone(),
+            origin: self.origin.clone(),
+            custom_referer: false,
+            image_allowed_origins: self.image_allowed_origins.clone(),
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        target: &url::Url,
+    ) -> reqwest::RequestBuilder {
+        if let Some(ref allowed) = self.image_allowed_origins {
+            // Re-verify target on every hop so redirects outside allowed image origins
+            // never receive manifest-declared hotlink headers.
+            if !image_target_allowed(target, allowed) {
+                return request;
+            }
+        }
+        if let Some(ref value) = self.referer {
+            request = request.header(reqwest::header::REFERER, value);
+        }
+        if let Some(ref value) = self.user_agent {
+            request = request.header(reqwest::header::USER_AGENT, value);
+        }
+        if let Some(ref value) = self.origin {
+            request = request.header(reqwest::header::ORIGIN, value);
+        }
+        request
+    }
+}
+
+#[derive(Clone)]
+struct InlinePlaylistEntry {
+    text: Arc<String>,
+    base_url: Option<String>,
+    source_id: Option<String>,
+    req_scope: crate::net::RequestScope,
+    expires_at: Instant,
+    last_used: Instant,
+    bytes: usize,
+}
+
+#[derive(Clone)]
+struct InlineKeyEntry {
+    id: u64,
+    bytes: Arc<Vec<u8>>,
+    iv: Option<String>,
+    match_uri: Option<String>,
+    source_id: Option<String>,
+    req_scope: crate::net::RequestScope,
+    expires_at: Instant,
+    last_used: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScopedInlineKey {
+    pub id: u64,
+    pub uri: String,
+    pub iv: Option<String>,
+    pub match_uri: Option<String>,
 }
 
 static NO_REFERER_HOSTS: Lazy<Mutex<HashMap<String, Instant>>> =
@@ -53,6 +152,13 @@ static STREAM_HEADERS_BY_URL: Lazy<Mutex<HashMap<String, (StreamHeaders, Instant
     Lazy::new(|| Mutex::new(HashMap::new()));
 static STREAM_HEADERS_BY_HOST: Lazy<Mutex<HashMap<String, (StreamHeaders, Instant)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static INLINE_PLAYLISTS: Lazy<Mutex<HashMap<String, InlinePlaylistEntry>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static INLINE_KEYS: Lazy<Mutex<HashMap<String, InlineKeyEntry>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static STREAM_INLINE_KEYS: Lazy<Mutex<HashMap<String, (String, Instant)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static NEXT_INLINE_KEY_ID: AtomicU64 = AtomicU64::new(1);
 
 fn lock_hosts() -> MutexGuard<'static, HashMap<String, Instant>> {
     NO_REFERER_HOSTS
@@ -68,6 +174,24 @@ fn lock_stream_urls() -> MutexGuard<'static, HashMap<String, (StreamHeaders, Ins
 
 fn lock_stream_hosts() -> MutexGuard<'static, HashMap<String, (StreamHeaders, Instant)>> {
     STREAM_HEADERS_BY_HOST
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_inline_playlists() -> MutexGuard<'static, HashMap<String, InlinePlaylistEntry>> {
+    INLINE_PLAYLISTS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_inline_keys() -> MutexGuard<'static, HashMap<String, InlineKeyEntry>> {
+    INLINE_KEYS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_stream_inline_keys() -> MutexGuard<'static, HashMap<String, (String, Instant)>> {
+    STREAM_INLINE_KEYS
         .lock()
         .unwrap_or_else(|err| err.into_inner())
 }
@@ -114,7 +238,7 @@ fn insert_bounded_headers(
     map.insert(key, (headers, now + STREAM_HEADERS_TTL));
 }
 
-fn validate_stream_referer(raw: &str) -> Option<String> {
+pub(crate) fn validate_stream_referer(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_REFERER_BYTES
@@ -130,7 +254,7 @@ fn validate_stream_referer(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn validate_stream_user_agent(raw: &str) -> Option<String> {
+pub(crate) fn validate_stream_user_agent(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_USER_AGENT_BYTES
@@ -142,7 +266,35 @@ fn validate_stream_user_agent(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// Strictly whitelist ONLY `Referer` and `User-Agent`; ignore `Cookie`, `Authorization`, and all other headers.
+pub(crate) fn validate_stream_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_ORIGIN_BYTES
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let after_scheme = trimmed.split_once("://")?.1;
+    if after_scheme.contains('/') || after_scheme.contains('?') || after_scheme.contains('#') {
+        return None;
+    }
+    let parsed = crate::network_policy::parse_target_with_mode(trimmed, true).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" || origin.len() > MAX_ORIGIN_BYTES {
+        return None;
+    }
+    reqwest::header::HeaderValue::from_str(&origin).ok()?;
+    Some(origin)
+}
+
+/// Strictly whitelist ONLY `Referer`, `User-Agent`, and `Origin`; ignore `Cookie`, `Authorization`, and all other headers.
 pub(crate) fn sanitize_play_headers(raw: &Value) -> StreamHeaders {
     let mut out = StreamHeaders::default();
     let Some(obj) = raw.as_object() else {
@@ -157,6 +309,8 @@ pub(crate) fn sanitize_play_headers(raw: &Value) -> StreamHeaders {
             out.referer = validate_stream_referer(val);
         } else if key.eq_ignore_ascii_case("user-agent") && out.user_agent.is_none() {
             out.user_agent = validate_stream_user_agent(val);
+        } else if key.eq_ignore_ascii_case("origin") && out.origin.is_none() {
+            out.origin = validate_stream_origin(val);
         }
     }
     out
@@ -173,6 +327,9 @@ pub(crate) fn sanitize_play_headers_json(raw: &Value) -> Option<Value> {
     }
     if let Some(user_agent) = clean.user_agent {
         map.insert("User-Agent".into(), Value::String(user_agent));
+    }
+    if let Some(origin) = clean.origin {
+        map.insert("Origin".into(), Value::String(origin));
     }
     Some(Value::Object(map))
 }
@@ -194,8 +351,12 @@ pub(crate) fn remember_stream_headers(url: &str, headers: &StreamHeaders) {
     if !url_key.is_empty() {
         insert_bounded_headers(&mut lock_stream_urls(), url_key, headers.clone(), now);
     }
-    if let Some(host_key) = url::Url::parse(url).ok().as_ref().and_then(host_cache_key) {
-        insert_bounded_headers(&mut lock_stream_hosts(), host_key, headers.clone(), now);
+    if let Ok(parsed) = url::Url::parse(url) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            if let Some(host_key) = host_cache_key(&parsed) {
+                insert_bounded_headers(&mut lock_stream_hosts(), host_key, headers.clone(), now);
+            }
+        }
     }
 }
 
@@ -204,20 +365,321 @@ fn forget_stream_headers(url: &str) {
     if !key.is_empty() {
         lock_stream_urls().remove(&key);
     }
-    if let Some(host_key) = url::Url::parse(url).ok().as_ref().and_then(host_cache_key) {
-        lock_stream_hosts().remove(&host_key);
+    if let Ok(parsed) = url::Url::parse(url) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            if let Some(host_key) = host_cache_key(&parsed) {
+                lock_stream_hosts().remove(&host_key);
+            }
+        }
     }
 }
 
-pub(crate) fn register_play_info_headers(info: &Value) {
-    let Some(obj) = info.as_object() else {
-        return;
+pub(crate) fn is_inline_media_url(url: &str) -> bool {
+    url.starts_with("hg-inline://")
+}
+
+fn is_valid_hex_token(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn generate_inline_token() -> Option<String> {
+    let mut raw = [0u8; 16];
+    SystemRandom::new().fill(&mut raw).ok()?;
+    let mut out = String::with_capacity(32);
+    for b in raw {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    Some(out)
+}
+
+fn extract_inline_playlist_token(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix(INLINE_PLAYLIST_PREFIX)?;
+    let token = rest.strip_suffix(".m3u8")?;
+    is_valid_hex_token(token).then_some(token)
+}
+
+fn extract_inline_key_token(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix(INLINE_KEY_PREFIX)?;
+    let token = rest.strip_suffix(".key")?;
+    is_valid_hex_token(token).then_some(token)
+}
+
+fn parse_hls_key_bytes(raw: &str, encoding: Option<&str>) -> Option<Vec<u8>> {
+    use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
+    use base64::Engine as _;
+
+    if raw.len() > 64 {
+        return None;
+    }
+
+    let bytes = match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("utf8") => raw.as_bytes().to_vec(),
+        Some("hex") => crate::source::manifest::decode_hex_bytes(raw).ok()?,
+        Some("base64") => {
+            let trimmed = raw.trim();
+            B64_STD
+                .decode(trimmed.as_bytes())
+                .or_else(|_| B64_URL.decode(trimmed.as_bytes()))
+                .ok()?
+        }
+        Some(_) => return None,
+        None => {
+            let trimmed = raw.trim();
+            if raw.len() == 16 && raw.is_ascii() {
+                raw.as_bytes().to_vec()
+            } else if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                crate::source::manifest::decode_hex_bytes(trimmed).ok()?
+            } else {
+                B64_STD
+                    .decode(trimmed.as_bytes())
+                    .or_else(|_| B64_URL.decode(trimmed.as_bytes()))
+                    .ok()?
+            }
+        }
     };
-    let headers = obj
-        .get("headers")
-        .map(sanitize_play_headers)
-        .unwrap_or_default();
-    let mut urls: Vec<&str> = Vec::new();
+    (bytes.len() == 16).then_some(bytes)
+}
+
+fn parse_hls_key_iv(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_lowercase()))
+}
+
+fn parse_inline_hls_key(raw: &Value) -> Option<(Vec<u8>, Option<String>, Option<String>)> {
+    match raw {
+        Value::String(s) => {
+            let key = parse_hls_key_bytes(s, None)?;
+            Some((key, None, None))
+        }
+        Value::Object(map) => {
+            let key_raw = map.get("key").and_then(Value::as_str)?;
+            let encoding = match map.get("encoding") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return None,
+            };
+            let key = parse_hls_key_bytes(key_raw, encoding)?;
+            let iv = match map.get("iv") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(parse_hls_key_iv(s)?),
+                Some(Value::String(_)) => None,
+                Some(_) => return None,
+            };
+            let match_uri = match map.get("uri") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty()
+                        || trimmed.len() > MAX_REFERER_BYTES
+                        || trimmed.chars().any(char::is_control)
+                    {
+                        return None;
+                    }
+                    Some(trimmed.to_string())
+                }
+                Some(_) => return None,
+            };
+            Some((key, iv, match_uri))
+        }
+        _ => None,
+    }
+}
+
+fn register_inline_playlist(text: String, base_url: Option<String>) -> Option<String> {
+    if text.len() > MAX_INLINE_PLAYLIST_BYTES {
+        return None;
+    }
+    if !text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with("#EXTM3U")
+    {
+        return None;
+    }
+    let token = generate_inline_token()?;
+    let now = Instant::now();
+    let bytes = text.len();
+    let entry = InlinePlaylistEntry {
+        text: Arc::new(text),
+        base_url,
+        source_id: crate::source::active_source_id_opt(),
+        req_scope: crate::net::request_scope(),
+        expires_at: now + INLINE_MEDIA_TTL,
+        last_used: now,
+        bytes,
+    };
+    let mut map = lock_inline_playlists();
+    map.retain(|_, e| now < e.expires_at);
+    let mut total_bytes: usize = map.values().map(|e| e.bytes).sum();
+    while map.len() >= MAX_INLINE_PLAYLISTS
+        || total_bytes.saturating_add(bytes) > MAX_INLINE_PLAYLIST_TOTAL_BYTES
+    {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        if let Some(removed) = map.remove(&oldest) {
+            total_bytes = total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+    map.insert(token.clone(), entry);
+    Some(format!("{INLINE_PLAYLIST_PREFIX}{token}.m3u8"))
+}
+
+fn register_inline_key(
+    key_bytes: Vec<u8>,
+    iv: Option<String>,
+    match_uri: Option<String>,
+) -> Option<String> {
+    if key_bytes.len() != 16 {
+        return None;
+    }
+    let token = generate_inline_token()?;
+    let now = Instant::now();
+    let id = NEXT_INLINE_KEY_ID.fetch_add(1, Ordering::Relaxed);
+    let entry = InlineKeyEntry {
+        id,
+        bytes: Arc::new(key_bytes),
+        iv,
+        match_uri,
+        source_id: crate::source::active_source_id_opt(),
+        req_scope: crate::net::request_scope(),
+        expires_at: now + INLINE_MEDIA_TTL,
+        last_used: now,
+    };
+    let mut map = lock_inline_keys();
+    map.retain(|_, e| now < e.expires_at);
+    while map.len() >= MAX_INLINE_KEYS {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+    map.insert(token.clone(), entry);
+    Some(token)
+}
+
+fn bind_stream_inline_key(stream_url: &str, key_token: &str) {
+    let key = url_cache_key(stream_url);
+    if key.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut map = lock_stream_inline_keys();
+    map.retain(|_, (_, exp)| now < *exp);
+    if !map.contains_key(&key) && map.len() >= MAX_STREAM_INLINE_KEYS {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (_, exp))| *exp)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, (key_token.to_string(), now + INLINE_MEDIA_TTL));
+}
+
+fn unbind_stream_inline_key(stream_url: &str) {
+    let key = url_cache_key(stream_url);
+    if !key.is_empty() {
+        lock_stream_inline_keys().remove(&key);
+    }
+}
+
+pub(crate) fn resolve_inline_playlist(url: &str) -> Option<(Arc<String>, Option<String>)> {
+    let token = extract_inline_playlist_token(url)?;
+    let now = Instant::now();
+    let active_source = crate::source::active_source_id_opt();
+    let req_scope = crate::net::request_scope();
+    let mut map = lock_inline_playlists();
+    let entry = map.get_mut(token)?;
+    if now >= entry.expires_at || entry.source_id != active_source || entry.req_scope != req_scope {
+        return None;
+    }
+    entry.last_used = now;
+    Some((Arc::clone(&entry.text), entry.base_url.clone()))
+}
+
+pub(crate) fn resolve_inline_key(url: &str) -> Option<Arc<Vec<u8>>> {
+    let token = extract_inline_key_token(url)?;
+    let now = Instant::now();
+    let active_source = crate::source::active_source_id_opt();
+    let req_scope = crate::net::request_scope();
+    let mut map = lock_inline_keys();
+    let entry = map.get_mut(token)?;
+    if now >= entry.expires_at || entry.source_id != active_source || entry.req_scope != req_scope {
+        return None;
+    }
+    entry.last_used = now;
+    Some(Arc::clone(&entry.bytes))
+}
+
+pub(crate) fn lookup_stream_inline_key(playlist_url: &str) -> Option<ScopedInlineKey> {
+    let key = url_cache_key(playlist_url);
+    if key.is_empty() {
+        return None;
+    }
+    let now = Instant::now();
+    let token = {
+        let map = lock_stream_inline_keys();
+        map.get(&key)
+            .filter(|(_, exp)| now < *exp)
+            .map(|(t, _)| t.clone())?
+    };
+    let active_source = crate::source::active_source_id_opt();
+    let req_scope = crate::net::request_scope();
+    let mut keys = lock_inline_keys();
+    let entry = keys.get_mut(&token)?;
+    if now >= entry.expires_at || entry.source_id != active_source || entry.req_scope != req_scope {
+        return None;
+    }
+    entry.last_used = now;
+    Some(ScopedInlineKey {
+        id: entry.id,
+        uri: format!("{INLINE_KEY_PREFIX}{token}.key"),
+        iv: entry.iv.clone(),
+        match_uri: entry.match_uri.clone(),
+    })
+}
+
+pub(crate) fn scoped_inline_key_id(playlist_url: &str) -> u64 {
+    lookup_stream_inline_key(playlist_url).map_or(0, |k| k.id)
+}
+
+pub(crate) fn propagate_stream_inline_key(parent_url: &str, child_url: &str) {
+    let parent_key = url_cache_key(parent_url);
+    if parent_key.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let token = {
+        let map = lock_stream_inline_keys();
+        map.get(&parent_key)
+            .filter(|(_, exp)| now < *exp)
+            .map(|(t, _)| t.clone())
+    };
+    if let Some(token) = token {
+        bind_stream_inline_key(child_url, &token);
+    }
+}
+
+fn collect_play_info_urls(obj: &Map<String, Value>) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
     for key in ["video_url", "video_url_hevc"] {
         if let Some(u) = obj
             .get(key)
@@ -225,7 +687,7 @@ pub(crate) fn register_play_info_headers(info: &Value) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            urls.push(u);
+            urls.push(u.to_string());
         }
     }
     if let Some(streams) = obj.get("streams").and_then(Value::as_object) {
@@ -234,22 +696,164 @@ pub(crate) fn register_play_info_headers(info: &Value) {
                 .get(key)
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && !urls.contains(s))
+                .filter(|s| !s.is_empty() && !urls.iter().any(|existing| existing == s))
             {
-                urls.push(u);
+                urls.push(u.to_string());
             }
         }
     }
+    urls
+}
+
+/// Register per-stream headers, optional inline/decrypted HLS playlist, and optional
+/// scoped single-stream `#EXT-X-KEY` material from `PlayInfo`. Strips raw `playlist`,
+/// `playlistBaseUrl`, and `hlsKey` from `info` before returning over IPC to the WebView.
+pub(crate) fn register_play_info_media(info: &mut Value) {
+    let Some(obj) = info.as_object_mut() else {
+        return;
+    };
+    let raw_playlist = obj.remove("playlist");
+    let raw_playlist_base = obj.remove("playlistBaseUrl");
+    let raw_hls_key = obj.remove("hlsKey");
+
+    let prior_urls = collect_play_info_urls(obj);
+    let mut base_url_for_headers: Option<String> = None;
+
+    if let Some(playlist_text) = raw_playlist.and_then(|v| match v {
+        Value::String(s) => Some(s),
+        _ => None,
+    }) {
+        let explicit_base = raw_playlist_base
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| crate::network_policy::parse_target(s).ok())
+            .map(|u| u.to_string());
+        let fallback_base = prior_urls
+            .iter()
+            .find(|u| crate::network_policy::parse_target(u).is_ok())
+            .cloned();
+        let resolved_base = explicit_base.or(fallback_base);
+        if let Some(inline_url) = register_inline_playlist(playlist_text, resolved_base.clone()) {
+            base_url_for_headers = resolved_base;
+            obj.insert("video_url".into(), Value::String(inline_url.clone()));
+            if let Some(streams) = obj.get_mut("streams").and_then(Value::as_object_mut) {
+                streams.insert("main".into(), Value::String(inline_url));
+            }
+        }
+    }
+
+    let current_urls = collect_play_info_urls(obj);
+    if let Some((key_bytes, iv, match_uri)) = raw_hls_key.as_ref().and_then(parse_inline_hls_key) {
+        if let Some(token) = register_inline_key(key_bytes, iv, match_uri) {
+            for u in &current_urls {
+                bind_stream_inline_key(u, &token);
+            }
+        }
+    } else {
+        for u in &current_urls {
+            unbind_stream_inline_key(u);
+        }
+    }
+
+    let headers = obj
+        .get("headers")
+        .map(sanitize_play_headers)
+        .unwrap_or_default();
     if headers.is_empty() {
-        for u in urls {
+        for u in &current_urls {
+            forget_stream_headers(u);
+        }
+        if let Some(ref base) = base_url_for_headers {
+            forget_stream_headers(base);
+        }
+        for u in &prior_urls {
             forget_stream_headers(u);
         }
         return;
     }
-    for u in urls {
-        if url::Url::parse(u).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")) {
+    for u in &current_urls {
+        if is_inline_media_url(u)
+            || url::Url::parse(u).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        {
             remember_stream_headers(u, &headers);
         }
+    }
+    if let Some(ref base) = base_url_for_headers {
+        remember_stream_headers(base, &headers);
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn register_play_info_headers(info: &Value) {
+    let Some(obj) = info.as_object() else {
+        return;
+    };
+    let headers = obj
+        .get("headers")
+        .map(sanitize_play_headers)
+        .unwrap_or_default();
+    let urls = collect_play_info_urls(obj);
+    if headers.is_empty() {
+        for u in &urls {
+            forget_stream_headers(u);
+        }
+        return;
+    }
+    for u in &urls {
+        if is_inline_media_url(u)
+            || url::Url::parse(u).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        {
+            remember_stream_headers(u, &headers);
+        }
+    }
+}
+
+fn image_target_allowed(target: &url::Url, allowed_origins: &[String]) -> bool {
+    if allowed_origins.is_empty() || target.scheme() != "https" {
+        return false;
+    }
+    if crate::network_policy::parse_target_with_mode(target.as_str(), true).is_err() {
+        return false;
+    }
+    allowed_origins
+        .iter()
+        .any(|entry| crate::source::manifest::origin_entry_matches(target, entry))
+}
+
+pub(crate) fn resolve_image_headers(
+    base_origin: &str,
+    _url: &str,
+    target: Option<&url::Url>,
+) -> ResolvedMediaHeaders {
+    if let Some(policy) = crate::source::active_image_headers() {
+        if target.is_some_and(|t| image_target_allowed(t, &policy.allowed_origins)) {
+            let allowed = Some(Arc::new(policy.allowed_origins));
+            if policy.referer.is_some() {
+                return ResolvedMediaHeaders {
+                    referer: policy.referer,
+                    user_agent: policy.user_agent,
+                    origin: None,
+                    custom_referer: true,
+                    image_allowed_origins: allowed,
+                };
+            }
+            return ResolvedMediaHeaders {
+                referer: initial_referer(base_origin, target),
+                user_agent: policy.user_agent,
+                origin: None,
+                custom_referer: false,
+                image_allowed_origins: allowed,
+            };
+        }
+    }
+    ResolvedMediaHeaders {
+        referer: initial_referer(base_origin, target),
+        user_agent: None,
+        origin: None,
+        custom_referer: false,
+        image_allowed_origins: None,
     }
 }
 
@@ -282,14 +886,18 @@ pub(crate) fn resolve_media_headers(
     if let Some(custom_ref) = custom.as_ref().and_then(|h| h.referer.clone()) {
         return ResolvedMediaHeaders {
             referer: Some(custom_ref),
-            user_agent: custom.and_then(|h| h.user_agent),
+            user_agent: custom.as_ref().and_then(|h| h.user_agent.clone()),
+            origin: custom.and_then(|h| h.origin),
             custom_referer: true,
+            image_allowed_origins: None,
         };
     }
     ResolvedMediaHeaders {
         referer: initial_referer(base_origin, target),
-        user_agent: custom.and_then(|h| h.user_agent),
+        user_agent: custom.as_ref().and_then(|h| h.user_agent.clone()),
+        origin: custom.and_then(|h| h.origin),
         custom_referer: false,
+        image_allowed_origins: None,
     }
 }
 
@@ -484,8 +1092,12 @@ pub(crate) fn clear() {
     lock_hosts().clear();
     lock_stream_urls().clear();
     lock_stream_hosts().clear();
+    lock_inline_playlists().clear();
+    lock_inline_keys().clear();
+    lock_stream_inline_keys().clear();
 }
 
+#[allow(dead_code)]
 pub(crate) async fn get_with_fallback(
     url: &str,
     resource: &str,
@@ -494,15 +1106,30 @@ pub(crate) async fn get_with_fallback(
     deadline: Instant,
     public_dns: bool,
 ) -> Result<reqwest::Response, String> {
+    get_with_fallback_for(url, resource, attempt, timeout, deadline, public_dns, false).await
+}
+
+pub(crate) async fn get_with_fallback_for(
+    url: &str,
+    resource: &str,
+    attempt: u32,
+    timeout: Duration,
+    deadline: Instant,
+    public_dns: bool,
+    is_image: bool,
+) -> Result<reqwest::Response, String> {
     let base_origin = crate::net::base();
     let initial_target = url::Url::parse(url).ok();
-    let resolved = resolve_media_headers(&base_origin, url, initial_target.as_ref());
+    let resolved = if is_image {
+        resolve_image_headers(&base_origin, url, initial_target.as_ref())
+    } else {
+        resolve_media_headers(&base_origin, url, initial_target.as_ref())
+    };
     let mut resp = crate::net::get_with_dns_headers(
         url,
         timeout,
         None,
-        resolved.referer.as_deref(),
-        resolved.user_agent.as_deref(),
+        &resolved,
         public_dns,
     )
     .await?;
@@ -528,12 +1155,12 @@ pub(crate) async fn get_with_fallback(
         let retry_remaining = deadline.saturating_duration_since(Instant::now());
         if retry_remaining >= Duration::from_secs(2) {
             let retry_timeout = retry_remaining.min(Duration::from_secs(11));
+            let without_ref = resolved.without_referer();
             let retry_resp = crate::net::get_with_dns_headers(
                 url,
                 retry_timeout,
                 None,
-                None,
-                resolved.user_agent.as_deref(),
+                &without_ref,
                 public_dns,
             )
             .await?;
@@ -550,6 +1177,8 @@ pub(crate) async fn get_with_fallback(
         forget_no_referer(&base_origin, initial_target.as_ref());
         forget_no_referer(&base_origin, Some(resp.url()));
     }
-    propagate_redirect_headers(url, initial_target.as_ref(), resp.url());
+    if !is_image {
+        propagate_redirect_headers(url, initial_target.as_ref(), resp.url());
+    }
     Ok(resp)
 }

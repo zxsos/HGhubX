@@ -1138,10 +1138,16 @@ pub(crate) fn accepts_persisted_line(
     })
 }
 
-pub(crate) fn active_image_decrypt() -> Option<([u8; 16], [u8; 16])> {
+pub(crate) fn active_image_decrypt() -> Option<super::manifest::ImageDecryptSpec> {
     let pkg = store_arc().active_package()?;
     let cfg = pkg.manifest.media.as_ref()?.image_decrypt.as_ref()?;
-    super::manifest::parse_image_decrypt_bytes(cfg).ok()
+    super::manifest::parse_image_decrypt(cfg).ok()
+}
+
+pub(crate) fn active_image_headers() -> Option<super::manifest::ImageHeadersPolicy> {
+    let pkg = store_arc().active_package()?;
+    let media = pkg.manifest.media.as_ref()?;
+    super::manifest::parse_image_headers(media, &pkg.manifest.network).ok().flatten()
 }
 
 pub(crate) fn active_hls_unwrap() -> Option<super::manifest::HlsUnwrapSpec> {

@@ -26,9 +26,10 @@ function sha256Hex(text) {
 function canonicalPayload(pkg) {
   const m = pkg.manifest;
   const net = m.network || {};
-  const d = m.media?.imageDecrypt;
-  const imgdec = d ? `${d.algorithm}:${d.key}:${d.iv}` : "";
-  const u = m.media?.hlsUnwrap;
+  const media = m.media || {};
+  const d = media.imageDecrypt;
+  const imgdec = d ? `${d.algorithm}:${d.key ?? ""}:${d.iv ?? ""}` : "";
+  const u = media.hlsUnwrap;
   const lines = [
     "hghubx-source-v1",
     `id=${m.id}`,
@@ -43,10 +44,37 @@ function canonicalPayload(pkg) {
     `code_sha256=${sha256Hex(pkg.code)}`,
   ];
   if (u) {
-    lines.push(`hlsunwrap=${u.kind}:${u.chunk}:${u.encoding}`);
+    lines.push(`hlsunwrap=${u.kind}:${u.chunk ?? ""}:${u.encoding ?? ""}`);
   }
   if (typeof net.mode === "string" && net.mode.trim().toLowerCase() === "browser") {
     lines.push("netmode=browser");
+  }
+  if (d) {
+    const opts = [];
+    if (d.keyEncoding !== undefined && d.keyEncoding !== null) opts.push(`enc=${d.keyEncoding}`);
+    if (d.offset !== undefined && d.offset !== null) opts.push(`offset=${d.offset}`);
+    if (d.limit !== undefined && d.limit !== null) opts.push(`limit=${d.limit}`);
+    if (d.stripBytes !== undefined && d.stripBytes !== null) opts.push(`strip=${d.stripBytes}`);
+    if (d.maxScanBytes !== undefined && d.maxScanBytes !== null) opts.push(`scan=${d.maxScanBytes}`);
+    if (opts.length) lines.push(`imgdec_opts=${opts.join(",")}`);
+  }
+  if (u) {
+    const opts = [];
+    if (u.stripBytes !== undefined && u.stripBytes !== null) opts.push(`strip=${u.stripBytes}`);
+    if (u.maxScanBytes !== undefined && u.maxScanBytes !== null) opts.push(`scan=${u.maxScanBytes}`);
+    if (u.allowFmp4 !== undefined && u.allowFmp4 !== null) opts.push(`fmp4=${u.allowFmp4 ? 1 : 0}`);
+    if (opts.length) lines.push(`hlsunwrap_opts=${opts.join(",")}`);
+  }
+  if (Array.isArray(media.imageHosts) && media.imageHosts.length > 0) {
+    lines.push(`imghosts=${media.imageHosts.join(",")}`);
+  }
+  if (media.imageHeaders && typeof media.imageHeaders === "object" && !Array.isArray(media.imageHeaders)) {
+    const entries = Object.entries(media.imageHeaders)
+      .map(([k, v]) => [k.trim().toLowerCase(), k, typeof v === "string" ? v.trim() : ""])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    for (const [lowerKey, , val] of entries) {
+      lines.push(`imgheader.${lowerKey}=${val}`);
+    }
   }
   lines.push("");
   return Buffer.from(lines.join("\n"), "utf8");

@@ -57,6 +57,12 @@ fn rewrite_uri_attr(line: &str, prefix: &str) -> String {
 
 /// 取 m3u8 并把 key / 分片地址改写到本地协议。
 pub async fn load_playlist(url: &str, prefix: &str, preheat: bool) -> Result<Arc<String>, String> {
+    if crate::media_referer::is_inline_media_url(url) {
+        let (text, base_url) = crate::media_referer::resolve_inline_playlist(url)
+            .ok_or_else(|| "HTTP 404 inline playlist not found".to_string())?;
+        let base = base_url.as_deref().unwrap_or("");
+        return Ok(Arc::new(crate::media_range::rewrite_playlist_core(url, base, &text, prefix, true, preheat)));
+    }
     // 缓存 key 要带请求作用域、解包声明与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
     let scope = crate::media_range::playlist_cache_scope();
     let cache_key = crate::media_range::playlist_cache_key(scope, prefix, url);

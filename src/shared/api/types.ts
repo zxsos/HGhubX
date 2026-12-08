@@ -60,6 +60,7 @@ export type Detail = {
 export type PlayHeaders = {
   Referer?: string;
   "User-Agent"?: string;
+  Origin?: string;
 };
 
 export type PlayInfo = {

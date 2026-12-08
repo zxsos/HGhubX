@@ -42,12 +42,20 @@ pub fn key_fingerprint(raw_pub: &[u8]) -> String {
 
 /// Deterministic, language-independent signing payload shared with `scripts/pack-source.mjs`.
 pub fn canonical_payload(pkg: &SourcePackage) -> Vec<u8> {
+    use std::fmt::Write as _;
+
     let m = &pkg.manifest;
-    let img_dec = m
-        .media
-        .as_ref()
-        .and_then(|media| media.image_decrypt.as_ref())
-        .map(|d| format!("{}:{}:{}", d.algorithm, d.key, d.iv))
+    let media = m.media.as_ref();
+    let img_dec_cfg = media.and_then(|mc| mc.image_decrypt.as_ref());
+    let img_dec = img_dec_cfg
+        .map(|d| {
+            format!(
+                "{}:{}:{}",
+                d.algorithm,
+                d.key.as_deref().unwrap_or(""),
+                d.iv.as_deref().unwrap_or(""),
+            )
+        })
         .unwrap_or_default();
     let mut payload = format!(
         "hghubx-source-v1\nid={}\nversion={}\napi={}\nruntime={}\norigins={}\nmedia={}\npublish={}\nupdates={}\nimgdec={}\ncode_sha256={}\n",
@@ -62,12 +70,72 @@ pub fn canonical_payload(pkg: &SourcePackage) -> Vec<u8> {
         img_dec,
         sha256_hex(pkg.code.as_bytes()),
     );
-    if let Some(u) = m.media.as_ref().and_then(|media| media.hls_unwrap.as_ref()) {
-        use std::fmt::Write as _;
-        let _ = writeln!(payload, "hlsunwrap={}:{}:{}", u.kind, u.chunk, u.encoding);
+    let hls_unwrap_cfg = media.and_then(|mc| mc.hls_unwrap.as_ref());
+    if let Some(u) = hls_unwrap_cfg {
+        let _ = writeln!(
+            payload,
+            "hlsunwrap={}:{}:{}",
+            u.kind,
+            u.chunk.as_deref().unwrap_or(""),
+            u.encoding.as_deref().unwrap_or(""),
+        );
     }
     if m.network.is_browser_mode() {
         payload.push_str("netmode=browser\n");
+    }
+    // Optional v1 extensions appended strictly when declared so existing signed v1 manifests
+    // without these fields produce the exact same byte-for-byte signing payload.
+    if let Some(d) = img_dec_cfg {
+        let mut opts: Vec<String> = Vec::new();
+        if let Some(enc) = d.key_encoding.as_deref() {
+            opts.push(format!("enc={enc}"));
+        }
+        if let Some(offset) = d.offset {
+            opts.push(format!("offset={offset}"));
+        }
+        if let Some(limit) = d.limit {
+            opts.push(format!("limit={limit}"));
+        }
+        if let Some(strip) = d.strip_bytes {
+            opts.push(format!("strip={strip}"));
+        }
+        if let Some(scan) = d.max_scan_bytes {
+            opts.push(format!("scan={scan}"));
+        }
+        if !opts.is_empty() {
+            let _ = writeln!(payload, "imgdec_opts={}", opts.join(","));
+        }
+    }
+    if let Some(u) = hls_unwrap_cfg {
+        let mut opts: Vec<String> = Vec::new();
+        if let Some(strip) = u.strip_bytes {
+            opts.push(format!("strip={strip}"));
+        }
+        if let Some(scan) = u.max_scan_bytes {
+            opts.push(format!("scan={scan}"));
+        }
+        if let Some(fmp4) = u.allow_fmp4 {
+            opts.push(format!("fmp4={}", u8::from(fmp4)));
+        }
+        if !opts.is_empty() {
+            let _ = writeln!(payload, "hlsunwrap_opts={}", opts.join(","));
+        }
+    }
+    if let Some(mc) = media {
+        if !mc.image_hosts.is_empty() {
+            let _ = writeln!(payload, "imghosts={}", mc.image_hosts.join(","));
+        }
+        if !mc.image_headers.is_empty() {
+            let mut entries: Vec<(String, &str, &str)> = mc
+                .image_headers
+                .iter()
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), k.as_str(), v.trim()))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            for (lower_k, _, val) in entries {
+                let _ = writeln!(payload, "imgheader.{lower_k}={val}");
+            }
+        }
     }
     payload.into_bytes()
 }

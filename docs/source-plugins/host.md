@@ -17,8 +17,10 @@
 | `manifest.catalog` | 可选 `shortcuts`（最多 8 项）、`channels`（最多 24 项）；每项 `id`、`label` 非空且最多 64 字符、不含尖括号；`icon` 最多 24 字符；`sorts` 最多 16 项；频道可额外配置 `kind`、`preview`；另可选顶层 `sorts`（最多 16 项，列表排序选项） |
 | `manifest.links.videoIdPathPattern` | 可选；匹配当前源的 URL 路径，首个捕获组应是可用的数字影片 ID；字段最多 128 字节 |
 | `manifest.account` | 可选；声明登录/注册表单（`login`、`register`）与账号子能力（`features`）。`login.enabled` 不可为 `false`；`register.enabled: false` 可隐藏注册入口；启用且提供 `fields` 时为 1～12 项（类型支持 `text`/`email`/`tel`/`password`/`code`/`captcha`/`turnstile`，单表单最多 2 个 `code`、2 个 `captcha`、1 个 `turnstile`），`name` 须为 1～40 位 ASCII 标识符且禁保留键（`__proto__`/`prototype`/`constructor`/`fields`/`challenges`/`expectedUserId`/`expectedOrigin`/`credentialOrigin`），`code` 须声明指向 `text`/`email`/`tel` 的 `targetField`（`cooldownSecs` 限 10～600），`confirmOf` 仅可用于 `password` 且不可自引用/循环，UI 文案不含 `<`/`>` 与控制字符，`autoComplete` 须在白名单内；`features` 含 `favorites`/`history`/`following`/`profile`（默认全 `true`）；`turnstile` 当前为预留槽位 |
-| `manifest.media.imageDecrypt` | 仅在封面实际需要时使用；`algorithm: "aes-128-cbc"`；`key`、`iv` 为 16 字节 ASCII，或解码为 16 字节的 Base64/Base64URL |
-| `manifest.media.hlsUnwrap` | 可选；仅在 HLS 播放列表或分片封装在 PNG 辅助 chunk 时使用。`kind: "png-chunk"`；`chunk` 为 4 位 ASCII 字母且首字母小写的 PNG 辅助 chunk 类型名（拒绝 `IHDR`/`IDAT`/`IEND` 等关键块）；`encoding` 为 `"flag-zlib"`（首字节 `0x00` 原文、`0x01` zlib 压缩）、`"raw"` 或 `"zlib"`。仅对 PNG 响应执行解包，同源内的标准非 PNG HLS 仍原样透传 |
+| `manifest.media.imageDecrypt` | 可选；仅在封面实际需要解密或剥离伪装前缀时使用。支持 `aes-128-cbc`（16 字节 `key`+`iv`）、`aes-128-ecb`（16 字节 `key`）、`aes-256-cbc`（32 字节 `key`+16 字节 `iv`）、`aes-256-ecb`（32 字节 `key`）、`xor`（重复异或 1～256 字节 `key`，可选 `keyEncoding: "utf8" \| "hex" \| "base64"`、`offset` 0～65536、`limit` 1～16777216）、`prefix-strip`（固定剥离 `stripBytes` 1～65536 字节，或省略 `stripBytes` 时在前 `maxScanBytes` 16～4096 字节内按图片魔数扫描）及 `magic-scan`（扫描前 16～4096 字节定位 JPEG/PNG/WebP/GIF/AVIF/HEIF 魔数）；AES 未声明 `keyEncoding` 时沿用既有 16/32 字节 ASCII 或 Base64/Base64URL 解码，声明 `keyEncoding` 时按对应编码校验 |
+| `manifest.media.imageHosts` | 可选；声明允许 `/img` 附带 `imageHeaders` 的 HTTPS origin 或受限子域通配符（`https://*.example.com`，最多 64 项，拒绝内网/回环与保留主机）；省略时默认限定于 `network.origins` 与 `network.mediaOrigins` |
+| `manifest.media.imageHeaders` | 可选；`/img` 封面防盗链安全请求头白名单，仅允许 `Referer`（公网 HTTPS、无控制字符/认证信息、最多 2048 字节）与 `User-Agent`（单行可见 ASCII、最多 256 字节）；严格拒绝 `Cookie`、`Authorization`、`Host` 及一切其他请求头，且仅在目标及重定向各跳命中允许的图片 origin 时附带 |
+| `manifest.media.hlsUnwrap` | 可选；支持三种封装解包模式：`kind: "png-chunk"`（4 位首字母小写 ASCII 辅助 `chunk` + `encoding: "flag-zlib" \| "raw" \| "zlib"`，仅对 PNG 响应解包）；`kind: "prefix-strip"`（剥离固定 `stripBytes` 1～65536 字节伪装头，自动跳过 `#EXTM3U` 与小体积密钥）；`kind: "ts-sync"`（在前 `maxScanBytes` 1～8192 字节内扫描 188 字节步进 MPEG-TS `0x47` 同步节拍，可选 `allowFmp4: true` 回退识别 `ftyp`/`styp`/`moof`）。同源内的标准未封装 HLS 分片与密钥仍原样透传 |
 | `manifest.media.coverAspect` | 可选；声明视频封面默认比例档位：`"auto"`（默认，客户端按首批加载封面宽高自动识别并按源缓存）、`"portrait"`（`3:4` 竖版）、`"landscape"`（`16:9` 横版）或 `"square"`（`1:1` 方图）；纯展示提示，不影响签名载荷 |
 | `code` | 内联 JavaScript，非空，最多 2 MiB；单源 JSON 与 `hghubx-src://` 口令各最多 2 MiB；多源分享包、短链、远程链接、订阅与外部源文件导入上限 20 MiB |
 | `updateUrls` | 可选，成品顶层的 HTTPS 地址数组，最多 8 项；开发目录里写在 `manifest.json` 顶层，由打包工具移到包顶层 |
@@ -84,5 +86,5 @@ Cookie 须通过单次请求的 `cookies`（对象或 `"k=v; ..."` 串，`header
 
 v1 自签使用 Ed25519。公钥为无填充 Base64URL 的 32 字节原始公钥，签名是同样编码的 64 字节签名。
 [签名代码](../../src-tauri/src/source/verify.rs)定义被签名的字段：源 ID、版本、API 版本、运行时类型、
-三类网络地址、更新地址、封面解密参数、脚本摘要、可选的 HLS 解包参数（未声明 `manifest.media.hlsUnwrap` 时省略该行）及可选的网络模式（仅当 `manifest.network.mode == "browser"` 时追加 `netmode=browser`，缺省或 `"http"` 时省略，与既有 v1 签名载荷逐字节兼容）；**不是整个清单**。当前客户端没有内置受信任公钥；
+三类网络地址、更新地址、封面解密参数、脚本摘要、可选的 HLS 解包参数（未声明 `manifest.media.hlsUnwrap` 时省略该行）、可选的网络模式（仅当 `manifest.network.mode == "browser"` 时追加 `netmode=browser`，缺省或 `"http"` 时省略）以及仅在声明新扩展字段时按固定顺序追加的 `imgdec_opts=`、`hlsunwrap_opts=`、`imghosts=` 与 `imgheader.<name>=` 行（未声明这些新字段的既有 v1 清单保持逐字节完全兼容）；**不是整个清单**。当前客户端没有内置受信任公钥；
 附带公钥且签名匹配代表自签完整性，不代表官方认证，不要仅凭 `keyId` 识别发布者。

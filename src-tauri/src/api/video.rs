@@ -16,7 +16,7 @@ pub async fn api_play(state: State<'_, Api>, id: i64, ep: u32) -> Result<Value, 
         .source_call("playback", json!({ "id": id, "ep": ep }))
         .await?;
     normalize_play_info(&mut info);
-    crate::media_referer::register_play_info_headers(&info);
+    crate::media_referer::register_play_info_media(&mut info);
     Ok(info)
 }
 

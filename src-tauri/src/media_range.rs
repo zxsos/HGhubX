@@ -62,8 +62,9 @@ pub(crate) fn playlist_cache_scope() -> PlaylistCacheScope {
 
 pub(crate) fn playlist_cache_key(scope: PlaylistCacheScope, prefix: &str, url: &str) -> String {
     let unwrap_tag = crate::media_unwrap::scope_tag(scope.hls_unwrap);
+    let key_id = crate::media_referer::scoped_inline_key_id(url);
     format!(
-        "{}:{}:{}:{unwrap_tag}:{prefix}|{url}",
+        "{}:{}:{}:{unwrap_tag}:{key_id}:{prefix}|{url}",
         u8::from(scope.req_scope.strict),
         scope.req_scope.generation,
         scope.generation
@@ -180,10 +181,18 @@ pub(crate) fn rewrite_playlist_core(
 
     let parsed_base = url::Url::parse(base_url).ok();
     let mut propagator = if index_prefetch {
-        crate::media_referer::HlsHeaderPropagator::for_playlist(base_url, parsed_base.as_ref())
+        crate::media_referer::HlsHeaderPropagator::for_playlist(request_url, parsed_base.as_ref())
+            .or_else(|| {
+                crate::media_referer::HlsHeaderPropagator::for_playlist(
+                    base_url,
+                    parsed_base.as_ref(),
+                )
+            })
     } else {
         None
     };
+    let scoped_key = crate::media_referer::lookup_stream_inline_key(request_url)
+        .or_else(|| crate::media_referer::lookup_stream_inline_key(base_url));
     let mut is_master = false;
     let mut after_stream_inf = false;
     let mut master_children = Vec::new();
@@ -193,9 +202,15 @@ pub(crate) fn rewrite_playlist_core(
     let mut got_key = false;
     let mut got_map = false;
     let mut next_is_byterange = false;
+    let trimmed_text = text.trim_start_matches('\u{feff}');
+    let has_any_key_tag = scoped_key.is_some()
+        && trimmed_text
+            .lines()
+            .any(|l| l.trim_start().starts_with("#EXT-X-KEY:"));
+    let mut injected_key = false;
 
     let mut out = String::with_capacity(text.len().saturating_mul(3).max(512));
-    for raw in text.trim_start_matches('\u{feff}').lines() {
+    for raw in trimmed_text.lines() {
         let line = raw.trim_end();
         if line.is_empty() {
             out.push('\n');
@@ -227,31 +242,60 @@ pub(crate) fn rewrite_playlist_core(
                 }
                 continue;
             }
+            if line.starts_with("#EXTINF:") && !is_master && !has_any_key_tag && !injected_key {
+                if let Some(ref sk) = scoped_key {
+                    if sk.match_uri.is_none() {
+                        out.push_str("#EXT-X-KEY:METHOD=AES-128,URI=\"");
+                        out.push_str(prefix);
+                        out.push_str("/seg?u=");
+                        let _ = write!(out, "{}", utf8_percent_encode(&sk.uri, NON_ALPHANUMERIC));
+                        out.push('"');
+                        if let Some(ref iv) = sk.iv {
+                            out.push_str(",IV=");
+                            out.push_str(iv);
+                        }
+                        out.push('\n');
+                        injected_key = true;
+                    }
+                }
+            }
+            if line.starts_with("#EXT-X-STREAM-INF:") || line.starts_with("#EXT-X-MEDIA:") {
+                is_master = true;
+            }
             if index_prefetch {
                 if line.starts_with("#EXT-X-STREAM-INF:") {
-                    is_master = true;
                     after_stream_inf = true;
                 } else if line.starts_with("#EXT-X-BYTERANGE:") {
                     next_is_byterange = true;
-                } else if line.starts_with("#EXT-X-MEDIA:") {
-                    is_master = true;
                 }
             }
             if line.contains('"') && contains_ascii_icase(line, b"URI") {
                 // KEY/MAP/MEDIA/SESSION-KEY/PART/PRELOAD-HINT 等 URI 都必须经过目标检查。
                 if let Some((tag, attributes)) = hls_attributes(line) {
+                    let is_non_none_key_line = line.starts_with("#EXT-X-KEY:")
+                        && !attributes.iter().any(|attr| {
+                            attr.split_once('=').is_some_and(|(k, v)| {
+                                k.trim().eq_ignore_ascii_case("METHOD")
+                                    && v.trim().eq_ignore_ascii_case("NONE")
+                            })
+                        });
+                    let has_iv_attr = is_non_none_key_line
+                        && attributes.iter().any(|attr| {
+                            attr.split_once('=')
+                                .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("IV"))
+                        });
                     let is_media_tag = index_prefetch && line.starts_with("#EXT-X-MEDIA:");
                     let is_key_tag = index_prefetch
                         && !is_master
                         && !got_key
-                        && line.starts_with("#EXT-X-KEY:")
-                        && !contains_ascii_icase(line, b"METHOD=NONE");
+                        && is_non_none_key_line;
                     let is_map_tag = index_prefetch
                         && !is_master
                         && !got_map
                         && line.starts_with("#EXT-X-MAP:");
                     let map_has_byterange =
                         is_map_tag && contains_ascii_icase(line, b"BYTERANGE=");
+                    let mut append_scoped_iv: Option<&str> = None;
 
                     out.push_str(tag);
                     out.push(':');
@@ -265,14 +309,50 @@ pub(crate) fn rewrite_playlist_core(
                                 if let Some(uri) =
                                     value.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"'))
                                 {
-                                    let abs = absolutize_parsed(parsed_base.as_ref(), uri);
-                                    if index_prefetch && !uri.trim().is_empty() && is_http_url(&abs) {
+                                    let raw_uri = uri.trim();
+                                    let mut abs = absolutize_parsed(parsed_base.as_ref(), uri);
+                                    let mut replaced_by_scoped_key = false;
+                                    if is_non_none_key_line && k.eq_ignore_ascii_case("URI") {
+                                        if let Some(ref sk) = scoped_key {
+                                            let matches = raw_uri
+                                                == crate::media_referer::INLINE_KEY_PLACEHOLDER
+                                                || sk.match_uri.is_none()
+                                                || sk.match_uri.as_deref() == Some(raw_uri)
+                                                || sk.match_uri.as_deref() == Some(abs.as_str());
+                                            if matches {
+                                                abs = sk.uri.clone();
+                                                replaced_by_scoped_key = true;
+                                                if !has_iv_attr {
+                                                    append_scoped_iv = sk.iv.as_deref();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Never let untrusted playlists reference arbitrary `hg-inline://` tokens.
+                                    if !replaced_by_scoped_key
+                                        && crate::media_referer::is_inline_media_url(&abs)
+                                    {
+                                        abs.clear();
+                                    }
+                                    if index_prefetch && !raw_uri.is_empty() && is_http_url(&abs) {
                                         if let Some(prop) = propagator.as_mut() {
                                             prop.note_url(&abs);
                                         }
                                         if is_media_tag && k.eq_ignore_ascii_case("URI") {
                                             if !master_children.contains(&abs) {
                                                 master_children.push(abs.clone());
+                                            }
+                                            if scoped_key.is_some() {
+                                                crate::media_referer::propagate_stream_inline_key(
+                                                    request_url,
+                                                    &abs,
+                                                );
+                                                if base_url != request_url {
+                                                    crate::media_referer::propagate_stream_inline_key(
+                                                        base_url,
+                                                        &abs,
+                                                    );
+                                                }
                                             }
                                         } else if is_key_tag && !got_key && k.eq_ignore_ascii_case("URI") {
                                             if !init_urls.contains(&abs) {
@@ -302,6 +382,10 @@ pub(crate) fn rewrite_playlist_core(
                         }
                         out.push_str(attribute);
                     }
+                    if let Some(iv) = append_scoped_iv {
+                        out.push_str(",IV=");
+                        out.push_str(iv);
+                    }
                 } else {
                     out.push_str(line);
                 }
@@ -309,7 +393,10 @@ pub(crate) fn rewrite_playlist_core(
                 out.push_str(line);
             }
         } else {
-            let absolute = absolutize_parsed(parsed_base.as_ref(), line);
+            let mut absolute = absolutize_parsed(parsed_base.as_ref(), line);
+            if crate::media_referer::is_inline_media_url(&absolute) {
+                absolute.clear();
+            }
             if index_prefetch && is_http_url(&absolute) {
                 if let Some(prop) = propagator.as_mut() {
                     prop.note_url(&absolute);
@@ -318,6 +405,12 @@ pub(crate) fn rewrite_playlist_core(
                     after_stream_inf = false;
                     if !master_children.contains(&absolute) {
                         master_children.push(absolute.clone());
+                    }
+                    if scoped_key.is_some() {
+                        crate::media_referer::propagate_stream_inline_key(request_url, &absolute);
+                        if base_url != request_url {
+                            crate::media_referer::propagate_stream_inline_key(base_url, &absolute);
+                        }
                     }
                 } else if next_is_byterange {
                     next_is_byterange = false;
@@ -491,6 +584,7 @@ pub(crate) fn media_error_code(err: &str) -> &'static str {
     }
     if err.contains("PNG playlist")
         || err.contains("PNG segment unwrap")
+        || err.contains("segment unwrap")
         || err.contains("unwrap worker")
     {
         return "MEDIA_UNWRAP_FAILED";
@@ -1282,14 +1376,6 @@ fn is_playlist_mime(ctype: Option<&str>) -> bool {
     ctype.is_some_and(|v| crate::media_prefetch::contains_ascii_icase(v, b"mpegurl"))
 }
 
-fn looks_like_png_url(url: &str) -> bool {
-    ends_with_ascii_icase(url_path_slice(url), b".PNG")
-}
-
-fn is_png_mime(ctype: Option<&str>) -> bool {
-    ctype.is_some_and(|v| crate::media_prefetch::contains_ascii_icase(v, b"image/png"))
-}
-
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
@@ -1446,8 +1532,7 @@ async fn send_upstream_attempt(
     method: reqwest::Method,
     raw: &str,
     range_header: Option<&str>,
-    referer: Option<&str>,
-    user_agent: Option<&str>,
+    headers: &crate::media_referer::ResolvedMediaHeaders,
     public_dns: bool,
     timeouts: (Duration, Duration),
 ) -> Result<reqwest::Response, RangeError> {
@@ -1471,12 +1556,7 @@ async fn send_upstream_attempt(
             if let Some(range) = range_header {
                 request = request.header(reqwest::header::RANGE, range);
             }
-            if let Some(value) = referer {
-                request = request.header(reqwest::header::REFERER, value);
-            }
-            if let Some(value) = user_agent {
-                request = request.header(reqwest::header::USER_AGENT, value);
-            }
+            request = headers.apply(request, &target);
             let response = request.send().await.map_err(|e| {
                 let text = err_text(&e);
                 if is_retryable_error(&text) {
@@ -1510,8 +1590,7 @@ async fn send_upstream_attempt(
 async fn send_range_attempt(
     raw: &str,
     range_header: &str,
-    referer: Option<&str>,
-    user_agent: Option<&str>,
+    headers: &crate::media_referer::ResolvedMediaHeaders,
     public_dns: bool,
     timeout: Duration,
 ) -> Result<reqwest::Response, RangeError> {
@@ -1519,8 +1598,7 @@ async fn send_range_attempt(
         reqwest::Method::GET,
         raw,
         Some(range_header),
-        referer,
-        user_agent,
+        headers,
         public_dns,
         (timeout, timeout),
     )
@@ -1532,7 +1610,7 @@ async fn fetch_range_once(
     req_range: &UpstreamRange,
     attempt: u32,
     public_dns: bool,
-    unwrap_active: bool,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
     deadline: Instant,
 ) -> Result<RangeOutcome, RangeError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1547,8 +1625,7 @@ async fn fetch_range_once(
     let mut resp = send_range_attempt(
         url,
         &req_range.header,
-        resolved.referer.as_deref(),
-        resolved.user_agent.as_deref(),
+        &resolved,
         public_dns,
         attempt_timeout,
     )
@@ -1570,11 +1647,11 @@ async fn fetch_range_once(
         let retry_remaining = deadline.saturating_duration_since(Instant::now());
         if retry_remaining >= Duration::from_secs(2) {
             let retry_timeout = retry_remaining.min(Duration::from_secs(11));
+            let without_ref = resolved.without_referer();
             let retry_resp = send_range_attempt(
                 url,
                 &req_range.header,
-                None,
-                resolved.user_agent.as_deref(),
+                &without_ref,
                 public_dns,
                 retry_timeout,
             )
@@ -1610,7 +1687,9 @@ async fn fetch_range_once(
     }
 
     if status == 206 {
-        if is_playlist_mime(ctype.as_deref()) || (unwrap_active && is_png_mime(ctype.as_deref())) {
+        if is_playlist_mime(ctype.as_deref())
+            || crate::media_unwrap::looks_like_wrapped_mime(hls_unwrap, ctype.as_deref())
+        {
             return Ok(RangeOutcome::FallbackToSegment);
         }
         let Some(content_range) = resp
@@ -1649,7 +1728,7 @@ async fn fetch_range_once(
         }
         if req_range.starts_at_zero
             && (looks_like_playlist_prefix(&bytes)
-                || (unwrap_active && crate::media_unwrap::looks_like_png_prefix(&bytes)))
+                || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &bytes))
         {
             return Ok(RangeOutcome::FallbackToSegment);
         }
@@ -1661,7 +1740,9 @@ async fn fetch_range_once(
     }
 
     if status == 200 {
-        if is_playlist_mime(ctype.as_deref()) || (unwrap_active && is_png_mime(ctype.as_deref())) {
+        if is_playlist_mime(ctype.as_deref())
+            || crate::media_unwrap::looks_like_wrapped_mime(hls_unwrap, ctype.as_deref())
+        {
             return Ok(RangeOutcome::FallbackToSegment);
         }
         if resp
@@ -1691,7 +1772,7 @@ async fn fetch_range_once(
         .await
         .map_err(|_| RangeError::Retryable("NET_TIMEOUT".into()))??;
         if looks_like_playlist_prefix(&bytes)
-            || (unwrap_active && crate::media_unwrap::is_png(&bytes))
+            || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &bytes)
         {
             return Ok(RangeOutcome::FallbackToSegment);
         }
@@ -1736,7 +1817,7 @@ async fn fetch_range_with_retries(
     url: &str,
     req_range: &UpstreamRange,
     scope: RangeCacheScope,
-    unwrap_active: bool,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
 ) -> RangeFlightOutcome {
     if let Some(hit) = lookup_cached_range(scope, url, req_range) {
         return RangeFlightOutcome::Partial {
@@ -1770,7 +1851,7 @@ async fn fetch_range_with_retries(
             req_range,
             attempt + 1,
             using_public_dns,
-            unwrap_active,
+            hls_unwrap,
             deadline,
         )
         .await
@@ -1909,10 +1990,10 @@ where
 
 async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Response<MediaBody>> {
     let raw_range = range?;
-    let unwrap_active = crate::source::active_hls_unwrap().is_some();
+    let hls_unwrap = crate::source::active_hls_unwrap();
     if looks_like_playlist_url(url)
         || crate::media_prefetch::is_tracked_segment(url)
-        || (unwrap_active && looks_like_png_url(url))
+        || crate::media_unwrap::should_bypass_range(hls_unwrap, url)
     {
         return None;
     }
@@ -1933,7 +2014,7 @@ async fn try_range(url: &str, range: Option<&str>, origin: &str) -> Option<Respo
     let mut flight_key = range_key_prefix(scope, url);
     flight_key.push_str(&req_range.header);
     match coalesce_range(flight_key, || {
-        fetch_range_with_retries(url, &req_range, scope, unwrap_active)
+        fetch_range_with_retries(url, &req_range, scope, hls_unwrap)
     })
     .await
     {
@@ -1982,6 +2063,15 @@ pub(crate) async fn serve_segment(
     origin: &str,
     preheat: bool,
 ) -> Response<MediaBody> {
+    if crate::media_referer::is_inline_media_url(url) {
+        return match crate::media_referer::resolve_inline_key(url) {
+            Some(_) if preheat => {
+                respond_body(204, "application/octet-stream", MediaBody::Static(b""), "no-store")
+            }
+            Some(bytes) => serve_cached_body("application/octet-stream", bytes, range, "no-store"),
+            None => respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store"),
+        };
+    }
     let pl_scope = playlist_cache_scope();
     let may_be_cached_pl =
         looks_like_playlist_url(url) || PL_CACHE_NON_EXT_COUNT.load(Ordering::Relaxed) > 0;
@@ -2255,7 +2345,7 @@ async fn open_stream_once(
     head: bool,
     attempt: u32,
     public_dns: bool,
-    unwrap_active: bool,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
     deadline: Instant,
 ) -> Result<StreamOpenOutcome, RangeError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -2282,8 +2372,7 @@ async fn open_stream_once(
         method.clone(),
         url,
         range_header,
-        resolved.referer.as_deref(),
-        resolved.user_agent.as_deref(),
+        &resolved,
         public_dns,
         (attempt_timeout, body_timeout),
     )
@@ -2310,12 +2399,12 @@ async fn open_stream_once(
             } else {
                 STREAM_BODY_TIMEOUT
             };
+            let without_ref = resolved.without_referer();
             let retry_resp = send_upstream_attempt(
                 method,
                 url,
                 range_header,
-                None,
-                resolved.user_agent.as_deref(),
+                &without_ref,
                 public_dns,
                 (retry_timeout, retry_body),
             )
@@ -2345,7 +2434,7 @@ async fn open_stream_once(
     if head {
         if status == 200 {
             if is_playlist_mime(ctype.as_deref())
-                || (unwrap_active && !is_direct_video_mime(ctype.as_deref()))
+                || (hls_unwrap.is_some() && !is_direct_video_mime(ctype.as_deref()))
             {
                 return Ok(StreamOpenOutcome::FallbackToBuffered);
             }
@@ -2386,7 +2475,9 @@ async fn open_stream_once(
     }
 
     if status == 206 {
-        if is_playlist_mime(ctype.as_deref()) || (unwrap_active && is_png_mime(ctype.as_deref())) {
+        if is_playlist_mime(ctype.as_deref())
+            || crate::media_unwrap::looks_like_wrapped_mime(hls_unwrap, ctype.as_deref())
+        {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
         let Some(content_range) = resp
@@ -2404,7 +2495,7 @@ async fn open_stream_once(
         let first_chunk = read_first_chunk(&mut resp, deadline).await?;
         if req_range.is_some_and(|r| r.starts_at_zero)
             && (looks_like_playlist_prefix(&first_chunk)
-                || (unwrap_active && crate::media_unwrap::looks_like_png_prefix(&first_chunk)))
+                || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk))
         {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
@@ -2428,7 +2519,7 @@ async fn open_stream_once(
     if status == 200 {
         if is_playlist_mime(ctype.as_deref())
             || req_range.is_some()
-            || (unwrap_active && is_png_mime(ctype.as_deref()))
+            || crate::media_unwrap::looks_like_wrapped_mime(hls_unwrap, ctype.as_deref())
         {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
@@ -2436,7 +2527,7 @@ async fn open_stream_once(
         let accept_ranges = upstream_accepts_ranges(&resp);
         let first_chunk = read_first_chunk(&mut resp, deadline).await?;
         if looks_like_playlist_prefix(&first_chunk)
-            || (unwrap_active && crate::media_unwrap::looks_like_png_prefix(&first_chunk))
+            || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk)
         {
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         }
@@ -2491,10 +2582,11 @@ pub(crate) async fn open_stream_segment(
     let target = raw_u
         .map(|raw| percent_encoding::percent_decode_str(raw).decode_utf8_lossy().into_owned())
         .unwrap_or_default();
-    if target.is_empty() || preheat {
+    if target.is_empty() || preheat || crate::media_referer::is_inline_media_url(&target) {
         return StreamDecision::FallbackToBuffered;
     }
-    let unwrap_active = crate::source::active_hls_unwrap().is_some();
+    let hls_unwrap = crate::source::active_hls_unwrap();
+    let unwrap_active = hls_unwrap.is_some();
     if let Some((ctype, bytes)) = get_cached_segment(&target) {
         let is_playlist = is_playlist_mime(Some(&ctype))
             || bytes.starts_with(b"#EXTM3U")
@@ -2558,7 +2650,7 @@ pub(crate) async fn open_stream_segment(
             head,
             attempt + 1,
             using_public_dns,
-            unwrap_active,
+            hls_unwrap,
             deadline,
         )
         .await
