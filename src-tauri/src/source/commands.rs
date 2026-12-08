@@ -28,7 +28,7 @@ use tokio::task::JoinSet;
 
 static PENDING_DEEP_LINK: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 
-#[cfg(all(desktop, not(target_env = "ohos")))]
+#[cfg(not(target_os = "android"))]
 pub(crate) fn set_pending_deep_link(url: String) {
     if let Ok(mut guard) = PENDING_DEEP_LINK.lock() {
         *guard = Some(url);

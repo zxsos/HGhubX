@@ -68,7 +68,7 @@ pub(crate) fn install_cold_start_file_open_hook() {
     }
 }
 
-/// Stores the `AppHandle` during `setup` and drains any cold-start file URLs already captured.
+/// Stores the `AppHandle` during `setup` and drains any cold-start file or deep-link URLs already captured.
 pub(crate) fn bind_file_open_app(app: tauri::AppHandle) {
     let _ = FILE_OPEN_APP.set(app.clone());
     drain_cold_start_file_urls(&app);
@@ -84,7 +84,11 @@ fn drain_cold_start_file_urls(app: &tauri::AppHandle) {
     }
     for raw in urls {
         if let Ok(parsed) = url::Url::parse(&raw) {
-            crate::source::file_import::enqueue_file_url(app, &parsed);
+            if parsed.scheme().eq_ignore_ascii_case("file") {
+                crate::source::file_import::enqueue_file_url(app, &parsed);
+            } else if parsed.scheme().eq_ignore_ascii_case("hghubx") {
+                crate::deliver_deep_link(app, &raw);
+            }
         }
     }
 }

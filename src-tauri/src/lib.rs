@@ -301,21 +301,53 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
-#[cfg(all(desktop, not(target_env = "ohos")))]
-fn deliver_desktop_deep_link(app: &tauri::AppHandle, raw: &str) {
+#[cfg(not(target_os = "android"))]
+const MAX_DEEP_LINK_BYTES: usize = 8192;
+
+#[cfg(not(target_os = "android"))]
+fn sanitize_deep_link(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    if !trimmed.to_ascii_lowercase().starts_with("hghubx://") {
-        return;
+    if trimmed.len() > MAX_DEEP_LINK_BYTES
+        || !trimmed
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("hghubx://"))
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return None;
     }
+    Some(trimmed)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn deliver_deep_link(app: &tauri::AppHandle, raw: &str) {
+    use tauri::Emitter;
+
+    let Some(trimmed) = sanitize_deep_link(raw) else {
+        return;
+    };
     source::commands::set_pending_deep_link(trimmed.to_string());
+    #[cfg(all(desktop, not(target_env = "ohos")))]
     focus_main_window(app);
+    let _ = app.emit("hg:deep-link", trimmed);
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(quoted) = serde_json::to_string(trimmed) {
+            let quoted = quoted
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
             let script = format!(
                 "(function(){{if(window.__HG_DEEP_LINK_HANDLED__==={q})return;window.__HG_DEEP_LINK__={q};window.dispatchEvent(new CustomEvent('hg:deep-link',{{detail:{q}}}));}})();",
                 q = quoted
             );
-            let _ = win.eval(&script);
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            {
+                let _ = app.run_on_main_thread(move || {
+                    let _ = win.eval(&script);
+                });
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            {
+                let _ = win.eval(&script);
+            }
         }
     }
 }
@@ -361,12 +393,8 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             focus_main_window(app);
-            if let Some(link) = argv
-                .iter()
-                .skip(1)
-                .find(|a| a.trim().to_ascii_lowercase().starts_with("hghubx://"))
-            {
-                deliver_desktop_deep_link(app, link);
+            if let Some(link) = argv.iter().skip(1).find_map(|a| sanitize_deep_link(a)) {
+                deliver_deep_link(app, link);
             }
             let cwd_path = (!cwd.is_empty()).then(|| std::path::Path::new(cwd.as_str()));
             for arg in argv.iter().skip(1) {
@@ -458,15 +486,15 @@ pub fn run() {
 
                 if let Some(link) = std::env::args()
                     .skip(1)
-                    .find(|a| a.trim().to_ascii_lowercase().starts_with("hghubx://"))
+                    .find_map(|a| sanitize_deep_link(&a).map(str::to_owned))
                 {
-                    source::commands::set_pending_deep_link(link.trim().to_string());
+                    source::commands::set_pending_deep_link(link);
                 } else if let Ok(Some(urls)) = app.deep_link().get_current() {
                     if let Some(url) = urls
                         .into_iter()
-                        .find(|u| u.scheme().eq_ignore_ascii_case("hghubx"))
+                        .find_map(|u| sanitize_deep_link(u.as_str()).map(str::to_owned))
                     {
-                        source::commands::set_pending_deep_link(url.to_string());
+                        source::commands::set_pending_deep_link(url);
                     }
                 }
 
@@ -491,8 +519,10 @@ pub fn run() {
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
-                        if url.scheme().eq_ignore_ascii_case("hghubx") {
-                            deliver_desktop_deep_link(&handle, url.as_str());
+                        if url.scheme().eq_ignore_ascii_case("hghubx")
+                            && sanitize_deep_link(url.as_str()).is_some()
+                        {
+                            deliver_deep_link(&handle, url.as_str());
                             break;
                         }
                     }
@@ -830,6 +860,10 @@ pub fn run() {
                     has_file = true;
                     source::file_import::enqueue_file_url(app_handle, url);
                 }
+                #[cfg(target_os = "ios")]
+                if url.scheme().eq_ignore_ascii_case("hghubx") {
+                    deliver_deep_link(app_handle, url.as_str());
+                }
             }
             #[cfg(target_os = "macos")]
             if has_file {
@@ -854,14 +888,7 @@ fn register_ohos_bridge_plugins(app_handle: &tauri::AppHandle) {
         eprintln!("[ohos] tauri::ohos::APP not initialized before app.run()");
         return;
     };
-    if matches!(
-        ohos_app.registered_plugin::<ohos_window::WindowBridgePlugin>(),
-        Ok(None)
-    ) {
-        if let Err(e) = ohos_app.register_plugin(ohos_window::WindowBridgePlugin) {
-            eprintln!("[ohos] failed to register hghubx.window: {e}");
-        }
-    }
+    ohos_window::register(&ohos_app, app_handle.clone());
     ohos_haptic::register(&ohos_app);
     ohos_media::register(&ohos_app, app_handle.clone());
     playback_log::register_ohos_share(&ohos_app);

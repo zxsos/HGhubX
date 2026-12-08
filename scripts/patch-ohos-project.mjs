@@ -16,10 +16,15 @@
  *      并在退出沉浸态时按最近主题色恢复系统栏图标颜色；
  *   3. `set-system-bar-theme`：随生效深浅色同步状态栏/导航栏图标色（`#FFFFFFFF`/`#FF000000`）与
  *      窗口底色（`#FF121212`/`#FFEEECE7`，API 20+ 同步容器底色）；
- *      所有窗口操作均 `try/catch` 兜底，兼容 2in1/PC、悬浮窗与分屏模式。
- * - `EntryAbility.ets` 系统主题初始化：
+ *      所有窗口操作均 `try/catch` 兜底，兼容 2in1/PC、悬浮窗与分屏模式；
+ *   4. `deep-link`：接收来自 `EntryAbility.onCreate` / `onNewWant` 的 `hghubx://` 深链，
+ *      冷启动插件尚未就绪时暂存待投递槽位并在 `onInstall` 时经主线程同步事件回传 Rust，
+ *      热启动直接投递。
+ * - `EntryAbility.ets` 系统主题初始化与深链分发：
  *   1. 在 `onCreate` 显式调用 `setColorMode(COLOR_MODE_NOT_SET)`，确保应用层始终跟随系统深浅色；
- *   2. 启动阶段系统栏图标色初始化为 `#FFFFFFFF`，匹配 `#071218` 深色启动遮罩，待启动退场后由前端同步真实主题。
+ *   2. 启动阶段系统栏图标色初始化为 `#FFFFFFFF`，匹配 `#071218` 深色启动遮罩，待启动退场后由前端同步真实主题；
+ *   3. 在 `onCreate` 与 `onNewWant` 转发 `want?.uri` 至 `dispatchOhosDeepLink`，并在 `module.json5`
+ *      为 `EntryAbility` 幂等追加独立的 `hghubx://import` `skills` 声明（不改动桌面启动器 skill）。
  * - `HapticBridgePlugin`（`hghubx.haptic`）：
  *   经 `@kit.SensorServiceKit` 触发系统触觉反馈，并在 `module.json5` 幂等补齐 `ohos.permission.VIBRATE`。
  * - `MediaBridgePlugin`（`hghubx.media`）：
@@ -1870,6 +1875,9 @@ const WINDOW_PLUGIN_ETS = `import {
   AsyncPluginBase,
   BridgeCallContext,
   BridgeContextRequirement,
+  BridgeLifecycleEvent,
+  BridgePluginContext,
+  BridgePluginHookContext,
   BridgeTypedValue,
 } from '@ohos-rs/ability';
 import window from '@ohos.window';
@@ -1904,7 +1912,9 @@ const BF_SET_VISIBLE_REQUEST_TYPE = 'hghubx.window.BfSetVisibleRequest';
 const BF_COOKIES_REQUEST_TYPE = 'hghubx.window.BfCookiesRequest';
 const BF_JSON_RESPONSE_TYPE = 'hghubx.window.BfJsonResponse';
 const BROWSER_FETCH_CLEAR_REQUEST_TYPE = 'hghubx.window.BrowserFetchClearRequest';
+const DEEP_LINK_EVENT_TYPE = 'hghubx.window.DeepLinkEvent';
 const WINDOW_ACK_TYPE = 'hghubx.window.AckResponse';
+const MAX_DEEP_LINK_CHARS = 8192;
 
 interface OrientationRequest {
   landscape: boolean;
@@ -1942,6 +1952,72 @@ class BfJsonResponse {
   }
 }
 
+class DeepLinkEvent {
+  readonly url: string;
+
+  constructor(url: string) {
+    this.url = url;
+  }
+}
+
+let activeDeepLinkContext: BridgePluginContext | null = null;
+let pendingDeepLink: string | null = null;
+
+function normalizeOhosDeepLink(rawUri?: string): string | null {
+  if (typeof rawUri !== 'string') {
+    return null;
+  }
+  const trimmed: string = rawUri.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_DEEP_LINK_CHARS) {
+    return null;
+  }
+  if (!trimmed.toLowerCase().startsWith('hghubx://')) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sendDeepLinkToNative(context: BridgePluginContext, url: string): boolean {
+  try {
+    if (!context.isActive()) {
+      return false;
+    }
+    const event = new DeepLinkEvent(url);
+    context.invokeNativeSync(
+      'deep-link',
+      DEEP_LINK_EVENT_TYPE,
+      WINDOW_ACK_TYPE,
+      event as ESObject,
+    );
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function flushPendingDeepLink(context: BridgePluginContext): void {
+  const queued: string | null = pendingDeepLink;
+  if (queued === null) {
+    return;
+  }
+  if (sendDeepLinkToNative(context, queued) && pendingDeepLink === queued) {
+    pendingDeepLink = null;
+  }
+}
+
+export function dispatchOhosDeepLink(rawUri?: string): void {
+  const normalized: string | null = normalizeOhosDeepLink(rawUri);
+  if (normalized === null) {
+    return;
+  }
+  const context: BridgePluginContext | null = activeDeepLinkContext;
+  if (context !== null && sendDeepLinkToNative(context, normalized)) {
+    pendingDeepLink = null;
+    return;
+  }
+  pendingDeepLink = normalized;
+}
+
 export class WindowBridgePlugin extends AsyncPluginBase {
   readonly id: string = 'hghubx.window';
   readonly requires: BridgeContextRequirement[] = ['ability'];
@@ -1950,6 +2026,46 @@ export class WindowBridgePlugin extends AsyncPluginBase {
   private themeToken: number = 0;
   private lastBarDark: boolean | undefined = undefined;
   private restoreTimer: number | undefined = undefined;
+  private boundDeepLinkContext: BridgePluginContext | null = null;
+
+  onInstall(_context: BridgePluginHookContext): void {
+    try {
+      const pluginContext: BridgePluginContext = this.getContext();
+      this.boundDeepLinkContext = pluginContext;
+      activeDeepLinkContext = pluginContext;
+      flushPendingDeepLink(pluginContext);
+    } catch (_err) {
+      // Context unavailable during install; keep pending deep link queued.
+    }
+  }
+
+  onLifecycle(event: BridgeLifecycleEvent, _context: BridgePluginHookContext): void {
+    if (
+      event.kind === 'ability-create' ||
+      event.kind === 'window-stage-create' ||
+      event.kind === 'ui-context-ready'
+    ) {
+      if (this.boundDeepLinkContext !== null) {
+        flushPendingDeepLink(this.boundDeepLinkContext);
+      }
+    }
+  }
+
+  onClosing(_context: BridgePluginHookContext): void {
+    this.clearRestoreTimer();
+    if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
+      activeDeepLinkContext = null;
+    }
+    this.boundDeepLinkContext = null;
+  }
+
+  onDispose(_context: BridgePluginHookContext): void {
+    this.clearRestoreTimer();
+    if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
+      activeDeepLinkContext = null;
+    }
+    this.boundDeepLinkContext = null;
+  }
 
   private clearRestoreTimer(): void {
     if (this.restoreTimer !== undefined) {
@@ -3278,6 +3394,208 @@ ${onCreateSuper}`,
   return changed;
 }
 
+function findTsBlockEnd(code, openIndex) {
+  let depth = 0;
+  let i = openIndex;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < code.length) {
+        if (code[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      i += 2;
+      while (i < code.length && code[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) {
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findMethodRange(code, methodName) {
+  const re = new RegExp(
+    `(?:^|\\n)([ \\t]*)(?:(?:public|protected|private)\\s+)?(?:override\\s+)?(?:async\\s+)?${escapeRegExp(methodName)}\\s*\\(([^)]*)\\)(?:\\s*:\\s*[^\\n{]+)?\\s*\\{`,
+  );
+  const match = re.exec(code);
+  if (!match) return null;
+  const openBrace = match.index + match[0].length - 1;
+  const closeBrace = findTsBlockEnd(code, openBrace);
+  if (closeBrace < 0) {
+    throw new Error(`[patch-ohos-project] ${methodName} 方法体括号不匹配`);
+  }
+  const firstParam = match[2].split(",")[0]?.trim().split(/[:?=\s]/)[0] || "want";
+  return {
+    indent: match[1] || "  ",
+    wantParam: firstParam,
+    openBrace,
+    closeBrace,
+    body: code.slice(openBrace + 1, closeBrace),
+  };
+}
+
+function patchEntryAbilityDeepLink(entryAbilityPath) {
+  let code = fs.readFileSync(entryAbilityPath, "utf8");
+  let changed = false;
+
+  const hasDeepLinkImport =
+    /import\s*\{[^}]*\bdispatchOhosDeepLink\b[^}]*\}\s*from\s*['"]\.\/WindowBridgePlugin['"]/.test(
+      code,
+    );
+  if (!hasDeepLinkImport) {
+    const existingWinImport =
+      /import\s*\{([^}]*)\}\s*from\s*(['"])\.\/WindowBridgePlugin\2\s*;?/.exec(code);
+    if (existingWinImport) {
+      const names = existingWinImport[1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      names.push("dispatchOhosDeepLink");
+      code = code.replace(
+        existingWinImport[0],
+        `import { ${names.join(", ")} } from './WindowBridgePlugin';`,
+      );
+      changed = true;
+    } else {
+      const importAnchor = "import { UrlPlugin } from '@ohos-rs/ability-plugin-url';";
+      if (!code.includes(importAnchor)) {
+        throw new Error(
+          `[patch-ohos-project] ${entryAbilityPath} 缺少预期的 WindowBridgePlugin/UrlPlugin 导入行`,
+        );
+      }
+      code = code.replace(
+        importAnchor,
+        `${importAnchor}\nimport { dispatchOhosDeepLink } from './WindowBridgePlugin';`,
+      );
+      changed = true;
+    }
+  }
+
+  if (!/^\s*import\b[^;\n]*\bWant\b/m.test(code)) {
+    const importAnchor = "import { UrlPlugin } from '@ohos-rs/ability-plugin-url';";
+    if (!code.includes(importAnchor)) {
+      throw new Error(`[patch-ohos-project] ${entryAbilityPath} 缺少预期的 UrlPlugin 导入行`);
+    }
+    code = code.replace(importAnchor, `${importAnchor}\nimport Want from '@ohos.app.ability.Want';`);
+    changed = true;
+  }
+
+  if (!/^\s*import\b[^;\n]*\bAbilityConstant\b/m.test(code)) {
+    const existingAbilityKit =
+      /import\s*\{([^}]*)\}\s*from\s*(['"])@kit\.AbilityKit\2\s*;?/.exec(code);
+    if (existingAbilityKit) {
+      const names = existingAbilityKit[1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      names.unshift("AbilityConstant");
+      code = code.replace(
+        existingAbilityKit[0],
+        `import { ${names.join(", ")} } from '@kit.AbilityKit';`,
+      );
+      changed = true;
+    } else {
+      const importAnchor = "import { UrlPlugin } from '@ohos-rs/ability-plugin-url';";
+      if (!code.includes(importAnchor)) {
+        throw new Error(`[patch-ohos-project] ${entryAbilityPath} 缺少预期的 UrlPlugin 导入行`);
+      }
+      code = code.replace(
+        importAnchor,
+        `${importAnchor}\nimport { AbilityConstant } from '@kit.AbilityKit';`,
+      );
+      changed = true;
+    }
+  }
+
+  const onCreateRange = findMethodRange(code, "onCreate");
+  if (!onCreateRange) {
+    throw new Error(`[patch-ohos-project] ${entryAbilityPath} 缺少预期的 onCreate 方法定义`);
+  }
+  if (!onCreateRange.body.includes("dispatchOhosDeepLink(")) {
+    const superCall = /([ \t]*)super\.onCreate\([^;]*\);/.exec(onCreateRange.body);
+    if (!superCall) {
+      throw new Error(`[patch-ohos-project] ${entryAbilityPath} 缺少预期的 super.onCreate 调用行`);
+    }
+    const insertAt = onCreateRange.openBrace + 1 + superCall.index + superCall[0].length;
+    const bodyIndent = superCall[1] || `${onCreateRange.indent}  `;
+    code =
+      code.slice(0, insertAt) +
+      `\n${bodyIndent}dispatchOhosDeepLink(${onCreateRange.wantParam}?.uri);` +
+      code.slice(insertAt);
+    changed = true;
+  }
+
+  const onNewWantRange = findMethodRange(code, "onNewWant");
+  if (onNewWantRange) {
+    if (!onNewWantRange.body.includes("dispatchOhosDeepLink(")) {
+      const superCall = /([ \t]*)super\.onNewWant\([^;]*\);/.exec(onNewWantRange.body);
+      if (superCall) {
+        const insertAt = onNewWantRange.openBrace + 1 + superCall.index + superCall[0].length;
+        const bodyIndent = superCall[1] || `${onNewWantRange.indent}  `;
+        code =
+          code.slice(0, insertAt) +
+          `\n${bodyIndent}dispatchOhosDeepLink(${onNewWantRange.wantParam}?.uri);` +
+          code.slice(insertAt);
+      } else {
+        const insertAt = onNewWantRange.openBrace + 1;
+        const bodyIndent = `${onNewWantRange.indent}  `;
+        code =
+          code.slice(0, insertAt) +
+          `\n${bodyIndent}dispatchOhosDeepLink(${onNewWantRange.wantParam}?.uri);` +
+          code.slice(insertAt);
+      }
+      changed = true;
+    }
+  } else {
+    const updatedOnCreate = findMethodRange(code, "onCreate");
+    const indent = updatedOnCreate.indent;
+    const bodyIndent = `${indent}  `;
+    const methodBlock =
+      `\n\n${indent}onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {\n` +
+      `${bodyIndent}super.onNewWant(want, launchParam);\n` +
+      `${bodyIndent}dispatchOhosDeepLink(want?.uri);\n` +
+      `${indent}}`;
+    const insertAt = updatedOnCreate.closeBrace + 1;
+    code = code.slice(0, insertAt) + methodBlock + code.slice(insertAt);
+    changed = true;
+  }
+
+  if (changed) {
+    fs.writeFileSync(entryAbilityPath, code);
+  }
+  return changed;
+}
+
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -3353,6 +3671,52 @@ function skipJson5Trivia(raw, startIndex) {
     break;
   }
   return i;
+}
+
+function findLastJson5TokenBefore(raw, openIndex, closeIndex) {
+  let i = openIndex + 1;
+  let lastChar = "";
+  let lastEnd = -1;
+  while (i < closeIndex) {
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < closeIndex) {
+        if (raw[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (raw[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      lastChar = quote;
+      lastEnd = i;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "/") {
+      i += 2;
+      while (i < closeIndex && raw[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "*") {
+      i += 2;
+      while (i < closeIndex && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    lastChar = ch;
+    lastEnd = i + 1;
+    i += 1;
+  }
+  return { lastChar, lastEnd };
 }
 
 function ensurePermission(moduleJson5Path, permissionName) {
@@ -3447,6 +3811,99 @@ function ensureAbilityBackgroundMode(moduleJson5Path, abilityName, mode) {
   throw new Error(`[patch-ohos-project] ${moduleJson5Path} 中未找到 ${abilityName} 定义`);
 }
 
+function ensureAbilityDeepLinkSkill(moduleJson5Path, abilityName, scheme, host) {
+  if (!fs.existsSync(moduleJson5Path)) return false;
+  const raw = fs.readFileSync(moduleJson5Path, "utf8");
+  const abilitiesMatch = /(?:["']abilities["']|\babilities)\s*:\s*\[/.exec(raw);
+  if (!abilitiesMatch) {
+    throw new Error(`[patch-ohos-project] ${moduleJson5Path} 缺少预期的 abilities 数组`);
+  }
+  const arrayOpen = abilitiesMatch.index + abilitiesMatch[0].length - 1;
+  const arrayClose = findJson5BlockEnd(raw, arrayOpen, "[", "]");
+  if (arrayClose < 0) {
+    throw new Error(`[patch-ohos-project] ${moduleJson5Path} 的 abilities 数组括号不匹配`);
+  }
+
+  const nameRe = new RegExp(`(?:["']name["']|\\bname)\\s*:\\s*["']${escapeRegExp(abilityName)}["']`);
+  const schemeRe = new RegExp(`(?:["']scheme["']|\\bscheme)\\s*:\\s*["']${escapeRegExp(scheme)}["']`);
+  const uriLines = host
+    ? `                "scheme": ${JSON.stringify(scheme)},\n                "host": ${JSON.stringify(host)}`
+    : `                "scheme": ${JSON.stringify(scheme)}`;
+  const skillBlock = [
+    "          {",
+    '            "entities": [',
+    '              "entity.system.browsable"',
+    "            ],",
+    '            "actions": [',
+    '              "ohos.want.action.viewData"',
+    "            ],",
+    '            "uris": [',
+    "              {",
+    uriLines,
+    "              }",
+    "            ]",
+    "          }",
+  ].join("\n");
+
+  let cursor = arrayOpen + 1;
+  while (cursor < arrayClose) {
+    cursor = skipJson5Trivia(raw, cursor);
+    if (cursor >= arrayClose) break;
+    if (raw[cursor] === ",") {
+      cursor += 1;
+      continue;
+    }
+    if (raw[cursor] !== "{") {
+      cursor += 1;
+      continue;
+    }
+    const objEnd = findJson5BlockEnd(raw, cursor, "{", "}");
+    if (objEnd < 0 || objEnd > arrayClose) {
+      throw new Error(`[patch-ohos-project] ${moduleJson5Path} 的 ability 对象括号不匹配`);
+    }
+    const objSlice = raw.slice(cursor, objEnd + 1);
+    if (nameRe.test(objSlice)) {
+      const skillsMatch = /(?:["']skills["']|\bskills)\s*:\s*\[/.exec(objSlice);
+      if (skillsMatch) {
+        const skillsOpen = cursor + skillsMatch.index + skillsMatch[0].length - 1;
+        const skillsClose = findJson5BlockEnd(raw, skillsOpen, "[", "]");
+        if (skillsClose < 0 || skillsClose > objEnd) {
+          throw new Error(`[patch-ohos-project] ${moduleJson5Path} 的 skills 数组括号不匹配`);
+        }
+        const skillsSlice = raw.slice(skillsOpen, skillsClose + 1);
+        if (schemeRe.test(skillsSlice)) {
+          return false;
+        }
+        const { lastChar, lastEnd } = findLastJson5TokenBefore(raw, skillsOpen, skillsClose);
+        if (lastEnd < 0) {
+          const insertion = `\n${skillBlock}\n        `;
+          fs.writeFileSync(
+            moduleJson5Path,
+            raw.slice(0, skillsOpen + 1) + insertion + raw.slice(skillsClose),
+          );
+          return true;
+        }
+        const prefix = lastChar === "," ? "\n" : ",\n";
+        fs.writeFileSync(
+          moduleJson5Path,
+          raw.slice(0, lastEnd) + prefix + skillBlock + raw.slice(lastEnd),
+        );
+        return true;
+      }
+      const insertAt = cursor + 1;
+      const after = raw.slice(insertAt);
+      const trimmedAfter = after.replace(/^(?:\s|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)*/, "");
+      const trailingComma = trimmedAfter.startsWith("}") ? "" : ",";
+      const block = `\n        "skills": [\n${skillBlock}\n        ]${trailingComma}`;
+      fs.writeFileSync(moduleJson5Path, raw.slice(0, insertAt) + block + after);
+      return true;
+    }
+    cursor = objEnd + 1;
+  }
+
+  throw new Error(`[patch-ohos-project] ${moduleJson5Path} 中未找到 ${abilityName} 定义`);
+}
+
 function ensureCompressNativeLibs(moduleJson5Path) {
   if (!fs.existsSync(moduleJson5Path)) return false;
   const raw = fs.readFileSync(moduleJson5Path, "utf8");
@@ -3472,9 +3929,11 @@ function ensureCompressNativeLibs(moduleJson5Path) {
 
 let patchedCount = 0;
 let themePatchCount = 0;
+let deepLinkAbilityCount = 0;
 let vibratePermCount = 0;
 let bgPermCount = 0;
 let bgModeCount = 0;
+let deepLinkSkillCount = 0;
 let compressCount = 0;
 for (const entryDir of ["entry_mobile", "entry_desktop"]) {
   const mainDir = path.join(ohosRoot, entryDir, "src", "main");
@@ -3491,6 +3950,9 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
   if (patchEntryAbilityTheme(entryAbilityPath)) {
     themePatchCount += 1;
   }
+  if (patchEntryAbilityDeepLink(entryAbilityPath)) {
+    deepLinkAbilityCount += 1;
+  }
 
   const moduleJson5Path = path.join(mainDir, "module.json5");
   if (ensurePermission(moduleJson5Path, "ohos.permission.VIBRATE")) {
@@ -3502,6 +3964,9 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
   if (ensureAbilityBackgroundMode(moduleJson5Path, "EntryAbility", "audioPlayback")) {
     bgModeCount += 1;
   }
+  if (ensureAbilityDeepLinkSkill(moduleJson5Path, "EntryAbility", "hghubx", "import")) {
+    deepLinkSkillCount += 1;
+  }
   if (ensureCompressNativeLibs(moduleJson5Path)) {
     compressCount += 1;
   }
@@ -3512,5 +3977,5 @@ if (patchedCount === 0) {
   throw new Error("[patch-ohos-project] 未找到任何 EntryAbility.ets，无法注入鸿蒙桥接插件");
 }
 console.log(
-  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin / MediaBridgePlugin（系统主题初始化 ${themePatchCount} 处，新增 VIBRATE 权限 ${vibratePermCount} 处，新增 KEEP_BACKGROUND_RUNNING 权限 ${bgPermCount} 处，新增 audioPlayback 后台模式 ${bgModeCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
+  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin / MediaBridgePlugin（系统主题初始化 ${themePatchCount} 处，深链入口补丁 ${deepLinkAbilityCount} 处，新增 VIBRATE 权限 ${vibratePermCount} 处，新增 KEEP_BACKGROUND_RUNNING 权限 ${bgPermCount} 处，新增 audioPlayback 后台模式 ${bgModeCount} 处，新增 hghubx 深链 skill ${deepLinkSkillCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
 );
