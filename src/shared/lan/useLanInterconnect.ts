@@ -8,7 +8,7 @@ import {
 } from "../api/api";
 import { formatUserError } from "../api/errorFormat";
 import { N_, tr, trDynamic } from "../i18n";
-import { parseLanQrTarget } from "../lib/qrDecode";
+import { parseLanQrTarget, setKnownLocalLanIps } from "../lib/qrDecode";
 import { readLanBgSync, writeLanBgSync } from "../storage/storage";
 import { mergeAndSortLanPeers } from "./peers";
 import {
@@ -212,6 +212,15 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
   activeSessionRef.current = activeSession;
   incomingRequestRef.current = incomingRequest;
   outgoingSasRef.current = outgoingSas;
+
+  useEffect(() => {
+    const ips = sessionInfo?.ips?.length
+      ? sessionInfo.ips
+      : sessionInfo?.ip
+        ? [sessionInfo.ip]
+        : [];
+    setKnownLocalLanIps(ips);
+  }, [sessionInfo]);
 
   const rebuildPeers = useCallback((
     nextDiscovered?: LanDiscoveredPeer[],

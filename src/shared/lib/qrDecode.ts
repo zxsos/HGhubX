@@ -25,6 +25,11 @@ type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => BarcodeDetecto
 
 let jsQrPromise: Promise<JsQrFn> | null = null;
 let detectorInstance: BarcodeDetectorInstance | null | false = null;
+let knownLocalLanIps: string[] = [];
+
+export function setKnownLocalLanIps(ips?: readonly string[] | null): void {
+  knownLocalLanIps = (ips ?? []).map((s) => s.trim()).filter(Boolean);
+}
 
 function parseIpv4Octets(host: string): [number, number, number, number] | null {
   const parts = host.split(".");
@@ -55,7 +60,7 @@ function isForbiddenLanIpv4Octets([a, b]: [number, number, number, number]): boo
 /**
  * Validates a LAN target IPv4 address on the frontend before handing it to Rust (which
  * authoritatively enforces RFC1918, RFC 6890 `192.0.0.0/24`, or exact OS on-link subnet match).
- * Always rejects loopback, link-local, FakeIP, CGNAT, multicast, and reserved ranges.
+ * Always rejects loopback, link-local, FakeIP, CGNAT, multicast, reserved, and unrelated public IPs.
  */
 export function isAllowedLanTargetIpv4(host: string, localIps?: readonly string[]): boolean {
   const octets = parseIpv4Octets(host);
@@ -67,16 +72,12 @@ export function isAllowedLanTargetIpv4(host: string, localIps?: readonly string[
   if (a === 192 && b === 0 && c === 0) {
     return true;
   }
-  if (localIps && localIps.length > 0) {
-    return localIps.some((localIp) => {
-      const localOctets = parseIpv4Octets(localIp.trim());
-      if (!localOctets || isForbiddenLanIpv4Octets(localOctets)) return false;
-      return localOctets[0] === a && localOctets[1] === b;
-    });
-  }
-  // When local NICs are not yet known in the frontend (e.g. top-level QR scanner),
-  // allow non-forbidden unicast IPv4 and let Rust enforce the exact active LAN subnet.
-  return true;
+  const candidates = localIps && localIps.length > 0 ? localIps : knownLocalLanIps;
+  return candidates.some((localIp) => {
+    const localOctets = parseIpv4Octets(localIp.trim());
+    if (!localOctets || isForbiddenLanIpv4Octets(localOctets)) return false;
+    return localOctets[0] === a && localOctets[1] === b;
+  });
 }
 
 function parseLanPort(rawPort: string): number | null {
