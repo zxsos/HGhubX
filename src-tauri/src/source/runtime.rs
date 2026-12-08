@@ -55,6 +55,7 @@ const QUICKJS_MAX_CONCURRENT: usize = 10;
 const WARM_POOL_MAX_WORKERS: usize = 4;
 const WARM_IDLE_TTL: Duration = Duration::from_secs(45);
 const WARM_GC_TRIGGER_BYTES: usize = 4 * 1024 * 1024;
+const WARM_HTML_GC_TRIGGER_BYTES: usize = 2 * 1024 * 1024;
 const WARM_MAX_RETAIN_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const WARM_MAX_CALLS_PER_SLOT: u32 = 256;
 const WARM_WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
@@ -410,10 +411,17 @@ async fn send_host_attempt(
     cookie_header: Option<&str>,
     timeout: Duration,
     public_dns: bool,
+    precomputed: Option<(crate::net::ProxyRoute, &crate::proxy::Config, bool)>,
 ) -> Result<reqwest::Response, (String, bool)> {
-    let (pinned_url, client) = crate::net::client_for_dns(target.as_str(), public_dns)
-        .await
-        .map_err(|e| (e, true))?;
+    let (pinned_url, client) = match precomputed {
+        Some((route, config, strict)) => route
+            .client_for_target(target.clone(), strict, config, public_dns)
+            .await
+            .map_err(|e| (e, true))?,
+        None => crate::net::client_for_dns(target.as_str(), public_dns)
+            .await
+            .map_err(|e| (e, true))?,
+    };
     let req_method = reqwest::Method::from_bytes(method_upper.as_bytes())
         .map_err(|_| ("SRC_RUNTIME: invalid HTTP method".to_string(), true))?;
     let mut req = client.request(req_method, pinned_url).timeout(timeout);
@@ -587,10 +595,13 @@ async fn host_http_request_raw(
         } else {
             None
         };
-        if crate::proxy::mode() == crate::proxy::Mode::System {
+        let hop_strict = crate::network_policy::strict_security();
+        let proxy_cfg = crate::proxy::snapshot();
+        if proxy_cfg.mode == crate::proxy::Mode::System {
             crate::net_pool::ensure_proxy_caches_warm().await;
         }
-        let proxy_active = crate::net::proxy_active(&current);
+        let route = crate::net::ProxyRoute::for_config(&proxy_cfg, &current);
+        let proxy_active = route.active;
         let use_public_dns = !proxy_active && crate::net::prefers_public_dns(&host);
         let resp = match send_host_attempt(
             &active_method,
@@ -600,6 +611,7 @@ async fn host_http_request_raw(
             cookie_hdr.as_deref(),
             timeout,
             use_public_dns,
+            Some((route, &proxy_cfg, hop_strict)),
         )
         .await
         {
@@ -631,6 +643,7 @@ async fn host_http_request_raw(
                         cookie_hdr.as_deref(),
                         timeout,
                         retry_public,
+                        None,
                     )
                     .await
                     {
@@ -2874,32 +2887,6 @@ fn sha256_str(s: &str) -> [u8; 32] {
     out
 }
 
-fn manifest_info_digest(pkg: &SourcePackage) -> [u8; 32] {
-    let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
-    let feed_str = |h: &mut ring::digest::Context, s: &str| {
-        h.update(&(s.len() as u64).to_le_bytes());
-        h.update(s.as_bytes());
-    };
-    let feed_slice = |h: &mut ring::digest::Context, items: &[String]| {
-        h.update(&(items.len() as u64).to_le_bytes());
-        for item in items {
-            feed_str(h, item);
-        }
-    };
-    feed_str(&mut hasher, &pkg.manifest.name);
-    feed_slice(&mut hasher, &pkg.manifest.network.origins);
-    feed_slice(&mut hasher, &pkg.manifest.network.media_origins);
-    feed_slice(&mut hasher, &pkg.manifest.network.publish_origins);
-    hasher.update(&[
-        u8::from(pkg.manifest.capabilities.lines),
-        u8::from(pkg.manifest.network.is_browser_mode()),
-    ]);
-    let digest = hasher.finish();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct WarmSlotKey {
     source_id: String,
@@ -3350,7 +3337,12 @@ impl WarmRuntime {
                         return Some("SRC_RUNTIME: inactive sandbox call".into());
                     };
                     st.store
-                        .kv_set(&st.source_id, &key, (!clear).then_some(val))
+                        .kv_set_with_handle(
+                            &st.source_id,
+                            &key,
+                            (!clear).then_some(val),
+                            Some(&st.fetch_handle),
+                        )
                         .err()
                 },
             )
@@ -3521,7 +3513,7 @@ impl WarmRuntime {
         &mut self,
         job: &SandboxJob,
         deadline: Instant,
-    ) -> (Result<Value, String>, bool, Instant) {
+    ) -> (Result<Value, String>, bool, bool, Instant) {
         let cancel_int = Arc::clone(&job.cancel_flag);
         let active_epoch = job.active_epoch;
         let deadline_extra_ms = Arc::new(AtomicU64::new(0));
@@ -3539,7 +3531,8 @@ impl WarmRuntime {
             let (used_html, had_aborted) = state_guard.take_cleanup_flags();
             return (
                 Err("SRC_RUNTIME: missing invoker handle".to_string()),
-                used_html || had_aborted,
+                used_html,
+                had_aborted,
                 deadline,
             );
         };
@@ -3914,13 +3907,14 @@ impl WarmRuntime {
             deadline + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
         drop(state_guard);
         drop(_int_guard);
-        (result, used_html || had_aborted, effective_deadline)
+        (result, used_html, had_aborted, effective_deadline)
     }
 
     fn should_retain(
         &self,
         succeeded: bool,
         used_html: bool,
+        had_aborted: bool,
         job: &SandboxJob,
         effective_deadline: Instant,
     ) -> bool {
@@ -3934,7 +3928,10 @@ impl WarmRuntime {
             return false;
         }
         let used_before = self.rt.memory_usage().malloc_size.max(0) as usize;
-        if used_html || used_before >= WARM_GC_TRIGGER_BYTES {
+        if had_aborted
+            || used_before >= WARM_GC_TRIGGER_BYTES
+            || (used_html && used_before >= WARM_HTML_GC_TRIGGER_BYTES)
+        {
             self.rt.run_gc();
         }
         let used_after = self.rt.memory_usage().malloc_size.max(0) as usize;
@@ -3951,7 +3948,7 @@ fn run_ephemeral_sandbox_job(job: SandboxJob) -> Result<Value, String> {
     }
     let deadline = Instant::now() + Duration::from_secs(job.timeout_secs);
     let mut rt = WarmRuntime::initialize(&job, deadline)?;
-    let (res, _, _) = rt.execute_call(&job, deadline);
+    let (res, _, _, _) = rt.execute_call(&job, deadline);
     drop(rt);
     res
 }
@@ -3991,14 +3988,14 @@ fn execute_on_warm_worker(
         }
     }
 
-    let (result, used_html, effective_deadline) = {
+    let (result, used_html, had_aborted, effective_deadline) = {
         let slot = warm_slot.as_mut().expect("warm slot initialized");
         slot.execute_call(&job, deadline)
     };
     let succeeded = result.is_ok();
-    let retain = warm_slot
-        .as_ref()
-        .is_some_and(|slot| slot.should_retain(succeeded, used_html, &job, effective_deadline));
+    let retain = warm_slot.as_ref().is_some_and(|slot| {
+        slot.should_retain(succeeded, used_html, had_aborted, &job, effective_deadline)
+    });
     let retained = if retain {
         warm_slot
             .as_ref()
@@ -4302,7 +4299,7 @@ async fn invoke_source_in_scope(
         source_id: pkg.manifest.id.clone(),
         version: pkg.manifest.version.clone(),
         code_sha256: pkg.code_sha256().to_string(),
-        manifest_digest: manifest_info_digest(&pkg),
+        manifest_digest: pkg.manifest_info_digest(),
         base_url: base_url.clone(),
         strict_security: crate::network_policy::strict_security(),
         has_line_context,

@@ -1,31 +1,24 @@
 /// 手动指定代理（排查 / 公司内网用）：`HGHUBX_PROXY=http://127.0.0.1:7897`。
 /// 不设时交给 reqwest 的 `system-proxy` 探测（注册表 + 环境变量）。
 pub(crate) fn proxy_override() -> Option<String> {
-    crate::env::var("PROXY")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    crate::env::proxy_env_snapshot().proxy_override
 }
 
 /// 进程环境变量里有没有代理（reqwest 的 `system-proxy` 会自己读这些，不重复应用）。
 pub(crate) fn env_proxy_set() -> bool {
-    ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
-        .iter()
-        .any(|key| std::env::var(key).ok().is_some_and(|v| !v.trim().is_empty()))
+    crate::env::proxy_env_snapshot().env_proxy_set
 }
 
 /// 应用层最终采用的显式代理（不含环境变量——那部分交给 reqwest）。
 /// 优先级：`HGHUBX_PROXY` > 进程环境变量（reqwest 处理）> Linux GNOME gsettings。
 pub(super) fn system_explicit_proxy() -> Option<String> {
-    if let Some(p) = proxy_override() {
-        return Some(p);
-    }
-    if env_proxy_set() {
-        return None;
-    }
-    gnome_proxy()
+    let snap = crate::env::proxy_env_snapshot();
+    snap.proxy_override
+        .or_else(|| (!snap.env_proxy_set).then(gnome_proxy).flatten())
 }
 
 pub(super) fn clear_proxy_env_cache() {
+    crate::env::clear_proxy_env_snapshot();
     crate::net_pool::clear_proxy_caches();
 }
 

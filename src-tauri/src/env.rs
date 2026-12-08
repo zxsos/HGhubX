@@ -1,11 +1,64 @@
 //! HGhubX 环境变量：新名称优先，旧前缀仅作为升级兼容入口。
 
+use once_cell::sync::Lazy;
+use std::sync::RwLock;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProxyEnvSnapshot {
+    pub(crate) proxy_override: Option<String>,
+    pub(crate) env_proxy_set: bool,
+}
+
+static PROXY_ENV_CACHE: Lazy<RwLock<Option<ProxyEnvSnapshot>>> = Lazy::new(|| RwLock::new(None));
+
 pub fn var(suffix: &str) -> Option<String> {
     read_with(suffix, |key| std::env::var(key).ok())
 }
 
 fn read_with(suffix: &str, mut read: impl FnMut(&str) -> Option<String>) -> Option<String> {
     read(&format!("HGHUBX_{suffix}")).or_else(|| read(&format!("HGHUB_{suffix}")))
+}
+
+fn read_proxy_env_snapshot() -> ProxyEnvSnapshot {
+    let proxy_override = var("PROXY")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let env_proxy_set = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| std::env::var(key).ok().is_some_and(|v| !v.trim().is_empty()));
+    ProxyEnvSnapshot {
+        proxy_override,
+        env_proxy_set,
+    }
+}
+
+/// Cached process proxy environment snapshot (`HGHUBX_PROXY`/`HGHUB_PROXY` + `HTTP(S)/ALL_PROXY`).
+/// Invalidated via [`clear_proxy_env_snapshot`] on transport refresh / proxy healing so hot HTTP
+/// paths avoid repeated `std::env::var()` syscalls and `format!` allocations per request.
+pub(crate) fn proxy_env_snapshot() -> ProxyEnvSnapshot {
+    if let Ok(guard) = PROXY_ENV_CACHE.read() {
+        if let Some(ref snap) = *guard {
+            return snap.clone();
+        }
+    }
+    let fresh = read_proxy_env_snapshot();
+    if let Ok(mut guard) = PROXY_ENV_CACHE.write() {
+        *guard = Some(fresh.clone());
+    }
+    fresh
+}
+
+pub(crate) fn clear_proxy_env_snapshot() {
+    if let Ok(mut guard) = PROXY_ENV_CACHE.write() {
+        *guard = None;
+    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,6 @@ function appendStandaloneStylesheet(asset: string, attrName: string, datasetKey:
   link.rel = "stylesheet";
   link.href = `${base.endsWith("/") ? base : `${base}/`}${asset.replace(/^\/+/, "")}`;
   link.dataset[datasetKey] = "1";
-  link.dataset.hgOverride = "1";
   document.head.appendChild(link);
 }
 

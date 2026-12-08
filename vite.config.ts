@@ -365,43 +365,6 @@ function androidMd3CssAssetPlugins(): Plugin[] {
   return [preparePlugin, emitPlugin];
 }
 
-/**
- * Ensure Vite's lazy-route CSS `<link>` injection inserts before platform override sheets
- * (`data-hg-override="1"`: `ios-duo-*.css` and `md3-*.css`) so cascade order stays identical
- * to the monolithic bundle: core `index-*.css` -> lazy route CSS -> `ios-duo` -> `md3`.
- */
-function standardCssLinkOrderPlugin(): Plugin {
-  let patched = false;
-  return {
-    name: "hghubx-standard-css-link-order",
-    apply: "build",
-    enforce: "post",
-    transform(code, id) {
-      if (id !== "\0vite/preload-helper.js") return null;
-      const needle = "document.head.appendChild(link);";
-      if (!code.includes(needle)) {
-        throw new Error("standardCssLinkOrderPlugin: expected document.head.appendChild(link) in preload-helper");
-      }
-      patched = true;
-      return {
-        code: code.replace(
-          needle,
-          'const __hgOverrideAnchor = isCss ? document.head.querySelector(\'link[data-hg-override="1"]\') : null; if (__hgOverrideAnchor) document.head.insertBefore(link, __hgOverrideAnchor); else document.head.appendChild(link);',
-        ),
-        map: null,
-      };
-    },
-    generateBundle(_, bundle) {
-      const cssCount = Object.values(bundle).filter(
-        (item) => item.type === "asset" && item.fileName.endsWith(".css"),
-      ).length;
-      if (cssCount > 1 && !patched) {
-        throw new Error("standardCssLinkOrderPlugin: split CSS emitted without patching preload-helper link order");
-      }
-    },
-  };
-}
-
 const TV_HLS_LOADER_ID = "\0hghubx:tv-hls-loader";
 
 function tvBundleSlimPlugin(): Plugin {
@@ -575,6 +538,72 @@ function tvClassicScriptPlugin(): Plugin {
   };
 }
 
+const HLS_WORKER_DEV_FILE = "assets/hls.worker.js";
+
+/**
+ * Emit `hls.js/dist/hls.worker.js` as a standalone static asset for Standard builds
+ * (and serve it in Vite dev) so `hls.light.mjs` runs MPEG-TS/fMP4 transmuxing off the
+ * main thread via `config.workerPath`. TV builds already use UMD `hls.light.min.js`
+ * with its embedded blob worker and leave `__HGHUBX_HLS_WORKER_PATH__` empty.
+ */
+function hlsWorkerAssetPlugin(isBuild: boolean): Plugin {
+  const videoSurfacePath = abs("src/features/playback/VideoSurface.tsx");
+  const workerSrcPath = path.join(projectRoot, "node_modules/hls.js/dist/hls.worker.js");
+  let workerAsset: { fileName: string; source: string } | null = null;
+  let devSource: string | null = null;
+
+  return {
+    name: "hghubx-hls-worker-asset",
+    enforce: "pre",
+    async buildStart() {
+      if (!isBuild) return;
+      const raw = readFileSync(workerSrcPath, "utf8");
+      const compiled = await transformWithEsbuild(raw, "hls.worker.js", {
+        loader: "js",
+        target: ["chrome66", "safari14.1"],
+        minify: true,
+      });
+      workerAsset = {
+        fileName: `assets/hls.worker.${hash8(compiled.code)}.js`,
+        source: compiled.code,
+      };
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (!pathname.endsWith(`/${HLS_WORKER_DEV_FILE}`)) {
+          next();
+          return;
+        }
+        if (devSource === null) {
+          devSource = readFileSync(workerSrcPath, "utf8");
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        res.end(devSource);
+      });
+    },
+    transform(code, id) {
+      if (!isBuild || !workerAsset) return null;
+      const clean = normalizePath(id.split("?")[0]);
+      if (clean !== videoSurfacePath || !code.includes("__HGHUBX_HLS_WORKER_PATH__")) return null;
+      return {
+        code: code.replace(
+          /(?<!declare\s+const\s+)\b__HGHUBX_HLS_WORKER_PATH__\b/g,
+          JSON.stringify(workerAsset.fileName),
+        ),
+        map: null,
+      };
+    },
+    generateBundle() {
+      if (workerAsset) {
+        this.emitFile({ type: "asset", fileName: workerAsset.fileName, source: workerAsset.source });
+      }
+    },
+  };
+}
+
 export default defineConfig(({ mode, command }) => {
   // Android TV 构建期指定 VITE_APP_EDITION=tv（scripts/build-android-tv.mjs 注入）；
   // 其余情况（含未设置）维持现有标准入口 src/main.tsx，构建行为不变。
@@ -594,6 +623,11 @@ export default defineConfig(({ mode, command }) => {
   }
   if (!isBuild || !isTv) {
     extraDefines.__HGHUBX_TV_I18N_SCRIPTS__ = "null";
+  }
+  if (isTv) {
+    extraDefines.__HGHUBX_HLS_WORKER_PATH__ = JSON.stringify("");
+  } else if (!isBuild) {
+    extraDefines.__HGHUBX_HLS_WORKER_PATH__ = JSON.stringify(HLS_WORKER_DEV_FILE);
   }
 
   return {
@@ -617,11 +651,11 @@ export default defineConfig(({ mode, command }) => {
     // optimize:false 让 Tailwind 不做本地 lightningcss 优化，兼容性变换统一交给 legacyCss。
     plugins: [
       editionI18nPrunePlugin(isTv),
-      ...(isTv ? [tvBundleSlimPlugin()] : [standardCssLayerPlugin(), iosDuoPrepare, androidMd3Prepare]),
+      ...(isTv ? [tvBundleSlimPlugin()] : [hlsWorkerAssetPlugin(isBuild), standardCssLayerPlugin(), iosDuoPrepare, androidMd3Prepare]),
       react(),
       tailwindcss({ optimize: false }),
       legacyCss(isTv ? { chrome: 60 } : { chrome: 66, safari: 13 }),
-      ...(isTv ? [tvClassicScriptPlugin()] : [standardCssLinkOrderPlugin(), iosDuoEmit, androidMd3Emit]),
+      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit, androidMd3Emit]),
     ],
     clearScreen: false,
     // 标准版版本号读 package.json，TV 版读 src-tauri/tauri.tv.conf.json，避免界面与打包版本漂移
@@ -646,7 +680,10 @@ export default defineConfig(({ mode, command }) => {
       // TV 版全量从本地 APK 加载且无路由懒分包需求，单包经典脚本下探至 Tauri 2 IPC 协议下限 Chromium 60。
       target: isTv ? "chrome60" : ["chrome66", "safari14.1"],
       cssTarget: isTv ? "chrome60" : ["chrome66", "safari13"],
-      cssCodeSplit: !isTv,
+      // 保持单一主样式表（`ios-duo` 与 `md3` 仍作为按需独立资产发射）：本地 WebView 资产无网络分包收益，
+      // 且 `cssCodeSplit: true` 会在进入设置页时并发插入 6 份 `<link rel="stylesheet">` 到已激活样式表之前，
+      // 在 Android 12 / MIUI 13 旧版 WebView 触发样式重算与拦截并发闪退。
+      cssCodeSplit: false,
       // 禁用 Vite 默认的 modulepreload polyfill：iOS/Safari < 17 等不支持原生
       // <link rel="modulepreload"> 的 WebView 会走 MutationObserver + 无 .catch() 的 fetch()，
       // 触发生产 CSP connect-src（不含 'self'）拦截并抛出未捕获 TypeError 阻塞冷启动；

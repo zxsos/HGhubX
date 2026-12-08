@@ -90,6 +90,101 @@ async fn set_immersive(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn restore_macos_webview_opaque(webview: &tauri::Webview) {
+    use objc2::{
+        msg_send,
+        rc::{autoreleasepool, Retained},
+        runtime::{AnyClass, AnyObject, Bool},
+        sel,
+    };
+    let _ = webview.with_webview(|platform| unsafe {
+        let Some(wk) = platform.inner().cast::<AnyObject>().as_ref() else {
+            return;
+        };
+        autoreleasepool(|_| {
+            // wry sets `drawsBackground = NO` at init when `backgroundColor` is configured so the
+            // launch frame does not flash white; once the document finishes painting, restore
+            // opaque backing so WindowServer skips full-screen alpha compositing while preserving
+            // `underPageBackgroundColor` and `titleBarStyle: Overlay`.
+            let responds_kvc: Bool = msg_send![wk, respondsToSelector: sel!(setValue:forKey:)];
+            let responds_bg: Bool = msg_send![wk, respondsToSelector: sel!(_setDrawsBackground:)];
+            let responds_pub_bg: Bool =
+                msg_send![wk, respondsToSelector: sel!(setDrawsBackground:)];
+            if !responds_kvc.as_bool() || (!responds_bg.as_bool() && !responds_pub_bg.as_bool()) {
+                return;
+            }
+            let Some(ns_num_cls) = AnyClass::get(c"NSNumber") else {
+                return;
+            };
+            let Some(ns_str_cls) = AnyClass::get(c"NSString") else {
+                return;
+            };
+            let yes_num: Option<Retained<AnyObject>> =
+                msg_send![ns_num_cls, numberWithBool: Bool::YES];
+            let key: Option<Retained<AnyObject>> =
+                msg_send![ns_str_cls, stringWithUTF8String: c"drawsBackground".as_ptr()];
+            if let (Some(yes_num), Some(key)) = (yes_num, key) {
+                let _: () = msg_send![wk, setValue: &*yes_num, forKey: &*key];
+            }
+        });
+    });
+}
+
+#[cfg(target_os = "windows")]
+static WINDOWS_MAIN_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(target_os = "windows")]
+fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
+    use std::sync::atomic::Ordering;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let prev = WINDOWS_MAIN_VISIBLE.swap(visible, Ordering::AcqRel);
+    if prev == visible {
+        return;
+    }
+    let Some(wv) = window.app_handle().get_webview_window("main") else {
+        let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
+            visible,
+            prev,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        return;
+    };
+    if wv
+        .with_webview(move |platform| {
+            let controller = platform.controller();
+            // Halt GPU compositing, WebGL, and rAF while minimized without calling TrySuspend()
+            // so background audio playback continues uninterrupted.
+            let _ = unsafe { controller.SetIsVisible(visible) };
+            if let Ok(core) = unsafe { controller.CoreWebView2() } {
+                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                    let level = if visible {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    };
+                    let _ = unsafe { core19.SetMemoryUsageTargetLevel(level) };
+                }
+            }
+        })
+        .is_err()
+    {
+        let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
+            visible,
+            prev,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+}
+
 #[cfg(target_env = "ohos")]
 static OHOS_BACK_INTERCEPT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
@@ -428,6 +523,12 @@ pub fn run() {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                restore_macos_webview_opaque(webview);
+            }
             #[cfg(target_os = "ios")]
             if webview.label() == "main" {
                 let finished = payload.event() == tauri::webview::PageLoadEvent::Finished;
@@ -467,6 +568,22 @@ pub fn run() {
                     source::browser_fetch::on_window_destroyed(window.label());
                 }
                 _ => {}
+            }
+            #[cfg(target_os = "windows")]
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Resized(size) => {
+                        let minimized = (size.width == 0 && size.height == 0)
+                            || window.is_minimized().unwrap_or(false);
+                        set_windows_main_visibility(window, !minimized);
+                    }
+                    tauri::WindowEvent::Focused(true) => {
+                        if !window.is_minimized().unwrap_or(false) {
+                            set_windows_main_visibility(window, true);
+                        }
+                    }
+                    _ => {}
+                }
             }
             #[cfg(target_env = "ohos")]
             if let tauri::WindowEvent::ThemeChanged(theme) = event {

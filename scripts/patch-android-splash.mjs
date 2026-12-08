@@ -652,6 +652,8 @@ class MainActivity : TauriActivity() {
   private var pipNotifiedActive = false
   private var pipExitedAwaitingResume = false
   private var webViewKeptResumedForPip = false
+  private var webViewKeptResumedForBrowserFetch = false
+  private var webViewTimersPaused = false
   private val mainHandler = Handler(Looper.getMainLooper())
   private var bgResumeToken = 0
   private val mediaDispatcherToken = Any()
@@ -661,6 +663,24 @@ class MainActivity : TauriActivity() {
   private fun currentWebView(): WebView? {
     return (backWebView?.takeIf { it.isAttachedToWindow }
       ?: findWebView(window.decorView)).also { if (it != null) backWebView = it }
+  }
+
+  private fun wakeMainWebView(wv: WebView?) {
+    if (wv == null) return
+    if (webViewTimersPaused) {
+      webViewTimersPaused = false
+      try { wv.resumeTimers() } catch (_: Throwable) {}
+    }
+    try { wv.onResume() } catch (_: Throwable) {}
+  }
+
+  private fun suspendMainWebView(wv: WebView?, pauseTimers: Boolean) {
+    if (wv == null) return
+    try { wv.onPause() } catch (_: Throwable) {}
+    if (pauseTimers && !webViewTimersPaused) {
+      webViewTimersPaused = true
+      try { wv.pauseTimers() } catch (_: Throwable) {}
+    }
   }
 
   private fun moveToBackgroundOrPip() {
@@ -683,7 +703,7 @@ class MainActivity : TauriActivity() {
           return@postDelayed
         }
         val wv = currentWebView() ?: return@postDelayed
-        try { wv.onResume() } catch (_: Throwable) {}
+        wakeMainWebView(wv)
         dispatchMediaAction("bg_resume", null, null)
       }, delay)
     }
@@ -696,7 +716,7 @@ class MainActivity : TauriActivity() {
       val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
       if ((backgroundPlayActive || inPip || action == "play" || action == "toggle") &&
           !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-        try { wv.onResume() } catch (_: Throwable) {}
+        wakeMainWebView(wv)
       }
       val detail = JSONObject().put("action", action)
       if (positionMs != null) detail.put("positionMs", positionMs)
@@ -720,7 +740,7 @@ class MainActivity : TauriActivity() {
       }
       if (active) {
         webViewKeptResumedForPip = true
-        try { wv.onResume() } catch (_: Throwable) {}
+        wakeMainWebView(wv)
       } else if (!inNativePip && (backgroundPlayActive || !dismissed)) {
         webViewKeptResumedForPip = false
       }
@@ -733,7 +753,7 @@ class MainActivity : TauriActivity() {
             webViewKeptResumedForPip = false
             if (dismissed && !backgroundPlayActive && !isFinishing && !isDestroyed &&
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-              try { wv.onPause() } catch (_: Throwable) {}
+              suspendMainWebView(wv, pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             }
           }
         }
@@ -742,7 +762,7 @@ class MainActivity : TauriActivity() {
           webViewKeptResumedForPip = false
           if (dismissed && !backgroundPlayActive && !isFinishing && !isDestroyed &&
               !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            try { wv.onPause() } catch (_: Throwable) {}
+            suspendMainWebView(wv, pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
           }
         }
       }
@@ -1123,8 +1143,12 @@ class MainActivity : TauriActivity() {
         ++bgResumeToken
         val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
         if (!backgroundPlayActive && !inPip && !webViewKeptResumedForPip &&
+            !webViewKeptResumedForBrowserFetch &&
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-          try { currentWebView()?.onPause() } catch (_: Throwable) {}
+          suspendMainWebView(
+            currentWebView(),
+            pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+          )
         }
       }
     }
@@ -1141,9 +1165,12 @@ class MainActivity : TauriActivity() {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
           val wv = currentWebView()
           if (backgroundPlayActive) {
-            try { wv?.onResume() } catch (_: Throwable) {}
-          } else if (!inPip && !webViewKeptResumedForPip) {
-            try { wv?.onPause() } catch (_: Throwable) {}
+            wakeMainWebView(wv)
+          } else if (!inPip && !webViewKeptResumedForPip && !webViewKeptResumedForBrowserFetch) {
+            suspendMainWebView(
+              wv,
+              pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+            )
           }
         }
       }
@@ -1281,6 +1308,8 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     backWebView = webView
+    webViewTimersPaused = false
+    try { webView.resumeTimers() } catch (_: Throwable) {}
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
     insetsRetriesScheduledFor = null
@@ -1488,7 +1517,7 @@ class MainActivity : TauriActivity() {
       pipNotifiedActive = true
       pipExitedAwaitingResume = false
       webViewKeptResumedForPip = true
-      try { currentWebView()?.onResume() } catch (_: Throwable) {}
+      wakeMainWebView(currentWebView())
       dispatchPipEvent(active = true, dismissed = false)
     } else if (pipNotifiedActive) {
       pipNotifiedActive = false
@@ -1498,15 +1527,35 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onStart() {
+    super.onStart()
+    if (isDuplicateInstance) return
+    val wv = currentWebView()
+    if (webViewTimersPaused && wv != null) {
+      webViewTimersPaused = false
+      try { wv.resumeTimers() } catch (_: Throwable) {}
+    }
+    if (::browserFetchClient.isInitialized && browserFetchClient.isInteractiveVisible() &&
+        !isFinishing && !isDestroyed) {
+      webViewKeptResumedForBrowserFetch = true
+      wakeMainWebView(wv)
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     if (isDuplicateInstance) return
     ++bgResumeToken
+    if (webViewTimersPaused) {
+      webViewTimersPaused = false
+      try { currentWebView()?.resumeTimers() } catch (_: Throwable) {}
+    }
     if (::browserFetchClient.isInitialized) {
       browserFetchClient.onHostResumed()
     }
     findViewById<View>(android.R.id.content)?.let { pushDynamicColor(it) }
     webViewKeptResumedForPip = false
+    webViewKeptResumedForBrowserFetch = false
     pipExitedAwaitingResume = false
     if (inNativePip && ::pipHelper.isInitialized && !pipHelper.isInPipMode(this)) {
       inNativePip = false
@@ -1533,15 +1582,16 @@ class MainActivity : TauriActivity() {
     // WryActivity.onPause() calls mWebView.onPause(), which suspends WebView media playback.
     // Keep WebView resumed while in native PiP, while auto-PiP is armed for a gesture/home
     // transition (so <video> does not pause and flip setAutoEnterEnabled(false) mid-swipe;
-    // onStop() pauses WebView if the activity leaves without entering PiP), or when opt-in
-    // background playback is active.
+    // onStop() pauses WebView if the activity leaves without entering PiP), while the translucent
+    // browser verification modal is visible above MainActivity, or when opt-in background
+    // playback is active.
     val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
     val keepForAutoPip = !inPip && ::pipHelper.isInitialized && pipHelper.shouldAutoEnterPip()
     val keepForBrowserFetch = ::browserFetchClient.isInitialized && browserFetchClient.isInteractiveVisible()
     if ((inPip || keepForAutoPip || backgroundPlayActive || keepForBrowserFetch) && !isFinishing && !isDestroyed) {
       if (inPip || keepForAutoPip) webViewKeptResumedForPip = true
-      val wv = currentWebView()
-      try { wv?.onResume() } catch (_: Throwable) {}
+      if (keepForBrowserFetch) webViewKeptResumedForBrowserFetch = true
+      wakeMainWebView(currentWebView())
       if (!inPip && !keepForAutoPip && !keepForBrowserFetch && backgroundPlayActive) {
         scheduleBackgroundResume()
       }
@@ -1562,24 +1612,31 @@ class MainActivity : TauriActivity() {
       }
     }
     DynamicColorBridge.invalidateCache()
+    if (::browserFetchClient.isInitialized) {
+      browserFetchClient.pauseIdleSessions()
+    }
+    webViewKeptResumedForBrowserFetch = false
+    var awaitingPipDismiss = false
     if (inNativePip || pipNotifiedActive || pipExitedAwaitingResume) {
       inNativePip = false
       pipNotifiedActive = false
       pipExitedAwaitingResume = false
       if (backgroundPlayActive) {
         webViewKeptResumedForPip = false
+      } else {
+        awaitingPipDismiss = true
       }
       dispatchPipEvent(active = false, dismissed = true)
     } else if (webViewKeptResumedForPip) {
       webViewKeptResumedForPip = false
-      if (!backgroundPlayActive) {
-        val wv = currentWebView()
-        try { wv?.onPause() } catch (_: Throwable) {}
-      }
+    }
+    if (!awaitingPipDismiss && !backgroundPlayActive && !inNativePip && !webViewKeptResumedForPip &&
+        !isFinishing && !isDestroyed) {
+      suspendMainWebView(currentWebView(), pauseTimers = true)
     }
     super.onStop()
     if (backgroundPlayActive && !inNativePip && !isFinishing && !isDestroyed) {
-      try { currentWebView()?.onResume() } catch (_: Throwable) {}
+      wakeMainWebView(currentWebView())
       scheduleBackgroundResume()
     }
   }
@@ -1613,6 +1670,8 @@ class MainActivity : TauriActivity() {
     pipNotifiedActive = false
     pipExitedAwaitingResume = false
     webViewKeptResumedForPip = false
+    webViewKeptResumedForBrowserFetch = false
+    webViewTimersPaused = false
     if (::pipHelper.isInitialized) {
       pipHelper.release(this)
     }
@@ -1683,9 +1742,13 @@ class MainActivity : TauriActivity() {
       webViewProvider = { currentWebView() },
       allowInteractive = true,
       onInteractiveHidden = {
+        webViewKeptResumedForBrowserFetch = false
         if (!isFinishing && !isDestroyed && !backgroundPlayActive && !inNativePip &&
             !webViewKeptResumedForPip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-          try { currentWebView()?.onPause() } catch (_: Throwable) {}
+          suspendMainWebView(
+            currentWebView(),
+            pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+          )
         }
       },
     )
@@ -1815,6 +1878,7 @@ class MainActivity : TauriActivity() {
     "fafdefdd0deab111d9ca7cb29fe66ca23d8fdf4f4a08852527cd9bc5cb7080f4",
     "17f3504aff3af3889fdb524f7f59d0952b5a4930c1c294bdbf5c0321ce37dced",
     "1fac13f6ff47fb0b0d49edb704af736527aad12f8320a45daa07fc7ee6ca640b",
+    "7df5c0f008a4302b89251a3f07e15f538a57510cf8f591dea782a0520f697e79",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {
@@ -1932,8 +1996,52 @@ if (existsSync(gradlePath)) {
       gradleNext = gradleNext.slice(0, closeIdx) + packagingBlock + gradleNext.slice(closeIdx);
     }
   }
+  if (!gradleNext.includes("// hghubx-wry-webview-client-thread-safety")) {
+    const wryThreadSafetyBlock = `
+// hghubx-wry-webview-client-thread-safety
+// wry 0.57.x generates RustWebViewClient with an unsynchronized mutableMapOf() written from
+// Chromium's multi-threaded IO pool inside shouldInterceptRequest; harden it before Kotlin compile.
+val hghubxJavaSrcDir = layout.projectDirectory.dir("src/main/java").asFile
+val patchWryWebViewClient = tasks.register("patchWryWebViewClient") {
+    mustRunAfter(tasks.matching { it.name.startsWith("rustBuild") })
+    doLast {
+        if (!hghubxJavaSrcDir.exists()) return@doLast
+        hghubxJavaSrcDir.walkTopDown()
+            .filter { it.isFile && it.name == "RustWebViewClient.kt" }
+            .forEach { target ->
+                val original = target.readText(Charsets.UTF_8)
+                var updated = original
+                updated = updated.replace(
+                    "private val interceptedState = mutableMapOf<String, Boolean>()",
+                    "private val interceptedState = java.util.concurrent.ConcurrentHashMap<String, Boolean>()"
+                )
+                updated = updated.replace(
+                    "    private var lastInterceptedUrl: Uri? = null",
+                    "    @Volatile private var lastInterceptedUrl: Uri? = null"
+                )
+                updated = updated.replace(
+                    "    private var pendingUrlRedirect: String? = null",
+                    "    @Volatile private var pendingUrlRedirect: String? = null"
+                )
+                updated = updated.replace(
+                    "            interceptedState[request.url.toString()] = response != null",
+                    "            if (request.isForMainFrame) { interceptedState[request.url.toString()] = response != null }"
+                )
+                if (updated != original) {
+                    target.writeText(updated, Charsets.UTF_8)
+                    println("[hghubx] Patched \${target.name} for thread-safe shouldInterceptRequest")
+                }
+            }
+    }
+}
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach {
+    dependsOn(patchWryWebViewClient)
+}
+`;
+    gradleNext = gradleNext.trimEnd() + "\n" + wryThreadSafetyBlock;
+  }
   if (gradleNext !== gradleRaw) {
     writeFileSync(gradlePath, gradleNext);
   }
-  console.log("[splash] Android 构建体积优化（R8 资源裁剪 / 语言筛选 / .so 压缩 / ProGuard keep）已写入 build.gradle.kts");
+  console.log("[splash] Android 构建体积优化与 Wry RustWebViewClient 并发安全补丁已写入 build.gradle.kts");
 }

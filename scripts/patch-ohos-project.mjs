@@ -1261,7 +1261,9 @@ class BrowserFetchDialogParams {
   readonly controller: webview.WebviewController;
   readonly onUserClose: () => void;
   readonly onAutoHide: () => void;
+  readonly onLoadSettled: () => void;
   visibleInteractive: boolean = false;
+  webHibernated: boolean = false;
   darkTheme: boolean = true;
   controllerAttached: boolean = false;
   pendingUrl: string = '';
@@ -1271,7 +1273,10 @@ class BrowserFetchDialogParams {
   loadError: string = '';
   userCancelled: boolean = false;
   autoHiddenOnNav: boolean = false;
-  onStateChange: ((visible: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null = null;
+  inFlightOps: number = 0;
+  loadingMainFrame: boolean = false;
+  idleTimer: number | undefined = undefined;
+  onStateChange: ((visible: boolean, hibernated: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null = null;
 
   constructor(
     barTitle: string,
@@ -1281,6 +1286,7 @@ class BrowserFetchDialogParams {
     controller: webview.WebviewController,
     onUserClose: () => void,
     onAutoHide: () => void,
+    onLoadSettled: () => void,
   ) {
     this.barTitle = barTitle;
     this.allowedOrigins = allowedOrigins;
@@ -1289,13 +1295,21 @@ class BrowserFetchDialogParams {
     this.controller = controller;
     this.onUserClose = onUserClose;
     this.onAutoHide = onAutoHide;
+    this.onLoadSettled = onLoadSettled;
   }
 
   notifyUiState(): void {
-    const cb: ((visible: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null =
+    const cb: ((visible: boolean, hibernated: boolean, title: string, dark: boolean, topPx: number, bottomPx: number) => void) | null =
       this.onStateChange;
     if (cb !== null) {
-      cb(this.visibleInteractive, this.barTitle, this.darkTheme, this.topInsetPx, this.bottomInsetPx);
+      cb(
+        this.visibleInteractive,
+        this.webHibernated,
+        this.barTitle,
+        this.darkTheme,
+        this.topInsetPx,
+        this.bottomInsetPx,
+      );
     }
   }
 }
@@ -1310,8 +1324,10 @@ struct BrowserFetchDialogView {
     new webview.WebviewController(),
     (): void => {},
     (): void => {},
+    (): void => {},
   );
   @State interactiveShown: boolean = false;
+  @State webHibernated: boolean = false;
   @State barTitle: string = '';
   @State darkTheme: boolean = true;
   @State topInsetPx: number = 0;
@@ -1319,18 +1335,21 @@ struct BrowserFetchDialogView {
 
   aboutToAppear(): void {
     this.interactiveShown = this.params.visibleInteractive;
+    this.webHibernated = this.params.webHibernated;
     this.barTitle = this.params.barTitle;
     this.darkTheme = this.params.darkTheme;
     this.topInsetPx = this.params.topInsetPx;
     this.bottomInsetPx = this.params.bottomInsetPx;
     this.params.onStateChange = (
       visible: boolean,
+      hibernated: boolean,
       title: string,
       dark: boolean,
       topPx: number,
       bottomPx: number,
     ): void => {
       this.interactiveShown = visible;
+      this.webHibernated = hibernated;
       this.barTitle = title;
       this.darkTheme = dark;
       this.topInsetPx = topPx;
@@ -1396,11 +1415,25 @@ struct BrowserFetchDialogView {
               const cookiesJson: string = this.params.pendingCookiesJson;
               this.params.pendingUrl = '';
               this.params.pendingCookiesJson = '';
+              this.params.loadingMainFrame = true;
               applyCookiesJson(targetUrl, cookiesJson);
+              try {
+                this.params.controller.onActive();
+              } catch (_ae) {
+                // Best-effort wake before initial navigation.
+              }
               try {
                 this.params.controller.loadUrl(targetUrl);
               } catch (_e) {
+                this.params.loadingMainFrame = false;
                 this.params.loadError = 'error.sourceBrowserFetchFailed';
+                this.params.onLoadSettled();
+              }
+            } else if (this.params.webHibernated && !this.params.visibleInteractive) {
+              try {
+                this.params.controller.onInactive();
+              } catch (_ie) {
+                // Best-effort hibernate if already idle at attach time.
               }
             }
           })
@@ -1416,6 +1449,9 @@ struct BrowserFetchDialogView {
             this.params.lastStatus = 0;
             this.params.loadError = '';
             const navUrl: string = event && event.url ? event.url : '';
+            if (navUrl !== 'about:blank') {
+              this.params.loadingMainFrame = true;
+            }
             if (this.params.visibleInteractive && navUrl !== 'about:blank') {
               this.params.autoHiddenOnNav = true;
               this.params.visibleInteractive = false;
@@ -1434,7 +1470,9 @@ struct BrowserFetchDialogView {
           .onErrorReceive((event): void => {
             if (event && event.request.isMainFrame()) {
               if (event.error.getErrorCode() !== -3) {
+                this.params.loadingMainFrame = false;
                 this.params.loadError = 'error.sourceBrowserFetchFailed';
+                this.params.onLoadSettled();
               }
             }
           })
@@ -1442,7 +1480,9 @@ struct BrowserFetchDialogView {
             if (event && event.url === 'about:blank') {
               return;
             }
+            this.params.loadingMainFrame = false;
             this.params.loadSeq += 1;
+            this.params.onLoadSettled();
           })
           .onAlert((event): boolean => {
             if (event) {
@@ -1482,8 +1522,9 @@ struct BrowserFetchDialogView {
           : Color.Transparent,
       )
     }
-    .width(this.interactiveShown ? '100%' : 390)
-    .height(this.interactiveShown ? '100%' : 720)
+    .width(this.interactiveShown ? '100%' : (this.webHibernated ? 0 : 390))
+    .height(this.interactiveShown ? '100%' : (this.webHibernated ? 0 : 720))
+    .visibility(this.interactiveShown || !this.webHibernated ? Visibility.Visible : Visibility.None)
     .opacity(this.interactiveShown ? 1.0 : 0.0)
     .hitTestBehavior(this.interactiveShown ? HitTestMode.Default : HitTestMode.None)
     .backgroundColor(
@@ -1525,7 +1566,117 @@ class ActiveBfSession {
   }
 }
 
+const MAX_BF_SESSIONS: number = 4;
+const BF_IDLE_HIBERNATE_MS: number = 5000;
+const BF_NAV_FALLBACK_HIBERNATE_MS: number = 15000;
 const bfSessions: Map<string, ActiveBfSession> = new Map<string, ActiveBfSession>();
+
+function touchBfSession(sourceId: string, session: ActiveBfSession): void {
+  bfSessions.delete(sourceId);
+  bfSessions.set(sourceId, session);
+}
+
+function clearSessionIdleTimer(params: BrowserFetchDialogParams): void {
+  if (params.idleTimer !== undefined) {
+    clearTimeout(params.idleTimer);
+    params.idleTimer = undefined;
+  }
+}
+
+function activateBfSession(session: ActiveBfSession): void {
+  clearSessionIdleTimer(session.params);
+  if (session.params.webHibernated) {
+    session.params.webHibernated = false;
+    session.params.notifyUiState();
+  }
+  if (session.params.controllerAttached) {
+    try {
+      session.params.controller.onActive();
+    } catch (_e) {
+      // Best-effort ArkWeb wake.
+    }
+  }
+}
+
+function hibernateBfSessionIfIdle(session: ActiveBfSession, forceImmediate: boolean): void {
+  if (!session.dialogOpen || session.params.visibleInteractive) {
+    return;
+  }
+  if (!forceImmediate && (session.params.inFlightOps > 0 || session.params.loadingMainFrame)) {
+    return;
+  }
+  clearSessionIdleTimer(session.params);
+  if (!session.params.webHibernated) {
+    session.params.webHibernated = true;
+    session.params.notifyUiState();
+  }
+  if (session.params.controllerAttached) {
+    try {
+      session.params.controller.onInactive();
+    } catch (_e) {
+      // Best-effort ArkWeb suspend.
+    }
+  }
+}
+
+function scheduleBfSessionIdleHibernate(session: ActiveBfSession, delayMs: number): void {
+  clearSessionIdleTimer(session.params);
+  if (!session.dialogOpen || session.params.visibleInteractive) {
+    return;
+  }
+  session.params.idleTimer = setTimeout((): void => {
+    session.params.idleTimer = undefined;
+    hibernateBfSessionIfIdle(session, false);
+  }, delayMs);
+}
+
+function scheduleBfNavFallbackHibernate(session: ActiveBfSession): void {
+  clearSessionIdleTimer(session.params);
+  if (!session.dialogOpen || session.params.visibleInteractive) {
+    return;
+  }
+  session.params.idleTimer = setTimeout((): void => {
+    session.params.idleTimer = undefined;
+    session.params.loadingMainFrame = false;
+    hibernateBfSessionIfIdle(session, false);
+  }, BF_NAV_FALLBACK_HIBERNATE_MS);
+}
+
+async function evictBfOverflowIfNeeded(): Promise<void> {
+  while (bfSessions.size >= MAX_BF_SESSIONS) {
+    let victimKey: string = '';
+    let fallbackKey: string = '';
+    bfSessions.forEach((s: ActiveBfSession, key: string): void => {
+      if (victimKey.length > 0) {
+        return;
+      }
+      if (s.params.visibleInteractive) {
+        return;
+      }
+      if (fallbackKey.length === 0) {
+        fallbackKey = key;
+      }
+      if (s.params.inFlightOps === 0 && !s.params.loadingMainFrame) {
+        victimKey = key;
+      }
+    });
+    const targetKey: string = victimKey.length > 0 ? victimKey : fallbackKey;
+    if (targetKey.length === 0) {
+      break;
+    }
+    const victim: ActiveBfSession | undefined = bfSessions.get(targetKey);
+    bfSessions.delete(targetKey);
+    if (victim !== undefined) {
+      await teardownSession(victim);
+    }
+  }
+}
+
+export function hibernateAllOhosBrowserFetch(): void {
+  bfSessions.forEach((session: ActiveBfSession): void => {
+    hibernateBfSessionIfIdle(session, true);
+  });
+}
 
 function updateDialogOverlay(session: ActiveBfSession, visible: boolean): Promise<void> {
   if (!session.dialogOpen || session.content === null) {
@@ -1554,6 +1705,7 @@ function handleUserClose(sourceId: string): void {
   session.params.visibleInteractive = false;
   session.params.notifyUiState();
   updateDialogOverlay(session, false);
+  hibernateBfSessionIfIdle(session, true);
 }
 
 function handleAutoHide(sourceId: string): void {
@@ -1562,18 +1714,36 @@ function handleAutoHide(sourceId: string): void {
     return;
   }
   updateDialogOverlay(session, false);
+  scheduleBfSessionIdleHibernate(session, BF_IDLE_HIBERNATE_MS);
+}
+
+function handleLoadSettled(sourceId: string): void {
+  const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
+  if (session === undefined) {
+    return;
+  }
+  scheduleBfSessionIdleHibernate(session, BF_IDLE_HIBERNATE_MS);
 }
 
 function teardownSession(session: ActiveBfSession): Promise<void> {
+  clearSessionIdleTimer(session.params);
   const content: ComponentContent<BrowserFetchDialogParams> | null = session.content;
   const wasOpen: boolean = session.dialogOpen;
   session.dialogOpen = false;
   session.content = null;
   session.params.visibleInteractive = false;
+  session.params.webHibernated = true;
+  session.params.inFlightOps = 0;
+  session.params.loadingMainFrame = false;
   session.params.pendingUrl = '';
   session.params.pendingCookiesJson = '';
   session.params.onStateChange = null;
   if (session.params.controllerAttached) {
+    try {
+      session.params.controller.onInactive();
+    } catch (_ie) {
+      // Ignore hibernate error during teardown.
+    }
     try {
       session.params.controller.stop();
     } catch (_e) {
@@ -1645,6 +1815,8 @@ export async function bfNavigate(
   const insets: AvoidInsets = readAvoidInsets(win);
   const existing: ActiveBfSession | undefined = bfSessions.get(sourceId);
   if (existing !== undefined && existing.dialogOpen && existing.content !== null) {
+    touchBfSession(sourceId, existing);
+    activateBfSession(existing);
     const p: BrowserFetchDialogParams = existing.params;
     const beforeSeq: number = p.loadSeq;
     p.allowedOrigins = payload.allowedOrigins;
@@ -1655,6 +1827,7 @@ export async function bfNavigate(
     p.autoHiddenOnNav = false;
     p.lastStatus = 0;
     p.loadError = '';
+    p.loadingMainFrame = true;
     p.notifyUiState();
     if (p.controllerAttached) {
       p.pendingUrl = '';
@@ -1663,12 +1836,14 @@ export async function bfNavigate(
       try {
         p.controller.loadUrl(payload.url);
       } catch (_e) {
+        p.loadingMainFrame = false;
         p.loadError = 'error.sourceBrowserFetchFailed';
       }
     } else {
       p.pendingUrl = payload.url;
       p.pendingCookiesJson = payload.cookiesJson || '';
     }
+    scheduleBfNavFallbackHibernate(existing);
     const errStr: string | null = p.loadError.length > 0 ? p.loadError : null;
     return JSON.stringify(new BfNavResult(safeGetUrl(p), p.lastStatus, beforeSeq, errStr));
   }
@@ -1677,6 +1852,8 @@ export async function bfNavigate(
     bfSessions.delete(sourceId);
     await teardownSession(existing);
   }
+
+  await evictBfOverflowIfNeeded();
 
   const uiContext: UIContext = win.getUIContext();
   const controller: webview.WebviewController = new webview.WebviewController();
@@ -1692,9 +1869,13 @@ export async function bfNavigate(
     (): void => {
       handleAutoHide(sourceId);
     },
+    (): void => {
+      handleLoadSettled(sourceId);
+    },
   );
   params.pendingUrl = payload.url;
   params.pendingCookiesJson = payload.cookiesJson || '';
+  params.loadingMainFrame = true;
 
   const content: ComponentContent<BrowserFetchDialogParams> =
     new ComponentContent<BrowserFetchDialogParams>(
@@ -1715,8 +1896,10 @@ export async function bfNavigate(
         if (!params.visibleInteractive) {
           return;
         }
+        clearSessionIdleTimer(params);
         params.userCancelled = true;
         params.visibleInteractive = false;
+        params.webHibernated = true;
         params.onStateChange = null;
         session.dialogOpen = false;
         const toDispose: ComponentContent<BrowserFetchDialogParams> | null = session.content;
@@ -1745,6 +1928,7 @@ export async function bfNavigate(
     if (bfSessions.get(sourceId) === session) {
       bfSessions.delete(sourceId);
     }
+    clearSessionIdleTimer(params);
     session.dialogOpen = false;
     session.content = null;
     try {
@@ -1755,6 +1939,7 @@ export async function bfNavigate(
     return JSON.stringify(new BfNavResult('', 0, 0, 'error.sourceBrowserFetchFailed'));
   }
 
+  scheduleBfNavFallbackHibernate(session);
   const errStr: string | null = params.loadError.length > 0 ? params.loadError : null;
   return JSON.stringify(new BfNavResult(safeGetUrl(params), params.lastStatus, 0, errStr));
 }
@@ -1764,6 +1949,7 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
   if (session === undefined) {
     return JSON.stringify(new BfEvalResult('', 0, null, 0, false, 'error.sourceBrowserFetchFailed'));
   }
+  touchBfSession(sourceId, session);
   const params: BrowserFetchDialogParams = session.params;
   if (params.userCancelled) {
     const errStr: string | null = params.loadError.length > 0 ? params.loadError : null;
@@ -1778,12 +1964,17 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
     );
   }
 
+  activateBfSession(session);
+  params.inFlightOps += 1;
   let evalValue: string | null = null;
   try {
     const rawRes: string = await params.controller.runJavaScript(script);
     evalValue = unwrapJsResult(rawRes);
   } catch (_e) {
     evalValue = null;
+  } finally {
+    params.inFlightOps = Math.max(0, params.inFlightOps - 1);
+    scheduleBfSessionIdleHibernate(session, BF_IDLE_HIBERNATE_MS);
   }
   const nativeUrl: string = safeGetUrl(params);
   const errStr: string | null = params.loadError.length > 0 ? params.loadError : null;
@@ -1813,12 +2004,14 @@ export async function bfSetVisible(
   }
 
   if (visible) {
+    touchBfSession(sourceId, session);
     bfSessions.forEach((other: ActiveBfSession, key: string): void => {
       if (key !== sourceId && other.params.visibleInteractive) {
         other.params.userCancelled = true;
         other.params.visibleInteractive = false;
         other.params.notifyUiState();
         updateDialogOverlay(other, false);
+        hibernateBfSessionIfIdle(other, true);
       }
     });
     const insets: AvoidInsets = readAvoidInsets(win);
@@ -1830,11 +2023,13 @@ export async function bfSetVisible(
     if (title.length > 0) {
       session.params.barTitle = title;
     }
+    activateBfSession(session);
     session.params.visibleInteractive = true;
     session.params.notifyUiState();
   } else {
     session.params.visibleInteractive = false;
     session.params.notifyUiState();
+    scheduleBfSessionIdleHibernate(session, BF_IDLE_HIBERNATE_MS);
   }
 
   await updateDialogOverlay(session, visible);
@@ -2049,22 +2244,6 @@ export class WindowBridgePlugin extends AsyncPluginBase {
         flushPendingDeepLink(this.boundDeepLinkContext);
       }
     }
-  }
-
-  onClosing(_context: BridgePluginHookContext): void {
-    this.clearRestoreTimer();
-    if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
-      activeDeepLinkContext = null;
-    }
-    this.boundDeepLinkContext = null;
-  }
-
-  onDispose(_context: BridgePluginHookContext): void {
-    this.clearRestoreTimer();
-    if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
-      activeDeepLinkContext = null;
-    }
-    this.boundDeepLinkContext = null;
   }
 
   private clearRestoreTimer(): void {
@@ -2369,6 +2548,38 @@ export class WindowBridgePlugin extends AsyncPluginBase {
 
     throw new Error(\`Unsupported hghubx.window action '\${action}'\`);
   }
+
+  onClosing(_context: BridgePluginHookContext): void {
+    this.orientationToken += 1;
+    this.immersiveToken += 1;
+    this.themeToken += 1;
+    this.clearRestoreTimer();
+    if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
+      activeDeepLinkContext = null;
+    }
+    this.boundDeepLinkContext = null;
+  }
+
+  async onDispose(_context: BridgePluginHookContext): Promise<void> {
+    this.orientationToken += 1;
+    this.immersiveToken += 1;
+    this.themeToken += 1;
+    this.clearRestoreTimer();
+    if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
+      activeDeepLinkContext = null;
+    }
+    this.boundDeepLinkContext = null;
+    try {
+      await closeSourceBrowserModal();
+    } catch (_err) {
+      // Ignore modal teardown errors during plugin disposal.
+    }
+    try {
+      await clearOhosBrowserFetch('');
+    } catch (_err) {
+      // Ignore browser fetch teardown errors during plugin disposal.
+    }
+  }
 }
 `;
 
@@ -2503,9 +2714,11 @@ import Want from '@ohos.app.ability.Want';
 import common from '@ohos.app.ability.common';
 import { ApplicationStateChangeCallback, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
+import { webview } from '@kit.ArkWeb';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
+import { hibernateAllOhosBrowserFetch } from './BrowserFetchSheet';
 
 const MEDIA_SYNC_REQUEST_TYPE = 'hghubx.media.SyncRequest';
 const MEDIA_CLEAR_REQUEST_TYPE = 'hghubx.media.ClearRequest';
@@ -2583,6 +2796,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
   private sessionDeactivateTimer: number | undefined = undefined;
   private pauseDeactivateGen: number = 0;
   private inBackground: boolean = false;
+  private timersPaused: boolean = false;
   private appStateCallback: ApplicationStateChangeCallback | null = null;
   private registeredAppContext: common.ApplicationContext | null = null;
   private lastAbilityContext: common.UIAbilityContext | null = null;
@@ -2599,6 +2813,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
   private queue: Promise<void> = Promise.resolve();
 
   private readonly handlePlay: () => void = (): void => {
+    this.resumeWebTimersIfNeeded();
     this.emitAction('play');
   };
 
@@ -2675,6 +2890,33 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     }
   }
 
+  private pauseWebTimersIfNeeded(): void {
+    if (this.timersPaused || this.disposed) {
+      return;
+    }
+    if (this.lastBackgroundPlay && this.lastPlaying) {
+      return;
+    }
+    try {
+      webview.WebviewController.pauseAllTimers();
+      this.timersPaused = true;
+    } catch (_err) {
+      // Best-effort pause on runtimes where WebviewController timer control is unavailable.
+    }
+  }
+
+  private resumeWebTimersIfNeeded(): void {
+    if (!this.timersPaused) {
+      return;
+    }
+    this.timersPaused = false;
+    try {
+      webview.WebviewController.resumeAllTimers();
+    } catch (_err) {
+      // Ignore timer resume errors during teardown or restricted runtimes.
+    }
+  }
+
   private shouldHoldBackgroundTask(): boolean {
     return (
       !this.disposed &&
@@ -2694,6 +2936,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
       const cb: ApplicationStateChangeCallback = {
         onApplicationForeground: (): void => {
           this.inBackground = false;
+          this.resumeWebTimersIfNeeded();
           this.clearBgStopTimer();
           const ctx: common.UIAbilityContext | null = this.lastAbilityContext;
           if (!this.disposed && (this.bgRunning || this.bgStarting) && ctx !== null) {
@@ -2706,13 +2949,17 @@ export class MediaBridgePlugin extends AsyncPluginBase {
         },
         onApplicationBackground: (): void => {
           this.inBackground = true;
+          hibernateAllOhosBrowserFetch();
           const ctx: common.UIAbilityContext | null = this.lastAbilityContext;
           if (!this.disposed && this.lastBackgroundPlay && this.lastPlaying && ctx !== null) {
+            this.resumeWebTimersIfNeeded();
             void this.enqueue(async (): Promise<void> => {
               if (!this.disposed && this.inBackground && this.lastBackgroundPlay && this.lastPlaying) {
                 await this.startBackgroundTask(ctx);
               }
             });
+          } else if (!this.disposed) {
+            this.pauseWebTimersIfNeeded();
           }
         },
       };
@@ -2943,6 +3190,9 @@ export class MediaBridgePlugin extends AsyncPluginBase {
           return;
         }
         await this.stopBackgroundTask(abilityContext);
+        if (this.inBackground && !this.disposed) {
+          this.pauseWebTimersIfNeeded();
+        }
       });
     }, BG_PAUSE_GRACE_MS);
   }
@@ -3030,6 +3280,9 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.cachedPixelMap = null;
     this.cachedArtworkKey = '';
     await this.releasePixelMap(pm);
+    if (this.inBackground && !this.disposed) {
+      this.pauseWebTimersIfNeeded();
+    }
   }
 
   private async applySync(
@@ -3043,6 +3296,9 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     this.ensureAppStateListener(abilityContext);
     const playing: boolean = req.playing === true;
     const backgroundPlay: boolean = req.backgroundPlay === true;
+    if (!this.inBackground || (backgroundPlay && playing)) {
+      this.resumeWebTimersIfNeeded();
+    }
     // Do not eagerly create or activate AVSession before playback actually starts.
     if (this.session === null && !playing) {
       this.lastBackgroundPlay = backgroundPlay;
@@ -3051,6 +3307,9 @@ export class MediaBridgePlugin extends AsyncPluginBase {
         this.scheduleBackgroundStop(abilityContext);
       } else {
         await this.stopBackgroundTask(abilityContext);
+        if (this.inBackground && !this.disposed) {
+          this.pauseWebTimersIfNeeded();
+        }
       }
       return true;
     }
@@ -3190,11 +3449,15 @@ export class MediaBridgePlugin extends AsyncPluginBase {
     const needsBackgroundTask: boolean =
       backgroundPlay && playing && (this.inBackground || this.appStateCallback === null);
     if (needsBackgroundTask) {
+      this.resumeWebTimersIfNeeded();
       await this.startBackgroundTask(abilityContext);
     } else if (backgroundPlay && !playing && (this.inBackground || this.appStateCallback === null)) {
       this.scheduleBackgroundStop(abilityContext);
     } else {
       await this.stopBackgroundTask(abilityContext);
+      if (this.inBackground && !this.disposed && !(backgroundPlay && playing)) {
+        this.pauseWebTimersIfNeeded();
+      }
     }
 
     return true;
@@ -3203,6 +3466,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
   onClosing(_context: BridgePluginHookContext): void {
     this.disposed = true;
     this.opToken += 1;
+    this.resumeWebTimersIfNeeded();
     this.clearBgStopTimer();
     this.clearSessionDeactivateTimer();
     this.unregisterAppStateListener();
@@ -3213,6 +3477,7 @@ export class MediaBridgePlugin extends AsyncPluginBase {
   async onDispose(context: BridgePluginHookContext): Promise<void> {
     this.disposed = true;
     this.opToken += 1;
+    this.resumeWebTimersIfNeeded();
     this.clearBgStopTimer();
     this.clearSessionDeactivateTimer();
     this.unregisterAppStateListener();

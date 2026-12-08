@@ -8,13 +8,14 @@ use crate::network_policy;
 use once_cell::sync::Lazy;
 use serde_json::json;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SYSTEM_DNS_RACE_DELAY: Duration = Duration::from_millis(900);
 static DOH_CLIENT: Lazy<Mutex<Option<(u64, u64, reqwest::Client)>>> = Lazy::new(|| Mutex::new(None));
 static LAST_SYSTEM_PROXY_FP: AtomicU64 = AtomicU64::new(0);
+static TRANSPORT_FP_SEEDED: AtomicBool = AtomicBool::new(false);
 
 pub const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -125,6 +126,32 @@ impl ProxyRoute {
             "direct".into()
         }
     }
+
+    pub(crate) async fn client_for_target(
+        self, target: url::Url, strict: bool, config: &crate::proxy::Config, public_dns: bool,
+    ) -> Result<(url::Url, Arc<reqwest::Client>), String> {
+        let host = target.host_str().ok_or("error.targetMissingHost")?;
+        let port = target.port_or_known_default().ok_or("error.targetInvalidPort")?;
+        let proxy = self.active;
+        let pool_key = crate::net_pool::PoolKey {
+            strict, public_dns, proxy_active: proxy,
+            route_fingerprint: self.fingerprint(), generation: self.generation,
+        };
+        let pooled = crate::net_pool::get_or_create_pool(pool_key.clone(), self.explicit.clone()).await?;
+        seed_transport_fingerprint_if_unset(config).await;
+        if proxy {
+            if let Some(ref ph) = self.proxy_host { pooled.resolver.allow_proxy_host(ph); }
+            if !self.local_dns_socks { return Ok((target, Arc::clone(&pooled.client))); }
+        }
+        if (public_dns && !proxy) || strict {
+            let (host_owned, target_for_dns, use_doh) = (host.to_string(), target.clone(), public_dns && !proxy);
+            crate::net_pool::ensure_host_pinned(&pool_key, &pooled, host, || async move {
+                if use_doh { resolve_doh_checked(&host_owned, port, strict, &self).await }
+                else { resolve_strict_fast(&target_for_dns, &host_owned, port, &self).await }
+            }).await?;
+        }
+        Ok((target, Arc::clone(&pooled.client)))
+    }
 }
 
 
@@ -189,7 +216,11 @@ fn transport_fingerprint(strict: bool, config: &crate::proxy::Config, system_pro
 }
 
 async fn seed_transport_fingerprint_if_unset(config: &crate::proxy::Config) {
+    if TRANSPORT_FP_SEEDED.load(Ordering::Acquire) {
+        return;
+    }
     if LAST_TRANSPORT_FINGERPRINT.lock().ok().is_none_or(|g| g.is_some()) {
+        TRANSPORT_FP_SEEDED.store(true, Ordering::Release);
         return;
     }
     let sys_fp = if config.mode == crate::proxy::Mode::System {
@@ -204,6 +235,7 @@ async fn seed_transport_fingerprint_if_unset(config: &crate::proxy::Config) {
         if last.is_none() {
             *last = Some(fp);
         }
+        TRANSPORT_FP_SEEDED.store(true, Ordering::Release);
     }
 }
 
@@ -235,6 +267,7 @@ fn refresh_media_scope_with(config: &crate::proxy::Config, system_proxy: u64) {
     let strict = network_policy::strict_security();
     if let Ok(mut last) = LAST_TRANSPORT_FINGERPRINT.lock() {
         *last = Some(transport_fingerprint(strict, config, system_proxy));
+        TRANSPORT_FP_SEEDED.store(true, Ordering::Release);
     }
     if let Ok(mut previous) = MEDIA_CONFIG_FINGERPRINT.lock() {
         let fingerprint = media_config_fingerprint(&base(), strict, config, system_proxy);
@@ -350,45 +383,12 @@ async fn resolve_strict_fast(
 pub(crate) async fn client_for_dns(raw: &str, public_dns: bool) -> Result<(url::Url, Arc<reqwest::Client>), String> {
     let strict = network_policy::strict_security();
     let target = network_policy::parse_target_with_mode(raw, strict)?;
-    let host = target.host_str().ok_or("error.targetMissingHost")?;
-    let port = target.port_or_known_default().ok_or("error.targetInvalidPort")?;
     let config = crate::proxy::snapshot();
     if config.mode == crate::proxy::Mode::System {
         crate::net_pool::ensure_proxy_caches_warm().await;
     }
     let route = ProxyRoute::for_config(&config, &target);
-    let proxy = route.active;
-    let pool_key = crate::net_pool::PoolKey {
-        strict,
-        public_dns,
-        proxy_active: proxy,
-        route_fingerprint: route.fingerprint(),
-        generation: route.generation,
-    };
-    let pooled = crate::net_pool::get_or_create_pool(pool_key.clone(), route.explicit.clone()).await?;
-    seed_transport_fingerprint_if_unset(&config).await;
-    if proxy {
-        if let Some(ref ph) = route.proxy_host {
-            pooled.resolver.allow_proxy_host(ph);
-        }
-        if !route.local_dns_socks {
-            return Ok((target, Arc::clone(&pooled.client)));
-        }
-    }
-    if (public_dns && !proxy) || strict {
-        let host_owned = host.to_string();
-        let target_for_dns = target.clone();
-        let use_doh = public_dns && !proxy;
-        crate::net_pool::ensure_host_pinned(&pool_key, &pooled, host, || async move {
-            if use_doh {
-                resolve_doh_checked(&host_owned, port, strict, &route).await
-            } else {
-                resolve_strict_fast(&target_for_dns, &host_owned, port, &route).await
-            }
-        })
-        .await?;
-    }
-    Ok((target, Arc::clone(&pooled.client)))
+    route.client_for_target(target, strict, &config, public_dns).await
 }
 
 fn clear_clients_and_routes() {

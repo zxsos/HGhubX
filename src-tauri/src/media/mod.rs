@@ -80,7 +80,7 @@ pub async fn handle(path: &str, query: &str, origin: &str, range: Option<&str>) 
 }
 
 pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Option<&str>) -> Response<MediaBody> {
-    let (mut raw_u, mut preheat) = (None, false);
+    let (mut raw_u, mut preheat, mut skip_init, mut stop_prefetch) = (None, false, false, false);
     for kv in query.split('&') {
         if raw_u.is_none() {
             if let Some(u) = kv.strip_prefix("u=") {
@@ -88,8 +88,11 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
                 continue;
             }
         }
-        if kv == "preheat=1" {
-            preheat = true;
+        match kv {
+            "preheat=1" => preheat = true,
+            "skip_init=1" => skip_init = true,
+            "stop_prefetch=1" => stop_prefetch = true,
+            _ => {}
         }
     }
     let target = raw_u.map(dec).unwrap_or_default();
@@ -110,9 +113,14 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
                 Err(e) => respond_error(proxy_err_status(&e), e),
             }
         },
-        "/hls" => match load_playlist(&target, origin, preheat).await {
-            Ok(text) => respond_body(200, "application/vnd.apple.mpegurl", MediaBody::SharedStr(text), "no-store"),
-            Err(e) => respond_error(proxy_err_status(&e), e),
+        "/hls" => if stop_prefetch {
+            crate::media_prefetch::pause_playlist(&target);
+            respond_body(204, "text/plain", MediaBody::Static(b""), "no-store")
+        } else {
+            match load_playlist(&target, origin, preheat, skip_init).await {
+                Ok(text) => respond_body(200, "application/vnd.apple.mpegurl", MediaBody::SharedStr(text), "no-store"),
+                Err(e) => respond_error(proxy_err_status(&e), e),
+            }
         },
         "/seg" => serve_segment(&target, range, origin, preheat).await,
         _ => respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store"),

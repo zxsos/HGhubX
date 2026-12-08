@@ -107,8 +107,8 @@ html.theme-light:not(.theme-dynamic) .scroll-edge-btn.ios-button {
   }
 }
 
-/* Android / HarmonyOS WebView and Linux WebKitGTK: disable backdrop blur to avoid GPU readback stalls (#240) */
-:is(.plat-android, .plat-harmony, .plat-linux) .scroll-edge-btn.ios-button {
+/* Android / HarmonyOS WebView, iOS WKWebView, and Linux WebKitGTK: disable backdrop blur on floating scroll buttons over lists (#240) */
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .scroll-edge-btn.ios-button {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--ios-glass-solid, var(--p-s2));

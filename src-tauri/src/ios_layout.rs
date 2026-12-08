@@ -216,6 +216,23 @@ pub(crate) fn apply(webview: &tauri::Webview, nudge_frame: bool) {
         let parent = view.superview();
         let window = view.window();
 
+        // After initial HTML has painted (`nudge_frame == true` on PageLoadEvent::Finished),
+        // restore WKWebView + scrollView opacity (wry forces `opaque = NO` to prevent a
+        // pre-paint white flash) so CoreAnimation skips per-frame full-screen alpha blending
+        // and unlocks direct hardware video overlay scanout.
+        if nudge_frame {
+            let bg: Option<Retained<objc2::runtime::AnyObject>> = msg_send![view, backgroundColor];
+            if let Some(bg) = bg {
+                let _: () = msg_send![&*scroll, setBackgroundColor: &*bg];
+            }
+            if !view.isOpaque() {
+                view.setOpaque(true);
+            }
+            if !scroll.isOpaque() {
+                scroll.setOpaque(true);
+            }
+        }
+
         let mut layout_changed = false;
 
         // 1. Disable UIKit automatic safe-area contentInset adjustment on WKWebView's scrollView.

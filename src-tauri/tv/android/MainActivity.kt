@@ -28,6 +28,7 @@ class MainActivity : TauriActivity() {
   private var deepLinkDeliveredGen = 0L
   private var deepLinkDeliveredWebView: WebView? = null
   private var mainWebView: WebView? = null
+  private var webViewTimersPaused = false
   private lateinit var browserFetchClient: BrowserFetchClient
 
   private fun captureDeepLink(intent: Intent?) {
@@ -256,6 +257,8 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     mainWebView = webView
+    webViewTimersPaused = false
+    try { webView.resumeTimers() } catch (_: Throwable) {}
     webView.addJavascriptInterface(TvApkInstaller(), "HGhubXTvInstaller")
     webView.addJavascriptInterface(TvCacheBridge(webView), "__HG_CACHE__")
     webView.addJavascriptInterface(TvAppBridge(), "__HG_ANDROID__")
@@ -268,8 +271,20 @@ class MainActivity : TauriActivity() {
     captureDeepLink(intent)
   }
 
+  override fun onStart() {
+    super.onStart()
+    if (webViewTimersPaused) {
+      webViewTimersPaused = false
+      try { mainWebView?.resumeTimers() } catch (_: Throwable) {}
+    }
+  }
+
   override fun onResume() {
     super.onResume()
+    if (webViewTimersPaused) {
+      webViewTimersPaused = false
+      try { mainWebView?.resumeTimers() } catch (_: Throwable) {}
+    }
     if (pendingUpdateInstall) {
       pendingUpdateInstall = false
       if (canRequestInstall()) {
@@ -283,12 +298,29 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onStop() {
+    if (::browserFetchClient.isInitialized) {
+      browserFetchClient.pauseIdleSessions()
+    }
+    if (!isFinishing && !isDestroyed) {
+      mainWebView?.let { wv ->
+        try { wv.onPause() } catch (_: Throwable) {}
+        if (!webViewTimersPaused) {
+          webViewTimersPaused = true
+          try { wv.pauseTimers() } catch (_: Throwable) {}
+        }
+      }
+    }
+    super.onStop()
+  }
+
   override fun onDestroy() {
     synchronized(deepLinkLock) {
       ++deepLinkGen
       pendingDeepLink = null
       deepLinkDeliveredWebView = null
     }
+    webViewTimersPaused = false
     if (::browserFetchClient.isInitialized) {
       browserFetchClient.destroy()
     }
