@@ -106,6 +106,7 @@ function setUpdateFileProvider(xml) {
 let manifest = readFileSync(manifestPath, "utf8");
 manifest = setPermission(manifest, "android.permission.REQUEST_INSTALL_PACKAGES");
 manifest = setPermission(manifest, "android.permission.CHANGE_WIFI_MULTICAST_STATE");
+manifest = setPermission(manifest, "android.permission.ACCESS_NETWORK_STATE");
 manifest = setFeature(manifest, "android.software.leanback");
 manifest = setFeature(manifest, "android.hardware.touchscreen");
 const applications = matches(manifest, /<application\b[^>]*>/g);
@@ -152,6 +153,17 @@ if (!/^package com\.hghubx\.app\r?\n/.test(sourceBrowserFetchRaw)) {
 const tvSourceBrowserFetch = sourceBrowserFetchRaw.replace(/^package com\.hghubx\.app\b/, "package com.hghubx.tv");
 const tvSourceBrowserFetchPath = join(dirname(activityPath), "SourceBrowserFetchBridge.kt");
 
+const lanNetworkSrcPath = join(root, "src-tauri", "android", "LanNetworkBridge.kt");
+if (!existsSync(lanNetworkSrcPath)) {
+  fail("缺少 src-tauri/android/LanNetworkBridge.kt");
+}
+const lanNetworkRaw = readFileSync(lanNetworkSrcPath, "utf8");
+if (!/^package com\.hghubx\.app\r?\n/.test(lanNetworkRaw)) {
+  fail("LanNetworkBridge.kt 包声明与预期不一致");
+}
+const tvLanNetwork = lanNetworkRaw.replace(/^package com\.hghubx\.app\b/, "package com.hghubx.tv");
+const tvLanNetworkPath = join(dirname(activityPath), "LanNetworkBridge.kt");
+
 const generatedActivity = readFileSync(activityPath, "utf8");
 const tvActivity = readFileSync(join(source, "MainActivity.kt"), "utf8");
 // Only replace the known Tauri 2.10 template or our own previous patch. Fail
@@ -171,6 +183,7 @@ const previousTvActivityHashes = new Set([
   "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f",
   "f7098b66e46eb972a01fb90e98a47a7baddfa8cc97a6a7b3eed7e7dddce046d9",
   "1dc03829c77419a30b34021c10423a1081269205864beaa6efcffaed315f440b",
+  "ca32a8e11aa13bd03d87f4777c2b6b65c011f53a0adc07509555107e365a6415",
 ]);
 if (![templateActivity, tvActivity].some((expected) => normalize(expected) === normalizedGenerated) &&
     !previousTvActivityHashes.has(createHash("sha256").update(normalizedGenerated).digest("hex"))) {
@@ -182,5 +195,6 @@ if (![templateActivity, tvActivity].some((expected) => normalize(expected) === n
 cpSync(join(source, "res"), join(main, "res"), { recursive: true, force: true });
 writeFileSync(manifestPath, manifest);
 writeFileSync(tvSourceBrowserFetchPath, tvSourceBrowserFetch);
+writeFileSync(tvLanNetworkPath, tvLanNetwork);
 writeFileSync(activityPath, tvActivity);
 console.log("[tv] HGhubX TV：独立包、Leanback 入口、应用内更新安装器、横屏 banner、后台取页服务与原生安全视口已写入");

@@ -1358,8 +1358,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
             setOutroCountdown(OUTRO_COUNTDOWN_SECS);
             return;
           }
-          // iOS 有时不触发 ended：靠近片尾自己补一次，保证自动连播（暂停态拖动不触发切集；排除滞后于 currentTime 的伪时长）
-          if (!v.paused && activity.isActive() && d && Number.isFinite(d) && v.currentTime > d - 0.3 && v.currentTime <= d + 0.5 && !nearEndFiredRef.current) {
+          // iOS 有时不触发 ended：靠近片尾自己补一次，保证自动连播（暂停态拖动不触发切集；排除滞后或亚秒级伪时长防首帧连跳）
+          if (!v.paused && activity.isActive() && Number.isFinite(d) && d > 1 && v.currentTime > d - 0.3 && v.currentTime <= d + 0.5 && !nearEndFiredRef.current) {
             nearEndFiredRef.current = true;
             onEnded?.();
           }

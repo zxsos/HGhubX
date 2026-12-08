@@ -197,7 +197,24 @@ export type CacheClearReport = {
 
 type WindowWithCacheBridge = Window & {
   __HG_CACHE__?: { clearWebCache?: () => number };
+  __HG_ANDROID__?: { getLanInterfacesJson?: () => string };
 };
+
+async function syncAndroidLanInterfaces(): Promise<void> {
+  if (typeof window === "undefined") return;
+  const bridge = (window as WindowWithCacheBridge).__HG_ANDROID__;
+  if (!bridge || typeof bridge.getLanInterfacesJson !== "function") return;
+  try {
+    // Call directly on the bridge receiver (never detached) for Chromium Gin JavaBridge.
+    const raw = bridge.getLanInterfacesJson();
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    await call<void>("lan_set_platform_interfaces", { interfaces: parsed }).catch(() => {});
+  } catch {
+    /* Fall back cleanly to Rust native enumeration */
+  }
+}
 
 const accountIdentityArgs = (identity?: AccountIdentity) => {
   if (!identity) return {};
@@ -410,14 +427,23 @@ export const api = {
     call<SourceBrowserLaunch>("source_open_browser", { sourceId, labels }),
   sourceBrowserFetchComplete: (requestId: string, token: string, result: BrowserFetchBridgeResult) =>
     call<void>("source_browser_fetch_complete", { requestId, token, result }),
-  sourceLanPushStart: () => call<LanPushSession>("source_lan_push_start"),
+  sourceLanPushStart: async () => {
+    await syncAndroidLanInterfaces();
+    return call<LanPushSession>("source_lan_push_start");
+  },
   sourceLanPushStop: () => call<void>("source_lan_push_stop"),
   sourceLanPushStatus: () => call<LanPushStatus>("source_lan_push_status"),
   sourceLanPushToTv: (targetUrl: string, includeSource: boolean, sync?: TvSyncData | null) =>
     call<LanPushClientResult>("source_lan_push_to_tv", { targetUrl, includeSource, sync: sync ?? null }),
-  tvPeerStart: (deviceName?: string) => call<LanPushSession>("tv_peer_start", { deviceName: deviceName ?? null }),
+  tvPeerStart: async (deviceName?: string) => {
+    await syncAndroidLanInterfaces();
+    return call<LanPushSession>("tv_peer_start", { deviceName: deviceName ?? null });
+  },
   tvPeerUpdateSnapshot: (snapshot: TvSyncData) => call<void>("tv_peer_update_snapshot", { snapshot }),
-  tvPeerDiscover: () => call<DiscoveredTv[]>("tv_peer_discover"),
+  tvPeerDiscover: async () => {
+    await syncAndroidLanInterfaces();
+    return call<DiscoveredTv[]>("tv_peer_discover");
+  },
   tvPeerList: () => call<PairedPeerSummary[]>("tv_peer_list"),
   tvPeerRemove: (pairId: string) => call<PairedPeerSummary[]>("tv_peer_remove", { pairId }),
   tvPeerPairQr: (targetUrl: string, phoneName: string, includeSource: boolean, sync?: TvSyncData | null) =>
@@ -428,22 +454,24 @@ export const api = {
     call<TvBidirectionalSyncResult>("tv_peer_sync", { pairId, ipOverride: ipOverride ?? null, portOverride: portOverride ?? null, includeSource, sync: sync ?? null }),
 
   /* 局域网互联 v2（跨端对称发现、加密握手、多源传输、分源片库同步与跨屏接力） */
-  lanSessionStart: (opts: {
+  lanSessionStart: async (opts: {
     deviceName?: string | null;
     deviceKind: LanDeviceKind;
     edition: LanEdition;
     appVersion?: string;
     discoverable: boolean;
     allowBackground?: boolean | null;
-  }) =>
-    call<LanSessionInfo>("lan_session_start", {
+  }) => {
+    await syncAndroidLanInterfaces();
+    return call<LanSessionInfo>("lan_session_start", {
       deviceName: opts.deviceName ?? null,
       deviceKind: opts.deviceKind,
       edition: opts.edition,
       appVersion: opts.appVersion ?? APP_VERSION,
       discoverable: opts.discoverable,
       allowBackground: opts.allowBackground ?? null,
-    }),
+    });
+  },
   lanSessionStop: (opts?: { keepBackground?: boolean | null } | boolean) =>
     call<void>("lan_session_stop", {
       keepBackground: typeof opts === "boolean" ? opts : opts?.keepBackground ?? null,
@@ -454,7 +482,10 @@ export const api = {
       allowBackground: opts.allowBackground ?? null,
     }),
   lanGetConfig: () => call<LanDeviceConfig>("lan_get_config"),
-  lanDiscoverRefresh: () => call<LanDiscoveredPeer[]>("lan_discover_refresh"),
+  lanDiscoverRefresh: async () => {
+    await syncAndroidLanInterfaces();
+    return call<LanDiscoveredPeer[]>("lan_discover_refresh");
+  },
   lanConnect: (opts: {
     ip: string;
     port: number;
