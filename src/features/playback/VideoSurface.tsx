@@ -1,8 +1,8 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useImperativeHandle, useRef, forwardRef, useState, type MutableRefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, forwardRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import type Hls from "hls.js";
 import type { ErrorData, Events as HlsEvents, FragBufferedData, ManifestParsedData, MediaAttachingData } from "hls.js";
-import { isIos, isLinuxWebKit, isMobile, isPictureEnhanceSupported, platform } from "../../shared/api/api";
+import { isIos, isLinuxWebKit, isMobile, isPictureEnhanceSupported, LOCAL, platform } from "../../shared/api/api";
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { connectNativeMedia, playbackSource, releaseMediaElement } from "./mediaTransport";
 import { getBufferedAheadSeconds, registerActivePlaybackVideo } from "./nextEpisodePreheat";
@@ -29,6 +29,8 @@ import type {
 import { disposeBalanceVolume, setBalanceVolume } from "./balanceVolume";
 import { tr } from "../../shared/i18n";
 
+declare const __HGHUBX_HLS_WORKER_PATH__: string | undefined;
+
 const OUTRO_COUNTDOWN_SECS = 5;
 const VOLUME_EPSILON = 0.001;
 const IOS_AUDIO_TRANSITION_GUARD_MS = 800;
@@ -36,6 +38,10 @@ const PAUSE_STOP_LOAD_GRACE_MS = 6000;
 const PAUSE_STOP_LOAD_MAX_MS = 12000;
 const PAUSE_RESUME_BUFFER_SECS = 6;
 const GAP_CONTROLLER_TICK_MS = 100;
+const GAP_CONTROLLER_STEADY_TICK_MS = 500;
+const GAP_STEADY_BUFFER_SECS = 4;
+const STREAM_CONTROLLER_TICK_MS = 100;
+const STREAM_CONTROLLER_EOS_MULTI_TICK_MS = 750;
 const PROXY_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,47}$/;
 
 function extractHlsProxyError(data: ErrorData): string {
@@ -61,12 +67,46 @@ function extractHlsProxyError(data: ErrorData): string {
   return "";
 }
 
-interface HlsGapControllerLike {
-  media?: HTMLMediaElement | null;
+interface HlsTaskLoopLike {
   hasInterval?: () => boolean;
   setInterval?: (millis: number) => boolean;
   clearInterval?: () => boolean;
   clearNextTick?: () => boolean;
+}
+
+interface HlsGapControllerLike extends HlsTaskLoopLike {
+  media?: HTMLMediaElement | null;
+}
+
+interface HlsStreamControllerLike extends HlsTaskLoopLike {
+  state?: string;
+  getLevelDetails?: () => { live?: boolean } | null | undefined;
+}
+
+const gapIntervalMsMap = new WeakMap<object, number>();
+const streamIntervalMsMap = new WeakMap<object, number>();
+
+function setHlsTaskLoopInterval(
+  ctrl: HlsTaskLoopLike,
+  targetMs: number,
+  tracked: WeakMap<object, number>,
+  defaultRunningMs: number,
+): void {
+  const running = ctrl.hasInterval ? ctrl.hasInterval() : false;
+  if (targetMs <= 0) {
+    if (!ctrl.hasInterval || running) {
+      ctrl.clearInterval!();
+    }
+    ctrl.clearNextTick?.();
+    tracked.set(ctrl, 0);
+    return;
+  }
+  const current = running ? (tracked.get(ctrl) ?? defaultRunningMs) : 0;
+  if (!running || current !== targetMs) {
+    if (running) ctrl.clearInterval!();
+    ctrl.setInterval!(targetMs);
+    tracked.set(ctrl, targetMs);
+  }
 }
 
 function getHlsGapController(hls: Hls | null): HlsGapControllerLike | null {
@@ -76,6 +116,29 @@ function getHlsGapController(hls: Hls | null): HlsGapControllerLike | null {
   const gap = candidate as HlsGapControllerLike;
   if (typeof gap.setInterval !== "function" || typeof gap.clearInterval !== "function") return null;
   return gap;
+}
+
+function getHlsStreamController(hls: Hls | null): HlsStreamControllerLike | null {
+  if (!hls || typeof hls !== "object") return null;
+  const candidate = (hls as unknown as { streamController?: unknown }).streamController;
+  if (!candidate || typeof candidate !== "object") return null;
+  const sc = candidate as HlsStreamControllerLike;
+  if (typeof sc.setInterval !== "function" || typeof sc.clearInterval !== "function") return null;
+  return sc;
+}
+
+function notifyRustPrefetchPause(hlsUrl: string): void {
+  if (
+    !hlsUrl
+    || typeof window === "undefined"
+    || !("__TAURI_INTERNALS__" in window)
+    || typeof fetch !== "function"
+    || !hlsUrl.startsWith(`${LOCAL}/hls?`)
+  ) {
+    return;
+  }
+  const pauseUrl = `${hlsUrl}${hlsUrl.includes("?") ? "&" : "?"}stop_prefetch=1`;
+  void fetch(pauseUrl, { cache: "no-store" }).catch(() => {});
 }
 const IS_LOW_MEM_TV = import.meta.env.VITE_APP_EDITION === "tv"
   && (((typeof navigator !== "undefined" ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory : undefined) ?? 4) <= 2);
@@ -96,6 +159,15 @@ type MseGlobal = typeof globalThis & {
 let cachedHlsCtor: HlsCtor | null = null;
 let cachedCapLevelController: CapLevelControllerCtor | undefined;
 let pendingHlsLoad: Promise<HlsCtor> | null = null;
+let hlsWorkerDisabled = false;
+
+function resolveHlsWorkerPath(): string | undefined {
+  if (platform === "ios" || hlsWorkerDisabled) return undefined;
+  const asset = typeof __HGHUBX_HLS_WORKER_PATH__ === "string" ? __HGHUBX_HLS_WORKER_PATH__ : "";
+  if (!asset) return undefined;
+  const base = import.meta.env.BASE_URL || "/";
+  return `${base.endsWith("/") ? base : `${base}/`}${asset.replace(/^\/+/, "")}`;
+}
 
 const MIN_SEEDED_BANDWIDTH_BPS = 500_000;
 const MAX_SEEDED_BANDWIDTH_BPS = 20_000_000;
@@ -142,13 +214,15 @@ function isInFlightFragCovering(hls: Hls, target: number): boolean {
 }
 
 function createHlsConfig(startPosition: number) {
+  const workerPath = resolveHlsWorkerPath();
   return {
     // 禁用从插播/内容引导 JSON 派生直连 URL 的可选功能。
     interstitialsController: undefined,
     contentSteeringController: undefined,
     enableInterstitialPlayback: false,
-    // WKWebView 里 hls.js 的 worker 不稳，iOS 关掉
-    enableWorker: platform !== "ios",
+    // WKWebView 里 hls.js 的 worker 不稳，iOS 关掉；worker 异常时自动回退主线程。
+    enableWorker: platform !== "ios" && !hlsWorkerDisabled,
+    ...(workerPath ? { workerPath } : undefined),
     // Prefer standard MSE on macOS; hls.js handles MMS-only fallback and seek recovery.
     preferManagedMediaSource: false,
     lowLatencyMode: false,
@@ -407,8 +481,12 @@ function loadHls(): Promise<HlsCtor> {
       (module) => {
         const ctor = module.default;
         cachedHlsCtor = ctor;
-        if (typeof module.CapLevelController === "function") {
-          cachedCapLevelController = createResponsiveCapLevelController(ctor, module.CapLevelController);
+        const baseCapLevelController =
+          typeof module.CapLevelController === "function"
+            ? module.CapLevelController
+            : (ctor as unknown as { DefaultConfig?: { capLevelController?: CapLevelControllerCtor } }).DefaultConfig?.capLevelController;
+        if (typeof baseCapLevelController === "function") {
+          cachedCapLevelController = createResponsiveCapLevelController(ctor, baseCapLevelController);
         }
         if (ctor.version) registerHlsVersion(ctor.version);
         return ctor;
@@ -612,7 +690,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       .catch(() => { /* Native <video> remains the fallback. */ });
     return () => { cancelled = true; };
   }, [active, querySuperResolution, SuperResolutionCanvas]);
-  const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: mediaResource(src) }, platform === "ios");
+  const srcResource = useMemo(() => mediaResource(src), [src]);
+  const { trace, requestSeek } = usePlayerDiagnostics(videoRef, hlsRef, { ...diagnosticContext, active, resource: srcResource }, platform === "ios");
   const traceRef = useRef(trace);
   traceRef.current = trace;
   const mutedRef = useRef(muted);
@@ -693,7 +772,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const pauseStopGraceElapsedRef = useRef(false);
   const stoppedByPauseRef = useRef(false);
   const recoveryPendingRef = useRef(false);
-  const syncGapController = useCallback((targetHls?: Hls | null, targetVideo?: HTMLVideoElement | null, forceStop = false) => {
+  const activeHlsRouteRef = useRef("");
+  const syncGapController = useCallback((targetHls?: Hls | null, targetVideo?: HTMLVideoElement | null, forceStop = false, forceFast = false) => {
     const hls = targetHls ?? hlsRef.current;
     const v = targetVideo ?? videoRef.current;
     const gap = getHlsGapController(hls);
@@ -705,15 +785,43 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       && ((!v!.paused && !v!.ended) || v!.seeking);
     try {
       if (shouldRun) {
-        if (!gap.hasInterval || !gap.hasInterval()) {
-          gap.setInterval!(GAP_CONTROLLER_TICK_MS);
-        }
+        const isSteady = !forceFast
+          && v!.readyState >= 3
+          && !v!.seeking
+          && v!.buffered.length === 1
+          && getBufferedAheadSeconds(v!) >= GAP_STEADY_BUFFER_SECS;
+        setHlsTaskLoopInterval(
+          gap,
+          isSteady ? GAP_CONTROLLER_STEADY_TICK_MS : GAP_CONTROLLER_TICK_MS,
+          gapIntervalMsMap,
+          GAP_CONTROLLER_TICK_MS,
+        );
       } else {
-        if (!gap.hasInterval || gap.hasInterval()) {
-          gap.clearInterval!();
-        }
-        gap.clearNextTick?.();
+        setHlsTaskLoopInterval(gap, 0, gapIntervalMsMap, GAP_CONTROLLER_TICK_MS);
       }
+    } catch { /* Guard defensively against internal hls.js version changes. */ }
+  }, []);
+  const syncStreamController = useCallback((targetHls?: Hls | null, mode: "normal" | "eos" = "normal") => {
+    const hls = targetHls ?? hlsRef.current;
+    const sc = getHlsStreamController(hls);
+    if (!hls || !sc) return;
+    try {
+      if (mode === "normal") {
+        if (hls.loadingEnabled && sc.state !== "STOPPED") {
+          setHlsTaskLoopInterval(sc, STREAM_CONTROLLER_TICK_MS, streamIntervalMsMap, STREAM_CONTROLLER_TICK_MS);
+        } else {
+          streamIntervalMsMap.delete(sc);
+        }
+        return;
+      }
+      const v = videoRef.current;
+      if (!hls.loadingEnabled || recoveryPendingRef.current || v?.seeking) return;
+      const details = sc.getLevelDetails?.()
+        ?? hls.levels[hls.loadLevel]?.details
+        ?? hls.levels[hls.currentLevel]?.details;
+      if (!details || details.live) return;
+      const targetMs = hls.levels.length > 1 ? STREAM_CONTROLLER_EOS_MULTI_TICK_MS : 0;
+      setHlsTaskLoopInterval(sc, targetMs, streamIntervalMsMap, STREAM_CONTROLLER_TICK_MS);
     } catch { /* Guard defensively against internal hls.js version changes. */ }
   }, []);
   const ratePropRef = useRef(rate);
@@ -752,6 +860,9 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     clearPauseStopTimers();
     stoppedByPauseRef.current = true;
     hls.stopLoad();
+    const sc = getHlsStreamController(hls);
+    if (sc) streamIntervalMsMap.delete(sc);
+    notifyRustPrefetchPause(activeHlsRouteRef.current);
     traceRef.current("hls.pause_stop_load", { reason, buffered_ahead: Number(getBufferedAheadSeconds(v).toFixed(2)) });
   }, [clearPauseStopTimers]);
   const schedulePauseStop = useCallback(() => {
@@ -812,9 +923,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       : (v.currentTime > 0 ? v.currentTime : (hls.config.startPosition >= 0 ? hls.config.startPosition : -1));
     try {
       hls.startLoad(target);
+      syncStreamController(hls, "normal");
       traceRef.current("hls.pause_resume_load", { target });
     } catch { /* ignore */ }
-  }, [clearPauseStopTimers]);
+  }, [clearPauseStopTimers, syncStreamController]);
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !activity.active || suspended) return;
@@ -998,6 +1110,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         trace("seek.prestarted", { target, source });
         return;
       }
+      if (hls) {
+        syncStreamController(hls, "normal");
+        syncGapController(hls, v, false, true);
+      }
       if (hls && (!hls.loadingEnabled || (!isTimeBuffered(v, target) && !isInFlightFragCovering(hls, target)))) {
         try { hls.startLoad(target); } catch { /* ignore */ }
       }
@@ -1017,7 +1133,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     volume: (vol: number) => { const v = videoRef.current; if (v) setVideoVolume(v, isMobile ? 1 : vol); },
     isActive: () => activity.isActive(),
     isPlayWanted: () => activity.isPlayWanted(),
-  }), [clearPauseStopTimers]);
+  }), [clearPauseStopTimers, syncGapController, syncStreamController]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1178,8 +1294,16 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         hlsPoolRef.current = { hls, ctor: Hls, video, configKey: HLS_CONFIG_KEY, tainted: false };
       }
       hlsRef.current = hls;
+      const baseHlsUrl = source.url
+        .replace(/([?&])skip_init=1(?:&|$)/, (_m, sep: string) => (sep === "?" ? "?" : ""))
+        .replace(/[?&]$/, "");
+      activeHlsRouteRef.current = baseHlsUrl;
+      const hlsLoadUrl =
+        startPos > 0 && baseHlsUrl.startsWith(`${LOCAL}/hls?`)
+          ? `${baseHlsUrl}&skip_init=1`
+          : baseHlsUrl;
       const recovery = createHlsRecovery({
-        hls, video, url: source.url,
+        hls, video, url: baseHlsUrl,
         isCurrent: () => !disposed && latestSource.current === src && hlsRef.current === hls,
         isActive: activity.isActive,
         resumePlayback: () => activity.play("media_recovery", true),
@@ -1207,6 +1331,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         // (multi-variant master playlists never emit LEVEL_LOADED until startLoad runs).
         if (activity.isActive()) hls.startLoad(startPos);
         if (autoPlay && !resume) activity.play("manifest_autoplay", true);
+        syncStreamController(hls, "normal");
         syncGapController(hls, video);
       };
       const onLevelLoaded = (_e: unknown, data: { details?: { totalduration?: number; live?: boolean } }) => {
@@ -1254,9 +1379,28 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         if (pauseStopGraceElapsedRef.current && video.paused && !video.seeking && hasPauseResumeBuffer(video)) {
           maybeStopLoadForPause("buffer_ready");
         }
+        syncGapController(hls, video);
+      };
+      const onBufferEos = (_e: unknown, data?: { type?: string }) => {
+        if (disposed || latestSource.current !== src || hlsRef.current !== hls) return;
+        if (data?.type === "audio") return;
+        syncStreamController(hls, "eos");
+      };
+      const onStreamNeedsFastTick = () => {
+        if (disposed || latestSource.current !== src || hlsRef.current !== hls) return;
+        syncStreamController(hls, "normal");
       };
       const onHlsError = (_e: unknown, data: Parameters<HlsRecovery["error"]>[0]) => {
         if (disposed || latestSource.current !== src || hlsRef.current !== hls) return;
+        if ((data as { event?: string }).event === "demuxerWorker") {
+          hlsWorkerDisabled = true;
+          hls.config.enableWorker = false;
+          hls.config.workerPath = null;
+          if (hlsPoolRef.current?.hls === hls) hlsPoolRef.current.tainted = true;
+          trace("hls.worker_fallback");
+        }
+        syncStreamController(hls, "normal");
+        syncGapController(hls, video, false, true);
         if (data.fatal && (data.type === Hls.ErrorTypes.NETWORK_ERROR || data.type === Hls.ErrorTypes.MEDIA_ERROR)) {
           recoveryPendingRef.current = true;
           clearPauseStopTimers();
@@ -1268,15 +1412,21 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       hls.on(Hls.Events.MANIFEST_PARSED, onManifestParsed);
       hls.on(Hls.Events.LEVEL_LOADED, onLevelLoaded);
       hls.on(Hls.Events.FRAG_BUFFERED, onFragBuffered);
+      hls.on(Hls.Events.BUFFER_EOS, onBufferEos);
+      hls.on(Hls.Events.BUFFER_FLUSHED, onStreamNeedsFastTick);
+      hls.on(Hls.Events.LEVEL_SWITCHING, onStreamNeedsFastTick);
       hls.on(Hls.Events.ERROR, onHlsError);
       detachHlsListeners = () => {
         hls.off(Hls.Events.MEDIA_ATTACHED, onMediaAttached);
         hls.off(Hls.Events.MANIFEST_PARSED, onManifestParsed);
         hls.off(Hls.Events.LEVEL_LOADED, onLevelLoaded);
         hls.off(Hls.Events.FRAG_BUFFERED, onFragBuffered);
+        hls.off(Hls.Events.BUFFER_EOS, onBufferEos);
+        hls.off(Hls.Events.BUFFER_FLUSHED, onStreamNeedsFastTick);
+        hls.off(Hls.Events.LEVEL_SWITCHING, onStreamNeedsFastTick);
         hls.off(Hls.Events.ERROR, onHlsError);
       };
-      hls.loadSource(source.url);
+      hls.loadSource(hlsLoadUrl);
       if (hls.media !== video) hls.attachMedia(video);
       reapply(video);
       syncGapController(hls, video);
@@ -1300,7 +1450,12 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       stoppedByPauseRef.current = false;
       recoveryPendingRef.current = false;
       const releasingSuspended = suspendedRef.current && latestSource.current === src;
-      if (releasingSuspended) proxyRecovery.stash(suspendReasonRef.current ?? "page_covered");
+      const cleanupHlsRoute = activeHlsRouteRef.current;
+      activeHlsRouteRef.current = "";
+      if (releasingSuspended) {
+        notifyRustPrefetchPause(cleanupHlsRoute);
+        proxyRecovery.stash(suspendReasonRef.current ?? "page_covered");
+      }
       attachedSource.current = null;
       disconnectNative?.();
       video.removeEventListener("resize", onVideoResize);
@@ -1325,6 +1480,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       trace("source.cleanup", releasingSuspended ? { suspended: true, reason: suspendReasonRef.current } : keepHls ? { reused: true } : undefined);
       if (keepHls && pooled) {
         pooled.hls.stopLoad();
+        const sc = getHlsStreamController(pooled.hls);
+        if (sc) streamIntervalMsMap.delete(sc);
         if (nextSrc === "" && pooled.hls.media) pooled.hls.detachMedia();
         else syncGapController(pooled.hls, video, true);
         hlsRef.current = null;
@@ -1347,6 +1504,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     if (!activity.active) {
       clearPauseStopTimers();
       stoppedByPauseRef.current = false;
+      notifyRustPrefetchPause(activeHlsRouteRef.current);
     } else {
       const v = videoRef.current;
       if (v && v.paused && !v.seeking && hlsRef.current?.levels.length && hlsRef.current.loadingEnabled) {
@@ -1509,6 +1667,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           const v = e.target as HTMLVideoElement;
           reportSize(v);
           reportDuration(v);
+          syncGapController(undefined, v);
           onTime?.(v.currentTime);
           const d = v.duration;
           const { intro, outro, mode } = skipPrefsRef.current;
@@ -1585,13 +1744,21 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           onPause?.();
         }}
         onWaiting={(e) => {
-          syncGapController(undefined, e.target as HTMLVideoElement);
+          const v = e.target as HTMLVideoElement;
+          syncStreamController(undefined, "normal");
+          syncGapController(undefined, v, false, true);
           onWaiting?.();
+        }}
+        onStalled={(e) => {
+          const v = e.target as HTMLVideoElement;
+          syncStreamController(undefined, "normal");
+          syncGapController(undefined, v, false, true);
         }}
         onSeeking={(e) => {
           const v = e.target as HTMLVideoElement;
           resumeLoadFromPause(v.currentTime);
-          syncGapController(undefined, v);
+          syncStreamController(undefined, "normal");
+          syncGapController(undefined, v, false, true);
         }}
         onSeeked={(e) => {
           setOutroCountdown(null);

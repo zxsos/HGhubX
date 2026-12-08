@@ -1,16 +1,17 @@
-//! Cached proxy environment & OS system proxy probes (backed by `crate::net_pool::ProxySnapshot`).
+//! Cached proxy environment (`crate::env::proxy_env_snapshot`) & OS system proxy probes (`crate::net_pool::ProxySnapshot`).
 
 /// 手动指定代理（排查 / 公司内网用）：`HGHUBX_PROXY=http://127.0.0.1:7897`。
 pub(crate) fn proxy_override() -> Option<String> {
-    crate::net_pool::proxy_snapshot().proxy_override.clone()
+    crate::env::proxy_env_snapshot().proxy_override
 }
 
 /// 进程环境变量里有没有代理（reqwest 的 `system-proxy` 会自己读这些，不重复应用）。
 pub(crate) fn env_proxy_set() -> bool {
-    crate::net_pool::proxy_snapshot().env_proxy_set
+    crate::env::proxy_env_snapshot().env_proxy_set
 }
 
 pub(super) fn clear_proxy_env_cache() {
+    crate::env::clear_proxy_env_snapshot();
     crate::net_pool::clear_proxy_caches();
 }
 

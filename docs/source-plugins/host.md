@@ -31,6 +31,10 @@
 顶层 `catalog.sorts` 用同一形状与同一上限声明列表排序选项：源声明时标准版频道页右上角漏斗菜单显示
 声明的选项（显示名用声明的 `name`，不翻译），请求 `category` 时通过独立可选字段 `order` 传入当前
 排序 key，频道二级分类仍走 `sort` 互不冲突；未声明时省略 `order`，漏斗菜单保持原有的本地指标排序。
+顶层 `catalog.authorSorts` 用同一形状与同一上限声明作者排序选项：源声明时作者目录页右上角排序菜单显示
+声明的选项（显示名用声明的 `name`，不翻译），请求 `popularAuthors` 时通过可选字段 `sort` 传入当前排序
+key；未声明时省略 `sort`，作者目录保持默认顺序。源声明顶层 `catalog.sorts` 时，标准版标签页的排序菜单
+同样显示声明的选项，选中后把该 key 作为 `tagVideos` 的 `sort` 传入。
 `icon` 支持 8 个内置图标名：`clock`、`star`、`spark`、`award`、`flame`、`film`、`layers`、`trophy`（其余回退 `film`）。
 频道 `kind` 为 `"post"` 时作为图文频道（受 `capabilities.posts` 控制），其余视为视频频道。
 频道 `preview` 可配 `limit`（1～20）、`cate`、`moreLabel`、`moreCate`、`moreName`

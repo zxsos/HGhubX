@@ -28,7 +28,7 @@ use tokio::task::JoinSet;
 
 static PENDING_DEEP_LINK: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 
-#[cfg(all(desktop, not(target_env = "ohos")))]
+#[cfg(not(target_os = "android"))]
 pub(crate) fn set_pending_deep_link(url: String) {
     if let Ok(mut guard) = PENDING_DEEP_LINK.lock() {
         *guard = Some(url);
@@ -985,6 +985,12 @@ pub async fn source_test(id: String, query: Option<String>) -> Result<SourceTest
             .map(str::to_string);
         Ok((items.len(), sample_title))
     });
+    // Tear down any hidden browser_fetch WebView spun up while testing a non-active source so
+    // testing inactive browser-mode sources never leaks idle renderer processes. Keep the active
+    // source's session intact so solved challenge cookies (e.g. Turnstile) are not lost.
+    if active_source_id_opt().as_deref() != Some(id.as_str()) {
+        super::browser_fetch::clear_if_touched(None, &id);
+    }
     let ok = result.is_ok();
     let (item_count, sample_title, error) = match result {
         Ok((count, title)) => (count, title, None),

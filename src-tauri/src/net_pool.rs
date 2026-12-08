@@ -33,8 +33,6 @@ impl<H: std::hash::Hasher> std::fmt::Write for HashWriter<'_, H> {
 }
 
 pub(crate) struct ProxySnapshot {
-    pub(crate) proxy_override: Option<String>,
-    pub(crate) env_proxy_set: bool,
     pub(crate) gnome_proxy: Option<String>,
     pub(crate) system_explicit: Option<String>,
     pub(crate) matcher: Arc<Matcher>,
@@ -330,11 +328,9 @@ fn build_proxy_snapshot() -> Arc<ProxySnapshot> {
     )))]
     let (gnome_proxy, system_explicit, os_proxy_enabled) = (None, proxy_override.clone(), false);
 
-    let _ = &mut matcher_has_proxy;
+    let _ = (&mut matcher_has_proxy, env_proxy_set);
 
     Arc::new(ProxySnapshot {
-        proxy_override,
-        env_proxy_set,
         gnome_proxy,
         system_explicit,
         matcher,

@@ -67,6 +67,7 @@ pub(crate) struct ProxyRoute {
     pub(crate) proxy_host: Option<String>,
     local_dns_socks: bool,
     generation: u64,
+    snapshot_fp: Option<u64>,
 }
 
 impl ProxyRoute {
@@ -74,7 +75,7 @@ impl ProxyRoute {
         Self::for_config_with_snapshot(config, target, None)
     }
 
-    fn for_config_with_snapshot(
+    pub(crate) fn for_config_with_snapshot(
         config: &crate::proxy::Config,
         target: &url::Url,
         snapshot: Option<&crate::net_pool::ProxySnapshot>,
@@ -119,6 +120,7 @@ impl ProxyRoute {
             proxy_host,
             local_dns_socks,
             generation: CLIENT_GENERATION.load(Ordering::Acquire),
+            snapshot_fp: snap.map(|s| s.fingerprint),
         }
     }
 
@@ -145,6 +147,32 @@ impl ProxyRoute {
         } else {
             "direct".into()
         }
+    }
+
+    pub(crate) async fn client_for_target(
+        self, target: url::Url, strict: bool, config: &crate::proxy::Config, public_dns: bool,
+    ) -> Result<(url::Url, Arc<reqwest::Client>), String> {
+        let host = target.host_str().ok_or("error.targetMissingHost")?;
+        let port = target.port_or_known_default().ok_or("error.targetInvalidPort")?;
+        let proxy = self.active;
+        let pool_key = crate::net_pool::PoolKey {
+            strict, public_dns, proxy_active: proxy,
+            route_fingerprint: self.fingerprint(), generation: self.generation,
+        };
+        let pooled = crate::net_pool::get_or_create_pool(pool_key.clone(), self.explicit.clone()).await?;
+        seed_transport_fingerprint_if_unset(config, self.snapshot_fp).await;
+        if proxy {
+            if let Some(ref ph) = self.proxy_host { pooled.resolver.allow_proxy_host(ph); }
+            if !self.local_dns_socks { return Ok((target, Arc::clone(&pooled.client))); }
+        }
+        if (public_dns && !proxy) || strict {
+            let (host_owned, target_for_dns, use_doh) = (host.to_string(), target.clone(), public_dns && !proxy);
+            crate::net_pool::ensure_host_pinned(&pool_key, &pooled, host, || async move {
+                if use_doh { resolve_doh_checked(&host_owned, port, strict, &self).await }
+                else { resolve_strict_fast(&target_for_dns, &host_owned, port, &self).await }
+            }).await?;
+        }
+        Ok((target, Arc::clone(&pooled.client)))
     }
 }
 
@@ -382,8 +410,6 @@ async fn resolve_strict_fast(
 pub(crate) async fn client_for_dns(raw: &str, public_dns: bool) -> Result<(url::Url, Arc<reqwest::Client>), String> {
     let strict = network_policy::strict_security();
     let target = network_policy::parse_target_with_mode(raw, strict)?;
-    let host = target.host_str().ok_or("error.targetMissingHost")?;
-    let port = target.port_or_known_default().ok_or("error.targetInvalidPort")?;
     let config = crate::proxy::snapshot();
     let snap = if config.mode == crate::proxy::Mode::System {
         Some(crate::net_pool::warm_proxy_snapshot().await)
@@ -391,38 +417,7 @@ pub(crate) async fn client_for_dns(raw: &str, public_dns: bool) -> Result<(url::
         None
     };
     let route = ProxyRoute::for_config_with_snapshot(&config, &target, snap.as_deref());
-    let proxy = route.active;
-    let pool_key = crate::net_pool::PoolKey {
-        strict,
-        public_dns,
-        proxy_active: proxy,
-        route_fingerprint: route.fingerprint(),
-        generation: route.generation,
-    };
-    let pooled = crate::net_pool::get_or_create_pool(pool_key.clone(), route.explicit.clone()).await?;
-    seed_transport_fingerprint_if_unset(&config, snap.as_ref().map(|s| s.fingerprint)).await;
-    if proxy {
-        if let Some(ref ph) = route.proxy_host {
-            pooled.resolver.allow_proxy_host(ph);
-        }
-        if !route.local_dns_socks {
-            return Ok((target, Arc::clone(&pooled.client)));
-        }
-    }
-    if (public_dns && !proxy) || strict {
-        let host_owned = host.to_string();
-        let target_for_dns = target.clone();
-        let use_doh = public_dns && !proxy;
-        crate::net_pool::ensure_host_pinned(&pool_key, &pooled, host, || async move {
-            if use_doh {
-                resolve_doh_checked(&host_owned, port, strict, &route).await
-            } else {
-                resolve_strict_fast(&target_for_dns, &host_owned, port, &route).await
-            }
-        })
-        .await?;
-    }
-    Ok((target, Arc::clone(&pooled.client)))
+    route.client_for_target(target, strict, &config, public_dns).await
 }
 
 fn clear_clients_and_routes() {

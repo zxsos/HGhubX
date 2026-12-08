@@ -1,16 +1,22 @@
 //! HarmonyOS 原生窗口桥接：经 `@ohos-rs/ability` 的 `WindowBridgePlugin`
 //! （`hghubx.window`）同步移动端屏幕方向、全屏沉浸式系统栏与系统栏/窗口深浅色主题，
-//! 并读取原生 `OpenHarmonyApp::config().color_mode`。
+//! 读取原生 `OpenHarmonyApp::config().color_mode`，并通过主线程同步事件回传 `deep-link`。
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::RwLock;
 
 use napi_derive_ohos::napi;
+use napi_ohos::{bindgen_prelude::Unknown, Error, Result as NapiResult};
 use openharmony_ability::{
-    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement, BridgePlugin,
-    ColorMode, OpenHarmonyApp,
+    impl_bridge_napi_type, AsyncBridge, BridgeCallOptions, BridgeContextRequirement,
+    BridgeMainThreadEvent, BridgePlugin, ColorMode, OpenHarmonyApp,
 };
 
 use crate::source::browser_fetch::{DriverEvalResult, DriverNavResult};
+
+const MAX_DEEP_LINK_BYTES: usize = 8192;
+
+static APP_HANDLE: RwLock<Option<tauri::AppHandle>> = RwLock::new(None);
 
 pub struct WindowBridgePlugin;
 
@@ -20,7 +26,30 @@ impl BridgePlugin for WindowBridgePlugin {
     const ID: &'static str = "hghubx.window";
     const REQUIRED_CONTEXTS: &'static [BridgeContextRequirement] =
         &[BridgeContextRequirement::Ability];
+
+    fn on_main_thread_event<'env>(
+        &self,
+        event: BridgeMainThreadEvent<'env>,
+    ) -> NapiResult<Unknown<'env>> {
+        if event.name() == "deep-link" {
+            let payload: DeepLinkEvent = event.decode()?;
+            handle_deep_link(payload);
+            return event.respond(WindowAckResponse { ok: true });
+        }
+        Err(Error::from_reason(format!(
+            "Unsupported hghubx.window event '{}'",
+            event.name()
+        )))
+    }
 }
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct DeepLinkEvent {
+    pub url: String,
+}
+
+impl_bridge_napi_type!(DeepLinkEvent, "hghubx.window.DeepLinkEvent");
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -141,6 +170,36 @@ impl_bridge_napi_type!(
     BrowserFetchClearRequest,
     "hghubx.window.BrowserFetchClearRequest"
 );
+
+fn handle_deep_link(payload: DeepLinkEvent) {
+    let trimmed = payload.url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_DEEP_LINK_BYTES
+        || !trimmed
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("hghubx://"))
+    {
+        return;
+    }
+    let app = APP_HANDLE.read().ok().and_then(|guard| guard.clone());
+    let Some(app) = app else {
+        return;
+    };
+    crate::deliver_deep_link(&app, trimmed);
+}
+
+/// 在 OpenHarmony Ability `module.init()` 返回前登记插件声明并绑定 `AppHandle`，
+/// 供 ArkTS `BridgeHost` 激活 `WindowBridgePlugin` 并将深链主线程事件回传前端。
+pub fn register(ohos_app: &OpenHarmonyApp, app_handle: tauri::AppHandle) {
+    if let Ok(mut guard) = APP_HANDLE.write() {
+        *guard = Some(app_handle);
+    }
+    if matches!(ohos_app.registered_plugin::<WindowBridgePlugin>(), Ok(None)) {
+        if let Err(e) = ohos_app.register_plugin(WindowBridgePlugin) {
+            eprintln!("[ohos] failed to register hghubx.window: {e}");
+        }
+    }
+}
 
 pub(crate) fn system_theme() -> Option<&'static str> {
     let ohos_app = tauri::ohos::APP

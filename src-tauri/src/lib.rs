@@ -90,6 +90,101 @@ async fn set_immersive(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn restore_macos_webview_opaque(webview: &tauri::Webview) {
+    use objc2::{
+        msg_send,
+        rc::{autoreleasepool, Retained},
+        runtime::{AnyClass, AnyObject, Bool},
+        sel,
+    };
+    let _ = webview.with_webview(|platform| unsafe {
+        let Some(wk) = platform.inner().cast::<AnyObject>().as_ref() else {
+            return;
+        };
+        autoreleasepool(|_| {
+            // wry sets `drawsBackground = NO` at init when `backgroundColor` is configured so the
+            // launch frame does not flash white; once the document finishes painting, restore
+            // opaque backing so WindowServer skips full-screen alpha compositing while preserving
+            // `underPageBackgroundColor` and `titleBarStyle: Overlay`.
+            let responds_kvc: Bool = msg_send![wk, respondsToSelector: sel!(setValue:forKey:)];
+            let responds_bg: Bool = msg_send![wk, respondsToSelector: sel!(_setDrawsBackground:)];
+            let responds_pub_bg: Bool =
+                msg_send![wk, respondsToSelector: sel!(setDrawsBackground:)];
+            if !responds_kvc.as_bool() || (!responds_bg.as_bool() && !responds_pub_bg.as_bool()) {
+                return;
+            }
+            let Some(ns_num_cls) = AnyClass::get(c"NSNumber") else {
+                return;
+            };
+            let Some(ns_str_cls) = AnyClass::get(c"NSString") else {
+                return;
+            };
+            let yes_num: Option<Retained<AnyObject>> =
+                msg_send![ns_num_cls, numberWithBool: Bool::YES];
+            let key: Option<Retained<AnyObject>> =
+                msg_send![ns_str_cls, stringWithUTF8String: c"drawsBackground".as_ptr()];
+            if let (Some(yes_num), Some(key)) = (yes_num, key) {
+                let _: () = msg_send![wk, setValue: &*yes_num, forKey: &*key];
+            }
+        });
+    });
+}
+
+#[cfg(target_os = "windows")]
+static WINDOWS_MAIN_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(target_os = "windows")]
+fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
+    use std::sync::atomic::Ordering;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let prev = WINDOWS_MAIN_VISIBLE.swap(visible, Ordering::AcqRel);
+    if prev == visible {
+        return;
+    }
+    let Some(wv) = window.app_handle().get_webview_window("main") else {
+        let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
+            visible,
+            prev,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        return;
+    };
+    if wv
+        .with_webview(move |platform| {
+            let controller = platform.controller();
+            // Halt GPU compositing, WebGL, and rAF while minimized without calling TrySuspend()
+            // so background audio playback continues uninterrupted.
+            let _ = unsafe { controller.SetIsVisible(visible) };
+            if let Ok(core) = unsafe { controller.CoreWebView2() } {
+                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                    let level = if visible {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    };
+                    let _ = unsafe { core19.SetMemoryUsageTargetLevel(level) };
+                }
+            }
+        })
+        .is_err()
+    {
+        let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
+            visible,
+            prev,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+}
+
 #[cfg(target_env = "ohos")]
 static OHOS_BACK_INTERCEPT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
@@ -301,21 +396,53 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
-#[cfg(all(desktop, not(target_env = "ohos")))]
-fn deliver_desktop_deep_link(app: &tauri::AppHandle, raw: &str) {
+#[cfg(not(target_os = "android"))]
+const MAX_DEEP_LINK_BYTES: usize = 8192;
+
+#[cfg(not(target_os = "android"))]
+fn sanitize_deep_link(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    if !trimmed.to_ascii_lowercase().starts_with("hghubx://") {
-        return;
+    if trimmed.len() > MAX_DEEP_LINK_BYTES
+        || !trimmed
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("hghubx://"))
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return None;
     }
+    Some(trimmed)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn deliver_deep_link(app: &tauri::AppHandle, raw: &str) {
+    use tauri::Emitter;
+
+    let Some(trimmed) = sanitize_deep_link(raw) else {
+        return;
+    };
     source::commands::set_pending_deep_link(trimmed.to_string());
+    #[cfg(all(desktop, not(target_env = "ohos")))]
     focus_main_window(app);
+    let _ = app.emit("hg:deep-link", trimmed);
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(quoted) = serde_json::to_string(trimmed) {
+            let quoted = quoted
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
             let script = format!(
                 "(function(){{if(window.__HG_DEEP_LINK_HANDLED__==={q})return;window.__HG_DEEP_LINK__={q};window.dispatchEvent(new CustomEvent('hg:deep-link',{{detail:{q}}}));}})();",
                 q = quoted
             );
-            let _ = win.eval(&script);
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            {
+                let _ = app.run_on_main_thread(move || {
+                    let _ = win.eval(&script);
+                });
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            {
+                let _ = win.eval(&script);
+            }
         }
     }
 }
@@ -368,12 +495,8 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             focus_main_window(app);
-            if let Some(link) = argv
-                .iter()
-                .skip(1)
-                .find(|a| a.trim().to_ascii_lowercase().starts_with("hghubx://"))
-            {
-                deliver_desktop_deep_link(app, link);
+            if let Some(link) = argv.iter().skip(1).find_map(|a| sanitize_deep_link(a)) {
+                deliver_deep_link(app, link);
             }
             let cwd_path = (!cwd.is_empty()).then(|| std::path::Path::new(cwd.as_str()));
             for arg in argv.iter().skip(1) {
@@ -406,6 +529,12 @@ pub fn run() {
                         source::browser_fetch::on_page_load_finished(webview.label(), payload.url());
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                restore_macos_webview_opaque(webview);
             }
             #[cfg(target_os = "ios")]
             if webview.label() == "main" {
@@ -447,6 +576,22 @@ pub fn run() {
                 }
                 _ => {}
             }
+            #[cfg(target_os = "windows")]
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Resized(size) => {
+                        let minimized = (size.width == 0 && size.height == 0)
+                            || window.is_minimized().unwrap_or(false);
+                        set_windows_main_visibility(window, !minimized);
+                    }
+                    tauri::WindowEvent::Focused(true) => {
+                        if !window.is_minimized().unwrap_or(false) {
+                            set_windows_main_visibility(window, true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             #[cfg(target_env = "ohos")]
             if let tauri::WindowEvent::ThemeChanged(theme) = event {
                 use tauri::Emitter;
@@ -465,15 +610,15 @@ pub fn run() {
 
                 if let Some(link) = std::env::args()
                     .skip(1)
-                    .find(|a| a.trim().to_ascii_lowercase().starts_with("hghubx://"))
+                    .find_map(|a| sanitize_deep_link(&a).map(str::to_owned))
                 {
-                    source::commands::set_pending_deep_link(link.trim().to_string());
+                    source::commands::set_pending_deep_link(link);
                 } else if let Ok(Some(urls)) = app.deep_link().get_current() {
                     if let Some(url) = urls
                         .into_iter()
-                        .find(|u| u.scheme().eq_ignore_ascii_case("hghubx"))
+                        .find_map(|u| sanitize_deep_link(u.as_str()).map(str::to_owned))
                     {
-                        source::commands::set_pending_deep_link(url.to_string());
+                        source::commands::set_pending_deep_link(url);
                     }
                 }
 
@@ -498,8 +643,10 @@ pub fn run() {
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
-                        if url.scheme().eq_ignore_ascii_case("hghubx") {
-                            deliver_desktop_deep_link(&handle, url.as_str());
+                        if url.scheme().eq_ignore_ascii_case("hghubx")
+                            && sanitize_deep_link(url.as_str()).is_some()
+                        {
+                            deliver_deep_link(&handle, url.as_str());
                             break;
                         }
                     }
@@ -838,6 +985,10 @@ pub fn run() {
                     has_file = true;
                     source::file_import::enqueue_file_url(app_handle, url);
                 }
+                #[cfg(target_os = "ios")]
+                if url.scheme().eq_ignore_ascii_case("hghubx") {
+                    deliver_deep_link(app_handle, url.as_str());
+                }
             }
             #[cfg(target_os = "macos")]
             if has_file {
@@ -862,14 +1013,7 @@ fn register_ohos_bridge_plugins(app_handle: &tauri::AppHandle) {
         eprintln!("[ohos] tauri::ohos::APP not initialized before app.run()");
         return;
     };
-    if matches!(
-        ohos_app.registered_plugin::<ohos_window::WindowBridgePlugin>(),
-        Ok(None)
-    ) {
-        if let Err(e) = ohos_app.register_plugin(ohos_window::WindowBridgePlugin) {
-            eprintln!("[ohos] failed to register hghubx.window: {e}");
-        }
-    }
+    ohos_window::register(&ohos_app, app_handle.clone());
     ohos_haptic::register(&ohos_app);
     ohos_media::register(&ohos_app, app_handle.clone());
     playback_log::register_ohos_share(&ohos_app);

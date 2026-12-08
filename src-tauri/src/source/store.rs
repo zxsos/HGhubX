@@ -1270,7 +1270,10 @@ impl SourceStore {
             return Err(crate::i18n_err::key("error.sourceStorageValueTooLarge"));
         }
         self.ensure_kv_loaded(source_id);
-        let async_handle = handle.cloned().or_else(crate::runtime_handle);
+        let async_handle = handle
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .or_else(crate::runtime_handle);
         let (has_root, spawn_flush) = {
             let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
             let map = g.kv.entry(source_id.to_string()).or_default();

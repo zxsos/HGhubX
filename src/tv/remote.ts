@@ -480,26 +480,48 @@ export function installRemoteController() {
     }
   });
   new MutationObserver(records => {
+    const active = document.activeElement as HTMLElement | null;
+    const prevModalCount = trackedModals.size;
+    let modalChanged = false;
+    let hasRemovals = false;
+    let activeAttrChanged = false;
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
       if (record.type === "attributes") {
         if (record.attributeName === "data-tv-modal" && record.target instanceof HTMLElement) {
+          modalChanged = true;
           if (record.target.hasAttribute("data-tv-modal")) trackedModals.add(record.target);
           else trackedModals.delete(record.target);
+        } else if (active && record.target instanceof Node && (record.target === active || record.target.contains(active))) {
+          activeAttrChanged = true;
         }
       } else if (record.type === "childList") {
         for (let j = 0; j < record.addedNodes.length; j++) trackModalsInSubtree(record.addedNodes[j]);
-        if (trackedModals.size) {
-          for (let j = 0; j < record.removedNodes.length; j++) untrackModalsInSubtree(record.removedNodes[j]);
+        if (record.removedNodes.length > 0) {
+          hasRemovals = true;
+          if (trackedModals.size) {
+            for (let j = 0; j < record.removedNodes.length; j++) untrackModalsInSubtree(record.removedNodes[j]);
+          }
         }
       }
     }
+    if (trackedModals.size !== prevModalCount) modalChanged = true;
     if (lastContentFocus && !lastContentFocus.element.isConnected) lastContentFocus = null;
     if (applyPendingRestore()) return;
     const root = trackedModals.size ? surface() : document;
-    const active = document.activeElement as HTMLElement | null;
-    // O(1) short-circuit when the currently focused control is still visible and valid.
-    if (active && typeof active.matches === "function" && visible(active) && root.contains(active) && active.matches(selector)) return;
+    // O(1) short-circuit before layout reads when the focused control stays inside root and valid;
+    // pure unrelated node insertions cannot hide an already-focused control, avoiding sync getClientRects() reflows.
+    if (
+      active
+      && active !== document.body
+      && active.isConnected
+      && typeof active.matches === "function"
+      && root.contains(active)
+      && active.matches(selector)
+    ) {
+      if (!modalChanged && !hasRemovals && !activeAttrChanged && !active.closest('[hidden], [aria-hidden="true"], [inert]')) return;
+      if (visible(active)) return;
+    }
     const regions = Array.from(root.querySelectorAll<HTMLElement>('[data-tv-region]'));
     const candidateRegion = regions.find(r => visible(r) && r.dataset.tvRegion === last?.region);
     const regionList = candidateRegion ? focusables(candidateRegion) : [];
