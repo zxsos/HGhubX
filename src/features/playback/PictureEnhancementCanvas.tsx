@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { isMobile } from "../../shared/api/api";
 import type { EnhanceStrength } from "../../shared/model/store";
 import { isNativePipActive, subscribeNativePip } from "./nativePip";
 import "../../styles/super-resolution.css";
@@ -20,7 +21,8 @@ const RAW_SAMPLE_MS = 600;
 const SAMPLE_MS = 1400;
 const MIN_COVERAGE = 0.93;
 const WARM_UP_LIMIT_MS = 500;
-const PIXEL_BUDGET = 1920 * 1080;
+const SOURCE_PIXEL_BUDGET = 1920 * 1080;
+const OUTPUT_PIXEL_BUDGET = isMobile ? 1280 * 720 : 1920 * 1080;
 const STRENGTH: Record<EnhanceStrength, number> = { standard: 0.12, strong: 0.16, extreme: 0.20 };
 
 const FRAGMENT_PRECISION = `
@@ -276,7 +278,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, acti
     measureLayout();
     const isZeroSized = () => zeroSized;
     const targetCanvasSize = (w: number, h: number) => {
-      const budgetScale = Math.sqrt(PIXEL_BUDGET / (w * h));
+      const budgetScale = Math.sqrt(OUTPUT_PIXEL_BUDGET / (w * h));
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       let displayPhysicalScale = 1.5;
       if (displayWidth > 0 && displayHeight > 0) {
@@ -413,7 +415,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, acti
         return;
       }
       try {
-        if (video.videoWidth * video.videoHeight > PIXEL_BUDGET) {
+        if (video.videoWidth * video.videoHeight > SOURCE_PIXEL_BUDGET) {
           bypass("resolution-budget");
           return;
         }
@@ -497,7 +499,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, acti
       if (!frameMs) return;
       const firstProbeFrame = !probeAt;
       if (firstProbeFrame) {
-        if (video.videoWidth * video.videoHeight > PIXEL_BUDGET) {
+        if (video.videoWidth * video.videoHeight > SOURCE_PIXEL_BUDGET) {
           bypass("resolution-budget");
           return;
         }
@@ -541,7 +543,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, acti
         probeMediaTime = frame.mediaTime;
         completed = late = 0;
       }
-      if (video.videoWidth * video.videoHeight > PIXEL_BUDGET) {
+      if (video.videoWidth * video.videoHeight > SOURCE_PIXEL_BUDGET) {
         bypass("resolution-budget");
         return;
       }
@@ -568,6 +570,7 @@ export default function PictureEnhancementCanvas({ videoRef, fit, strength, acti
     };
     const computeWatchdogDelayMs = (forStallFollowup = false): number => {
       if (forStallFollowup) return 50;
+      if (enhanced && !warming && staleTicks === 0) return 300;
       const rate = Math.max(0.25, video.playbackRate || 1);
       const effectiveFrameMs = frameMs || (1000 / 30 / rate);
       const limit = warming ? WARM_UP_LIMIT_MS : Math.max(90, 3 * effectiveFrameMs);

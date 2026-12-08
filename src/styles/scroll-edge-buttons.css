@@ -75,12 +75,10 @@ html[data-ios-duo-bar-edge="right"] .plat-ios .ios-tab-active .scroll-edge-contr
   min-height: 40px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid var(--glass-edge, var(--ios-edge));
-  background: var(--glass-bg-strong, var(--ios-glass));
+  border: 1px solid var(--ios-edge);
+  background: var(--ios-glass-solid, var(--p-s2));
   color: var(--p-on);
   box-shadow: 0 6px 18px rgb(0 0 0 / 0.22), inset 0 1px 0 var(--ios-highlight);
-  -webkit-backdrop-filter: blur(14px) saturate(150%);
-  backdrop-filter: blur(14px) saturate(150%);
   transition:
     background-color 0.16s ease,
     border-color 0.16s ease,
@@ -107,59 +105,10 @@ html.theme-light:not(.theme-dynamic) .scroll-edge-btn.ios-button {
   }
 }
 
-/* Android / HarmonyOS WebView and Linux WebKitGTK: disable backdrop blur to avoid GPU readback stalls (#240) */
-:is(.plat-android, .plat-harmony, .plat-linux) .scroll-edge-btn.ios-button {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--ios-glass-solid, var(--p-s2));
-  border-color: var(--ios-edge);
-}
-
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .scroll-edge-btn.ios-button {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
     background: var(--ios-glass-solid, var(--p-s1));
     border-color: var(--ios-edge);
-  }
-}
-
-/* Material 3 Small FAB under dynamic color */
-html.theme-dynamic .scroll-edge-btn.ios-button {
-  border-radius: 14px;
-  border: 0;
-  background: var(--p-pc);
-  color: var(--p-on-pc);
-  box-shadow: var(--md3-elev-2, 0 2px 8px rgb(0 0 0 / 0.2));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition:
-    background-color 0.18s var(--md3-ease-emphasized, cubic-bezier(0.2, 0, 0, 1)),
-    box-shadow 0.18s var(--md3-ease-emphasized, cubic-bezier(0.2, 0, 0, 1)),
-    color 0.18s var(--md3-ease-emphasized, cubic-bezier(0.2, 0, 0, 1)),
-    transform 0.16s var(--md3-ease-emphasized, cubic-bezier(0.2, 0, 0, 1)),
-    opacity 0.16s ease;
-}
-
-html.theme-dynamic .scroll-edge-btn.ios-button:active {
-  background-image: linear-gradient(var(--md3-state-pressed, var(--p-hover)), var(--md3-state-pressed, var(--p-hover)));
-  transform: scale(0.94);
-  opacity: 1;
-}
-
-@media (hover: hover) {
-  html.theme-dynamic .scroll-edge-btn.ios-button:hover {
-    background: var(--p-pc);
-    background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover)));
-    border: 0;
-    color: var(--p-on-pc);
-    box-shadow: var(--md3-elev-3, 0 4px 12px rgb(0 0 0 / 0.24));
-  }
-}
-
-@media (prefers-contrast: more) {
-  html.theme-dynamic .scroll-edge-btn.ios-button {
-    border: 1px solid var(--p-outline, var(--p-on-pc));
   }
 }
 

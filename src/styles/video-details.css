@@ -213,24 +213,24 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .feed-mobile-top-tools:not([data-rotated]) { gap:4px; }
   .feed-mobile-top-tools:not([data-rotated]) .feed-current-quality:not(.is-static) { min-width:38px !important; min-inline-size:38px !important; padding:0 7px; font-size:12px; }
   .mobile-fs-controls { gap:4px !important; }
-  .mobile-fs-controls .mobile-fs-pill.ios-button { height:34px; min-height:34px; padding:0 8px; font-size:11.5px; }
-  .mobile-fs-controls .mobile-fs-time { font-size:11px; }
+  .mobile-fs-controls .mobile-fs-pill.ios-button { height:34px !important; min-height:34px !important; padding:0 8px !important; font-size:11.5px !important; }
+  .mobile-fs-controls .mobile-fs-time { font-size:11px !important; }
 }
 @media(max-width:344px) {
   .mobile-video-meta-copy { margin-right:calc(var(--feed-sar,var(--sar,0px)) + 60px); padding-right:10px; padding-left:calc(var(--sal,0px) + 12px); }
   .mobile-playback-dock { margin-left:calc(var(--sal,0px) + 8px); margin-right:calc(var(--feed-sar,var(--sar,0px)) + 8px); }
 }
 @media(min-width:400px) and (max-height:700px) and (orientation:portrait) {
-  .mobile-video-action-rail { --mobile-action-rail-clearance:96px; gap:8px; }
+  .mobile-video-action-rail { --mobile-action-rail-clearance:96px; gap:8px !important; }
 }
 @media(max-height:700px) and (orientation:portrait) {
   html[data-aspect-tier="wide"] .mobile-video-action-rail,
-  html[data-aspect-tier="square"] .mobile-video-action-rail { --mobile-action-rail-clearance:96px; gap:8px; }
+  html[data-aspect-tier="square"] .mobile-video-action-rail { --mobile-action-rail-clearance:96px; gap:8px !important; }
 }
 @media(max-height:560px) {
   .video-details-sheet,.feed-comments-sheet,.feed-article-sheet { height:calc(100dvh - 72px); }
   .mobile-video-meta-copy { margin-right:0; padding-right:calc(var(--feed-sar,var(--sar,0px)) + 96px); }
-  .mobile-video-action-rail { --mobile-action-rail-clearance:64px; display:flex; flex-direction:column; align-items:center; gap:6px; }
+  .mobile-video-action-rail { --mobile-action-rail-clearance:64px; display:flex; flex-direction:column; align-items:center; gap:6px !important; }
   .mobile-video-action-rail>.ios-button { position:relative; width:40px; height:40px; min-width:40px; min-height:40px; justify-content:center; gap:0; border-radius:14px; background:rgba(12,15,22,.36); }
   .mobile-video-action-rail>.ios-button::after { content:""; position:absolute; inset:-4px; }
   .mobile-video-action-rail>.ios-button>span:last-child { display:none; }
@@ -255,7 +255,7 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
 }
 @media(max-height:520px) and (orientation:landscape) {
   .player-root { --mobile-feed-sab:max(6px,var(--native-sab,0px),env(safe-area-inset-bottom,0px)); }
-  .mobile-video-meta-copy { margin-right:0; padding-bottom:2px; padding-right:calc(var(--feed-sar,var(--sar,0px)) + 76px); }
+  .mobile-video-meta-copy { margin-right:0; padding-bottom:2px !important; padding-right:calc(var(--feed-sar,var(--sar,0px)) + 76px); }
   .mobile-video-meta-copy .mobile-video-author,
   .mobile-video-meta-copy .current-video-tags-hint { display:none; }
   .mobile-video-meta-copy .current-video-tags { margin-top:0; }
@@ -271,30 +271,31 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .mobile-playback-fullscreen.ios-button { width:44px; }
   .mobile-playback-quick.ios-button { width:38px; }
 }
-/* Android WebView (Skia/Viz), HarmonyOS ArkWeb, iOS WKWebView, and Linux WebKitGTK:
-   disable backdrop-filter readbacks over live hardware <video> surfaces to avoid flicker and GPU heat (#240). */
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-episodes.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-fullscreen.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-quick.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-clean-lock.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-current-quality,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-top-tool-btn,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-context-search,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-md,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-xl,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .backdrop-blur-sm,
+/* Disable backdrop-filter readbacks over live hardware <video> surfaces uniformly across all
+   platforms (Windows/macOS/Linux/Android/iOS/HarmonyOS, Invariant 14) to avoid GPU readback stalls. */
+.player-root .mobile-playback-episodes.ios-button,
+.player-root .mobile-playback-fullscreen.ios-button,
+.player-root .mobile-playback-quick.ios-button,
+.player-root .mobile-clean-lock.ios-button,
+.player-root .feed-current-quality,
+.player-root .feed-top-tool-btn,
+.player-root .feed-context-search,
+.player-root .backdrop-blur-md,
+.player-root .backdrop-blur-xl,
+.player-root .backdrop-blur-sm,
 .player-root .backdrop-blur-2xl,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-md,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .post-player .backdrop-blur-sm,
+.post-player .backdrop-blur-md,
+.post-player .backdrop-blur-xl,
+.post-player .backdrop-blur-sm,
 .post-player .backdrop-blur-2xl {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-playback-dock-home>.ios-button { background: rgba(18, 22, 29, .62); }
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .mobile-clean-lock.ios-button,
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-current-quality:not(.is-static),
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-top-tool-btn:not(.is-active),
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
+.player-root .mobile-playback-dock-home>.ios-button { background: rgba(18, 22, 29, .62); }
+.player-root .mobile-clean-lock.ios-button,
+.player-root .feed-current-quality:not(.is-static),
+.player-root .feed-top-tool-btn:not(.is-active),
+.player-root .feed-context-search { background: rgba(12, 15, 22, .72); }
 
 @media (pointer: fine) {
   .content-tag-link.ios-button { min-height: 34px; padding: 6px 11px; border-radius: 10px; }

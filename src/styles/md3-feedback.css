@@ -112,19 +112,14 @@
     border-radius: var(--md-sys-shape-corner-full, 9999px);
     background: var(--md-sys-color-primary, var(--p-primary));
     box-shadow: 0 0 0 3px var(--md3-slider-gap, var(--md-sys-color-surface-container-low, var(--p-s1)));
-    transition:
-      height 150ms cubic-bezier(0.2, 0, 0, 1),
-      margin-top 150ms cubic-bezier(0.2, 0, 0, 1);
-    transition:
-      height 150ms var(--md-sys-motion-easing-expressive-fast-spatial, cubic-bezier(0.2, 0, 0, 1)),
-      margin-top 150ms var(--md-sys-motion-easing-expressive-fast-spatial, cubic-bezier(0.2, 0, 0, 1));
+    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+    transition: transform 150ms var(--md-sys-motion-easing-expressive-fast-spatial, cubic-bezier(0.2, 0, 0, 1));
+    transform-origin: center center;
   }
 
   html.theme-md3 .ios-settings-range:not(:disabled):active::-webkit-slider-thumb,
   html.theme-md3.theme-md3 input[type="range"].hg-range:not(:disabled):active::-webkit-slider-thumb {
-    width: 4px;
-    height: 40px;
-    margin-top: -12px;
+    transform: scaleY(1.111);
   }
 
   html.theme-md3 .ios-settings-range::-moz-range-track,
@@ -217,28 +212,13 @@
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   }
 
-  /* —— 2. MD3 SVG Variable-Stroke CircularProgressIndicator —— */
+  /* —— 2. MD3 SVG Compositor-Only CircularProgressIndicator —— */
   @keyframes md3-progress-rotate {
     0% {
       transform: rotate(0deg);
     }
     100% {
       transform: rotate(360deg);
-    }
-  }
-
-  @keyframes md3-progress-dash {
-    0% {
-      stroke-dasharray: 1, 113.1;
-      stroke-dashoffset: 0;
-    }
-    50% {
-      stroke-dasharray: 84.8, 113.1;
-      stroke-dashoffset: -28.3;
-    }
-    100% {
-      stroke-dasharray: 1, 113.1;
-      stroke-dashoffset: -112.1;
     }
   }
 
@@ -285,13 +265,13 @@
     width: 100%;
     height: 100%;
     transform-origin: center center;
-    animation: md3-progress-rotate 1.568s linear infinite;
+    animation: md3-progress-rotate 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
 
   html.theme-md3 .md3-circular-progress-arc {
-    stroke-dasharray: 84.8, 113.1;
+    stroke-dasharray: 76, 113.1;
     stroke-dashoffset: 0;
-    animation: md3-progress-dash 1.333s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    animation: none;
   }
 
   /* —— 3. MD3 Small FAB (ScrollEdgeButtons) —— */
@@ -316,13 +296,11 @@
     transition:
       border-radius 150ms cubic-bezier(0.2, 0, 0, 1),
       background-color 180ms cubic-bezier(0.2, 0, 0, 1),
-      box-shadow 180ms cubic-bezier(0.2, 0, 0, 1),
       color 180ms cubic-bezier(0.2, 0, 0, 1),
       opacity 160ms ease;
     transition:
       border-radius 150ms var(--md-sys-motion-easing-expressive-fast-spatial, cubic-bezier(0.2, 0, 0, 1)),
       background-color 180ms var(--md-sys-motion-easing-expressive-fast-effects, cubic-bezier(0.2, 0, 0, 1)),
-      box-shadow 180ms var(--md-sys-motion-easing-expressive-fast-effects, cubic-bezier(0.2, 0, 0, 1)),
       color 180ms var(--md-sys-motion-easing-expressive-fast-effects, cubic-bezier(0.2, 0, 0, 1)),
       opacity 160ms ease;
   }
@@ -389,7 +367,7 @@
 
     html.theme-md3 .md3-circular-progress-arc {
       animation: none !important;
-      stroke-dasharray: 84.8, 113.1;
+      stroke-dasharray: 76, 113.1;
       stroke-dashoffset: 0;
     }
 

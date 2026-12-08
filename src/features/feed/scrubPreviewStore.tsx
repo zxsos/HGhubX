@@ -45,8 +45,8 @@ export function ScrubTimePill({ previewStore, fallbackPct = null, duration }: {
   if (pct === null) return null;
   return (
     <div
-      className="absolute left-1/2 -translate-x-1/2 -top-9 px-3 py-1 rounded-full hg-chip-strong backdrop-blur-md text-[13px] font-bold tabular-nums whitespace-nowrap pointer-events-none elev-2"
-      style={{ boxShadow: "0 4px 16px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.14)" }}
+      className="absolute left-1/2 -translate-x-1/2 -top-9 px-3 py-1 rounded-full hg-chip-strong text-[13px] font-bold tabular-nums whitespace-nowrap pointer-events-none elev-2"
+      style={{ background: "rgba(14,18,25,.92)", boxShadow: "0 4px 16px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.14)" }}
     >
       <span className="text-white">{fmtTime(pct * (duration || 0))}</span>
       <span className="hg-ink-4 font-medium"> / {fmtTime(duration)}</span>

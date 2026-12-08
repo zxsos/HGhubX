@@ -5,10 +5,26 @@ import { readAndroidUiStyle } from "../storage/storage";
 import { isTv } from "../../edition";
 
 declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
+declare const __HGHUBX_IOS_DUO_CSS_LEGACY__: string | undefined;
 declare const __HGHUBX_ANDROID_MD3_CSS__: string | undefined;
+declare const __HGHUBX_ANDROID_MD3_CSS_LEGACY__: string | undefined;
 
 let iosDuoStylesLoaded = false;
 let androidMd3StylesLoaded = false;
+
+function isModernCssSupported(): boolean {
+  if (typeof window === "undefined") return false;
+  const cached = (window as Window & { __HG_MODERN_CSS__?: boolean }).__HG_MODERN_CSS__;
+  if (typeof cached === "boolean") return cached;
+  return (
+    typeof (window as Window & { CSSLayerBlockRule?: unknown }).CSSLayerBlockRule === "function"
+    && typeof CSS !== "undefined"
+    && typeof CSS.supports === "function"
+    && CSS.supports("height", "100dvh")
+    && CSS.supports("color", "color-mix(in srgb,red,blue)")
+    && CSS.supports("translate", "0")
+  );
+}
 
 function appendStandaloneStylesheet(asset: string, attrName: string, datasetKey: "hgIosDuo" | "hgMd3"): void {
   if (!asset || document.head.querySelector(`link[${attrName}="1"]`)) return;
@@ -17,7 +33,6 @@ function appendStandaloneStylesheet(asset: string, attrName: string, datasetKey:
   link.rel = "stylesheet";
   link.href = `${base.endsWith("/") ? base : `${base}/`}${asset.replace(/^\/+/, "")}`;
   link.dataset[datasetKey] = "1";
-  link.dataset.hgOverride = "1";
   document.head.appendChild(link);
 }
 
@@ -28,7 +43,9 @@ export function ensureIosDuoStyles(): void {
     void import("../../styles/ios-duo.css");
     return;
   }
-  const asset = typeof __HGHUBX_IOS_DUO_CSS__ === "string" ? __HGHUBX_IOS_DUO_CSS__ : "";
+  const modern = typeof __HGHUBX_IOS_DUO_CSS__ === "string" ? __HGHUBX_IOS_DUO_CSS__ : "";
+  const legacy = typeof __HGHUBX_IOS_DUO_CSS_LEGACY__ === "string" ? __HGHUBX_IOS_DUO_CSS_LEGACY__ : "";
+  const asset = isModernCssSupported() ? (modern || legacy) : (legacy || modern);
   appendStandaloneStylesheet(asset, "data-hg-ios-duo", "hgIosDuo");
 }
 
@@ -48,14 +65,15 @@ export function ensureAndroidMd3Styles(): void {
     void import("../../styles/md3.css");
     return;
   }
-  const asset = typeof __HGHUBX_ANDROID_MD3_CSS__ === "string" ? __HGHUBX_ANDROID_MD3_CSS__ : "";
+  const modern = typeof __HGHUBX_ANDROID_MD3_CSS__ === "string" ? __HGHUBX_ANDROID_MD3_CSS__ : "";
+  const legacy = typeof __HGHUBX_ANDROID_MD3_CSS_LEGACY__ === "string" ? __HGHUBX_ANDROID_MD3_CSS_LEGACY__ : "";
+  const asset = isModernCssSupported() ? (modern || legacy) : (legacy || modern);
   appendStandaloneStylesheet(asset, "data-hg-md3", "hgMd3");
 }
 
 export function initRuntimeDiagnostics(): void {
-  ensureIosDuoStyles();
   if (readAndroidUiStyle() === "md3") ensureAndroidMd3Styles();
-  if (!isTv) installViewportLayoutRootSync();
+  if (!isTv) installViewportLayoutRootSync(ensureIosDuoStyles);
 }
 
 initRuntimeDiagnostics();

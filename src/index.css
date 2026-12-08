@@ -1,4 +1,4 @@
-@layer theme, base, components, utilities;
+@layer properties, theme, base, components, utilities;
 @import "tailwindcss" source(none);
 /* Only shipping UI contributes utilities, not tests, reports or old artifacts. */
 @source "./";
@@ -102,11 +102,7 @@
 html.theme-light .elev-1 { box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 12px rgba(0,0,0,.04); }
 html.theme-light .elev-2 { box-shadow: 0 2px 8px rgba(0,0,0,.07); }
 html.theme-light .elev-3 { box-shadow: 0 10px 30px rgba(0,0,0,.1); }
-html.theme-dynamic .elev-1 { box-shadow: var(--md3-elev-1, 0 1px 2px rgba(0,0,0,.16), 0 4px 12px rgba(0,0,0,.1)); }
-html.theme-dynamic .elev-2 { box-shadow: var(--md3-elev-2, 0 2px 6px rgba(0,0,0,.16), 0 10px 24px rgba(0,0,0,.12)); }
-html.theme-dynamic .elev-3 { box-shadow: var(--md3-elev-3, 0 8px 28px rgba(0,0,0,.18)); }
 html.theme-light .spinner { border-color: rgba(43,40,36,.14); border-top-color: var(--p-primary); }
-html.theme-dynamic .spinner { border-color: var(--p-outline-variant, var(--ios-edge)); border-top-color: var(--p-primary); }
 html.theme-light :is(.hg-player-ui, .post-player, [data-post-media]) .spinner {
   border-color: rgba(255,255,255,.22); border-top-color: var(--dyn-video-accent, #fff);
 }
@@ -116,13 +112,6 @@ html.theme-light input[type="range"].hg-range::-webkit-slider-runnable-track {
 html.theme-light input[type="range"].hg-range::-webkit-slider-thumb {
   background: var(--p-s1);
   box-shadow: 0 0 0 1px rgba(43,40,36,.12), 0 0 10px var(--p-glow);
-}
-html.theme-dynamic input[type="range"].hg-range::-webkit-slider-runnable-track {
-  background: linear-gradient(to right, var(--p-primary) var(--fill,0%), var(--p-s4) var(--fill,0%));
-}
-html.theme-dynamic input[type="range"].hg-range::-webkit-slider-thumb {
-  background: var(--p-primary);
-  box-shadow: 0 0 0 2px var(--p-s1), var(--md3-elev-1, 0 1px 3px rgba(0,0,0,.22));
 }
 html.theme-light .post-player input[type="range"].hg-range::-webkit-slider-runnable-track {
   background: linear-gradient(to right, var(--dyn-video-accent, #fff) var(--fill,0%), rgba(255,255,255,.26) var(--fill,0%));
@@ -335,8 +324,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 }
 .desktop-context-header > button {
   width: 44px; height: 44px; display: grid; place-items: center;
-  border-radius: 50%; background: rgb(50 50 55 / .55);
-  -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  border-radius: 50%; background: rgb(32 34 40 / .88);
   border: 1px solid rgb(255 255 255 / .16); color: #e8ecf2;
   transition: background-color .16s ease, border-color .16s ease, color .16s ease;
 }
@@ -443,7 +431,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .desktop-controls, .player-inline-controls { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
 .desktop-control-row svg, .player-inline-controls svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,.75)); }
 .desktop-controls.is-hidden { opacity: 0; pointer-events: none; }
-.playback-unlock { color: rgba(255,255,255,.38); background: rgba(0,0,0,.12); transition: opacity .2s, color .2s, background .2s, box-shadow .2s; }
+.playback-unlock { color: rgba(255,255,255,.38); background: rgba(0,0,0,.12); transition: opacity .2s, color .2s, background-color .2s; }
 .playback-unlock.is-hidden:not(:focus):not(:focus-visible) { opacity: 0; pointer-events: none; }
 .playback-unlock:hover, .playback-unlock:focus-visible, .playback-unlock.is-nudged { color: rgba(255,255,255,.95); background: rgba(0,0,0,.52); box-shadow: 0 0 0 2px rgba(255,255,255,.28); }
 .player-root.is-locked [inert] button,
@@ -479,8 +467,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-speed-menu {
   position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%);
   z-index: 50; width: 132px; padding: 6px; border-radius: 18px;
-  background: rgb(40 40 44 / .94); border: 1px solid rgb(255 255 255 / .16);
-  -webkit-backdrop-filter: blur(28px); backdrop-filter: blur(28px);
+  background: rgb(34 36 42 / .96); border: 1px solid rgb(255 255 255 / .16);
   box-shadow: 0 12px 42px rgba(0,0,0,.5);
   display: flex; flex-direction: column; gap: 2px; animation: kf-scale-in .16s cubic-bezier(.22,1,.36,1) both;
 }
@@ -493,7 +480,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-speed-menu button:hover { background: rgba(255,255,255,.10); color: #fff; }
 .player-speed-menu button[aria-checked="true"] { color: #8fd0ff; font-weight: 600; }
 .player-volume { display: flex; align-items: center; }
-.player-volume-slider { width: 0; overflow: hidden; transition: width .18s cubic-bezier(.22,1,.36,1); display: flex; align-items: center; }
+.player-volume-slider { width: 0; overflow: hidden; display: flex; align-items: center; }
 .player-volume:hover .player-volume-slider,
 .player-volume:focus-within .player-volume-slider { width: 74px; }
 .player-volume-slider input {
@@ -525,7 +512,6 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .player-root .desktop-browse-inline,
 .player-root .desktop-context-header { transition: opacity .2s ease; }
 .player-root .desktop-video-meta { transition: opacity .18s ease, transform .18s cubic-bezier(.22,1,.36,1); }
-.player-root .desktop-controls { transition: right .2s cubic-bezier(.22,1,.36,1), opacity .2s ease; }
 .mobile-idle-chrome, .mobile-clean-lock { transition: opacity .25s ease; }
 .ios-mobile-nav[data-home-nav-idle] { transition: opacity .25s ease; }
 .ios-mobile-nav[data-home-nav-idle="faded"] { opacity: var(--idle-controls-opacity); }
@@ -539,7 +525,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
   .player-root[data-orient-transition] [data-playback-surface],
   .player-root .mobile-idle-chrome, .player-root .mobile-clean-lock, .player-root .mobile-fs-controls,
   .player-root .desktop-controls, .player-root .desktop-feed-bottom-scrim, .player-root .desktop-social,
-  .player-root .desktop-video-meta, .player-root .desktop-context-header { animation: none !important; transition: none !important; }
+  .player-root .desktop-video-meta, .player-root .desktop-context-header, .desktop-dock-panel { animation: none !important; transition: none !important; }
 }
 .player-root.is-idle .desktop-controls,
 .player-root.is-idle .desktop-feed-bottom-scrim,
@@ -561,7 +547,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 .desktop-seek-track {
   pointer-events: none; position: absolute; height: 2.5px; inset: auto 0;
   background: rgba(255,255,255,.18); border-radius: 99px; overflow: hidden;
-  transition: height .16s cubic-bezier(.2,0,0,1), background-color .16s ease, box-shadow .16s ease;
+  transition: background-color .16s ease;
 }
 .desktop-seek-buffer { position: absolute; height: 100%; background: rgba(255,255,255,.12); }
 .desktop-seek-played { position: absolute; height: 100%; background: #80bbdf; border-radius: inherit; transition: background-color .16s ease; }
@@ -569,7 +555,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
   pointer-events: none; position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
   background: #fff; transform: translate(-50%, -50%) scale(0);
   box-shadow: 0 1px 4px rgba(0,0,0,.55);
-  transition: transform .16s cubic-bezier(.2,0,0,1), box-shadow .16s ease;
+  transition: transform .16s cubic-bezier(.2,0,0,1);
 }
 .desktop-seek:hover .desktop-seek-track, .desktop-seek:focus-within .desktop-seek-track { height: 4.5px; }
 .desktop-seek:hover .desktop-seek-thumb, .desktop-seek:focus-within .desktop-seek-thumb { transform: translate(-50%, -50%) scale(1); }
@@ -584,7 +570,7 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 }
 .desktop-seek-preview {
   pointer-events: none; position: absolute; bottom: calc(100% + 8px); transform: translateX(-50%);
-  padding: 4px 10px; border-radius: 999px; background: rgba(14,18,25,.88); backdrop-filter: blur(10px);
+  padding: 4px 10px; border-radius: 999px; background: rgba(14,18,25,.95);
   box-shadow: 0 6px 18px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.14);
   font-size: 12px; font-variant-numeric: tabular-nums; color: #fff; white-space: nowrap; z-index: 60;
 }
@@ -606,40 +592,19 @@ html.theme-light .win-search-launch { box-shadow: var(--control-shadow); }
 /* 影院模式：侧栏收起后，主区左侧也留出同样 12px 呼吸位 */
 .win-main.is-theater-main { margin-left: 12px; }
 
-/* —— 播放器面板：圆角 + 嵌入感 —— */
+/* —— 播放器面板：圆角 + 嵌入感（保留标准 overflow:hidden 以保住 Windows WebView2 DirectComposition 硬件 MPO 叠加层） —— */
 .player-surface {
   border-radius: 12px;
   background: #15181d;
   overflow: hidden;
   box-shadow: 0 0 0 1px rgba(255,255,255,.055);
 }
-/* 说明：仅 Windows WebView2 里 overflow:hidden 裁视频层不做抗锯齿，限定 .plat-windows 使用
-   clip-path + 独立合成层，避免在 Linux / macOS 阻止视频直出或触发每帧全视口圆角离屏蒙版合成。 */
-.plat-windows .player-surface {
-  isolation: isolate;
-  clip-path: inset(0 round 12px);
-  transform: translateZ(0);
-  box-shadow: none;
-}
-.plat-windows .player-surface video {
-  border-radius: 12px;
-  transform: translateZ(0);
-}
-.plat-windows .player-surface::after {
-  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 30;
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.055);
-}
 .player-surface .player-root,
 .player-root { background: #15181d; }
 .player-surface:fullscreen,
 .player-surface:-webkit-full-screen,
-.plat-windows .player-surface:fullscreen,
-.plat-windows .player-surface:-webkit-full-screen,
-html[data-desktop-fs="true"] .player-surface,
-html[data-desktop-fs="true"] .plat-windows .player-surface {
+html[data-desktop-fs="true"] .player-surface {
   border-radius: 0;
-  clip-path: none;
   transform: none;
   will-change: auto;
   isolation: auto;
@@ -648,16 +613,7 @@ html[data-desktop-fs="true"] .plat-windows .player-surface {
 }
 .player-surface:fullscreen video,
 .player-surface:-webkit-full-screen video,
-.plat-windows .player-surface:fullscreen video,
-.plat-windows .player-surface:-webkit-full-screen video,
-html[data-desktop-fs="true"] .player-surface video,
-html[data-desktop-fs="true"] .plat-windows .player-surface video { border-radius: 0; transform: none; }
-.player-surface:fullscreen::after,
-.player-surface:-webkit-full-screen::after,
-.plat-windows .player-surface:fullscreen::after,
-.plat-windows .player-surface:-webkit-full-screen::after,
-html[data-desktop-fs="true"] .player-surface::after,
-html[data-desktop-fs="true"] .plat-windows .player-surface::after { display: none; }
+html[data-desktop-fs="true"] .player-surface video { border-radius: 0; transform: none; }
 html[data-desktop-fs="true"] .win-titlebar,
 html[data-desktop-fs="true"] .win-sidebar,
 html[data-desktop-fs="true"] .win-resize { display: none; }
@@ -721,12 +677,21 @@ html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; box-shadow
 .fs-landscape .scroll-x { overscroll-behavior-x: auto; overscroll-behavior-y: contain; }
 
 .desktop-dock-panel {
-  position: absolute; top: 0; right: 0; bottom: 0; width: 0; z-index: 40;
+  position: absolute; top: 0; right: 0; bottom: 0; width: var(--desktop-dock-w, 372px); z-index: 40;
   background: var(--p-s1); overflow: hidden;
-  transition: width .2s cubic-bezier(.22,1,.36,1);
   border-left: 1px solid rgba(255,255,255,.06);
+  transform: translate3d(100%, 0, 0);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform .2s cubic-bezier(.22,1,.36,1), visibility 0s linear .2s;
 }
-.desktop-dock-panel.is-open { width: var(--desktop-dock-w, 372px); box-shadow: -14px 0 40px rgba(0,0,0,.35); }
+.desktop-dock-panel.is-open {
+  transform: translate3d(0, 0, 0);
+  visibility: visible;
+  pointer-events: auto;
+  box-shadow: -14px 0 40px rgba(0,0,0,.35);
+  transition: transform .2s cubic-bezier(.22,1,.36,1), visibility 0s linear 0s;
+}
 
 .desktop-dock-inner { width: var(--desktop-dock-w, 372px); height: 100%; display: flex; flex-direction: column; container-type: inline-size; }
 .desktop-episode-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
@@ -855,38 +820,17 @@ html[data-oled-guard="on"] .win-sidebar {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-/* Linux WebKitGTK (Cairo/GL): disable translucent backdrop readbacks on floating player chrome and dock. */
-.plat-linux .desktop-context-header > button {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: rgb(32 34 40 / .9);
-}
-.plat-linux .player-speed-menu {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: rgb(34 36 42 / .98);
-}
-.plat-linux .desktop-seek-preview {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: rgba(14, 18, 25, .96);
-}
-.plat-linux .desktop-dock,
-.plat-linux .desktop-dock-panel {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--p-s1);
-}
-/* Disable live-video backdrop readbacks on inline post players for Android/HarmonyOS/iOS/Linux. */
-:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .post-player .backdrop-blur-md,
-:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .post-player .backdrop-blur-sm {
+/* Disable live-video backdrop readbacks uniformly across all platforms (Invariant 14). */
+.post-player .backdrop-blur-sm,
+.post-player .backdrop-blur-md,
+.post-player .backdrop-blur-xl,
+.post-player .backdrop-blur-2xl,
+.player-root .backdrop-blur-sm,
+.player-root .backdrop-blur-md,
+.player-root .backdrop-blur-xl,
+.player-root .backdrop-blur-2xl {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-}
-.plat-ios .post-player .post-player-seek-pill {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  background: rgb(14 18 24 / .94);
 }
 
 @media (prefers-reduced-motion: reduce) {
