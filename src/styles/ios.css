@@ -724,8 +724,8 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
 .ios-dialog.ios-dialog-sheet-scroll { overflow:hidden; }
 .ios-overlay-sheet .ios-dialog:has(>[data-sheet-body]),
 .ios-overlay-sheet .ios-dialog.ios-dialog-sheet-scroll { padding-bottom:0; }
-.ios-mobile-nav .hg-drop { z-index:0; will-change:transform; transition:transform .28s var(--motion-glide); }
-.ios-mobile-nav .hg-drop.is-dragging { transition:none; }
+.ios-mobile-nav .hg-drop { z-index:0; transition:transform .28s var(--motion-glide); }
+.ios-mobile-nav .hg-drop.is-dragging { will-change:transform; transition:none; }
 .ios-mobile-nav .hg-drop>.ios-liquid-fill { position:relative; overflow:hidden; border-radius:inherit; }
 .ios-mobile-nav .hg-drop>.ios-liquid-fill::after { display:none; }
 .ios-mobile-nav .ios-mobile-nav-item[aria-current=page] { animation:none; }
@@ -1148,39 +1148,32 @@ html.theme-transitioning .ios-mobile-nav .hg-glass {
 :is(.plat-android,.plat-harmony,.plat-ios) .ios-mobile-nav[data-over-video=true] .hg-glass {
   background:linear-gradient(180deg,rgb(244 241 235 / .13) 0%,rgb(244 241 235 / .04) 50%,rgb(244 241 235 / .07) 100%),rgb(24 22 20 / .86);
 }
-:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .ios-toast-host>div,
-.ios-toast-host.plat-android>div,
-.ios-toast-host.plat-harmony>div,
-.ios-toast-host.plat-ios>div,
-.ios-toast-host.plat-linux>div {
+.ios-toast-host>div {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--p-s1);
   border-color:var(--ios-edge);
 }
-/* Android/HarmonyOS WebView and Linux WebKitGTK: drop costly overlay backdrop readbacks in favor of solid elevated surfaces. */
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog,
-.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux) .ios-dialog {
+/* Desktop & Android/HarmonyOS/Linux WebViews: drop costly overlay backdrop readbacks (which also overlap live desktop video) in favor of solid elevated surfaces. */
+:is(.plat-android,.plat-harmony,.plat-linux,.plat-windows,.plat-macos) .ios-dialog,
+.ios-overlay:is(.plat-android,.plat-harmony,.plat-linux,.plat-windows,.plat-macos) .ios-dialog {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--ios-glass-solid);
   border-color:var(--ios-edge);
 }
-/* iOS WKWebView: drop live-video backdrop readbacks on over-video sheets/dialogs while preserving solid card hierarchy (L153). */
-.ios-overlay.plat-ios.feed-panel-overlay .ios-dialog,
-.ios-overlay.plat-ios.playback-settings-overlay .ios-dialog,
-.plat-ios .ios-overlay.feed-panel-overlay .ios-dialog,
-.plat-ios .ios-overlay.playback-settings-overlay .ios-dialog,
-.plat-ios .player-root .ios-overlay .ios-dialog,
-.player-root .ios-overlay.plat-ios .ios-dialog {
+/* All platforms (including iOS WKWebView): drop live-video backdrop readbacks on over-video sheets/dialogs while preserving solid card hierarchy (L153). */
+.ios-overlay.feed-panel-overlay .ios-dialog,
+.ios-overlay.playback-settings-overlay .ios-dialog,
+.player-root .ios-overlay .ios-dialog {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--ios-glass-solid);
   border-color:var(--ios-edge);
 }
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-filter-menu,
-:is(.plat-android,.plat-harmony,.plat-linux) .ios-sort-menu,
-.ios-sort-menu:is(.plat-android,.plat-harmony,.plat-linux) {
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .ios-filter-menu,
+:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) .ios-sort-menu,
+.ios-sort-menu:is(.plat-android,.plat-harmony,.plat-ios,.plat-linux) {
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   background:var(--p-s2);

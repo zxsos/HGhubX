@@ -1003,9 +1003,9 @@ html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-dl-pill > * + * { margin-left: 0
 html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-state-row > * + * { margin-left: 0.45rem; }
 html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-error-box > * + * { margin-left: 0.6rem; }
 
-/* Android/HarmonyOS WebView and Linux WebKitGTK: disable floating pill/popover backdrop blur to prevent readback stalls. */
-:is(.plat-android, .plat-harmony, .plat-linux) .qlb-pill-group,
-:is(.plat-android, .plat-harmony, .plat-linux) .qlb-popover {
+/* Android/HarmonyOS WebView, iOS WKWebView, and Linux WebKitGTK: disable floating pill/popover backdrop blur to prevent readback stalls. */
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .qlb-pill-group,
+:is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .qlb-popover {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--ios-glass-solid, var(--glass-bg-strong, var(--qlb-bg)));

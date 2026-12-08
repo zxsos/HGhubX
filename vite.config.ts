@@ -365,43 +365,6 @@ function androidMd3CssAssetPlugins(): Plugin[] {
   return [preparePlugin, emitPlugin];
 }
 
-/**
- * Ensure Vite's lazy-route CSS `<link>` injection inserts before platform override sheets
- * (`data-hg-override="1"`: `ios-duo-*.css` and `md3-*.css`) so cascade order stays identical
- * to the monolithic bundle: core `index-*.css` -> lazy route CSS -> `ios-duo` -> `md3`.
- */
-function standardCssLinkOrderPlugin(): Plugin {
-  let patched = false;
-  return {
-    name: "hghubx-standard-css-link-order",
-    apply: "build",
-    enforce: "post",
-    transform(code, id) {
-      if (id !== "\0vite/preload-helper.js") return null;
-      const needle = "document.head.appendChild(link);";
-      if (!code.includes(needle)) {
-        throw new Error("standardCssLinkOrderPlugin: expected document.head.appendChild(link) in preload-helper");
-      }
-      patched = true;
-      return {
-        code: code.replace(
-          needle,
-          'const __hgOverrideAnchor = isCss ? document.head.querySelector(\'link[data-hg-override="1"]\') : null; if (__hgOverrideAnchor) document.head.insertBefore(link, __hgOverrideAnchor); else document.head.appendChild(link);',
-        ),
-        map: null,
-      };
-    },
-    generateBundle(_, bundle) {
-      const cssCount = Object.values(bundle).filter(
-        (item) => item.type === "asset" && item.fileName.endsWith(".css"),
-      ).length;
-      if (cssCount > 1 && !patched) {
-        throw new Error("standardCssLinkOrderPlugin: split CSS emitted without patching preload-helper link order");
-      }
-    },
-  };
-}
-
 const TV_HLS_LOADER_ID = "\0hghubx:tv-hls-loader";
 
 function tvBundleSlimPlugin(): Plugin {
@@ -692,7 +655,7 @@ export default defineConfig(({ mode, command }) => {
       react(),
       tailwindcss({ optimize: false }),
       legacyCss(isTv ? { chrome: 60 } : { chrome: 66, safari: 13 }),
-      ...(isTv ? [tvClassicScriptPlugin()] : [standardCssLinkOrderPlugin(), iosDuoEmit, androidMd3Emit]),
+      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit, androidMd3Emit]),
     ],
     clearScreen: false,
     // 标准版版本号读 package.json，TV 版读 src-tauri/tauri.tv.conf.json，避免界面与打包版本漂移
@@ -717,7 +680,10 @@ export default defineConfig(({ mode, command }) => {
       // TV 版全量从本地 APK 加载且无路由懒分包需求，单包经典脚本下探至 Tauri 2 IPC 协议下限 Chromium 60。
       target: isTv ? "chrome60" : ["chrome66", "safari14.1"],
       cssTarget: isTv ? "chrome60" : ["chrome66", "safari13"],
-      cssCodeSplit: !isTv,
+      // 保持单一主样式表（`ios-duo` 与 `md3` 仍作为按需独立资产发射）：本地 WebView 资产无网络分包收益，
+      // 且 `cssCodeSplit: true` 会在进入设置页时并发插入 6 份 `<link rel="stylesheet">` 到已激活样式表之前，
+      // 在 Android 12 / MIUI 13 旧版 WebView 触发样式重算与拦截并发闪退。
+      cssCodeSplit: false,
       // 禁用 Vite 默认的 modulepreload polyfill：iOS/Safari < 17 等不支持原生
       // <link rel="modulepreload"> 的 WebView 会走 MutationObserver + 无 .catch() 的 fetch()，
       // 触发生产 CSP connect-src（不含 'self'）拦截并抛出未捕获 TypeError 阻塞冷启动；
