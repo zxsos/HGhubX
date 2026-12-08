@@ -63,6 +63,10 @@ cargo = cargo.replace(
 cargo = cargo.replace(/^[ \t]*tauri-plugin-updater[ \t]*=[^\r\n]*(?:\r?\n|$)/gm, "");
 
 if (!cargo.includes('[target.\'cfg(target_env = "ohos")\'.dependencies]')) {
+  // 锁定全套 ohos-*-binding 与传递依赖的 ohos-*-sys 精确版本（传递依赖用 default-features = false
+  // 避免额外开启高 API 级别特性），防止 crates.io 发布 0.1.x/0.0.x 新版（如 ohos-arkui-sys 0.1.8
+  // 将 ohos-udmf-sys 从 0.0.5 升至 0.0.6）时因 Cargo 0.0.x 视为破坏性版本而在同一依赖图中引入双份
+  // sys crate，引发 ohos-arkui-binding E0308 同名类型冲突。
   const ohosDeps = `[target.'cfg(target_env = "ohos")'.dependencies]
 napi-ohos = "1.2"
 napi-derive-ohos = "1.2"
@@ -76,6 +80,39 @@ ohos-udmf-binding = "=0.0.8"
 ohos-web-binding = "=0.3.2"
 ohos-window-manager-binding = "=0.1.2"
 ohos-xcomponent-binding = "=0.6.1"
+ohos-accessibility-sys = { version = "=0.0.7", default-features = false }
+ohos-arkui-input-sys = { version = "=0.1.5", default-features = false }
+ohos-arkui-sys = { version = "=0.1.7", default-features = false }
+ohos-device-binding = { version = "=0.1.0", default-features = false }
+ohos-device-sys = { version = "=0.1.0", default-features = false }
+ohos-display-binding = { version = "=0.1.6", default-features = false }
+ohos-display-sys = { version = "=0.1.4", default-features = false }
+ohos-drawing-binding = { version = "=0.2.10", default-features = false }
+ohos-enum-derive = { version = "=0.1.3", default-features = false }
+ohos-fileuri-binding = { version = "=0.1.0", default-features = false }
+ohos-fileuri-sys = { version = "=0.1.0", default-features = false }
+ohos-hilog-binding = { version = "=0.2.6", default-features = false }
+ohos-hilogs-sys = { version = "=0.1.4", default-features = false }
+ohos-image-binding = { version = "=0.1.5", default-features = false }
+ohos-image-native-sys = { version = "=0.0.5", default-features = false }
+ohos-image-sys = { version = "=0.0.5", default-features = false }
+ohos-init-binding = { version = "=0.1.4", default-features = false }
+ohos-init-sys = { version = "=0.1.4", default-features = false }
+ohos-input-method-sys = { version = "=0.2.4", default-features = false }
+ohos-multi-modal-input-sys = { version = "=0.1.3", default-features = false }
+ohos-native-buffer-binding = { version = "=0.2.8", default-features = false }
+ohos-native-buffer-sys = { version = "=0.1.4", default-features = false }
+ohos-native-drawing-sys = { version = "=0.2.4", default-features = false }
+ohos-native-pasteboard-sys = { version = "=0.1.5", default-features = false }
+ohos-native-vsync-sys = { version = "=0.1.4", default-features = false }
+ohos-native-window-manager-sys = { version = "=0.1.2", default-features = false }
+ohos-native-window-sys = { version = "=0.1.4", default-features = false }
+ohos-resource-manager-binding = { version = "=0.3.7", default-features = false }
+ohos-resource-manager-sys = { version = "=0.3.4", default-features = false }
+ohos-udmf-sys = { version = "=0.0.5", default-features = false }
+ohos-vsync-binding = { version = "=0.3.2", default-features = false }
+ohos-web-sys = { version = "=0.1.4", default-features = false }
+ohos-xcomponent-sys = { version = "=0.1.7", default-features = false }
 openharmony-ability = { git = "https://github.com/harmony-contrib/openharmony-ability", branch = "codex/complete-platform-capabilities" }
 
 [profile.release]`;
