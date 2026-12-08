@@ -16,10 +16,32 @@ const DIRECTORY_PAGE_SIZE = 100;
 const MAX_DIRECTORY_PAGES = 10;
 const PAGE_CONCURRENCY = 4;
 
-let cache: { key: string; promise: Promise<AuthorDirectory> } | null = null;
-let cachedEntry: { key: string; directory: AuthorDirectory } | null = null;
+const MAX_CACHE_ENTRIES = 6;
+
+const cache = new Map<string, Promise<AuthorDirectory>>();
+const cachedEntries = new Map<string, AuthorDirectory>();
 let latestRequestId = 0;
 const listeners = new Set<(directory: AuthorDirectory, key: string) => void>();
+
+const setCachedEntry = (key: string, directory: AuthorDirectory) => {
+  cachedEntries.delete(key);
+  cachedEntries.set(key, directory);
+  while (cachedEntries.size > MAX_CACHE_ENTRIES) {
+    const oldest = cachedEntries.keys().next().value;
+    if (oldest === undefined) break;
+    cachedEntries.delete(oldest);
+  }
+};
+
+const setCachedPromise = (key: string, promise: Promise<AuthorDirectory>) => {
+  cache.delete(key);
+  cache.set(key, promise);
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+};
 
 const positiveId = (value: unknown) => {
   const id = Number(value);
@@ -111,13 +133,13 @@ const writeStored = (key: string, directory: AuthorDirectory) => {
 };
 
 const publish = (key: string, directory: AuthorDirectory) => {
-  cachedEntry = { key, directory };
+  setCachedEntry(key, directory);
   listeners.forEach(listener => listener(directory, key));
 };
 
 export function subscribeAuthors(listener: (directory: AuthorDirectory, key: string) => void) {
   listeners.add(listener);
-  if (cachedEntry) listener(cachedEntry.directory, cachedEntry.key);
+  cachedEntries.forEach((directory, key) => listener(directory, key));
   return () => { listeners.delete(listener); };
 }
 
@@ -125,7 +147,13 @@ export function subscribeAuthors(listener: (directory: AuthorDirectory, key: str
 export const authorDirectoryKey = (sourceKey: string, sort?: string): string =>
   sort ? `${sourceKey}:${sort}` : sourceKey;
 
-async function load(key: string, requestId: number, sort?: string, preserveOrder = false): Promise<AuthorDirectory> {
+async function load(
+  key: string,
+  requestId: number,
+  sort?: string,
+  preserveOrder = false,
+  persist = true,
+): Promise<AuthorDirectory> {
   const first = await api.popularAuthors(1, DIRECTORY_PAGE_SIZE, sort);
   if (first?.supported === false) {
     const unsupported: AuthorDirectory = { items: [], total: 0, supported: false };
@@ -139,8 +167,8 @@ async function load(key: string, requestId: number, sort?: string, preserveOrder
   const paginationTotal = pageNumber(first?.pagination?.total);
 
   const buildSnapshot = () => {
-    // A non-default server sort is the plugin's own order; re-sorting by
-    // followers here would destroy it. The default order keeps the old behavior.
+    // Any source-declared server sort uses the plugin's own order; only
+    // undeclared sources fall back to client-side follower sorting.
     const sorted = preserveOrder ? [...result.values()] : sortAuthors([...result.values()]);
     const total = Math.max(paginationTotal, sorted.length);
     return { items: sorted, total, supported: true } as AuthorDirectory;
@@ -149,7 +177,7 @@ async function load(key: string, requestId: number, sort?: string, preserveOrder
   if (pages <= 1) {
     const directory = buildSnapshot();
     if (requestId === latestRequestId) {
-      writeStored(key, directory);
+      if (persist) writeStored(key, directory);
       publish(key, directory);
     }
     return directory;
@@ -196,36 +224,47 @@ async function load(key: string, requestId: number, sort?: string, preserveOrder
 
   const directory = buildSnapshot();
   if (requestId === latestRequestId) {
-    writeStored(key, directory);
+    if (persist) writeStored(key, directory);
     publish(key, directory);
   }
   return directory;
 }
 
 /**
- * Load the author directory once per source/line key and reuse it across search
- * and the all-authors page. Only an explicit refresh bypasses the cache.
+ * Load the author directory once per source/line/sort key and reuse it across
+ * search and the all-authors page. Only an explicit refresh bypasses the cache.
  *
- * `sort` is the effective non-default server sort key: callers pass `undefined`
- * for the default sort, so a set sort always means a non-default server order
- * whose plugin order is preserved verbatim (no followers re-sort) and which
- * gets its own cache/storage entry.
+ * When `sort` is set (any declared `catalog.authorSorts` key, including the
+ * default option), the plugin's returned order is preserved verbatim (no
+ * client-side follower re-sort). Non-default server sorts can set `persist: false`
+ * to stay in memory without overwriting the persisted default cache.
  */
-export function loadAuthors(sourceKey: string, force = false, sort?: string): Promise<AuthorDirectory> {
-  const key = authorDirectoryKey(sourceKey, sort);
-  const preserveOrder = sort !== undefined && sort !== "";
-  if (!force && cache?.key === key) return cache.promise;
-  const requestId = ++latestRequestId;
+export function loadAuthors(
+  sourceKey: string,
+  force = false,
+  sort?: string,
+  options?: { persist?: boolean },
+): Promise<AuthorDirectory> {
+  const normalizedSort = sort?.trim() || undefined;
+  const key = authorDirectoryKey(sourceKey, normalizedSort);
+  const preserveOrder = Boolean(normalizedSort);
+  const persist = options?.persist ?? true;
   if (!force) {
+    const existing = cache.get(key);
+    if (existing) return existing;
+  }
+  const requestId = ++latestRequestId;
+  if (!force && persist) {
     const stored = readStored(key, preserveOrder);
     if (stored) {
-      cachedEntry = { key, directory: stored };
-      cache = { key, promise: Promise.resolve(stored) };
-      return cache.promise;
+      setCachedEntry(key, stored);
+      const resolved = Promise.resolve(stored);
+      setCachedPromise(key, resolved);
+      return resolved;
     }
   }
-  const promise = load(key, requestId, sort, preserveOrder);
-  cache = { key, promise };
-  promise.catch(() => { if (cache?.promise === promise) cache = null; });
+  const promise = load(key, requestId, normalizedSort, preserveOrder, persist);
+  setCachedPromise(key, promise);
+  promise.catch(() => { if (cache.get(key) === promise) cache.delete(key); });
   return promise;
 }

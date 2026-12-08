@@ -92,7 +92,7 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 | `rank` | `{ kind }` | `{ type, items: RankItem[] }`；`kind` 为 `"hot"`、`"recommend"` 或 `"potential"`；建议每项补齐 `metrics`。 |
 | `searchHot` | `{}` | `{ items: { video_id, title, plays }[] }`；`plays` 为展示文本。 |
 | `related` | `{ id }` | `{ items: VideoCard[] }`；`detail.related` 启用时在影片详情链路使用。 |
-| `popularAuthors` | `{ page, size, sort? }` | `{ items: UserProfile[], pagination? }`；作者目录分页应提供 `pagination`，单页列表可以省略。未实现时宿主会标为 `supported: false`。源声明顶层 `catalog.authorSorts` 时，`sort` 为其中任一 key（省略时为默认排序）；未声明时省略 `sort`。 |
+| `popularAuthors` | `{ page, size, sort? }` | `{ items: UserProfile[], pagination? }`；作者目录分页应提供 `pagination`，单页列表可以省略。未实现时宿主会标为 `supported: false`。源声明顶层 `catalog.authorSorts` 时，作者目录页将当前选中项（含默认项）的 key 作为 `sort` 传入并保留源返回顺序；未声明或搜索页预览入口省略 `sort`。 |
 | `user` | `{ id }` | `UserProfile`；返回作者资料。 |
 | `userStats` | `{ id }` | `{ user_id, like_count, following, followers, video_count, post_count }`。 |
 | `userVideos` | `{ id, page, size }` | `Page<VideoCard>`。 |

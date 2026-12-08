@@ -709,6 +709,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
 
 /* ================= 标签视频页 ================= */
 export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string; onBack: () => void; wide: boolean }) {
+  const locale = useLocale();
   const { push } = useNavigationActions();
   const toast = useToast();
   const { lineEpoch, capabilities, activeSource } = useSourceState();
@@ -728,7 +729,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
   // page offers them in place of the local metric menu (Category.tsx pattern).
   const listSorts = useMemo<ServerSortOption[]>(
     () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
-    [activeSource?.catalog?.sorts],
+    [activeSource?.catalog?.sorts, locale],
   );
   const hasListSorts = listSorts.length > 0;
   const defaultOrderSort = hasListSorts ? catalogSortDefaultKey(activeSource?.catalog?.sorts) : "";
@@ -847,8 +848,8 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
       setVideoErr(message);
       setAllVideosLoaded(false);
     } finally {
-      allVideosLoading.current = false;
       if (sequence.current.video === token) {
+        allVideosLoading.current = false;
         busy.current.video = false;
         setVideoLoading(false);
       }
@@ -964,7 +965,10 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     }
     setVideos([]); setLoadedVideoTag(""); setVideoPage(0); setVideoPages(1); setVideoTotal(0);
     setAllVideosLoaded(false);
-    void load("video", 1, true);
+    setMetricVisible(20);
+    allVideosLoading.current = false;
+    if (workStatus !== "all") void loadAllVideos();
+    else void load("video", 1, true);
   };
   const changeWorkStatus = (value: WorkStatus) => {
     if (value === workStatus) return;
@@ -998,7 +1002,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     sentinelRef: videoSentinel,
     enabled: !videoErr && !videoLoading
       && (localPaging ? metricVisible < sortedVideos.length : videoPage < videoPages && !videoAutoLoadPaused),
-    watchKey: `${videoPage}:${videoPages}:${videos.length}:${metricSort}:${metricDirection}:${workStatus}:${metricVisible}:${allVideosLoaded}`,
+    watchKey: `${videoPage}:${videoPages}:${videos.length}:${metricSort}:${metricDirection}:${workStatus}:${orderSort}:${metricVisible}:${allVideosLoaded}`,
     onLoadMore: () => {
       if (localPaging) {
         setMetricVisible(count => Math.min(count + 20, sortedVideos.length));
@@ -1066,6 +1070,12 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           {storageError && <p role="alert" className="mt-2 text-[13px] text-danger">{storageError}</p>}
         </Surface>
         {videoLoading && !visibleVideos.length && <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} className="mb-6" />}
+        {!visibleVideos.length && hasListSorts && !videoLoading && (currentVideos || Boolean(videoErr)) && (
+          <div className="mb-3 flex items-center gap-2">
+            <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
+              serverOptions={listSorts} serverValue={orderSort} onServerChange={changeOrderSort} />
+          </div>
+        )}
         {videoErr && !visibleVideos.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} />}
         {visibleVideos.length > 0 && <section className="mb-6">
           <div className="mb-3 flex items-center gap-2">

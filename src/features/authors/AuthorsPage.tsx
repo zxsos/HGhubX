@@ -38,6 +38,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const requestSeqRef = useRef(0);
   const canAuthors = sourceStateStatus !== "ready" || capabilities.catalog.authors;
   const canFollow = !capabilities.account || accountFeatures.following;
   const sourceId = activeSource?.id ?? "default";
@@ -46,18 +47,20 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   // the directory offers them in the header menu.
   const authorSorts = useMemo<ServerSortOption[]>(
     () => (activeSource?.catalog?.authorSorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
-    [activeSource?.catalog?.authorSorts],
+    [activeSource?.catalog?.authorSorts, locale],
   );
   const hasAuthorSorts = authorSorts.length > 0;
   const defaultAuthorSort = hasAuthorSorts ? catalogSortDefaultKey(activeSource?.catalog?.authorSorts) : "";
   // The user's explicit sort choice, tagged with the source it was chosen for.
-  // A choice from another source is ignored, so switching sources always falls
-  // back to the new source's default sort instead of reusing a stale key.
+  // A choice from another source or a removed sort key falls back to the new default.
   const [sortChoice, setSortChoice] = useState<{ sourceId: string; key: string } | null>(null);
-  const authorSort = sortChoice?.sourceId === sourceId ? sortChoice.key : defaultAuthorSort;
-  // The loader only receives a sort for a non-default server order; the default
-  // keeps the existing followers re-sort and cache key.
-  const loaderSort = authorSort === defaultAuthorSort ? undefined : authorSort;
+  const authorSort = sortChoice?.sourceId === sourceId && authorSorts.some((option) => option.key === sortChoice.key)
+    ? sortChoice.key
+    : defaultAuthorSort;
+  // Pass every declared sort key (including the default) to preserve plugin order;
+  // undeclared sources omit `sort` and keep client-side follower sorting.
+  const loaderSort = hasAuthorSorts && authorSort ? authorSort : undefined;
+  const persistSort = !hasAuthorSorts || authorSort === defaultAuthorSort;
   const cacheKey = authorDirectoryKey(baseKey, loaderSort);
   useEffect(() => { setFilterQuery(""); setFollowEditing(false); setVisibleCount(AUTHORS_CHUNK_SIZE); }, [cacheKey]);
 
@@ -68,6 +71,7 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
   }, []);
 
   const load = useCallback(async (force = false) => {
+    const seq = ++requestSeqRef.current;
     if (!canAuthors) {
       setSupported(false);
       setAuthors([]);
@@ -77,20 +81,30 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       return;
     }
     setLoading(true); setError("");
-    try { accept(await loadAuthors(baseKey, force, loaderSort)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain")); }
-    finally { setLoading(false); }
-  }, [accept, baseKey, canAuthors, loaderSort]);
+    try {
+      const directory = await loadAuthors(baseKey, force, loaderSort, { persist: persistSort });
+      if (requestSeqRef.current !== seq) return;
+      accept(directory);
+    } catch (cause) {
+      if (requestSeqRef.current !== seq) return;
+      setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain"));
+    } finally {
+      if (requestSeqRef.current === seq) setLoading(false);
+    }
+  }, [accept, baseKey, canAuthors, loaderSort, persistSort]);
 
   const changeAuthorSort = (value: string) => {
     if (value === authorSort) return;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setAuthors(null);
+    setError("");
     setSortChoice({ sourceId, key: value });
     setVisibleCount(AUTHORS_CHUNK_SIZE);
     // The load effect re-runs when the sort changes and reloads the directory.
   };
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => () => { requestSeqRef.current += 1; }, []);
   useEffect(() => subscribeAuthors((directory, key) => {
     if (key === cacheKey) accept(directory);
   }), [accept, cacheKey]);
