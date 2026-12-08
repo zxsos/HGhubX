@@ -531,30 +531,6 @@ pub fn run() {
             // macOS 主窗口在此创建：先按系统红绿灯尺寸算出居中位置（见 macos_titlebar.rs）
             #[cfg(target_os = "macos")]
             macos_titlebar::create_main_window(app)?;
-            // 鸿蒙 MainPage.onBackPress 默认回退 true 会吞掉系统边缘返回手势；
-            // 在此桥接至前端 `hg:ohos-back`，并按 `OHOS_BACK_INTERCEPT` 决定是否交回系统退后台。
-            #[cfg(target_env = "ohos")]
-            {
-                use tauri::Emitter;
-                if let Some(ohos_app) = tauri::ohos::APP
-                    .lock()
-                    .ok()
-                    .and_then(|guard| guard.clone())
-                {
-                    let _ = ohos_app.register_plugin(ohos_window::WindowBridgePlugin);
-                    ohos_haptic::register(&ohos_app);
-                    ohos_media::register(&ohos_app, app.handle().clone());
-                    playback_log::register_ohos_share(&ohos_app);
-                    let back_handle = app.handle().clone();
-                    ohos_app.on_back_press_intercept(move || {
-                        if !OHOS_BACK_INTERCEPT.load(std::sync::atomic::Ordering::Relaxed) {
-                            return false;
-                        }
-                        let _ = back_handle.emit("hg:ohos-back", ());
-                        true
-                    });
-                }
-            }
             Ok(())
         })
         .plugin(
@@ -825,6 +801,12 @@ pub fn run() {
         .expect("error while building tauri application");
     #[cfg(target_os = "ios")]
     ios_layout::install_cold_start_file_open_hook();
+    // OpenHarmony 的 `module.init()` 在 `run()` 返回后立刻调用 `create_lifecycle_handle()`
+    // 对 `ohos_app.bridge_plugin_declarations()` 拍不可变快照并由 ArkTS `BridgeHost.configurePlugins()`
+    // 锁死已安装插件列表；而 OHOS 上 `app.run()` 是非阻塞回调驱动循环，`.setup()` 会延后到
+    // 随后的 `Ready` 事件才执行。所有自定义 `BridgePlugin` 必须在 `build()` 后、`app.run()` 前同步登记。
+    #[cfg(target_env = "ohos")]
+    register_ohos_bridge_plugins(app.handle());
     app.run(|app_handle, event| {
         if matches!(
             event,
@@ -856,5 +838,39 @@ pub fn run() {
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let _ = app_handle;
+    });
+}
+
+#[cfg(target_env = "ohos")]
+fn register_ohos_bridge_plugins(app_handle: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let Some(ohos_app) = tauri::ohos::APP
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+    else {
+        eprintln!("[ohos] tauri::ohos::APP not initialized before app.run()");
+        return;
+    };
+    if matches!(
+        ohos_app.registered_plugin::<ohos_window::WindowBridgePlugin>(),
+        Ok(None)
+    ) {
+        if let Err(e) = ohos_app.register_plugin(ohos_window::WindowBridgePlugin) {
+            eprintln!("[ohos] failed to register hghubx.window: {e}");
+        }
+    }
+    ohos_haptic::register(&ohos_app);
+    ohos_media::register(&ohos_app, app_handle.clone());
+    playback_log::register_ohos_share(&ohos_app);
+    // 鸿蒙 MainPage.onBackPress 默认回退 true 会吞掉系统边缘返回手势；
+    // 在此桥接至前端 `hg:ohos-back`，并按 `OHOS_BACK_INTERCEPT` 决定是否交回系统退后台。
+    let back_handle = app_handle.clone();
+    ohos_app.on_back_press_intercept(move || {
+        if !OHOS_BACK_INTERCEPT.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let _ = back_handle.emit("hg:ohos-back", ());
+        true
     });
 }

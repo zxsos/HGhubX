@@ -4,8 +4,9 @@
  * - `ShareBridgePlugin`（`hghubx.share`）：
  *   1. 使用 `@kit.CoreFileKit` 的 `fileUri.getUriFromPath` 将沙箱路径转为合法的
  *      `file://<bundleName>/...` URI；
- *   2. 优先拉起 `ohos.want.action.sendData`（系统分享/应用选择）；
- *   3. 回退 `ohos.want.action.viewData`（系统打开方式，可继续转发/保存）；
+ *   2. 优先经 `@kit.ShareKit`（`systemShare.ShareController`）+ `@kit.ArkData`（UTD `PLAIN_TEXT`）
+ *      拉起 HarmonyOS NEXT 原生系统分享面板；
+ *   3. 回退 `ohos.want.action.sendData`（兼容无 ShareKit 环境）；
  *   4. 最终回退 `@ohos.file.picker` 的 `DocumentViewPicker.save`（系统原生「另存为」弹窗），
  *      直接把全量日志写入用户选定的公共目录文件，确保一定弹出原生交互弹窗。
  * - `WindowBridgePlugin`（`hghubx.window`）：
@@ -55,7 +56,9 @@ const SHARE_PLUGIN_ETS = `import {
 } from '@ohos-rs/ability';
 import Want from '@ohos.app.ability.Want';
 import { wantConstant } from '@kit.AbilityKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
 import picker from '@ohos.file.picker';
 
 const SHARE_REQUEST_TYPE = 'hghubx.share.FileRequest';
@@ -100,10 +103,32 @@ export class ShareBridgePlugin extends AsyncPluginBase {
       typeof req.filename === 'string' && req.filename.trim().length > 0
         ? req.filename.trim()
         : 'hghubx-logs.jsonl.txt';
+    const title =
+      typeof req.title === 'string' && req.title.trim().length > 0
+        ? req.title.trim()
+        : filename;
     const uri: string = fileUri.getUriFromPath(req.path);
     const errors: string[] = [];
 
-    // 1) Try implicit sendData share sheet with ability-qualified fileUri
+    // 1) Primary: HarmonyOS NEXT native system share sheet (@kit.ShareKit)
+    try {
+      const shareData: systemShare.SharedData = new systemShare.SharedData({
+        utd: utd.UniformDataType.PLAIN_TEXT,
+        uri: uri,
+        title: title,
+        description: filename,
+      });
+      const controller: systemShare.ShareController = new systemShare.ShareController(shareData);
+      await controller.show(context.abilityContext, {
+        selectionMode: systemShare.SelectionMode.SINGLE,
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+      });
+      return { typeName: SHARE_RESPONSE_TYPE, value: new ShareFileResponse('shared', uri) };
+    } catch (err) {
+      errors.push(\`shareKit: \${String(err)}\`);
+    }
+
+    // 2) Fallback: implicit sendData share sheet with ability-qualified fileUri
     try {
       const sendWant: Want = {
         action: 'ohos.want.action.sendData',
@@ -115,20 +140,6 @@ export class ShareBridgePlugin extends AsyncPluginBase {
       return { typeName: SHARE_RESPONSE_TYPE, value: new ShareFileResponse('shared', uri) };
     } catch (err) {
       errors.push(\`sendData: \${String(err)}\`);
-    }
-
-    // 2) Fallback: implicit viewData open-with sheet with proper fileUri
-    try {
-      const viewWant: Want = {
-        action: 'ohos.want.action.viewData',
-        uri: uri,
-        type: 'text/plain',
-        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
-      };
-      await context.abilityContext.startAbility(viewWant);
-      return { typeName: SHARE_RESPONSE_TYPE, value: new ShareFileResponse('shared', uri) };
-    } catch (err) {
-      errors.push(\`viewData: \${String(err)}\`);
     }
 
     // 3) Guaranteed native dialog fallback: DocumentViewPicker.save to public storage
@@ -143,26 +154,29 @@ export class ShareBridgePlugin extends AsyncPluginBase {
       }
       const destUri: string = uris[0];
       const src = fileIo.openSync(req.path, fileIo.OpenMode.READ_ONLY);
-      let dst: fileIo.File;
       try {
-        dst = fileIo.openSync(destUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      } catch (_truncErr) {
-        dst = fileIo.openSync(destUri, fileIo.OpenMode.READ_WRITE);
-      }
-      try {
-        const chunk = new ArrayBuffer(65536);
-        let offset = 0;
-        while (true) {
-          const n = fileIo.readSync(src.fd, chunk, { offset: offset });
-          if (n <= 0) {
-            break;
+        let dst: fileIo.File;
+        try {
+          dst = fileIo.openSync(destUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+        } catch (_truncErr) {
+          dst = fileIo.openSync(destUri, fileIo.OpenMode.READ_WRITE);
+        }
+        try {
+          const chunk = new ArrayBuffer(65536);
+          let offset = 0;
+          while (true) {
+            const n = fileIo.readSync(src.fd, chunk, { offset: offset });
+            if (n <= 0) {
+              break;
+            }
+            fileIo.writeSync(dst.fd, chunk, { offset: offset, length: n });
+            offset += n;
           }
-          fileIo.writeSync(dst.fd, chunk, { length: n });
-          offset += n;
+        } finally {
+          fileIo.closeSync(dst);
         }
       } finally {
         fileIo.closeSync(src);
-        fileIo.closeSync(dst);
       }
       return { typeName: SHARE_RESPONSE_TYPE, value: new ShareFileResponse('saved', destUri) };
     } catch (err) {

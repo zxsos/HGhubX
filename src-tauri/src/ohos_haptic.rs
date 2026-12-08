@@ -34,10 +34,12 @@ pub struct HapticResponse {
 
 impl_bridge_napi_type!(HapticResponse, "hghubx.haptic.Response");
 
-/// 在 OpenHarmony Ability 初始化完成前登记插件声明，供 ArkTS `BridgeHost` 激活对应的 `LazyPlugin`。
+/// 在 OpenHarmony Ability `module.init()` 返回前登记插件声明，供 ArkTS `BridgeHost` 激活对应的 `LazyPlugin`。
 pub fn register(ohos_app: &OpenHarmonyApp) {
     if matches!(ohos_app.registered_plugin::<HapticBridgePlugin>(), Ok(None)) {
-        let _ = ohos_app.register_plugin(HapticBridgePlugin);
+        if let Err(e) = ohos_app.register_plugin(HapticBridgePlugin) {
+            eprintln!("[ohos] failed to register hghubx.haptic: {e}");
+        }
     }
 }
 

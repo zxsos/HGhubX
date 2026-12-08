@@ -139,14 +139,16 @@ fn emit_media_action(payload: MediaActionEvent) {
     let _ = app.emit("hg:media-action", &detail);
 }
 
-/// 在 OpenHarmony Ability 初始化完成前登记插件声明并绑定 `AppHandle`，
+/// 在 OpenHarmony Ability `module.init()` 返回前登记插件声明并绑定 `AppHandle`，
 /// 供 ArkTS `BridgeHost` 激活 `MediaBridgePlugin` 并将控制中心事件回传前端。
 pub fn register(ohos_app: &OpenHarmonyApp, app_handle: tauri::AppHandle) {
     if let Ok(mut guard) = APP_HANDLE.write() {
         *guard = Some(app_handle);
     }
     if matches!(ohos_app.registered_plugin::<MediaBridgePlugin>(), Ok(None)) {
-        let _ = ohos_app.register_plugin(MediaBridgePlugin);
+        if let Err(e) = ohos_app.register_plugin(MediaBridgePlugin) {
+            eprintln!("[ohos] failed to register hghubx.media: {e}");
+        }
     }
 }
 

@@ -801,7 +801,9 @@ mod ohos_share {
 
     pub fn register(ohos_app: &OpenHarmonyApp) {
         if matches!(ohos_app.registered_plugin::<ShareBridgePlugin>(), Ok(None)) {
-            let _ = ohos_app.register_plugin(ShareBridgePlugin);
+            if let Err(e) = ohos_app.register_plugin(ShareBridgePlugin) {
+                eprintln!("[ohos] failed to register hghubx.share: {e}");
+            }
         }
     }
 
