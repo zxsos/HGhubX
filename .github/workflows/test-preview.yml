@@ -152,6 +152,12 @@ jobs:
           workspaces: src-tauri -> target
           prefix-key: preview-rust-v2
           save-if: ${{ github.event_name != 'workflow_run' }}
+      - name: 配置桌面更新公钥
+        if: github.repository == 'zxsos/HGhubX' && vars.TAURI_UPDATER_PUBLIC_KEY != ''
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        shell: bash
+        run: node scripts/desktop-updater-release.mjs prepare release
       - name: 构建（NSIS 安装包）
         run: pnpm tauri build --bundles nsis
       - name: 收集产物（安装包 + 便携包）
@@ -378,6 +384,12 @@ jobs:
           prefix-key: preview-rust-v2
           key: macos-${{ matrix.target }}
           save-if: ${{ github.event_name != 'workflow_run' }}
+      - name: 配置桌面更新公钥
+        if: github.repository == 'zxsos/HGhubX' && vars.TAURI_UPDATER_PUBLIC_KEY != ''
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        shell: bash
+        run: node scripts/desktop-updater-release.mjs prepare release
       - name: 编译 macOS 二进制（${{ matrix.target }}）
         run: pnpm tauri build --no-bundle --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
@@ -570,6 +582,12 @@ jobs:
           prefix-key: preview-rust-v2
           key: linux
           save-if: ${{ github.event_name != 'workflow_run' }}
+      - name: 配置桌面更新公钥
+        if: github.repository == 'zxsos/HGhubX' && vars.TAURI_UPDATER_PUBLIC_KEY != ''
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        shell: bash
+        run: node scripts/desktop-updater-release.mjs prepare release
       - name: 构建（deb / rpm）
         run: pnpm tauri build
       - name: 收集产物

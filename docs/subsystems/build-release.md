@@ -144,13 +144,13 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 
 ### 桌面更新签名
 
-- 正式更新公钥用仓库 Actions 变量 `TAURI_UPDATER_PUBLIC_KEY` 配置并编入正式桌面安装包。
+- 正式更新公钥用仓库 Actions 变量 `TAURI_UPDATER_PUBLIC_KEY` 配置并编入正式桌面安装包；`test-preview.yml` 的桌面三端（`windows`、`macos-build`、`linux`）同样在主仓库且该公开变量非空时通过 `desktop-updater-release.mjs prepare release` 编入同一公开公钥（零私钥进入预览构建运行器），使安装 `test-pre` 预览包的桌面端可直接经「下载并安装」验签升级至后续正式版。
   正式签名私钥 `TAURI_SIGNING_PRIVATE_KEY` 及可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
   放在 `desktop-updater-release` 环境的 secrets；该环境应限制为受保护的正式发版来源，私钥需离线备份。
   只在获准的标准版正式发布流程签名；未设置公钥时不启用应用内更新，设置公钥后签名或清单失败不得发布。
 - 发布仍保留 Windows 安装包和便携包、macOS DMG、Linux `.deb`/`.rpm`。正式签名另上传 macOS
   应用更新归档与已内嵌各安装格式签名的 `latest.json`（不单独上传冗余的 `*.sig` 文件）；清单按安装格式与架构匹配，同一标准版标签同时覆盖
-  Windows x64 NSIS、macOS Intel/Apple 芯片、Linux x64 DEB/RPM。TV 与 `test-pre` 不参与。打包和
+  Windows x64 NSIS、macOS Intel/Apple 芯片、Linux x64 DEB/RPM。TV 与 `test-pre` 不参与私钥签名与 `latest.json` 发布。打包和
   签名分离，清单由 [`desktop-updater-release.mjs`](../../scripts/desktop-updater-release.mjs) 生成。
 - 验证用 Actions 的 `release.yml`，选 `platforms=desktop`、`verify_desktop_updater=true`，
   `quick=false` 且 `tag` 留空。验证任务使用临时签名密钥，只上传 Actions 产物，不发布、不使用正式签名密钥。
