@@ -278,24 +278,32 @@ export function TvModal({
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
+    let rafId: number | null = null;
     const measure = () => {
       const hasOverflow = body.scrollHeight > body.clientHeight + 2
         && body.scrollTop + body.clientHeight < body.scrollHeight - 2;
       setOverflowing(hasOverflow);
     };
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
     measure();
-    const frame = window.requestAnimationFrame(measure);
-    body.addEventListener("scroll", measure, { passive: true });
+    scheduleMeasure();
+    body.addEventListener("scroll", scheduleMeasure, { passive: true });
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(measure);
+      ro = new ResizeObserver(scheduleMeasure);
       ro.observe(body);
     }
-    const mo = new MutationObserver(measure);
+    const mo = new MutationObserver(scheduleMeasure);
     mo.observe(body, { childList: true, subtree: true });
     return () => {
-      window.cancelAnimationFrame(frame);
-      body.removeEventListener("scroll", measure);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      body.removeEventListener("scroll", scheduleMeasure);
       ro?.disconnect();
       mo.disconnect();
     };

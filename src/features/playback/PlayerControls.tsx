@@ -158,8 +158,17 @@ function DesktopTimecode({ clock, previewStore, duration, active }: {
   duration: number;
   active: boolean;
 }) {
-  const clockTime = useSyncExternalStore(active ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
-  const previewTime = useSyncExternalStore(previewStore.subscribe, previewStore.getSnapshot, previewStore.getSnapshot);
+  const getClockSecond = () => {
+    const value = clock.getSnapshot();
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  };
+  const getPreviewSecond = () => {
+    const value = previewStore.getSnapshot();
+    if (value === null) return null;
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  };
+  const clockTime = useSyncExternalStore(active ? clock.subscribe : noopSubscribe, getClockSecond, getClockSecond);
+  const previewTime = useSyncExternalStore(previewStore.subscribe, getPreviewSecond, getPreviewSecond);
   return (
     <span className="player-timecode">
       <span>{formatClock(previewTime ?? clockTime)}</span>
