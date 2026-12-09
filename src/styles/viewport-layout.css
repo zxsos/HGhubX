@@ -221,26 +221,27 @@
   }
 
   /* —— 3. SourceOnboarding Aspect-Ratio & Size-Class Layout —— */
+  .hg-onboarding-shell.is-mobile {
+    padding-bottom: var(--sab, 0px);
+  }
+  .hg-onboarding-topbar {
+    padding: 8px 16px;
+    background: var(--p-bg);
+  }
+  .hg-onboarding-topbar.is-mobile {
+    padding: calc(var(--sat, 0px) + 8px) calc(16px + var(--sar, 0px)) 8px calc(16px + var(--sal, 0px));
+  }
   .hg-onboarding-body {
-    padding: 16px 16px 80px;
+    padding: 12px 16px 16px;
   }
   .hg-onboarding-body.is-mobile {
-    padding: 16px calc(16px + var(--sar, 0px)) calc(84px + var(--sab, 0px)) calc(16px + var(--sal, 0px));
+    padding: 8px calc(16px + var(--sar, 0px)) 16px calc(16px + var(--sal, 0px));
   }
   .hg-onboarding-inner {
     max-width: 460px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-  }
-  @media (min-width: 600px) and (min-height: 560px) {
-    .hg-onboarding-inner {
-      max-width: 560px;
-    }
-  }
-  html[data-size-class="medium"] .hg-onboarding-inner,
-  html[data-size-class="expanded"] .hg-onboarding-inner {
-    max-width: 560px;
+    gap: 14px;
   }
   .hg-onboarding-hero {
     display: flex;
@@ -257,17 +258,61 @@
   .hg-onboarding-textarea {
     height: 96px;
   }
+  .hg-onboarding-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .hg-onboarding-actions.is-mobile .hg-onboarding-action.ios-button {
+    min-height: 44px;
+    padding: 8px 12px;
+    line-height: 1.25;
+    text-align: center;
+  }
+  @media (max-width: 519px) {
+    .hg-onboarding-inner {
+      gap: 12px;
+    }
+    .hg-onboarding-textarea {
+      height: 88px;
+    }
+    .hg-onboarding-actions.is-mobile {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .hg-onboarding-actions.is-mobile .hg-onboarding-action.ios-button {
+      width: 100%;
+      min-width: 0;
+      padding: 8px 10px;
+    }
+  }
+  @media (min-width: 600px) and (min-height: 560px) {
+    .hg-onboarding-inner {
+      max-width: 560px;
+    }
+  }
+  html[data-size-class="medium"] .hg-onboarding-inner,
+  html[data-size-class="expanded"] .hg-onboarding-inner {
+    max-width: 560px;
+  }
   @media (max-height: 520px) and (orientation: landscape) {
     .hg-onboarding-topbar {
+      padding-top: 6px;
+      padding-bottom: 6px;
+    }
+    .hg-onboarding-topbar.is-mobile {
       padding-top: calc(var(--sat, 0px) + 6px);
       padding-bottom: 6px;
     }
     .hg-onboarding-body {
-      padding-top: 8px;
-      padding-bottom: 64px;
+      padding-top: 6px;
+      padding-bottom: 12px;
     }
     .hg-onboarding-body.is-mobile {
-      padding: 8px calc(16px + var(--sar, 0px)) calc(68px + var(--sab, 0px)) calc(16px + var(--sal, 0px));
+      padding: 6px calc(16px + var(--sar, 0px)) 12px calc(16px + var(--sal, 0px));
     }
     .hg-onboarding-inner {
       max-width: 560px;
@@ -288,15 +333,19 @@
     }
   }
   html[data-short-landscape="true"] .hg-onboarding-topbar {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  html[data-short-landscape="true"] .hg-onboarding-topbar.is-mobile {
     padding-top: calc(var(--sat, 0px) + 6px);
     padding-bottom: 6px;
   }
   html[data-short-landscape="true"] .hg-onboarding-body {
-    padding-top: 8px;
-    padding-bottom: 64px;
+    padding-top: 6px;
+    padding-bottom: 12px;
   }
   html[data-short-landscape="true"] .hg-onboarding-body.is-mobile {
-    padding: 8px calc(16px + var(--sar, 0px)) calc(68px + var(--sab, 0px)) calc(16px + var(--sal, 0px));
+    padding: 6px calc(16px + var(--sar, 0px)) 12px calc(16px + var(--sal, 0px));
   }
   html[data-short-landscape="true"] .hg-onboarding-inner {
     max-width: 560px;

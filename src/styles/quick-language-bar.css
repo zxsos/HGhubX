@@ -97,7 +97,19 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   bottom: calc(var(--sab, 0px) + 86px);
 }
 
-.qlb-root.is-open {
+.qlb-root.is-launch.is-docked {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  flex: none;
+  padding: 8px calc(12px + var(--sar, 0px)) 12px calc(12px + var(--sal, 0px));
+  z-index: 5;
+  pointer-events: auto;
+}
+
+.qlb-root.is-open,
+.qlb-root.is-launch.is-docked.is-open {
   z-index: 90;
 }
 
@@ -720,6 +732,10 @@ html.theme-light:not(.theme-dynamic) .qlb-root:not(.is-tv) .qlb-dl-bar {
 
 /* Keep popover comfortably within short / landscape viewports */
 @media (max-height: 500px) {
+  .qlb-root.is-launch.is-docked {
+    padding-top: 6px;
+    padding-bottom: 8px;
+  }
   .qlb-root.is-launch.is-above-tabbar {
     bottom: calc(var(--native-sab, 0px) + 64px);
     bottom: calc(max(var(--native-sab, 0px), env(safe-area-inset-bottom, 0px), 6px) + 58px);

@@ -199,14 +199,9 @@ export default function SourceOnboarding({
   };
 
   return (
-    <div className="absolute inset-0 bg-bg flex flex-col overflow-y-auto">
+    <div className="absolute inset-0 bg-bg flex flex-col overflow-hidden">
       <div
-        className={`hg-onboarding-topbar shrink-0 flex items-center ${isMobile ? "justify-between" : "justify-end px-4"} py-3`}
-        style={isMobile ? {
-          paddingTop: "calc(var(--sat, 0px) + 12px)",
-          paddingLeft: "calc(16px + var(--sal, 0px))",
-          paddingRight: "calc(16px + var(--sar, 0px))",
-        } : undefined}
+        className={`hg-onboarding-topbar shrink-0 flex items-center ${isMobile ? "is-mobile justify-between" : "justify-end"}`}
       >
         {isMobile && (
           <div className="flex items-center gap-2">
@@ -225,8 +220,8 @@ export default function SourceOnboarding({
         </Button>
       </div>
 
-      <div className={`hg-onboarding-body flex-1 flex ${isMobile ? "is-mobile flex-col items-center" : "justify-center"}`}>
-        <div className="hg-onboarding-inner w-full my-auto">
+      <div className={`hg-onboarding-body flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col items-center ${isMobile ? "is-mobile" : ""}`}>
+        <div className="hg-onboarding-inner w-full my-auto shrink-0">
           <div className="hg-onboarding-hero">
             <div className="hg-onboarding-hero-icon rounded-(--r-md) bg-s2 flex items-center justify-center text-primary shrink-0">
               <ILink size={22} />
@@ -250,17 +245,17 @@ export default function SourceOnboarding({
               </>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className={`hg-onboarding-actions ${isMobile ? "is-mobile" : ""}`}>
                   <Button
                     variant={isMobile ? "secondary" : undefined}
                     onClick={() => { setLanTarget(null); setLanOpen(true); }}
-                    className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center gap-1.5 pressable" : "h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on inline-flex items-center gap-1.5 pressable"}
+                    className={isMobile ? "hg-onboarding-action rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 pressable" : "hg-onboarding-action h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on inline-flex items-center justify-center gap-1.5 pressable"}
                   >
                     {tr("lan.quickReceive")}
                   </Button>
-                  {isMobile && <Button variant="secondary" onClick={() => setScanOpen(true)} className="min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center gap-1.5 pressable"><IScan size={14} /> {tr("source.scan")}</Button>}
-                  <Button variant={isMobile ? "secondary" : undefined} onClick={pasteClipboard} className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium pressable" : "h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable"}>{tr("source.paste")}</Button>
-                  <Button variant={isMobile ? "secondary" : undefined} disabled={busy} onClick={() => fileRef.current?.click()} className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium pressable" : "h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on pressable"}>{tr("source.file")}</Button>
+                  {isMobile && <Button variant="secondary" onClick={() => setScanOpen(true)} className="hg-onboarding-action rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 pressable"><IScan size={14} /> {tr("source.scan")}</Button>}
+                  <Button variant={isMobile ? "secondary" : undefined} onClick={pasteClipboard} className={isMobile ? "hg-onboarding-action rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center justify-center pressable" : "hg-onboarding-action h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on inline-flex items-center justify-center pressable"}>{tr("source.paste")}</Button>
+                  <Button variant={isMobile ? "secondary" : undefined} disabled={busy} onClick={() => fileRef.current?.click()} className={isMobile ? "hg-onboarding-action rounded-(--r-ctl) text-[12.5px] font-medium inline-flex items-center justify-center pressable" : "hg-onboarding-action h-8 min-h-0 px-3 rounded-(--r-ctl) bg-s3 text-[12px] text-on inline-flex items-center justify-center pressable"}>{tr("source.file")}</Button>
                   <input ref={fileRef} type="file" accept=".json,.hgsrc,.txt" className="hidden" onChange={(e) => void onFilePick(e.target.files?.[0])} />
                 </div>
                 <TextArea

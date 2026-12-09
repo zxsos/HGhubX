@@ -43,6 +43,8 @@ export interface QuickLanguageBarProps {
   suppressed?: boolean;
   /** Lift above the floating bottom TabBar on Standard mobile shell. */
   aboveMobileTabBar?: boolean;
+  /** Render in-flow as a bottom footer dock instead of an absolute overlay. */
+  docked?: boolean;
 }
 
 /* ---- Dismiss state store (hghubx_locale_bar_dismissed_v1, immune to cache clear) ---- */
@@ -144,6 +146,7 @@ export default function QuickLanguageBar({
   tv = false,
   suppressed = false,
   aboveMobileTabBar = false,
+  docked = false,
 }: QuickLanguageBarProps) {
   const catalog = useLocaleCatalog();
   const dismissed = useLocaleBarDismissed();
@@ -334,7 +337,8 @@ export default function QuickLanguageBar({
     "qlb-root",
     isAgreement ? "is-agreement" : "is-launch",
     isTvSurface ? "is-tv" : "",
-    !isAgreement && !isTvSurface && aboveMobileTabBar ? "is-above-tabbar" : "",
+    !isAgreement && !isTvSurface && docked ? "is-docked" : "",
+    !isAgreement && !isTvSurface && !docked && aboveMobileTabBar ? "is-above-tabbar" : "",
     open ? "is-open" : "",
   ]
     .filter(Boolean)
