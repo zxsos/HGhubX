@@ -507,6 +507,14 @@ login: function (input) {
 }
 ```
 
+**账号模块真实端到端验收（公开临时邮箱收码闭环）**：
+
+启用 `account: true` 且上游支持无验证码邮箱注册时，不要只停留在错误账密探测或本地 Mock，须按以下顺序跑通线上真实登录态：
+
+1. **获取一次性测试邮箱**：调用公开无验证码的临时邮箱 REST/GraphQL API 申请测试邮箱；若首个临时邮箱域名命中上游邮箱黑名单（如 `email_domain_blocked`），顺次切换其他公开临时邮箱提供方重试（不得绕过任何图形验证码或人机验证；若上游注册本身带人机验证且无法无感收码，再改请维护者提供测试号或实机验证）。
+2. **收码与全链路实测**：在沙箱内调用 `authSendCode` 触发发信后轮询临时邮箱收件箱（预留 60–90 秒投递时间，注意部分邮箱 API 路径段要求保留原始 `@` 而非 `%40`），提取验证码并串行跑通 `register` → `logout` → `login` → `me` → 受限分集 `playback`（实测返回流 HTTP `200` 且解除试看）→ 云端 `collect`/`like`/`accountHistory` → `logout` 后验证旧 `token` 调 `me`/`playback` 返回 `HTTP 401:`。
+3. **清理与脱敏**：实测结束后及时取消测试收藏/点赞并删除测试历史记录；终端输出与交付报告中只写状态码、Cookie 名称与验证结果，严禁泄露原始 Cookie 值、`token` 或测试密码。
+
 ### 配方 7：Cloudflare / 人机验证站点（`network.mode: "browser"`）
 
 当 `probe-site.mjs` 报告 **`判型：WAF_BLOCKED`**（如 `Just a moment...` 或 `cf-mitigated: challenge`）时，说明目标站点启用了人机验证：
@@ -539,5 +547,6 @@ login: function (input) {
 - [ ] **列表与搜索**：`home` 第 1 页 ≥ 1 条且第 1/2 页无重复；`search` 回传 `keyword: q`，命中词返回结果，乱码词返回 0 条。
 - [ ] **冷沙箱直开**：不共享内存状态下直调 `detail({ id })` 返回有效 1 起始 `episodes`，未知 ID 明确抛错。
 - [ ] **封面与播放真链**：封面实测返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4 且分片可达。
+- [ ] **账号真链（启用 `account: true` 时）**：已通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，且清理测试互动记录、未把凭据写入 `host.storage` 或日志。
 - [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读校验与 SHA-256 一致且 ≤ 2 MiB。
 - [ ] **教训沉淀**：本次抓取、解析或排障若遇到 [`lessons.md`](lessons.md) 未覆盖的新通用坑，已按脱敏格式追加记录（或仓库外交付时在总结中列出建议沉淀条目）。
