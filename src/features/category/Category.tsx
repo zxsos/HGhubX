@@ -83,19 +83,21 @@ type ResolvedChannel = {
 
 const DEFAULT_PREVIEW_LIMIT = 8;
 const MAX_PREVIEW_LIMIT = 20;
+const MAX_RUNTIME_CATEGORIES = 200;
 
-/** Drop malformed or duplicate runtime categories; the overview keeps manifest channels. */
+/** Drop malformed, reserved, or duplicate runtime categories; the overview keeps manifest channels. */
 function sanitizeRuntimeCategories(items: unknown): SourceCategory[] {
   if (!Array.isArray(items)) return [];
   const seen = new Set<string>();
   const out: SourceCategory[] = [];
   for (const item of items) {
+    if (out.length >= MAX_RUNTIME_CATEGORIES) break;
     const id = (item as { id?: unknown } | null)?.id;
     const name = (item as { name?: unknown } | null)?.name;
     if (typeof id !== "string" || typeof name !== "string") continue;
     const trimmedId = id.trim();
     const trimmedName = name.trim();
-    if (!trimmedId || !trimmedName || seen.has(trimmedId)) continue;
+    if (!trimmedId || trimmedId === "__feed__" || !trimmedName || seen.has(trimmedId)) continue;
     seen.add(trimmedId);
     out.push({ id: trimmedId, name: trimmedName });
   }
@@ -236,25 +238,34 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   }, [active, previewScope, channels, showDefaultPosts, loadPreview]);
 
   const runtimeCategoriesScope = JSON.stringify([accountScope, accountGeneration(), lineEpoch, activeSource?.id]);
-  const [runtimeCategories, setRuntimeCategories] = useState<SourceCategory[] | null>(null);
+  const runtimeCategoriesScopeRef = useRef(runtimeCategoriesScope);
+  runtimeCategoriesScopeRef.current = runtimeCategoriesScope;
+  const [runtimeCategoriesState, setRuntimeCategoriesState] = useState<{ scope: string; items: SourceCategory[] } | null>(null);
   const runtimeCategoriesLoadedScope = useRef("");
+  const runtimeCategoriesPendingScope = useRef("");
+  const runtimeCategories =
+    capabilities.catalog.categories && runtimeCategoriesState?.scope === runtimeCategoriesScope
+      ? runtimeCategoriesState.items
+      : null;
   useEffect(() => {
-    if (!active || !capabilities.catalog.categories) {
-      // Sources without runtime categories never show stale items from the previous source.
-      if (runtimeCategories !== null) setRuntimeCategories(null);
-      return;
-    }
-    if (runtimeCategoriesLoadedScope.current === runtimeCategoriesScope) return;
-    runtimeCategoriesLoadedScope.current = runtimeCategoriesScope;
-    let cancelled = false;
+    if (!active || !capabilities.catalog.categories) return;
+    const scope = runtimeCategoriesScope;
+    if (runtimeCategoriesLoadedScope.current === scope || runtimeCategoriesPendingScope.current === scope) return;
+    runtimeCategoriesPendingScope.current = scope;
     void api.categories().then((result) => {
-      if (cancelled) return;
-      setRuntimeCategories(result?.supported === false ? [] : sanitizeRuntimeCategories(result?.items));
+      if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
+      runtimeCategoriesLoadedScope.current = scope;
+      setRuntimeCategoriesState({
+        scope,
+        items: result?.supported === false ? [] : sanitizeRuntimeCategories(result?.items),
+      });
     }).catch(() => {
-      // Keep previous data on failure; the overview still shows manifest channels.
+      // Leave loaded scope unset so re-activating the overview can retry; manifest channels remain visible.
+    }).finally(() => {
+      if (runtimeCategoriesPendingScope.current === scope) {
+        runtimeCategoriesPendingScope.current = "";
+      }
     });
-    return () => { cancelled = true; };
-    /* eslint-disable-next-line */
   }, [active, runtimeCategoriesScope, capabilities.catalog.categories]);
 
   const defaultPostPreview = previewFor("__posts__");
@@ -307,11 +318,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         )}
 
         {runtimeCategories !== null && runtimeCategories.length > 0 && (
-          <section aria-label={tr("nav.categories")} className="mb-6 a-rise">
+          <section aria-label={tr("category.allCategories")} className="mb-6 a-rise">
             <div className="flex items-center gap-3 mb-3">
               <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><ILayers size={18} strokeWidth={1.9} /></span>
               <span className="flex-1 min-w-0">
-                <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{tr("common.all")}</span>
+                <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{tr("category.allCategories")}</span>
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
