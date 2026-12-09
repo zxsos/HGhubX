@@ -898,6 +898,7 @@ pub fn run() {
             api::feed::api_tag_videos,
             api::feed::api_post_tag,
             api::feed::api_category,
+            api::feed::api_categories,
             api::feed::api_rank,
             api::feed::api_search,
             api::feed::api_search_hot,

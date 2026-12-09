@@ -817,6 +817,8 @@ export interface SourceTag {
   video_count?: number;
 }
 export interface SourceTagGroup { code?: string; id?: SourceId; name: string; sort?: number; tags: SourceTag[] }
+/** 运行时视频分类（`categories()` 的 items 元素）；`id` 会作为 `category` 的 `cate` 传入。 */
+export interface SourceCategory { id: string; name: string }
 export interface SourcePostCategory { id: SourceId; name: string; route: string; intro?: string; sort?: number }
 export interface SourceComment {
   id: SourceId;
@@ -934,6 +936,8 @@ export interface SourcePlugin {
   playback?: SourceMethod<ByEpisode, SourcePlayback>;
 
   category?: SourceMethod<CategoryRequest, SourcePage<SourceVideoCard>>;
+  /** 可选；`capabilities.catalog.categories` 启用时标准版分类总览调用，返回运行时分类列表；返回项的 `id` 会作为 `category` 的 `cate` 传入。未实现时宿主返回 `supported: false`，总览保持 manifest 频道不变。 */
+  categories?: SourceMethod<NoInput, SourceItems<SourceCategory> & { supported?: boolean }>;
   originalVideos?: SourceMethod<CategoryRequest, SourcePage<SourceVideoCard>>;
   topics?: SourceMethod<NoInput, SourceItems<SourceTopic>>;
   topic?: SourceMethod<SourcePageRequest & { slug: string }, SourceTopicDetail>;

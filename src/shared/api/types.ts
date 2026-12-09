@@ -179,6 +179,9 @@ export type TagGroup = {
 /** 首页展示的热门标签列表；按视频源返回顺序展示。 */
 export type HotTagItem = { name: string; slug: string };
 
+/** 运行时视频分类（`categories()` 的 items 元素）；`id` 会作为 `category` 的 `cate` 传入。 */
+export type SourceCategory = { id: string; name: string };
+
 /** 搜索页热门影片榜；plays 保留视频源返回的展示文本。 */
 export type HotSearchVideo = { video_id: number; title: string; plays: string };
 

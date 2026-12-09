@@ -35,6 +35,10 @@
 声明的选项（显示名用声明的 `name`，不翻译），请求 `popularAuthors` 时通过可选字段 `sort` 传入当前排序
 key；未声明时省略 `sort`，作者目录保持默认顺序。源声明顶层 `catalog.sorts` 时，标准版标签页的排序菜单
 同样显示声明的选项，选中后把该 key 作为 `tagVideos` 的 `sort` 传入。
+源可实现可选 `categories()` 返回运行时分类列表（`{ items: { id, name }[] }`）：`capabilities.catalog.categories`
+启用时标准版分类总览调用它，在频道区块前另列「全部分类」，点选某项后把该项 `id` 作为 `category` 的 `cate`
+进入已有频道页；未实现时宿主返回 `supported: false`，总览保持 manifest 频道不变。实现该方法的源无需在
+manifest 里声明分类，`categories()` 返回的条目直接作为频道键使用。
 `icon` 支持 8 个内置图标名：`clock`、`star`、`spark`、`award`、`flame`、`film`、`layers`、`trophy`（其余回退 `film`）。
 频道 `kind` 为 `"post"` 时作为图文频道（受 `capabilities.posts` 控制），其余视为视频频道。
 频道 `preview` 可配 `limit`（1～20）、`cate`、`moreLabel`、`moreCate`、`moreName`
