@@ -5139,3 +5139,162 @@ mod hls_ad_filter_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod streaming_decrypt_tests {
+    use super::*;
+    use crate::media_cenc::{CencScheme, Mp4CencIndex};
+    use crate::media_decrypt::{ByteTransformPipeline, ByteTransformStep};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn spawn_chunked_upstream(body: Vec<u8>, chunk_size: usize) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind upstream");
+        let addr = listener.local_addr().expect("upstream addr");
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req_buf = [0u8; 512];
+            let _ = sock.read(&mut req_buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            for piece in body.chunks(chunk_size) {
+                if sock.write_all(piece).await.is_err() {
+                    break;
+                }
+                let _ = sock.flush().await;
+                tokio::task::yield_now().await;
+            }
+        });
+        addr
+    }
+
+    async fn run_pump(
+        first_chunk: Vec<u8>,
+        tail_body: Vec<u8>,
+        total_len: u64,
+        decrypt: StreamDecryptState,
+    ) -> (Vec<u8>, bool) {
+        let up_addr = spawn_chunked_upstream(tail_body, 19).await;
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::net_pool::rustls_client_config().expect("tls config"))
+            .no_proxy()
+            .build()
+            .expect("reqwest client");
+        let resp = client
+            .get(format!("http://{up_addr}/seg"))
+            .send()
+            .await
+            .expect("upstream send");
+
+        let sink_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind sink");
+        let sink_addr = sink_listener.local_addr().expect("sink addr");
+        let reader = tokio::spawn(async move {
+            let mut conn = TcpStream::connect(sink_addr).await.expect("connect sink");
+            let mut out = Vec::new();
+            conn.read_to_end(&mut out).await.expect("read sink");
+            out
+        });
+        let (mut server_stream, _) = sink_listener.accept().await.expect("accept sink");
+
+        let segment = StreamedSegment {
+            status: StatusCode::OK,
+            mime: "video/mp4".into(),
+            content_length: Some(total_len),
+            content_range: None,
+            accept_ranges: true,
+            first_chunk,
+            upstream: Some(resp),
+            decrypt: Some(decrypt),
+            resource: None,
+            started: None,
+        };
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: keep-alive\r\n\r\n"
+        );
+        let keep = pump_stream_segment(&mut server_stream, head.as_bytes(), segment, false, true)
+            .await
+            .expect("pump_stream_segment");
+        drop(server_stream);
+        let raw = reader.await.expect("join reader");
+        let body_start = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("http header terminator")
+            + 4;
+        (raw[body_start..].to_vec(), keep)
+    }
+
+    #[tokio::test]
+    async fn pump_decrypted_stream_segment_decrypts_cenc_xor_and_cbcs_across_split_chunks() {
+        assert!(MAX_CBC_ALIGNED_WINDOW_BYTES >= MAX_RANGE_CHUNK_BYTES + 4 * 1024 * 1024);
+
+        let key = [0x42u8; 16];
+        let iv0 = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+        let iv1 = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0, 0, 0, 0, 0, 0, 0, 0];
+        let plaintext: Vec<u8> = (0u32..320).map(|i| ((i * 37 + 13) & 0xff) as u8).collect();
+
+        // 1) Chained XOR + CENC (AES-128-CTR) across split 19-byte chunks.
+        let cenc_idx = Arc::new(Mp4CencIndex::test_fixture(
+            CencScheme::Cenc,
+            key,
+            vec![(64, 96, iv0), (160, 128, iv1)],
+        ));
+        let xor_pipe = Arc::new(ByteTransformPipeline {
+            steps: vec![ByteTransformStep::Xor {
+                key: vec![0x5a, 0xa5, 0x3c, 0xc3],
+                offset: 0,
+                limit: None,
+            }],
+        });
+        let mut wire_cenc = plaintext.clone();
+        cenc_idx.decrypt_window(0, &mut wire_cenc); // AES-CTR is symmetric
+        let first_cenc = wire_cenc[..75].to_vec(); // splits sample #0 (64..160)
+        // Upstream tail is XOR-encrypted on the wire; `first_chunk` is already XOR-transformed by prepare_stream_decrypt.
+        let mut tail_cenc = wire_cenc[75..].to_vec();
+        xor_pipe.transform_window(75, &mut tail_cenc);
+        let (got_cenc, keep_cenc) = run_pump(
+            first_cenc,
+            tail_cenc,
+            plaintext.len() as u64,
+            StreamDecryptState {
+                seg_pipe: Some(xor_pipe),
+                cenc: Some(cenc_idx),
+                base_offset: 0,
+                first_chunk_seg_transformed: true,
+            },
+        )
+        .await;
+        assert!(keep_cenc);
+        assert_eq!(got_cenc, plaintext);
+
+        // 2) CBCS (AES-128-CBC) where both first_chunk and 19-byte tail chunks cut mid-sample.
+        let cbcs_idx = Arc::new(Mp4CencIndex::test_fixture(
+            CencScheme::Cbcs,
+            key,
+            vec![(64, 48, iv0), (112, 80, iv1), (192, 64, iv0)],
+        ));
+        let mut wire_cbcs = plaintext.clone();
+        Mp4CencIndex::test_encrypt_cbc_sample(key, iv0, &mut wire_cbcs[64..112]);
+        Mp4CencIndex::test_encrypt_cbc_sample(key, iv1, &mut wire_cbcs[112..192]);
+        Mp4CencIndex::test_encrypt_cbc_sample(key, iv0, &mut wire_cbcs[192..256]);
+        let (got_cbcs, keep_cbcs) = run_pump(
+            wire_cbcs[..82].to_vec(), // splits sample #0 (64..112)
+            wire_cbcs[82..].to_vec(),
+            plaintext.len() as u64,
+            StreamDecryptState {
+                seg_pipe: None,
+                cenc: Some(cbcs_idx),
+                base_offset: 0,
+                first_chunk_seg_transformed: true,
+            },
+        )
+        .await;
+        assert!(keep_cbcs);
+        assert_eq!(got_cbcs, plaintext);
+    }
+}

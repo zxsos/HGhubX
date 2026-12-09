@@ -1977,3 +1977,140 @@ pub(crate) async fn decrypt_window_async(
     .await
     .map_err(|_| "MP4 CENC decrypt worker cancelled".to_string())
 }
+
+#[cfg(test)]
+impl Mp4CencIndex {
+    pub(crate) fn test_fixture(
+        scheme: CencScheme,
+        key: [u8; 16],
+        samples: Vec<(u64, u32, [u8; 16])>,
+    ) -> Self {
+        let mut enc_samples: Vec<EncryptedSample> = samples
+            .into_iter()
+            .map(|(offset, len, iv)| EncryptedSample {
+                offset,
+                len,
+                iv,
+                sub_start: 0,
+                sub_count: 0,
+                track_idx: 0,
+            })
+            .collect();
+        enc_samples.sort_unstable_by_key(|s| s.offset);
+        Self {
+            passthrough: false,
+            has_cbc: scheme.is_cbc(),
+            tracks: vec![TrackCencMeta {
+                key,
+                scheme,
+                crypt_blocks: 0,
+                skip_blocks: 0,
+            }],
+            patches: Vec::new(),
+            samples: enc_samples,
+            subsamples: Vec::new(),
+        }
+    }
+
+    pub(crate) fn test_encrypt_cbc_sample(key: [u8; 16], iv: [u8; 16], data: &mut [u8]) {
+        let cipher = Aes128::new_from_slice(&key).expect("16-byte AES key");
+        let full_blocks = data.len() / 16;
+        let mut prev = iv;
+        let mut block = GenericArray::<u8, U16>::default();
+        for blk in 0..full_blocks {
+            let off = blk * 16;
+            for i in 0..16 {
+                block[i] = data[off + i] ^ prev[i];
+            }
+            cipher.encrypt_block(&mut block);
+            data[off..off + 16].copy_from_slice(&block);
+            prev.copy_from_slice(&block);
+        }
+    }
+}
+
+#[cfg(test)]
+mod cenc_stream_tests {
+    use super::*;
+
+    fn box_hdr(size: u32, kind: &[u8; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(size.max(8) as usize);
+        out.extend_from_slice(&size.to_be_bytes());
+        out.extend_from_slice(kind);
+        if size > 8 {
+            out.resize(size as usize, 0);
+        }
+        out
+    }
+
+    #[test]
+    fn inspect_top_level_boxes_handles_small_head_probes_and_eof_mdat() {
+        let mut mp4 = Vec::new();
+        mp4.extend_from_slice(&box_hdr(28, b"ftyp"));
+        mp4.extend_from_slice(&box_hdr(36, b"free"));
+        mp4.extend_from_slice(&box_hdr(120, b"moov"));
+        mp4.extend_from_slice(&box_hdr(1000, b"mdat"));
+        let total = Some(mp4.len() as u64);
+
+        // Truncated ftyp, exact ftyp boundary, and exact ftyp+free boundary must ask for more head, not NotMp4.
+        assert_eq!(
+            inspect_top_level_boxes(&mp4[..16], total),
+            TopLevelLayout::NeedMoreHead { next_offset: 28 }
+        );
+        assert_eq!(
+            inspect_top_level_boxes(&mp4[..28], total),
+            TopLevelLayout::NeedMoreHead { next_offset: 28 }
+        );
+        assert_eq!(
+            inspect_top_level_boxes(&mp4[..64], total),
+            TopLevelLayout::NeedMoreHead { next_offset: 64 }
+        );
+        // Partial moov returns exact moov bounds; complete moov returns MoovComplete.
+        assert_eq!(
+            inspect_top_level_boxes(&mp4[..80], total),
+            TopLevelLayout::NeedMoovRange {
+                start: 64,
+                end: Some(184),
+            }
+        );
+        assert_eq!(
+            inspect_top_level_boxes(&mp4[..184], total),
+            TopLevelLayout::MoovComplete {
+                moov_start: 64,
+                moov_end: 184,
+            }
+        );
+
+        // mdat extending to EOF (or leaving a tail > MAX_CENC_MOOV_BYTES) must return NotMp4.
+        let mut eof_mdat = box_hdr(28, b"ftyp");
+        eof_mdat.extend_from_slice(&0u32.to_be_bytes());
+        eof_mdat.extend_from_slice(b"mdat");
+        eof_mdat.resize(64, 0);
+        assert_eq!(inspect_top_level_boxes(&eof_mdat, Some(1028)), TopLevelLayout::NotMp4);
+
+        let mut huge_tail = box_hdr(28, b"ftyp");
+        huge_tail.extend_from_slice(&1000u32.to_be_bytes());
+        huge_tail.extend_from_slice(b"mdat");
+        huge_tail.resize(64, 0);
+        let over_limit_total = Some(28 + 1000 + MAX_CENC_MOOV_BYTES as u64 + 1);
+        assert_eq!(inspect_top_level_boxes(&huge_tail, over_limit_total), TopLevelLayout::NotMp4);
+    }
+
+    #[test]
+    fn cbc_flushable_end_holds_only_split_cbc_sample() {
+        let key = [0x11u8; 16];
+        let iv = [0x22u8; 16];
+        let cbcs = Mp4CencIndex::test_fixture(
+            CencScheme::Cbcs,
+            key,
+            vec![(100, 48, iv), (148, 80, iv), (228, 32, iv)],
+        );
+        assert_eq!(cbcs.cbc_flushable_end(0, 120), 100);
+        assert_eq!(cbcs.cbc_flushable_end(100, 148), 148);
+        assert_eq!(cbcs.cbc_flushable_end(100, 200), 148);
+        assert_eq!(cbcs.cbc_flushable_end(148, 260), 260);
+
+        let cenc = Mp4CencIndex::test_fixture(CencScheme::Cenc, key, vec![(100, 48, iv)]);
+        assert_eq!(cenc.cbc_flushable_end(0, 120), 120);
+    }
+}

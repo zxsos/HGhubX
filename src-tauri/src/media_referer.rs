@@ -1610,3 +1610,61 @@ pub(crate) async fn get_with_fallback_for(
     }
     Ok(resp)
 }
+
+#[cfg(test)]
+mod stream_decrypt_bypass_tests {
+    use super::*;
+
+    #[test]
+    fn should_bypass_stream_for_decrypt_allows_range_safe_and_bypasses_non_random_access() {
+        let cenc_url = "https://stream-bypass-test.example/cenc.mp4";
+        let mut cenc_info = json!({
+            "video_url": cenc_url,
+            "decrypt": {
+                "kind": "mp4-cenc",
+                "key": "00112233445566778899aabbccddeeff",
+                "encoding": "hex"
+            }
+        });
+        register_play_info_media(&mut cenc_info);
+        assert!(!should_bypass_stream_for_decrypt(cenc_url, false));
+        assert!(!should_bypass_stream_for_decrypt(cenc_url, true));
+
+        let xor_cenc_url = "https://stream-bypass-test.example/xor-cenc.mp4";
+        let mut xor_cenc_info = json!({
+            "video_url": xor_cenc_url,
+            "decrypt": [
+                {
+                    "kind": "bytes",
+                    "target": "segment",
+                    "steps": [{ "op": "xor", "key": "aabbccdd", "encoding": "hex" }]
+                },
+                {
+                    "kind": "mp4-cenc",
+                    "key": "00112233445566778899aabbccddeeff",
+                    "encoding": "hex"
+                }
+            ]
+        });
+        register_play_info_media(&mut xor_cenc_info);
+        assert!(!should_bypass_stream_for_decrypt(xor_cenc_url, false));
+        assert!(!should_bypass_stream_for_decrypt(xor_cenc_url, true));
+
+        let strip_url = "https://stream-bypass-test.example/strip.mp4";
+        let mut strip_info = json!({
+            "video_url": strip_url,
+            "decrypt": {
+                "kind": "bytes",
+                "target": "segment",
+                "steps": [{ "op": "strip-prefix", "bytes": 16 }]
+            }
+        });
+        register_play_info_media(&mut strip_info);
+        assert!(should_bypass_stream_for_decrypt(strip_url, false));
+        assert!(should_bypass_stream_for_decrypt(strip_url, true));
+
+        let child_url = "https://stream-bypass-test.example/child.m3u8";
+        propagate_stream_decrypt_child(cenc_url, child_url, DecryptUrlRole::ChildPlaylist);
+        assert!(should_bypass_stream_for_decrypt(child_url, false));
+    }
+}
