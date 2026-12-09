@@ -311,6 +311,7 @@ pub(crate) async fn import_source_raw(
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    super::browser_fetch::clear_for_source(None, &summary.id);
     sync_active_source_side_effects().await;
     Ok(summary)
 }
@@ -491,6 +492,7 @@ async fn import_arc_packages(
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
         emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
+        super::browser_fetch::clear_for_source(Some(app), &summary.id);
         sync_active_source_side_effects().await;
         return Ok(SourceResolveResult::Imported {
             summary: Box::new(summary),
@@ -581,6 +583,9 @@ async fn import_arc_packages(
     }
 
     if !imported.is_empty() {
+        for summary in &imported {
+            super::browser_fetch::clear_for_source(Some(app), &summary.id);
+        }
         sync_active_source_side_effects().await;
     }
     emit_transfer_progress(app, "import", "installing", total, total, Some(100));
@@ -730,6 +735,7 @@ async fn resolve_import_raw(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     emit_transfer_progress(app, "import", "installing", 1, 1, Some(100));
+    super::browser_fetch::clear_for_source(Some(app), &summary.id);
     sync_active_source_side_effects().await;
     Ok(SourceResolveResult::Imported { summary: Box::new(summary) })
 }
@@ -1130,6 +1136,7 @@ pub async fn source_rollback(id: String) -> Result<InstalledSourceSummary, Strin
     let res = tokio::task::spawn_blocking(move || store.rollback(&id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    super::browser_fetch::clear_for_source(None, &res.id);
     sync_active_source_side_effects().await;
     Ok(res)
 }
@@ -1322,6 +1329,7 @@ pub async fn source_check_update(id: String) -> Result<SourceUpdateOutcome, Stri
                 let summary = tokio::task::spawn_blocking(move || install_store.install(candidate, sig_info, false))
                     .await
                     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+                super::browser_fetch::clear_for_source(None, &id);
                 if summary.active {
                     super::runtime::cancel_active_source_calls();
                     crate::media::clear_caches();

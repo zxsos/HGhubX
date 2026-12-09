@@ -140,6 +140,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const { accountScope } = useAccountScope();
   const { theater } = usePlaybackChrome();
   const sourceId = activeSource?.id ?? "";
+  const sourceRev = activeSource ? `${activeSource.version}@${activeSource.installedAt}` : "";
   const { preferences, revision, blockReason, storageError } = useContentPreferences();
   const pinnedTags = preferences.pinnedTags;
   const pinnedKey = useMemo(() => [...pinnedTags].sort().join("\0"), [pinnedTags]);
@@ -178,6 +179,8 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   accountScopeRef.current = accountScope;
   const sourceIdRef = useRef(sourceId);
   sourceIdRef.current = sourceId;
+  const sourceRevRef = useRef(sourceRev);
+  sourceRevRef.current = sourceRev;
   const pinnedTagsRef = useRef(pinnedTags);
   pinnedTagsRef.current = pinnedTags;
   const pinnedKeyRef = useRef(pinnedKey);
@@ -211,10 +214,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     const requestEpoch = lineEpochRef.current;
     const requestAccountScope = accountScopeRef.current;
     const requestSourceId = sourceIdRef.current;
+    const requestSourceRev = sourceRevRef.current;
     const requestPinnedKey = pinnedKeyRef.current;
     const requestPinned = [...pinnedTagsRef.current];
     const requestScope = `${requestAccountScope}:${requestEpoch}:${requestPinnedKey}`;
-    const recentKey = `${requestAccountScope}:${requestSourceId || "default"}`;
+    const recentKey = `${requestAccountScope}:${requestSourceId || "default"}@${requestSourceRev}`;
     const prevFeedDeck = [...feedDeckRef.current];
     const prevFeedVisited = new Set(feedVisitedRef.current);
     const prevPinnedDecks = new Map([...pinnedDeckRef.current.decks.entries()].map(([k, v]) => [k, [...v]]));

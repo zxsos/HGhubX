@@ -18,7 +18,7 @@ import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/l
 import { hasBrowsableSourceOrigin, openSourceBrowser } from "../../shared/lib/sourceBrowser";
 import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
-import { STORAGE_KEYS } from "../../shared/storage/storage";
+import { clearHomePagesForSource, STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
 import { SourceSiteAccessPanel } from "./SourceSiteAccessPanel";
@@ -592,6 +592,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       const nextState = await api.sourceRemove(id);
       if (!nextState.sources.some((s) => s.id === id)) {
         clearCredential(id, removedOrigins);
+        clearHomePagesForSource(id);
       }
       setState(nextState);
       setSelectedIds((prev) => {
@@ -685,6 +686,7 @@ export default function SourceManager({ open, onClose, embedded = false }: {
       for (const target of targets) {
         if (!remainingIds.has(target.id)) {
           clearCredential(target.id, target.origins);
+          clearHomePagesForSource(target.id);
         }
       }
       setState(nextState);

@@ -41,7 +41,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   [`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 暴露的 `accountGeneration` 与
   [`src/shared/model/accountData.ts`](../../src/shared/model/accountData.ts) 的 `generation`；
   [`src/shared/model/contentPreferences.ts`](../../src/shared/model/contentPreferences.ts) 的 `blockReason`。
-- 切换视频源时，所有入口统一经 [`sourceEvents.ts`](../../src/shared/lib/sourceEvents.ts) 派发 `hg:source-changed`（不再前置派发 `hg:line-changed`）；`lineEpoch` 与 `sourceState` 同批推进（携带快照时免重查 `api.sourceState()`），同源更新/回滚若变更版本或 `origins` 亦同步重跑 `app_boot`；`MainTabs` 以活动源 id 作为首页、搜索、分类与「我的」（`Home`/`Search`/`Category`/`Profile`）的 `key`，并在 `sourceScope` 变化时重置 `visited` 仅保留当前可见页（设置页覆盖时清空后台页签），切源后不再同时后台重挂未访问页签。
+- 切换或更新视频源时，所有入口统一经 [`sourceEvents.ts`](../../src/shared/lib/sourceEvents.ts) 派发 `hg:source-changed`（不再前置派发 `hg:line-changed`）；`lineEpoch` 与 `sourceState` 同批推进（携带快照时免重查 `api.sourceState()`），同源更新/覆盖/回滚（含同版本覆盖导致 `installedAt` 推进）同步在 `setSourceState` 前清理对应源缓存的 `hghubx_home_pages_v1`、回收非设置栈页并重跑 `app_boot`（`activeSourceSig` 含 `installedAt`）；`MainTabs` 以活动源修订键 `` `${id}@${version}@${installedAt}` `` 作为首页、搜索、分类与「我的」（`Home`/`Search`/`Category`/`Profile`）的 `key`，并在 `sourceScope` 变化时重置 `visited` 仅保留当前可见页（设置页覆盖时清空后台页签），既确保同 ID 更新/覆盖/回滚彻底重挂首页并丢弃旧列表与旧播放地址缓存，也不在切源后同时后台重挂未访问页签；[`useFeedMediaLoader.ts`](../../src/features/feed/useFeedMediaLoader.ts) 另监听 `activeSourceRev` 作为防御性兜底，在已挂载 Feed 遇到活动源修订变化时清空 `playUrls`/`hevcUrls`/`playingKey`/`err` 并推进 `originEpoch`/`proxyRetry`。
 - 后端读取：[`src-tauri/src/api/feed.rs`](../../src-tauri/src/api/feed.rs)、
   [`src-tauri/src/api/video.rs`](../../src-tauri/src/api/video.rs)、
   [`src-tauri/src/api/interact.rs`](../../src-tauri/src/api/interact.rs)、
@@ -52,7 +52,8 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
 1. Feed 使用 `api_feed`/分类/搜索/list page 传入的 `videoIds`，不自行重新请求列表；
    首页 [`src/features/feed/Home.tsx`](../../src/features/feed/Home.tsx) 与
    [`src/features/feed/homeRandom.ts`](../../src/features/feed/homeRandom.ts) 按源缓存已知总页数
-   （`STORAGE_KEYS.homePages` / `hghubx_home_pages_v1`），在默认首页（页池上限 120 页）与置顶标签
+   （`STORAGE_KEYS.homePages` / `hghubx_home_pages_v1`，在对应源更新、覆盖、回滚或移除时经
+   `clearHomePagesForSource` 清理，内存近期去重键 `recentKey` 亦携带源修订），在默认首页（页池上限 120 页）与置顶标签
    （`pinnedTags` 非空时每标签页池上限 40 页、并发上限 4 调用 `api.tagVideos`）均构建去重随机页码队列，
    优先展示近期未看过的新条目并避开连续重复首抽页；首次未知总页数时仍只发第 1 页请求，随机页为空时
    自动回退第 1 页；再次点击已激活的「首页」导航项派发 `hg:home-refresh` 换一批推荐（失败保留当前列表与页码队列）；

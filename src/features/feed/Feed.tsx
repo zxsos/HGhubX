@@ -268,7 +268,7 @@ export default function Feed({
 
   const { nextEpisodeNum } = useFeedMediaLoader({
     active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
-    accountScope, lineEpoch, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
+    accountScope, lineEpoch, activeSourceRev: activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
     canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canRelated: capabilities.detail.related,
     preferDirect, preferHevc, panel, seatedDetail, relatedKey, permissionKey,
     playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, playbackClock,

@@ -817,13 +817,16 @@ impl SourceStore {
             return Err(crate::i18n_err::key("error.sourceInvalidId"));
         }
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
-        let prev_ver = g.registry.records.get(&id).and_then(|old| {
+        let existing_rec = g.registry.records.get(&id);
+        let prev_ver = existing_rec.and_then(|old| {
             if old.version != pkg.manifest.version {
                 Some(old.version.clone())
             } else {
                 old.previous_version.clone()
             }
         });
+        let now = unix_secs();
+        let installed_at = existing_rec.map_or(now, |old| now.max(old.installed_at.saturating_add(1)));
 
         // Write new release atomically BEFORE mutating registry so failed writes leave old version intact.
         Self::save_package_file(&g, &pkg)?;
@@ -852,7 +855,7 @@ impl SourceStore {
             code_sha256: Some(pkg.code_sha256().to_string()),
             update_urls: pkg.update_urls.clone(),
             signature,
-            installed_at: unix_secs(),
+            installed_at,
         };
 
         g.packages.insert((id.clone(), pkg.manifest.version.clone()), pkg);
@@ -945,13 +948,16 @@ impl SourceStore {
                 results.push((id, Err(err)));
                 continue;
             }
-            let prev_ver = g.registry.records.get(&id).and_then(|old| {
+            let existing_rec = g.registry.records.get(&id);
+            let prev_ver = existing_rec.and_then(|old| {
                 if old.version != pkg.manifest.version {
                     Some(old.version.clone())
                 } else {
                     old.previous_version.clone()
                 }
             });
+            let now = unix_secs();
+            let installed_at = existing_rec.map_or(now, |old| now.max(old.installed_at.saturating_add(1)));
             let rec = StoredRecord {
                 id: id.clone(),
                 name: pkg.manifest.name.trim().to_string(),
@@ -976,7 +982,7 @@ impl SourceStore {
                 code_sha256: Some(pkg.code_sha256().to_string()),
                 update_urls: pkg.update_urls.clone(),
                 signature,
-                installed_at: unix_secs(),
+                installed_at,
             };
             // Drop any stale cached release for this id; keep only active package resident in RAM
             // (or all packages when running in-memory without a disk root, e.g. unit tests).
@@ -1122,7 +1128,7 @@ impl SourceStore {
             code_sha256: Some(prev_pkg.code_sha256().to_string()),
             update_urls: prev_pkg.update_urls.clone(),
             signature: rec.signature,
-            installed_at: unix_secs(),
+            installed_at: unix_secs().max(rec.installed_at.saturating_add(1)),
         };
         g.registry.records.insert(id.to_string(), rolled.clone());
         Self::refresh_active_snapshot(&mut g);

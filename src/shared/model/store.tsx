@@ -33,7 +33,7 @@ import {
   syncNativeSystemBarTheme,
 } from "../lib/systemTheme";
 import type { User } from "../api/types";
-import { readAutoPip, readBackgroundPlay, readStorage, STORAGE_KEYS, writeAutoPip, writeBackgroundPlay } from "../storage/storage";
+import { clearHomePagesForSource, readAutoPip, readBackgroundPlay, readStorage, STORAGE_KEYS, writeAutoPip, writeBackgroundPlay } from "../storage/storage";
 import {
   getHistorySnapshot,
   pickGuestData,
@@ -853,6 +853,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [sourceState, setSourceState] = useState<SourceStateSnapshot | null | "unsupported">(null);
   const sourceReqRef = useRef(0);
   const loadedSourceIdRef = useRef<string | null | undefined>(undefined);
+  const loadedSourceRevRef = useRef<string | undefined>(undefined);
+  const loadedSourceRevsRef = useRef<Map<string, string>>(new Map());
   const pendingEpochBumpRef = useRef(false);
   const sourceReadyPromiseRef = useRef<Promise<void> | null>(null);
   const resolveSourceReadyRef = useRef<(() => void) | null>(null);
@@ -884,9 +886,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? snap.sources.find((s) => s.id === snap.activeSourceId) ?? null
           : null);
       const nextSourceId = nextSource?.id ?? null;
+      const nextSourceRev = nextSource ? `${nextSource.id}@${nextSource.version}@${nextSource.installedAt}` : "";
       const prevSourceId = loadedSourceIdRef.current;
+      const prevSourceRev = loadedSourceRevRef.current;
+      const prevRevs = loadedSourceRevsRef.current;
+      const nextRevs = new Map<string, string>();
+      for (const s of snap.sources) {
+        const rev = `${s.version}@${s.installedAt}`;
+        nextRevs.set(s.id, rev);
+        if (prevSourceId !== undefined) {
+          const oldRev = prevRevs.get(s.id);
+          if (oldRev !== undefined && oldRev !== rev) {
+            // Same-ID update / overwrite / rollback: clear cached Home page-count BEFORE React remounts <Home>.
+            clearHomePagesForSource(s.id);
+          }
+        }
+      }
+      if (prevSourceId !== undefined) {
+        for (const oldId of prevRevs.keys()) {
+          if (!nextRevs.has(oldId)) clearHomePagesForSource(oldId);
+        }
+      }
+      loadedSourceRevsRef.current = nextRevs;
       loadedSourceIdRef.current = nextSourceId;
-      const sourceChanged = prevSourceId !== undefined && prevSourceId !== nextSourceId;
+      loadedSourceRevRef.current = nextSourceRev;
+      const sourceChanged = prevSourceId !== undefined && (prevSourceId !== nextSourceId || prevSourceRev !== nextSourceRev);
       const shouldBump = pendingEpochBumpRef.current || sourceChanged;
       pendingEpochBumpRef.current = false;
       accountRef.current.setGuestSource(nextSourceId);
@@ -1025,7 +1049,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const prevSourceSigRef = useRef<string | undefined>(undefined);
   const readBootRef = useRef<() => void>(() => {});
   const activeSourceSig = activeSource
-    ? `${activeSource.id}@${activeSource.version}@${activeSource.origins.join(",")}`
+    ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}@${activeSource.origins.join(",")}`
     : "";
   useLayoutEffect(() => {
     accountRef.current.setGuestSource(activeSource?.id ?? null);
@@ -1038,13 +1062,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const nextId = activeSource?.id ?? null;
     const idChanged = prevSourceIdRef.current !== undefined && prevSourceIdRef.current !== nextId;
     const sigChanged = prevSourceSigRef.current !== undefined && prevSourceSigRef.current !== activeSourceSig;
-    if (idChanged) {
+    if (idChanged || sigChanged) {
       setStack((s) => {
         const kept = s.filter((p) => p.kind === "settings");
         return kept.length === s.length ? s : kept;
       });
-    }
-    if (idChanged || sigChanged) {
       // Run app_boot AFTER useLayoutEffect has updated guestSourceId & generation,
       // so setGuestSource cannot invalidate restoreSession when switching back to a logged-in source.
       readBootRef.current();

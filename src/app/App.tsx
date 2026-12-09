@@ -740,7 +740,9 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   const locale = useLocale();
   const { tab, setTab } = useNavigation();
   const { activeSource } = useSourceState();
-  const sourceScope = activeSource?.id ?? "";
+  const sourceScope = activeSource
+    ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}`
+    : "";
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const goDefaultTab = useCallback(() => setTab(defaultTab), [setTab, defaultTab]);

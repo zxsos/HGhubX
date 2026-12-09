@@ -287,3 +287,30 @@ export function writeAutoPip(enabled: boolean): void {
     /* 隐私模式或存储受限时保持内存态生效 */
   }
 }
+
+/** 清理指定视频源缓存的首页/标签总页数（同源更新、覆盖、回滚或移除后从第 1 页重新探索）。 */
+export function clearHomePagesForSource(sourceId: string): void {
+  const sid = sourceId.trim();
+  if (!sid) return;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.homePages);
+    if (raw === null) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const feedKey = `feed:${sid}`;
+    const tagPrefix = `tag:${sid}:`;
+    let changed = false;
+    const next: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k === feedKey || k.startsWith(tagPrefix)) {
+        changed = true;
+      } else {
+        next[k] = v;
+      }
+    }
+    if (!changed) return;
+    localStorage.setItem(STORAGE_KEYS.homePages, JSON.stringify(next));
+  } catch {
+    /* 存储受限或内容损坏时保持原值 */
+  }
+}

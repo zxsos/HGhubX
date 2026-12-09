@@ -68,6 +68,7 @@ type Args = {
   episodes: Episode[];
   accountScope: string;
   lineEpoch: number;
+  activeSourceRev?: string;
   proxyRetry: number;
   setProxyRetry: Dispatch<SetStateAction<number>>;
   setOriginEpoch: Dispatch<SetStateAction<number>>;
@@ -131,7 +132,7 @@ type Args = {
  */
 export function useFeedMediaLoader({
   active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
-  accountScope, lineEpoch, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
+  accountScope, lineEpoch, activeSourceRev = "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
   canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, panel, seatedDetail, relatedKey, permissionKey,
   playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, playbackClock,
   actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
@@ -155,6 +156,22 @@ export function useFeedMediaLoader({
 
   const putBoundedDetail = useCallback((id: number, value: Detail) => putDetail(id, value, pinnedIds()), [putDetail, pinnedIds]);
   const putBoundedPost = useCallback((id: number, value: Post) => putPost(id, value, pinnedIds()), [putPost, pinnedIds]);
+
+  const prevSourceRevRef = useRef(activeSourceRev);
+  useEffect(() => {
+    if (prevSourceRevRef.current === activeSourceRev) return;
+    prevSourceRevRef.current = activeSourceRev;
+    // Active source was updated, overwritten, rolled back, or switched: Rust media::clear_caches()
+    // has already purged inline playlists, PlayInfo headers, and decrypt bindings, so drop cached
+    // stream URLs and details unconditionally to force fresh api.video() / api.play().
+    setOriginEpoch(value => value + 1);
+    setPlayUrls({});
+    setHevcUrls({});
+    setPlayingKey("");
+    setErr("");
+    if (active) setWaiting(true);
+    setProxyRetry(value => value + 1);
+  }, [activeSourceRev, active, setOriginEpoch, setPlayUrls, setHevcUrls, setPlayingKey, setErr, setWaiting, setProxyRetry]);
 
   useEffect(() => {
     const onProxyChanged = () => {

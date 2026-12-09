@@ -711,7 +711,11 @@ pub(crate) async fn import_source_package_local(
     invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
     let prev_active = store.snapshot().active_source_id;
     let summary = store.install(pkg, sig_info, activate_if_none)?;
+    if apply_runtime_side_effects {
+        crate::source::browser_fetch::clear_for_source(None, &summary.id);
+    }
     if apply_runtime_side_effects && (prev_active.is_none() && summary.active || prev_active.as_deref() == Some(summary.id.as_str())) {
+        crate::source::runtime::cancel_active_source_calls();
         crate::media::clear_caches();
         let origin = store
             .active_package()
