@@ -516,7 +516,7 @@ function extractPageLinks(html, baseOrigin = "") {
       }),
     100,
   );
-  const detailRe = /(?:^|\/)(?:video|voddetail|vodplay|play|watch|detail|movie|drama|anime|film|show|item|v)(?:\/[a-zA-Z0-9_-]{2,}|\?[^"'\s]*(?:id|vid|vod_id)=[a-zA-Z0-9_-]+)|[?&](?:id|vid|vod_id)=[a-zA-Z0-9_-]+/i;
+  const detailRe = /(?:^|\/)(?:video|voddetail|vodplay|play|watch|details?|series|movie|drama|anime|film|show|item|v)(?:\/[a-zA-Z0-9_.-]{2,}){1,2}|(?:^|\/)(?:video|voddetail|vodplay|play|watch|details?|series|movie|drama|anime|film|show|item|v)\?[^"'\s]*(?:id|vid|vod_id)=[a-zA-Z0-9_-]+|[?&](?:id|vid|vod_id)=[a-zA-Z0-9_-]+/i;
   const playRe = /(?:^|\/)(?:vodplay|play|watch)(?:\/[a-zA-Z0-9_.-]+|\?[^"'\s]+)/i;
   const skipNavRe = /(?:^|\/)(?:log[-_]?in|sign[-_]?in|sign[-_]?up|register|log[-_]?out|search|vodsearch|profile|account|user|about|help|contact|privacy|terms|tos|legal|disclaimer|compliance|cookies?|app|download|rss|sitemap|feedback|faq|dmca|api(?:\.php)?|ajax)(?![a-z0-9])/i;
 
@@ -540,8 +540,8 @@ function extractPageLinks(html, baseOrigin = "") {
   );
   // Extract first meaningful card title for suggested search keyword on SSR pages
   let sampleCardTitle = "";
-  const titleAttrMatch = html.match(/<a[^>]+href=["'][^"']*(?:video|voddetail|detail|watch|play)[^"']*["'][^>]+(?:title|aria-label)=["']([^"']{2,60})["']/i)
-    || html.match(/<a[^>]+(?:title|aria-label)=["']([^"']{2,60})["'][^>]+href=["'][^"']*(?:video|voddetail|detail|watch|play)[^"']*["']/i)
+  const titleAttrMatch = html.match(/<a[^>]+href=["'][^"']*(?:video|voddetail|details?|series|watch|play)[^"']*["'][^>]+(?:title|aria-label)=["']([^"']{2,60})["']/i)
+    || html.match(/<a[^>]+(?:title|aria-label)=["']([^"']{2,60})["'][^>]+href=["'][^"']*(?:video|voddetail|details?|series|watch|play)[^"']*["']/i)
     || html.match(/<img[^>]+alt=["']《?([^"'》]{2,40})》?(?:封面)?["']/i);
   if (titleAttrMatch) {
     sampleCardTitle = decodeHtmlEntities(titleAttrMatch[1]).replace(/^播放\s*/i, "").trim();
@@ -549,12 +549,18 @@ function extractPageLinks(html, baseOrigin = "") {
   return { detailLinks, playLinks, navLinks, imgs, sampleCardTitle };
 }
 
-function extractHtmlStreams(html) {
+function extractHtmlStreams(html, baseOrigin = "") {
   if (!html) return [];
   const streams = [];
   const unescaped = html.replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
   for (const m of unescaped.matchAll(/https?:\/\/[^"'\\\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi)) {
     streams.push(decodeHtmlEntities(m[0]));
+  }
+  if (baseOrigin) {
+    for (const rm of unescaped.matchAll(/(?:data-video-src|data-play-url|data-stream-url|data-hls|data-src|\bsrc)\s*=\s*["'](\/[^"'\\\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?)["']/gi)) {
+      const abs = resolveUrl(baseOrigin, decodeHtmlEntities(rm[1]));
+      if (/^https?:\/\//i.test(abs)) streams.push(abs);
+    }
   }
   // Generic player_* config object (URL-encoded or Base64-encoded url when encrypt=1/2)
   for (const pm of unescaped.matchAll(/var\s+player_[a-z0-9_]+\s*=\s*(\{[\s\S]{10,2000}?\})\s*;/gi)) {
@@ -955,7 +961,9 @@ function renderReport(r) {
         : "SSR_HTML -> 使用 host.htmlQuery(res.text, selector)，仅续读 checklist.md「配方 2：SSR HTML」"
       : r.archetype === "MacCMS_JSON"
         ? "MacCMS_JSON -> 仅续读 checklist.md「配方 1：MacCMS v10」解析 vod_play_url，无需寻找 HTML 选择器"
-        : `${r.archetype} -> 直接按 checklist.md 首屏执行卡编码，无需寻找 HTML 选择器`;
+        : r.archetype === "REST_JSON"
+          ? "REST_JSON -> 直接按 checklist.md 首屏执行卡编码，无需寻找 HTML 选择器"
+          : "UNKNOWN -> 未自动探测到公开 JSON 或详情链；请先检查第 [2] 节候选选择器与样卡 HTML（静态页按配方 2 用 host.htmlQuery，动态接口按首屏执行卡）";
   lines.push(`  模式路由：${routeText}`);
   lines.push(`  推荐能力：${r.recommendedCapabilities.join(", ")}`);
   lines.push(`  建议验收搜索词：--search "${r.suggestedSearchKeyword}"`);
@@ -1150,7 +1158,7 @@ async function main() {
   } else if (sampleDetailUrl) {
     detailPage = await fetchText(sampleDetailUrl, `${origin}/`, 8000, "text/html,*/*");
   }
-  let detailHtmlStreams = detailPage ? extractHtmlStreams(detailPage.text) : [];
+  let detailHtmlStreams = detailPage ? extractHtmlStreams(detailPage.text, sampleDetailUrl || origin) : [];
   let playPageFollowed = "";
   if (!offlineHtmlMode && detailPage && detailHtmlStreams.length === 0) {
     const detLinks = extractPageLinks(detailPage.text, origin);
@@ -1161,7 +1169,7 @@ async function main() {
       const playPage = await fetchText(playUrl, sampleDetailUrl, 8000, "text/html,*/*");
       if (playPage.status === 200 && playPage.text.length > 100) {
         playPageFollowed = playCandidate;
-        detailHtmlStreams = extractHtmlStreams(playPage.text);
+        detailHtmlStreams = extractHtmlStreams(playPage.text, playUrl || origin);
         const playStates = [...playPage.text.matchAll(/var\s+(player_[a-z0-9_]+)\s*=/gi)].map((m) => m[1]);
         for (const st of playStates) if (!inlineStates.includes(st)) inlineStates.push(st);
       }
@@ -1500,7 +1508,7 @@ async function main() {
     ? "MacCMS_JSON"
     : liveProbes.length > 0
       ? "REST_JSON"
-      : detailHtmlStreams.length > 0 || detailLinks.length > 0
+      : detailHtmlStreams.length > 0 || detailLinks.length > 0 || Boolean(ssrHints?.selectors?.length)
         ? "SSR_HTML"
         : "UNKNOWN";
 

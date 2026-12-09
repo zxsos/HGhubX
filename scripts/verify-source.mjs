@@ -1549,6 +1549,12 @@ async function main() {
     throw err;
   }
   checkSourceScriptSyntax(pkg.code, entryLabel);
+  if (manifest.capabilities?.catalog?.categories && (!Array.isArray(manifest.catalog?.channels) || manifest.catalog.channels.length === 0)) {
+    throw new VerifyError(
+      "manifest.capabilities.catalog.categories 为 true，但未声明 manifest.catalog.channels（客户端「分类」页将不会显示任何频道）",
+      "在 manifest.json 顶层补充 catalog.channels（至少 1 项 { id, label }），或将 capabilities.catalog.categories 设为 false",
+    );
+  }
   report.checks.preflight = "ok";
   report.checks.forbiddenScan = "ok";
   emitRow("PASS", "静态契约与净度", Date.now() - t0, "Schema 合法，QuickJS 与宿主 API 零违规");
@@ -1798,6 +1804,9 @@ async function main() {
         throw new VerifyError(decCheck.reason, decCheck.fix);
       }
       if (decCheck.warn) warnings.push(decCheck.warn);
+      if (decCheck.outBytes > 512 * 1024) {
+        warnings.push(`封面单图体积较大（${Math.round(decCheck.outBytes / 1024)} KiB），建议优先解析 srcset / 缩略图变体作 cover，将原图放入 cover_fallbacks`);
+      }
       if (!inMedia) {
         const covOrig = new URL(inMediaInitial ? finalCoverUrl : cleanCover).origin;
         throw new VerifyError(
