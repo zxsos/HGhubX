@@ -307,11 +307,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         )}
 
         {runtimeCategories !== null && runtimeCategories.length > 0 && (
-          <section aria-label={tr("category.allCategories")} className="mb-6 a-rise">
+          <section aria-label={tr("nav.categories")} className="mb-6 a-rise">
             <div className="flex items-center gap-3 mb-3">
               <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><ILayers size={18} strokeWidth={1.9} /></span>
               <span className="flex-1 min-w-0">
-                <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{tr("category.allCategories")}</span>
+                <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{tr("common.all")}</span>
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
