@@ -1318,6 +1318,7 @@
     "lan.syncContentPrefs": "屏蔽与置顶标签",
     "lan.syncData": "双向同步数据",
     "lan.syncLibrary": "收藏与观看历史",
+    "lan.syncPinnedSources": "置顶视频源",
     "lan.syncPlaybackPrefs": "画质与线路偏好",
     "lan.syncSourceOrg": "视频源分组与备注",
     "lan.syncing": "正在同步…",

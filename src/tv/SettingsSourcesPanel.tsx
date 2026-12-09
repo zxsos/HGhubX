@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   hostOf,
@@ -11,7 +11,17 @@ import { classifyApiError, formatSourceImportError } from "../shared/api/errorFo
 import { tr, trDynamic } from "../shared/i18n";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../shared/lib/demoSource";
 import { notifySourceChanged } from "../shared/lib/sourceEvents";
+import {
+  EMPTY_ORGANIZATION,
+  organizationEntry,
+  readSourceOrganization,
+  sortSourcesWithPinned,
+  type SourceOrganization,
+  updateOrganizationEntry,
+  updateSourceOrganization,
+} from "../shared/model/sourceOrganization";
 import { pickLine, setAutoLine } from "../shared/network/autoLine";
+import { STORAGE_KEYS } from "../shared/storage/storage";
 import { focusElement, useRemoteScope } from "./remote";
 import { TvModal } from "./ui";
 
@@ -63,7 +73,26 @@ export default function SettingsSourcesPanel({
   const [batchRemoveConfirm, setBatchRemoveConfirm] = useState(false);
   const [pendingRemoveSource, setPendingRemoveSource] = useState<InstalledSourceSummary | null>(null);
   const [sourceStatuses, setSourceStatuses] = useState<Record<string, SourceCardStatus>>({});
+  const [organization, setOrganization] = useState<SourceOrganization>(() => {
+    try { return readSourceOrganization(); } catch { return EMPTY_ORGANIZATION; }
+  });
   const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const refreshOrg = () => {
+      try { setOrganization(readSourceOrganization()); } catch { /* 保留当前内存排序，绝不覆写损坏存储 */ }
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEYS.sourceOrganization || event.key === null) refreshOrg();
+    };
+    refreshOrg();
+    window.addEventListener("hg:source-org-changed", refreshOrg);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("hg:source-org-changed", refreshOrg);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
 
   const resetBatchState = () => {
     setManagingSources(false);
@@ -142,9 +171,38 @@ export default function SettingsSourcesPanel({
   };
 
   const installedSources = sources?.sources || [];
-  const validSelectedIds = installedSources.filter((s) => selectedSourceIds.has(s.id)).map((s) => s.id);
+  const orderedSources = useMemo(
+    () => sortSourcesWithPinned(installedSources, organization),
+    [installedSources, organization],
+  );
+  const validSelectedIds = orderedSources.filter((s) => selectedSourceIds.has(s.id)).map((s) => s.id);
   const selectedCount = validSelectedIds.length;
   const availableLines = [...new Map([...(lines?.fixed || []), ...mirrors].map((line) => [line.url, line])).values()];
+
+  const togglePin = (src: InstalledSourceSummary) => {
+    if (busy) return;
+    const wasPinned = organizationEntry(organization, src.id).pinned;
+    try {
+      const next = updateSourceOrganization((prev) =>
+        updateOrganizationEntry(prev, src.id, { pinned: !wasPinned }),
+      );
+      setOrganization(next);
+      const focusId = `src-pin-${src.id}`;
+      requestAnimationFrame(() => {
+        const root = panelRef.current;
+        if (!root) return;
+        const buttons = root.querySelectorAll<HTMLElement>("[data-tv-focus]");
+        for (let i = 0; i < buttons.length; i++) {
+          if (buttons[i].dataset.tvFocus === focusId) {
+            focusElement(buttons[i]);
+            return;
+          }
+        }
+      });
+    } catch {
+      showError(tr("source.couldNotSaveVideoSourcePreferences"));
+    }
+  };
 
   if (!active) return null;
 
@@ -240,31 +298,39 @@ export default function SettingsSourcesPanel({
         data-tv-region={managingSources ? "source-batch-list" : undefined}
         data-tv-columns={managingSources ? "1" : undefined}
       >
-        {installedSources.map((src) => managingSources ? (
-          <button
-            key={src.id}
-            className="tv-source-pick"
-            role="checkbox"
-            aria-checked={selectedSourceIds.has(src.id)}
-            data-tv-focus={`src-pick-${src.id}`}
-            disabled={busy}
-            onClick={() => setSelectedSourceIds((prev) => {
-              const next = new Set(prev);
-              if (next.has(src.id)) next.delete(src.id);
-              else next.add(src.id);
-              return next;
-            })}
-          >
-            <span className="tv-source-name">{src.name}</span>
-            <span className="tv-source-meta">v{src.version}{src.active ? ` · ${tr("common.active")}` : ""}</span>
-          </button>
-        ) : (() => {
+        {orderedSources.map((src) => {
+          const pinned = organizationEntry(organization, src.id).pinned;
+          if (managingSources) {
+            const metaParts = [`v${src.version}`];
+            if (pinned) metaParts.push(tr("source.pinned"));
+            if (src.active) metaParts.push(tr("common.active"));
+            return (
+              <button
+                key={src.id}
+                className="tv-source-pick"
+                role="checkbox"
+                aria-checked={selectedSourceIds.has(src.id)}
+                data-tv-focus={`src-pick-${src.id}`}
+                disabled={busy}
+                onClick={() => setSelectedSourceIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(src.id)) next.delete(src.id);
+                  else next.add(src.id);
+                  return next;
+                })}
+              >
+                <span className="tv-source-name">{src.name}</span>
+                <span className="tv-source-meta">{metaParts.join(" · ")}</span>
+              </button>
+            );
+          }
           const cardStatus = sourceStatuses[src.id];
           return (
-            <div key={src.id} className={`tv-source-card${src.active ? " is-active" : ""}`}>
+            <div key={src.id} className={`tv-source-card${src.active ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}>
               <div className="tv-source-head">
                 <span className="tv-source-name">{src.name}</span>
                 <span className="tv-source-ver">v{src.version}</span>
+                {pinned && <span className="tv-badge tv-badge-pin">{tr("source.pinned")}</span>}
                 {isDemoOfflineSource(src) && <span className="tv-badge">{tr("common.demo")}</span>}
                 {src.active && <span className="tv-badge">{tr("common.active")}</span>}
               </div>
@@ -294,6 +360,14 @@ export default function SettingsSourcesPanel({
                     {tr("common.enable")}
                   </button>
                 )}
+                <button
+                  data-tv-focus={`src-pin-${src.id}`}
+                  aria-pressed={pinned}
+                  disabled={busy}
+                  onClick={() => togglePin(src)}
+                >
+                  {pinned ? tr("source.unpin") : tr("source.pin")}
+                </button>
                 <button
                   data-tv-focus={`src-test-${src.id}`}
                   disabled={busy}
@@ -379,7 +453,7 @@ export default function SettingsSourcesPanel({
               )}
             </div>
           );
-        })())}
+        })}
       </div>
 
       {allowLines && (

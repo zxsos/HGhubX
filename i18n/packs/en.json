@@ -1318,6 +1318,7 @@
     "lan.syncContentPrefs": "Blocked & Pinned Tags",
     "lan.syncData": "Sync Data",
     "lan.syncLibrary": "Favorites & Watch History",
+    "lan.syncPinnedSources": "Pinned Sources",
     "lan.syncPlaybackPrefs": "Playback & Line Preferences",
     "lan.syncSourceOrg": "Source Groups & Notes",
     "lan.syncing": "Syncing…",

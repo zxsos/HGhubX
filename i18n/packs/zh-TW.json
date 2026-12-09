@@ -1318,6 +1318,7 @@
     "lan.syncContentPrefs": "遮蔽與置頂標籤",
     "lan.syncData": "雙向同步資料",
     "lan.syncLibrary": "收藏與觀看歷史",
+    "lan.syncPinnedSources": "置頂影片來源",
     "lan.syncPlaybackPrefs": "畫質與線路偏好",
     "lan.syncSourceOrg": "影片來源分組與備註",
     "lan.syncing": "正在同步…",
