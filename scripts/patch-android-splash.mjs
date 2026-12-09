@@ -2184,8 +2184,204 @@ tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.c
 `;
     gradleNext = gradleNext.trimEnd() + "\n" + wryThreadSafetyBlock;
   }
+  if (!gradleNext.includes("// hghubx-wry-permission-queue")) {
+    const wryPermissionQueueBlock = `
+// hghubx-wry-permission-queue
+// wry 0.57.x generates WryActivity with a single mutable permissionListener overwritten by
+// concurrent requests and RustWebChromeClient.grantPermissionRequest without an already-granted
+// short-circuit; serialize/coalesce permission requests and harden grant/deny before Kotlin compile.
+val hghubxPermJavaSrcDir = layout.projectDirectory.dir("src/main/java").asFile
+val patchWryPermissions = tasks.register("patchWryPermissions") {
+    mustRunAfter(tasks.matching { it.name.startsWith("rustBuild") })
+    doLast {
+        if (!hghubxPermJavaSrcDir.exists()) return@doLast
+        hghubxPermJavaSrcDir.walkTopDown()
+            .filter { it.isFile && (it.name == "WryActivity.kt" || it.name == "RustWebChromeClient.kt") }
+            .forEach { target ->
+                val original = target.readText(Charsets.UTF_8)
+                var updated = original
+                if (target.name == "WryActivity.kt" && !updated.contains("permissionActiveListeners")) {
+                    updated = updated.replace(
+                        "    private var permissionListener: ((Boolean?) -> Unit)? = null",
+                        listOf(
+                            "    private var permissionListener: ((Boolean?) -> Unit)? = null",
+                            "    private val permissionQueue = java.util.ArrayDeque<Pair<Array<String>, MutableList<(Boolean?) -> Unit>>>()",
+                            "    private var permissionActivePermissions: Array<String>? = null",
+                            "    private var permissionActiveListeners: MutableList<(Boolean?) -> Unit>? = null",
+                        ).joinToString("\\n")
+                    )
+                    updated = updated.replace(
+                        listOf(
+                            "    fun requestPermissions(permissions: Array<String>, listener: (Boolean?) -> Unit) {",
+                            "        permissionListener = listener",
+                            "        permissionLauncher.launch(permissions)",
+                            "    }",
+                        ).joinToString("\\n"),
+                        listOf(
+                            "    fun requestPermissions(permissions: Array<String>, listener: (Boolean?) -> Unit) {",
+                            "        val runOnMain = Runnable {",
+                            "            if (isFinishing || isDestroyed) {",
+                            "                try { listener(false) } catch (_: Throwable) {}",
+                            "                return@Runnable",
+                            "            }",
+                            "            if (permissions.isEmpty() || PermissionHelper.hasPermissions(this, permissions)) {",
+                            "                try { listener(true) } catch (_: Throwable) {}",
+                            "                return@Runnable",
+                            "            }",
+                            "            val key = permissions.toSet()",
+                            "            val activeListeners = permissionActiveListeners",
+                            "            if (activeListeners != null) {",
+                            "                if (permissionActivePermissions?.toSet() == key) {",
+                            "                    activeListeners.add(listener)",
+                            "                    return@Runnable",
+                            "                }",
+                            "                val existing = permissionQueue.firstOrNull { it.first.toSet() == key }",
+                            "                if (existing != null) {",
+                            "                    existing.second.add(listener)",
+                            "                    return@Runnable",
+                            "                }",
+                            "                permissionQueue.addLast(permissions to mutableListOf(listener))",
+                            "                return@Runnable",
+                            "            }",
+                            "            permissionQueue.addLast(permissions to mutableListOf(listener))",
+                            "            startOrDrainPermissions()",
+                            "        }",
+                            "        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {",
+                            "            runOnMain.run()",
+                            "        } else {",
+                            "            runOnUiThread(runOnMain)",
+                            "        }",
+                            "    }",
+                            "",
+                            "    private fun startOrDrainPermissions() {",
+                            "        while (permissionActiveListeners == null && permissionQueue.isNotEmpty()) {",
+                            "            val (nextPermissions, nextListeners) = permissionQueue.removeFirst()",
+                            "            if (isFinishing || isDestroyed) {",
+                            "                nextListeners.forEach { try { it(false) } catch (_: Throwable) {} }",
+                            "                continue",
+                            "            }",
+                            "            if (nextPermissions.isEmpty() || PermissionHelper.hasPermissions(this, nextPermissions)) {",
+                            "                nextListeners.forEach { try { it(true) } catch (_: Throwable) {} }",
+                            "                continue",
+                            "            }",
+                            "            permissionActivePermissions = nextPermissions",
+                            "            permissionActiveListeners = nextListeners",
+                            "            try {",
+                            "                permissionLauncher.launch(nextPermissions)",
+                            "                return",
+                            "            } catch (_: Throwable) {",
+                            "                val failed = permissionActiveListeners",
+                            "                permissionActiveListeners = null",
+                            "                permissionActivePermissions = null",
+                            "                failed?.forEach { try { it(false) } catch (_: Throwable) {} }",
+                            "            }",
+                            "        }",
+                            "    }",
+                        ).joinToString("\\n")
+                    )
+                    updated = updated.replace(
+                        listOf(
+                            "        permissionLauncher = registerForActivityResult(",
+                            "            ActivityResultContracts.RequestMultiplePermissions(),",
+                            "        ) { isGranted ->",
+                            "            permissionListener?.let { listener ->",
+                            "                val allGranted = isGranted.values.all { it }",
+                            "                listener(allGranted)",
+                            "            }",
+                            "        }",
+                        ).joinToString("\\n"),
+                        listOf(
+                            "        permissionLauncher = registerForActivityResult(",
+                            "            ActivityResultContracts.RequestMultiplePermissions(),",
+                            "        ) { isGranted ->",
+                            "            val listeners = permissionActiveListeners",
+                            "            permissionActiveListeners = null",
+                            "            permissionActivePermissions = null",
+                            "            val allGranted = isGranted.isNotEmpty() && isGranted.values.all { it }",
+                            "            if (listeners != null) {",
+                            "                listeners.forEach { try { it(allGranted) } catch (_: Throwable) {} }",
+                            "            } else {",
+                            "                permissionListener?.let { listener ->",
+                            "                    permissionListener = null",
+                            "                    try { listener(allGranted) } catch (_: Throwable) {}",
+                            "                }",
+                            "            }",
+                            "            startOrDrainPermissions()",
+                            "        }",
+                        ).joinToString("\\n")
+                    )
+                    updated = updated.replace(
+                        listOf(
+                            "    override fun onDestroy() {",
+                            "        super.onDestroy()",
+                        ).joinToString("\\n"),
+                        listOf(
+                            "    override fun onDestroy() {",
+                            "        val active = permissionActiveListeners",
+                            "        permissionActiveListeners = null",
+                            "        permissionActivePermissions = null",
+                            "        permissionListener = null",
+                            "        val queued = ArrayList(permissionQueue)",
+                            "        permissionQueue.clear()",
+                            "        active?.forEach { try { it(false) } catch (_: Throwable) {} }",
+                            "        queued.forEach { (_, listeners) -> listeners.forEach { try { it(false) } catch (_: Throwable) {} } }",
+                            "        super.onDestroy()",
+                        ).joinToString("\\n")
+                    )
+                }
+                if (target.name == "RustWebChromeClient.kt" && !updated.contains("try { request.grant(resources) }")) {
+                    updated = updated.replace(
+                        listOf(
+                            "    if (permissionList.isNotEmpty() && isRequestPermissionRequired) {",
+                            "      val permissions = permissionList.toTypedArray()",
+                            "      activity.requestPermissions(permissions) { isGranted ->",
+                            "        if (isGranted == true) {",
+                            "          request.grant(resources)",
+                            "        } else {",
+                            "          request.deny()",
+                            "        }",
+                            "      }",
+                            "    } else {",
+                            "      request.grant(resources)",
+                            "    }",
+                        ).joinToString("\\n"),
+                        listOf(
+                            "    if (permissionList.isNotEmpty() && isRequestPermissionRequired) {",
+                            "      val permissions = permissionList.toTypedArray()",
+                            "      if (PermissionHelper.hasPermissions(activity, permissions)) {",
+                            "        try { request.grant(resources) } catch (_: Throwable) {}",
+                            "      } else {",
+                            "        activity.requestPermissions(permissions) { isGranted ->",
+                            "          try {",
+                            "            if (isGranted == true) {",
+                            "              request.grant(resources)",
+                            "            } else {",
+                            "              request.deny()",
+                            "            }",
+                            "          } catch (_: Throwable) {}",
+                            "        }",
+                            "      }",
+                            "    } else {",
+                            "      try { request.grant(resources) } catch (_: Throwable) {}",
+                            "    }",
+                        ).joinToString("\\n")
+                    )
+                }
+                if (updated != original) {
+                    target.writeText(updated, Charsets.UTF_8)
+                    println("[hghubx] Patched \${target.name} for serialized/short-circuited runtime permissions")
+                }
+            }
+    }
+}
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach {
+    dependsOn(patchWryPermissions)
+}
+`;
+    gradleNext = gradleNext.trimEnd() + "\n" + wryPermissionQueueBlock;
+  }
   if (gradleNext !== gradleRaw) {
     writeFileSync(gradlePath, gradleNext);
   }
-  console.log("[splash] Android 构建体积优化与 Wry RustWebViewClient 并发安全补丁已写入 build.gradle.kts");
+  console.log("[splash] Android 构建体积优化与 Wry 并发/权限安全补丁已写入 build.gradle.kts");
 }

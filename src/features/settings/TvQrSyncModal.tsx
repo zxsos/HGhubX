@@ -91,7 +91,31 @@ async function tuneCameraTrack(track: MediaStreamTrack): Promise<void> {
   } catch { /* ignore unsupported advanced constraints */ }
 }
 
-async function acquireCameraStream(preferredDeviceId?: string): Promise<MediaStream> {
+function getErrorName(error: unknown): string {
+  return error && typeof error === "object" && "name" in error && typeof (error as { name?: unknown }).name === "string"
+    ? (error as { name: string }).name
+    : "";
+}
+
+function isTerminalCameraError(error: unknown): boolean {
+  const name = getErrorName(error);
+  if (
+    name === "NotAllowedError"
+    || name === "PermissionDeniedError"
+    || name === "SecurityError"
+    || name === "NotFoundError"
+    || name === "DevicesNotFoundError"
+  ) {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /permission\s*denied|not\s*allowed/i.test(msg);
+}
+
+async function acquireCameraStream(
+  preferredDeviceId: string | undefined,
+  isAlive: () => boolean,
+): Promise<MediaStream | null> {
   const mediaDevices = navigator.mediaDevices;
   const attempts: MediaTrackConstraints[] = preferredDeviceId
     ? [
@@ -106,14 +130,29 @@ async function acquireCameraStream(preferredDeviceId?: string): Promise<MediaStr
       ];
   let lastError: unknown;
   for (const video of attempts) {
+    if (!isAlive()) return null;
     try {
-      return await mediaDevices.getUserMedia({ video, audio: false });
+      const stream = await mediaDevices.getUserMedia({ video, audio: false });
+      if (!isAlive()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return null;
+      }
+      return stream;
     } catch (error) {
       lastError = error;
+      if (!isAlive() || isTerminalCameraError(error)) {
+        throw error;
+      }
     }
   }
   if (!preferredDeviceId) {
-    return await mediaDevices.getUserMedia({ video: true, audio: false });
+    if (!isAlive()) return null;
+    const stream = await mediaDevices.getUserMedia({ video: true, audio: false });
+    if (!isAlive()) {
+      stream.getTracks().forEach((track) => track.stop());
+      return null;
+    }
+    return stream;
   }
   throw lastError;
 }
@@ -163,7 +202,7 @@ export default function TvQrSyncModal({
   const [discovering, setDiscovering] = useState(false);
 
   const [cameraState, setCameraState] = useState<"starting" | "ready" | "error">("starting");
-  const [pageVisible, setPageVisible] = useState(() => typeof document === "undefined" || !document.hidden);
+  const [cameraRetrySeq, setCameraRetrySeq] = useState(0);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState("");
   const [codeTarget, setCodeTarget] = useState<{ name: string; ip: string; port: number } | null>(null);
@@ -186,8 +225,14 @@ export default function TvQrSyncModal({
   const hasActiveSourceRef = useRef(false);
   const autoCloseRef = useRef(0);
   const busyRef = useRef(false);
+  const scanTimerRef = useRef(0);
+  const cameraPausedByHiddenRef = useRef(false);
+  const cameraInFlightCountRef = useRef(0);
+  const cameraDeniedRef = useRef(false);
 
   const stopCamera = useCallback(() => {
+    window.clearTimeout(scanTimerRef.current);
+    scanTimerRef.current = 0;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -228,6 +273,8 @@ export default function TvQrSyncModal({
       setSelectedCameraId(undefined);
       setFocusPulse(null);
       busyRef.current = false;
+      cameraPausedByHiddenRef.current = false;
+      cameraDeniedRef.current = false;
       return;
     }
     setView(initialView);
@@ -479,22 +526,52 @@ export default function TvQrSyncModal({
     }
   };
 
+  const scanActive = open && view === "scan" && !manualOpen && !codeTarget && status === "idle";
+
+  // Suspend an already-running camera when backgrounded (or photo picker opens) and resume
+  // when returning to foreground. Never abort an in-flight getUserMedia() permission request
+  // or auto-retry a denied camera on visibilitychange, because Android's system permission
+  // Activity pauses/resumes MainActivity and would otherwise form a tight 12 Hz loop.
   useEffect(() => {
-    if (!open || typeof document === "undefined") return;
-    const syncVisibility = () => setPageVisible(!document.hidden);
-    syncVisibility();
+    if (!scanActive || typeof document === "undefined") {
+      cameraPausedByHiddenRef.current = false;
+      return;
+    }
+    const syncVisibility = () => {
+      if (document.hidden) {
+        if (streamRef.current) {
+          stopCamera();
+          cameraPausedByHiddenRef.current = true;
+        }
+        return;
+      }
+      if (cameraPausedByHiddenRef.current && cameraInFlightCountRef.current === 0 && !cameraDeniedRef.current) {
+        cameraPausedByHiddenRef.current = false;
+        setCameraRetrySeq((seq) => seq + 1);
+      }
+    };
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
-  }, [open]);
+  }, [scanActive, stopCamera]);
 
   // Camera viewfinder loop when in full-screen "scan" mode and idle
   useEffect(() => {
-    if (!open || view !== "scan" || manualOpen || codeTarget || status !== "idle" || !pageVisible) {
+    if (!scanActive) {
       stopCamera();
       return;
     }
+    if (cameraDeniedRef.current) {
+      stopCamera();
+      setCameraState("error");
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      stopCamera();
+      cameraPausedByHiddenRef.current = true;
+      return;
+    }
     let alive = true;
-    let timer = 0;
+    cameraPausedByHiddenRef.current = false;
     setCameraState("starting");
 
     const start = async () => {
@@ -502,20 +579,30 @@ export default function TvQrSyncModal({
         if (alive) setCameraState("error");
         return;
       }
+      cameraInFlightCountRef.current += 1;
+      let stream: MediaStream | null = null;
       try {
-        let stream = await acquireCameraStream(selectedCameraId);
-        if (!alive) {
+        stream = await acquireCameraStream(selectedCameraId, () => alive);
+        if (!stream) return;
+        if (!alive || document.hidden) {
           stream.getTracks().forEach((track) => track.stop());
+          if (alive && document.hidden) cameraPausedByHiddenRef.current = true;
           return;
         }
         let track = stream.getVideoTracks()[0];
         if (track) await tuneCameraTrack(track);
+        if (!alive || document.hidden) {
+          stream.getTracks().forEach((t) => t.stop());
+          if (alive && document.hidden) cameraPausedByHiddenRef.current = true;
+          return;
+        }
 
         if (navigator.mediaDevices.enumerateDevices) {
           try {
             const devices = await navigator.mediaDevices.enumerateDevices();
-            if (!alive) {
+            if (!alive || document.hidden) {
               stream.getTracks().forEach((t) => t.stop());
+              if (alive && document.hidden) cameraPausedByHiddenRef.current = true;
               return;
             }
             const { mainId, rearIds } = pickPreferredRearCameraId(devices);
@@ -525,16 +612,26 @@ export default function TvQrSyncModal({
             const activeLabel = track?.label ?? "";
             if (!selectedCameraId && mainId && mainId !== activeId && (activeHeight < 720 || isAuxRearLensLabel(activeLabel))) {
               try {
-                const better = await acquireCameraStream(mainId);
-                if (!alive) {
+                const better = await acquireCameraStream(mainId, () => alive);
+                if (!better) {
+                  stream.getTracks().forEach((t) => t.stop());
+                  return;
+                }
+                if (!alive || document.hidden) {
                   better.getTracks().forEach((t) => t.stop());
                   stream.getTracks().forEach((t) => t.stop());
+                  if (alive && document.hidden) cameraPausedByHiddenRef.current = true;
                   return;
                 }
                 stream.getTracks().forEach((t) => t.stop());
                 stream = better;
                 track = stream.getVideoTracks()[0];
                 if (track) await tuneCameraTrack(track);
+                if (!alive || document.hidden) {
+                  stream.getTracks().forEach((t) => t.stop());
+                  if (alive && document.hidden) cameraPausedByHiddenRef.current = true;
+                  return;
+                }
                 setSelectedCameraId(mainId);
               } catch { /* keep initial stream */ }
             }
@@ -546,7 +643,12 @@ export default function TvQrSyncModal({
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
-        if (alive) setCameraState("ready");
+        if (!alive || document.hidden) {
+          stopCamera();
+          if (alive && document.hidden) cameraPausedByHiddenRef.current = true;
+          return;
+        }
+        setCameraState("ready");
 
         const intervalMs = hasNativeBarcodeDetector() ? 180 : 260;
         const tick = async () => {
@@ -565,21 +667,28 @@ export default function TvQrSyncModal({
               decodingRef.current = false;
             }
           }
-          if (alive && !document.hidden) timer = window.setTimeout(() => void tick(), intervalMs);
+          if (alive && !document.hidden) scanTimerRef.current = window.setTimeout(() => void tick(), intervalMs);
         };
-        timer = window.setTimeout(() => void tick(), 200);
-      } catch {
-        if (alive) setCameraState("error");
+        scanTimerRef.current = window.setTimeout(() => void tick(), 200);
+      } catch (err) {
+        if (isTerminalCameraError(err)) {
+          cameraDeniedRef.current = true;
+        }
+        if (alive) {
+          cameraPausedByHiddenRef.current = false;
+          setCameraState("error");
+        }
+      } finally {
+        cameraInFlightCountRef.current = Math.max(0, cameraInFlightCountRef.current - 1);
       }
     };
 
     void start();
     return () => {
       alive = false;
-      window.clearTimeout(timer);
       stopCamera();
     };
-  }, [open, view, manualOpen, codeTarget, status, pageVisible, selectedCameraId, handleDecodedRaw, stopCamera]);
+  }, [scanActive, selectedCameraId, cameraRetrySeq, handleDecodedRaw, stopCamera]);
 
   const cycleRearCamera = () => {
     if (rearCameraIds.length < 2) return;
@@ -856,9 +965,20 @@ export default function TvQrSyncModal({
 
           {status === "idle" && !manualOpen && !codeTarget && (
             cameraState === "error" ? (
-              <div className="w-full max-w-[300px] rounded-2xl bg-white/5 border border-white/10 p-5 text-center space-y-2">
+              <div className="w-full max-w-[300px] rounded-2xl bg-white/5 border border-white/10 p-5 text-center space-y-3">
                 <IScan size={28} className="mx-auto text-primary/80" />
                 <p className="text-[13px] text-white/75">{tr("tvSync.cameraUnavailableTapATvBelow")}</p>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    cameraDeniedRef.current = false;
+                    cameraPausedByHiddenRef.current = false;
+                    setCameraRetrySeq((seq) => seq + 1);
+                  }}
+                  className="tv-sync-action"
+                >
+                  {tr("common.retry")}
+                </Button>
               </div>
             ) : (
               <div className="relative w-[248px] h-[248px] max-w-[70vw] max-h-[70vw]">
