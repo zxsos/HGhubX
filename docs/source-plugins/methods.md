@@ -1,6 +1,6 @@
 # 视频源插件方法参考
 
-[插件开发入口](README.md) · [开发流程与自检清单](checklist.md) · [宿主 API 与限额](host.md) · [插件类型声明](../../sdk/source-plugin/v1/index.d.ts)
+[插件开发入口](README.md) · [开发流程与自检清单](checklist.md) · [制源教训库](lessons.md) · [宿主 API 与限额](host.md) · [插件类型声明](../../sdk/source-plugin/v1/index.d.ts)
 
 本页描述 `apiVersion: "1"` 已有的插件方法。它们是 `source.js` 的 JavaScript 导出方法，不是
 客户端的 `api_*` IPC 命令名，也不是插件上游服务的 HTTP 接口。方法的输入以 Rust 委托为准，

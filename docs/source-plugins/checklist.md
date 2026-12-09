@@ -1,6 +1,6 @@
 # 视频源开发流程与验收清单
 
-[插件开发入口](README.md) · [插件方法参考](methods.md) · [包格式与宿主接口](host.md) · [v1 类型声明](../../sdk/source-plugin/v1/index.d.ts)
+[插件开发入口](README.md) · [制源教训库](lessons.md) · [插件方法参考](methods.md) · [包格式与宿主接口](host.md) · [v1 类型声明](../../sdk/source-plugin/v1/index.d.ts)
 
 ```text
   [步骤 1 探站] ────► [步骤 2 编码] ────► [步骤 3 验收打包] ────► 尽快交付单文件 JSON
@@ -18,11 +18,11 @@
 
 > [!CAUTION]
 > **五条防跑偏铁律（收到制源请求时严格遵守）**
-> 1. **首屏即停**：只读本文前 200 行，看到「停止阅读路标」立刻动手；禁通读全文、翻目录或翻 `host.md`/`index.d.ts`。
+> 1. **首屏即停 + 抓取前先扫教训**：只读本文前 200 行，看到「停止阅读路标」立刻动手；写解析前先快速扫一眼 [`lessons.md`](lessons.md)（SDK 克隆后位于 `/tmp/hghubx-sdk/docs/source-plugins/lessons.md`）避免踩同类坑；禁通读全文、翻目录或翻 `host.md`/`index.d.ts`。
 > 2. **探站只跑 1 次脚本**：先跑 `probe-site.mjs` 并以第 `[5]` 节结论为准；除非标 `[MISS]`，禁手工 `curl`/`grep` 超 2 次。无终端直接说明限制，禁编造接口。
 > 3. **第 3 轮前落盘双文件**：直接照抄下方骨架，只替换探站实测的域名、路径、字段与 `media` 块，未打通的能力一律 `false`。
 > 4. **唯一合法写法（禁编造 API）**：请求**只用** `host.fetchAsync({ url, method, headers, timeoutMs })`（返回 `{ ok, status, text }`，**无** `host.http`/`res.bodyText`/`res.json()`）；末尾**只用** `module.exports = { init, home, search, detail, playback }`；禁用 `fetch`/`new URL`/`URLSearchParams`/`atob`/`btoa`/`Buffer`/`TextEncoder`/`console`/`setTimeout`/`DOMParser`/`window`/`document`/`require`/`export default`/`host.storage.remove`；未知 ID 与错误信封必须 `throw`。
-> 5. **以 `verify-source.mjs --pack` 全绿为唯一门槛**：禁把 `--check` 当通过，禁手拼 JSON，禁改 HGhubX 本体；报错只改报错行重跑，最多 2 轮。
+> 5. **以 `verify-source.mjs --pack` 全绿为唯一门槛**：禁把 `--check` 当通过，禁手拼 JSON，禁改 HGhubX 本体；报错只改报错行重跑，最多 2 轮；排查到新的通用抓取/解析坑时，按格式追加到 [`lessons.md`](lessons.md)（若在 HGhubX 仓库内）。
 
 ---
 
@@ -191,6 +191,7 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 
 ## 按需速查目录
 
+- [制源教训库（抓取前必看，发现新坑必须追加）](lessons.md)
 - [参考 A：能力声明与导出方法 1:1 对照表](#参考-a能力声明与导出方法-11-对照表)
 - [参考 B：QuickJS 禁用 API 与替代速查表](#参考-bquickjs-禁用-api-与替代速查表)
 - [参考 C：常见验收报错排障表](#参考-c常见验收报错排障表)
@@ -537,3 +538,4 @@ login: function (input) {
 - [ ] **冷沙箱直开**：不共享内存状态下直调 `detail({ id })` 返回有效 1 起始 `episodes`，未知 ID 明确抛错。
 - [ ] **封面与播放真链**：封面实测返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4 且分片可达。
 - [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读校验与 SHA-256 一致且 ≤ 2 MiB。
+- [ ] **教训沉淀**：本次抓取、解析或排障若遇到 [`lessons.md`](lessons.md) 未覆盖的新通用坑，已按脱敏格式追加记录（或仓库外交付时在总结中列出建议沉淀条目）。

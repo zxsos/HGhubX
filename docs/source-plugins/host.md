@@ -1,6 +1,6 @@
 # 源包与宿主接口 v1
 
-这是 [视频源插件开发指南](README.md) 的包和宿主参考。开发步骤与自检见[开发流程与自检清单](checklist.md)，业务方法见[插件方法参考](methods.md)。实际边界由
+这是 [视频源插件开发指南](README.md) 的包和宿主参考。开发步骤与自检见[开发流程与自检清单](checklist.md)，抓取与解析避坑见[制源教训库](lessons.md)，业务方法见[插件方法参考](methods.md)。实际边界由
 [包校验](../../src-tauri/src/source/manifest.rs)、[签名](../../src-tauri/src/source/verify.rs)及
 [QuickJS 宿主](../../src-tauri/src/source/runtime.rs)决定。
 
