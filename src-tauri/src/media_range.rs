@@ -178,6 +178,637 @@ pub(crate) fn hls_attributes(line: &str) -> Option<(&str, Vec<&str>)> {
     Some((tag, attributes))
 }
 
+/// 保守的 VOD HLS 插播广告过滤阈值（仅在开关开启且含 ENDLIST 的媒体清单生效）。
+const AD_BLOCK_MIN_SECS: f64 = 5.0;
+const AD_BLOCK_MAX_SECS: f64 = 30.0;
+const AD_FOREIGN_MAX_SEGMENTS: usize = 10;
+const AD_CLEAR_IN_AES_MIN_SECS: f64 = 8.0;
+const AD_CONTENT_MIN_SECS: f64 = 120.0;
+const AD_BLOCK_MAX_SHARE: f64 = 0.1;
+const AD_REPEATED_MAX_SHARE: f64 = 0.25;
+const AD_TOTAL_DROP_MAX_SHARE: f64 = 0.4;
+const AD_SCAN_MAX_LINES: usize = 20_000;
+
+/// 由前端设置驱动，默认关闭。仅当开关值实际变化时递增 `PL_CACHE` 代次，
+/// 避免冷启动同步默认值 `false` 时无谓清空播放列表缓存。
+static HLS_AD_FILTER_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn hls_ad_filter_enabled() -> bool {
+    HLS_AD_FILTER_ENABLED.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_hls_ad_filter_enabled(enabled: bool) {
+    if HLS_AD_FILTER_ENABLED.swap(enabled, Ordering::AcqRel) != enabled {
+        clear_playlist_cache();
+    }
+}
+
+fn starts_with_ascii_icase(s: &str, prefix_upper: &[u8]) -> bool {
+    let b = s.as_bytes();
+    b.len() >= prefix_upper.len()
+        && b[..prefix_upper.len()].eq_ignore_ascii_case(prefix_upper)
+}
+
+fn is_segment_scoped_tag(line: &str) -> bool {
+    starts_with_ascii_icase(line, b"#EXT-X-BYTERANGE:")
+        || starts_with_ascii_icase(line, b"#EXT-X-PROGRAM-DATE-TIME:")
+        || starts_with_ascii_icase(line, b"#EXT-X-BITRATE:")
+        || starts_with_ascii_icase(line, b"#EXT-X-GAP")
+        || starts_with_ascii_icase(line, b"#EXT-X-DATERANGE:")
+        || starts_with_ascii_icase(line, b"#EXT-X-PART:")
+        || starts_with_ascii_icase(line, b"#EXT-X-CUE-OUT")
+        || starts_with_ascii_icase(line, b"#EXT-X-CUE-IN")
+        || starts_with_ascii_icase(line, b"#EXT-OATCLS-SCTE35")
+}
+
+struct ParsedKeyTag {
+    method_none: bool,
+    is_seq_iv_method: bool,
+    has_iv: bool,
+    keyformat: String,
+    raw_uri: Option<String>,
+}
+
+fn parse_ext_x_key(line: &str) -> Option<ParsedKeyTag> {
+    let (tag, attributes) = hls_attributes(line)?;
+    if !tag.eq_ignore_ascii_case("#EXT-X-KEY") {
+        return None;
+    }
+    let mut method_none = false;
+    let mut is_seq_iv_method = false;
+    let mut has_iv = false;
+    let mut keyformat = String::from("identity");
+    let mut raw_uri: Option<String> = None;
+    for attribute in attributes {
+        if let Some((key, value)) = attribute.split_once('=') {
+            let k = key.trim();
+            let v = value.trim();
+            if k.eq_ignore_ascii_case("METHOD") {
+                let m = v.trim_matches('"');
+                method_none = m.eq_ignore_ascii_case("NONE");
+                is_seq_iv_method =
+                    m.eq_ignore_ascii_case("AES-128") || m.eq_ignore_ascii_case("SAMPLE-AES");
+            } else if k.eq_ignore_ascii_case("IV") {
+                has_iv = !v.is_empty();
+            } else if k.eq_ignore_ascii_case("KEYFORMAT") {
+                let kf = v.trim_matches('"').trim();
+                if !kf.is_empty() {
+                    keyformat = kf.to_ascii_lowercase();
+                }
+            } else if k.eq_ignore_ascii_case("URI") {
+                if let Some(u) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                    raw_uri = Some(u.trim().to_string());
+                }
+            }
+        }
+    }
+    Some(ParsedKeyTag {
+        method_none,
+        is_seq_iv_method,
+        has_iv,
+        keyformat,
+        raw_uri,
+    })
+}
+
+fn key_needs_media_seq_iv(
+    line: &str,
+    parsed_base: Option<&url::Url>,
+    scoped_keys: &[crate::media_referer::ScopedInlineKey],
+) -> bool {
+    let Some(info) = parse_ext_x_key(line) else {
+        return false;
+    };
+    if info.method_none
+        || !info.is_seq_iv_method
+        || info.has_iv
+        || info.keyformat != "identity"
+    {
+        return false;
+    }
+    if !scoped_keys.is_empty() {
+        if let Some(raw_uri) = info.raw_uri.as_deref() {
+            let abs = absolutize_parsed(parsed_base, raw_uri);
+            let matched = scoped_keys
+                .iter()
+                .find(|sk| {
+                    sk.match_uri.as_deref() == Some(raw_uri)
+                        || sk.match_uri.as_deref() == Some(abs.as_str())
+                })
+                .or_else(|| {
+                    scoped_keys.iter().find(|sk| {
+                        raw_uri == crate::media_referer::INLINE_KEY_PLACEHOLDER
+                            || sk.match_uri.is_none()
+                    })
+                });
+            if matched.and_then(|sk| sk.iv.as_deref()).is_some() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[derive(Default)]
+struct ParsedSegment<'a> {
+    orig_seq: u64,
+    tags: Vec<&'a str>,
+    extinf: &'a str,
+    duration: f64,
+    uri: &'a str,
+    abs_url: Option<url::Url>,
+    discontinuity: bool,
+    keys: Vec<(String, &'a str)>,
+    map: Option<&'a str>,
+}
+
+impl<'a> ParsedSegment<'a> {
+    fn is_encrypted(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    fn host(&self) -> String {
+        self.abs_url
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .map(|h| h.to_ascii_lowercase())
+            .unwrap_or_default()
+    }
+
+    fn dir(&self) -> &str {
+        self.abs_url
+            .as_ref()
+            .map(|u| {
+                let p = u.path();
+                match p.rfind('/') {
+                    Some(pos) => &p[..=pos],
+                    None => "",
+                }
+            })
+            .unwrap_or("")
+    }
+
+    fn canonical_uri(&self) -> &str {
+        self.abs_url.as_ref().map(|u| u.as_str()).unwrap_or(self.uri)
+    }
+}
+
+fn dominant_by_duration<K: Eq + std::hash::Hash>(
+    segs: &[ParsedSegment<'_>],
+    indices: &[usize],
+    mut key_fn: impl FnMut(&ParsedSegment<'_>) -> K,
+) -> Option<(K, f64)> {
+    let mut weights: HashMap<K, f64> = HashMap::new();
+    for &idx in indices {
+        let s = &segs[idx];
+        *weights.entry(key_fn(s)).or_insert(0.0) += s.duration.max(0.001);
+    }
+    weights
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Parse-Detect-Emit VOD HLS 插播广告过滤器。
+/// - 仅在 `hls_ad_filter_enabled()` 开启时调用（关闭时外部完全跳过，零分配）。
+/// - 仅对含 `#EXT-X-ENDLIST` 的非 master 媒体清单生效，保留所有非广告分片及其
+///   `KEY`/`MAP`/`BYTERANGE`/时间线元数据。
+/// - 融合多信号判别（异源 Host/目录短块、加密正片中的明文短块、同集重复 URI、
+///   `/adjump/` 路径特征、长片中的孤立 `DISCONTINUITY` 广告短块）与 40% 总量熔断。
+/// - 严格维护 RFC 8216 §5.2 隐式 IV：仅剔除前贴片时递增 `#EXT-X-MEDIA-SEQUENCE`，
+///   剔除中插片时为后续位移的隐式 IV 加密分片补齐 `,IV=0x{:032x}`。
+fn filter_hls_ad_segments(
+    text: &str,
+    parsed_base: Option<&url::Url>,
+    scoped_keys: &[crate::media_referer::ScopedInlineKey],
+) -> Option<String> {
+    use crate::media_prefetch::contains_ascii_icase;
+    use std::borrow::Cow;
+    use std::fmt::Write as _;
+
+    if !contains_ascii_icase(text, b"#EXTINF:")
+        || !contains_ascii_icase(text, b"#EXT-X-ENDLIST")
+        || contains_ascii_icase(text, b"#EXT-X-STREAM-INF:")
+    {
+        return None;
+    }
+
+    let mut header: Vec<&str> = Vec::new();
+    let mut trailer: Vec<&str> = Vec::new();
+    let mut segs: Vec<ParsedSegment<'_>> = Vec::new();
+    let mut active_keys: Vec<(String, &str)> = Vec::new();
+    let mut active_map: Option<&str> = None;
+    let mut cur = ParsedSegment::default();
+    let mut pending_disc = false;
+    let mut seen_segment_part = false;
+    let mut seen_endlist = false;
+    let mut media_sequence: u64 = 0;
+    let mut media_seq_header_idx: Option<usize> = None;
+    let mut disc_sequence: u64 = 0;
+    let mut disc_seq_header_idx: Option<usize> = None;
+    let mut line_count: usize = 0;
+
+    for raw in text.lines() {
+        line_count += 1;
+        if line_count > AD_SCAN_MAX_LINES {
+            return None;
+        }
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if seen_endlist {
+            trailer.push(line);
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-ENDLIST") && line.len() == "#EXT-X-ENDLIST".len() {
+            seen_endlist = true;
+            trailer.push(line);
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-STREAM-INF:") {
+            return None;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-KEY:") {
+            if let Some(info) = parse_ext_x_key(line) {
+                if info.method_none {
+                    if info.keyformat == "identity" {
+                        active_keys.clear();
+                    } else {
+                        active_keys.retain(|(kf, _)| kf != &info.keyformat);
+                    }
+                } else if let Some(slot) = active_keys.iter_mut().find(|(kf, _)| kf == &info.keyformat) {
+                    slot.1 = line;
+                } else {
+                    active_keys.push((info.keyformat, line));
+                }
+            }
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-MAP:") {
+            active_map = Some(line);
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-DISCONTINUITY-SEQUENCE:") {
+            if let Some(n) = line.split_once(':').and_then(|(_, v)| v.trim().parse::<u64>().ok()) {
+                disc_sequence = n;
+            }
+            if !seen_segment_part && segs.is_empty() {
+                disc_seq_header_idx = Some(header.len());
+                header.push(line);
+            }
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-DISCONTINUITY")
+            && line.len() == "#EXT-X-DISCONTINUITY".len()
+        {
+            pending_disc = true;
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXT-X-MEDIA-SEQUENCE:") {
+            if let Some(n) = line.split_once(':').and_then(|(_, v)| v.trim().parse::<u64>().ok()) {
+                media_sequence = n;
+            }
+            if !seen_segment_part && segs.is_empty() {
+                media_seq_header_idx = Some(header.len());
+                header.push(line);
+            }
+            continue;
+        }
+        if starts_with_ascii_icase(line, b"#EXTINF:") {
+            seen_segment_part = true;
+            cur.extinf = line;
+            let dur = line[8..]
+                .split(',')
+                .next()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 86_400.0)
+                .unwrap_or(0.0);
+            cur.duration = dur;
+            continue;
+        }
+        if line.starts_with('#') {
+            if !seen_segment_part && segs.is_empty() && !is_segment_scoped_tag(line) {
+                header.push(line);
+            } else {
+                seen_segment_part = true;
+                cur.tags.push(line);
+            }
+            continue;
+        }
+        // 分片 URI 行
+        seen_segment_part = true;
+        cur.orig_seq = media_sequence.saturating_add(segs.len() as u64);
+        cur.uri = line;
+        cur.abs_url = if let Some(b) = parsed_base {
+            b.join(line).ok().or_else(|| url::Url::parse(line).ok())
+        } else {
+            url::Url::parse(line).ok()
+        };
+        cur.discontinuity = pending_disc;
+        cur.keys = active_keys.clone();
+        cur.map = active_map;
+        segs.push(std::mem::take(&mut cur));
+        pending_disc = false;
+    }
+
+    if !seen_endlist || segs.len() < 3 {
+        return None;
+    }
+    let total_dur: f64 = segs.iter().map(|s| s.duration).sum();
+    if !total_dur.is_finite() || total_dur <= 0.0 {
+        return None;
+    }
+
+    let all_idx: Vec<usize> = (0..segs.len()).collect();
+    let main_host = dominant_by_duration(&segs, &all_idx, |s| s.host())
+        .map(|(h, _)| h)
+        .unwrap_or_default();
+    let main_dir_info = dominant_by_duration(&segs, &all_idx, |s| s.dir().to_string());
+    let dir_reliable = main_dir_info
+        .as_ref()
+        .is_some_and(|(_, dur)| *dur >= total_dur * 0.5);
+    let main_dir = main_dir_info.map(|(d, _)| d).unwrap_or_default();
+    let main_encrypted = dominant_by_duration(&segs, &all_idx, |s| s.is_encrypted())
+        .map(|(enc, _)| enc)
+        .unwrap_or(false);
+
+    let mut drop = vec![false; segs.len()];
+
+    // 信号 1：已知插播路径特征（如 `/video/adjump/`）。
+    for (i, seg) in segs.iter().enumerate() {
+        if contains_ascii_icase(seg.uri, b"adjump") {
+            drop[i] = true;
+        }
+    }
+
+    // 信号 2：同集内重复出现的分片 URI（同一广告贴片反复拼接在片头/中段）。
+    let mut uri_positions: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, seg) in segs.iter().enumerate() {
+        uri_positions.entry(seg.canonical_uri()).or_default().push(i);
+    }
+    let mut repeated_indices: Vec<usize> = Vec::new();
+    for positions in uri_positions.values() {
+        if positions.len() > 1 {
+            repeated_indices.extend_from_slice(positions);
+        }
+    }
+    if !repeated_indices.is_empty() {
+        let repeated_dur: f64 = repeated_indices.iter().map(|&i| segs[i].duration).sum();
+        if repeated_dur < total_dur * AD_REPEATED_MAX_SHARE {
+            for i in repeated_indices {
+                drop[i] = true;
+            }
+        }
+    }
+
+    // 按 `#EXT-X-DISCONTINUITY` 切分连续块，做跨块多信号识别。
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    let mut cur_block: Vec<usize> = Vec::new();
+    for i in 0..segs.len() {
+        if segs[i].discontinuity && !cur_block.is_empty() {
+            blocks.push(std::mem::take(&mut cur_block));
+        }
+        cur_block.push(i);
+    }
+    if !cur_block.is_empty() {
+        blocks.push(cur_block);
+    }
+
+    if blocks.len() >= 2 {
+        let longest_block_secs = blocks
+            .iter()
+            .map(|blk| blk.iter().map(|&i| segs[i].duration).sum::<f64>())
+            .fold(0.0f64, f64::max);
+
+        for blk in &blocks {
+            let dur: f64 = blk.iter().map(|&i| segs[i].duration).sum();
+            if !dur.is_finite() || dur <= 0.0 || dur > AD_BLOCK_MAX_SECS {
+                continue;
+            }
+            // 信号 3：异源 Host 或异目录的 5–30s 短块（≤10 片）。
+            let b_host = dominant_by_duration(&segs, blk, |s| s.host())
+                .map(|(h, _)| h)
+                .unwrap_or_default();
+            let b_dir = dominant_by_duration(&segs, blk, |s| s.dir().to_string())
+                .map(|(d, _)| d)
+                .unwrap_or_default();
+            let foreign = (!main_host.is_empty() && b_host != main_host)
+                || (dir_reliable && !main_dir.is_empty() && b_dir != main_dir);
+            if foreign && dur >= AD_BLOCK_MIN_SECS && blk.len() <= AD_FOREIGN_MAX_SEGMENTS {
+                for &i in blk {
+                    drop[i] = true;
+                }
+                continue;
+            }
+            // 信号 4：AES 加密正片中的 8–30s 明文短块。
+            if main_encrypted
+                && dur >= AD_CLEAR_IN_AES_MIN_SECS
+                && blk.iter().all(|&i| !segs[i].is_encrypted())
+            {
+                for &i in blk {
+                    drop[i] = true;
+                }
+                continue;
+            }
+            // 信号 5：长视频（最长块 ≥120s）中的孤立 5–30s 短块（≤最长块 10%），
+            // 覆盖同域同目录、无加密差异且文件名不重复的赌博广告插播块，同时跳过如意类均匀短块切片。
+            if longest_block_secs >= AD_CONTENT_MIN_SECS
+                && dur >= AD_BLOCK_MIN_SECS
+                && dur <= longest_block_secs * AD_BLOCK_MAX_SHARE
+            {
+                for &i in blk {
+                    drop[i] = true;
+                }
+            }
+        }
+    }
+
+    let removed_count = drop.iter().filter(|&&d| d).count();
+    let removed_secs: f64 = segs
+        .iter()
+        .zip(drop.iter())
+        .filter(|(_, &d)| d)
+        .map(|(s, _)| s.duration)
+        .sum();
+    if removed_count == 0
+        || removed_count >= segs.len()
+        || !removed_secs.is_finite()
+        || removed_secs > total_dur * AD_TOTAL_DROP_MAX_SHARE
+    {
+        return None;
+    }
+
+    let first_kept = drop.iter().position(|&d| !d)?;
+    let is_prefix_only = drop[first_kept..].iter().all(|&d| !d);
+
+    // 若被删分片之后出现依赖前片偏移的无 `@` 相对 `#EXT-X-BYTERANGE`，保守放弃过滤。
+    let mut saw_dropped = false;
+    for (i, seg) in segs.iter().enumerate() {
+        if drop[i] {
+            saw_dropped = true;
+            continue;
+        }
+        if saw_dropped
+            && seg.tags.iter().any(|t| {
+                starts_with_ascii_icase(t, b"#EXT-X-BYTERANGE:") && !t.contains('@')
+            })
+        {
+            return None;
+        }
+    }
+
+    // 检查 `PlayInfo.decrypt` 注入的通配隐式 IV 密钥（原始清单保留分片无 KEY 标签时会在后续注入）。
+    let any_kept_has_key = segs
+        .iter()
+        .zip(drop.iter())
+        .any(|(s, &d)| !d && !s.keys.is_empty());
+    let injects_implicit_scoped_key = !any_kept_has_key
+        && scoped_keys
+            .iter()
+            .find(|sk| sk.match_uri.is_none())
+            .is_some_and(|sk| sk.iv.is_none());
+    if injects_implicit_scoped_key && !is_prefix_only {
+        return None;
+    }
+
+    let any_kept_implicit_iv = injects_implicit_scoped_key
+        || segs.iter().zip(drop.iter()).any(|(s, &d)| {
+            !d && s
+                .keys
+                .iter()
+                .any(|(_, k)| key_needs_media_seq_iv(k, parsed_base, scoped_keys))
+        });
+    let use_media_seq_bump = is_prefix_only && first_kept > 0 && any_kept_implicit_iv;
+    let next_media_seq = if use_media_seq_bump {
+        media_sequence.saturating_add(first_kept as u64)
+    } else {
+        media_sequence
+    };
+    let dropped_leading_discs: u64 = segs[..=first_kept]
+        .iter()
+        .filter(|s| s.discontinuity)
+        .count() as u64;
+
+    // Emit：按保留分片顺序重建完整合法清单。
+    let mut out = String::with_capacity(text.len() + 256);
+    for (idx, line) in header.iter().enumerate() {
+        if use_media_seq_bump && media_seq_header_idx == Some(idx) {
+            let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{next_media_seq}");
+        } else if dropped_leading_discs > 0 && disc_seq_header_idx == Some(idx) {
+            let _ = writeln!(
+                out,
+                "#EXT-X-DISCONTINUITY-SEQUENCE:{}",
+                disc_sequence.saturating_add(dropped_leading_discs)
+            );
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if use_media_seq_bump && media_seq_header_idx.is_none() {
+        let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{next_media_seq}");
+    }
+
+    let mut last_keys: Vec<(String, String)> = Vec::new();
+    let mut last_map: Option<&str> = None;
+    let mut emitted_count: u64 = 0;
+    let mut pending_seam_disc = false;
+
+    for (i, seg) in segs.iter().enumerate() {
+        if drop[i] {
+            if emitted_count > 0 {
+                pending_seam_disc = true;
+            }
+            continue;
+        }
+        if emitted_count > 0 && (pending_seam_disc || seg.discontinuity) {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+        pending_seam_disc = false;
+
+        let new_seq = next_media_seq.saturating_add(emitted_count);
+        let desired_keys: Vec<(String, Cow<'_, str>)> = seg
+            .keys
+            .iter()
+            .map(|(kf, kline)| {
+                if !use_media_seq_bump
+                    && new_seq != seg.orig_seq
+                    && key_needs_media_seq_iv(kline, parsed_base, scoped_keys)
+                {
+                    (
+                        kf.clone(),
+                        Cow::Owned(format!("{kline},IV=0x{:032x}", seg.orig_seq)),
+                    )
+                } else {
+                    (kf.clone(), Cow::Borrowed(*kline))
+                }
+            })
+            .collect();
+
+        let keys_same = desired_keys.len() == last_keys.len()
+            && desired_keys
+                .iter()
+                .zip(last_keys.iter())
+                .all(|((kf_a, v_a), (kf_b, v_b))| kf_a == kf_b && v_a.as_ref() == v_b.as_str());
+        if !keys_same {
+            if desired_keys.is_empty() {
+                if !last_keys.is_empty() {
+                    out.push_str("#EXT-X-KEY:METHOD=NONE\n");
+                }
+            } else {
+                let any_format_removed = last_keys
+                    .iter()
+                    .any(|(kf, _)| !desired_keys.iter().any(|(dkf, _)| dkf == kf));
+                if any_format_removed {
+                    out.push_str("#EXT-X-KEY:METHOD=NONE\n");
+                }
+                for (kf, line) in &desired_keys {
+                    let unchanged = !any_format_removed
+                        && last_keys
+                            .iter()
+                            .any(|(lkf, lv)| lkf == kf && lv.as_str() == line.as_ref());
+                    if !unchanged {
+                        out.push_str(line.as_ref());
+                        out.push('\n');
+                    }
+                }
+            }
+            last_keys = desired_keys
+                .into_iter()
+                .map(|(kf, v)| (kf, v.into_owned()))
+                .collect();
+        }
+
+        if let Some(m) = seg.map {
+            if last_map != Some(m) {
+                out.push_str(m);
+                out.push('\n');
+                last_map = Some(m);
+            }
+        }
+
+        for tag in &seg.tags {
+            out.push_str(tag);
+            out.push('\n');
+        }
+        if !seg.extinf.is_empty() {
+            out.push_str(seg.extinf);
+            out.push('\n');
+        } else {
+            let _ = writeln!(out, "#EXTINF:{},", seg.duration);
+        }
+        out.push_str(seg.uri);
+        out.push('\n');
+        emitted_count += 1;
+    }
+
+    for line in trailer {
+        out.push_str(line);
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// Rewrite an HLS playlist to local `/seg?u=` URLs in a single pass; when
 /// `index_prefetch` is true, simultaneously propagates stream headers and
 /// indexes prefetch/byterange metadata without re-scanning or re-parsing URLs.
@@ -272,14 +903,22 @@ fn rewrite_playlist_core_inner(
     let mut got_map = false;
     let mut next_is_byterange = false;
     let trimmed_text = text.trim_start_matches('\u{feff}');
+    // 默认关闭时仅做一次原子读、零分配跳过，对正常播放零影响。
+    let filtered_storage = if hls_ad_filter_enabled() {
+        filter_hls_ad_segments(trimmed_text, parsed_base.as_ref(), &scoped_keys)
+    } else {
+        None
+    };
+    let effective_text = filtered_storage.as_deref().unwrap_or(trimmed_text);
+    // scoped_key 注入判定基于过滤后的有效文本，避免被删广告块的 KEY 误拦注入。
     let has_any_key_tag = !scoped_keys.is_empty()
-        && trimmed_text
+        && effective_text
             .lines()
-            .any(|l| l.trim_start().starts_with("#EXT-X-KEY:"));
+            .any(|line| line.trim_start().starts_with("#EXT-X-KEY:"));
     let mut injected_key = false;
 
-    let mut out = String::with_capacity(text.len().saturating_mul(3).max(512));
-    for raw in trimmed_text.lines() {
+    let mut out = String::with_capacity(effective_text.len().saturating_mul(3).max(512));
+    for raw in effective_text.lines() {
         let line = raw.trim_end();
         if line.is_empty() {
             out.push('\n');
@@ -3624,5 +4263,221 @@ pub(crate) async fn pump_stream_segment(
     } else {
         let _ = stream.shutdown().await;
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod hls_ad_filter_tests {
+    use super::*;
+    use crate::media::LOCAL_ORIGIN;
+
+    static AD_FILTER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_ad_filter(enabled: bool, run: impl FnOnce()) {
+        let _guard = AD_FILTER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_hls_ad_filter_enabled(enabled);
+        run();
+        set_hls_ad_filter_enabled(false);
+    }
+
+    #[test]
+    fn disabled_filter_is_strict_noop_and_keeps_ad_blocks_untouched() {
+        with_ad_filter(false, || {
+            let base = "https://cdn.example/vod/abc/abc.m3u8";
+            let mut text = String::from(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+            );
+            for i in 0..5 {
+                text.push_str(&format!("#EXTINF:5,\nad-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-DISCONTINUITY\n");
+            for i in 0..3 {
+                text.push_str(&format!("#EXTINF:100,\nmain-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-ENDLIST\n");
+
+            let gen_before = PL_CACHE_GENERATION.load(Ordering::Acquire);
+            set_hls_ad_filter_enabled(false);
+            assert_eq!(
+                PL_CACHE_GENERATION.load(Ordering::Acquire),
+                gen_before,
+                "no-op set_hls_ad_filter_enabled(false) must not bump PL_CACHE generation"
+            );
+
+            let out = rewrite_playlist(base, &text, LOCAL_ORIGIN);
+            assert_eq!(out.matches("#EXTINF:").count(), 8);
+            assert!(out.contains("ad%2D0%2Ets"));
+        });
+    }
+
+    #[test]
+    fn drops_preroll_and_midroll_ads_cleans_headers_byterange_and_leading_discontinuities() {
+        with_ad_filter(true, || {
+            let base = "https://cdn.example/vod/abc/abc.m3u8?auth_key=9999999999-0-0-deadbeef";
+            // 连续两块前贴广告（首片带 BYTERANGE/PROGRAM-DATE-TIME + 死广告 KEY）+ 正文 A + 中插广告 + 正文 B
+            let mut text = String::from(
+                "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-KEY:METHOD=AES-128,URI=\"dead-ad.key\",IV=0x00000000000000000000000000000001\n#EXT-X-PROGRAM-DATE-TIME:2026-12-08T00:00:00Z\n#EXT-X-BYTERANGE:102400@0\n",
+            );
+            for i in 0..3 {
+                text.push_str(&format!("#EXTINF:5,\nad-lead1-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-DISCONTINUITY\n");
+            for i in 0..3 {
+                text.push_str(&format!("#EXTINF:5,\nad-lead2-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE\n");
+            for i in 0..3 {
+                text.push_str(&format!("#EXTINF:100,\nmain-a-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-DISCONTINUITY\n");
+            for i in 0..5 {
+                text.push_str(&format!("#EXTINF:5,\nad-mid-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-DISCONTINUITY\n");
+            for i in 0..4 {
+                text.push_str(&format!("#EXTINF:100,\nmain-b-{i}.ts\n"));
+            }
+            text.push_str("#EXT-X-ENDLIST\n");
+
+            let out = rewrite_playlist(base, &text, LOCAL_ORIGIN);
+            assert_eq!(out.matches("#EXTINF:").count(), 7, "unexpected segs: {out}");
+            assert!(!out.contains("ad%2D"), "ad kept: {out}");
+            assert!(!out.contains("dead%2Dad%2Ekey"), "dead header key leaked: {out}");
+            assert!(!out.contains("#EXT-X-BYTERANGE:"), "ad byterange leaked: {out}");
+            assert!(
+                !out.contains("#EXT-X-PROGRAM-DATE-TIME:"),
+                "ad program-date-time leaked: {out}"
+            );
+            assert!(out.contains("main%2Da%2D0%2Ets"));
+            assert!(out.contains("main%2Db%2D3%2Ets"));
+            assert!(out.contains("#EXT-X-ENDLIST"));
+            // 仅保留正文 A 与正文 B 之间的 1 条分隔符，无任何前导 DISCONTINUITY
+            assert_eq!(out.matches("#EXT-X-DISCONTINUITY").count(), 1, "bad seams: {out}");
+            let first_inf = out.find("#EXTINF:").unwrap();
+            assert!(
+                !out[..first_inf].contains("#EXT-X-DISCONTINUITY"),
+                "leading discontinuity remained: {out}"
+            );
+        });
+    }
+
+    #[test]
+    fn multi_signal_catches_foreign_host_adjump_repeated_uri_and_preserves_implicit_iv_aes() {
+        with_ad_filter(true, || {
+            let base = "https://main.example/2026/ep1/index.m3u8";
+
+            // 1) 异源 Host + /adjump/ + 同集重复 URI
+            let mut mixed = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:10\n");
+            for i in 0..10 {
+                mixed.push_str(&format!("#EXTINF:5,\nseg-{i}.ts\n"));
+            }
+            mixed.push_str("#EXT-X-DISCONTINUITY\n");
+            for i in 0..3 {
+                mixed.push_str(&format!(
+                    "#EXTINF:5,\nhttps://ads.other.example/promo/p-{i}.ts\n"
+                ));
+            }
+            mixed.push_str("#EXT-X-DISCONTINUITY\n#EXTINF:4,\nhttps://main.example/video/adjump/a.ts\n");
+            mixed.push_str("#EXTINF:3,\nrepeat-promo.ts\n");
+            for i in 10..20 {
+                mixed.push_str(&format!("#EXTINF:5,\nseg-{i}.ts\n"));
+            }
+            mixed.push_str("#EXTINF:3,\nrepeat-promo.ts\n#EXT-X-ENDLIST\n");
+            let out_mixed = rewrite_playlist(base, &mixed, LOCAL_ORIGIN);
+            assert_eq!(out_mixed.matches("#EXTINF:").count(), 20, "{out_mixed}");
+            assert!(!out_mixed.contains("ads%2Eother"));
+            assert!(!out_mixed.contains("adjump"));
+            assert!(!out_mixed.contains("repeat%2Dpromo"));
+
+            // 2) 仅前贴广告 + 隐式 IV AES-128：递增 MEDIA-SEQUENCE 保 IV
+            let mut lead_aes = String::from(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:10\n",
+            );
+            for i in 0..4 {
+                lead_aes.push_str(&format!(
+                    "#EXTINF:5,\nhttps://ads.other.example/pre/p-{i}.ts\n"
+                ));
+            }
+            lead_aes.push_str("#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n");
+            for i in 0..10 {
+                lead_aes.push_str(&format!("#EXTINF:10,\nenc-{i}.ts\n"));
+            }
+            lead_aes.push_str("#EXT-X-ENDLIST\n");
+            let out_lead = rewrite_playlist(base, &lead_aes, LOCAL_ORIGIN);
+            assert_eq!(out_lead.matches("#EXTINF:").count(), 10, "{out_lead}");
+            assert!(
+                out_lead.contains("#EXT-X-MEDIA-SEQUENCE:14\n"),
+                "MEDIA-SEQUENCE not bumped for prefix drop: {out_lead}"
+            );
+            assert!(!out_lead.contains("ads%2Eother"));
+
+            // 3) AES 正片内中插明文短块（无 IV=）：剔除明文广告并为位移正片补齐显式 IV=0x...
+            let mut mid_aes = String::from(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n",
+            );
+            for i in 0..10 {
+                mid_aes.push_str(&format!("#EXTINF:5,\nenc-a-{i}.ts\n"));
+            }
+            mid_aes.push_str("#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE\n");
+            for i in 0..3 {
+                mid_aes.push_str(&format!("#EXTINF:5,\nclear-ad-{i}.ts\n"));
+            }
+            mid_aes.push_str("#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n");
+            for i in 0..10 {
+                mid_aes.push_str(&format!("#EXTINF:5,\nenc-b-{i}.ts\n"));
+            }
+            mid_aes.push_str("#EXT-X-ENDLIST\n");
+            let out_mid = rewrite_playlist(base, &mid_aes, LOCAL_ORIGIN);
+            assert_eq!(out_mid.matches("#EXTINF:").count(), 20, "{out_mid}");
+            assert!(!out_mid.contains("clear%2Dad"));
+            assert!(!out_mid.contains("METHOD=NONE"), "clear ad key leaked: {out_mid}");
+            // enc-b-0 原序号为 10 + 3 = 13 (0x0d)，enc-b-9 原序号为 22 (0x16)
+            assert!(
+                out_mid.contains(",IV=0x0000000000000000000000000000000d\n"),
+                "shifted segment missing exact RFC 8216 IV: {out_mid}"
+            );
+            assert!(
+                out_mid.contains(",IV=0x00000000000000000000000000000016\n"),
+                "last shifted segment missing exact RFC 8216 IV: {out_mid}"
+            );
+        });
+    }
+
+    #[test]
+    fn guards_keep_uniform_discontinuity_short_vod_live_master_and_over40pct_untouched() {
+        with_ad_filter(true, || {
+            let base = "https://cdn.example/vod/abc/index.m3u8";
+
+            // 如意风格：同源每 5 片切一次 DISCONTINUITY（无广告）
+            let mut ruyi = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:6\n");
+            for blk in 0..8 {
+                if blk > 0 {
+                    ruyi.push_str("#EXT-X-DISCONTINUITY\n");
+                }
+                for j in 0..5 {
+                    ruyi.push_str(&format!("#EXTINF:5,\nseg-{}-{j}.ts\n", blk));
+                }
+            }
+            ruyi.push_str("#EXT-X-ENDLIST\n");
+            assert_eq!(rewrite_playlist(base, &ruyi, LOCAL_ORIGIN).matches("#EXTINF:").count(), 40);
+
+            // 短片 VOD
+            let short_vod = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:25,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:30,\nb.ts\n#EXT-X-ENDLIST\n";
+            assert_eq!(rewrite_playlist(base, short_vod, LOCAL_ORIGIN).matches("#EXTINF:").count(), 2);
+
+            // 直播流（无 ENDLIST）
+            let live = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:5,\nhttps://ads.other.example/a.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:600,\nlive-b.ts\n";
+            assert_eq!(rewrite_playlist(base, live, LOCAL_ORIGIN).matches("#EXTINF:").count(), 2);
+
+            // Master 清单
+            let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nv0.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1400000\nv1.m3u8\n";
+            assert_eq!(rewrite_playlist(base, master, LOCAL_ORIGIN).matches("#EXT-X-STREAM-INF:").count(), 2);
+
+            // 超过 40% 总时长熔断
+            let over_cap = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:5,\nhttps://ads.other.example/a0.ts\n#EXTINF:5,\nhttps://ads.other.example/a1.ts\n#EXTINF:5,\nhttps://ads.other.example/a2.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:5,\nm0.ts\n#EXTINF:5,\nm1.ts\n#EXTINF:5,\nm2.ts\n#EXT-X-ENDLIST\n";
+            assert_eq!(rewrite_playlist(base, over_cap, LOCAL_ORIGIN).matches("#EXTINF:").count(), 6);
+        });
     }
 }

@@ -640,7 +640,7 @@ export default function TvLanInterconnect({
       await lan.syncSelected({
         libraries: true,
         contentPrefs: true,
-        sourceOrg: false,
+        sourceOrg: true,
         playbackPrefs: true,
       });
       const msg = tr("lan.syncComplete");

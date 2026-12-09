@@ -285,6 +285,8 @@ export const api = {
       pending_migration_identity?: { origin: string; user_id: number } | null;
     }>("app_boot"),
   securitySet: (strict: boolean) => call<boolean>("security_set", { strict }),
+  /** 同步 VOD HLS 插播广告过滤开关到媒体层；Rust 侧会同时递增 PL_CACHE 代次。 */
+  hlsAdFilterSet: (enabled: boolean) => call<boolean>("hls_ad_filter_set", { enabled }),
   login: (
     username: string,
     password: string,

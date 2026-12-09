@@ -138,6 +138,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     dynamicColorSpec, setDynamicColorSpec,
     muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
+    hlsAdFilter, setHlsAdFilter,
     hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay, autoPip, setAutoPip,
     strictSecurity, strictSecurityReady, securityPending, setStrictSecurity,
   } = usePreferences();
@@ -846,6 +847,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("settings.balanceVolume")} />
             </div>}
             <SkipIntroOutroSetting />
+            <div className="ios-settings-row">
+              <span className="ios-setting-icon" aria-hidden="true"><IFilter size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.filterHlsAds")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.filterHlsAdsDesc")}</div>
+              </div>
+              <Toggle desktop on={hlsAdFilter} onChange={setHlsAdFilter} label={tr("settings.filterHlsAds")} />
+            </div>
             {isMobile && (
               <div className="ios-settings-row">
                 <span className="ios-setting-icon"><IMoon size={16} /></span>

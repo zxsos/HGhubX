@@ -1052,6 +1052,10 @@ html[data-cover-aspect="square"] .tv-grid:not([data-tv-region="topics"]) { grid-
   border-color: rgba(96, 205, 255, .48);
   background: linear-gradient(145deg, rgba(96, 205, 255, .1), var(--tv-surface-solid) 65%);
 }
+.tv-source-card.is-pinned:not(.is-active),
+.tv-source-switch-item.is-pinned:not(.is-active):not(:focus) {
+  border-color: rgba(255, 210, 122, .34);
+}
 .tv-source-head {
   width: 100%;
   min-width: 0;
@@ -1403,6 +1407,11 @@ html[data-app-edition="tv"] .hg-agreement [tabindex="0"]:focus-visible {
   font-size: .74rem;
   line-height: 1.35;
   vertical-align: middle;
+}
+.tv-badge-pin {
+  background: rgba(255, 210, 122, .16);
+  border-color: rgba(255, 210, 122, .46);
+  color: var(--tv-warning);
 }
 .tv-update-card {
   margin: .4rem 0 .6rem;

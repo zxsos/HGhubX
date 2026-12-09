@@ -1,5 +1,6 @@
 import { api, type TvSyncEnvelope } from "../shared/api/api";
 import { tr } from "../shared/i18n";
+import { applyIncomingSourceOrganization } from "../shared/lan/merge";
 import type { LanSyncPayload } from "../shared/lan/types";
 import { mergeContentPreferences } from "../shared/model/contentPreferences";
 import { setAutoLine } from "../shared/network/autoLine";
@@ -100,6 +101,11 @@ export async function applyTvLanSyncPayload(
   if (payload.contentPrefs) {
     mergeContentPreferences(payload.contentPrefs);
     prefsApplied = true;
+  }
+  if (payload.sourceOrg && Object.keys(payload.sourceOrg).length > 0) {
+    if (applyIncomingSourceOrganization(payload.sourceOrg, options?.installedSourceIds)) {
+      prefsApplied = true;
+    }
   }
 
   const pb = payload.playbackPrefs;

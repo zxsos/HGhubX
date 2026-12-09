@@ -362,6 +362,11 @@ export default memo(function SettingsPage({
       setPlaybackPreferences(patch);
     } catch (e) {
       showError(formatSettingsError(e));
+      return;
+    }
+    // Rust 侧不持久化广告过滤开关：切换时同步媒体层，切换前的清单缓存由后端递增代次。
+    if (typeof patch.hlsAdFilter === "boolean") {
+      void api.hlsAdFilterSet(patch.hlsAdFilter).catch(() => { /* 浏览器预览无宿主时忽略 */ });
     }
   };
 
@@ -618,6 +623,22 @@ export default memo(function SettingsPage({
                     {tr("tv.plus5s")}
                   </button>
                 </div>
+              </div>
+
+              <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="hls-ad-filter-toggle">
+                <div className="tv-pref-toggle-copy">
+                  <h3 id="tv-hls-ad-filter-label">{tr("settings.filterHlsAds")}</h3>
+                  <p className="tv-pref-effect">{tr("settings.filterHlsAdsDesc")}</p>
+                </div>
+                <button
+                  role="switch"
+                  aria-labelledby="tv-hls-ad-filter-label"
+                  aria-checked={playback.hlsAdFilter}
+                  data-tv-focus="hls-ad-filter"
+                  onClick={() => updatePlayback({ hlsAdFilter: !playback.hlsAdFilter })}
+                >
+                  {playback.hlsAdFilter ? tr("common.enabled") : tr("common.disabled")}
+                </button>
               </div>
 
               {isPictureEnhanceSupported() && (

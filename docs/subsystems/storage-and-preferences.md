@@ -33,9 +33,12 @@
 - 应用偏好：[`src/shared/model/store.tsx`](../../src/shared/model/store.tsx) 的 `Persist`、`DEFAULTS`、
   `normalizeHistoryWithChanged()`、`loadPersistWithMeta()`、`readThemePreference()`、`LS`、
   `STORAGE_KEYS.theme`/`autoLine`；冷启动通过结构化字段比对判断是否存在旧键或字段迁移（跳过冗余同步 `JSON.stringify`，且首屏仅读取一次 `readThemePreference()`），已规范时跳过首挂重写（发生旧键或字段迁移时立即同步落盘），运行期离散偏好修改按序列化去重同步落盘，高频音量拖动走 400ms 防抖并在 `pagehide`/`beforeunload`/`visibilitychange`（隐藏）时同步刷盘；内部按职责拆分为 `useSourceState()`、`useNavigation()`、`useNavigationActions()`、`usePlaybackChrome()`、`usePlaybackAudio()`、`usePlaybackUi()`、`useLoginModal()`、`useAccountScope()`、`useAccount()`、`usePreferences()` 与无订阅 `useToast()`，同时保留 100% 向后兼容的 `useStore()`；`hg:source-changed` 仅由 `loadSourceState(true)` 与新源快照同批次推进 `lineEpoch`，不再重复递增。
-- 视频源整理：[`src/features/settings/sourceOrganization.ts`](../../src/features/settings/sourceOrganization.ts)
-  处理标准版「视频源」面板的本地置顶、个人备注和分组，由
-  [`src/features/settings/SourceManager.tsx`](../../src/features/settings/SourceManager.tsx) 读取和编辑。
+- 视频源整理：[`src/shared/model/sourceOrganization.ts`](../../src/shared/model/sourceOrganization.ts)（[`src/features/settings/sourceOrganization.ts`](../../src/features/settings/sourceOrganization.ts) 保留重导出）
+  处理标准版「视频源」面板的本地置顶、个人备注和分组以及 TV 端「设置 → 视频源与线路」与「切换视频源」弹窗的源置顶与排序，分别由
+  [`src/features/settings/SourceManager.tsx`](../../src/features/settings/SourceManager.tsx)、
+  [`src/features/settings/SourceQuickSwitcher.tsx`](../../src/features/settings/SourceQuickSwitcher.tsx)、
+  [`src/tv/SettingsSourcesPanel.tsx`](../../src/tv/SettingsSourcesPanel.tsx) 与
+  [`src/tv/TvSourceSwitcher.tsx`](../../src/tv/TvSourceSwitcher.tsx) 读取和编辑。
 - 会话：[`src-tauri/src/session.rs`](../../src-tauri/src/session.rs) 的 `Session`、
   `SessionStore`、`bind()`、`bind_with_migration()`、`claim_legacy_for_source()`、`token()`、`user()`、`snapshot()`、`stored_origin()`、`revision()`、`commit_login()`、`rebase_if_trusted()`、
   `rebase_or_clear()`、`reconcile_on_boot()`、`clear_source()`、`remove_source()`、
@@ -59,7 +62,7 @@
 
 | 运行期键 | 旧键 | 内容 |
 | --- | --- | --- |
-| `hghubx_app_v1` | `hghub_app_v1` | 游客偏好、喜欢（`likes`/`postLikes`/`likeEpisodes`）、收藏（视频/`postFavs`）、关注、观看记录（含 `localHistory`）、收藏已知集数基线（`favEpCounts`）、搜索历史、音量（桌面端使用；移动端 `<video>` 固定 1.0 软件增益并走 `muted`）、`muted`、`muteOnStartup`、`swipeEp`、`preferHevc`、`balanceVolume`（默认关闭）、`fsIdleSecs`、`idleControlsTransparency`、`startupTab`、`ambientGlow`（默认关闭）、画面增强和强度（`enhanceMode` 默认关闭/`enhanceStrength`）、`skipIntroSecs`、`skipOutroSecs`、`holdSlowEnabled`（旧版慢放偏好，仅保留兼容）、`oledGuard`、`hiddenPlaybackButtons`（全移动端画面控件隐藏列表，默认空，`settings` 强制过滤不可隐藏） |
+| `hghubx_app_v1` | `hghub_app_v1` | 游客偏好、喜欢（`likes`/`postLikes`/`likeEpisodes`）、收藏（视频/`postFavs`）、关注、观看记录（含 `localHistory`）、收藏已知集数基线（`favEpCounts`）、搜索历史、音量（桌面端使用；移动端 `<video>` 固定 1.0 软件增益并走 `muted`）、`muted`、`muteOnStartup`、`swipeEp`、`preferHevc`、`balanceVolume`（默认关闭）、`fsIdleSecs`、`idleControlsTransparency`、`startupTab`、`ambientGlow`（默认关闭）、画面增强和强度（`enhanceMode` 默认关闭/`enhanceStrength`）、`skipIntroSecs`、`skipOutroSecs`、`hlsAdFilter`（HLS 插播广告过滤，默认关闭；启动时与切换时同步 Rust 媒体层）、`holdSlowEnabled`（旧版慢放偏好，仅保留兼容）、`oledGuard`、`hiddenPlaybackButtons`（全移动端画面控件隐藏列表，默认空，`settings` 强制过滤不可隐藏） |
 | `hghubx_swipe_ep_v2` | `hghub_swipe_ep_v2` | 上下划切集的一次性迁移标记 |
 | `hghubx_theme` | `hghub_theme` | `light`/`dark`/`system` |
 | `hghubx_locale` | — | 界面语言偏好（规范 BCP-47 标签，默认 `zh-CN`；升级后本地缺包时保留不清空） |
@@ -68,14 +71,14 @@
 | `hghubx_home_pages_v1` | — | 首页默认流与置顶标签按源记录的已知总页数（供跨页随机采样使用；原值损坏时保留不覆盖） |
 | `hghubx_tags_cache_v1` | — | 全部标签页按 `${sourceId}:${lineEpoch}` 缓存的已过滤非空标签目录（点击刷新强制重探；原值损坏时保留不覆盖） |
 | `hghubx_source_library_v1` | — | 游客态按 `sourceId` 分桶隔离的本地喜欢、收藏、关注与观看历史（`version:1`；首次激活带旧游客数据时单次认领，不向其他源复制） |
-| `hghubx_source_organization_v1` | — | 标准版按 `sourceId` 保存置顶、个人备注和分组归属，以及本机的自定义分组（`version:1`） |
+| `hghubx_source_organization_v1` | — | 标准版与 TV 端共享按 `sourceId` 保存的置顶（TV 端与标准版共用）、个人备注和分组归属及自定义分组（`version:1`） |
 | `hghubx_source_checks_v1` | — | 标准版按源 ID、版本和安装时间记录最近一次检测时间、结果、耗时、条目数及归一化失败原因与 `reasonCode`（`version:1`） |
 | `hghubx_favorite_details_v1` | — | 「我的收藏」详情快照，按 `${encodeURIComponent(sourceId)}:${accountKey}`（`guest` 或 `user:${user.id}`）分桶隔离（`version:2`，每桶视频/帖子各最多 600 条、最多 16 个分桶）；只存卡片、筛选与续播所需的紧凑字段（标题、封面、标签、评分、集数、磁盘存 `ep_nums` 并在读取时还原 `episodes`、完结状态、更新时间），不落播放直链、简介、作者或账号互动态；按 `keep`（收藏优先、近期观看在后）顺序去重裁剪，按 1000ms 节流落盘并缓存未改动分桶的序列化 JSON，尾批写入在批次结束、`pagehide` 或页面隐藏时同步落盘，写入失败保留上次快照 |
 | `hghubx_auto_line` | `hg.autoLine` | 自动选线开关 |
 | `hghubx_usage_agreement` | — | 使用协议版本与签署时间 |
 | `hghubx_mobile_hold_guide_v2` | — | 移动端「播放手势」引导已读标记；更新长按调速说明仍沿用本标记，已读用户不再弹出。旧版 `hghubx_mobile_hold_guide_v1` 原样保留，不作为本版已读 |
 | `hghubx_tv_display_v1` | `hghubx.tv.display.v1` | TV 端画面过扫描边距（`{ horizontal, top, bottom }`，`0–12`，映射为 `--tv-inset-*`） |
-| `hghubx_tv_playback_v1` | `hghubx-tv-playback-v1` | TV 端连播、倍速、编码、画面增强（`pictureEnhancement`，旧记录默认关闭）、跳过片头/片尾（`skipIntroSecs`/`skipOutroSecs`，`0–600` 秒）与 OLED 防烧屏（`oledGuard`）偏好 |
+| `hghubx_tv_playback_v1` | `hghubx-tv-playback-v1` | TV 端连播、倍速、编码、画面增强（`pictureEnhancement`，旧记录默认关闭）、跳过片头/片尾（`skipIntroSecs`/`skipOutroSecs`，`0–600` 秒）、HLS 插播广告过滤（`hlsAdFilter`，默认关闭，同步 Rust 媒体层）与 OLED 防烧屏（`oledGuard`）偏好 |
 | `hghubx_tv_pin_v1` | — | TV 端 4 位启动解锁 PIN 码开关与盐值摘要（不存明文密码） |
 | `hghubx_authors_cache_v1` | — | 创作者目录与关注列表本地缓存（`authorDirectory.ts`） |
 | `hghubx_discovery_cache_v1:`（前缀） | — | 发现/专题页按固定 `hghubx_discovery_cache_v1:${baseKey}` 键存 `{ scopeKey, data }`（读取校验 `${sourceId}:${lineEpoch}`，避免切线泄露旧键），内存侧 LRU 上限 16 条（`Discover.tsx`） |
@@ -143,7 +146,7 @@
   手机从底部 `Sheet` 展开，桌面使用锚定视口的 Portal 浮层列表（支持键盘 `aria-activedescendant` 导航）。选项标记当前值，返回或取消不会改值。筛选即时生效，编辑分组只更新草稿，
   点「保存」才写入。宽屏桌面设置页在「视频源」面板内直接内嵌 `SourceManager`，单条源移除前弹出 `ConfirmDialog` 二次确认（移除当前正在使用的源时明确警示），移动端卡片 `···` 操作菜单改由嵌套底部操作 `Sheet` 承载（`>=44px` 行高）。每个源最多属于一个组，
   删除分组只解除归属，不删除源、置顶或备注。置顶、备注和分组在同一源更新、回滚或移除后重新导入时保留，
-  不上传账号，仅在标准版之间经局域网互联显式勾选「视频源分组与备注」时按源合并同步（不同步到 TV）。更新读取当前值并在写入成功后更新界面；读写失败保留原数据并提示。
+  不上传账号，经局域网互联同步时按源非破坏合并（标准版之间显式勾选「视频源分组与备注」，标准版与 TV 之间同步「置顶视频源」并保留既有分组与备注）。TV 端「设置 → 视频源与线路」（含批量管理列表）与快捷「切换视频源」弹窗同步复用 `sortSourcesWithPinned()` 将已置顶源排在最前（同层保持原顺序），切换置顶后自动保持遥控器焦点跟随当前源的置顶按钮。更新读取当前值并在写入成功后更新界面；读写失败保留原数据并提示。
 - 视频源检测：[`useSourceChecks.ts`](../../src/features/settings/useSourceChecks.ts) 在标准版面板打开后读取最近结果，
   单次或批次结束时保存完成项。源的版本或安装时间改变后不展示旧结果。只保存结果、计数与归一化失败原因/`reasonCode`（兼容仅有 `reason` 的旧快照），不保存检测地址、
   上游原始错误或样本标题，不同步到其他设备；读写失败时保留本次内存结果并提示。

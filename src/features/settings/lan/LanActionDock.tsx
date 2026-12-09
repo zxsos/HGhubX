@@ -166,7 +166,7 @@ export default function LanActionDock({
   };
 
   const includeLibraries = !favoritesUnknown && syncLibrary;
-  const includeSourceOrg = peerIsStandard && syncSourceOrg;
+  const includeSourceOrg = syncSourceOrg;
   const canSync = includeLibraries || syncContentPrefs || includeSourceOrg || syncPlaybackPrefs;
 
   const runSync = async () => {
@@ -334,7 +334,7 @@ export default function LanActionDock({
           ) : null,
         })}
         {checkRow(tr("lan.syncContentPrefs"), syncContentPrefs, setSyncContentPrefs)}
-        {peerIsStandard && checkRow(tr("lan.syncSourceOrg"), syncSourceOrg, setSyncSourceOrg)}
+        {checkRow(peerIsStandard ? tr("lan.syncSourceOrg") : tr("lan.syncPinnedSources"), syncSourceOrg, setSyncSourceOrg)}
       </div>
 
       <MoreOptions>

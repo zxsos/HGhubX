@@ -880,6 +880,7 @@ pub fn run() {
             set_immersive,
             sync_ios_layout,
             api::platform::set_text_interaction,
+            api::platform::hls_ad_filter_set,
             api::account::api_login,
             api::account::api_register,
             source::auth::api_auth_send_code,

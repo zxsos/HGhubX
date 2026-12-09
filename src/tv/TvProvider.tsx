@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, APP_VERSION, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, trDynamic } from "../shared/i18n";
+import { exportSourceOrganizationMap } from "../shared/lan/merge";
 import {
   LAN_EVENTS,
   type LanHandoffEvent,
@@ -505,12 +506,14 @@ export function TvProvider({ children }: { children: ReactNode }) {
     const activeSid = activeSourceRef.current?.id?.trim();
     const currentLine = lineBaseRef.current;
     const lineBySource = activeSid && currentLine ? { [activeSid]: currentLine } : undefined;
+    const sourceOrg = exportSourceOrganizationMap(installedIds);
     return {
       libraries,
       contentPrefs: {
         blockedTags: prefsRef.current.blockedTags,
         pinnedTags: prefsRef.current.pinnedTags,
       },
+      ...(Object.keys(sourceOrg).length > 0 ? { sourceOrg } : {}),
       playbackPrefs: {
         preferHevc: playbackRef.current.quality === "hevc",
         autoLine: autoLineEnabled(),
@@ -741,6 +744,9 @@ export function TvProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!ready || (!lanBackgroundEnabled && !lanUiActive)) return;
     schedulePeerSnapshot(false);
+    const onOrgChanged = () => schedulePeerSnapshot(false);
+    window.addEventListener("hg:source-org-changed", onOrgChanged);
+    return () => window.removeEventListener("hg:source-org-changed", onOrgChanged);
   }, [ready, lanBackgroundEnabled, lanUiActive, lineBase, prefs.preferences, playback.quality, sourceState, schedulePeerSnapshot]);
 
   useEffect(() => {

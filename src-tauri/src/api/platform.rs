@@ -97,6 +97,14 @@ pub async fn security_set(strict: bool) -> Result<bool, String> {
     Ok(crate::network_policy::strict_security())
 }
 
+/// 切换 VOD HLS 插播广告短块过滤。设置由前端持久化，本命令同步媒体层状态并
+/// 递增 PL_CACHE 代次，使切换前的改写缓存立即失效。
+#[tauri::command]
+pub fn hls_ad_filter_set(enabled: bool) -> Result<bool, String> {
+    crate::media_range::set_hls_ad_filter_enabled(enabled);
+    Ok(crate::media_range::hls_ad_filter_enabled())
+}
+
 /* ───────────────────────── 本地缓存 ───────────────────────── */
 
 #[tauri::command]
