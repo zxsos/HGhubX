@@ -375,7 +375,7 @@ fn apply_redirect_hop(
     hop_cookies_allowed: &mut bool,
     active_cookies: &mut BTreeMap<String, String>,
     active_method: &mut String,
-    active_body: &mut Option<String>,
+    active_body: &mut Option<Vec<u8>>,
     active_headers: &mut HashMap<String, String>,
 ) {
     if origin_string(next) != initial_origin {
@@ -407,7 +407,7 @@ async fn send_host_attempt(
     method_upper: &str,
     target: &url::Url,
     headers: &HashMap<String, String>,
-    body: Option<&str>,
+    body: Option<&[u8]>,
     cookie_header: Option<&str>,
     timeout: Duration,
     public_dns: bool,
@@ -435,7 +435,7 @@ async fn send_host_attempt(
     }
     if let Some(b) = body {
         if matches!(method_upper, "POST" | "PUT" | "DELETE") {
-            req = req.body(b.to_string());
+            req = req.body(b.to_vec());
         }
     }
     req.send().await.map_err(|e| {
@@ -531,7 +531,7 @@ async fn host_http_request_raw(
     method: &str,
     raw_url: &str,
     headers: &HashMap<String, String>,
-    body: Option<&str>,
+    body: Option<&[u8]>,
     allowed_origins: Option<&[String]>,
     cookie_origins: &[String],
     initial_cookies: BTreeMap<String, String>,
@@ -578,7 +578,7 @@ async fn host_http_request_raw(
     };
     let mut collected_cookies = BTreeMap::new();
     let mut active_method = method_upper;
-    let mut active_body = body.map(str::to_owned);
+    let mut active_body = body.map(|b| b.to_vec());
     let mut active_headers = headers.clone();
     let timeout = Duration::from_secs(timeout_secs.clamp(2, 60));
     for hop in 0..=MAX_REDIRECTS {
@@ -740,7 +740,7 @@ pub(crate) async fn host_http_request(
     method: &str,
     raw_url: &str,
     headers: &HashMap<String, String>,
-    body: Option<&str>,
+    body: Option<&[u8]>,
     allowed_origins: Option<&[String]>,
     max_response_bytes: usize,
     timeout_secs: u64,
@@ -765,7 +765,7 @@ pub(crate) async fn host_http_request_with_body_limit(
     method: &str,
     raw_url: &str,
     headers: &HashMap<String, String>,
-    body: Option<&str>,
+    body: Option<&[u8]>,
     allowed_origins: Option<&[String]>,
     max_request_body_bytes: usize,
     max_response_bytes: usize,
@@ -1817,7 +1817,7 @@ fn parse_fetch_redirect_mode_js(val: &rquickjs::Value<'_>) -> Result<bool, Strin
 struct ParsedFetchRequest {
     url: String,
     method: String,
-    body: Option<String>,
+    body: Option<Vec<u8>>,
     timeout_ms: u64,
     as_base64: bool,
     follow_redirects: bool,
@@ -1830,7 +1830,7 @@ fn parse_fetch_request_js<'js>(
 ) -> rquickjs::Result<Result<ParsedFetchRequest, String>> {
     let mut url = String::new();
     let mut method = "GET".to_string();
-    let mut body: Option<String> = None;
+    let mut body: Option<Vec<u8>> = None;
     let mut timeout_ms: u64 = 10_000;
     let mut as_base64 = false;
     let mut follow_redirects = true;
@@ -1844,7 +1844,23 @@ fn parse_fetch_request_js<'js>(
         if let Some(m) = read_opt_js_string(obj, "method")? {
             method = m;
         }
-        body = read_opt_js_string(obj, "body")?;
+        // 请求体是字节：`body`（字符串）按 UTF-8 编码发送；`bodyB64`
+        //（标准 Base64）设置且非空时优先，按解码后的原始字节发送——
+        // 二进制请求体（如加密信封）不能走字符串通道，否则服务端收
+        // 到的字节会被 UTF-8 编码改写。非法 Base64 直接报错，不静默
+        // 丢弃（此前 `Uint8Array` body 会被读成 `None` 而无声丢掉）。
+        let body_b64 = read_opt_js_string(obj, "bodyB64")?;
+        body = match body_b64.as_deref() {
+            Some(b64) if !b64.is_empty() => match B64_STD.decode(b64.as_bytes()) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => {
+                    return Ok(Err(
+                        "SRC_RUNTIME: fetch bodyB64 is not valid base64".into(),
+                    ))
+                }
+            },
+            _ => read_opt_js_string(obj, "body")?.map(|s| s.into_bytes()),
+        };
         if let Some(ms) = read_opt_js_u64(obj, "timeoutMs")? {
             timeout_ms = ms;
         }

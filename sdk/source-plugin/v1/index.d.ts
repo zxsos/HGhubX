@@ -218,6 +218,8 @@ export interface HostFetchRequest {
   /** 仅向允许发送凭据的同源业务域附带的 Cookie（对象键值对或 "a=1; b=2" 串；null/空值删除同名项）；不会发送到 publishOrigins、一键检测或跨 origin 重定向目标。 */
   cookies?: Record<string, string | null> | string;
   body?: string;
+  /** 请求体的原始字节（标准 Base64 编码）；设置且非空时优先于 `body` 使用，按解码后的字节原样发送（适用于加密/二进制请求体）；非法 Base64 时抛错；与 `body` 同受 256 KiB 请求体上限约束。 */
+  bodyB64?: string;
   timeoutMs?: number;
   /** 默认 "follow"（最多 5 跳，同源重定向自动延续当次 Set-Cookie，跨 origin 剥离 Cookie 与 Authorization）；设为 "manual" 时直接返回 3xx 响应与本次 Set-Cookie。 */
   redirect?: "follow" | "manual";

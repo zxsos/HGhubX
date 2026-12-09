@@ -149,7 +149,7 @@ async fn upload_once(payload: &str) -> Result<String, UploadFailure> {
         "POST",
         SHARE_LINK_ENDPOINT,
         &headers,
-        Some(&body),
+        Some(body.as_bytes()),
         Some(&allowed),
         MAX_SHARE_LINK_PAYLOAD_BYTES + 4096,
         MAX_SHARE_RESPONSE_BYTES,
