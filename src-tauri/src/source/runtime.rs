@@ -4931,7 +4931,7 @@ mod fetch_base64_tests {
         let mut allow_ck = true;
         let mut active_ck = BTreeMap::from([("sid".into(), "s1".into())]);
         let mut method = "POST".to_string();
-        let mut body = Some("{\"a\":1}".to_string());
+        let mut body = Some(br#"{"a":1}"#.to_vec());
         let mut req_hdrs = HashMap::from([
             ("Authorization".into(), "Bearer sec".into()),
             ("Content-Type".into(), "application/json".into()),
