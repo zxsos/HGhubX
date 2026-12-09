@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { api, logLine } from "../../shared/api/api";
 import type { Detail, Episode, PlayInfo, Post, VideoCard } from "../../shared/api/types";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { tr } from "../../shared/i18n";
-import type { PlaybackClock } from "../playback";
+import type { PlaybackClock, VideoHandle } from "../playback";
 import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
 import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
@@ -94,6 +94,7 @@ type Args = {
   err: string;
   setErr: Dispatch<SetStateAction<string>>;
   setWaiting: Dispatch<SetStateAction<boolean>>;
+  videoRef: RefObject<VideoHandle | null>;
   playbackClock: PlaybackClock;
   actionContext: MutableRefObject<ActionContext>;
   playGuard: MutableRefObject<PlayGuard>;
@@ -105,9 +106,7 @@ type Args = {
   tagErrorsRef: MutableRefObject<Record<string, string>>;
   playUrls: Record<string, string>;
   playUrlsRef: MutableRefObject<Record<string, string>>;
-  setPlayUrls: Dispatch<SetStateAction<Record<string, string>>>;
   hevcUrls: Record<string, string>;
-  setHevcUrls: Dispatch<SetStateAction<Record<string, string>>>;
   relatedByVideoRef: MutableRefObject<Record<string, VideoCard[]>>;
   pinnedIds: () => Set<number>;
   requestDetail: (id: number) => Promise<Detail>;
@@ -118,6 +117,10 @@ type Args = {
   clearTagError: (key: string) => void;
   putPlayUrl: (key: string, url: string) => void;
   putHevcUrl: (key: string, url: string) => void;
+  clearPlayUrl: (key: string) => void;
+  clearAllPlayUrls: () => void;
+  keepOnlyPlayUrl: (key: string) => void;
+  isPlayUrlFresh: (key: string, ttlMs?: number) => boolean;
   hasPlayUrl: (key: string) => boolean;
   putRelated: (key: string, items: VideoCard[]) => void;
   isCurrentPlayback: () => boolean;
@@ -134,13 +137,14 @@ export function useFeedMediaLoader({
   active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
   accountScope, lineEpoch, activeSourceRev = "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
   canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, panel, seatedDetail, relatedKey, permissionKey,
-  playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, playbackClock,
+  playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
   actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
-  playUrls, playUrlsRef, setPlayUrls, hevcUrls, setHevcUrls, relatedByVideoRef, pinnedIds,
+  playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,
   requestDetail, putDetail, putPost, markChecked, setTagError, clearTagError,
-  putPlayUrl, putHevcUrl, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
+  putPlayUrl, putHevcUrl, clearPlayUrl, clearAllPlayUrls, keepOnlyPlayUrl, isPlayUrlFresh, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
 }: Args) {
   const playRequests = useRef(new Map<string, Promise<PlayInfo>>());
+  const staleAutoRefreshKeyRef = useRef("");
   const requestPlay = useCallback((id: number, episode: number) => {
     const key = `${accountScope}:${lineEpoch}:${id}:${episode}`;
     let request = playRequests.current.get(key);
@@ -154,6 +158,63 @@ export function useFeedMediaLoader({
     return request;
   }, [accountScope, lineEpoch]);
 
+  useEffect(() => { staleAutoRefreshKeyRef.current = ""; }, [playKey, accountScope, lineEpoch]);
+
+  const isActivelyPlayingCurrent = useCallback(() => {
+    const v = videoRef.current?.el();
+    return Boolean(
+      playUrlsRef.current[playKey]
+      && playingKey === playKey
+      && !err
+      && v
+      && !v.paused
+      && !v.ended
+      && v.readyState >= 3,
+    );
+  }, [videoRef, playUrlsRef, playKey, playingKey, err]);
+
+  const refreshCurrentPlay = useCallback((source: "manual_refresh" | "stale_refresh", playWanted?: boolean, taint = false) => {
+    setErr("");
+    setWaiting(true);
+    if (kind !== "video" || !curId || !allowed || (!canPlayHls && !canPlayMp4)) {
+      if (playUrl && videoRef.current) videoRef.current.retry();
+      else setProxyRetry(value => value + 1);
+      return;
+    }
+    if (playUrl && videoRef.current) {
+      videoRef.current.stash(source, playWanted, taint);
+    }
+    clearPlayUrl(playKey);
+    setPlayingKey("");
+    setProxyRetry(value => value + 1);
+  }, [kind, curId, allowed, canPlayHls, canPlayMp4, playUrl, videoRef, clearPlayUrl, playKey, setErr, setWaiting, setPlayingKey, setProxyRetry]);
+
+  const retryStream = useCallback(() => {
+    staleAutoRefreshKeyRef.current = "";
+    refreshCurrentPlay("manual_refresh", true, true);
+  }, [refreshCurrentPlay]);
+
+  const handleStreamError = useCallback(() => {
+    if (
+      kind !== "video"
+      || !curId
+      || !allowed
+      || (!canPlayHls && !canPlayMp4)
+      || !playUrlsRef.current[playKey]
+      || isPlayUrlFresh(playKey)
+      || staleAutoRefreshKeyRef.current === playKey
+    ) {
+      return false;
+    }
+    staleAutoRefreshKeyRef.current = playKey;
+    refreshCurrentPlay("stale_refresh", undefined, true);
+    return true;
+  }, [kind, curId, allowed, canPlayHls, canPlayMp4, playUrlsRef, playKey, isPlayUrlFresh, refreshCurrentPlay]);
+
+  const markStreamHealthy = useCallback(() => {
+    staleAutoRefreshKeyRef.current = "";
+  }, []);
+
   const putBoundedDetail = useCallback((id: number, value: Detail) => putDetail(id, value, pinnedIds()), [putDetail, pinnedIds]);
   const putBoundedPost = useCallback((id: number, value: Post) => putPost(id, value, pinnedIds()), [putPost, pinnedIds]);
 
@@ -164,14 +225,14 @@ export function useFeedMediaLoader({
     // Active source was updated, overwritten, rolled back, or switched: Rust media::clear_caches()
     // has already purged inline playlists, PlayInfo headers, and decrypt bindings, so drop cached
     // stream URLs and details unconditionally to force fresh api.video() / api.play().
+    staleAutoRefreshKeyRef.current = "";
     setOriginEpoch(value => value + 1);
-    setPlayUrls({});
-    setHevcUrls({});
+    clearAllPlayUrls();
     setPlayingKey("");
     setErr("");
     if (active) setWaiting(true);
     setProxyRetry(value => value + 1);
-  }, [activeSourceRev, active, setOriginEpoch, setPlayUrls, setHevcUrls, setPlayingKey, setErr, setWaiting, setProxyRetry]);
+  }, [activeSourceRev, active, setOriginEpoch, clearAllPlayUrls, setPlayingKey, setErr, setWaiting, setProxyRetry]);
 
   useEffect(() => {
     const onProxyChanged = () => {
@@ -186,16 +247,15 @@ export function useFeedMediaLoader({
       }
     };
     const onLineChanged = () => {
+      staleAutoRefreshKeyRef.current = "";
       setOriginEpoch(value => value + 1);
       // Keep an actively playing, healthy stream uninterrupted while purging all
       // prefetched/inactive/errored URLs from the previous line.
       if (active && playingKey === playKey && !err && playUrl) {
-        setPlayUrls(prev => (prev[playKey] ? { [playKey]: prev[playKey] } : {}));
-        setHevcUrls(prev => (prev[playKey] ? { [playKey]: prev[playKey] } : {}));
+        keepOnlyPlayUrl(playKey);
         return;
       }
-      setPlayUrls({});
-      setHevcUrls({});
+      clearAllPlayUrls();
       setPlayingKey("");
       setErr("");
       if (active) setWaiting(true);
@@ -207,7 +267,18 @@ export function useFeedMediaLoader({
       window.removeEventListener("hg:proxy-changed", onProxyChanged);
       window.removeEventListener("hg:line-changed", onLineChanged);
     };
-  }, [active, playUrl, playingKey, playKey, err, setErr, setWaiting, setProxyRetry, setOriginEpoch, setPlayUrls, setHevcUrls, setPlayingKey]);
+  }, [active, playUrl, playingKey, playKey, err, setErr, setWaiting, setProxyRetry, setOriginEpoch, clearAllPlayUrls, keepOnlyPlayUrl, setPlayingKey]);
+
+  useEffect(() => {
+    if (!active || kind !== "video" || !curId || !allowed || (!canPlayHls && !canPlayMp4)) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!playUrlsRef.current[playKey] || isPlayUrlFresh(playKey) || isActivelyPlayingCurrent()) return;
+      refreshCurrentPlay("stale_refresh");
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [active, kind, curId, allowed, canPlayHls, canPlayMp4, playKey, playUrlsRef, isPlayUrlFresh, isActivelyPlayingCurrent, refreshCurrentPlay]);
 
   /* With filtering enabled, details are the gate: no media is requested before tags settle. */
   useEffect(() => {
@@ -253,7 +324,11 @@ export function useFeedMediaLoader({
   /* 拉播放地址 */
   useEffect(() => {
     if (!active || kind !== "video" || !curId || !allowed || (!canPlayHls && !canPlayMp4)) return;
-    if (playUrlsRef.current[playKey]) return;
+    if (playUrlsRef.current[playKey]) {
+      if (isPlayUrlFresh(playKey) || isActivelyPlayingCurrent()) return;
+      refreshCurrentPlay("stale_refresh");
+      return;
+    }
     let alive = true;
     requestPlay(curId, curEp)
       .then((info) => {
@@ -278,7 +353,12 @@ export function useFeedMediaLoader({
         if (hevcStream) putHevcUrl(playKey, hevcStream);
         recordPlayStart(curId, curEp, info?.duration);
       })
-      .catch((e) => { if (alive) setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl")); });
+      .catch((e) => {
+        if (alive) {
+          setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl"));
+          setWaiting(false);
+        }
+      });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, canPlayHls, canPlayMp4]);
@@ -290,24 +370,26 @@ export function useFeedMediaLoader({
   const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
   const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
   const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
+  const hasFreshNextEpUrl = Boolean(nextEpKey && isPlayUrlFresh(nextEpKey));
+  const hasFreshNextFeedUrl = Boolean(nextFeedKey && isPlayUrlFresh(nextFeedKey));
   useNextEpisodeUrlPrefetch({
     active, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
-    accountScope, permissionKey, hasNextUrl: Boolean(nextEpKey && playUrls[nextEpKey]), playGuard, requestPlay, putPlayUrl, putHevcUrl,
+    accountScope, permissionKey, hasNextUrl: hasFreshNextEpUrl, playGuard, requestPlay, putPlayUrl, putHevcUrl,
   });
   useNextEpisodePreheat({
-    enabled: preheatReady && nextEpisodeNum !== undefined, clock: playbackClock, duration, preferDirect,
-    nextUrl: nextEpKey ? (preferHevc && hevcUrls[nextEpKey] ? hevcUrls[nextEpKey] : playUrls[nextEpKey] || "") : "",
+    enabled: preheatReady && nextEpisodeNum !== undefined && hasFreshNextEpUrl, clock: playbackClock, duration, preferDirect,
+    nextUrl: hasFreshNextEpUrl ? (preferHevc && hevcUrls[nextEpKey] ? hevcUrls[nextEpKey] : playUrls[nextEpKey] || "") : "",
     scopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${preferHevc ? "h" : "m"}`,
-    nextFeedEnabled: preheatReady && Boolean(nextVideoId),
-    nextFeedUrl: nextFeedKey ? (preferHevc && hevcUrls[nextFeedKey] ? hevcUrls[nextFeedKey] : playUrls[nextFeedKey] || "") : "",
+    nextFeedEnabled: preheatReady && Boolean(nextVideoId) && hasFreshNextFeedUrl,
+    nextFeedUrl: hasFreshNextFeedUrl ? (preferHevc && hevcUrls[nextFeedKey] ? hevcUrls[nextFeedKey] : playUrls[nextFeedKey] || "") : "",
     nextFeedScopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${nextFeedEp}:${preferHevc ? "h" : "m"}`,
   });
   useNextVideoPrefetch({
     active, mounted, curId, index, nextVideoId, kind, mode, allowed, playingKey, playKey,
-    nextFeedKey, hasNextFeedUrl: Boolean(nextFeedKey && playUrls[nextFeedKey]), permissionKey, accountScope,
+    nextFeedKey, hasNextFeedUrl: hasFreshNextFeedUrl, permissionKey, accountScope,
     lineEpoch, filtering, blockReason, onBlocked, requestDetail, requestPlay, hasHistoryFor,
     resolvePrefetchEp, idsRef, detailsRef, playGuard, putDetail: putBoundedDetail, markChecked, putPlayUrl, putHevcUrl, hasPlayUrl,
   });
 
-  return { nextEpisodeNum };
+  return { nextEpisodeNum, retryStream, handleStreamError, markStreamHealthy };
 }

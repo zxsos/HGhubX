@@ -536,6 +536,7 @@ export type VideoHandle = {
   el: () => HTMLVideoElement | null;
   play: (source?: string, automatic?: boolean) => void;
   retry: () => void;
+  stash: (source?: string, playWanted?: boolean, taint?: boolean) => void;
   pause: (source?: string) => void;
   toggle: () => void;
   seek: (t: number, source?: string) => void;
@@ -558,6 +559,8 @@ type Props = {
   videoElementRef?: MutableRefObject<HTMLVideoElement | null>;
   measurementKey?: string;
   enhancementKey?: string;
+  /** Stable logical stream key (e.g. Feed playKey) so refreshed signed URLs keep stashed position/intent. */
+  streamKey?: string;
   diagnosticContext?: Record<string, unknown>;
   muted?: boolean;
   loop?: boolean;
@@ -606,7 +609,7 @@ type Props = {
 const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   {
     src, preferDirect = false, poster, autoPlay = true, active = true, backgroundPlay = false, fadeIn = true, videoElementRef,
-    measurementKey = src, enhancementKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
+    measurementKey = src, enhancementKey, streamKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
     volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false,
     skipTiming, skipIntroSecs = 0, skipOutroSecs = 0, initialStartTime, initialStartKey, initialStartDuration,
     srTestOptions, onToast,
@@ -1023,7 +1026,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     finish?.(true);
     muteGuardUntilRef.current = 0;
   }, []);
-  const proxyRecovery = useProxyPlaybackRecovery(videoRef, src, activity, trace);
+  const proxyRecovery = useProxyPlaybackRecovery(videoRef, src, activity, trace, streamKey);
   const latestRevisionRef = useRef(proxyRecovery.revision);
   latestRevisionRef.current = proxyRecovery.revision;
 
@@ -1067,6 +1070,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     el: () => videoRef.current,
     play: (source = "handle", automatic = false) => activity.play(source, automatic),
     retry: () => { if (activity.isActive()) proxyRecovery.retry("manual", true); },
+    stash: (source = "stream_refresh", playWanted?: boolean, taint = false) => {
+      if (taint && hlsPoolRef.current) hlsPoolRef.current.tainted = true;
+      proxyRecovery.stash(source, playWanted);
+    },
     pause: (source?: string) => activity.pause(source),
     toggle: () => {
       const v = videoRef.current;
@@ -1210,6 +1217,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       startKind = "proxy";
       startPos = resume.time > 0 ? resume.time : -1;
       restoredRateRef.current = Number.isFinite(resume.rate) && resume.rate > 0 ? resume.rate : null;
+      // Preserve explicit pause/play intent when the same logical stream swaps to a refreshed URL.
+      activity.setPlayWanted(resume.playing);
     } else if (hasInitialHistory && init.time) {
       startKind = "history";
       startPos = init.duration && init.duration > 0 ? Math.min(init.duration - 0.15, init.time) : init.time;

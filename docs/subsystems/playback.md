@@ -86,9 +86,7 @@
    `(accountScope, curId, ep)` 去重在 `playback-hint` 单槽展示一次续播提示；每 5 秒把观看进度通过
    `addHistory` 落盘，卸载时再补一次（待续播 seek 未完成时不覆写旧位置）。「我的」页
    [`Profile.tsx`](../../src/features/account/Profile.tsx) 另基于本地缓存与 `store.history` 渲染最近一条未看完视频的一键「继续观看」入口，不发额外网络请求。
-7. `hg:proxy-changed` 会触发 `useProxyPlaybackRecovery.retry`：保存
-   `src/time/playing/rate`，增加 revision，在同一 `video` 元素上重建 HLS/原生媒体连接；
-   收到 metadata/data 后恢复位置、倍速与播放意图，期间用户显式暂停则保持暂停。
+7. `hg:proxy-changed` 触发 `useProxyPlaybackRecovery.retry`，Feed 过期地址刷新与手动「重试」经 `VideoHandle.stash()` 暂存进度、倍速与播放/暂停意图（按可选 `streamKey` 锚定同一逻辑视频/集数，缺省回退 `src`），在同一 `<video>` 元素上重建 HLS/原生媒体连接或无缝切换到新签名 URL；收到 metadata/data 后恢复位置、倍速与播放意图（换 URL 重载时同步还原 `activity.setPlayWanted(resume.playing)`），期间用户显式暂停则保持暂停。
 8. 片尾预热下一集首片（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）：
    标准版 `Feed` 与 TV 版 `PlayerPage` 仅在 `active && !paused && !document.hidden` 且当前活跃 `<video>` 已平稳缓冲（`readyState >= 3` 且前向缓冲 `>= 4s` 或已缓冲至片尾）时触发预热：当前集剩余时间进入 `min(18s, duration * 0.5)` 窗口后预热下一集，下一部视频需同时满足播放进度与前台连续播放时长达到阈值（桌面/Android/HarmonyOS 5 秒、iOS 8 秒，防止快速连滑或历史续播瞬间触发无效清单/密钥/分片拉取与 `ArrayBuffer` 分配），
    按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址并经本地路由 `/hls` 拉取清单（主清单解析 `RESOLUTION`/`BANDWIDTH` 匹配当前视口物理尺寸，而非盲取首个变体），随后经 `Promise.all` 并发拉取首个非 `NONE`

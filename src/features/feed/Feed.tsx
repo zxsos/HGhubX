@@ -79,7 +79,7 @@ export default function Feed({
   const activeCacheKeysRef = useRef({ tagKey: "", playKey: "", relatedKey: "" });
   const {
     checked, checkedRef, markChecked, tagErrors, tagErrorsRef, setTagError, clearTagError,
-    playUrls, playUrlsRef, setPlayUrls, putPlayUrl, hasPlayUrl, hevcUrls, setHevcUrls, putHevcUrl,
+    playUrls, playUrlsRef, putPlayUrl, clearPlayUrl, clearAllPlayUrls, keepOnlyPlayUrl, isPlayUrlFresh, hasPlayUrl, hevcUrls, putHevcUrl,
     relatedByVideo, relatedByVideoRef, putRelated, pinnedIds,
   } = useFeedMediaCache(cacheIdsRef, cacheIndexRef, activeCacheKeysRef);
 
@@ -266,16 +266,16 @@ export default function Feed({
     requestLandscapeOrientation();
   }, [active, isDesktop, fs, landscapeVideo, vpLandscape, requestLandscapeOrientation]);
 
-  const { nextEpisodeNum } = useFeedMediaLoader({
+  const { nextEpisodeNum, retryStream, handleStreamError, markStreamHealthy } = useFeedMediaLoader({
     active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
     accountScope, lineEpoch, activeSourceRev: activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
     canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canRelated: capabilities.detail.related,
     preferDirect, preferHevc, panel, seatedDetail, relatedKey, permissionKey,
-    playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, playbackClock,
+    playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
     actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
-    playUrls, playUrlsRef, setPlayUrls, hevcUrls, setHevcUrls, relatedByVideoRef, pinnedIds,
+    playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,
     requestDetail, putDetail, putPost, markChecked, setTagError, clearTagError,
-    putPlayUrl, putHevcUrl, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
+    putPlayUrl, putHevcUrl, clearPlayUrl, clearAllPlayUrls, keepOnlyPlayUrl, isPlayUrlFresh, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
   });
 
   /* 切换条目/集数时重置播放状态 */
@@ -453,6 +453,7 @@ export default function Feed({
                           ambientGlow={ambientGlow}
                           measurementKey={measurementKey}
                           enhancementKey={permissionKey}
+                          streamKey={playKey}
                           fit={!isDesktop && landscapeVideo && !fs && !vpLandscape ? portraitFit : "contain"}
                           onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
                           onTime={onTimeTick}
@@ -463,13 +464,19 @@ export default function Feed({
                             return true;
                           }}
                           onPlay={() => { if (isCurrentPlayback()) setPaused(false); }}
-                          onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); } }}
+                          onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); markStreamHealthy(); } }}
                           onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
                           onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
                           onEnded={() => { if (!isCurrentPlayback()) return; if (nextEpisodeNum !== undefined) pickEp(nextEpisodeNum); }}
                           onClearError={() => { if (isCurrentPlayback()) setErr(""); }}
                           onError={(m) => {
                             if (!isCurrentPlayback()) return;
+                            if (preferHevc && hevcUrl && mainUrl && hevcUrl !== mainUrl) {
+                              setPreferHevc(false);
+                              toast(tr("feed.hdPlaybackFailedSwitchedBackTo"), "info");
+                              return;
+                            }
+                            if (handleStreamError()) return;
                             setErr(m); setWaiting(false);
                             if (preferHevc && hevcUrl) {
                               setPreferHevc(false);
@@ -509,11 +516,7 @@ export default function Feed({
                   swipeEnabled={kind === "video"} swipeEp={swipeEp} onToggleSwipe={toggleSwipeEp}
                   onLock={lockControls}
                   onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
-                  onRetryStream={() => {
-                    setErr(""); setWaiting(true);
-                    if (playUrl && videoRef.current) videoRef.current.retry();
-                    else setProxyRetry(value => value + 1);
-                  }}
+                  onRetryStream={retryStream}
                   topTools={!fs && mode === "context" ? mobileTopTools : undefined}
                 />}
               </section>

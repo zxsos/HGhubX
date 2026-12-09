@@ -5,6 +5,7 @@ export const MAX_VIDEO_CACHE = 64;
 export const MAX_SECONDARY_CACHE = 16;
 export const MAX_TAG_STATE_CACHE = 128;
 export const MAX_RESUME_CACHE = 128;
+export const PLAY_URL_CACHE_TTL_MS = 180_000;
 export const FEED_VIRTUALIZE_THRESHOLD = 60;
 export const FEED_WINDOW_RADIUS = 10;
 
@@ -111,6 +112,7 @@ export function useFeedMediaCache(
   const [playUrls, setPlayUrls] = useState<Record<string, string>>({});
   const playUrlsRef = useRef(playUrls);
   playUrlsRef.current = playUrls;
+  const playUrlAtRef = useRef<Record<string, number>>({});
   const [hevcUrls, setHevcUrls] = useState<Record<string, string>>({});
   const [relatedByVideo, setRelatedByVideo] = useState<Record<string, VideoCard[]>>({});
   const relatedByVideoRef = useRef(relatedByVideo);
@@ -149,8 +151,13 @@ export function useFeedMediaCache(
   const putPlayUrl = useCallback((key: string, url: string) => {
     const pinned = pinnedIds();
     const playKey = activeKeysRef.current.playKey;
+    const now = Date.now();
+    playUrlAtRef.current[key] = now;
     setPlayUrls((prev) => {
       const next = setBoundedStringRecord(prev, key, url, MAX_VIDEO_CACHE, (k) => k === playKey || isPlayKeyPinned(k, pinned));
+      for (const candidate of Object.keys(playUrlAtRef.current)) {
+        if (!(candidate in next)) delete playUrlAtRef.current[candidate];
+      }
       playUrlsRef.current = next;
       return next;
     });
@@ -162,6 +169,41 @@ export function useFeedMediaCache(
     setHevcUrls((prev) => setBoundedStringRecord(prev, key, url, MAX_VIDEO_CACHE, (k) => k === playKey || isPlayKeyPinned(k, pinned)));
   }, [pinnedIds, activeKeysRef]);
 
+  const clearPlayUrl = useCallback((key: string) => {
+    delete playUrlAtRef.current[key];
+    setPlayUrls((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      playUrlsRef.current = next;
+      return next;
+    });
+    setHevcUrls((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  const clearAllPlayUrls = useCallback(() => {
+    playUrlAtRef.current = {};
+    playUrlsRef.current = {};
+    setPlayUrls({});
+    setHevcUrls({});
+  }, []);
+
+  const keepOnlyPlayUrl = useCallback((key: string) => {
+    const keptAt = playUrlAtRef.current[key];
+    playUrlAtRef.current = keptAt !== undefined ? { [key]: keptAt } : {};
+    setPlayUrls((prev) => {
+      const next = prev[key] ? { [key]: prev[key] } : {};
+      playUrlsRef.current = next;
+      return next;
+    });
+    setHevcUrls((prev) => (prev[key] ? { [key]: prev[key] } : {}));
+  }, []);
+
   const putRelated = useCallback((key: string, items: VideoCard[]) => {
     setRelatedByVideo((prev) => {
       const relatedKey = activeKeysRef.current.relatedKey;
@@ -171,13 +213,19 @@ export function useFeedMediaCache(
     });
   }, [activeKeysRef]);
 
-  const hasPlayUrl = useCallback((key: string) => Boolean(playUrlsRef.current[key]), []);
+  const isPlayUrlFresh = useCallback((key: string, ttlMs = PLAY_URL_CACHE_TTL_MS) => {
+    if (!playUrlsRef.current[key]) return false;
+    const storedAt = playUrlAtRef.current[key];
+    return typeof storedAt === "number" && Date.now() - storedAt < ttlMs;
+  }, []);
+
+  const hasPlayUrl = useCallback((key: string) => isPlayUrlFresh(key), [isPlayUrlFresh]);
 
   return {
     checked, checkedRef, markChecked,
     tagErrors, tagErrorsRef, setTagError, clearTagError,
-    playUrls, playUrlsRef, setPlayUrls, putPlayUrl, hasPlayUrl,
-    hevcUrls, setHevcUrls, putHevcUrl,
+    playUrls, playUrlsRef, putPlayUrl, clearPlayUrl, clearAllPlayUrls, keepOnlyPlayUrl, isPlayUrlFresh, hasPlayUrl,
+    hevcUrls, putHevcUrl,
     relatedByVideo, relatedByVideoRef, putRelated,
     pinnedIds,
   };

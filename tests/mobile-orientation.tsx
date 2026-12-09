@@ -88,6 +88,7 @@ function FeedProbe({
       stateRef.current.playCalls += 1;
     },
     retry: () => {},
+    stash: () => {},
     pause: () => {},
     toggle: () => {},
     seek: () => {},
