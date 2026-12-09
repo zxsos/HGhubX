@@ -9,7 +9,7 @@ mod i18n_packs;
 mod ios_browser_fetch;
 #[cfg(target_os = "ios")]
 mod ios_layout;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_env = "ohos", test))]
 mod ios_media_http;
 #[cfg(target_os = "ios")]
 mod ios_media_session;
@@ -53,15 +53,17 @@ mod updater;
 use api::Api;
 use tauri::Manager;
 
-/// AVFoundation loads media outside WKWebView's custom protocol handler.
-/// Start its loopback bridge only when an iOS native player requests it.
+/// AVFoundation (iOS) loads media outside WKWebView's custom protocol handler,
+/// and ArkWeb/Chromium (HarmonyOS) ignores HTTP `206`/`Content-Range` on
+/// non-HTTP custom schemes (`hg://`). Start the process-local capability
+/// loopback HTTP bridge only when a native player requests it.
 #[tauri::command]
 async fn media_http_origin() -> Result<String, String> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_env = "ohos"))]
     {
         ios_media_http::origin().await
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     {
         Err(i18n_err::key("error.mediaHttpIosOnly"))
     }

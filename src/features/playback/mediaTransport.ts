@@ -59,26 +59,32 @@ export function releaseMediaElement(video: HTMLVideoElement): void {
   video.load();
 }
 
-let verifiedIosOrigin: string | null = null;
-let iosOriginListenersBound = false;
+let verifiedLoopbackOrigin: string | null = null;
+let loopbackOriginListenersBound = false;
 
-function invalidateIosMediaOrigin(): void {
-  verifiedIosOrigin = null;
+function invalidateLoopbackMediaOrigin(): void {
+  verifiedLoopbackOrigin = null;
 }
 
-function ensureIosOriginInvalidation(): void {
-  if (iosOriginListenersBound || typeof window === "undefined") return;
-  iosOriginListenersBound = true;
-  window.addEventListener("hg:proxy-changed", invalidateIosMediaOrigin);
-  window.addEventListener("hg:line-changed", invalidateIosMediaOrigin);
+function ensureLoopbackOriginInvalidation(): void {
+  if (loopbackOriginListenersBound || typeof window === "undefined") return;
+  loopbackOriginListenersBound = true;
+  window.addEventListener("hg:proxy-changed", invalidateLoopbackMediaOrigin);
+  window.addEventListener("hg:line-changed", invalidateLoopbackMediaOrigin);
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) invalidateIosMediaOrigin();
+      if (document.hidden) invalidateLoopbackMediaOrigin();
     });
   }
 }
 
-/** Native AVFoundation cannot fetch WKURLSchemeHandler's hg:// resources. */
+/**
+ * iOS AVFoundation cannot fetch WKURLSchemeHandler's `hg://` resources, and
+ * HarmonyOS ArkWeb/Chromium ignores `206`/`Content-Range` on non-HTTP schemes
+ * (`hg://`), truncating direct MP4 playback to the first 512 KiB chunk.
+ * Both route native `<video>` through Rust's capability-protected loopback HTTP
+ * origin (`media_http_origin`).
+ */
 export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSource, callbacks: {
   isCurrent: () => boolean;
   onReady: () => void;
@@ -101,19 +107,19 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
     video.src = url;
     callbacks.onReady();
   };
-  const attachIosOrigin = (origin: string) => {
+  const attachLoopbackOrigin = (origin: string) => {
     attachedOrigin = origin;
     const onLive = () => {
       if (!current() || !attachedOrigin) return;
-      verifiedIosOrigin = attachedOrigin;
+      verifiedLoopbackOrigin = attachedOrigin;
       video.removeEventListener("loadedmetadata", onLive);
       video.removeEventListener("loadeddata", onLive);
       video.removeEventListener("canplay", onLive);
       video.removeEventListener("playing", onLive);
     };
     const onErr = () => {
-      if (attachedOrigin && verifiedIosOrigin === attachedOrigin) {
-        invalidateIosMediaOrigin();
+      if (attachedOrigin && verifiedLoopbackOrigin === attachedOrigin) {
+        invalidateLoopbackMediaOrigin();
       }
     };
     video.addEventListener("loadedmetadata", onLive);
@@ -130,10 +136,10 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
     };
     attach(`${origin}${source.route}`);
   };
-  if (platform === "ios") {
-    ensureIosOriginInvalidation();
-    if (verifiedIosOrigin) {
-      attachIosOrigin(verifiedIosOrigin);
+  if (platform === "ios" || platform === "harmony") {
+    ensureLoopbackOriginInvalidation();
+    if (verifiedLoopbackOrigin) {
+      attachLoopbackOrigin(verifiedLoopbackOrigin);
     } else {
       // Ask only when native playback needs it. Each attempt can retry a failed server start.
       void invoke<string>("media_http_origin").then(origin => {
@@ -143,9 +149,9 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
           || parsed.pathname === "/" || parsed.search || parsed.hash) {
           throw new Error("Invalid local media origin");
         }
-        attachIosOrigin(origin.replace(/\/$/, ""));
+        attachLoopbackOrigin(origin.replace(/\/$/, ""));
       }).catch(() => {
-        invalidateIosMediaOrigin();
+        invalidateLoopbackMediaOrigin();
         if (current()) callbacks.onError(tr("player.localMediaServiceFailedToStart"));
       });
     }

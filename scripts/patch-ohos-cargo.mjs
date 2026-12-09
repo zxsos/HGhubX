@@ -131,11 +131,40 @@ if (fs.existsSync(desktopCapPath)) {
 }
 
 const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+let confChanged = false;
 if (conf.plugins && typeof conf.plugins === "object" &&
     ("deep-link" in conf.plugins || "updater" in conf.plugins)) {
   delete conf.plugins["deep-link"];
   delete conf.plugins.updater;
   if (Object.keys(conf.plugins).length === 0) delete conf.plugins;
+  confChanged = true;
+}
+// ArkWeb/Chromium 忽略非 HTTP 自定义协议（hg://）上的 206/Content-Range，
+// 鸿蒙原生直链 <video> 复用与 iOS 相同的进程内随机端口 capability 回环 HTTP 服务（media_http_origin），
+// 仅对鸿蒙构建的 media-src 按 tauri.ios.conf.json 同口径放行 http://127.0.0.1:*。
+function allowLoopbackMediaSrc(csp, label) {
+  if (typeof csp !== "string") {
+    throw new Error(`[patch-ohos] tauri.conf.json 缺少 ${label}`);
+  }
+  const match = csp.match(/(media-src\s+[^;]+)(;|$)/);
+  if (!match) {
+    throw new Error(`[patch-ohos] ${label} 缺少 media-src 指令`);
+  }
+  if (match[1].includes("http://127.0.0.1:*")) {
+    return csp;
+  }
+  return csp.replace(match[0], `${match[1]} http://127.0.0.1:*${match[2]}`);
+}
+if (conf.app?.security) {
+  const nextCsp = allowLoopbackMediaSrc(conf.app.security.csp, "app.security.csp");
+  const nextDevCsp = allowLoopbackMediaSrc(conf.app.security.devCsp, "app.security.devCsp");
+  if (nextCsp !== conf.app.security.csp || nextDevCsp !== conf.app.security.devCsp) {
+    conf.app.security.csp = nextCsp;
+    conf.app.security.devCsp = nextDevCsp;
+    confChanged = true;
+  }
+}
+if (confChanged) {
   fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
 }
 
