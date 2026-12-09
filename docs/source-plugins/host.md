@@ -41,6 +41,49 @@ key；未声明时省略 `sort`，作者目录保持默认顺序。源声明顶�
 及 `moreKind: "channel" | "ranks"`。字段类型见[类型声明](../../sdk/source-plugin/v1/index.d.ts)。
 分享口令由打包工具生成；是 `hghubx-src://` 加上 gzip 后的 Base64URL 文本。
 
+#### `manifest.catalog` 与 `manifest.account` 配置示例
+
+```json
+// manifest.catalog：声明快捷入口、频道（二级分类/预览）与顶层排序菜单
+"catalog": {
+  "shortcuts": [
+    { "id": "latest", "label": "最新更新", "icon": "clock" }
+  ],
+  "channels": [
+    {
+      "id": "drama",
+      "label": "剧集",
+      "icon": "film",
+      "sorts": [
+        { "key": "all", "name": "全部", "default": true },
+        { "key": "romance", "name": "言情" },
+        { "key": "suspense", "name": "悬疑" }
+      ],
+      "preview": { "limit": 8, "moreKind": "channel", "moreCate": "drama", "moreName": "剧集" }
+    }
+  ],
+  "sorts": [
+    { "key": "latest", "name": "最新", "default": true },
+    { "key": "hot", "name": "最热" }
+  ]
+}
+```
+
+```json
+// manifest.account：按站点实际登录/注册字段与云端能力声明（不支持的云端能力显式设 false）
+"account": {
+  "login": {
+    "fields": [
+      { "name": "email", "type": "email", "label": "邮箱", "required": true, "autoComplete": "email" },
+      { "name": "password", "type": "password", "label": "密码", "required": true, "autoComplete": "current-password" },
+      { "name": "captcha", "type": "captcha", "label": "图形验证码", "required": true }
+    ]
+  },
+  "register": { "enabled": false },
+  "features": { "favorites": true, "history": false, "following": false, "profile": true }
+}
+```
+
 ### 网络地址分流
 
 | 清单字段 | 作用 |

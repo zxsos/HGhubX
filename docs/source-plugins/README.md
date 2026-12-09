@@ -19,6 +19,7 @@
 ```sh
 cp -R examples/sources/demo-offline my-source
 node scripts/pack-source.mjs my-source --check
+node scripts/verify-source.mjs my-source --search "示例"
 node scripts/pack-source.mjs my-source --out-dir /tmp/hghubx-source-out
 ```
 
@@ -52,7 +53,8 @@ module.exports = source;
 
 | 操作 | 命令 |
 | --- | --- |
-| 预检开发目录 | `node scripts/pack-source.mjs my-source --check` |
+| 预检开发目录（离线结构与语法） | `node scripts/pack-source.mjs my-source --check` |
+| 严格沙箱实测与封面/播放探活（支持目录、成品 `.json` 或 `.share.txt`） | `node scripts/verify-source.mjs my-source --search "关键词"` |
 | 输出 JSON 和分享口令文件 | `node scripts/pack-source.mjs my-source --out-dir /tmp/hghubx-source-out` |
 | 自签后打包 | `node scripts/pack-source.mjs my-source --key-file /path/to/source-private.pem --key-id my-source --out-dir /tmp/hghubx-source-out` |
 | 预检 JSON 成品 | `node scripts/pack-source.mjs --check-package /tmp/hghubx-source-out/你的源ID-v1.0.0.json` |
@@ -94,11 +96,10 @@ MoonTV/LunaTV 的 `api_site` 读取站点的 `api`、`name`，缺少名称时使
 
 **手机/电脑：**打开「设置」→「视频源与连接」→「视频源」，在「导入视频源」提交清单，在「订阅清单」勾选站点并点「导入所选」。
 
-**电视：**不能直接导入原始订阅清单。先在手机端导入并启用要同步的站点。让手机和电视连到同一局域网；
-在电视端打开首次使用的「导入视频源」，或「设置」→「手机同步」查看二维码/配对码。
-在手机端打开「设置」→「视频源与连接」→「连接 TV」，扫码配对，或输入配对码后点「配对并同步」；已配对可用「双向同步」。
-同步的是手机当前启用的单个源，不是整个订阅或所有已安装站点。手上已有单个 v1 源包或分享口令时，
-也可在电视的局域网推送页面直接推送该包。
+**电视：**不能直接导入原始订阅清单。先在手机或电脑标准版导入要同步的站点，并让两台设备连到同一局域网；
+在电视端打开首次使用的「导入视频源」，或进入「设置」→「局域网互联」查看发现态、二维码或 4 位连接码。
+在标准版打开「设置」→「局域网互联」，点击发现到的电视设备（或扫码 / 输入 `IP:端口` 与连接码）完成配对后，即可在「传视频源」中勾选推送单个或多个已安装源。
+手上已有单个 v1 源包或分享口令时，也可通过旧版浏览器推源页直接推送该包。
 
 具体识别规则见[订阅解析](../../src-tauri/src/source/subscription.rs)。
 

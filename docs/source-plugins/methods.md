@@ -138,6 +138,98 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 }
 ```
 
+#### 扩展对象最小返回示例
+
+启用排行榜、标签、专题、评论或图文帖子能力时，按以下字段名直接返回（完整可选字段见 [前端契约类型](../../src/shared/api/types.ts)）：
+
+```json
+// RankItem（rank({ kind }) 的 items 元素；video_id 必须可直接传给 detail({ id })）
+{
+  "rank": 1,
+  "video_id": 10001,
+  "title": "影片标题",
+  "cover": "https://img.example.com/cover.jpg",
+  "tags": ["剧情"],
+  "score": 8.6,
+  "cate_name": "剧集",
+  "episode_count": 12,
+  "is_finished": false,
+  "metric_label": "热度",
+  "metric_value": 12800,
+  "metrics": { "collect": 320, "comment": 45, "like": 890, "play": 12800 }
+}
+```
+
+```json
+// TagGroup（tags() 的 categories 元素；tagVideos 收到的 tag 为 TagItem.name）
+{
+  "id": 1,
+  "name": "题材",
+  "sort": 1,
+  "tags": [
+    { "id": 101, "name": "剧情", "slug": "drama", "video_count": 128 }
+  ]
+}
+```
+
+```json
+// TopicDetail（topic({ slug, page, size }) 返回值）
+{
+  "topic": {
+    "id": 501,
+    "slug": "annual-picks",
+    "title": "年度精选",
+    "cover": "https://img.example.com/topic.jpg",
+    "intro": "专题简介",
+    "video_count": 20
+  },
+  "videos": {
+    "items": [],
+    "pagination": { "page": 1, "pages": 1, "size": 20, "total": 0 }
+  }
+}
+```
+
+```json
+// CommentPage（comments({ id, ep, page, size }) 返回值）
+{
+  "ep": 1,
+  "items": [
+    {
+      "id": 80001,
+      "user_id": 1001,
+      "nickname": "观众A",
+      "avatar": "https://img.example.com/avatar.jpg",
+      "avatar_color": "#4f46e5",
+      "text": "这一集节奏很好",
+      "time": "2026-12-09 12:00",
+      "like_count": 12,
+      "liked": false,
+      "reply_count": 0,
+      "reply_id": 0,
+      "reply_list": []
+    }
+  ],
+  "pagination": { "page": 1, "pages": 1, "size": 20, "total": 1 }
+}
+```
+
+```json
+// Post（posts() / post({ id }) 条目；带视频时填 video_url 或实现 postPlayback）
+{
+  "id": 20001,
+  "title": "图文标题",
+  "desc": "摘要",
+  "content": "正文内容",
+  "cover": "https://img.example.com/post.jpg",
+  "tags": ["幕后"],
+  "hot": 520,
+  "author": { "id": 1, "name": "官方", "avatar": "" },
+  "counts": { "like": 20, "comment": 3, "collect": 8, "hot": 520 },
+  "created_at": "2026-12-09"
+}
+```
+
 ## 分类、标签、榜单与作者
 
 这里的请求由已声明的能力或目录配置触发。未启用的功能可以不实现，已启用则要实现使用的整条链路。
