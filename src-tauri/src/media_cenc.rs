@@ -102,6 +102,7 @@ struct BoxHeader {
 pub(crate) enum TopLevelLayout {
     MoovComplete { moov_start: u64, moov_end: u64 },
     NeedMoovRange { start: u64, end: Option<u64> },
+    NeedMoreHead { next_offset: u64 },
     Fragmented,
     NotMp4,
 }
@@ -364,9 +365,27 @@ pub(crate) fn inspect_top_level_boxes(head: &[u8], total_file_size: Option<u64>)
             };
         }
         if box_end > head_len {
+            if kind == *b"mdat" {
+                if let Some(total) = total_file_size {
+                    if box_end < total && total - box_end <= MAX_CENC_MOOV_BYTES as u64 {
+                        return TopLevelLayout::NeedMoovRange {
+                            start: box_end,
+                            end: Some(total),
+                        };
+                    }
+                    return TopLevelLayout::NotMp4;
+                }
+                return TopLevelLayout::NeedMoovRange {
+                    start: box_end,
+                    end: None,
+                };
+            }
+            if total_file_size.is_some_and(|total| box_end >= total) {
+                return TopLevelLayout::NotMp4;
+            }
             if matches!(
                 &kind,
-                b"mdat" | b"free" | b"wide" | b"skip" | b"meta" | b"udta" | b"pdin"
+                b"free" | b"wide" | b"skip" | b"meta" | b"udta" | b"pdin"
             ) {
                 if let Some(total) = total_file_size {
                     if box_end < total && total - box_end <= MAX_CENC_MOOV_BYTES as u64 {
@@ -375,24 +394,16 @@ pub(crate) fn inspect_top_level_boxes(head: &[u8], total_file_size: Option<u64>)
                             end: Some(total),
                         };
                     }
-                } else if kind == *b"mdat" {
-                    return TopLevelLayout::NeedMoovRange {
-                        start: box_end,
-                        end: None,
-                    };
                 }
             }
-            break;
+            return TopLevelLayout::NeedMoreHead {
+                next_offset: box_end,
+            };
         }
         off = box_end;
     }
-    if off < head_len && total_file_size.is_none_or(|total| off < total) {
-        let cap_end = total_file_size
-            .map(|t| t.min(off.saturating_add(MAX_CENC_MOOV_BYTES as u64)));
-        return TopLevelLayout::NeedMoovRange {
-            start: off,
-            end: cap_end,
-        };
+    if off <= head_len && total_file_size.is_none_or(|total| off < total) {
+        return TopLevelLayout::NeedMoreHead { next_offset: off };
     }
     TopLevelLayout::NotMp4
 }
@@ -1397,6 +1408,41 @@ impl Mp4CencIndex {
             }
         }
         (aligned_start, aligned_end_excl.saturating_sub(1))
+    }
+
+    /// For streaming `cbc1`/`cbcs` decryption, returns the largest file offset
+    /// `<= buf_end` that does not split any encrypted CBC sample across the end
+    /// of `[buf_start, buf_end)` so `[buf_start, safe_end)` can be decrypted and
+    /// emitted immediately while `[safe_end, buf_end)` waits for the next chunk.
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "ios",
+        test
+    ))]
+    pub(crate) fn cbc_flushable_end(&self, buf_start: u64, buf_end: u64) -> u64 {
+        if !self.has_cbc || buf_end <= buf_start || self.samples.is_empty() {
+            return buf_end;
+        }
+        let first_idx = self
+            .samples
+            .partition_point(|s| s.offset.saturating_add(s.len as u64) <= buf_start);
+        let end_idx = self.samples.partition_point(|s| s.offset < buf_end);
+        if first_idx >= end_idx {
+            return buf_end;
+        }
+        let mut safe = buf_end;
+        for sample in &self.samples[first_idx..end_idx] {
+            let sample_end = sample.offset.saturating_add(sample.len as u64);
+            if sample_end > buf_end
+                && self
+                    .tracks
+                    .get(sample.track_idx as usize)
+                    .is_some_and(|t| t.scheme.is_cbc())
+            {
+                safe = safe.min(sample.offset.max(buf_start));
+            }
+        }
+        safe
     }
 
     fn estimated_bytes(&self) -> usize {

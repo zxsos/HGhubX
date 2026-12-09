@@ -866,7 +866,7 @@ pub(crate) fn should_bypass_stream_for_decrypt(url: &str, head: bool) -> bool {
     if head {
         !plan.preserves_length()
     } else {
-        true
+        !plan.is_range_compatible()
     }
 }
 

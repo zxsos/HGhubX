@@ -1602,6 +1602,9 @@ pub(crate) fn serve_cached_body(
 const INITIAL_OPEN_RANGE_CHUNK_BYTES: usize = 512 * 1024;
 /// Maximum byte window requested per upstream `Range` call (2 MiB).
 const MAX_RANGE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum sample-aligned window for `cbc1`/`cbcs` Range or streaming decryption
+/// (lets a 2 MiB window expand across boundary IDR frames without buffering whole files).
+const MAX_CBC_ALIGNED_WINDOW_BYTES: usize = MAX_RANGE_CHUNK_BYTES + 4 * 1024 * 1024;
 /// Extra safety margin above `MAX_RANGE_CHUNK_BYTES` when reading a 206 body.
 const MAX_RANGE_RESPONSE_BYTES: usize = MAX_RANGE_CHUNK_BYTES + 64 * 1024;
 /// Ceiling when an upstream ignores `Range` and replies with a full `200 OK`.
@@ -2772,30 +2775,62 @@ async fn ensure_cenc_index(
     }
 
     let mut fetched_head: Option<Vec<u8>> = None;
-    let (head_slice, total_size): (&[u8], Option<u64>) =
-        if parsed.start == 0 && current_bytes.len() >= 12 {
-            (current_bytes, parsed.total)
-        } else {
-            let head_end = parsed
-                .total
-                .map_or(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64, |t| {
-                    t.min(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64)
-                });
-            let (buf, head_total) = fetch_cenc_bytes_window(
-                url,
-                0,
-                head_end,
-                seg_pipe,
-                public_dns,
-                hls_unwrap,
-                deadline,
-            )
-            .await?;
-            let slot = fetched_head.insert(buf);
-            (slot.as_slice(), head_total.or(parsed.total))
-        };
+    let mut head_total_opt = parsed.total;
+    let mut using_current = parsed.start == 0 && current_bytes.len() >= 12;
+    let mut layout = if using_current {
+        crate::media_cenc::inspect_top_level_boxes(current_bytes, head_total_opt)
+    } else {
+        let head_end = head_total_opt
+            .map_or(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64, |t| {
+                t.min(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64)
+            });
+        let (buf, head_total) = fetch_cenc_bytes_window(
+            url,
+            0,
+            head_end,
+            seg_pipe,
+            public_dns,
+            hls_unwrap,
+            deadline,
+        )
+        .await?;
+        head_total_opt = head_total.or(head_total_opt);
+        let slot = fetched_head.insert(buf);
+        crate::media_cenc::inspect_top_level_boxes(slot.as_slice(), head_total_opt)
+    };
 
-    let layout = crate::media_cenc::inspect_top_level_boxes(head_slice, total_size);
+    if matches!(layout, crate::media_cenc::TopLevelLayout::NeedMoreHead { .. })
+        && using_current
+        && current_bytes.len() < INITIAL_OPEN_RANGE_CHUNK_BYTES
+        && head_total_opt.is_none_or(|t| (current_bytes.len() as u64) < t)
+    {
+        let head_end = head_total_opt
+            .map_or(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64, |t| {
+                t.min(INITIAL_OPEN_RANGE_CHUNK_BYTES as u64)
+            });
+        let (buf, head_total) = fetch_cenc_bytes_window(
+            url,
+            0,
+            head_end,
+            seg_pipe,
+            public_dns,
+            hls_unwrap,
+            deadline,
+        )
+        .await?;
+        head_total_opt = head_total.or(head_total_opt);
+        using_current = false;
+        let slot = fetched_head.insert(buf);
+        layout = crate::media_cenc::inspect_top_level_boxes(slot.as_slice(), head_total_opt);
+    }
+
+    let head_slice: &[u8] = if using_current {
+        current_bytes
+    } else {
+        fetched_head.as_deref().unwrap_or(&[])
+    };
+    let total_size = head_total_opt;
+
     let parsed_moov = match layout {
         crate::media_cenc::TopLevelLayout::MoovComplete {
             moov_start,
@@ -2841,6 +2876,31 @@ async fn ensure_cenc_index(
                 buf
             };
             crate::media_cenc::parse_moov_in_region_async(region, start, keyset)
+                .await
+                .map_err(RangeError::Fatal)?
+        }
+        crate::media_cenc::TopLevelLayout::NeedMoreHead { next_offset } => {
+            let probe_end = total_size
+                .map(|t| t.min(next_offset.saturating_add(MAX_RANGE_CHUNK_BYTES as u64)))
+                .unwrap_or_else(|| next_offset.saturating_add(MAX_RANGE_CHUNK_BYTES as u64));
+            if probe_end <= next_offset
+                || probe_end - next_offset > crate::media_cenc::MAX_CENC_MOOV_BYTES as u64
+            {
+                return Ok(CencIndexResolution::Ready(Arc::new(
+                    crate::media_cenc::Mp4CencIndex::passthrough(),
+                )));
+            }
+            let (region, _) = fetch_cenc_bytes_window(
+                url,
+                next_offset,
+                probe_end,
+                seg_pipe,
+                public_dns,
+                hls_unwrap,
+                deadline,
+            )
+            .await?;
+            crate::media_cenc::parse_moov_in_region_async(region, next_offset, keyset)
                 .await
                 .map_err(RangeError::Fatal)?
         }
@@ -2997,7 +3057,7 @@ async fn fetch_range_with_retries(
                                             let aligned_len = a_end
                                                 .saturating_sub(a_start)
                                                 .saturating_add(1);
-                                            if aligned_len > MAX_RANGE_CHUNK_BYTES as u64 {
+                                            if aligned_len > MAX_CBC_ALIGNED_WINDOW_BYTES as u64 {
                                                 return RangeFlightOutcome::FallbackToSegment;
                                             }
                                             let (aligned_raw, _) = match fetch_cenc_bytes_window(
@@ -3488,6 +3548,18 @@ const MAX_UNBOUNDED_STREAM_BYTES: u64 = 512 * 1024 * 1024;
     target_os = "ios",
     test
 ))]
+struct StreamDecryptState {
+    seg_pipe: Option<Arc<crate::media_decrypt::ByteTransformPipeline>>,
+    cenc: Option<Arc<crate::media_cenc::Mp4CencIndex>>,
+    base_offset: u64,
+    first_chunk_seg_transformed: bool,
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
 pub(crate) struct StreamedSegment {
     pub(crate) status: StatusCode,
     pub(crate) mime: String,
@@ -3496,6 +3568,7 @@ pub(crate) struct StreamedSegment {
     pub(crate) accept_ranges: bool,
     first_chunk: Vec<u8>,
     upstream: Option<reqwest::Response>,
+    decrypt: Option<StreamDecryptState>,
     resource: Option<String>,
     started: Option<Instant>,
 }
@@ -3631,6 +3704,236 @@ async fn read_first_chunk(
     target_os = "ios",
     test
 ))]
+enum StreamDecryptPrep {
+    Ready {
+        first_chunk: Vec<u8>,
+        stream_eof: bool,
+        decrypt: Option<StreamDecryptState>,
+    },
+    FallbackToBuffered,
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+#[allow(clippy::too_many_arguments)]
+async fn prepare_stream_decrypt(
+    url: &str,
+    plan: &Arc<crate::media_decrypt::StreamDecryptPlan>,
+    is_partial: bool,
+    base_offset: u64,
+    expected_len: Option<u64>,
+    total_size: Option<u64>,
+    is_tiny_head_probe: bool,
+    mut first_chunk: Vec<u8>,
+    resp: &mut reqwest::Response,
+    mime: &mut String,
+    public_dns: bool,
+    hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+    deadline: Instant,
+) -> Result<StreamDecryptPrep, RangeError> {
+    if let Some(ref pipe) = plan.segment_bytes {
+        first_chunk = crate::media_decrypt::transform_window_async(
+            Arc::clone(pipe),
+            base_offset,
+            first_chunk,
+        )
+        .await
+        .map_err(RangeError::Fatal)?;
+    }
+    if base_offset == 0 {
+        if looks_like_playlist_prefix(&first_chunk)
+            || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk)
+        {
+            return Ok(StreamDecryptPrep::FallbackToBuffered);
+        }
+        if plan.segment_bytes.is_some() && *mime == "application/octet-stream" {
+            let sniffed = crate::media_unwrap::sniff_unwrapped_mime(&first_chunk);
+            if sniffed != "application/octet-stream" {
+                *mime = sniffed.to_string();
+            }
+        }
+    }
+
+    if let Some(ref keyset) = plan.mp4_cenc {
+        if !is_tiny_head_probe {
+            let scope = range_cache_scope_with(hls_unwrap);
+            let cache_key = format!(
+                "{}:{}:{}:{}:{url}",
+                u8::from(scope.req_scope.strict),
+                scope.req_scope.generation,
+                scope.generation,
+                plan.id
+            );
+            let mut head_buf = first_chunk;
+            let mut stream_eof =
+                head_buf.is_empty() || expected_len.is_some_and(|l| head_buf.len() as u64 >= l);
+            let index = if let Some(hit) = crate::media_cenc::get_cached_index(&cache_key) {
+                hit
+            } else {
+                if base_offset == 0 {
+                    // For fast-start MP4s, pull `moov` directly off the open upstream
+                    // connection instead of opening a redundant Range request.
+                    loop {
+                        if stream_eof
+                            || head_buf.len() >= crate::media_cenc::MAX_CENC_MOOV_BYTES
+                            || expected_len.is_some_and(|l| head_buf.len() as u64 >= l)
+                        {
+                            break;
+                        }
+                        let need_more = if head_buf.len() < 12 {
+                            true
+                        } else {
+                            match crate::media_cenc::inspect_top_level_boxes(&head_buf, total_size)
+                            {
+                                crate::media_cenc::TopLevelLayout::MoovComplete { .. }
+                                | crate::media_cenc::TopLevelLayout::Fragmented
+                                | crate::media_cenc::TopLevelLayout::NotMp4 => false,
+                                crate::media_cenc::TopLevelLayout::NeedMoreHead { next_offset } => {
+                                    next_offset < INITIAL_OPEN_RANGE_CHUNK_BYTES as u64
+                                        && (head_buf.len() as u64)
+                                            < INITIAL_OPEN_RANGE_CHUNK_BYTES as u64
+                                }
+                                crate::media_cenc::TopLevelLayout::NeedMoovRange { start, end } => {
+                                    match end {
+                                        Some(target_end) => {
+                                            start <= head_buf.len() as u64
+                                                && target_end
+                                                    <= crate::media_cenc::MAX_CENC_MOOV_BYTES as u64
+                                                && (head_buf.len() as u64) < target_end
+                                                && expected_len.is_none_or(|l| target_end <= l)
+                                        }
+                                        None => false,
+                                    }
+                                }
+                            }
+                        };
+                        if !need_more {
+                            break;
+                        }
+                        let mut next = read_first_chunk(resp, deadline).await?;
+                        if next.is_empty() {
+                            stream_eof = true;
+                            break;
+                        }
+                        crate::media_stats::record_rx(next.len() as u64);
+                        let chunk_off = head_buf.len() as u64;
+                        if let Some(limit) = expected_len {
+                            let rem = limit.saturating_sub(chunk_off);
+                            if next.len() as u64 > rem {
+                                if is_partial {
+                                    return Err(RangeError::Retryable(
+                                        "upstream range response exceeded content-range".into(),
+                                    ));
+                                }
+                                next.truncate(rem as usize);
+                                stream_eof = true;
+                            }
+                        }
+                        if let Some(ref pipe) = plan.segment_bytes {
+                            next = crate::media_decrypt::transform_window_async(
+                                Arc::clone(pipe),
+                                chunk_off,
+                                next,
+                            )
+                            .await
+                            .map_err(RangeError::Fatal)?;
+                        }
+                        head_buf.extend_from_slice(&next);
+                    }
+                }
+                let synthetic_end = if head_buf.is_empty() {
+                    base_offset
+                } else {
+                    base_offset.saturating_add(head_buf.len() as u64 - 1)
+                };
+                let synthetic_parsed = ParsedContentRange {
+                    start: base_offset,
+                    end: synthetic_end,
+                    total: total_size,
+                    len: head_buf.len() as u64,
+                };
+                match ensure_cenc_index(
+                    url,
+                    scope,
+                    plan.id,
+                    Arc::clone(keyset),
+                    plan.segment_bytes.as_ref(),
+                    synthetic_parsed,
+                    &head_buf,
+                    public_dns,
+                    hls_unwrap,
+                    deadline,
+                )
+                .await?
+                {
+                    CencIndexResolution::Ready(idx) => idx,
+                    CencIndexResolution::SkipTinyHeadProbe => {
+                        Arc::new(crate::media_cenc::Mp4CencIndex::passthrough())
+                    }
+                    CencIndexResolution::FallbackToSegment => {
+                        return Ok(StreamDecryptPrep::FallbackToBuffered);
+                    }
+                }
+            };
+
+            if index.has_cbc() {
+                let req_end = expected_len
+                    .filter(|&l| l > 0)
+                    .map(|l| base_offset.saturating_add(l - 1))
+                    .or_else(|| total_size.filter(|&t| t > 0).map(|t| t - 1));
+                let cbc_unaligned = match req_end {
+                    Some(end_inc) => {
+                        let (a_start, raw_end) = index.expand_cbc_window(base_offset, end_inc);
+                        let a_end = total_size
+                            .map_or(raw_end, |t| raw_end.min(t.saturating_sub(1)));
+                        a_start < base_offset || (is_partial && a_end > end_inc)
+                    }
+                    None => base_offset > 0,
+                };
+                if cbc_unaligned {
+                    return Ok(StreamDecryptPrep::FallbackToBuffered);
+                }
+            }
+            if !index.is_passthrough() && *mime == "application/octet-stream" {
+                *mime = "video/mp4".into();
+            }
+            return Ok(StreamDecryptPrep::Ready {
+                first_chunk: head_buf,
+                stream_eof,
+                decrypt: Some(StreamDecryptState {
+                    seg_pipe: plan.segment_bytes.clone(),
+                    cenc: Some(index),
+                    base_offset,
+                    first_chunk_seg_transformed: true,
+                }),
+            });
+        }
+    }
+
+    let stream_eof =
+        first_chunk.is_empty() || expected_len.is_some_and(|l| first_chunk.len() as u64 >= l);
+    let decrypt = plan.segment_bytes.as_ref().map(|pipe| StreamDecryptState {
+        seg_pipe: Some(Arc::clone(pipe)),
+        cenc: None,
+        base_offset,
+        first_chunk_seg_transformed: true,
+    });
+    Ok(StreamDecryptPrep::Ready {
+        first_chunk,
+        stream_eof,
+        decrypt,
+    })
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+#[allow(clippy::too_many_arguments)]
 async fn open_stream_once(
     url: &str,
     req_range: Option<&StreamRange>,
@@ -3638,6 +3941,7 @@ async fn open_stream_once(
     attempt: u32,
     public_dns: bool,
     hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+    decrypt_plan: Option<&Arc<crate::media_decrypt::StreamDecryptPlan>>,
     deadline: Instant,
 ) -> Result<StreamOpenOutcome, RangeError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3738,6 +4042,7 @@ async fn open_stream_once(
                 accept_ranges: upstream_accepts_ranges(&resp),
                 first_chunk: Vec::new(),
                 upstream: None,
+                decrypt: None,
                 resource: None,
                 started: None,
             })));
@@ -3761,6 +4066,7 @@ async fn open_stream_once(
             accept_ranges: true,
             first_chunk: Vec::new(),
             upstream: None,
+            decrypt: None,
             resource: None,
             started: None,
         })));
@@ -3784,25 +4090,63 @@ async fn open_stream_once(
             return Ok(StreamOpenOutcome::FallbackToBuffered);
         };
         let expected_len = parsed.len;
-        let first_chunk = read_first_chunk(&mut resp, deadline).await?;
-        if req_range.is_some_and(|r| r.starts_at_zero)
-            && (looks_like_playlist_prefix(&first_chunk)
-                || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk))
-        {
-            return Ok(StreamOpenOutcome::FallbackToBuffered);
-        }
+        let mut first_chunk = read_first_chunk(&mut resp, deadline).await?;
         if first_chunk.len() as u64 > expected_len {
             return Err(RangeError::Retryable("upstream range response exceeded content-range".into()));
         }
         crate::media_stats::record_rx(first_chunk.len() as u64);
+        let mut mime = infer_mime(url, ctype.as_deref());
+        let mut stream_eof = first_chunk.len() as u64 >= expected_len;
+        let decrypt = if let Some(plan) = decrypt_plan {
+            let is_tiny_head_probe = parsed.start == 0 && parsed.end < 8;
+            match prepare_stream_decrypt(
+                url,
+                plan,
+                true,
+                parsed.start,
+                Some(expected_len),
+                parsed.total,
+                is_tiny_head_probe,
+                first_chunk,
+                &mut resp,
+                &mut mime,
+                public_dns,
+                hls_unwrap,
+                deadline,
+            )
+            .await?
+            {
+                StreamDecryptPrep::Ready {
+                    first_chunk: prepared,
+                    stream_eof: eof,
+                    decrypt,
+                } => {
+                    first_chunk = prepared;
+                    stream_eof = eof;
+                    decrypt
+                }
+                StreamDecryptPrep::FallbackToBuffered => {
+                    return Ok(StreamOpenOutcome::FallbackToBuffered);
+                }
+            }
+        } else {
+            if req_range.is_some_and(|r| r.starts_at_zero)
+                && (looks_like_playlist_prefix(&first_chunk)
+                    || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk))
+            {
+                return Ok(StreamOpenOutcome::FallbackToBuffered);
+            }
+            None
+        };
         return Ok(StreamOpenOutcome::Stream(Box::new(StreamedSegment {
             status: StatusCode::PARTIAL_CONTENT,
-            mime: infer_mime(url, ctype.as_deref()),
+            mime,
             content_length: Some(expected_len),
             content_range: Some(content_range),
             accept_ranges: true,
             first_chunk,
-            upstream: Some(resp),
+            upstream: (!stream_eof).then_some(resp),
+            decrypt,
             resource: None,
             started: None,
         })));
@@ -3817,21 +4161,59 @@ async fn open_stream_once(
         }
         let content_length = header_content_length(&resp).or_else(|| resp.content_length());
         let accept_ranges = upstream_accepts_ranges(&resp);
-        let first_chunk = read_first_chunk(&mut resp, deadline).await?;
-        if looks_like_playlist_prefix(&first_chunk)
-            || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk)
-        {
-            return Ok(StreamOpenOutcome::FallbackToBuffered);
-        }
+        let mut first_chunk = read_first_chunk(&mut resp, deadline).await?;
         crate::media_stats::record_rx(first_chunk.len() as u64);
+        let mut mime = infer_mime(url, ctype.as_deref());
+        let mut stream_eof = first_chunk.is_empty()
+            || content_length.is_some_and(|l| first_chunk.len() as u64 >= l);
+        let decrypt = if let Some(plan) = decrypt_plan {
+            match prepare_stream_decrypt(
+                url,
+                plan,
+                false,
+                0,
+                content_length,
+                content_length,
+                false,
+                first_chunk,
+                &mut resp,
+                &mut mime,
+                public_dns,
+                hls_unwrap,
+                deadline,
+            )
+            .await?
+            {
+                StreamDecryptPrep::Ready {
+                    first_chunk: prepared,
+                    stream_eof: eof,
+                    decrypt,
+                } => {
+                    first_chunk = prepared;
+                    stream_eof = eof;
+                    decrypt
+                }
+                StreamDecryptPrep::FallbackToBuffered => {
+                    return Ok(StreamOpenOutcome::FallbackToBuffered);
+                }
+            }
+        } else {
+            if looks_like_playlist_prefix(&first_chunk)
+                || crate::media_unwrap::looks_like_wrapped_prefix(hls_unwrap, &first_chunk)
+            {
+                return Ok(StreamOpenOutcome::FallbackToBuffered);
+            }
+            None
+        };
         return Ok(StreamOpenOutcome::Stream(Box::new(StreamedSegment {
             status: StatusCode::OK,
-            mime: infer_mime(url, ctype.as_deref()),
+            mime,
             content_length,
             content_range: None,
             accept_ranges,
             first_chunk,
-            upstream: Some(resp),
+            upstream: (!stream_eof).then_some(resp),
+            decrypt,
             resource: None,
             started: None,
         })));
@@ -3917,6 +4299,22 @@ pub(crate) async fn open_stream_segment(
         return StreamDecision::FallbackToBuffered;
     }
 
+    let decrypt_plan = if head {
+        None
+    } else {
+        let plan = crate::media_referer::lookup_stream_decrypt_with_role(&target).and_then(
+            |(p, role)| {
+                (role != crate::media_referer::DecryptUrlRole::ChildPlaylist
+                    && p.has_segment_transform())
+                .then_some(p)
+            },
+        );
+        if plan.as_ref().is_some_and(|p| !p.is_range_compatible()) {
+            return StreamDecision::FallbackToBuffered;
+        }
+        plan
+    };
+
     let req_range = if head {
         None
     } else {
@@ -3944,6 +4342,7 @@ pub(crate) async fn open_stream_segment(
             attempt + 1,
             using_public_dns,
             hls_unwrap,
+            decrypt_plan.as_ref(),
             deadline,
         )
         .await
@@ -4163,6 +4562,11 @@ pub(crate) async fn pump_stream_segment(
         return Ok(false);
     }
 
+    if let Some(decrypt) = segment.decrypt.take() {
+        return pump_decrypted_stream_segment(stream, head_bytes, segment, decrypt, keep_alive)
+            .await;
+    }
+
     let first_slice = if !segment.first_chunk.is_empty() {
         let mut slice = segment.first_chunk.as_slice();
         if let Some(limit) = expected.filter(|&limit| slice.len() as u64 > limit) {
@@ -4257,6 +4661,260 @@ pub(crate) async fn pump_stream_segment(
     record_stream_end(&segment, written);
     let complete = expected.is_none_or(|limit| written == limit);
     let can_keep_alive = keep_alive && expected.is_some() && complete && !errored && !truncated;
+    if can_keep_alive {
+        stream.flush().await?;
+        Ok(true)
+    } else {
+        let _ = stream.shutdown().await;
+        Ok(false)
+    }
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+async fn write_stream_output(
+    stream: &mut tokio::net::TcpStream,
+    head_bytes: &[u8],
+    head_sent: &mut bool,
+    data: &[u8],
+) -> std::io::Result<bool> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let res = if !*head_sent {
+        *head_sent = true;
+        tokio::time::timeout(STREAM_WRITE_TIMEOUT, write_all_vectored(stream, head_bytes, data))
+            .await
+    } else if data.is_empty() {
+        return Ok(true);
+    } else {
+        tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(data)).await
+    };
+    match res {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(err)) if is_client_disconnect(&err) => Ok(false),
+        Ok(Err(err)) => Err(err),
+        Err(_) => {
+            let _ = stream.shutdown().await;
+            Ok(false)
+        }
+    }
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "ios",
+    test
+))]
+async fn pump_decrypted_stream_segment(
+    stream: &mut tokio::net::TcpStream,
+    head_bytes: &[u8],
+    mut segment: StreamedSegment,
+    decrypt: StreamDecryptState,
+    keep_alive: bool,
+) -> std::io::Result<bool> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let expected = segment.content_length;
+    let has_cbc = decrypt.cenc.as_ref().is_some_and(|c| c.has_cbc());
+    let mut head_sent = false;
+    let mut written: u64 = 0;
+    let mut consumed: u64 = 0;
+    let mut truncated = false;
+    let mut errored = false;
+    let mut cbc_pending: Vec<u8> = Vec::new();
+    let mut cbc_pending_offset: u64 = decrypt.base_offset;
+
+    let mut upstream = segment.upstream.take();
+    let mut initial = Some(std::mem::take(&mut segment.first_chunk));
+
+    loop {
+        let (mut buf, already_seg_transformed) = if let Some(first) = initial.take() {
+            if first.is_empty() {
+                if upstream.is_none() {
+                    break;
+                }
+                continue;
+            }
+            (first, decrypt.first_chunk_seg_transformed)
+        } else {
+            if truncated || expected.is_some_and(|limit| consumed >= limit) {
+                break;
+            }
+            let Some(ref mut up) = upstream else {
+                break;
+            };
+            let next = match tokio::time::timeout(STREAM_CHUNK_TIMEOUT, up.chunk()).await {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(_)) | Err(_) => {
+                    errored = true;
+                    break;
+                }
+            };
+            let Some(chunk) = next else {
+                break;
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            crate::media_stats::record_rx(chunk.len() as u64);
+            (Vec::from(chunk), false)
+        };
+
+        if let Some(limit) = expected {
+            let rem = limit.saturating_sub(consumed);
+            if rem == 0 {
+                truncated = true;
+                break;
+            }
+            if buf.len() as u64 > rem {
+                buf.truncate(rem as usize);
+                truncated = true;
+            }
+        } else if consumed.saturating_add(buf.len() as u64) > MAX_UNBOUNDED_STREAM_BYTES {
+            truncated = true;
+            break;
+        }
+
+        let chunk_offset = decrypt.base_offset.saturating_add(consumed);
+        let chunk_len = buf.len() as u64;
+        consumed = consumed.saturating_add(chunk_len);
+
+        if !already_seg_transformed {
+            if let Some(ref pipe) = decrypt.seg_pipe {
+                match crate::media_decrypt::transform_window_async(
+                    Arc::clone(pipe),
+                    chunk_offset,
+                    buf,
+                )
+                .await
+                {
+                    Ok(dec) => buf = dec,
+                    Err(_) => {
+                        errored = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !has_cbc {
+            if let Some(ref idx) = decrypt.cenc {
+                match crate::media_cenc::decrypt_window_async(Arc::clone(idx), chunk_offset, buf)
+                    .await
+                {
+                    Ok(dec) => buf = dec,
+                    Err(_) => {
+                        errored = true;
+                        break;
+                    }
+                }
+            }
+            match write_stream_output(stream, head_bytes, &mut head_sent, &buf).await {
+                Ok(true) => written = written.saturating_add(buf.len() as u64),
+                Ok(false) => {
+                    record_stream_end(&segment, written);
+                    return Ok(false);
+                }
+                Err(err) => {
+                    record_stream_end(&segment, written);
+                    return Err(err);
+                }
+            }
+        } else if let Some(ref idx) = decrypt.cenc {
+            if cbc_pending.is_empty() {
+                cbc_pending_offset = chunk_offset;
+            }
+            cbc_pending.extend_from_slice(&buf);
+            let pending_end = cbc_pending_offset.saturating_add(cbc_pending.len() as u64);
+            let safe_end = idx.cbc_flushable_end(cbc_pending_offset, pending_end);
+            if safe_end > cbc_pending_offset {
+                let flush_len = (safe_end - cbc_pending_offset) as usize;
+                let to_flush = if flush_len == cbc_pending.len() {
+                    std::mem::take(&mut cbc_pending)
+                } else {
+                    let rest = cbc_pending.split_off(flush_len);
+                    std::mem::replace(&mut cbc_pending, rest)
+                };
+                let dec = match crate::media_cenc::decrypt_window_async(
+                    Arc::clone(idx),
+                    cbc_pending_offset,
+                    to_flush,
+                )
+                .await
+                {
+                    Ok(dec) => dec,
+                    Err(_) => {
+                        errored = true;
+                        break;
+                    }
+                };
+                cbc_pending_offset = safe_end;
+                match write_stream_output(stream, head_bytes, &mut head_sent, &dec).await {
+                    Ok(true) => written = written.saturating_add(dec.len() as u64),
+                    Ok(false) => {
+                        record_stream_end(&segment, written);
+                        return Ok(false);
+                    }
+                    Err(err) => {
+                        record_stream_end(&segment, written);
+                        return Err(err);
+                    }
+                }
+            }
+            if cbc_pending.len() > MAX_CBC_ALIGNED_WINDOW_BYTES {
+                errored = true;
+                break;
+            }
+        }
+    }
+
+    if !errored && !cbc_pending.is_empty() {
+        if let Some(ref idx) = decrypt.cenc {
+            match crate::media_cenc::decrypt_window_async(
+                Arc::clone(idx),
+                cbc_pending_offset,
+                std::mem::take(&mut cbc_pending),
+            )
+            .await
+            {
+                Ok(dec) => match write_stream_output(stream, head_bytes, &mut head_sent, &dec).await
+                {
+                    Ok(true) => written = written.saturating_add(dec.len() as u64),
+                    Ok(false) => {
+                        record_stream_end(&segment, written);
+                        return Ok(false);
+                    }
+                    Err(err) => {
+                        record_stream_end(&segment, written);
+                        return Err(err);
+                    }
+                },
+                Err(_) => errored = true,
+            }
+        }
+    }
+
+    if !head_sent && !errored {
+        match write_stream_output(stream, head_bytes, &mut head_sent, &[]).await {
+            Ok(true) => {}
+            Ok(false) => {
+                record_stream_end(&segment, written);
+                return Ok(false);
+            }
+            Err(err) => {
+                record_stream_end(&segment, written);
+                return Err(err);
+            }
+        }
+    }
+
+    record_stream_end(&segment, written);
+    let complete = expected.is_none_or(|limit| written == limit);
+    let can_keep_alive =
+        keep_alive && head_sent && expected.is_some() && complete && !errored && !truncated;
     if can_keep_alive {
         stream.flush().await?;
         Ok(true)
