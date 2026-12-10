@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 #[cfg(all(desktop, not(target_env = "ohos")))]
 use super::browser_fetch_desktop;
 
+pub(super) mod detail_playback;
+
 pub(crate) const BROWSER_FETCH_PREFIX: &str = "source-bfetch-";
 pub(crate) const DEFAULT_BROWSER_FETCH_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const MIN_BROWSER_FETCH_TIMEOUT_MS: u64 = 5_000;

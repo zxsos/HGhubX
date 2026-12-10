@@ -1,0 +1,146 @@
+//! Share overlapping anonymous detail/playback page reads, never completed responses.
+
+use super::{session_for_source, BrowserFetchRequest, BrowserFetchResponse, GLOBAL_CLEAR_EPOCH};
+use crate::source::runtime::DetailPlaybackReadScope;
+use once_cell::sync::Lazy;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::OnceCell;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FlightKey {
+    call: DetailPlaybackReadScope,
+    request_digest: [u8; 32],
+    transport_generation: u64,
+    strict_security: bool,
+    clear_epoch: u64,
+    global_epoch: u64,
+}
+
+type Flight = OnceCell<Result<Arc<BrowserFetchResponse>, String>>;
+
+static FLIGHTS: Lazy<Mutex<HashMap<FlightKey, Weak<Flight>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn request_digest(req: &BrowserFetchRequest) -> Option<[u8; 32]> {
+    if req.render
+        || req.manual_capture
+        || req.allow_any_https_nav
+        || req.wait_for_selector.is_some()
+        || req.wait_ms != 0
+        || !req.request_cookies.is_empty()
+        || req.headers.keys().any(|name| {
+            !["referer", "accept"]
+                .iter()
+                .any(|allowed| name.eq_ignore_ascii_case(allowed))
+        })
+    {
+        return None;
+    }
+    // Equality covers the full URL and allowed origins. Never retain or log raw URL/seed
+    // cookies in the in-flight registry. Responses still go through normal browser validation.
+    let fields = serde_json::to_vec(&(
+        &req.source_id,
+        &req.source_name,
+        &req.url,
+        req.headers.iter().collect::<BTreeMap<_, _>>(),
+        &req.seed_cookies,
+        &req.allowed_origins,
+        &req.navigation_origins,
+        &req.cookie_origins,
+        req.timeout_ms,
+        req.allow_interactive,
+    ))
+    .ok()?;
+    ring::digest::digest(&ring::digest::SHA256, &fields)
+        .as_ref()
+        .try_into()
+        .ok()
+}
+
+pub(in crate::source) async fn execute(
+    call: DetailPlaybackReadScope,
+    req: BrowserFetchRequest,
+) -> Result<BrowserFetchResponse, String> {
+    let Some(request_digest) = request_digest(&req) else {
+        return super::execute(req).await;
+    };
+    let session = session_for_source(&req.source_id);
+    let transport = crate::net::request_scope();
+    let clear_epoch = session.clear_epoch.load(Ordering::Acquire);
+    let global_epoch = GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire);
+    let scope_is_current = || {
+        call.is_current()
+            && crate::net::request_scope() == transport
+            && session.clear_epoch.load(Ordering::Acquire) == clear_epoch
+            && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == global_epoch
+    };
+    let cancel_flag = Arc::clone(&req.cancel_flag);
+    let cancel_notify = Arc::clone(&req.cancel_notify);
+    let cancelled = cancel_notify.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
+    if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
+        return Err("SRC_CANCELLED".into());
+    }
+    let key = FlightKey {
+        call: call.clone(),
+        request_digest,
+        transport_generation: transport.generation,
+        strict_security: transport.strict,
+        clear_epoch,
+        global_epoch,
+    };
+    let (flight, joined) = {
+        let mut flights = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+        flights.retain(|_, flight| flight.strong_count() > 0);
+        if let Some(flight) = flights
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .filter(|flight| flight.get().is_none())
+        {
+            (flight, true)
+        } else {
+            let flight = Arc::new(Flight::new());
+            flights.insert(key.clone(), Arc::downgrade(&flight));
+            (flight, false)
+        }
+    };
+    if joined && crate::playback_log::enabled() {
+        crate::playback_log::record("bfetch.detail_playback_join", serde_json::json!({}));
+    }
+    // No detached fetch: if the caller running it is cancelled, an active waiter can
+    // take over initialization. A waiter that is cancelled drops its own wait only.
+    let result = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err("SRC_CANCELLED".into()),
+        result = flight.get_or_try_init(|| async {
+            if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
+                return Err("SRC_CANCELLED".to_string());
+            }
+            let result = super::execute(req).await.map(Arc::new);
+            if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
+                return Err("SRC_CANCELLED".to_string());
+            }
+            Ok(result)
+        }) => result?,
+    };
+    {
+        let mut flights = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+        if flights
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .is_some_and(|existing| Arc::ptr_eq(&flight, &existing))
+        {
+            flights.remove(&key);
+        }
+    }
+    if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
+        return Err("SRC_CANCELLED".into());
+    }
+    result
+        .as_ref()
+        .map(|response| response.as_ref().clone())
+        .map_err(Clone::clone)
+}
