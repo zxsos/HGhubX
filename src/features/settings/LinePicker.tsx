@@ -6,6 +6,8 @@ import { classifyApiError } from "../../shared/api/errorFormat";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
 import { useSourceState, useToast } from "../../shared/model/store";
+import { sourceDisplayName } from "../../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
 import { ICheck, IRefresh, ISettings } from "../../shared/ui/icons";
 import { tr, trDynamic } from "../../shared/i18n";
@@ -54,6 +56,7 @@ function GroupHead({ title, hint, actions }: { title: string; hint: string; acti
 export default function LinePicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   const toast = useToast();
   const { activeSource } = useSourceState();
+  const sourceOrganization = useSourceOrganization();
   const [state, setState] = useState<LineState | null>(null);
   const [autoLineOn, setAutoLineOn] = useState(autoLineEnabled);
   const [mirrors, setMirrors] = useState<LineItem[] | null>(null);
@@ -197,7 +200,8 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   const close = () => { if (!applying.current) onClose(); };
 
   const currentLineLabel = tr("network.current", state ? (hostOf(state.base) || tr("common.notSet")) : tr("network.loading"));
-  const headerSubtitle = activeSource?.name ? `${activeSource.name} · ${currentLineLabel}` : currentLineLabel;
+  const activeSourceLabel = activeSource ? sourceDisplayName(activeSource, sourceOrganization) : "";
+  const headerSubtitle = activeSourceLabel ? `${activeSourceLabel} · ${currentLineLabel}` : currentLineLabel;
 
   const body = (
     <div data-sheet-body="" className="flex flex-col min-h-0 max-h-full" style={isMobile ? undefined : { maxHeight: "min(72dvh, 620px)" }}>

@@ -3128,6 +3128,7 @@ mod tests {
         a_org.insert(
             "com.test.only-a".into(),
             LanSourceOrgEntry {
+                alias: Some("我的主源".into()),
                 group: Some("常用".into()),
                 note: Some("备注".into()),
                 pinned: Some(true),
@@ -3179,6 +3180,10 @@ mod tests {
             .unwrap();
         assert!(recv_lines.contains_key("com.test.only-a"));
         assert!(!recv_lines.contains_key("com.test.only-b"));
+        assert_eq!(
+            recv_sync["payload"]["sourceOrg"]["com.test.only-a"]["alias"].as_str(),
+            Some("我的主源")
+        );
 
         // 6. Encrypted handoff over active session.
         let ho_res = rt_a

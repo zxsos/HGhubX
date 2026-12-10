@@ -4,6 +4,8 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, us
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
+import { sourceDisplayName } from "../../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
@@ -296,7 +298,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     return () => cancelAnimationFrame(frame);
   }, [initialGroup]);
 
-  const sourceHint = activeSource ? `${activeSource.name} v${activeSource.version}` : "";
+  const sourceOrganization = useSourceOrganization();
+  const sourceHint = activeSource ? `${sourceDisplayName(activeSource, sourceOrganization)} v${activeSource.version}` : "";
   const readLine = useCallback(() => {
     api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo")));
   }, []);

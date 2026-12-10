@@ -11,7 +11,7 @@ import { isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import {
-  EMPTY_ORGANIZATION, filterOrganizedSources, organizationEntry, readSourceOrganization,
+  EMPTY_ORGANIZATION, filterOrganizedSources, organizationEntry, readSourceOrganization, sourceDisplayName,
 } from "./sourceOrganization";
 import { readSourceChecks, sourceCheckFor, type SourceCheckSnapshot } from "./useSourceChecks";
 
@@ -271,6 +271,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
             >
               {orderedSources.map((src) => {
                 const entry = organizationEntry(organization, src.id);
+                const displayName = sourceDisplayName(src, organization);
+                const origName = entry.alias && entry.alias !== src.name ? src.name : "";
                 const groupName = entry.groupId ? groupNames.get(entry.groupId) : undefined;
                 const checkResult = sourceCheckFor(checks, src);
                 const healthLabel = checkResult
@@ -292,7 +294,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     data-autofocus={src.active ? "" : undefined}
                     disabled={!!busyId}
                     onFocus={() => setFocusedId(src.id)}
-                    onClick={() => void selectSource(src.id, src.name, src.active)}
+                    onClick={() => void selectSource(src.id, displayName, src.active)}
                     className={`w-full min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
                       src.active
                         ? "bg-primary/14 ring-1 ring-primary/45 text-on"
@@ -319,15 +321,16 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                             <span className="sr-only">{healthLabel}</span>
                           </>
                         )}
-                        <span className="text-[14px] font-semibold truncate">{src.name}</span>
+                        <span className="text-[14px] font-semibold truncate">{displayName}</span>
                         <span className="shrink-0 text-[11px] font-mono text-dim">v{src.version}</span>
                         {isDemoOfflineSource(src) && (
                           <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("common.demo")}</span>
                         )}
                       </div>
-                      {(groupName || entry.note) && (
+                      {(groupName || origName || entry.note) && (
                         <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-mut">
                           {groupName && <span className="shrink-0 px-1.5 py-px rounded-md bg-s3 text-[11px]">{groupName}</span>}
+                          {origName && <span className="shrink-0 truncate max-w-[45%]">{origName}</span>}
                           {entry.note && <span className="truncate">{entry.note}</span>}
                         </div>
                       )}

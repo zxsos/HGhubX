@@ -4,8 +4,9 @@ import { tr } from "../../shared/i18n";
 import { Button, Input, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { SourceSelect, type SourceChoice } from "./SourceSelect";
 import {
-  deleteSourceGroup, organizationEntry, saveSourceGroup, SOURCE_GROUP_NAME_LIMIT,
-  SOURCE_NOTE_LIMIT, updateOrganizationEntry, type SourceOrganization, type SourceOrganizationUpdate,
+  deleteSourceGroup, normalizeSourceAlias, organizationEntry, saveSourceGroup,
+  SOURCE_ALIAS_LIMIT, SOURCE_GROUP_NAME_LIMIT, SOURCE_NOTE_LIMIT,
+  updateOrganizationEntry, type SourceOrganization, type SourceOrganizationUpdate,
 } from "./sourceOrganization";
 
 type Commit = (update: SourceOrganizationUpdate) => string;
@@ -14,11 +15,12 @@ const FIELD = isMobile
   : "w-full min-w-0 rounded-(--r-sm) bg-s3 px-3 text-[14px] text-on";
 const BUTTON = isMobile ? "min-h-11 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium";
 
-export function SourceOrganizationFields({ sourceId, organization, commit, onDone }: {
-  sourceId: string; organization: SourceOrganization; commit: Commit; onDone: () => void;
+export function SourceOrganizationFields({ sourceId, sourceName, organization, commit, onDone }: {
+  sourceId: string; sourceName: string; organization: SourceOrganization; commit: Commit; onDone: () => void;
 }) {
-  const noteId = useId(), groupFieldId = useId();
+  const aliasId = useId(), noteId = useId(), groupFieldId = useId();
   const [initial] = useState(() => organizationEntry(organization, sourceId));
+  const [alias, setAlias] = useState(initial.alias);
   const [note, setNote] = useState(initial.note);
   const [group, setGroup] = useState(initial.groupId ?? "");
   const groupId = group || null;
@@ -28,18 +30,44 @@ export function SourceOrganizationFields({ sourceId, organization, commit, onDon
   }
   groupOptions.push(...organization.groups.map(item => ({ value: item.id, label: item.name })));
   const [error, setError] = useState("");
+  const normalizedAlias = normalizeSourceAlias(alias);
   return (
     <form className="space-y-4" onSubmit={event => {
       event.preventDefault();
+      const aliasChanged = normalizedAlias !== initial.alias;
       const updates = {
+        ...(aliasChanged ? { alias: normalizedAlias } : {}),
         ...(note !== initial.note ? { note } : {}),
         ...(groupId !== initial.groupId ? { groupId } : {}),
       };
-      const result = note !== initial.note || groupId !== initial.groupId
+      const result = aliasChanged || note !== initial.note || groupId !== initial.groupId
         ? commit(state => updateOrganizationEntry(state, sourceId, updates)) : "";
       if (result) setError(result);
       else onDone();
     }}>
+      <label htmlFor={aliasId} className="block space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[14px] font-medium text-on">{tr("settings.sourceAlias")}</span>
+          {alias.trim() && (
+            <button
+              type="button"
+              onClick={() => setAlias("")}
+              className="text-[12px] font-medium text-primary hover:underline"
+            >
+              {tr("settings.sourceAliasClear")}
+            </button>
+          )}
+        </div>
+        <Input
+          id={aliasId}
+          value={alias}
+          maxLength={SOURCE_ALIAS_LIMIT}
+          placeholder={sourceName}
+          className={FIELD}
+          onChange={event => setAlias(event.target.value)}
+        />
+        <p className="text-[12px] text-mut">{tr("settings.sourceAliasHint")}</p>
+      </label>
       <label htmlFor={noteId} className="block space-y-1.5">
         <span className="text-[14px] font-medium text-on">{tr("settings.personalNote")}</span>
         <TextArea id={noteId} value={note} maxLength={SOURCE_NOTE_LIMIT} rows={3}

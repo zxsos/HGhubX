@@ -1,6 +1,8 @@
 import { Button } from "./ios/controls";
 import { useSourceState } from "../model/store";
 import { openSourceSwitcher } from "../model/quickOverlays";
+import { sourceDisplayName } from "../model/sourceOrganization";
+import { useSourceOrganization } from "../model/useSourceOrganization";
 import { IChevronDown, ILayers } from "./icons";
 import { tr } from "../i18n";
 
@@ -16,9 +18,10 @@ export function ActiveSourcePill({
   className?: string;
 }) {
   const source = useSourceState() as ReturnType<typeof useSourceState> | null;
+  const organization = useSourceOrganization();
   if (!source || source.sourceStateStatus !== "ready" || !source.activeSource) return null;
 
-  const sourceName = source.activeSource.name;
+  const sourceName = sourceDisplayName(source.activeSource, organization);
   const label = tr("source.switchSourceCurrent", sourceName);
   const handleClick = onClick ?? openSourceSwitcher;
 

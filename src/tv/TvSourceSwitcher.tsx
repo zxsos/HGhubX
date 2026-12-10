@@ -9,6 +9,7 @@ import {
   organizationEntry,
   readSourceOrganization,
   sortSourcesWithPinned,
+  sourceDisplayName,
   type SourceOrganization,
 } from "../shared/model/sourceOrganization";
 import { STORAGE_KEYS } from "../shared/storage/storage";
@@ -138,7 +139,9 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
           <div className="tv-source-list" role="radiogroup" aria-label={tr("common.switchSource")} data-tv-region="tv-source-switcher-list" data-tv-columns="1">
             {orderedSources.map((src) => {
               const switching = busyId === src.id;
-              const pinned = organizationEntry(organization, src.id).pinned;
+              const entry = organizationEntry(organization, src.id);
+              const pinned = entry.pinned;
+              const displayName = sourceDisplayName(src, organization);
               return (
                 <button
                   key={src.id}
@@ -151,7 +154,10 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
                   onClick={() => void activate(src.id, src.active)}
                 >
                   <span className="tv-source-head">
-                    <span className="tv-source-name">{src.name}</span>
+                    <span className="tv-source-name">{displayName}</span>
+                    {entry.alias && entry.alias !== src.name && (
+                      <span className="tv-source-ver">{src.name}</span>
+                    )}
                     <span className="tv-source-ver">v{src.version}</span>
                     {pinned && <span className="tv-badge tv-badge-pin">{tr("source.pinned")}</span>}
                     {isDemoOfflineSource(src) && <span className="tv-badge">{tr("common.demo")}</span>}

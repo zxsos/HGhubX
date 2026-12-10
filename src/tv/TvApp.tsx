@@ -8,6 +8,8 @@ import { runBack } from "../shared/lib/back";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
 import { IHome, IGrid, ISearch, IStar, ISettings, ILayers, IChevronDown, Logo } from "../shared/ui/icons";
 import { useContentPreferences } from "../shared/model/contentPreferences";
+import { sourceDisplayName } from "../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../shared/model/useSourceOrganization";
 import { contentKey, type TvContent, type TvProgress } from "./model";
 import { useTvActions, useTvFavorite, useTvLibraryEntry, useTvSource } from "./TvProvider";
 import { focusContent, registerRemoteInterceptor, rememberFocus, restoreFocus, subscribeRemoteActivity, useRemoteScope } from "./remote";
@@ -137,6 +139,7 @@ function PlayerRoute({
 export default function TvApp(){
   useLocale();
   const tv=useTvSource(),actions=useTvActions(),prefs=useContentPreferences(),playback=usePlaybackPreferences(),hasUpdate=useTvHasUpdate();
+  const sourceOrganization=useSourceOrganization();
   const [tab,setTab]=useState<Tab>("home"),[visited,setVisited]=useState<Tab[]>(["home"]),[stack,setStack]=useState<Route[]>([]);
   const [deepLink,clearDeepLink]=usePendingDeepLink();
   const [demoBusy,setDemoBusy]=useState(false);
@@ -148,6 +151,7 @@ export default function TvApp(){
   const pendingHandoffRef=useRef<LanHandoffPayload|null>(null);
   const navHomeRef=useRef<HTMLButtonElement|null>(null);
   const { sourceState, activeSource, incomingHandoff } = tv;
+  const activeSourceLabel=activeSource?sourceDisplayName(activeSource,sourceOrganization):"";
   const { refreshSourceState, clearIncomingHandoff } = actions;
   const sourceSwitchAvailable=sourceState!==null&&sourceState!=="unsupported";
   const needsSource=sourceState!==null&&sourceState!=="unsupported"&&!activeSource;
@@ -342,11 +346,11 @@ export default function TvApp(){
               type="button"
               className="tv-source-pill"
               data-tv-focus="nav-source"
-              aria-label={`${tr("common.switchSource")}: ${activeSource.name}`}
+              aria-label={`${tr("common.switchSource")}: ${activeSourceLabel}`}
               onClick={()=>setSourceSwitcherOpen(true)}
             >
               <ILayers size={18}/>
-              <span>{activeSource.name}</span>
+              <span>{activeSourceLabel}</span>
               <IChevronDown size={16}/>
             </button>
           </nav>

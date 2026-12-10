@@ -7,6 +7,7 @@ export const HISTORY_ZERO_GUARD_WINDOW_MS = 300_000;
 export const MAX_BLOCKED_TAGS = 200;
 export const MAX_PINNED_TAGS = 24;
 export const MAX_TAG_LENGTH = 64;
+const SOURCE_ALIAS_LIMIT = 40;
 const SOURCE_NOTE_LIMIT = 240;
 const SOURCE_GROUP_NAME_LIMIT = 32;
 
@@ -298,6 +299,12 @@ export function mergeContentTagLists<
   };
 }
 
+function normalizeOrgAlias(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, SOURCE_ALIAS_LIMIT);
+  return trimmed || null;
+}
+
 function normalizeOrgGroup(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().replace(/\s+/g, " ").slice(0, SOURCE_GROUP_NAME_LIMIT);
@@ -312,11 +319,13 @@ function normalizeOrgNote(value: unknown): string | null {
 
 function normalizeOrgEntry(entry: LanSourceOrgEntry | null | undefined): LanSourceOrgEntry | null {
   if (!entry || typeof entry !== "object") return null;
+  const alias = normalizeOrgAlias(entry.alias);
   const group = normalizeOrgGroup(entry.group);
   const note = normalizeOrgNote(entry.note);
   const pinned = entry.pinned === true;
-  if (!group && !note && !pinned) return null;
+  if (!alias && !group && !note && !pinned) return null;
   return {
+    ...(alias ? { alias } : {}),
     ...(group ? { group } : {}),
     ...(note ? { note } : {}),
     ...(pinned ? { pinned: true } : {}),
@@ -324,8 +333,8 @@ function normalizeOrgEntry(entry: LanSourceOrgEntry | null | undefined): LanSour
 }
 
 /**
- * Non-destructive merge of source organization metadata (`group` / `note` / `pinned`) per `sourceId`.
- * Local non-empty `group`/`note` wins; incoming fills missing fields; `pinned` uses logical OR.
+ * Non-destructive merge of source organization metadata (`alias` / `group` / `note` / `pinned`) per `sourceId`.
+ * Local non-empty `alias`/`group`/`note` wins; incoming fills missing fields; `pinned` uses logical OR.
  * When `installedSourceIds` is provided, incoming entries for uninstalled sources are ignored.
  */
 export function mergeSourceOrganization(
@@ -355,15 +364,17 @@ export function mergeSourceOrganization(
       result[sid] = inc;
       continue;
     }
+    const alias = cur.alias || inc.alias || undefined;
     const group = cur.group || inc.group || undefined;
     const note = cur.note || inc.note || undefined;
     const pinned = cur.pinned === true || inc.pinned === true;
     const merged: LanSourceOrgEntry = {
+      ...(alias ? { alias } : {}),
       ...(group ? { group } : {}),
       ...(note ? { note } : {}),
       ...(pinned ? { pinned: true } : {}),
     };
-    if (merged.group || merged.note || merged.pinned) {
+    if (merged.alias || merged.group || merged.note || merged.pinned) {
       result[sid] = merged;
     }
   }
@@ -372,7 +383,7 @@ export function mergeSourceOrganization(
 }
 
 type StoredSourceOrgGroup = { id: string; name: string };
-type StoredSourceOrgEntry = { pinned: boolean; note: string; groupId: string | null };
+type StoredSourceOrgEntry = { pinned: boolean; alias?: string; note: string; groupId: string | null };
 type StoredSourceOrg = {
   version: 1;
   groups: StoredSourceOrgGroup[];
@@ -433,9 +444,13 @@ function readStoredSourceOrganization(): StoredSourceOrg | null {
     }
     const entries: Record<string, StoredSourceOrgEntry> = {};
     for (const [id, entry] of Object.entries(value.entries)) {
+      const validAlias =
+        isRecord(entry) &&
+        (entry.alias === undefined || (typeof entry.alias === "string" && entry.alias.length <= SOURCE_ALIAS_LIMIT));
       if (
         !id ||
         !isRecord(entry) ||
+        !validAlias ||
         typeof entry.pinned !== "boolean" ||
         typeof entry.note !== "string" ||
         entry.note.length > SOURCE_NOTE_LIMIT ||
@@ -443,7 +458,13 @@ function readStoredSourceOrganization(): StoredSourceOrg | null {
       ) {
         return null;
       }
-      entries[id] = { pinned: entry.pinned, note: entry.note, groupId: entry.groupId };
+      const alias = normalizeOrgAlias(entry.alias);
+      entries[id] = {
+        pinned: entry.pinned,
+        ...(alias ? { alias } : {}),
+        note: entry.note,
+        groupId: entry.groupId,
+      };
     }
     return { version: 1, groups, entries };
   } catch {
@@ -467,6 +488,7 @@ export function exportSourceOrganizationMap(
     if (allowed && !allowed.has(sid)) continue;
     const group = entry.groupId ? groupNameById.get(entry.groupId) ?? null : null;
     const norm = normalizeOrgEntry({
+      alias: entry.alias ?? null,
       group,
       note: entry.note,
       pinned: entry.pinned,
@@ -492,7 +514,12 @@ export function applyIncomingSourceOrganization(
   const localMap: Record<string, LanSourceOrgEntry> = {};
   for (const [sid, entry] of Object.entries(stored.entries)) {
     const group = entry.groupId ? groupNameById.get(entry.groupId) ?? null : null;
-    const norm = normalizeOrgEntry({ group, note: entry.note, pinned: entry.pinned });
+    const norm = normalizeOrgEntry({
+      alias: entry.alias ?? null,
+      group,
+      note: entry.note,
+      pinned: entry.pinned,
+    });
     if (norm) localMap[sid] = norm;
   }
 
@@ -517,10 +544,16 @@ export function applyIncomingSourceOrganization(
         groupId = newId;
       }
     }
+    const alias = normalizeOrgAlias(entry.alias);
     const note = entry.note ?? "";
     const pinned = entry.pinned === true;
-    if (pinned || note || groupId !== null) {
-      nextEntries[sid] = { pinned, note, groupId };
+    if (pinned || alias || note || groupId !== null) {
+      nextEntries[sid] = {
+        pinned,
+        ...(alias ? { alias } : {}),
+        note,
+        groupId,
+      };
     }
   }
 

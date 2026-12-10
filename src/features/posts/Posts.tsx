@@ -15,6 +15,8 @@ import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { TagBlockMenu } from "../../shared/ui/TagBlockMenu";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
+import { sourceDisplayName } from "../../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { usePaginatedList } from "../../shared/lib/usePaginatedList";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { CommentsPanel } from "../feed/Panels";
@@ -179,6 +181,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const { muted, setMuted, volume } = usePlaybackAudio();
   const { strictSecurity, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay, autoPip } = usePreferences();
   const { lineEpoch, activeSource, capabilities } = useSourceState();
+  const sourceOrganization = useSourceOrganization();
   const { accountScope, isLiked, isFav, setLiked, setCollected, actionPending } = useAccount();
   const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls);
   const pictureEnhancement = useMemo(
@@ -369,7 +372,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
                   mediaMeta={{
                     title: currentPost.title,
                     artist: currentPost.author?.name || "",
-                    album: activeSource?.name || "",
+                    album: activeSource ? sourceDisplayName(activeSource, sourceOrganization) : "",
                     posterUrl: cover(currentPost.cover),
                     canPrev: seg > 0,
                     canNext: seg < segs.length - 1,

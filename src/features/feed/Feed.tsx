@@ -10,6 +10,8 @@ import { LandscapeBrightnessOverlay, LandscapeGestureHud, usePlaybackQuality } f
 import { useLandscapeGestures } from "../playback/useLandscapeGestures";
 import { computeFeedWindow, useFeedMediaCache } from "./feedCache";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
+import { sourceDisplayName } from "../../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
 import { useFsIdle, useHomeNavIdle } from "./fsIdle";
 import { useMobileHoldGuide } from "./useMobileHoldGuide";
@@ -53,6 +55,7 @@ export default function Feed({
   const { muted, setMuted, volume, setVolume } = usePlaybackAudio();
   const { theater, setTheater, fs: storeFs, setFs, clean, setClean, setLocked } = usePlaybackChrome();
   const { lineEpoch, capabilities, activeSource } = useSourceState();
+  const sourceOrganization = useSourceOrganization();
   const { push } = useNavigationActions();
   const prefs = usePreferences();
   const { swipeEp, setSwipeEp, preferHevc, setPreferHevc, ambientGlow } = prefs;
@@ -322,7 +325,7 @@ export default function Feed({
     autoPip: prefs.autoPip,
     title: meta.title && episodes.length > 1 ? `${meta.title}${tr("feed.ep", curEp)}` : meta.title,
     artist: meta.author,
-    album: activeSource?.name || "",
+    album: activeSource ? sourceDisplayName(activeSource, sourceOrganization) : "",
     posterUrl,
     mediaKey: `${playKey}:${playUrl ? "1" : "0"}`,
     playing: !paused && !waiting && !err && playingKey === playKey,

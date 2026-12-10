@@ -25,7 +25,7 @@ import { SourceSiteAccessPanel } from "./SourceSiteAccessPanel";
 import { SourceSelect } from "./SourceSelect";
 import {
   assignSourcesToGroup, EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry,
-  readSourceOrganization, SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization,
+  readSourceOrganization, sourceDisplayName, SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization,
   type SourceOrganizationUpdate,
 } from "./sourceOrganization";
 import { useSourceChecks } from "./useSourceChecks";
@@ -39,6 +39,7 @@ const RENDER_BATCH_SIZE = 60;
 
 const SourceBatchRow = memo(function SourceBatchRow({
   src,
+  displayName,
   checked,
   pinned,
   disabled,
@@ -46,6 +47,7 @@ const SourceBatchRow = memo(function SourceBatchRow({
   onToggle,
 }: {
   src: InstalledSourceSummary;
+  displayName: string;
   checked: boolean;
   pinned: boolean;
   disabled: boolean;
@@ -62,7 +64,7 @@ const SourceBatchRow = memo(function SourceBatchRow({
       />
       <div className="flex-1 min-w-0">
         <div className="src-card-title-row">
-          <span className="src-card-name">{src.name}</span>
+          <span className="src-card-name" title={displayName !== src.name ? src.name : undefined}>{displayName}</span>
           <span className="src-badge src-badge-ver">v{src.version}</span>
           {src.active && (
             <span className="src-badge src-badge-active">
@@ -908,8 +910,9 @@ export default function SourceManager({
         onClick={() => {
           const trigger = openMenu.trigger;
           const src = activeMenuSource;
+          const displayName = sourceDisplayName(src, organization);
           closeMenu(true);
-          void shareSources([src.id], src.name, `share:${src.id}`, trigger);
+          void shareSources([src.id], displayName, `share:${src.id}`, trigger);
         }}
       >
         <span className="src-menu-icon" aria-hidden="true"><ILink size={15} /></span>
@@ -1069,6 +1072,7 @@ export default function SourceManager({
                   </div>
                 </div>
               : <SourceOrganizationFields key={organizationView.id} sourceId={organizationView.id}
+                sourceName={organizationView.name}
                 organization={organization} commit={commitOrganization} onDone={leaveOrganization} />}
         </div>
       )}
@@ -1359,6 +1363,7 @@ export default function SourceManager({
             const result = checks.resultFor(src);
             const checked = selectedIds.has(src.id);
             const entry = organizationEntry(organization, src.id);
+            const displayName = sourceDisplayName(src, organization);
             const groupName = organization.groups.find(group => group.id === entry.groupId)?.name;
             const menuOpen = activeMenuSource?.id === src.id;
             const cardBusy = actionId === `upd:${src.id}` || actionId === `rb:${src.id}` || actionId === `share:${src.id}` || actionId === `rm:${src.id}`;
@@ -1367,6 +1372,7 @@ export default function SourceManager({
                 <SourceBatchRow
                   key={src.id}
                   src={src}
+                  displayName={displayName}
                   checked={checked}
                   pinned={entry.pinned}
                   disabled={sourceActionsBusy}
@@ -1383,7 +1389,7 @@ export default function SourceManager({
                 <div className="src-card-head">
                   <div className="src-card-id">
                     <div className="src-card-title-row">
-                      <span className="src-card-name">{src.name}</span>
+                      <span className="src-card-name" title={entry.alias ? src.name : undefined}>{displayName}</span>
                       <span className="src-badge src-badge-ver">v{src.version}</span>
                       {src.active && (
                         <span className="src-badge src-badge-active">
@@ -1400,6 +1406,9 @@ export default function SourceManager({
                       )}
                       {groupName && <span className="src-badge src-badge-group">{groupName}</span>}
                     </div>
+                    {entry.alias && entry.alias !== src.name && (
+                      <div className="text-[11.5px] text-mut truncate mt-0.5">{src.name}</div>
+                    )}
                   </div>
 
                   <div className="src-card-actions">
@@ -1416,7 +1425,7 @@ export default function SourceManager({
                       <Button
                         variant="primary"
                         disabled={sourceActionsBusy}
-                        onClick={() => void activate(src.id, src.name)}
+                        onClick={() => void activate(src.id, displayName)}
                         className="src-card-btn"
                       >
                         {tr("common.enable")}
@@ -1551,7 +1560,9 @@ export default function SourceManager({
       body={
         confirmRemoveSource ? (
           <>
-            <p className="break-words">{tr("source.removeSourceConfirm", confirmRemoveSource.name)}</p>
+            <p className="break-words">
+              {tr("source.removeSourceConfirm", sourceDisplayName(confirmRemoveSource, organization))}
+            </p>
             {confirmRemoveSource.active && (
               <p className="mt-3 rounded-(--r-sm) bg-danger/10 ring-1 ring-danger/35 px-3 py-2 text-[13px] text-danger leading-relaxed">
                 {tr("source.removeActiveSourceWarning")}
@@ -1590,14 +1601,18 @@ export default function SourceManager({
     <Sheet
       open={open && !scanOpen && !lanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
       onClose={() => closeMenu(true)}
-      label={activeMenuSource ? `${activeMenuSource.name} · ${tr("source.moreActions")}` : tr("source.moreActions")}
+      label={activeMenuSource ? `${sourceDisplayName(activeMenuSource, organization)} · ${tr("source.moreActions")}` : tr("source.moreActions")}
     >
       {activeMenuSource && activeMenuEntry && (
         <div data-sheet-body="" className="src-action-sheet flex flex-col min-h-0 max-h-full">
           <div className="src-action-sheet-head shrink-0 flex items-center justify-between gap-3 px-4 pt-2 pb-3 border-b border-s3">
             <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-bold text-on truncate">{activeMenuSource.name}</div>
-              <div className="text-[12px] text-mut font-mono truncate">v{activeMenuSource.version}</div>
+              <div className="text-[15px] font-bold text-on truncate">{sourceDisplayName(activeMenuSource, organization)}</div>
+              <div className="text-[12px] text-mut font-mono truncate">
+                {activeMenuEntry.alias && activeMenuEntry.alias !== activeMenuSource.name
+                  ? `${activeMenuSource.name} · v${activeMenuSource.version}`
+                  : `v${activeMenuSource.version}`}
+              </div>
             </div>
             <Button onClick={() => closeMenu(true)} aria-label={tr("common.close")} className="ios-icon-button">
               <IClose size={18} />

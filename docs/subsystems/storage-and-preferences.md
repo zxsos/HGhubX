@@ -71,7 +71,7 @@
 | `hghubx_home_pages_v1` | — | 首页默认流与置顶标签按源记录的已知总页数（供跨页随机采样使用；原值损坏时保留不覆盖） |
 | `hghubx_tags_cache_v1` | — | 全部标签页按 `${sourceId}:${lineEpoch}` 缓存的已过滤非空标签目录（点击刷新强制重探；原值损坏时保留不覆盖） |
 | `hghubx_source_library_v1` | — | 游客态按 `sourceId` 分桶隔离的本地喜欢、收藏、关注与观看历史（`version:1`；首次激活带旧游客数据时单次认领，不向其他源复制） |
-| `hghubx_source_organization_v1` | — | 标准版与 TV 端共享按 `sourceId` 保存的置顶（TV 端与标准版共用）、个人备注和分组归属及自定义分组（`version:1`） |
+| `hghubx_source_organization_v1` | — | 标准版与 TV 端共享按 `sourceId` 保存的置顶（TV 端与标准版共用）、自定义备注名（`alias`，上限 40 字，为空时省略以保持 `version:1` 向后兼容，仅改展示名不修改源包与签名，升级/回滚自动保留）、个人备注和分组归属及自定义分组（`version:1`） |
 | `hghubx_source_checks_v1` | — | 标准版按源 ID、版本和安装时间记录最近一次检测时间、结果、耗时、条目数及归一化失败原因与 `reasonCode`（`version:1`） |
 | `hghubx_favorite_details_v1` | — | 「我的收藏」详情快照，按 `${encodeURIComponent(sourceId)}:${accountKey}`（`guest` 或 `user:${user.id}`）分桶隔离（`version:2`，每桶视频/帖子各最多 600 条、最多 16 个分桶）；只存卡片、筛选与续播所需的紧凑字段（标题、封面、标签、评分、集数、磁盘存 `ep_nums` 并在读取时还原 `episodes`、完结状态、更新时间），不落播放直链、简介、作者或账号互动态；按 `keep`（收藏优先、近期观看在后）顺序去重裁剪，按 1000ms 节流落盘并缓存未改动分桶的序列化 JSON，尾批写入在批次结束、`pagehide` 或页面隐藏时同步落盘，写入失败保留上次快照 |
 | `hghubx_auto_line` | `hg.autoLine` | 自动选线开关 |

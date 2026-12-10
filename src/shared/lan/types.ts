@@ -135,6 +135,7 @@ export type LanSourceLibraryBucket = {
 };
 
 export type LanSourceOrgEntry = {
+  alias?: string | null;
   group?: string | null;
   note?: string | null;
   pinned?: boolean;

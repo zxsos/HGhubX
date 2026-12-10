@@ -220,6 +220,8 @@ pub struct LanContentPrefsPayload {
 #[serde(rename_all = "camelCase", default)]
 pub struct LanSourceOrgEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -582,6 +584,7 @@ pub(crate) fn sanitize_lan_sync_payload(
             out.insert(
                 sid,
                 LanSourceOrgEntry {
+                    alias: entry.alias.as_deref().and_then(|s| clean_short_text(s, 40)),
                     group: entry.group.as_deref().and_then(|s| clean_short_text(s, 40)),
                     note: entry.note.as_deref().and_then(|s| clean_short_text(s, 200)),
                     pinned: entry.pinned,

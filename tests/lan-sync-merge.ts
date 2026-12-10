@@ -14,6 +14,16 @@ import {
 import { mergeAndSortLanPeers } from "../src/shared/lan/useLanInterconnect";
 import { parseLanQrTarget, parseTvLanTarget } from "../src/shared/lib/qrDecode";
 import { STORAGE_KEYS } from "../src/shared/storage/storage";
+import {
+  filterOrganizedSources,
+  normalizeSourceAlias,
+  readSourceOrganization,
+  SOURCE_ALIAS_LIMIT,
+  sourceDisplayName,
+  updateOrganizationEntry,
+  updateSourceOrganization,
+} from "../src/shared/model/sourceOrganization";
+import type { InstalledSourceSummary } from "../src/shared/api/api";
 import type { LanDiscoveredPeer, LanPairedPeerSummary, LanSourceLibraryBucket } from "../src/shared/lan/types";
 
 export function runLanSyncMergeTests(): { passed: number; scenarios: string[] } {
@@ -187,18 +197,18 @@ export function runLanSyncMergeTests(): { passed: number; scenarios: string[] } 
   run("source organization non-destructive merge and storage schema compatibility", () => {
     const merged = mergeSourceOrganization(
       {
-        "src-a": { group: "Main", note: "Local note", pinned: false },
+        "src-a": { alias: "Local A", group: "Main", note: "Local note", pinned: false },
         "src-b": { pinned: true },
       },
       {
-        "src-a": { group: "Other", note: "Peer note", pinned: true },
-        "src-b": { group: "Backup", note: "Filled note", pinned: false },
-        "src-c": { group: "Ghost", note: "Ignored", pinned: true },
+        "src-a": { alias: "Peer A", group: "Other", note: "Peer note", pinned: true },
+        "src-b": { alias: "Filled B", group: "Backup", note: "Filled note", pinned: false },
+        "src-c": { alias: "Ghost", group: "Ghost", note: "Ignored", pinned: true },
       },
       ["src-a", "src-b"],
     );
-    assert.deepEqual(merged["src-a"], { group: "Main", note: "Local note", pinned: true });
-    assert.deepEqual(merged["src-b"], { group: "Backup", note: "Filled note", pinned: true });
+    assert.deepEqual(merged["src-a"], { alias: "Local A", group: "Main", note: "Local note", pinned: true });
+    assert.deepEqual(merged["src-b"], { alias: "Filled B", group: "Backup", note: "Filled note", pinned: true });
     assert.equal(merged["src-c"], undefined);
 
     // Storage roundtrip with minimal in-memory localStorage mock
@@ -214,22 +224,61 @@ export function runLanSyncMergeTests(): { passed: number; scenarios: string[] } 
     });
     try {
       const changed = applyIncomingSourceOrganization(
-        { "src-a": { group: "Anime", note: "Fast", pinned: true } },
+        { "src-a": { alias: "主番源", group: "Anime", note: "Fast", pinned: true } },
         ["src-a"],
       );
       assert.equal(changed, true);
       const stored = JSON.parse(backing.get(STORAGE_KEYS.sourceOrganization) || "{}") as {
         version: number;
         groups: Array<{ id: string; name: string }>;
-        entries: Record<string, { pinned: boolean; note: string; groupId: string | null }>;
+        entries: Record<string, { pinned: boolean; alias?: string; note: string; groupId: string | null }>;
       };
       assert.equal(stored.version, 1);
       assert.equal(stored.groups.length, 1);
       assert.match(stored.groups[0].id, /^group-[0-9a-f]{16}$/);
       assert.equal(stored.entries["src-a"].groupId, stored.groups[0].id);
+      assert.equal(stored.entries["src-a"].alias, "主番源");
       assert.deepEqual(exportSourceOrganizationMap(["src-a"]), {
-        "src-a": { group: "Anime", note: "Fast", pinned: true },
+        "src-a": { alias: "主番源", group: "Anime", note: "Fast", pinned: true },
       });
+
+      // Backward compatibility: v1 payload without alias field still reads cleanly
+      backing.set(
+        STORAGE_KEYS.sourceOrganization,
+        JSON.stringify({
+          version: 1,
+          groups: [],
+          entries: { "src-legacy": { pinned: true, note: "old", groupId: null } },
+        }),
+      );
+      const legacyState = readSourceOrganization();
+      assert.equal(legacyState.entries.get("src-legacy")?.alias, "");
+      assert.equal(sourceDisplayName({ id: "src-legacy", name: "Legacy Origin" }, legacyState), "Legacy Origin");
+
+      // Local alias normalization, display fallback, search matching both alias & original name,
+      // preservation across same-ID version upgrades, and clean omission when cleared
+      assert.equal(normalizeSourceAlias("  Line1\n\tLine2  "), "Line1 Line2");
+      assert.equal(normalizeSourceAlias("x".repeat(SOURCE_ALIAS_LIMIT + 10)).length, SOURCE_ALIAS_LIMIT);
+      const withAlias = updateSourceOrganization((cur) =>
+        updateOrganizationEntry(cur, "src-legacy", { alias: "  我的常用源  " }),
+      );
+      assert.equal(sourceDisplayName({ id: "src-legacy", name: "Legacy Origin v2" }, withAlias), "我的常用源");
+      const mockSource = {
+        id: "src-legacy",
+        name: "Legacy Origin v2",
+        version: "2.0.0",
+        origins: ["https://legacy.example.com"],
+      } as unknown as InstalledSourceSummary;
+      assert.equal(filterOrganizedSources([mockSource], withAlias, "all", "常用源").length, 1);
+      assert.equal(filterOrganizedSources([mockSource], withAlias, "all", "legacy origin").length, 1);
+
+      // Clearing alias omits alias key from stored JSON while preserving pinned/note
+      updateSourceOrganization((cur) => updateOrganizationEntry(cur, "src-legacy", { alias: "   " }));
+      const clearedRaw = JSON.parse(backing.get(STORAGE_KEYS.sourceOrganization) || "{}") as {
+        entries: Record<string, Record<string, unknown>>;
+      };
+      assert.equal("alias" in clearedRaw.entries["src-legacy"], false);
+      assert.equal(clearedRaw.entries["src-legacy"].pinned, true);
 
       // Corrupt storage must never be overwritten (Invariant 5)
       backing.set(STORAGE_KEYS.sourceOrganization, "{corrupt");

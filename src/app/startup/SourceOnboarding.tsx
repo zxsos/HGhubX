@@ -5,6 +5,8 @@ import {
 } from "../../shared/api/api";
 import { formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
 import { useToast } from "../../shared/model/store";
+import { sourceDisplayName } from "../../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import ProjectFeedbackButton from "../../shared/ui/ProjectFeedbackButton";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
@@ -31,6 +33,7 @@ export default function SourceOnboarding({
   onOpenSettings: () => void;
 }) {
   const toast = useToast();
+  const sourceOrganization = useSourceOrganization();
   const updateDescription = useId();
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -319,16 +322,19 @@ export default function SourceOnboarding({
           {state.sources.length > 0 && (
             <Surface className="rounded-(--r-lg) bg-s2 p-3.5 space-y-2">
               <div className="text-[12px] font-semibold text-dim">{tr("i18n.installed")}</div>
-              {state.sources.map((src) => (
-                <div key={src.id} className="flex items-center gap-2 py-1">
-                  <div className="flex-1 min-w-0 text-[13px] font-medium text-on truncate">
-                    {src.name} <span className="text-[11px] text-mut font-mono">v{src.version}</span>
+              {state.sources.map((src) => {
+                const displayName = sourceDisplayName(src, sourceOrganization);
+                return (
+                  <div key={src.id} className="flex items-center gap-2 py-1">
+                    <div className="flex-1 min-w-0 text-[13px] font-medium text-on truncate">
+                      {displayName} <span className="text-[11px] text-mut font-mono">v{src.version}</span>
+                    </div>
+                    <Button disabled={busy} onClick={() => void activateExisting(src.id, displayName)} className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) bg-primary text-[12.5px] font-medium text-on-primary pressable" : "h-8 min-h-0 px-3.5 rounded-(--r-ctl) bg-primary text-[12px] font-medium text-on-primary pressable"}>
+                      {tr("common.enable")}
+                    </Button>
                   </div>
-                  <Button disabled={busy} onClick={() => void activateExisting(src.id, src.name)} className={isMobile ? "min-h-11 px-3.5 py-2 rounded-(--r-ctl) bg-primary text-[12.5px] font-medium text-on-primary pressable" : "h-8 min-h-0 px-3.5 rounded-(--r-ctl) bg-primary text-[12px] font-medium text-on-primary pressable"}>
-                    {tr("common.enable")}
-                  </Button>
-                </div>
-              ))}
+                );
+              })}
             </Surface>
           )}
         </div>

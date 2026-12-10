@@ -13,17 +13,31 @@ import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../shared/lib/
 import { notifySourceChanged } from "../shared/lib/sourceEvents";
 import {
   EMPTY_ORGANIZATION,
+  normalizeSourceAlias,
   organizationEntry,
   readSourceOrganization,
   sortSourcesWithPinned,
+  SOURCE_ALIAS_LIMIT,
+  sourceDisplayName,
   type SourceOrganization,
   updateOrganizationEntry,
   updateSourceOrganization,
 } from "../shared/model/sourceOrganization";
 import { pickLine, setAutoLine } from "../shared/network/autoLine";
 import { STORAGE_KEYS } from "../shared/storage/storage";
-import { focusElement, useRemoteScope } from "./remote";
+import { focusElement, useRemoteScope, type RemoteKey } from "./remote";
 import { TvModal } from "./ui";
+
+const ALIAS_KEYS = [
+  "A", "B", "C", "D", "E", "F", "G", "H", "I",
+  "J", "K", "L", "M", "N", "O", "P", "Q", "R",
+  "S", "T", "U", "V", "W", "X", "Y", "Z", "0",
+  "1", "2", "3", "4", "5", "6", "7", "8", "9",
+  "-", "_", " ", "del", "clear",
+] as const;
+
+const isDigitKey = (key: RemoteKey): key is "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" =>
+  key.length === 1 && key >= "0" && key <= "9";
 
 export type SourceCardStatus = { text: string; isError?: boolean };
 
@@ -72,6 +86,8 @@ export default function SettingsSourcesPanel({
   const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string>>(() => new Set());
   const [batchRemoveConfirm, setBatchRemoveConfirm] = useState(false);
   const [pendingRemoveSource, setPendingRemoveSource] = useState<InstalledSourceSummary | null>(null);
+  const [editingAliasSource, setEditingAliasSource] = useState<InstalledSourceSummary | null>(null);
+  const [aliasDraft, setAliasDraft] = useState("");
   const [sourceStatuses, setSourceStatuses] = useState<Record<string, SourceCardStatus>>({});
   const [organization, setOrganization] = useState<SourceOrganization>(() => {
     try { return readSourceOrganization(); } catch { return EMPTY_ORGANIZATION; }
@@ -104,6 +120,7 @@ export default function SettingsSourcesPanel({
     if (!active) {
       resetBatchState();
       setPendingRemoveSource(null);
+      setEditingAliasSource(null);
     }
   }, [active]);
 
@@ -114,6 +131,7 @@ export default function SettingsSourcesPanel({
       if (!isSettingsVisible()) {
         resetBatchState();
         setPendingRemoveSource(null);
+        setEditingAliasSource(null);
       }
     };
     checkHidden();
@@ -140,6 +158,7 @@ export default function SettingsSourcesPanel({
         !managingSources ||
         batchRemoveConfirm ||
         pendingRemoveSource ||
+        editingAliasSource ||
         !isSettingsVisible()
       ) {
         return false;
@@ -204,7 +223,65 @@ export default function SettingsSourcesPanel({
     }
   };
 
+  useRemoteScope({
+    id: "settings-source-alias",
+    priority: 120,
+    onKey: (key) => {
+      if (!active || !editingAliasSource || busy || !isDigitKey(key)) return false;
+      setAliasDraft((prev) => (prev.length < SOURCE_ALIAS_LIMIT ? prev + key : prev));
+      return true;
+    },
+  });
+
+  const handleAliasKey = (token: (typeof ALIAS_KEYS)[number]) => {
+    if (token === "clear") {
+      setAliasDraft("");
+      return;
+    }
+    if (token === "del") {
+      setAliasDraft((prev) => Array.from(prev).slice(0, -1).join(""));
+      return;
+    }
+    setAliasDraft((prev) => (prev.length < SOURCE_ALIAS_LIMIT ? prev + token : prev));
+  };
+
+  const openAliasEditor = (src: InstalledSourceSummary) => {
+    if (busy) return;
+    setAliasDraft(organizationEntry(organization, src.id).alias);
+    setEditingAliasSource(src);
+  };
+
+  const saveAlias = (rawAlias: string) => {
+    const target = editingAliasSource;
+    if (!target || busy) return;
+    try {
+      const next = updateSourceOrganization((prev) =>
+        updateOrganizationEntry(prev, target.id, { alias: normalizeSourceAlias(rawAlias) }),
+      );
+      setOrganization(next);
+      setEditingAliasSource(null);
+      const focusId = `src-alias-${target.id}`;
+      requestAnimationFrame(() => {
+        const root = panelRef.current;
+        if (!root) return;
+        const buttons = root.querySelectorAll<HTMLElement>("[data-tv-focus]");
+        for (let i = 0; i < buttons.length; i++) {
+          if (buttons[i].dataset.tvFocus === focusId) {
+            focusElement(buttons[i]);
+            return;
+          }
+        }
+      });
+    } catch {
+      showError(tr("source.couldNotSaveVideoSourcePreferences"));
+    }
+  };
+
   if (!active) return null;
+
+  const activeInstalledSource = sources?.activeSourceId
+    ? installedSources.find((s) => s.id === sources.activeSourceId)
+    : undefined;
 
   return (
     <div ref={panelRef}>
@@ -212,9 +289,9 @@ export default function SettingsSourcesPanel({
         {tr(
           "tv.sourcesInstalledActive",
           installedSources.length,
-          sources?.activeSourceId
-            ? (installedSources.find((s) => s.id === sources.activeSourceId)?.name || sources.activeSourceId)
-            : tr("common.notSet"),
+          activeInstalledSource
+            ? sourceDisplayName(activeInstalledSource, organization)
+            : (sources?.activeSourceId || tr("common.notSet")),
         )}
       </p>
       <div className="tv-options" data-tv-region={managingSources ? "source-batch-actions" : "source-actions"}>
@@ -299,9 +376,12 @@ export default function SettingsSourcesPanel({
         data-tv-columns={managingSources ? "1" : undefined}
       >
         {orderedSources.map((src) => {
-          const pinned = organizationEntry(organization, src.id).pinned;
+          const entry = organizationEntry(organization, src.id);
+          const pinned = entry.pinned;
+          const displayName = sourceDisplayName(src, organization);
           if (managingSources) {
             const metaParts = [`v${src.version}`];
+            if (entry.alias && entry.alias !== src.name) metaParts.unshift(src.name);
             if (pinned) metaParts.push(tr("source.pinned"));
             if (src.active) metaParts.push(tr("common.active"));
             return (
@@ -319,7 +399,7 @@ export default function SettingsSourcesPanel({
                   return next;
                 })}
               >
-                <span className="tv-source-name">{src.name}</span>
+                <span className="tv-source-name">{displayName}</span>
                 <span className="tv-source-meta">{metaParts.join(" · ")}</span>
               </button>
             );
@@ -328,7 +408,10 @@ export default function SettingsSourcesPanel({
           return (
             <div key={src.id} className={`tv-source-card${src.active ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}>
               <div className="tv-source-head">
-                <span className="tv-source-name">{src.name}</span>
+                <span className="tv-source-name">{displayName}</span>
+                {entry.alias && entry.alias !== src.name && (
+                  <span className="tv-source-ver">{src.name}</span>
+                )}
                 <span className="tv-source-ver">v{src.version}</span>
                 {pinned && <span className="tv-badge tv-badge-pin">{tr("source.pinned")}</span>}
                 {isDemoOfflineSource(src) && <span className="tv-badge">{tr("common.demo")}</span>}
@@ -355,7 +438,7 @@ export default function SettingsSourcesPanel({
                       const next = await api.sourceActivate(src.id);
                       setSources(next);
                       notifySourceChanged(next);
-                    }, tr("tv.enabled", src.name))}
+                    }, tr("tv.enabled", displayName))}
                   >
                     {tr("common.enable")}
                   </button>
@@ -367,6 +450,13 @@ export default function SettingsSourcesPanel({
                   onClick={() => togglePin(src)}
                 >
                   {pinned ? tr("source.unpin") : tr("source.pin")}
+                </button>
+                <button
+                  data-tv-focus={`src-alias-${src.id}`}
+                  disabled={busy}
+                  onClick={() => openAliasEditor(src)}
+                >
+                  {tr("settings.sourceAlias")}
                 </button>
                 <button
                   data-tv-focus={`src-test-${src.id}`}
@@ -517,10 +607,74 @@ export default function SettingsSourcesPanel({
         </>
       )}
 
+      {editingAliasSource && (
+        <TvModal
+          id="tv-edit-source-alias"
+          title={tr("settings.sourceAlias")}
+          onClose={() => { if (!busy) setEditingAliasSource(null); }}
+          footer={
+            <div className="tv-options" data-tv-region="edit-source-alias-actions">
+              <button
+                type="button"
+                data-tv-focus="alias-cancel"
+                disabled={busy}
+                onClick={() => setEditingAliasSource(null)}
+              >
+                {tr("common.cancel")}
+              </button>
+              {(aliasDraft.trim() || organizationEntry(organization, editingAliasSource.id).alias) && (
+                <button
+                  type="button"
+                  data-tv-focus="alias-clear"
+                  disabled={busy}
+                  onClick={() => saveAlias("")}
+                >
+                  {tr("settings.sourceAliasClear")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="tv-primary"
+                data-tv-initial=""
+                data-tv-focus="alias-save"
+                disabled={busy}
+                onClick={() => saveAlias(aliasDraft)}
+              >
+                {tr("common.save")}
+              </button>
+            </div>
+          }
+        >
+          <p>{tr("settings.sourceAliasHint")}</p>
+          <div className="tv-lan-name-preview" role="status">
+            {aliasDraft || "—"}
+          </div>
+          <div className="tv-lan-name-keypad" data-tv-region="source-alias-keypad" data-tv-columns="9">
+            {ALIAS_KEYS.map((token) => (
+              <button
+                key={token === " " ? "space" : token}
+                type="button"
+                data-tv-focus={`alias-key-${token === " " ? "space" : token}`}
+                disabled={busy}
+                onClick={() => handleAliasKey(token)}
+              >
+                {token === "del"
+                  ? tr("common.delete")
+                  : token === "clear"
+                    ? tr("common.clearShort")
+                    : token === " "
+                      ? "␣"
+                      : token}
+              </button>
+            ))}
+          </div>
+        </TvModal>
+      )}
+
       {pendingRemoveSource && (
         <TvModal
           id="tv-remove-source-confirm"
-          title={tr("tv.confirmRemoveSourceTitle", pendingRemoveSource.name)}
+          title={tr("tv.confirmRemoveSourceTitle", sourceDisplayName(pendingRemoveSource, organization))}
           hideClose
           compact
           onClose={() => { if (!busy) setPendingRemoveSource(null); }}

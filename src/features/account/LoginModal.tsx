@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { api, isMobile, type SourceAuthField } from "../../shared/api/api";
 import type { User } from "../../shared/api/types";
 import { useAccount, useLoginModal, useSourceState, useToast } from "../../shared/model/store";
+import { sourceDisplayName } from "../../shared/model/sourceOrganization";
+import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { clearCredential, saveCredential } from "../../shared/model/accountData";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { Button, Form, SegmentedControl } from "../../shared/ui/ios/controls";
@@ -266,7 +268,8 @@ export default function LoginModal() {
     return out;
   }, [captchas]);
 
-  const sourceName = activeSource?.name?.trim() || "";
+  const sourceOrganization = useSourceOrganization();
+  const sourceName = activeSource ? sourceDisplayName(activeSource, sourceOrganization).trim() : "";
   const title =
     effectiveMode === "login"
       ? (sourceName ? tr("account.signInToSource", sourceName) : tr("account.signInToHghubx"))
