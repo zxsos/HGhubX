@@ -311,8 +311,7 @@ fn resolved_custom_proxy_url() -> Option<url::Url> {
 }
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-#[allow(dead_code)]
-pub(crate) fn configure_linux_ephemeral_webview(win: &tauri::WebviewWindow) {
+fn configure_linux_ephemeral_webview(win: &tauri::WebviewWindow) {
     use webkit2gtk::{
         CookieAcceptPolicy, CookieManagerExt, NetworkProxyMode, WebViewExt, WebsiteDataManagerExt,
     };

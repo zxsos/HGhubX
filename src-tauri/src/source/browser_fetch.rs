@@ -584,11 +584,6 @@ pub(crate) fn url_allowed_for_navigation_ext(
     )
 }
 
-#[allow(dead_code)]
-pub(crate) fn url_allowed_for_source_browser(url: &url::Url, allowed_origins: &[String]) -> bool {
-    url_allowed_for_navigation_impl(url, allowed_origins, true, false)
-}
-
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     let mut boundary = s.len().min(max_bytes);
     while boundary > 0 && !s.is_char_boundary(boundary) {
