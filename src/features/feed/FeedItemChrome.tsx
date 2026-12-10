@@ -21,6 +21,8 @@ import { hasPlaybackCapability, isDemoOfflineSource } from "../../shared/lib/dem
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
+const FEED_BUFFERING_INDICATOR_DELAY_MS = 750;
+
 function MobileTagHint() {
   const tagHint = useTagHint();
   if (tagHint.dismissed) return null;
@@ -453,9 +455,9 @@ const FeedItemChrome = memo(function FeedItemChrome({
           </Button>
         </div>
       )}
-      {effectiveActive && !playbackDisabled && waiting && !err && !paused && (
+      {effectiveActive && !playbackDisabled && waiting && !err && !paused && !scrubbing && (
         <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-          <BufferingIndicator active={effectiveActive} />
+          <BufferingIndicator key={recoveryKey} delayMs={FEED_BUFFERING_INDICATOR_DELAY_MS} />
         </div>
       )}
       {isActive && err && (

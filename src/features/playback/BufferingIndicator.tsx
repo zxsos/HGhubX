@@ -94,13 +94,25 @@ export function useMediaSpeed(active: boolean): { bytesPerSec: number | null; st
   return state;
 }
 
-export function BufferingIndicator({ className = "", active = true }: { className?: string; active?: boolean }) {
+export function BufferingIndicator({ className = "", active = true, delayMs = 0 }: {
+  className?: string;
+  active?: boolean;
+  delayMs?: number;
+}) {
   const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
-  const running = active && docVisible;
-  const { bytesPerSec, stalled } = useMediaSpeed(running);
-  if (!running) return null;
+  const eligible = active && docVisible;
+  const [delayElapsed, setDelayElapsed] = useState(false);
+  useEffect(() => {
+    setDelayElapsed(false);
+    if (!eligible || delayMs <= 0) return;
+    const timer = window.setTimeout(() => setDelayElapsed(true), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [eligible, delayMs]);
+  const showing = eligible && (delayMs <= 0 || delayElapsed);
+  const { bytesPerSec, stalled } = useMediaSpeed(showing);
+  if (!showing) return null;
   return (
-    <div className={`flex flex-col items-center justify-center gap-2 pointer-events-none ${className}`.trim()}>
+    <div data-playback-buffering="" className={`flex flex-col items-center justify-center gap-2 pointer-events-none ${className}`.trim()}>
       <Loader className="w-9 h-9 spinner" />
       {bytesPerSec !== null && (
         <span
