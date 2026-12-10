@@ -114,6 +114,7 @@ const POSITION_SYNC_INTERVAL_MS = 1500;
 const POSITION_DRIFT_RESYNC_SECS = 1.5;
 const VOLUME_MUTE_EPSILON = 0.001;
 const VOLUME_DEBOUNCE_MS = 120;
+const RATE_DEBOUNCE_MS = 180;
 const BG_PAUSE_GRACE_MS = 4500;
 const INACTIVE_RELEASE_GRACE_MS = 300;
 const IOS_RECENT_PLAYING_WINDOW_MS = 2000;
@@ -1248,6 +1249,14 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const bgKeepAliveRef = useRef(false);
   const bgPauseTimerRef = useRef<number | null>(null);
   const releaseGraceTimerRef = useRef<number | null>(null);
+  const rateDebounceTimerRef = useRef<number | null>(null);
+  const lastNonRateSyncSigRef = useRef("");
+  const clearRateDebounce = () => {
+    if (rateDebounceTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(rateDebounceTimerRef.current);
+      rateDebounceTimerRef.current = null;
+    }
+  };
   const stoppedHiddenRef = useRef(false);
   const recentPlayingAtRef = useRef(0);
   const lastLocaleRef = useRef(locale);
@@ -1496,6 +1505,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       releaseGraceTimerRef.current = null;
     }
     if (!sessionEnabled) {
+      clearRateDebounce();
+      lastNonRateSyncSigRef.current = "";
       // Short foreground tab switches defer tearing down native MediaSession / PiP / artwork
       // so rapid Home <-> Category bounces do not thrash JNI/IPC; backgrounding or unmount releases immediately.
       if (
@@ -1515,6 +1526,40 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       return;
     }
     ensureNativeEventListener();
+    const nonRateSig = [
+      ownerId,
+      options.mediaKey,
+      options.title,
+      options.artist ?? "",
+      options.album ?? "",
+      options.playing ? 1 : 0,
+      options.muted ? 1 : 0,
+      options.duration ?? 0,
+      options.canPrev ? 1 : 0,
+      options.canNext ? 1 : 0,
+      options.backgroundPlay ? 1 : 0,
+      options.autoPip ? 1 : 0,
+      nativePip ? 1 : 0,
+      bgKeepAlive ? 1 : 0,
+      locale,
+    ].join("\0");
+    if (
+      activeOwner?.ownerId === ownerId
+      && lastNonRateSyncSigRef.current === nonRateSig
+      && typeof window !== "undefined"
+    ) {
+      clearRateDebounce();
+      rateDebounceTimerRef.current = window.setTimeout(() => {
+        rateDebounceTimerRef.current = null;
+        if (activeOwner?.ownerId !== ownerId) return;
+        const next = buildOwnerState();
+        activeOwner = next;
+        publishOwner(next, true, "state");
+      }, RATE_DEBOUNCE_MS);
+      return;
+    }
+    clearRateDebounce();
+    lastNonRateSyncSigRef.current = nonRateSig;
     const state = buildOwnerState();
     const prevOwner = activeOwner;
     if (prevOwner && prevOwner.ownerId !== ownerId) {
@@ -1716,6 +1761,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
 
     const sync = (immediate: boolean, reason: PublishReason) => {
       if (activeOwner?.ownerId !== ownerId) return;
+      if (immediate) clearRateDebounce();
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       if (!immediate && now - lastPositionSyncAt < POSITION_SYNC_INTERVAL_MS) {
         if (!video.paused && !video.ended) {
@@ -1772,6 +1818,17 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const onSeeked = () => sync(true, "seek");
     const onResize = () => sync(true, "resize");
     const onTimeUpdate = () => sync(false, "position");
+    const onRateChange = () => {
+      if (typeof window === "undefined") {
+        sync(true, "state");
+        return;
+      }
+      clearRateDebounce();
+      rateDebounceTimerRef.current = window.setTimeout(() => {
+        rateDebounceTimerRef.current = null;
+        sync(true, "state");
+      }, RATE_DEBOUNCE_MS);
+    };
     const onVolumeChange = () => {
       const nextRawMutedProp = Boolean(video.muted);
       const nextMuted = isVideoEffectivelyMuted(video);
@@ -1809,7 +1866,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     video.addEventListener("pause", onStateImmediate);
     video.addEventListener("ended", onStateImmediate);
     video.addEventListener("seeked", onSeeked);
-    video.addEventListener("ratechange", onStateImmediate);
+    video.addEventListener("ratechange", onRateChange);
     video.addEventListener("volumechange", onVolumeChange);
     video.addEventListener("durationchange", onStateImmediate);
     video.addEventListener("loadedmetadata", onStateImmediate);
@@ -1820,13 +1877,14 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     return () => {
       frameSignal.cancelled = true;
       clearVolumeDebounce();
+      clearRateDebounce();
       clearBgPauseTimer();
       video.removeEventListener("play", onStateImmediate);
       video.removeEventListener("playing", onSteadyFrame);
       video.removeEventListener("pause", onStateImmediate);
       video.removeEventListener("ended", onStateImmediate);
       video.removeEventListener("seeked", onSeeked);
-      video.removeEventListener("ratechange", onStateImmediate);
+      video.removeEventListener("ratechange", onRateChange);
       video.removeEventListener("volumechange", onVolumeChange);
       video.removeEventListener("durationchange", onStateImmediate);
       video.removeEventListener("loadedmetadata", onStateImmediate);
@@ -1844,6 +1902,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       window.clearTimeout(releaseGraceTimerRef.current);
       releaseGraceTimerRef.current = null;
     }
+    clearRateDebounce();
     clearBgPauseTimer();
     releaseMediaSession(ownerId);
   }, [ownerId]);

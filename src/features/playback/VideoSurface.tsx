@@ -36,6 +36,7 @@ declare const __HGHUBX_HLS_WORKER_PATH__: string | undefined;
 
 const OUTRO_COUNTDOWN_SECS = 5;
 const VOLUME_EPSILON = 0.001;
+const RATE_EPSILON = 0.001;
 const IOS_AUDIO_TRANSITION_GUARD_MS = 800;
 const PAUSE_STOP_LOAD_GRACE_MS = 6000;
 const PAUSE_STOP_LOAD_MAX_MS = 12000;
@@ -263,6 +264,13 @@ function setVideoVolume(v: HTMLVideoElement, target: number): void {
   const next = clampVolume(target);
   if (Math.abs(v.volume - next) > VOLUME_EPSILON) {
     v.volume = next;
+  }
+}
+
+function setVideoPlaybackRate(v: HTMLVideoElement, target: number): void {
+  if (!Number.isFinite(target) || target <= 0) return;
+  if (Math.abs(v.playbackRate - target) > RATE_EPSILON) {
+    v.playbackRate = target;
   }
 }
 
@@ -1201,7 +1209,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       rateRef.current = r;
       restoredRateRef.current = null;
       const v = videoRef.current;
-      if (v) v.playbackRate = r;
+      if (v) setVideoPlaybackRate(v, r);
     },
     mute: (m: boolean) => applyMutedRef.current(m),
     volume: (vol: number) => {
@@ -1228,7 +1236,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const reapply = (v: HTMLVideoElement) => {
     setVideoVolume(v, volumeRef.current);
     if (pendingMutedRef.current === null && v.muted !== mutedRef.current) v.muted = mutedRef.current;
-    v.playbackRate = restoredRateRef.current ?? rateRef.current;
+    setVideoPlaybackRate(v, restoredRateRef.current ?? rateRef.current);
   };
 
   const destroyPooledHls = useCallback(() => {
@@ -1333,7 +1341,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       muteGuardUntilRef.current = 0;
       setVideoVolume(v, volumeRef.current);
       if (v.muted !== mutedRef.current) v.muted = mutedRef.current;
-      v.playbackRate = restoredRateRef.current ?? rateRef.current;
+      setVideoPlaybackRate(v, restoredRateRef.current ?? rateRef.current);
     };
     applySettings();
     attachedSource.current = src;
@@ -1625,7 +1633,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
   useEffect(() => { applyMutedRef.current(muted); }, [muted]);
   useEffect(() => { if (videoRef.current) setVideoVolume(videoRef.current, volume); }, [volume]);
-  useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate]);
+  useEffect(() => { if (videoRef.current) setVideoPlaybackRate(videoRef.current, rate); }, [rate]);
 
   const handleVideoError = () => {
     if (hlsRef.current || suspendedRef.current) return;

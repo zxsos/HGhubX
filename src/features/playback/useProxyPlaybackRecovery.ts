@@ -78,7 +78,9 @@ export function useProxyPlaybackRecovery(
       ? Math.min(snapshot.time, Math.max(0, duration - 0.15)) : snapshot.time;
     try { video.currentTime = time; } catch { return; }
     pending.current = null;
-    video.playbackRate = snapshot.rate;
+    if (Number.isFinite(snapshot.rate) && snapshot.rate > 0 && Math.abs(video.playbackRate - snapshot.rate) > 0.001) {
+      video.playbackRate = snapshot.rate;
+    }
     const { activity, trace } = latest.current;
     // Respect a pause/play made while the replacement source was loading.
     trace("proxy.restored", { time, play_wanted: activity.isPlayWanted() });
