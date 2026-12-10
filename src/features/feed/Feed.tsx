@@ -51,10 +51,11 @@ export default function Feed({
   videoIds, startIndex = 0, title = "", mode, kind = "video", active, bottomInset,
   onBack, onNearEnd, onBlocked, startEp, startTime,
 }: Props) {
-  const { isLiked, isFav, setLiked, setCollected, setFollowing, toggleFollowLocal, actionPending, accountScope, addHistory, user, history, follows } = useAccount();
+  const { isLiked, isFav, setLiked, setCollected, setFollowing, toggleFollowLocal, actionPending, accountScope, accountGeneration, addHistory, user, history, follows } = useAccount();
   const { muted, setMuted, volume, setVolume } = usePlaybackAudio();
   const { theater, setTheater, fs: storeFs, setFs, clean, setClean, setLocked } = usePlaybackChrome();
   const { lineEpoch, capabilities, activeSource } = useSourceState();
+  const activeSourceRev = activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
   const sourceOrganization = useSourceOrganization();
   const { push } = useNavigationActions();
   const prefs = usePreferences();
@@ -89,7 +90,7 @@ export default function Feed({
   } = useFeedMediaCache(cacheIdsRef, cacheIndexRef, activeCacheKeysRef);
 
   const { details, putDetail, detailsRef, posts, putPost, postsRef, tagsByKey, requestDetail, effectiveVideoIds } = useFeedDetails({
-    videoIds, mode, kind, accountScope, lineEpoch, originEpoch, filtering, revision,
+    videoIds, mode, kind, activeSourceRev, accountScope, accountGeneration: accountGeneration(), lineEpoch, originEpoch, filtering, revision,
     blockReason, checked, tagErrors,
   });
 
@@ -201,7 +202,7 @@ export default function Feed({
   const hevcUrl = kind === "post" ? "" : (hevcUrls[playKey] || "");
   const { nextEpisodeNum, retryStream, handleStreamError, markStreamHealthy, playQualities } = useFeedMediaLoader({
     active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
-    accountScope, lineEpoch, activeSourceRev: activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
+    accountScope, lineEpoch, activeSourceRev, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
     canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canRelated: capabilities.detail.related,
     preferDirect, preferHevc, selectedQualityId, panel, seatedDetail, relatedKey, permissionKey,
     playKey, playingKey, setPlayingKey, playUrl: (preferHevc && hevcUrl ? hevcUrl : mainUrl), paused, duration, err, setErr, setWaiting, videoRef, playbackClock,

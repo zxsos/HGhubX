@@ -63,9 +63,9 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
    请求作用域包含 `accountScope`、`lineEpoch` 与 `pinnedKey`，旧作用域在途结果一律丢弃。
    当前条目由 `position` 与 `effectiveVideoIds` 锚定；列表变化时优先保持正在播放的 id，
    找不到才取相邻可见项。
-2. 详情读取走 `useFeedDetails.requestDetail(id)`。single-flight key 是
-   `` `${accountScope}:${lineEpoch}:${id}` ``，最多保留 12 个进行中 Promise；
-   成功结果放入组件内 `details: Record<number, Detail>`，失败不写入成功缓存。
+2. 详情读取走 `useFeedDetails.requestDetail(id, options?)`。模块级近期详情缓存（`RECENT_DETAIL_TTL_MS = 60_000`、上限 `MAX_RECENT_DETAILS = 32`）与跨实例在途去重表 `sharedDetailRequests` 按
+   `` `${gen}:${activeSourceRev}:${accountScope}:${accountGeneration}:${lineEpoch}:${id}` `` 隔离（`hg:line-changed`/`hg:proxy-changed` 递增 `gen` 并整体清空，传 `{ force: true }` 可显式绕过）；
+   60 秒内从列表重进同一视频可直接复用近期详情而不重发 `api_video`，同时仍放入组件内 `details: Record<number, Detail>`，失败不写入成功缓存。
 3. 帖子读取走 `api.post(id)`，结果进入 `posts: Record<number, Post>`。Feed 的
    标签门、正文入口和播放界面从同一个 `Post` 归一化视图读取。
 4. 标签门只在 `filtering` 时成为媒体闸门：
@@ -114,12 +114,11 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   在开启指标排序或状态筛选的全量拉取模式（`needsAllWorks`）下，若已展示部分作品而后续分页拉取失败，列表底部通过 `role="alert"` 明确展示失败原因（`worksError`）与「重试」按钮，避免静默截断。页头副标题（`data-user-loaded-count`）统一展示已加载作品数，首屏加载中显示「加载中」、首屏失败显示「加载失败」，不把失败误显为「已加载 0 部」。
 - [`Feed.tsx`](../../src/features/feed/Feed.tsx) 初始化 `epMap` 与 `resumeRef` 时校验 `videoIds[startIndex] !== undefined`，避免空列表或越界索引写入 `undefined` 键；同时向 `VideoSurface` 提供 `onClearError` 回调（仅在 `isCurrentPlayback()` 为真时清空 `err`），避免播放器恢复后残留过期错误提示。
 - 全局切源浮层与活跃态门控：[`App.tsx`](../../src/app/App.tsx) 以 `overlayOpen = loginOpen || sourceOverlayOpen` 统一控制底层 `StackPage`/`LayerBox` 的活跃态（覆写 `Feed`/`PostDetail` 的 `active`、`aria-hidden` 与左缘返回手势），并在懒加载 `SourceQuickSwitcher`/`SourceManager` 期间展示带 `role="dialog"` 的 `OverlayLoading` 过渡层；[`SourceQuickSwitcher`](../../src/features/settings/SourceQuickSwitcher.tsx) 区分 `api.sourceState()` 加载失败（展示错误与「重试」，不渲染空态）与真实无源状态，并为源列表 `radiogroup` 提供 `ArrowUp`/`ArrowDown`/`Home`/`End` 键盘漫游焦点；[`playbackDiagnostics.ts`](../../src/shared/diagnostics/playbackDiagnostics.ts) 诊断日志错误提示统一走 `tr()` 多语言。
-- `details`/`posts` 是 Feed 实例的局部状态，不是跨应用持久缓存；页面销毁后重新读取。
-  这避免把旧标签或旧正文带进新会话，但也意味着返回 Feed 时可能重新请求。
+- `details`/`posts` 是 Feed 实例的局部状态，不是跨应用持久缓存；页面销毁后重新读取（视频详情在同源修订、同账号及代次、同线路的 60 秒近期详情窗口内可经模块级有界近期缓存复用，`hg:line-changed`/`hg:proxy-changed` 与切源修订立即清空）。
+  这避免把旧标签或旧正文带进新会话，同时也减少短时间内反复点进同一视频时的重复详情请求。
 - 详情读失败不能标记 `checked`，不能把 `tags` 当空数组；启用过滤时不能让播放器抢跑。
   标签门重试会删除对应 `tagErrors` 并增加 `proxyRetry`。
-- `useFeedDetails.requestDetail` 的 key 按账号/线路隔离、去重进行中的请求，本身不校验响应
-  是否仍可写入。详情/标签 effect 返回后检查组件仍挂载及 `actionContext` 的账号/线路；
+- `useFeedDetails.requestDetail` 按源修订、账号及代次与线路隔离近期缓存及在途请求，并监听 `hg:line-changed`/`hg:proxy-changed` 整体递增失效代次；详情/标签 effect 返回后仍检查组件挂载及 `actionContext` 的账号/线路，
   动作返回后另由 `actionIsCurrent()` 校验完整动作上下文，防止旧结果更新当前反馈。
 - 标签过滤不是内容搜索：`normalizeTag` 只做大小写/空白归一，不做模糊匹配；
   未知标签按 `hideUntagged` 处理。
@@ -140,11 +139,13 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   声明的帖子分区仍用原路由，只可改预览数量。「更多」按钮文案、频道页标题、频道目标分别由
   `moreLabel`、`moreName`、`moreCate` 提供，缺省回退「全部」、频道名称及频道 ID；`moreKind: "ranks"`
   只在源支持排行榜时进入热播榜。各源仍由自身决定栏目和顺序，当前分类快捷入口、布局、帖子入口与 TV 界面不变。
-  预览请求仅在 `active` 为真时按账号标识及代次、线路代次、频道声明去重触发（切至后台或被覆盖时不因作用域变更发起隐蔽预览请求），旧作用域结果不回写。
+  预览请求仅在 `active` 为真时按账号标识及代次、线路代次、频道声明去重触发（切至后台或被覆盖时不因作用域变更发起隐蔽预览请求），且借助滚动容器的 `IntersectionObserver`（`rootMargin: "420px 0px"`，不可用时回退全量触发）仅加载视口及前方 `420px` 缓冲区内的频道，避免多频道源一打开即并发占满 `browser_fetch` 2 路与 QuickJS 6 路槽位，旧作用域结果不回写。
+- 频道列表页（[`src/features/category/Category.tsx`](../../src/features/category/Category.tsx) 的 `ChannelPage` 与 [`src/features/category/channelCache.ts`](../../src/features/category/channelCache.ts)）在标准默认分页浏览下按活动源修订、账号及代次、线路代次保留最近 16 个分栏 60 秒内存快照并合并首屏在途请求（`hg:proxy-changed` 立即清空，显式点击「重试」/「刷新」时传 `force: true` 绕过缓存）。
+- 专题列表页（[`src/features/discover/Discover.tsx`](../../src/features/discover/Discover.tsx) 的 `TopicsPage` / `useDiscoveryData`）除保留 SWR 与 `localStorage` 快照外，按源修订与线路代次维护 60 秒内存保鲜期（`DISCOVERY_FRESH_MS = 60_000`）与非手动在途去重（`hg:proxy-changed` 立即清空并递增代次防陈旧回写），60 秒内重进专题列表不重复触发 `api.topics()`；手动刷新或冷启动未记时长的持久化缓存仍正常更新。
 - 运行时分类读取（`api_categories`）直接委托激活源插件的可选 `categories` 方法，受 `capabilities.catalog.categories` 门控：实现时标准版分类总览在频道区块前另列「全部分类」胶囊，点选后把该项 `id` 作为 `category` 的 `cate` 进入已有频道页，不新增列表方法；未实现时 Rust 壳把 `SRC_UNSUPPORTED:categories` 转为 `{ items: [], supported: false }`，总览保持 manifest 频道不变；调用失败时保持降级并允许再次激活后重试，切源、切线或切号后按新作用域重拉，旧作用域结果不回写，总览仍展示 manifest 频道。TV 版 `BrowsePage` 无此入口，未改动。
 - 分类总览的每个频道区块标题行只有右侧「更多」或「全部」按钮可点击；图标、标题和空白区域不响应指针事件，避免纵向滚动时误触进入频道页。
 - 频道页（非 `__feed__`）与标签结果页支持指标排序（`VideoSortMenu` / `sortVideosByMetric`）：未声明 `catalog.sorts` 的源，频道页的分类/排序胶囊条（`.ios-channel-tab-strip`）保持单行横向滚动、右侧固定 `VideoSortMenu` 不跟随滚动，按实时滚动位置动态切换 `data-fade-left`/`data-fade-right` 边缘渐隐（滚到端头立即取消遮罩），选中项自动居中且兼容 `prefers-reduced-motion` 与无 `ResizeObserver`/`scrollTo` 的旧版 WebView，桌面端（`!isMobile`）额外提供悬停滚轮横滚与左右步进按钮；标签页在「视频 N」标题行右侧显示排序入口；默认态只显示排序图标，选择后控件变为「指标 + 方向箭头」胶囊（↓ 从多到少、↑ 从少到多），菜单保留「默认排序」项用于恢复；再次点击当前指标会反转方向，菜单保持展开。切换到指标排序时通过 `api_category` 的 `jsonOnly` 选项交给激活源跳过耗时解析（若源实现区分），以每页 100 条抓取完整结果（最多 30 页），按列表返回的 `like_count` / `collect_count` / `hot` / `score` 先按所选方向稳定排序再以 20 条渐进渲染；在频道 tab 间切换时保留当前指标并按新 tab 重新排序。声明 `catalog.sorts` 的源，频道页漏斗菜单改显示声明的选项（当前项打勾、无方向箭头，触发按钮始终显示当前选项名），点选后向服务端重新拉列表，不再走本地指标排序。声明 `catalog.sorts` 的源，标签页排序菜单同样改显示声明的选项（当前项打勾、无方向箭头），点选后把该 key 作为 `tagVideos` 的 `sort` 向服务端重新拉列表，不再走本地指标排序。指标排序只作用于视频列表，不影响标签页图文帖子。
-- 排行榜读取（`api_rank`）直接委托激活源插件的 `rank` 方法，受 `capabilities.catalog.rankings` 门控，保持 `{ type, items: RankItem[] }` 契约不变。
+- 排行榜读取（`api_rank`）直接委托激活源插件的 `rank` 方法，受 `capabilities.catalog.rankings` 门控，保持 `{ type, items: RankItem[] }` 契约不变。 标准版 [`useRankings.ts`](../../src/features/search/useRankings.ts) 在内存中按活动源修订、账号标识及代次、线路代次分别保留三榜，不随页面卸载清空：60 秒内同榜直接复用成功结果或等待已有请求；过期时保留同作用域旧数据并刷新，手动刷新绕过有效期但不重发在途请求，失败保留旧结果。后台覆盖页不启动刷新，作用域切换后不展示旧榜或回写旧结果。不同榜独立加载，不预拉未选中的榜。
 - 搜索页热搜榜读取（`api_search_hot`）直接委托激活源插件的 `searchHot` 方法；前端 [`src/features/search/Search.tsx`](../../src/features/search/Search.tsx) 使用单行左右紧凑布局（序号 + 单行省略标题 + 右对齐热度文本 + 右箭头），移动端无卡片底色、宽屏（`>= 560px`）保持双列紧凑卡片。
 - 搜索页热门题材/标签读取（`api_hot_tags`）直接委托激活源插件的 `hotTags` 方法，受 `capabilities.catalog.tags` 门控；前端 [`src/features/search/SearchTags.tsx`](../../src/features/search/SearchTags.tsx) 严格保留 `api.hotTags()` 返回集合与顺序，不混入全量 `api.tags()`，屏蔽过滤与每批 `BATCH_SIZE = 10` 个「换一批」均只在该热门集合内生效。
 - 搜索页复位（[`src/features/search/Search.tsx`](../../src/features/search/Search.tsx)）：提交查询后，点底栏当前「搜索」tab 与点输入框右侧 X 等效，统一清空查询与结果、回到热搜/历史态并滚回顶部；底栏触发不重新聚焦输入框，避免大屏单手操作时软键盘再次弹出。全局搜索与栏目内搜索共用同款胶囊输入框及内嵌清空按钮，保留各自的清空和聚焦行为；[`SearchHistory`](../../src/features/search/SearchHistory.tsx) 在「清空」旁提供显式「管理」/「完成」切换以展示单条历史删除角标，同时保留长按与右键入口。
