@@ -1851,14 +1851,22 @@ fn parse_fetch_request_js<'js>(
         // 丢弃（此前 `Uint8Array` body 会被读成 `None` 而无声丢掉）。
         let body_b64 = read_opt_js_string(obj, "bodyB64")?;
         body = match body_b64.as_deref() {
-            Some(b64) if !b64.is_empty() => match B64_STD.decode(b64.as_bytes()) {
-                Ok(bytes) => Some(bytes),
-                Err(_) => {
-                    return Ok(Err(
-                        "SRC_RUNTIME: fetch bodyB64 is not valid base64".into(),
-                    ))
+            Some(b64) if !b64.is_empty() => {
+                if b64.len() > MAX_REQUEST_BODY_BYTES.div_ceil(3) * 4 {
+                    return Ok(Err(format!(
+                        "SRC_RUNTIME: fetch request body exceeds {} KiB",
+                        MAX_REQUEST_BODY_BYTES / 1024
+                    )));
                 }
-            },
+                match B64_STD.decode(b64.as_bytes()) {
+                    Ok(bytes) => Some(bytes),
+                    Err(_) => {
+                        return Ok(Err(
+                            "SRC_RUNTIME: fetch bodyB64 is not valid base64".into(),
+                        ))
+                    }
+                }
+            }
             _ => read_opt_js_string(obj, "body")?.map(|s| s.into_bytes()),
         };
         if let Some(ms) = read_opt_js_u64(obj, "timeoutMs")? {

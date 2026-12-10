@@ -833,18 +833,45 @@ function buildCryptoHost() {
   });
 }
 
+const MAX_REQUEST_BODY_BYTES = 256 * 1024;
+
+function resolveFetchRequestBody(req, method) {
+  let rawBytes = null;
+  if (typeof req?.bodyB64 === "string" && req.bodyB64.length > 0) {
+    const b64 = req.bodyB64;
+    const maxB64 = Math.ceil(MAX_REQUEST_BODY_BYTES / 3) * 4;
+    if (b64.length > maxB64) {
+      throw new Error(`SRC_RUNTIME: fetch request body exceeds ${MAX_REQUEST_BODY_BYTES / 1024} KiB`);
+    }
+    if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+      throw new Error("SRC_RUNTIME: fetch bodyB64 is not valid base64");
+    }
+    rawBytes = Buffer.from(b64, "base64");
+  } else if (typeof req?.body === "string") {
+    rawBytes = Buffer.from(req.body, "utf8");
+  } else if (req?.body != null && typeof req.body !== "object") {
+    rawBytes = Buffer.from(String(req.body), "utf8");
+  }
+  if (rawBytes && rawBytes.length > MAX_REQUEST_BODY_BYTES) {
+    throw new Error(`SRC_RUNTIME: fetch request body exceeds ${MAX_REQUEST_BODY_BYTES / 1024} KiB`);
+  }
+  return ["POST", "PUT", "DELETE"].includes(method) && rawBytes ? rawBytes : undefined;
+}
+
 function syncFetchWorker(req, allowedOrigins) {
   const url = String(req?.url || "");
   if (!originAllowed(url, allowedOrigins)) {
     throw new Error(`ORIGIN_NOT_ALLOWED: ${url}（必须在 manifest.network.origins 中声明，mediaOrigins 不计入）`);
   }
+  const method = String(req.method || "GET").toUpperCase();
+  const bodyBuf = resolveFetchRequestBody(req, method);
   const timeoutMs = Math.min(20000, Math.max(2000, Number(req.timeoutMs) || 10000));
   const payload = JSON.stringify({
     url,
-    method: String(req.method || "GET").toUpperCase(),
+    method,
     headers: req.headers || {},
     cookies: req.cookies ?? null,
-    body: req.body ?? null,
+    bodyB64: bodyBuf ? bodyBuf.toString("base64") : null,
     redirect: req.redirect === "manual" ? "manual" : "follow",
     responseType: req.responseType === "base64" ? "base64" : "text",
     timeoutMs,
@@ -863,7 +890,7 @@ function syncFetchWorker(req, allowedOrigins) {
       const r = await fetch(req.url, {
         method: req.method,
         headers,
-        body: ["POST","PUT","DELETE"].includes(req.method) && req.body != null ? String(req.body) : undefined,
+        body: req.bodyB64 != null ? Buffer.from(req.bodyB64, "base64") : undefined,
         redirect: req.redirect,
         signal: ctrl.signal,
       });
@@ -970,10 +997,11 @@ function createStrictSandbox(pkg, entryLabel, storageMap, stats) {
         headers.Cookie = Object.entries(req.cookies).filter(([, v]) => v != null && v !== "").map(([k, v]) => `${k}=${v}`).join("; ");
       }
       const method = String(req.method || "GET").toUpperCase();
+      const body = resolveFetchRequestBody(req, method);
       const res = await fetch(url, {
         method,
         headers,
-        body: ["POST", "PUT", "DELETE"].includes(method) && req.body != null ? String(req.body) : undefined,
+        body,
         redirect: req.redirect === "manual" ? "manual" : "follow",
         signal: ctrl.signal,
       });
