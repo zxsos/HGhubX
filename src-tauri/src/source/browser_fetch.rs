@@ -358,7 +358,7 @@ pub(crate) fn is_interactive_round_active(source_id: &str) -> bool {
 }
 
 pub(crate) fn is_interactive_round_active_for_origin(source_id: &str, url: &str) -> bool {
-    Url::parse(url).ok().is_some_and(|url| {
+    url::Url::parse(url).ok().is_some_and(|url| {
         interactive_round_matches(source_id, Some(&url.origin().ascii_serialization()))
     })
 }
