@@ -456,18 +456,19 @@ function tvBundleSlimPlugin(): Plugin {
     apply: "build",
     enforce: "pre",
     async buildStart() {
-      // 1. Emit Chrome 52-compatible classic UMD hls.light.min.js asset (exposes window.Hls).
+      // 1. Emit Chrome 52-compatible classic UMD hls.min.js asset (exposes window.Hls,
+      // including AudioTrackController/AudioStreamController for #EXT-X-MEDIA:TYPE=AUDIO).
       const hlsRaw = readFileSync(
-        path.join(projectRoot, "node_modules/hls.js/dist/hls.light.min.js"),
+        path.join(projectRoot, "node_modules/hls.js/dist/hls.min.js"),
         "utf8",
       );
-      const hlsCompiled = await transformWithEsbuild(hlsRaw, "hls.light.min.js", {
+      const hlsCompiled = await transformWithEsbuild(hlsRaw, "hls.min.js", {
         loader: "js",
         target: "chrome52",
         minify: true,
       });
       hlsAsset = {
-        fileName: `assets/hls.light.${hash8(hlsCompiled.code)}.min.js`,
+        fileName: `assets/hls.${hash8(hlsCompiled.code)}.min.js`,
         source: hlsCompiled.code,
       };
 
@@ -500,7 +501,7 @@ function tvBundleSlimPlugin(): Plugin {
         return stubs.get(id.slice("\0tv-stub:".length)) ?? null;
       }
       if (id === TV_HLS_LOADER_ID) {
-        const fileName = hlsAsset?.fileName ?? "assets/hls.light.min.js";
+        const fileName = hlsAsset?.fileName ?? "assets/hls.min.js";
         return `
 let pending = null;
 export function loadTvHls() {
@@ -591,8 +592,8 @@ const HLS_WORKER_DEV_FILE = "assets/hls.worker.js";
 
 /**
  * Emit `hls.js/dist/hls.worker.js` as a standalone static asset for Standard builds
- * (and serve it in Vite dev) so `hls.light.mjs` runs MPEG-TS/fMP4 transmuxing off the
- * main thread via `config.workerPath`. TV builds already use UMD `hls.light.min.js`
+ * (and serve it in Vite dev) so `hls.mjs` runs MPEG-TS/fMP4 transmuxing off the
+ * main thread via `config.workerPath`. TV builds already use UMD `hls.min.js`
  * with its embedded blob worker and leave `__HGHUBX_HLS_WORKER_PATH__` empty.
  */
 function hlsWorkerAssetPlugin(isBuild: boolean): Plugin {
@@ -695,7 +696,7 @@ export default defineConfig(({ mode, command }) => {
         },
         {
           find: /^hls\.js$/,
-          replacement: "hls.js/dist/hls.light.mjs",
+          replacement: "hls.js/dist/hls.mjs",
         },
       ],
     },

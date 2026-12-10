@@ -144,6 +144,7 @@ function describeHlsTier(level: HlsQualityLevel): HlsTierDescriptor {
   const shortSide = w > 0 && h > 0 ? Math.min(w, h) : (h || w);
   const longSide = w > 0 && h > 0 ? Math.max(w, h) : (w || h);
 
+  if (shortSide >= 4000 || longSide >= 7600) return { id: "4320p", label: "8K", rank: 4320 };
   if (shortSide >= 2000 || longSide >= 3800) return { id: "2160p", label: "4K", rank: 2160 };
   if (shortSide >= 1400 || longSide >= 2500) return { id: "1440p", label: "1440P", rank: 1440 };
   if (shortSide >= 1000 || longSide >= 1900) return { id: "1080p", label: "1080P", rank: 1080 };
