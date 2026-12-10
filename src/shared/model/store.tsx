@@ -916,6 +916,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadedSourceRevsRef.current = nextRevs;
       loadedSourceIdRef.current = nextSourceId;
       loadedSourceRevRef.current = nextSourceRev;
+      const sameSourceUpdated =
+        prevSourceId !== undefined &&
+        prevSourceId !== null &&
+        prevSourceId === nextSourceId &&
+        prevSourceRev !== nextSourceRev;
       const sourceChanged = prevSourceId !== undefined && (prevSourceId !== nextSourceId || prevSourceRev !== nextSourceRev);
       const shouldBump = pendingEpochBumpRef.current || sourceChanged;
       pendingEpochBumpRef.current = false;
@@ -923,6 +928,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
       accountRef.current.setAccountFeatures(resolveAccountFeatures(nextSource));
       accountRef.current.setSilentReloginEnabled(canSilentReloginForSource(nextSource));
+      if (sameSourceUpdated) {
+        accountRef.current.resetUnsupported();
+      }
       setActiveCoverAspectSource(nextSourceId, nextSource?.coverAspect ?? null);
       markSourceReady();
       setSourceState(snap);

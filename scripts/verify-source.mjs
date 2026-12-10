@@ -1967,6 +1967,51 @@ async function main() {
   const stats = { syncFetchCalls: 0 };
   const sandbox = createStrictSandbox(pkg, entryLabel, storage, stats);
 
+  // 2. Account feature / export 1:1 contract check (offline, catches SRC_UNSUPPORTED before runtime)
+  if (manifest.capabilities?.account) {
+    const exp = sandbox.exports || {};
+    const hasFn = (name) => typeof exp[name] === "function";
+    const missing = [];
+    for (const baseMethod of ["login", "me", "logout"]) {
+      if (!hasFn(baseMethod)) missing.push(`capabilities.account=true 缺少 ${baseMethod}()`);
+    }
+    const accCfg = manifest.account && typeof manifest.account === "object" ? manifest.account : {};
+    if (accCfg.register?.enabled && !hasFn("register")) {
+      missing.push("account.register.enabled=true 缺少 register()");
+    }
+    const allFields = [
+      ...(Array.isArray(accCfg.login?.fields) ? accCfg.login.fields : []),
+      ...(Array.isArray(accCfg.register?.fields) ? accCfg.register.fields : []),
+    ];
+    if (allFields.some((f) => f && f.type === "code") && !hasFn("authSendCode")) {
+      missing.push("account 表单含 type=\"code\" 字段但缺少 authSendCode()");
+    }
+    if (allFields.some((f) => f && f.type === "captcha") && !hasFn("authCaptcha")) {
+      missing.push("account 表单含 type=\"captcha\" 字段但缺少 authCaptcha()");
+    }
+    // Same defaults as src/shared/api/api.ts::resolveAccountFeatures (all default to true unless explicitly false)
+    const feat = accCfg.features && typeof accCfg.features === "object" ? accCfg.features : {};
+    const featureGroups = [
+      { key: "favorites", enabled: feat.favorites !== false, methods: ["collect", "like"] },
+      { key: "history", enabled: feat.history !== false, methods: ["accountHistory", "accountHistoryRecord", "accountHistoryDelete"] },
+      { key: "following", enabled: feat.following !== false, methods: ["following", "follow"] },
+      { key: "profile", enabled: feat.profile !== false, methods: ["user", "userStats", "userVideos"] },
+    ];
+    for (const group of featureGroups) {
+      if (!group.enabled) continue;
+      const absent = group.methods.filter((m) => !hasFn(m));
+      if (absent.length > 0) {
+        missing.push(`account.features.${group.key} 为开启状态（未声明时默认 true），但未导出 ${absent.join(" / ")}`);
+      }
+    }
+    if (missing.length > 0) {
+      throw new VerifyError(
+        `账号能力声明与导出方法不一致（将导致客户端触发 SRC_UNSUPPORTED）：\n  - ${missing.join("\n  - ")}`,
+        "补齐缺失的导出方法，或在 manifest.account.features 中将站点不支持的项显式设为 false（如 profile: false、following: false）",
+      );
+    }
+  }
+
   // 3. init
   if (typeof sandbox.exports?.init === "function") {
     t0 = Date.now();

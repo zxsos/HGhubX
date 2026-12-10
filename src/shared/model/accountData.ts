@@ -841,6 +841,27 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const setSilentReloginEnabled = useCallback((enabled: boolean) => {
     silentReloginEnabled.current = enabled;
   }, []);
+  const resetUnsupported = useCallback(() => {
+    const hadUnsupported =
+      accountUnsupported.current ||
+      historyRecordUnsupported.current ||
+      historyReadUnsupported.current;
+    if (!hadUnsupported) return;
+    accountUnsupported.current = false;
+    historyRecordUnsupported.current = false;
+    historyReadUnsupported.current = false;
+    const s = state.current!;
+    if (s.user && accountEnabled.current) {
+      if (accountFeatures.current.history && Object.keys(s.data.dirtyHistory).length) {
+        scheduleUpload(s.generation);
+      }
+      window.clearTimeout(syncTimer.current);
+      const version = s.generation;
+      syncTimer.current = window.setTimeout(() => {
+        if (isCurrent(version)) void syncRef.current().catch(() => {});
+      }, 150);
+    }
+  }, []);
   const setGuestSource = useCallback((sourceId: string | null) => {
     const nextId = sourceId?.trim() || null;
     const prevId = guestSourceId.current;
@@ -1390,7 +1411,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const followSet = idSetOf(s.data.follows);
     const likeEpSet = s.data.likeEpisodes ? likeEpSetOf(s.data.likeEpisodes) : null;
     return {
-      user: s.user, setUser, setGuestSource, setAccountEnabled, setAccountFeatures, setSilentReloginEnabled, restoreSession, generation, logout, accountScope: `${s.key}:${s.generation}`, accountSync: s.sync,
+      user: s.user, setUser, setGuestSource, setAccountEnabled, setAccountFeatures, setSilentReloginEnabled, resetUnsupported, restoreSession, generation, logout, accountScope: `${s.key}:${s.generation}`, accountSync: s.sync,
       syncAccount, likes: s.data.likes, favs: s.data.favs, postLikes: s.data.postLikes, postFavs: s.data.postFavs, follows: s.data.follows, history: s.data.history,
       favSet, postFavSet, likeSet, postLikeSet, followSet,
       favEpCounts: s.data.favEpCounts || {}, seedFavoriteEpisodes, ackFavoriteEpisodes,
@@ -1401,5 +1422,5 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, mergePeerLibraries, exportSourceLibraries,
       actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal,
     };
-  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, setAccountFeatures, setSilentReloginEnabled, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, mergePeerLibraries, exportSourceLibraries, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
+  }, [rev, drawTick, setUser, setGuestSource, setAccountEnabled, setAccountFeatures, setSilentReloginEnabled, resetUnsupported, restoreSession, generation, logout, syncAccount, seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, setLiked, setFollowing, addHistory, clearHistory, removeHistory, mergePeerLibrary, mergePeerLibraries, exportSourceLibraries, actionPending, toggleLikeLocal, toggleFavLocal, toggleFollowLocal]);
 }
