@@ -185,6 +185,7 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 > - **`MacCMS_JSON`** → **仅续读「[配方 1：MacCMS v10](#配方-1maccms-v10-json-接口与选集解析)」**。
 > - **`SSR_HTML`** → **仅续读「[配方 2：SSR HTML](#配方-2ssr-html-网页解析hosthtmlquery)」**，勿猜 JSON 接口。
 > - **`WAF_BLOCKED`** → **立刻停手，禁猜接口或绕过**；仅续读「[配方 7：CF/人机验证](#配方-7cloudflare--人机验证站点networkmode-browser)」。
+> - **多集源第 2 集起需登录**：多集源务必顺手探活 `ep >= 2`（别只验第 1 集试看）；若第 2 集起报 `401` / `need_login` 且站点开放登录或注册，**严禁置 `account: false` 交付只能看第 1 集的半成品**，须转读「[配方 6：Cookie 会话登录站点](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)」接入 `account: true` 与 `manifest.account` 并实测解锁受限集（仅免费登录仍无法观看的纯付费 VIP/金币墙才保持 `account: false` 并抛清晰付费提示）。
 > - **修复 / 升级旧源**：保留原 `manifest.id` 不变（原地更新保留点赞），按三段 semver 递增 `manifest.version`；若原包带旧 `signature` 须移除失效签名（或原私钥重签）；仅重探失效接口/域名最小化修复，仍按步骤 3 全绿打包交付（报错查阅[参考 C](#参考-c常见验收报错排障表)）。
 > - 仅当扩展能力、字符串 ID、账号或报错时跳读下方目录。
 
@@ -210,16 +211,16 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 | `home: true` | `home({ page, size })` | 客户端「检测」默认调它，第 1 页必须返回 ≥ 1 条；翻页越界须返回 `items: []` |
 | `search: true` | `search({ q, page, size, kind })` | 必须回传 `keyword: q`；仅当上游乱码词兜底吐热榜时加本地过滤，避免误杀演员/别名命中 |
 | `detail.episodes: true` | `detail({ id })` | `episodes[].ep_num` 是从 1 起始的正整数集号；未知 ID 必须 `throw`，禁回退第 1 条 |
-| `playback.hls` 或 `mp4: true` | `playback({ id, ep })` | 按真实集号 `ep` 定位；返回上游原始 `https://` 地址，禁拼 `/hls` 本地前缀 |
+| `playback.hls` 或 `mp4: true` | `playback({ id, ep })` | 按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
 | `catalog.categories: true` | `category({ cate, page, size, sort, order?, jsonOnly })`（可选 `categories()`） | 须在 `manifest.catalog.channels` 声明频道列表 `[{ id, label, icon? }]`（满足 `verify-source.mjs` 校验与频道展示）；另可实现可选 `categories()` 返回 `{ items: { id, name }[] }`，在标准版分类总览顶部额外展示「全部分类」；`category()` 只返回 `{ items, pagination }`；不支持专题须显式写 `"topics": false` |
 | `catalog.topics: true` | `topics()`、`topic({ slug, page, size })` | `TopicCard` 须有 `id`、`slug`、`title`、`cover`；`topic()` 返回 `{ topic, videos }` |
 | `catalog.tags: true` | `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` | `tagVideos` 收到的 `tag` 是 `TagItem.name`（显示名）而非 `slug`；`tags()` 建议填准 `video_count` |
-| `catalog.rankings: true` | `rank({ kind })`、`searchHot()` | 两个方法缺一不可；条目影片编号字段是 `video_id`（不是 `id` 或排名序号） |
+| `catalog.rankings: true` | `rank({ kind })`、`searchHot()` | 两个方法缺一不可；`rank({ kind })` 须按 `kind` 映射对应榜单/排序（禁忽略 `kind` 返同一列表）；条目影片编号字段是 `video_id`（不是 `id` 或排名序号） |
 | `catalog.authors: true` | `popularAuthors()`、`user()`、`userStats()`、`userVideos()` | 作者主页与列表均使用稳定正整数作者 ID |
 | `detail.related: true` | `related({ id })` | 返回 `{ items: VideoCard[] }`，去重并排除失效条目 |
 | `detail.comments: true` | `comments({ id, ep, page, size })`（有 `posts` 时补 `postComments`） | 返回 `{ ep, items, pagination }`；评论时间字段是 `time`，头像字段是 `avatar` |
 | `posts: true` | `posts()`、`post()`（按需补分类/标签/播放方法） | 同步在 `search` 中处理 `kind: "post"` |
-| `account: true` | `login()`、`logout()`、`me()` 与实际支持的互动/历史方法 | 登录态交由宿主 `SessionStore`（`host.auth.token`），禁存 `host.storage` |
+| `account: true` | `login()`、`logout()`、`me()` 与实际支持的互动/历史方法 | 多集源第 2 集起仅需登录即可解锁时必须启用本能力并声明 `manifest.account`；登录态交由宿主 `SessionStore`（`host.auth.token`），禁存 `host.storage` |
 | `lines: true` | `discoverMirrors()`、`probeLine({ baseUrl })` | `discoverMirrors` 只返回业务镜像 HTTPS origin，不返回媒体 CDN |
 
 ### 稳定正整数 ID 选型（冷沙箱直开必查）
@@ -266,6 +267,7 @@ HGhubX 插件运行在纯净 QuickJS ECMAScript 沙箱中（非 Node.js、非浏
 | 乱码词搜索返回大量结果 | 上游无命中时兜底返回热榜/最新列表 | 在 `search()` 中限定搜索结果容器并做相关性过滤，无匹配返回 `items: []` |
 | 客户端「分类」页看不到频道 | 开了 `catalog.categories: true` 但未在 `manifest.catalog.channels` 声明频道 | 在 `manifest.json` 顶层补充 `catalog.channels: [{ id, label }]` |
 | 封面单图体积过大（> 512 KiB） | 直接取 `<img src>` 原图未用 `srcset` 缩略图 | 优先解析 `srcset` 中 `360w`/`720w` 缩略图作 `cover`，原图放入 `cover_fallbacks` |
+| 第 1 集能播，第 2 集起报需要登录或 `401/402` | 只测了第 1 集试看；登录墙偷懒留 `account: false`，或 `playback()` 盲拼直链跳过状态检查 | 探活 `ep >= 2`；登录可解锁的站点按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)接入 `account: true` 并透传凭据；纯付费墙预检后抛清晰 `APP_ERROR` |
 | 命中 Cloudflare/WAF 人机验证（HTTP 403/503） | 站点开启了人机验证，命令行不含交互 WebView | 禁绕过或编造接口；按[配方 7](#配方-7cloudflare--人机验证站点networkmode-browser)请用户保存过检 HTML 离线分析并配置 `network.mode: "browser"` |
 
 ---
@@ -542,12 +544,12 @@ login: function (input) {
 
 ## 参考 E：交付前自检清单
 
-交付单文件 `.json` 前确认以下 5 项均已由 `verify-source.mjs --pack` 实测 `[PASS]`，并在回复中附上成品路径与关键实测数字：
+交付单文件 `.json` 前确认以下各项均已由 `verify-source.mjs --pack` 实测 `[PASS]`，并在回复中附上成品路径与关键实测数字：
 
 - [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路），`source.js` QuickJS 禁用 API 为 0。
-- [ ] **列表与搜索**：`home` 第 1 页 ≥ 1 条且第 1/2 页无重复；`search` 回传 `keyword: q`，命中词返回结果，乱码词返回 0 条。
-- [ ] **冷沙箱直开**：不共享内存状态下直调 `detail({ id })` 返回有效 1 起始 `episodes`，未知 ID 明确抛错。
-- [ ] **封面与播放真链**：封面实测返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4 且分片可达。
-- [ ] **账号真链（启用 `account: true` 时）**：已通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，且清理测试互动记录、未把凭据写入 `host.storage` 或日志。
+- [ ] **列表与搜索**：`home` 第 1 页 ≥ 1 条且第 1/2 页无重复；`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`。
+- [ ] **冷沙箱直开**：不共享内存状态下直调 `detail({ id })` 返回有效 1 起始 `episodes`（不为纯图文贴造假集），未知 ID 与越界 `ep` 均明确抛错。
+- [ ] **封面与播放真链**：封面取视频缩略图（禁误取作者头像）且返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达；多集源已顺手探活 `ep >= 2` 确认非登录墙漏接账号或盲拼 401/402。
+- [ ] **账号真链（多集源第 2 集起需登录时必须启用 `account: true`）**：已通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，且清理测试互动记录、未把凭据写入 `host.storage` 或日志。
 - [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读校验与 SHA-256 一致且 ≤ 2 MiB。
 - [ ] **教训沉淀**：本次抓取、解析或排障若遇到 [`lessons.md`](lessons.md) 未覆盖的新通用坑，已按脱敏格式追加记录（或仓库外交付时在总结中列出建议沉淀条目）。
