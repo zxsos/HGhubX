@@ -637,7 +637,8 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   },
   ref,
 ) {
-  const effectiveVolume = isMobile ? 1 : volume;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoElementRefRef = useRef(videoElementRef);
   videoElementRefRef.current = videoElementRef;
@@ -1203,7 +1204,11 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       if (v) v.playbackRate = r;
     },
     mute: (m: boolean) => applyMutedRef.current(m),
-    volume: (vol: number) => { const v = videoRef.current; if (v) setVideoVolume(v, isMobile ? 1 : vol); },
+    volume: (vol: number) => {
+      volumeRef.current = vol;
+      const v = videoRef.current;
+      if (v) setVideoVolume(v, vol);
+    },
     isActive: () => activity.isActive(),
     isPlayWanted: () => activity.isPlayWanted(),
   }), [clearPauseStopTimers, syncGapController, syncStreamController]);
@@ -1221,7 +1226,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   }, []);
 
   const reapply = (v: HTMLVideoElement) => {
-    setVideoVolume(v, effectiveVolume);
+    setVideoVolume(v, volumeRef.current);
     if (pendingMutedRef.current === null && v.muted !== mutedRef.current) v.muted = mutedRef.current;
     v.playbackRate = restoredRateRef.current ?? rateRef.current;
   };
@@ -1326,7 +1331,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       pendingMutedFinishRef.current = null;
       finish?.(true);
       muteGuardUntilRef.current = 0;
-      setVideoVolume(v, effectiveVolume);
+      setVideoVolume(v, volumeRef.current);
       if (v.muted !== mutedRef.current) v.muted = mutedRef.current;
       v.playbackRate = restoredRateRef.current ?? rateRef.current;
     };
@@ -1619,7 +1624,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   }, []);
 
   useEffect(() => { applyMutedRef.current(muted); }, [muted]);
-  useEffect(() => { if (videoRef.current) setVideoVolume(videoRef.current, effectiveVolume); }, [effectiveVolume]);
+  useEffect(() => { if (videoRef.current) setVideoVolume(videoRef.current, volume); }, [volume]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate]);
 
   const handleVideoError = () => {
