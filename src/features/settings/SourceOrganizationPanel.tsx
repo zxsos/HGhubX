@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { Button, Input, Surface, TextArea } from "../../shared/ui/ios/controls";
-import { SourceSelect, type SourceChoice } from "./SourceSelect";
+import { SourceSelect, type SourceChoice } from "../../shared/ui/SourceSelect";
 import {
   deleteSourceGroup, normalizeSourceAlias, organizationEntry, saveSourceGroup,
   SOURCE_ALIAS_LIMIT, SOURCE_GROUP_NAME_LIMIT, SOURCE_NOTE_LIMIT,

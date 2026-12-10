@@ -21,7 +21,7 @@ import { clearHomePagesForSource, STORAGE_KEYS } from "../../shared/storage/stor
 import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
 import { SourceSiteAccessPanel } from "./SourceSiteAccessPanel";
-import { SourceSelect } from "./SourceSelect";
+import { SourceSelect } from "../../shared/ui/SourceSelect";
 import {
   assignSourcesToGroup, EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry,
   readSourceOrganization, sourceDisplayName, SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization,

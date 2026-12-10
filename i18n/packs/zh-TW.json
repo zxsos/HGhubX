@@ -1314,6 +1314,7 @@
     "lan.sendMissingSources": "傳送缺少或較舊的來源（{0}）",
     "lan.sendSelectedSources": "傳送已選（{0}）",
     "lan.sendSources": "傳送影片來源",
+    "lan.sourceCookieChoice": "{0} · Cookie {1} 筆",
     "lan.sourcesImported": "已匯入 {0} 個影片來源",
     "lan.sourcesMissingOnPeer": "對方缺少或較舊 {0} 個",
     "lan.sourcesSent": "已傳送 {0} 個影片來源",

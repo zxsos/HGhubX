@@ -10,6 +10,7 @@
 3. [`docs/code-standards.md`](docs/code-standards.md)：本仓库的评审规则。
 4. [`docs/lessons.md`](docs/lessons.md)：已经造成过回归、以后必须检查的教训。
 5. [`docs/source-plugins/lessons.md`](docs/source-plugins/lessons.md)：制作、抓取、解析或验收视频源前必查的教训库（排查到新的通用抓取/解析坑须按脱敏格式持续追加）。
+6. [`docs/subsystems/ui-components.md`](docs/subsystems/ui-components.md)：修改任何界面前先查公共组件、交互和跨端规则，不在业务页另造同类控件。
 
 只改一个面板、一个缓存或一条播放路径时，仍然先读它所在子系统的整页。不要从
 组件文件名推断契约；以页面列出的 Rust 命令、前端 key 和状态检查为准。

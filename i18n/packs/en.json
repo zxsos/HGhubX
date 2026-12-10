@@ -1314,6 +1314,7 @@
     "lan.sendMissingSources": "Send Missing or Older ({0})",
     "lan.sendSelectedSources": "Send Selected ({0})",
     "lan.sendSources": "Send Sources",
+    "lan.sourceCookieChoice": "{0} · Cookies: {1}",
     "lan.sourcesImported": "Imported {0} source(s)",
     "lan.sourcesMissingOnPeer": "{0} missing or older on peer",
     "lan.sourcesSent": "Sent {0} source(s)",
