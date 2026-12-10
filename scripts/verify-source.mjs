@@ -1261,6 +1261,31 @@ class VerifyError extends Error {
   }
 }
 
+function assertPlaybackFormatMatchesCapabilities(manifest, pb, label = "playback()") {
+  const playUrl = pb?.video_url || pb?.streams?.main || pb?.video_url_hevc || pb?.streams?.hevc || "";
+  const hasInline = typeof pb?.playlist === "string" && pb.playlist.trim().startsWith("#EXTM3U");
+  const capPb = manifest.capabilities?.playback || {};
+  if ((pb?.streams?.mp4 || (!hasInline && /\.mp4(?:[?#]|$)/i.test(playUrl))) && !capPb.mp4) {
+    throw new VerifyError(
+      `${label} 返回了 MP4 播放地址，但 manifest.capabilities.playback.mp4 为 false`,
+      "将 manifest.capabilities.playback.mp4 设为 true，使能力声明与实际返回流格式一致",
+    );
+  }
+  if ((hasInline || /\.m3u8(?:[?#]|$)/i.test(playUrl)) && !capPb.hls) {
+    throw new VerifyError(
+      `${label} 返回了 HLS (.m3u8) 播放地址，但 manifest.capabilities.playback.hls 为 false`,
+      "将 manifest.capabilities.playback.hls 设为 true，使能力声明与实际返回流格式一致",
+    );
+  }
+}
+
+function classifyPlaybackGateError(message) {
+  const msg = String(message || "");
+  const isHardPaywall = /(?:vip|会员|會員|金币|金幣|积分|積分|付费|付費|购买|購買|开通|開通|余额|餘額|收费|收費|charge|coin|paywall|HTTP\s*402|\b402\b)/i.test(msg);
+  const isLoginGate = /(?:need[_\s-]?login|请先?登[录錄入陸]|需要登[录錄入陸]|登[录錄入陸]后|未登[录錄入陸]|login\s*required|sign\s*in|HTTP\s*401|\b401\b|unauthorized)/i.test(msg);
+  return { isLoginGate, isHardPaywall };
+}
+
 /** 1:1 parity with src-tauri/src/media_unwrap.rs::image_kind */
 function detectPlainImageKind(buf) {
   if (!buf || buf.length < 12) return null;
@@ -1632,11 +1657,28 @@ async function main() {
     sampleId = sr.items[0].id;
     sampleCover = String(sr.items[0].cover || "");
   }
+  let searchDupWithPage1 = 0;
+  if ((sr.pagination?.pages || 0) >= 2 && sr.items.length >= 3) {
+    const sr2 = await sandbox.call("search", { q: searchKw, page: 2, size: 10, kind: "video" });
+    const sIds1 = new Set(sr.items.map((x) => x.id));
+    const sr2Items = Array.isArray(sr2?.items) ? sr2.items : [];
+    searchDupWithPage1 = sr2Items.filter((x) => sIds1.has(x.id)).length;
+    if (sr2Items.length >= 3 && searchDupWithPage1 === sr2Items.length) {
+      throw new VerifyError(
+        `search("${searchKw}") 第 2 页全部 ${sr2Items.length} 条 ID 与第 1 页完全重复（搜索假分页或漏传 page 参数）`,
+        "核对上游搜索分页参数或路径（如 ?page=2 或 /search/page/2/）；若上游搜索不支持分页，应返回 pages: items.length ? 1 : 0 并在 page > 1 返回 items: []",
+      );
+    }
+    if (searchDupWithPage1 > 0) warnings.push(`search 第 2 页与第 1 页存在 ${searchDupWithPage1} 条重复 ID`);
+  }
   const miss = await sandbox.call("search", { q: "__hghubx_no_match_998877__", page: 1, size: 10, kind: "video" });
   const missCount = Array.isArray(miss?.items) ? miss.items.length : -1;
   if (missCount > 0) warnings.push(`冷门乱码词搜索返回了 ${missCount} 条结果，请检查是否泄露了上游兜底热榜`);
-  report.checks.search = { query: searchKw, hits: sr.items.length, missCount };
-  emitRow("PASS", "搜索命中与防兜底", Date.now() - t0, `命中("${searchKw}")=${sr.items.length} 条，乱码词=${missCount} 条`);
+  if (missCount === 0 && ((miss?.pagination?.pages || 0) > 0 || (miss?.pagination?.total || 0) > 0)) {
+    warnings.push(`空搜索结果仍返回非零分页（pages=${miss?.pagination?.pages}, total=${miss?.pagination?.total}），无结果时应严格归零为 pages: 0, total: 0`);
+  }
+  report.checks.search = { query: searchKw, hits: sr.items.length, dupWithPage1: searchDupWithPage1, missCount };
+  emitRow("PASS", "搜索命中与防兜底", Date.now() - t0, `命中("${searchKw}")=${sr.items.length} 条，第 2 页重复=${searchDupWithPage1}，乱码词=${missCount} 条`);
 
   // 6. Extended capabilities
   if (!args.skipExtended) {
@@ -1718,6 +1760,9 @@ async function main() {
     );
   }
   assertPositiveSafeInt(det.episodes[0].ep_num, "detail.episodes[0].ep_num");
+  if (det.episodes.some((e) => /暂无视频|暫無視頻|无视频|無視頻|no\s*video/i.test(String(e?.title || "")))) {
+    warnings.push("detail() 分集标题包含「暂无视频」类占位文案，请过滤无视频纯图文条目或通过 posts: true 分轨建模");
+  }
   let unknownThrew = false;
   let unknownResult = null;
   try {
@@ -1834,6 +1879,7 @@ async function main() {
           "直接返回上游原始 https:// 播放地址",
         );
       }
+      assertPlaybackFormatMatchesCapabilities(manifest, pb, "playback()");
       const probe = await probeMedia(manifest, pb);
       report.checks.playbackProbe = probe;
       if (!probe.ok) {
@@ -1849,6 +1895,102 @@ async function main() {
         );
       }
       emitRow("PASS", "冷沙箱播放真链", Date.now() - t0, `${probe.stage} HTTP ${probe.status} (${probe.bytes} B)，mediaOrigins 全覆盖`);
+
+      if (det.episodes.length >= 2) {
+        const secondEp = det.episodes[1].ep_num;
+        t0 = Date.now();
+        let pb2 = null;
+        let pb2Err = null;
+        try {
+          pb2 = await coldSandbox.call("playback", { id: sampleId, ep: secondEp });
+        } catch (err) {
+          pb2Err = err;
+        }
+        if (pb2Err) {
+          const msg = String(pb2Err?.message || pb2Err);
+          const { isLoginGate, isHardPaywall } = classifyPlaybackGateError(msg);
+          if (isLoginGate && !isHardPaywall && !manifest.capabilities?.account) {
+            throw new VerifyError(
+              `多集源第 ${secondEp} 集触发登录门槛（"${msg.slice(0, 120)}"），但 manifest.capabilities.account 为 false（客户端无登录入口，用户无法观看第 ${secondEp} 集及后续分集）`,
+              "按 docs/source-plugins/checklist.md 配方 6 启用 capabilities.account: true、声明 manifest.account 并在 playback() 透传 host.auth.token（若免费登录后仍不可看属纯付费墙，请在错误提示中写明「会员/付费」原因）",
+            );
+          }
+          if (isLoginGate && manifest.capabilities?.account) {
+            report.checks.playbackEp2 = { ep: secondEp, status: "login_gated_account_enabled", message: msg.slice(0, 120) };
+            emitRow("PASS", "多集第 2 集校验", Date.now() - t0, `ep=${secondEp} 未登录已拦截（已开 account: true，请另按配方 6 实测登录后播放）`);
+          } else if (isHardPaywall) {
+            if (isLoginGate && !manifest.capabilities?.account) {
+              warnings.push(`第 ${secondEp} 集提示同时包含登录与会员/付费（"${msg.slice(0, 80)}"），请确认免费登录后是否可解锁；若可解锁须启用 account: true`);
+            }
+            report.checks.playbackEp2 = { ep: secondEp, status: "paywall_handled", message: msg.slice(0, 120) };
+            emitRow("PASS", "多集第 2 集校验", Date.now() - t0, `ep=${secondEp} 付费集已显式抛错提示`);
+          } else {
+            throw new VerifyError(
+              `多集源第 ${secondEp} 集 playback() 失败：${msg}`,
+              "检查 playback({ id, ep }) 是否按真实集号 ep 定位分集并处理非首集接口返回",
+            );
+          }
+        } else {
+          const playUrl2 = pb2?.video_url || pb2?.streams?.main || pb2?.video_url_hevc || pb2?.streams?.hevc || "";
+          const hasInline2 = typeof pb2?.playlist === "string" && pb2.playlist.trim().startsWith("#EXTM3U");
+          if (!hasInline2 && !/^https:\/\//i.test(playUrl2)) {
+            throw new VerifyError(
+              `多集源第 ${secondEp} 集 playback() 未返回有效的 https:// 地址或内联 playlist：${JSON.stringify(playUrl2)}`,
+              "核对 playback({ id, ep }) 非首集的取链与返回字段",
+            );
+          }
+          if (/^\/(hls|seg|img)\b/i.test(playUrl2)) {
+            throw new VerifyError(
+              `第 ${secondEp} 集 playback() 不得返回客户端本地媒体代理前缀（/hls、/seg、/img）`,
+              "直接返回上游原始 https:// 播放地址",
+            );
+          }
+          assertPlaybackFormatMatchesCapabilities(manifest, pb2, `playback(ep=${secondEp})`);
+          if (playUrl && playUrl2 && playUrl2 === playUrl && (!hasInline2 || pb2.playlist === pb.playlist)) {
+            warnings.push(`第 ${secondEp} 集与第 ${det.episodes[0].ep_num} 集返回了完全相同的播放地址，请核对 playback() 是否忽略了 ep 参数`);
+          }
+          const probe2 = await probeMedia(manifest, pb2);
+          report.checks.playbackEp2 = { ep: secondEp, ...probe2 };
+          if (!probe2.ok) {
+            if (probe2.status === 401 && !manifest.capabilities?.account) {
+              throw new VerifyError(
+                `第 ${secondEp} 集直链探活返回 HTTP 401（登录门槛且未在 playback() 预检），且 manifest.capabilities.account 为 false`,
+                "禁止盲拼直链跳过鉴权；若登录可解锁请按配方 6 启用 capabilities.account: true 并透传凭据，同时在 playback() 预检状态码并显式抛错",
+              );
+            }
+            if (probe2.status === 401 || probe2.status === 402 || probe2.status === 403) {
+              throw new VerifyError(
+                `第 ${secondEp} 集直链探活返回 HTTP ${probe2.status}（playback() 疑似盲拼直链跳过了上游 401/402/403 状态判定）`,
+                "在 playback() 中先预检播放地址或调用上游鉴权接口，遇 401 登录墙或 402/403 付费集时显式 throw makeUserError(...)，不要盲返不可播 URL",
+              );
+            }
+            throw new VerifyError(
+              `第 ${secondEp} 集播放真链探活失败（阶段=${probe2.stage}，HTTP ${probe2.status}）`,
+              "核对第 2 集播放地址、防盗链头或非首集鉴权逻辑",
+            );
+          }
+          if (probe2.unlisted?.length) {
+            throw new VerifyError(
+              `第 ${secondEp} 集播放媒体域名未声明在 manifest.network.mediaOrigins：${probe2.unlisted.join(", ")}`,
+              "将上述域名（或 https://*.主域）补入 manifest.network.mediaOrigins",
+            );
+          }
+          emitRow("PASS", "多集第 2 集校验", Date.now() - t0, `ep=${secondEp} ${probe2.stage} HTTP ${probe2.status} (${probe2.bytes} B)`);
+        }
+      }
+
+      const maxEp = det.episodes.reduce((m, e) => Math.max(m, Number(e?.ep_num) || 0), 0);
+      const outOfRangeEp = maxEp + 9999;
+      let outOfRangeThrew = false;
+      try {
+        await coldSandbox.call("playback", { id: sampleId, ep: outOfRangeEp });
+      } catch {
+        outOfRangeThrew = true;
+      }
+      report.checks.outOfRangeEpThrew = outOfRangeThrew;
+      if (!outOfRangeThrew) {
+        warnings.push(`playback() 传入越界集号 ep=${outOfRangeEp} 时未抛错（请确认未用 Math.min(ep, len) 静默夹紧到末集，不存在的分集应 throw makeUserError(...)）`);
+      }
     }
   }
 
