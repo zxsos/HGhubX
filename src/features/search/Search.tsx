@@ -13,6 +13,7 @@ import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { useSearchResults } from "./useSearchResults";
+import { useRankings, type RankKind } from "./useRankings";
 import { SearchTags } from "./SearchTags";
 import { SearchAuthors } from "../authors/SearchAuthors";
 import { SearchHistory } from "./SearchHistory";
@@ -408,58 +409,20 @@ const RankGrid = memo(function RankGrid({ visible, metricMax, title, push }: {
   );
 });
 
-export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
+export function RankPage({ active, onBack, wide }: { active: boolean; onBack: () => void; wide: boolean }) {
   const { push, stack } = useNavigationStack();
-  const { lineEpoch } = useSourceState();
+  const { lineEpoch, activeSource, sourceStateStatus } = useSourceState();
+  const { accountScope, accountGeneration } = useAccountScope();
+  const rankScope = sourceStateStatus === "loading" ? null : JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountGeneration(), lineEpoch,
+  ]);
   const showBack = isMobile || stack.length > 1;
-  type RankKind = typeof RANK_TABS[number]["k"];
-  type RankState = { items: RankItem[]; loadedAt: number; loading: boolean; error: string };
   const [tab, setTab] = useState<RankKind>("hot");
   const [scrolled, setScrolled] = useState(false);
-  const [states, setStates] = useState<Partial<Record<RankKind, RankState>>>({});
-  const cache = useRef<Partial<Record<RankKind, RankState>>>({});
-  const pending = useRef(new Set<string>());
-  const alive = useRef(true);
-  const epochRef = useRef(lineEpoch);
   const pageRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const load = async (kind: RankKind) => {
-    const reqEpoch = epochRef.current;
-    const inflightKey = `${reqEpoch}:${kind}`;
-    if (pending.current.has(inflightKey)) return;
-    pending.current.add(inflightKey);
-    const previous = cache.current[kind];
-    const update = (state: RankState) => {
-      cache.current[kind] = state;
-      if (alive.current) setStates(current => ({ ...current, [kind]: state }));
-    };
-    update({ items: previous?.items ?? [], loadedAt: previous?.loadedAt ?? 0, loading: true, error: "" });
-    try {
-      const res = await api.rank(kind);
-      if (reqEpoch !== epochRef.current) return;
-      update({ items: res?.items || [], loadedAt: Date.now(), loading: false, error: "" });
-    } catch (error) {
-      if (reqEpoch !== epochRef.current) return;
-      update({ items: previous?.items ?? [], loadedAt: previous?.loadedAt ?? 0, loading: false,
-        error: error instanceof Error ? error.message : tr("search.failedToLoadRankingsPleaseRetry") });
-    } finally { pending.current.delete(inflightKey); }
-  };
-  useEffect(() => {
-    if (epochRef.current !== lineEpoch) {
-      epochRef.current = lineEpoch;
-      cache.current = {};
-      pending.current.clear();
-      setStates({});
-    }
-    if (!cache.current[tab]?.loadedAt || Date.now() - cache.current[tab]!.loadedAt > 60_000) void load(tab);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, lineEpoch]);
-  const state = states[tab];
-  const items = state?.items ?? [];
-  const loading = state?.loading ?? true;
-  const err = state?.error ?? "";
-  const max = Math.max(1, ...items.map((x) => x.metric_value || 0));
+  const { state: { items, loading, error: err }, refresh } = useRankings(rankScope, tab, active);
+  const max = items.reduce((value, item) => Math.max(value, item.metric_value || 0), 1);
   const meta = RANK_TABS.find((t) => t.k === tab)!;
   const tabIndex = RANK_TABS.findIndex(item => item.k === tab);
   const rankSwipe = useTabSwipe<HTMLDivElement>({
@@ -484,7 +447,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
                 <h1 className="text-[17px] font-bold text-on leading-tight">{tr("app.rankings")}</h1>
                 <div className="text-[12px] text-mut leading-tight mt-0.5">{tr(meta.label)}{items.length ? ` · TOP ${items.length}` : ""}</div>
               </div>
-              <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={() => void load(tab)} className="ios-nav-btn">
+              <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={refresh} className="ios-nav-btn">
                 {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
               </Button>
             </div>
@@ -499,7 +462,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
           <div className="flex items-center justify-between gap-3">
             <h1 className="ios-page-title text-on">{tr("app.rankings")}</h1>
-            <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={() => void load(tab)} className="ios-nav-btn">
+            <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={refresh} className="ios-nav-btn">
               {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
             </Button>
           </div>
@@ -516,21 +479,21 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
           <div role="alert" className="mb-3 space-y-2 text-[13px] text-danger">
             <div className="flex flex-wrap items-center gap-2">
               <span>{tr("search.failedToLoadRankings", err, items.length > 0 ? tr("search.previousRankingsRetained") : "")}</span>
-              <Button onClick={() => void load(tab)} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
+              <Button onClick={refresh} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
             </div>
-            {items.length === 0 && <ErrorRecoveryActions variant="surface" compact disabled={loading} error={err} onRetry={() => void load(tab)} className="justify-start" />}
+            {items.length === 0 && <ErrorRecoveryActions variant="surface" compact disabled={loading} error={err} onRetry={refresh} className="justify-start" />}
           </div>
         )}
         <section aria-label={tr(meta.label)} aria-busy={loading}>
           {items.length > 0 ? <>
             {loading && <p role="status" className="text-[12px] text-mut mb-2">{tr("search.refreshingShowingPreviousRankings")}</p>}
-            <FilteredContent items={items} scopeKey={tab}>{visible => (
+            <FilteredContent items={items} scopeKey={`${rankScope}:${tab}`}>{visible => (
               <RankGrid visible={visible} metricMax={max} title={tr(meta.label)} push={push} />
             )}</FilteredContent>
           </> : loading ? (
             <div className="flex justify-center py-12"><Loader label={tr("search.loadingRankings")} className="w-8 h-8" /></div>
           ) : !err && (
-            <Empty icon={<ITrophy size={26} />} title={tr("search.rankingsAreCurrentlyEmpty")} action={tr("common.refresh")} onAction={() => void load(tab)} />
+            <Empty icon={<ITrophy size={26} />} title={tr("search.rankingsAreCurrentlyEmpty")} action={tr("common.refresh")} onAction={refresh} />
           )}
         </section>
         {wide && <div className="h-2" />}
