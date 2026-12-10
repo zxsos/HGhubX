@@ -16,7 +16,10 @@
   「当前视频源未实现该方法」；不要为不支持的操作伪造成功。
 - 只有成功查询且确实没有条目时才返回空数组。网络超时、鉴权失效、限流、服务器故障、数据格式错误、
   依赖的映射写入失败应报告错误；不要在通用 `catch` 中一律返回空列表。使用不带敏感信息的错误文字；
-  宿主识别 `HTTP 401`/状态 `401` 和以 `HTTP 三位状态码` 开头的错误；若需把上游业务错误（如密码错误、验证码失效、冷却提示）
+  宿主识别 `HTTP 401`/状态 `401` 和以 `HTTP 三位状态码` 开头的错误；若站点需要用户通过应用内浏览器获取/导入站点 Cookie 或完成人机过检，
+  请直接抛出 `new Error("SRC_COOKIE_REQUIRED: <简短原因>")` 或 `new Error("SRC_SITE_VERIFY: <简短原因>")`（**切勿在报错文案里硬编码「设置 → …」等客户端菜单路径**）：
+  客户端会剥离前缀并展示简短原因，高亮原地「站点验证与 Cookie」（TV 端高亮局域网同步 Cookie），在用户完成应用内浏览器获取、手动导入（含 Netscape `cookies.txt`）或局域网推送后自动持久化并注入后续授权 `host.fetch` 请求，同时原地自动重试；
+  若需把其他上游业务错误（如密码错误、验证码失效、冷却提示）
   原样展示给用户而不包裹为 `SRC_RUNTIME`，可抛出带 `err.code = "APP_ERROR"`（或 `err.userFacing = true`）的异常，
   宿主会做单行、去控制字符与 160 字符截断清洗后直接返回。不要使用以 `__` 开头的宿主内部错误标记。
 - 影片、帖子、作者和记录的 ID 用正的 JavaScript 安全整数。不同影片不能共用同一 ID，
@@ -285,9 +288,10 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 `expectedUserId`、`expectedOrigin`，这些是客户端与宿主间的参数，不是插件方法入参。
 HGhubX 客户端内置默认注册表单仅要求输入一次密码；若上游注册需要**确认密码（输入两次）**、邮箱/短信验证码、图形验证码或特定密码长度限制，须在源清单 [`manifest.account`](host.md#包与清单) 的 `register.fields` 中如实声明（确认密码使用 `confirmOf` 指向主密码字段），若无需确认密码则保持单次密码字段即可，不开放注册时显式设 `register.enabled: false`。
 需登录的插件调用从 [`host.auth`](host.md) 获取宿主允许的凭据；不要另存一份、不写入日志，
-也不要通过任意扩展线路或外部域名转发凭据。若上游站点采用 Cookie 会话（例如 `HttpOnly` `Set-Cookie`），
+也不要通过任意扩展线路或外部域名转发凭据。若上游站点采用普通表单 Cookie 会话（例如 `HttpOnly` `Set-Cookie`），
 可在 `login`/`register` 中从 `res.cookies` 或 `res.cookieHeader` 读取会话值并作为 `token` 返回给宿主 `SessionStore`，
 后续受鉴权请求从 `host.auth.token` 取回并通过 `host.fetch({ ..., cookies })` 显式附带（切勿写入 `host.storage`）。
+若站点依赖第三方 OAuth、浏览器登录或站点级访问 Cookie 而无法经表单直登，插件无需在报错里指引用户翻找设置菜单，直接抛出 `new Error("SRC_COOKIE_REQUIRED: <简短原因>")` 即可；用户经应用内浏览器获取、手动导入或局域网同步的站点 Cookie 会自动按源持久化，并由宿主自动注入授权 `origins` 的 `host.fetch` / `host.fetchAsync` 请求。
 
 | 导出方法 | 输入 | 成功响应 |
 | --- | --- | --- |

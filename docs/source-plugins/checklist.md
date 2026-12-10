@@ -289,7 +289,7 @@ HGhubX 插件运行在纯净 QuickJS ECMAScript 沙箱中（非 Node.js、非浏
 | 客户端「分类」页看不到频道 | 开了 `catalog.categories: true` 但未在 `manifest.catalog.channels` 声明频道 | 在 `manifest.json` 顶层补充 `catalog.channels: [{ id, label }]` |
 | 封面单图体积过大（> 512 KiB） | 直接取 `<img src>` 原图未用 `srcset` 缩略图 | 优先解析 `srcset` 中 `360w`/`720w` 缩略图作 `cover`，原图放入 `cover_fallbacks` |
 | 第 1 集能播，第 2 集起报需要登录或 `401/402` | 只测了第 1 集试看；登录墙偷懒留 `account: false`，或 `playback()` 盲拼直链跳过状态检查 | 探活 `ep >= 2`；登录可解锁的站点按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)接入 `account: true` 并透传凭据；纯付费墙预检后抛清晰 `APP_ERROR` |
-| 命中 Cloudflare/WAF 人机验证（HTTP 403/503） | 站点开启了人机验证，命令行不含交互 WebView | 禁绕过或编造接口；按[配方 7](#配方-7cloudflare--人机验证站点networkmode-browser)请用户保存过检 HTML 离线分析并配置 `network.mode: "browser"` |
+| 命中 Cloudflare/WAF 人机验证（HTTP 403/503）或需要浏览器/OAuth 站点 Cookie | 站点开启了人机验证，或依赖浏览器登录/站点级 Cookie 访问 | 禁绕过或编造接口，且**禁在报错里硬编码设置菜单路径**；按[配方 7](#配方-7cloudflare--人机验证站点networkmode-browser)配置 `network.mode: "browser"`，或在缺少有效站点 Cookie/需人工过检时抛出 `new Error("SRC_COOKIE_REQUIRED: <简短原因>")` / `new Error("SRC_SITE_VERIFY: <简短原因>")` 触发客户端原地获取、自动持久化注入与自动重试 |
 
 ---
 
@@ -578,7 +578,7 @@ login: function (input) {
    ```sh
    node /tmp/hghubx-sdk/scripts/probe-site.mjs "<目标网址>" --home-html ./home.html --detail-html ./detail.html
    ```
-3. **声明 `network.mode: "browser"`（HGhubX 原生隔离 WebView 过检）**：插件脚本仍正常调用 `host.fetchAsync(...)`，并在 `manifest.json` 声明浏览器模式；用户导入 HGhubX 后，客户端会在命中验证页时自动弹出隔离 WebView 由用户完成验证并复用同源会话（详情见 [host.md](host.md#宿主接口)）：
+3. **声明 `network.mode: "browser"` 或抛出标准站点访问错误信号**：插件脚本仍正常调用 `host.fetchAsync(...)`，并在 `manifest.json` 声明浏览器模式；用户导入 HGhubX 后，客户端会在命中验证页时自动弹出应用内隔离 WebView 由用户完成验证并复用同源会话（详情见 [host.md](host.md#宿主接口)）。若站点因风控、人机验证或浏览器/OAuth 登录而缺少有效站点 Cookie，直接抛出 `new Error("SRC_COOKIE_REQUIRED: <简短原因>")` 或 `new Error("SRC_SITE_VERIFY: <简短原因>")`（**严禁在错误文案里硬编码设置页路径**）：客户端会在当前页原地高亮「站点验证与 Cookie」（TV 端高亮局域网推送同步），用户经应用内浏览器完成登录/验证、粘贴导入（支持 `key=value;`、Cookie JSON 与 Netscape `cookies.txt`）或经局域网推送后，Cookie 会自动持久化到该源的 `cookies.json` 并在后续授权 `origins` 的 `host.fetch` / `host.fetchAsync` 请求中自动注入，随后原地自动重试：
    ```json
    {
      "network": {

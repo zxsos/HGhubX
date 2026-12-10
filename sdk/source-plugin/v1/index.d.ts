@@ -215,7 +215,12 @@ export interface HostFetchRequest {
   url: string;
   method?: "GET" | "POST" | "HEAD" | "PUT" | "DELETE";
   headers?: Record<string, string>;
-  /** 仅向允许发送凭据的同源业务域附带的 Cookie（对象键值对或 "a=1; b=2" 串；null/空值删除同名项）；不会发送到 publishOrigins、一键检测或跨 origin 重定向目标。 */
+  /**
+   * 仅向允许发送凭据的同源业务域附带的 Cookie（对象键值对或 "a=1; b=2" 串；null/空值删除同名项）；
+   * 不会发送到 publishOrigins、一键检测或跨 origin 重定向目标。
+   * 宿主会自动将该源统一持久化（应用内浏览器获取、手动/Netscape cookies.txt 导入、自动过检回写或局域网推送）的同源 Cookie
+   * 注入授权 `origins` 的请求，并与本字段显式传入的 Cookie 合并（显式字段优先）。
+   */
   cookies?: Record<string, string | null> | string;
   body?: string;
   /** 请求体的原始字节（标准 Base64 编码）；设置且非空时优先于 `body` 使用，按解码后的字节原样发送（适用于加密/二进制请求体）；非法 Base64 时抛错；与 `body` 同受 256 KiB 请求体上限约束。 */
@@ -529,9 +534,15 @@ export interface HostCrypto {
 export interface SourceHost {
   readonly info: HostInfo;
   readonly auth: { readonly token: string | null };
-  /** 同步；timeoutMs 默认 10000 且转秒后夹紧至 2~20 秒；body 仅 POST/PUT/DELETE 发送；HTTP 非 2xx 仍返回响应，网络或策略错误会抛出。 */
+  /**
+   * 同步；timeoutMs 默认 10000 且转秒后夹紧至 2~20 秒；body 仅 POST/PUT/DELETE 发送；HTTP 非 2xx 仍返回响应，网络或策略错误会抛出。
+   * 对授权 `origins` 的请求，宿主自动注入该源已持久化的站点 Cookie（含应用内浏览器获取、手动导入、自动过检与局域网接收）与学习到的 User-Agent，显式传参优先。
+   */
   fetch(input: HostFetchRequest): HostFetchResponse;
-  /** 异步并发；返回真实 Promise，沿用与 fetch 完全一致的安全白名单、SSRF/DNS 固定、同源 Cookie 隔离、重定向、超时与浏览器模式路由规则；单次调用最多 8 路并发在途（最多 32 个未决请求），适合配合 Promise.all / Promise.race 并行拉取上游接口。 */
+  /**
+   * 异步并发；返回真实 Promise，沿用与 fetch 完全一致的安全白名单、SSRF/DNS 固定、同源 Cookie 持久化自动注入与隔离、重定向、超时与浏览器模式路由规则；
+   * 单次调用最多 8 路并发在途（最多 32 个未决请求），适合配合 Promise.all / Promise.race 并行拉取上游接口。
+   */
   fetchAsync(input: HostFetchRequest): Promise<HostFetchResponse>;
   /** 同步；经应用内隔离 WebView 以 GET 方式获取白名单 HTTPS 响应与同源 Cookie（响应体上限 2 MiB UTF-8；默认在同源会话预热后优先走并发 window.fetch() 快路径保留原始 JSON/HTML，需 DOM 渲染时传 render: true 或 waitForSelector/waitMs）。 */
   browserFetch(input: HostBrowserFetchRequest): HostFetchResponse;
@@ -959,7 +970,23 @@ type CategoryRequest = SourcePageRequest & {
 };
 type WriteResult = JsonValue | void;
 
-/** 赋给 module.exports；在同一进程的不同调用之间不要依赖 JS 全局变量。 */
+/**
+ * 标准站点访问 / Cookie 错误前缀约定。
+ * 当上游站点要求站点 Cookie（如浏览器登录 / OAuth）或人工过检时，插件应抛出：
+ * - `new Error("SRC_COOKIE_REQUIRED: <简短原因>")`
+ * - `new Error("SRC_SITE_VERIFY: <简短原因>")`
+ *
+ * 切勿在错误文案中硬编码客户端设置菜单路径。宿主与前端会剥离前缀并原地展示简短原因，
+ * 自动高亮「站点验证与 Cookie」（Android TV 端高亮「通过局域网从手机/电脑同步 Cookie」），
+ * 用户在应用内浏览器完成获取、手动导入（含 Netscape `cookies.txt`）或经局域网同步后，
+ * Cookie 自动按源持久化并注入授权 `origins` 的后续 `host.fetch` / `host.fetchAsync` 请求，同时原地自动重试。
+ */
+export type SourceSiteAccessErrorCode = "SRC_COOKIE_REQUIRED" | "SRC_SITE_VERIFY";
+
+/**
+ * 赋给 module.exports；在同一进程的不同调用之间不要依赖 JS 全局变量。
+ * 站点需 Cookie 或人工验证时请抛出 `SRC_COOKIE_REQUIRED: <简短原因>` 或 `SRC_SITE_VERIFY: <简短原因>`，见 `SourceSiteAccessErrorCode`。
+ */
 export interface SourcePlugin {
   init?: SourceMethod<NoInput, WriteResult>;
   home?: SourceMethod<SourcePageRequest, SourcePage<SourceVideoCard>>;
