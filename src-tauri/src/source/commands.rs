@@ -1119,12 +1119,26 @@ pub async fn source_activate(
     app: tauri::AppHandle,
     id: Option<String>,
 ) -> Result<SourceStateSnapshot, String> {
+    let started = Instant::now();
     let store = store_arc();
     let snap = tokio::task::spawn_blocking(move || store.activate(id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    let stored = Instant::now();
     super::browser_fetch::clear_all(Some(&app));
+    let browser_clear_returned = Instant::now();
     sync_active_source_side_effects().await;
+    if crate::playback_log::enabled() {
+        crate::playback_log::record(
+            "source.activate",
+            json!({
+                "store_ms": (stored - started).as_millis(),
+                "browser_clear_ms": (browser_clear_returned - stored).as_millis(),
+                "media_and_line_ms": browser_clear_returned.elapsed().as_millis(),
+                "elapsed_ms": started.elapsed().as_millis(),
+            }),
+        );
+    }
     Ok(snap)
 }
 

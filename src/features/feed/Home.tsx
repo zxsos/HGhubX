@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, isMobile } from "../../shared/api/api";
 import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { VideoCard } from "../../shared/api/types";
+import { playbackLogEnabled, tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { useAccountScope, useNavigationActions, usePlaybackChrome, useSourceState, useToast } from "../../shared/model/store";
 import { ISearch } from "../../shared/ui/icons";
 import { Empty } from "../../shared/ui/ui";
@@ -213,6 +214,10 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
 
   const load = useCallback(async (reset: boolean, options?: { manual?: boolean }): Promise<void> => {
     if (!activeRef.current || loadingRef.current || (done && !reset)) return;
+    const firstPageStarted = reset && !options?.manual && !itemsRef.current.length && playbackLogEnabled()
+      ? performance.now()
+      : null;
+    let firstPageOutcome = "discarded";
     const requestEpoch = lineEpochRef.current;
     const requestAccountScope = accountScopeRef.current;
     const requestSourceId = sourceIdRef.current;
@@ -289,6 +294,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         return;
       }
       rememberRecentHomeIds(recentKey, ordered.map((x) => x.id));
+      firstPageOutcome = ordered.length ? "ok" : "empty";
       setItems((prev) => {
         const base = reset ? [] : prev;
         const seen = new Set(base.map((x) => x.id));
@@ -314,6 +320,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       const message = (e as Error).message || tr("common.loadFailed");
       const stale = requestScope !== feedScopeRef.current;
       if (!stale) {
+        firstPageOutcome = needsSiteAccess ? "site_access" : "error";
         if (needsSiteAccess) siteAccessAttempt.current = { scope: requestScope, reset, manual: options?.manual };
         if (needsSiteAccess || !options?.manual || !itemsRef.current.length) setError(message);
         if (!reset) retryAt.current = Date.now() + 5000;
@@ -326,6 +333,12 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         retryAfterScopeChange = true;
       }
     } finally {
+      if (firstPageStarted !== null) {
+        tracePlayback("home.first_page", {
+          elapsed_ms: Math.round(performance.now() - firstPageStarted),
+          outcome: firstPageOutcome,
+        });
+      }
       loadingRef.current = false;
       if (!mounted.current) return;
       setLoading(false);

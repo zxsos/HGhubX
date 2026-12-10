@@ -116,6 +116,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   在开启指标排序或状态筛选的全量拉取模式（`needsAllWorks`）下，若已展示部分作品而后续分页拉取失败，列表底部通过 `role="alert"` 明确展示失败原因（`worksError`）与「重试」按钮，避免静默截断。页头副标题（`data-user-loaded-count`）统一展示已加载作品数，首屏加载中显示「加载中」、首屏失败显示「加载失败」，不把失败误显为「已加载 0 部」。
 - [`Feed.tsx`](../../src/features/feed/Feed.tsx) 初始化 `epMap` 与 `resumeRef` 时校验 `videoIds[startIndex] !== undefined`，避免空列表或越界索引写入 `undefined` 键；同时向 `VideoSurface` 提供 `onClearError` 回调（仅在 `isCurrentPlayback()` 为真时清空 `err`），避免播放器恢复后残留过期错误提示。
 - 全局切源浮层与活跃态门控：[`App.tsx`](../../src/app/App.tsx) 以 `overlayOpen = loginOpen || sourceOverlayOpen` 统一控制底层 `StackPage`/`LayerBox` 的活跃态（覆写 `Feed`/`PostDetail` 的 `active`、`aria-hidden` 与左缘返回手势），并在懒加载 `SourceQuickSwitcher`/`SourceManager` 期间展示带 `role="dialog"` 的 `OverlayLoading` 过渡层；[`SourceQuickSwitcher`](../../src/features/settings/SourceQuickSwitcher.tsx) 区分 `api.sourceState()` 加载失败（展示错误与「重试」，不渲染空态）与真实无源状态，并为源列表 `radiogroup` 提供 `ArrowUp`/`ArrowDown`/`Home`/`End` 键盘漫游焦点；[`playbackDiagnostics.ts`](../../src/shared/diagnostics/playbackDiagnostics.ts) 诊断日志错误提示统一走 `tr()` 多语言。
+- [`Home.tsx`](../../src/features/feed/Home.tsx) 在无已显示列表且非手动刷新时记录 `web.home.first_page`，分别标记成功、空结果、需要站点访问操作、失败或旧结果被丢弃；仅在播放日志开启时记录，计时从开始读取到结果处理，不含实际绘制或起播。
 - `details`/`posts` 是 Feed 实例的局部状态，不是跨应用持久缓存；页面销毁后重新读取（视频详情在同源修订、同账号及代次、同线路的 60 秒近期详情窗口内可经模块级有界近期缓存复用，`hg:line-changed`/`hg:proxy-changed` 与切源修订立即清空）。
   这避免把旧标签或旧正文带进新会话，同时也减少短时间内反复点进同一视频时的重复详情请求。
 - 详情读失败不能标记 `checked`，不能把 `tags` 当空数组；启用过滤时不能让播放器抢跑。
