@@ -4,7 +4,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, cover, fmt, isMobile } from "../../shared/api/api";
 import type { Post, PostCategory } from "../../shared/api/types";
-import { ACTION_TOAST_SLOT, useAccount, useNavigationActions, usePlaybackAudio, usePreferences, useSourceState, useToast } from "../../shared/model/store";
+import { ACTION_TOAST_SLOT, useAccount, useAccountScope, useNavigationActions, usePlaybackAudio, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Empty, Img, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
@@ -25,6 +25,7 @@ import { formatPostTime, postCommentCount, postHot } from "./postData";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
+import { buildPostsCacheScope, fetchCachedPostCategoryPage1 } from "./postsCache";
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
 
@@ -37,7 +38,10 @@ function showPostCategory(category: PostCategory) {
 
 export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
   const { push } = useNavigationActions();
-  const { lineEpoch, capabilities } = useSourceState();
+  const { accountScope } = useAccountScope();
+  const { lineEpoch, capabilities, activeSource } = useSourceState();
+  const sourceRev = activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
+  const postsCacheScope = buildPostsCacheScope(sourceRev, accountScope, lineEpoch);
   const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
@@ -47,6 +51,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesErr, setCategoriesErr] = useState("");
   const [categoriesReload, setCategoriesReload] = useState(0);
+  const forcePostPageRef = useRef(false);
   useEffect(() => {
     let alive = true;
     setSelectedRoute("");
@@ -71,19 +76,31 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         setCategoriesLoading(false);
       });
     return () => { alive = false; };
-  }, [lineEpoch, categoriesReload]);
+  }, [sourceRev, lineEpoch, categoriesReload]);
   const categoriesReady = categories.length > 0 && selectedRoute !== "";
   const { items, page, pages, loading, err, autoLoadPaused, loadMore, scroller: scrollRef, sentinel } = usePaginatedList<Post>({
     enabled: categoriesReady,
     filtering,
     isVisible: (item) => !blockReason(item.tags),
-    resetKey: `${lineEpoch}:${selectedRoute}`,
+    resetKey: `${postsCacheScope}:${selectedRoute}`,
     rootMargin: "240px",
     getId: (item) => item.id,
-    request: (next) => selectedRoute
-      ? api.postCategory(selectedRoute, next, 20, "latest")
-      : Promise.resolve({ items: [] as Post[], pagination: { page: next, pages: 1, size: 20, total: 0 } }),
+    request: (next) => {
+      if (!selectedRoute) {
+        return Promise.resolve({ items: [] as Post[], pagination: { page: next, pages: 1, size: 20, total: 0 } });
+      }
+      if (next === 1) {
+        const force = forcePostPageRef.current;
+        forcePostPageRef.current = false;
+        return fetchCachedPostCategoryPage1(postsCacheScope, selectedRoute, force);
+      }
+      return api.postCategory(selectedRoute, next, 20, "latest");
+    },
   });
+  const forceReloadPosts = useCallback(() => {
+    forcePostPageRef.current = true;
+    void loadMore(true);
+  }, [loadMore]);
   const activeTabIndex = Math.max(0, categories.findIndex((c) => c.route === selectedRoute));
   const tabRailRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -155,11 +172,11 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : err ? (
-          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPosts")} sub={err} action={tr("common.retry")} onAction={() => loadMore(true)}>
-            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => loadMore(true)} className="mt-3" />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPosts")} sub={err} action={tr("common.retry")} onAction={forceReloadPosts}>
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={forceReloadPosts} className="mt-3" />
           </Empty>
         ) : (
-          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostsAvailable")} action={tr("common.refresh")} onAction={() => loadMore(true)} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.noPostsAvailable")} action={tr("common.refresh")} onAction={forceReloadPosts} />
         )}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
         {err && items.length > 0 && (

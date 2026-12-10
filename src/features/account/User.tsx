@@ -18,6 +18,17 @@ import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
 import { formatI18nList, tr } from "../../shared/i18n";
+import {
+  CREATOR_FETCH_CONCURRENCY,
+  buildUserCacheScope,
+  fetchCachedFollowingPage1,
+  fetchCachedUserProfile,
+  fetchCachedUserStats,
+  fetchCachedUserVideosPage1,
+  invalidateUserStatsCache,
+  peekCachedUserProfile,
+  peekCachedUserStats,
+} from "./userCache";
 
 /** Keep pagination local to the scrolling page and reject responses from an old account/author. */
 function useUserVideos(enabled: boolean, resetKey: string | number, request: (page: number) => Promise<Paged<VideoCard>>) {
@@ -51,43 +62,79 @@ function PaginationFeedback({ state }: { state: VideoState }) {
 const countLabel = ({ items, total }: VideoState) => tr("account.loadedTitles", items.length, total === null ? "" : ` / ${total}`);
 const USER_METRIC_PAGE_SIZE = 100;
 const USER_METRIC_MAX_PAGES = 30;
+const sourceRevision = (activeSource: ReturnType<typeof useSourceState>["activeSource"]): string =>
+  activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
 
 export function FollowingPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
   const { accountScope } = useAccountScope();
-  const { lineEpoch } = useSourceState();
-  return <FollowingContent key={`${accountScope}:${lineEpoch}`} onBack={onBack} wide={wide} />;
+  const { lineEpoch, activeSource } = useSourceState();
+  return <FollowingContent key={`${sourceRevision(activeSource)}:${accountScope}:${lineEpoch}`} onBack={onBack} wide={wide} />;
 }
 
 function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean }) {
   const { push, setTab } = useNavigationActions();
   const { user, follows, setLoginOpen, accountScope } = useAccount();
-  const { capabilities } = useSourceState();
-  const [searching, setSearching] = useState(false);
-  const [creators, setCreators] = useState<Record<number, UserProfile>>({});
-  const creatorsRef = useRef(creators);
-  creatorsRef.current = creators;
-  // Identity belongs in the dependency list: switching accounts discards the previous feed.
-  const request = useCallback((page: number) => api.following(page, 20), []);
-  const state = useUserVideos(!!user, accountScope, request);
+  const { capabilities, lineEpoch, activeSource } = useSourceState();
+  const cacheScope = buildUserCacheScope(sourceRevision(activeSource), accountScope, lineEpoch);
   const followSlice = follows.slice(0, 24);
   const followKey = followSlice.join(",");
+  const [searching, setSearching] = useState(false);
+  const [creators, setCreators] = useState<Record<number, UserProfile>>(() => {
+    if (!user || !followSlice.length) return {};
+    const initial: Record<number, UserProfile> = {};
+    for (const uid of followSlice) {
+      const hit = peekCachedUserProfile(cacheScope, uid);
+      if (hit) initial[uid] = hit;
+    }
+    return initial;
+  });
+  const creatorsRef = useRef(creators);
+  creatorsRef.current = creators;
+  const forceFollowingRef = useRef(false);
+  // Identity belongs in the dependency list: switching accounts discards the previous feed.
+  const request = useCallback((page: number) => {
+    if (page === 1) {
+      const force = forceFollowingRef.current;
+      forceFollowingRef.current = false;
+      return fetchCachedFollowingPage1(cacheScope, force);
+    }
+    return api.following(page, 20);
+  }, [cacheScope]);
+  const state = useUserVideos(!!user, cacheScope, request);
+  const retryFollowing = useCallback(() => {
+    forceFollowingRef.current = true;
+    void state.loadMore(true);
+  }, [state.loadMore]);
 
   useEffect(() => {
     if (!user || !followSlice.length) return;
     let alive = true;
-    const missing = followSlice.filter(uid => !creatorsRef.current[uid]);
+    const cached: Record<number, UserProfile> = {};
+    const missing: number[] = [];
+    for (const uid of followSlice) {
+      if (creatorsRef.current[uid]) continue;
+      const hit = peekCachedUserProfile(cacheScope, uid);
+      if (hit) cached[uid] = hit;
+      else missing.push(uid);
+    }
+    if (Object.keys(cached).length) setCreators(prev => ({ ...prev, ...cached }));
     if (!missing.length) return;
-    Promise.allSettled(missing.map(uid => api.user(uid))).then(results => {
-      if (!alive) return;
-      const loaded: Record<number, UserProfile> = {};
-      results.forEach((r, idx) => {
-        if (r.status === "fulfilled" && r.value) loaded[missing[idx]] = r.value;
-      });
-      if (Object.keys(loaded).length) setCreators(prev => ({ ...prev, ...loaded }));
-    });
+    void (async () => {
+      for (let start = 0; start < missing.length; start += CREATOR_FETCH_CONCURRENCY) {
+        if (!alive) return;
+        const chunk = missing.slice(start, start + CREATOR_FETCH_CONCURRENCY);
+        const results = await Promise.allSettled(chunk.map(uid => fetchCachedUserProfile(cacheScope, uid)));
+        if (!alive) return;
+        const loaded: Record<number, UserProfile> = {};
+        results.forEach((r, idx) => {
+          if (r.status === "fulfilled" && r.value) loaded[chunk[idx]] = r.value;
+        });
+        if (Object.keys(loaded).length) setCreators(prev => ({ ...prev, ...loaded }));
+      }
+    })();
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, followKey]);
+  }, [cacheScope, user?.id, followKey]);
 
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), state.scroller);
 
@@ -129,8 +176,8 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
         )}
         {state.loading && !state.items.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
           : state.err && !state.items.length ? (
-            <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadFollowingFeed")} sub={state.err} action={tr("common.retry")} onAction={() => void state.loadMore()}>
-              <ErrorRecoveryActions variant="surface" error={state.err} onRetry={() => void state.loadMore()} className="mt-3" />
+            <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadFollowingFeed")} sub={state.err} action={tr("common.retry")} onAction={retryFollowing}>
+              <ErrorRecoveryActions variant="surface" error={state.err} onRetry={retryFollowing} className="mt-3" />
             </Empty>
           )
           : state.items.length ? <>
@@ -149,20 +196,21 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
 
 export function UserPage({ id, name, onBack, wide }: { id: number; name?: string; onBack: () => void; wide: boolean }) {
   const { accountScope } = useAccountScope();
-  const { lineEpoch } = useSourceState();
-  return <UserContent key={`${accountScope}:${lineEpoch}:${id}`} id={id} name={name} onBack={onBack} wide={wide} />;
+  const { lineEpoch, activeSource } = useSourceState();
+  return <UserContent key={`${sourceRevision(activeSource)}:${accountScope}:${lineEpoch}:${id}`} id={id} name={name} onBack={onBack} wide={wide} />;
 }
 
 function UserContent({ id, name, onBack, wide }: { id: number; name?: string; onBack: () => void; wide: boolean }) {
   const { push } = useNavigationActions();
   const toast = useToast();
   const { followSet, setFollowing, toggleFollowLocal, actionPending, accountScope, user, setLoginOpen } = useAccount();
-  const { capabilities, accountFeatures } = useSourceState();
+  const { capabilities, accountFeatures, lineEpoch, activeSource } = useSourceState();
+  const cacheScope = buildUserCacheScope(sourceRevision(activeSource), accountScope, lineEpoch);
   const [searching, setSearching] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [stats, setStats] = useState<Awaited<ReturnType<typeof api.userStats>> | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(() => peekCachedUserProfile(cacheScope, id));
+  const [stats, setStats] = useState<Awaited<ReturnType<typeof api.userStats>> | null>(() => peekCachedUserStats(cacheScope, id));
   const [infoError, setInfoError] = useState("");
-  const [infoLoading, setInfoLoading] = useState(true);
+  const [infoLoading, setInfoLoading] = useState(() => !(profile && stats));
   const [infoReload, setInfoReload] = useState(0);
   const [followBusy, setFollowBusy] = useState(false);
   const [followError, setFollowError] = useState("");
@@ -171,8 +219,20 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   context.current = { id, accountScope };
   const mounted = useRef(false);
   const followVersion = useRef(0);
-  const request = useCallback((page: number) => api.userVideos(id, page, 20), [id]);
-  const state = useUserVideos(true, `${accountScope}:${id}`, request);
+  const forceWorksRef = useRef(false);
+  const request = useCallback((page: number) => {
+    if (page === 1) {
+      const force = forceWorksRef.current;
+      forceWorksRef.current = false;
+      return fetchCachedUserVideosPage1(cacheScope, id, force);
+    }
+    return api.userVideos(id, page, 20);
+  }, [cacheScope, id]);
+  const state = useUserVideos(true, `${cacheScope}:${id}`, request);
+  const forceReloadWorks = useCallback(() => {
+    forceWorksRef.current = true;
+    void state.loadMore(true);
+  }, [state.loadMore]);
   const [metricSort, setMetricSort] = useState<VideoSortMetric>("default");
   const [metricDirection, setMetricDirection] = useState<VideoSortDirection>("desc");
   const [workStatus, setWorkStatus] = useState<WorkStatus>("all");
@@ -232,11 +292,27 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     setFollowBusy(false); setFollowError("");
     return () => { mounted.current = false; followVersion.current++; };
   }, [id, accountScope]);
-  useEffect(() => { setProfile(null); setStats(null); }, [id]);
   useEffect(() => {
+    const force = infoReload > 0;
+    if (!force) {
+      const cachedProfile = peekCachedUserProfile(cacheScope, id);
+      const cachedStats = peekCachedUserStats(cacheScope, id);
+      if (cachedProfile && cachedStats) {
+        setProfile(cachedProfile);
+        setStats(cachedStats);
+        setInfoError("");
+        setInfoLoading(false);
+        return;
+      }
+      setProfile(cachedProfile);
+      setStats(cachedStats);
+    }
     let alive = true;
     setInfoLoading(true); setInfoError("");
-    Promise.allSettled([api.user(id), api.userStats(id)]).then(([profileResult, statsResult]) => {
+    Promise.allSettled([
+      fetchCachedUserProfile(cacheScope, id, force),
+      fetchCachedUserStats(cacheScope, id, force),
+    ]).then(([profileResult, statsResult]) => {
       if (!alive) return;
       if (profileResult.status === "fulfilled") setProfile(profileResult.value);
       if (statsResult.status === "fulfilled") setStats(statsResult.value);
@@ -245,7 +321,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       setInfoLoading(false);
     });
     return () => { alive = false; };
-  }, [id, infoReload]);
+  }, [cacheScope, id, infoReload]);
 
   const allWorksLoaded = metricItems !== null;
   const statusCounts = useMemo(() => metricItems ? {
@@ -310,6 +386,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     const current = () => mounted.current && followVersion.current === version && context.current.id === id && context.current.accountScope === accountScope;
     try {
       await setFollowing(id, on);
+      invalidateUserStatsCache(cacheScope, id);
       if (!current()) return;
       toast(on ? tr("common.followed", profile?.nickname || name || "") : tr("account.unfollowed"), on ? "ok" : "info", "playback-hint");
     } catch (error) {
@@ -370,8 +447,8 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       </div>
       {worksLoading && !works.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         : worksError && !works.length ? (
-          <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))}>
-            <ErrorRecoveryActions variant="surface" error={worksError} onRetry={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))} className="mt-3" />
+          <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : forceReloadWorks())}>
+            <ErrorRecoveryActions variant="surface" error={worksError} onRetry={() => void (needsAllWorks ? loadAllWorks() : forceReloadWorks())} className="mt-3" />
           </Empty>
         )
         : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
@@ -379,7 +456,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
           action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
           onAction={() => {
             if (workStatus !== "all") changeWorkStatus("all");
-            else { setInfoReload(value => value + 1); void state.loadMore(true); }
+            else { setInfoReload(value => value + 1); forceReloadWorks(); }
           }} />}
       {!allWorksLoaded && !needsAllWorks ? (
         <PaginationFeedback state={state} />
