@@ -200,18 +200,23 @@ export default function PlayerControls({
   const qualityOpen = openMenu === "quality";
   const lineOpen = openMenu === "line";
   const boxRef = useRef<HTMLDivElement>(null);
+  const quickLinesRef = useRef(quickLines);
+  quickLinesRef.current = quickLines;
+  const onMenuOpenChangeRef = useRef(onMenuOpenChange);
+  onMenuOpenChangeRef.current = onMenuOpenChange;
+  const menuOpen = openMenu !== null;
   const previewStore = useMemo(() => createPreviewTimeStore(), []);
   const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
   const clockActive = visible && docVisible;
 
   useEffect(() => {
-    onMenuOpenChange?.(openMenu !== null);
-    return () => onMenuOpenChange?.(false);
-  }, [openMenu, onMenuOpenChange]);
+    onMenuOpenChangeRef.current?.(menuOpen);
+    return () => onMenuOpenChangeRef.current?.(false);
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!openMenu) return;
-    if (openMenu === "line") quickLines?.loadOnOpen();
+    if (openMenu === "line") quickLinesRef.current?.loadOnOpen();
     const triggerSelector = openMenu === "speed"
       ? ".player-speed"
       : openMenu === "quality"
@@ -243,7 +248,7 @@ export default function PlayerControls({
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", onEscape, true);
     };
-  }, [openMenu, quickLines]);
+  }, [openMenu]);
 
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
   const isLegacyTwoQuality = hasDynamicQualities && qualityMode === "legacy" && qualityOptions!.length === 2;
