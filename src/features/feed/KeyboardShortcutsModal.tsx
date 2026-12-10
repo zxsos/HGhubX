@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { platform } from "../../shared/api/api";
+import { isDesktopPortraitDockSupported } from "../../shared/model/portraitDock";
 import { DialogHeader, Modal } from "../../shared/ui/ui";
 import { tr } from "../../shared/i18n";
 
@@ -65,6 +66,9 @@ export default function KeyboardShortcutsModal({
     }
   }
   playbackRows.push({ keys: ["F"], label: tr("feed.fullscreenExitFullscreen") });
+  if (isDesktop && isDesktopPortraitDockSupported()) {
+    playbackRows.push({ keys: ["Shift+F"], label: tr("shortcuts.togglePortraitDock") });
+  }
   if (isDesktop) {
     playbackRows.push({ keys: ["T"], label: tr("feed.theaterMode") });
   }

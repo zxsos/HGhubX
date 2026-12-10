@@ -24,6 +24,7 @@ export const STORAGE_KEYS = {
   backgroundPlay: "hghubx_bg_play_v1",
   autoPip: "hghubx_auto_pip_v1",
   sourceCoverAspect: "hghubx_source_cover_aspect_v1",
+  portraitDock: "hghubx_portrait_dock",
 } as const;
 
 type StorageKey = typeof STORAGE_KEYS[keyof typeof STORAGE_KEYS];
@@ -283,6 +284,44 @@ export function readAutoPip(): boolean {
 export function writeAutoPip(enabled: boolean): void {
   try {
     localStorage.setItem(STORAGE_KEYS.autoPip, enabled ? "1" : "0");
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
+export type PortraitDockSide = "left" | "right";
+export type PortraitDockPref = {
+  side: PortraitDockSide;
+  xRatio: number;
+};
+
+/** 读取桌面端竖屏高度最大化模式的水平停靠偏好；无记录、内容损坏或存储受限时返回 null。 */
+export function readPortraitDockPref(): PortraitDockPref | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.portraitDock);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const side = record.side === "left" || record.side === "right" ? record.side : null;
+    const xRatio = typeof record.xRatio === "number" && Number.isFinite(record.xRatio)
+      ? Math.max(0, Math.min(1, record.xRatio))
+      : null;
+    if (!side || xRatio === null) return null;
+    return { side, xRatio };
+  } catch {
+    return null;
+  }
+}
+
+/** 写入桌面端竖屏高度最大化模式的水平停靠偏好；存储异常时静默忽略。 */
+export function writePortraitDockPref(pref: PortraitDockPref): void {
+  const side: PortraitDockSide = pref.side === "left" ? "left" : "right";
+  const xRatio = Number.isFinite(pref.xRatio)
+    ? Math.round(Math.max(0, Math.min(1, pref.xRatio)) * 10000) / 10000
+    : (side === "left" ? 0 : 1);
+  try {
+    localStorage.setItem(STORAGE_KEYS.portraitDock, JSON.stringify({ side, xRatio }));
   } catch {
     /* 隐私模式或存储受限时保持内存态生效 */
   }

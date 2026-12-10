@@ -2,7 +2,7 @@ import { Button, Input } from "../../shared/ui/ios/controls";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
-import { ICheck, ICompress, IExpand, IGlobe, ILockF, INext, IPauseF, IPlayF, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import { ICheck, ICompress, IExpand, IGlobe, ILockF, INext, IPauseF, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
 import type { PlaybackClock } from "./playbackClock";
 import { PLAYBACK_RATES } from "./playbackRates";
 import { registerOverlayBack } from "../../shared/lib/back";
@@ -32,6 +32,9 @@ type Props = {
   volume: number;
   theater?: boolean;
   fullscreen?: boolean;
+  portraitDockVisible?: boolean;
+  portraitDocked?: boolean;
+  portraitDockBusy?: boolean;
   hasDock?: boolean;
   dockInset?: number;
   visible?: boolean;
@@ -57,6 +60,7 @@ type Props = {
   onVolume: (v: number) => void;
   onLock: () => void;
   onTheater?: () => void;
+  onPortraitDock?: () => void;
   onFullscreen: () => void;
   onNext?: () => void;
   onReplay?: () => void;
@@ -189,10 +193,11 @@ function DesktopTimecode({ clock, previewStore, duration, active }: {
 }
 
 export default function PlayerControls({
-  paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false, hasDock = false, dockInset = 0,
+  paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
+  portraitDockVisible = false, portraitDocked = false, portraitDockBusy = false, hasDock = false, dockInset = 0,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
-  onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onFullscreen,
+  onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onFullscreen,
   onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts,
 }: Props) {
   const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
@@ -292,17 +297,17 @@ export default function PlayerControls({
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
         </Button>
         {onReplay && (
-          <Button className="player-control" aria-label={tr("player.replay")} data-tooltip={`${tr("player.replay")} R`} onClick={onReplay}>
+          <Button className="player-control player-replay-btn" aria-label={tr("player.replay")} data-tooltip={`${tr("player.replay")} R`} onClick={onReplay}>
             <IRefresh size={17} strokeWidth={1.7} />
           </Button>
         )}
         {onNext && (
-          <Button className="player-control" aria-label={nextTitle} data-tooltip={nextTitle} disabled={nextDisabled} onClick={onNext}>
+          <Button className="player-control player-next-btn" aria-label={nextTitle} data-tooltip={nextTitle} disabled={nextDisabled} onClick={onNext}>
             <INext size={18} strokeWidth={1.7} />
           </Button>
         )}
         {onToggleSwipe && (
-          <Button className={`player-control ${swipeEp ? "is-on" : ""}`} aria-label={tr("player.swipeForEpisodes")} aria-pressed={swipeEp}
+          <Button className={`player-control player-swipe-btn ${swipeEp ? "is-on" : ""}`} aria-label={tr("player.swipeForEpisodes")} aria-pressed={swipeEp}
             data-tooltip={`${tr("player.wheelOrKeyEpisodeSwitch")} · ${swipeEp ? tr("common.enabled") : tr("common.disabled")}`} onClick={onToggleSwipe}>
             <IVertSwap size={19} strokeWidth={1.7} />
           </Button>
@@ -438,17 +443,30 @@ export default function PlayerControls({
               onChange={(e) => onVolume(Number(e.target.value))} />
           </div>
         </div>
-        <Button className="player-control" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
+        <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
         {onOpenShortcuts && (
-          <Button className="player-control" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
+          <Button className="player-control player-shortcuts-btn" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
             <IHelpCircle size={18} strokeWidth={1.7} />
           </Button>
         )}
-        {!fullscreen && onTheater && (
+        {!fullscreen && !portraitDocked && onTheater && (
           <Button className={`player-control ${theater ? "is-on" : ""}`} aria-label={tr("feed.theaterMode")} aria-pressed={theater}
             data-tooltip={tr("player.theaterModeT")} onClick={onTheater}><ITheater size={20} strokeWidth={1.6} /></Button>
         )}
-        <Button className="player-control" aria-label={fullscreen ? tr("feed.exitFullscreen") : tr("common.fullscreen")} data-tooltip={fullscreen ? tr("player.exitFullscreenEsc") : tr("player.fullscreenF")} onClick={onFullscreen}>
+        {!fullscreen && portraitDockVisible && onPortraitDock && (
+          <Button
+            className={`player-control player-portrait-btn ${portraitDocked ? "is-on" : ""}`}
+            aria-label={portraitDocked ? tr("app.exitPortraitDock") : tr("app.portraitDock")}
+            aria-pressed={portraitDocked}
+            aria-keyshortcuts="Shift+F"
+            data-tooltip={portraitDocked ? tr("player.exitPortraitDockShortcut") : tr("player.portraitDockShortcut")}
+            disabled={portraitDockBusy}
+            onClick={onPortraitDock}
+          >
+            {portraitDocked ? <IPortraitDockExit size={19} strokeWidth={1.65} /> : <IPortraitDock size={19} strokeWidth={1.65} />}
+          </Button>
+        )}
+        <Button className="player-control player-fullscreen-btn" aria-label={fullscreen ? tr("feed.exitFullscreen") : tr("common.fullscreen")} data-tooltip={fullscreen ? tr("player.exitFullscreenEsc") : tr("player.fullscreenF")} onClick={onFullscreen}>
           {fullscreen ? <ICompress size={19} strokeWidth={1.6} /> : <IExpand size={19} strokeWidth={1.6} />}
         </Button>
       </div>

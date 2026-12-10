@@ -4,6 +4,7 @@ import type Hls from "hls.js";
 import type { ErrorData, Events as HlsEvents, FragBufferedData, ManifestParsedData, MediaAttachingData } from "hls.js";
 import { isIos, isLinuxWebKit, isMobile, isPictureEnhanceSupported, LOCAL, platform } from "../../shared/api/api";
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
+import { clearDesktopVideoDimensions, reportDesktopVideoDimensions } from "../../shared/model/portraitDock";
 import { connectNativeMedia, playbackSource, releaseMediaElement } from "./mediaTransport";
 import { getBufferedAheadSeconds, registerActivePlaybackVideo } from "./nextEpisodePreheat";
 import { hlsErrorMessage, mediaErrorMessage } from "./mediaErrors";
@@ -580,6 +581,8 @@ type Props = {
   backgroundPlay?: boolean;
   fadeIn?: boolean;
   videoElementRef?: MutableRefObject<HTMLVideoElement | null>;
+  /** Report active desktop video natural dimensions to the portrait-dock controller. */
+  reportPortraitDock?: boolean;
   measurementKey?: string;
   enhancementKey?: string;
   /** Stable logical stream key (e.g. Feed playKey) so refreshed signed URLs keep stashed position/intent. */
@@ -636,7 +639,7 @@ type Props = {
 const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   {
     src, preferDirect = false, poster, autoPlay = true, active = true, backgroundPlay = false, fadeIn = true, videoElementRef,
-    measurementKey = src, enhancementKey, streamKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
+    reportPortraitDock = false, measurementKey = src, enhancementKey, streamKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
     volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false,
     skipTiming, skipIntroSecs = 0, skipOutroSecs = 0, initialStartTime, initialStartKey, initialStartDuration,
     hlsLevel, onHlsLevelsChange,
@@ -684,6 +687,9 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const reportedDurationRef = useRef(0);
   const measurementRef = useRef({ key: measurementKey, onSize });
   measurementRef.current = { key: measurementKey, onSize };
+  const portraitOwnerRef = useRef<symbol | null>(null);
+  if (!portraitOwnerRef.current) portraitOwnerRef.current = Symbol("video-surface");
+  const reportPortraitDockRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [outroCountdown, setOutroCountdown] = useState<number | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -809,6 +815,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const suspended = suspendReason !== null && !inPip;
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
+  reportPortraitDockRef.current = Boolean(reportPortraitDock && active && !suspended);
   const suspendReasonRef = useRef(suspendReason);
   suspendReasonRef.current = suspendReason;
   const pauseStopTimerRef = useRef<number | undefined>(undefined);
@@ -1131,9 +1138,26 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       // for the next metadata/resize event instead of losing the size forever.
       if (current.onSize?.(w, h, current.key) !== false) {
         reportedSizeRef.current = { key: current.key, w, h };
+        if (reportPortraitDockRef.current && portraitOwnerRef.current) {
+          reportDesktopVideoDimensions(w, h, portraitOwnerRef.current);
+        }
       }
     }
   };
+
+  useEffect(() => {
+    const owner = portraitOwnerRef.current;
+    if (!owner) return undefined;
+    if (!reportPortraitDock || !active || suspended || !src) {
+      clearDesktopVideoDimensions(owner);
+      return undefined;
+    }
+    const v = videoRef.current;
+    if (v && attachedSource.current === latestSource.current && v.readyState >= 1 && v.videoWidth > 0 && v.videoHeight > 0) {
+      reportDesktopVideoDimensions(v.videoWidth, v.videoHeight, owner);
+    }
+    return () => clearDesktopVideoDimensions(owner);
+  }, [reportPortraitDock, active, suspended, src]);
 
   useLayoutEffect(() => {
     // Re-emit existing metadata when the same source becomes current again.

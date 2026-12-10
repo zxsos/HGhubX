@@ -4,6 +4,14 @@ import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, u
 import { useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
 import {
+  clearDesktopVideoDimensions,
+  exitPortraitDock,
+  getPortraitDockSnapshot,
+  isDesktopPortraitDockSupported,
+  resetPortraitDockOnStartup,
+  usePortraitDock,
+} from "../shared/model/portraitDock";
+import {
   closeQuickOverlay,
   notifySiteAccessResolved,
   openSourceSwitcher as requestOpenSourceSwitcher,
@@ -1216,6 +1224,29 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   );
 });
 
+const DesktopPortraitDockGuard = memo(function DesktopPortraitDockGuard() {
+  const { tab, stack } = useNavigation();
+  const { capabilities } = useSourceState();
+  const topStackKind = stack[stack.length - 1]?.kind;
+  const isPlaybackPage = (stack.length === 0 && tab === "home" && capabilities.home) || topStackKind === "feed";
+
+  useEffect(() => {
+    if (!isDesktopPortraitDockSupported()) return;
+    resetPortraitDockOnStartup();
+  }, []);
+
+  useEffect(() => {
+    if (isPlaybackPage) return;
+    clearDesktopVideoDimensions();
+    const snap = getPortraitDockSnapshot();
+    if (snap.active || snap.busy) {
+      void exitPortraitDock();
+    }
+  }, [isPlaybackPage]);
+
+  return null;
+});
+
 /* ============ 桌面窗口壳（Windows / macOS / Linux）============ */
 const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromptSuppressed, langBarSuppressed, onOpenSourceSwitcher }: {
   sourceOverlayOpen: boolean;
@@ -1232,15 +1263,21 @@ const DesktopShell = memo(function DesktopShell({ sourceOverlayOpen, updatePromp
     return () => query.removeEventListener("change", update);
   }, []);
   const { theater } = usePlaybackChrome();
+  const portraitDock = usePortraitDock();
+  const portraitDocked = portraitDock.active;
   return (
-    <div className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${platform}`}>
+    <div
+      className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${platform}`}
+      data-portrait-dock={portraitDocked ? "true" : undefined}
+    >
+      <DesktopPortraitDockGuard />
       <Suspense fallback={<div className="win-titlebar shrink-0 w-full" aria-hidden />}>
         <DesktopTitleBar collapsed={collapsed} onToggle={toggleCollapsed} />
       </Suspense>
       <div className="relative flex-1 min-h-0">
-        <ShellInner collapsed={collapsed || theater} theater={theater} sourceOverlayOpen={sourceOverlayOpen} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
+        <ShellInner collapsed={collapsed || theater} theater={theater} portraitDocked={portraitDocked} sourceOverlayOpen={sourceOverlayOpen} langBarSuppressed={langBarSuppressed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
       </div>
-      <AppUpdatePromptGate suppressed={updatePromptSuppressed} />
+      <AppUpdatePromptGate suppressed={updatePromptSuppressed || portraitDocked} />
       {/* 边缘缩放热区只对无边框窗口（Windows / Linux）有效，macOS 走原生窗口边框 */}
       {(platform === "windows" || platform === "linux") && (
         <Suspense fallback={null}>
@@ -1274,9 +1311,10 @@ const DesktopQuickLanguageBar = memo(function DesktopQuickLanguageBar({ baseSupp
   );
 });
 
-const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }: {
+const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked, sourceOverlayOpen, langBarSuppressed, onOpenSourceSwitcher }: {
   collapsed: boolean;
   theater: boolean;
+  portraitDocked: boolean;
   sourceOverlayOpen: boolean;
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
@@ -1315,6 +1353,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
         if (fs) { setFs(false); return; }
         if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; }
         if (stack.length) { pop(); return; }
+        if (getPortraitDockSnapshot().active) { void exitPortraitDock(); return; }
         if (theater) { setTheater(false); return; }
         return;
       }
@@ -1348,12 +1387,12 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
 
   return (
     <div className={`absolute inset-0 flex bg-canvas plat-${platform}`}>
-      {!theater && (
+      {!theater && !portraitDocked && (
         <Suspense fallback={null}>
           <DesktopRail collapsed={collapsed} onOpenSourceSwitcher={onOpenSourceSwitcher} />
         </Suspense>
       )}
-      <div ref={mainRef} className={`relative flex-1 min-w-0 overflow-hidden win-main flex flex-col ${theater ? "is-theater-main" : ""}`}>
+      <div ref={mainRef} className={`relative flex-1 min-w-0 overflow-hidden win-main flex flex-col ${theater && !portraitDocked ? "is-theater-main" : ""}`}>
         {showDemoBanner && <DemoSourceBanner />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <MainTabs wide={wide} pageActive={pageActive} covered={stack.length > 0} bottomInset={14} />
@@ -1369,7 +1408,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, sourceOverlayO
             );
           })}
         </div>
-        <DesktopQuickLanguageBar baseSuppressed={langBarSuppressed || theater} />
+        <DesktopQuickLanguageBar baseSuppressed={langBarSuppressed || theater || portraitDocked} />
       </div>
     </div>
   );

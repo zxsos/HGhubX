@@ -92,6 +92,8 @@ export const ISortDesc = S(<><path d="M12 3.5v16" /><path d="m5.8 13.7 6.2 6.2 6
 export const ISortAsc = S(<><path d="M12 20.5v-16" /><path d="m5.8 10.3 6.2-6.2 6.2 6.2" /></>);
 export const IRestore = S(<><rect x="4" y="8" width="12" height="12" rx="1.5" /><path d="M8 5V4h12v12h-1" /></>);
 export const ITheater = S(<><rect x="2.5" y="5" width="19" height="14" rx="2.5" /><path d="M6.5 5v14M17.5 5v14" /></>);
+export const IPortraitDock = S(<><rect x="6.5" y="2.5" width="11" height="19" rx="2.2" /><path d="M12 6.5v11" /><path d="m9.6 8.9 2.4-2.4 2.4 2.4" /><path d="m9.6 15.1 2.4 2.4 2.4-2.4" /></>);
+export const IPortraitDockExit = S(<><rect x="3" y="5" width="18" height="14" rx="2.4" /><path d="M7.5 12h9" /><path d="m9.8 9.7-2.3 2.3 2.3 2.3" /><path d="m14.2 9.7 2.3 2.3-2.3 2.3" /></>);
 export const INext = S(<><path d="M5 5v14l10-7Z" fill="currentColor" stroke="none" /><path d="M18 5v14" /></>);
 export const ISun = S(<><circle cx="12" cy="12" r="3.4" /><path d="M12 2.8v2.2M12 19v2.2M2.8 12h2.2M19 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6" /></>);
 export const IMoon = S(<path d="M16.5 13.2A6.6 6.6 0 0 1 10.2 5 6.8 6.8 0 1 0 16.5 13.2Z" />);

@@ -3,6 +3,7 @@ mod apple_proxy;
 mod authors;
 mod cache;
 mod categories;
+mod desktop_portrait;
 mod env;
 pub(crate) mod i18n_err;
 mod i18n_packs;
@@ -888,6 +889,9 @@ pub fn run() {
             api::platform::set_orientation,
             set_immersive,
             sync_ios_layout,
+            desktop_portrait::desktop_portrait_enter,
+            desktop_portrait::desktop_portrait_capture_dock,
+            desktop_portrait::desktop_portrait_exit,
             api::platform::set_text_interaction,
             api::platform::hls_ad_filter_set,
             api::account::api_login,

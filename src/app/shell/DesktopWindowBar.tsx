@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { platform as envPlatform } from "../../shared/api/api";
 import { tr, useLocale } from "../../shared/i18n";
+import { exitPortraitDock, getPortraitDockSnapshot } from "../../shared/model/portraitDock";
 import ResizeHandles from "./ResizeHandles";
 
 export { ResizeHandles };
@@ -157,6 +158,20 @@ export function DesktopWindowBar({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [canAlwaysOnTop, toggleAlwaysOnTop]);
 
+  const handleToggleMaximize = useCallback(async () => {
+    const win = appWindow();
+    const dock = getPortraitDockSnapshot();
+    if (dock.active || dock.busy) {
+      await exitPortraitDock({ restoreMaximized: false });
+      const alreadyMaxed = await win.isMaximized().catch(() => false);
+      if (!alreadyMaxed) {
+        await win.toggleMaximize().catch(() => {});
+      }
+      return;
+    }
+    await win.toggleMaximize().catch(() => {});
+  }, []);
+
   const maxLabel = maxed ? tr("app.restore") : tr("app.maximize");
   const pinShortcutLabel = platform === "macos" ? "⌘+Shift+P" : "Ctrl+Shift+P";
   const pinKeyShortcut = platform === "macos" ? "Meta+Shift+P" : "Control+Shift+P";
@@ -165,7 +180,7 @@ export function DesktopWindowBar({
     <header
       className={`win-titlebar shrink-0 w-full ${nativeFs ? "is-native-fs" : ""} ${className}`.trim()}
       data-tauri-drag-region
-      onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button")) appWindow().toggleMaximize().catch(() => {}); }}
+      onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button")) void handleToggleMaximize(); }}
     >
       <div className="win-wordmark" data-tauri-drag-region>
         <WindowLogo size={24} />
@@ -203,7 +218,7 @@ export function DesktopWindowBar({
             <CaptionIcon size={15}><path d="M5 12h14" /></CaptionIcon>
           </button>
           <button type="button" data-ui="button" data-variant="ghost" className="ios-button ios-button-ghost"
-            aria-label={maxLabel} title={maxLabel} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
+            aria-label={maxLabel} title={maxLabel} onClick={() => { void handleToggleMaximize(); }}>
             {maxed ? (
               <CaptionIcon size={14}><rect x="4" y="8" width="12" height="12" rx="1.5" /><path d="M8 5V4h12v12h-1" /></CaptionIcon>
             ) : (

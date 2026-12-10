@@ -9,6 +9,7 @@ import { useFsOrientation } from "../playback/useFsOrientation";
 import { isNativePipActive, subscribeNativePip } from "../playback/nativePip";
 import type { VideoHandle } from "../playback";
 import type { Detail } from "../../shared/api/types";
+import { exitPortraitDock, getPortraitDockSnapshot } from "../../shared/model/portraitDock";
 import type { Toast } from "../../shared/model/store";
 import { resolveFullscreenEpisodeSwipe } from "./fullscreenEpisodeSwipe";
 import {
@@ -745,25 +746,37 @@ export function useFeedViewport({
     wake();
     keepAlive();
     const token = ++fsTokenRef.current;
-    if (isDesktop && preferTauriWindowFullscreen()) {
-      fallbackFsRef.current = true;
-      setFallbackFs(true);
-      setTauriWindowFullscreen(true);
+    const dock = isDesktop ? getPortraitDockSnapshot() : null;
+    const needExitPortraitDock = Boolean(dock && (dock.active || dock.busy));
+    const enterDesktopFullscreen = () => {
+      if (!mountedRef.current || fsTokenRef.current !== token || !activeRef.current) return;
+      if (isDesktop && preferTauriWindowFullscreen()) {
+        fallbackFsRef.current = true;
+        setFallbackFs(true);
+        setTauriWindowFullscreen(true);
+        return;
+      }
+      void (async () => {
+        try {
+          await requestElementFullscreen(el);
+          if (!mountedRef.current || fsTokenRef.current !== token || !activeRef.current) return;
+          if (getFullscreenElement() === el) return;
+        } catch {
+          /* WebView without Element Fullscreen API falls back to window fullscreen. */
+        }
+        if (!mountedRef.current || fsTokenRef.current !== token || !activeRef.current || !isDesktop) return;
+        fallbackFsRef.current = true;
+        setFallbackFs(true);
+        setTauriWindowFullscreen(true);
+      })();
+    };
+    if (needExitPortraitDock) {
+      void exitPortraitDock({ restoreMaximized: false }).then(() => {
+        enterDesktopFullscreen();
+      });
       return;
     }
-    void (async () => {
-      try {
-        await requestElementFullscreen(el);
-        if (!mountedRef.current || fsTokenRef.current !== token || !activeRef.current) return;
-        if (getFullscreenElement() === el) return;
-      } catch {
-        /* WebView without Element Fullscreen API falls back to window fullscreen. */
-      }
-      if (!mountedRef.current || fsTokenRef.current !== token || !activeRef.current || !isDesktop) return;
-      fallbackFsRef.current = true;
-      setFallbackFs(true);
-      setTauriWindowFullscreen(true);
-    })();
+    enterDesktopFullscreen();
   }, [playerRootRef, boxRef, closeFallbackFs, keepAlive, wake, isDesktop, suppressScroll]);
 
   const requestLandscapeOrientation = useCallback(() => {

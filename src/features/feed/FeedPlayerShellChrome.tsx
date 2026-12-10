@@ -4,6 +4,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import type { Episode, Post, VideoCard } from "../../shared/api/types";
 import { usePreferences, useSourceState, type PageInput, type Toast } from "../../shared/model/store";
 import { openLinePicker } from "../../shared/model/quickOverlays";
+import { isDesktopPortraitDockSupported, togglePortraitDock, usePortraitDock } from "../../shared/model/portraitDock";
 import { isPlaybackButtonAlwaysVisible, type PlaybackButton } from "../../shared/model/playbackControls";
 import { Sheet } from "../../shared/ui/ui";
 import { registerOverlayBack } from "../../shared/lib/back";
@@ -152,6 +153,8 @@ export function FeedPlayerShellChrome({
 }: Omit<Props, "clean">) {
   const { capabilities, lineEpoch, activeSource } = useSourceState();
   const { hiddenPlaybackButtons } = usePreferences();
+  const portraitDock = usePortraitDock();
+  const portraitDockSupported = isDesktop && isDesktopPortraitDockSupported();
   const qualityOptions = rawQualityOptions ?? qualityPlan?.options;
   const activeQuality = rawActiveQuality ?? qualityPlan?.active ?? null;
   const qualityMode = rawQualityMode ?? qualityPlan?.mode;
@@ -298,6 +301,9 @@ export function FeedPlayerShellChrome({
           paused={paused} duration={duration} rate={rate}
           clock={playbackClock}
           muted={muted} volume={volume} theater={theater} fullscreen={fullscreen}
+          portraitDockVisible={portraitDockSupported && (portraitDock.isPortrait || portraitDock.active)}
+          portraitDocked={portraitDockSupported && portraitDock.active}
+          portraitDockBusy={portraitDock.busy}
           visible={active && !idle}
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
@@ -336,6 +342,7 @@ export function FeedPlayerShellChrome({
           onVolume={(v) => setVolume(v)}
           onLock={lockControls}
           onTheater={() => setTheater((v) => !v)}
+          onPortraitDock={portraitDockSupported ? () => { void togglePortraitDock(); } : undefined}
           onFullscreen={toggleFull}
           onNext={onNext}
         />

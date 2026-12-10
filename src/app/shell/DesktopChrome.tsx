@@ -6,10 +6,11 @@ import { Avatar } from "../../shared/ui/ui";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import {
-  IGrid, IGridF, IHome, IHomeF, IMoon, ISearch, ISettings, ISidebar,
+  IGrid, IGridF, IHome, IHomeF, IMoon, IPortraitDock, IPortraitDockExit, ISearch, ISettings, ISidebar,
   ISun, ITrophy, IUser, IUserF,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
+import { isDesktopPortraitDockSupported, togglePortraitDock, usePortraitDock } from "../../shared/model/portraitDock";
 import { useLongPress } from "../../shared/ui/hooks/useLongPress";
 import { DesktopWindowBar, ResizeHandles } from "./DesktopWindowBar";
 import "./desktop-chrome.css";
@@ -32,46 +33,69 @@ export const DesktopTitleBar = memo(function DesktopTitleBar({ collapsed, onTogg
   const { setTab } = useNavigationActions();
   const { theater, setTheater } = usePlaybackChrome();
   const { capabilities } = useSourceState();
+  const portraitDock = usePortraitDock();
+  const docked = portraitDock.active;
+  const showPortraitBtn = isDesktopPortraitDockSupported() && (portraitDock.isPortrait || docked);
+  const portraitLabel = docked ? tr("app.exitPortraitDock") : tr("app.portraitDock");
   return (
     <DesktopWindowBar
       platform={platform}
       leftTools={
-        <Button
-          className="win-caption-tool"
-          aria-label={collapsed || theater ? tr("app.expandSidebar") : tr("app.collapseSidebar")}
-          aria-expanded={!collapsed && !theater}
-          title={tr("common.toggleSidebar")}
-          onClick={() => { if (theater) { setTheater(false); if (collapsed) onToggle(); } else onToggle(); }}
-        >
-          <ISidebar size={17} strokeWidth={1.7} />
-        </Button>
+        !docked ? (
+          <Button
+            className="win-caption-tool"
+            aria-label={collapsed || theater ? tr("app.expandSidebar") : tr("app.collapseSidebar")}
+            aria-expanded={!collapsed && !theater}
+            title={tr("common.toggleSidebar")}
+            onClick={() => { if (theater) { setTheater(false); if (collapsed) onToggle(); } else onToggle(); }}
+          >
+            <ISidebar size={17} strokeWidth={1.7} />
+          </Button>
+        ) : undefined
       }
       rightTools={
         <>
-          <Button
-            className="win-caption-tool"
-            aria-label={tr("common.keyboardShortcuts")}
-            title={`${tr("common.keyboardShortcuts")} (?)`}
-            onClick={() => window.dispatchEvent(new Event("hg:open-shortcuts"))}
-          >
-            <IHelpCircle size={17} strokeWidth={1.7} />
-          </Button>
-          <Button
-            className="win-caption-tool"
-            aria-label={tr("app.switchAppearance")}
-            title={tr("app.switchAppearance")}
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          >
-            {theme === "dark" ? <ISun size={17} strokeWidth={1.7} /> : <IMoon size={17} strokeWidth={1.7} />}
-          </Button>
-          {capabilities.search && theater && (
+          {!docked && (
+            <>
+              <Button
+                className="win-caption-tool"
+                aria-label={tr("common.keyboardShortcuts")}
+                title={`${tr("common.keyboardShortcuts")} (?)`}
+                onClick={() => window.dispatchEvent(new Event("hg:open-shortcuts"))}
+              >
+                <IHelpCircle size={17} strokeWidth={1.7} />
+              </Button>
+              <Button
+                className="win-caption-tool"
+                aria-label={tr("app.switchAppearance")}
+                title={tr("app.switchAppearance")}
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              >
+                {theme === "dark" ? <ISun size={17} strokeWidth={1.7} /> : <IMoon size={17} strokeWidth={1.7} />}
+              </Button>
+              {capabilities.search && theater && (
+                <Button
+                  className="win-caption-tool"
+                  aria-label={tr("common.search")}
+                  title={`${tr("common.search")} (/)`}
+                  onClick={() => setTab("search")}
+                >
+                  <ISearch size={17} strokeWidth={1.7} />
+                </Button>
+              )}
+            </>
+          )}
+          {showPortraitBtn && (
             <Button
-              className="win-caption-tool"
-              aria-label={tr("common.search")}
-              title={`${tr("common.search")} (/)`}
-              onClick={() => setTab("search")}
+              className="win-caption-tool win-portrait-btn"
+              aria-label={portraitLabel}
+              aria-pressed={docked}
+              aria-keyshortcuts="Shift+F"
+              title={`${portraitLabel} (Shift+F)`}
+              disabled={portraitDock.busy}
+              onClick={() => { void togglePortraitDock(); }}
             >
-              <ISearch size={17} strokeWidth={1.7} />
+              {docked ? <IPortraitDockExit size={16} strokeWidth={1.7} /> : <IPortraitDock size={16} strokeWidth={1.7} />}
             </Button>
           )}
         </>

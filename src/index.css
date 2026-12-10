@@ -206,28 +206,34 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   transition: background-color .15s ease, color .15s ease;
 }
 .win-caption-tool:hover { background: var(--p-hover); color: var(--p-on); }
-.win-caption-tool.win-pin-btn {
+.win-caption-tool.win-pin-btn,
+.win-caption-tool.win-portrait-btn {
   border: 1px solid transparent;
   transition: background-color .15s ease, color .15s ease, border-color .15s ease;
 }
-.win-caption-tool.win-pin-btn[aria-pressed="true"] {
+.win-caption-tool.win-pin-btn[aria-pressed="true"],
+.win-caption-tool.win-portrait-btn[aria-pressed="true"] {
   background: var(--p-pc);
   border-color: color-mix(in srgb, var(--p-accent) 44%, var(--ios-edge));
   color: var(--p-on-pc);
 }
-.win-caption-tool.win-pin-btn[aria-pressed="true"]:hover {
+.win-caption-tool.win-pin-btn[aria-pressed="true"]:hover,
+.win-caption-tool.win-portrait-btn[aria-pressed="true"]:hover {
   background: color-mix(in srgb, var(--p-pc) 84%, var(--p-accent));
   color: var(--p-on-pc);
 }
-.win-caption-tool.win-pin-btn:focus-visible {
+.win-caption-tool.win-pin-btn:focus-visible,
+.win-caption-tool.win-portrait-btn:focus-visible {
   outline: 2px solid var(--p-primary);
   outline-offset: 1px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .win-caption-tool.win-pin-btn { transition: none; }
+  .win-caption-tool.win-pin-btn,
+  .win-caption-tool.win-portrait-btn { transition: none; }
 }
 @media (forced-colors: active) {
-  .win-caption-tool.win-pin-btn[aria-pressed="true"] {
+  .win-caption-tool.win-pin-btn[aria-pressed="true"],
+  .win-caption-tool.win-portrait-btn[aria-pressed="true"] {
     background: Highlight;
     border-color: Highlight;
     color: HighlightText;
@@ -737,6 +743,201 @@ html[data-desktop-fs="true"] .win-titlebar,
 html[data-desktop-fs="true"] .win-sidebar,
 html[data-desktop-fs="true"] .win-resize { display: none; }
 html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; box-shadow: none; isolation: auto; }
+
+/* —— 桌面竖屏高度最大化模式（380–600px 窄窗精简布局，独立于全屏与窗口置顶） —— */
+.win-root[data-portrait-dock="true"] .win-main {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.win-root[data-portrait-dock="true"] .player-surface {
+  border-radius: 0;
+  box-shadow: none;
+}
+.win-root[data-portrait-dock="true"] .win-titlebar {
+  padding-left: 10px;
+  gap: 4px;
+}
+.win-root.plat-macos[data-portrait-dock="true"] .win-titlebar {
+  padding-left: 84px;
+  padding-right: 10px;
+}
+.win-root.plat-macos[data-portrait-dock="true"] .win-titlebar.is-native-fs {
+  padding-left: 12px;
+  padding-right: 10px;
+}
+.win-root[data-portrait-dock="true"] .win-caption-buttons {
+  margin-left: 2px;
+}
+.win-root[data-portrait-dock="true"] .win-caption-buttons button {
+  width: 40px;
+}
+.win-root[data-portrait-dock="true"] .feed-left-stage {
+  right: 0 !important;
+}
+.win-root[data-portrait-dock="true"] .desktop-controls {
+  padding: 0 10px 8px;
+}
+.win-root[data-portrait-dock="true"] .desktop-controls.has-dock {
+  right: 0;
+}
+.win-root[data-portrait-dock="true"] .desktop-control-row {
+  gap: 2px;
+  min-height: 38px;
+}
+.win-root[data-portrait-dock="true"] .player-control {
+  min-width: 30px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 5px;
+}
+.win-root[data-portrait-dock="true"] .player-timecode {
+  font-size: 11px;
+  gap: 2px;
+  margin-left: 3px;
+  white-space: nowrap;
+}
+.win-root[data-portrait-dock="true"] .player-quality-btn {
+  font-size: 11px;
+  padding: 0 6px;
+}
+.win-root[data-portrait-dock="true"] .player-speed {
+  font-size: 11.5px;
+  padding: 0 5px;
+}
+.win-root[data-portrait-dock="true"] .player-line-btn {
+  padding: 0 5px;
+}
+.win-root[data-portrait-dock="true"] .player-line-btn-label,
+.win-root[data-portrait-dock="true"] .player-shortcuts-btn {
+  display: none;
+}
+.win-root[data-portrait-dock="true"] .player-volume {
+  position: relative;
+}
+.win-root[data-portrait-dock="true"] .player-volume-slider {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: rgb(22 25 32 / .96);
+  border: 1px solid transparent;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 55;
+}
+.win-root[data-portrait-dock="true"] .player-volume:hover .player-volume-slider,
+.win-root[data-portrait-dock="true"] .player-volume:focus-within .player-volume-slider {
+  width: 92px;
+  padding: 4px 10px;
+  border-color: rgb(255 255 255 / .16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .52);
+  opacity: 1;
+  pointer-events: auto;
+}
+.win-root[data-portrait-dock="true"] .player-speed-menu,
+.win-root[data-portrait-dock="true"] .player-quality-menu,
+.win-root[data-portrait-dock="true"] .player-line-menu {
+  left: auto;
+  right: 0;
+  transform: none;
+  max-width: calc(100vw - 20px);
+}
+.win-root[data-portrait-dock="true"] .desktop-context-header {
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  gap: 8px;
+}
+.win-root[data-portrait-dock="true"] .desktop-context-header > button {
+  width: 36px;
+  height: 36px;
+}
+.win-root[data-portrait-dock="true"] .desktop-social {
+  right: 10px;
+  bottom: 82px;
+  gap: 12px;
+}
+.win-root[data-portrait-dock="true"] .desktop-social button {
+  width: 40px;
+}
+.win-root[data-portrait-dock="true"] .desktop-browse-inline {
+  gap: 6px;
+  padding-bottom: 10px;
+  margin-bottom: 2px;
+}
+.win-root[data-portrait-dock="true"] .desktop-browse-inline button {
+  width: 34px;
+  height: 34px;
+}
+.win-root[data-portrait-dock="true"] .desktop-video-meta {
+  left: 14px;
+  right: 64px;
+  bottom: 82px;
+}
+.win-root[data-portrait-dock="true"] .desktop-detail-chip {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 11.5px;
+}
+.win-root[data-portrait-dock="true"] .desktop-dock-panel {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: min(68%, 560px);
+  border-left: 0;
+  border-top: 1px solid var(--ios-edge);
+  border-radius: 18px 18px 0 0;
+  transform: translate3d(0, 100%, 0);
+  box-shadow: none;
+}
+.win-root[data-portrait-dock="true"] .desktop-dock-panel.is-open {
+  transform: translate3d(0, 0, 0);
+  box-shadow: 0 -14px 40px rgba(0, 0, 0, .42);
+}
+.win-root[data-portrait-dock="true"] .desktop-dock-inner {
+  width: 100%;
+}
+@media (hover: hover) and (pointer: fine) {
+  .win-root[data-portrait-dock="true"] .player-portrait-btn[data-tooltip]:hover::after,
+  .win-root[data-portrait-dock="true"] .player-portrait-btn[data-tooltip]:focus-visible::after,
+  .win-root[data-portrait-dock="true"] .player-lock-btn[data-tooltip]:hover::after,
+  .win-root[data-portrait-dock="true"] .player-lock-btn[data-tooltip]:focus-visible::after,
+  .win-root[data-portrait-dock="true"] .player-volume [data-tooltip]:hover::after,
+  .win-root[data-portrait-dock="true"] .player-volume [data-tooltip]:focus-visible::after {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}
+@media (max-width: 500px) {
+  .win-root[data-portrait-dock="true"] .player-replay-btn {
+    display: none;
+  }
+}
+@media (max-width: 440px) {
+  .win-root[data-portrait-dock="true"] .win-wordmark > span {
+    display: none;
+  }
+  .win-root[data-portrait-dock="true"] .desktop-control-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .win-root[data-portrait-dock="true"] .player-timecode {
+    order: -1;
+    flex: 0 0 100%;
+    margin: -2px 0 2px 4px;
+    line-height: 1.2;
+  }
+  .win-root[data-portrait-dock="true"] .desktop-social,
+  .win-root[data-portrait-dock="true"] .desktop-video-meta {
+    bottom: 98px;
+  }
+}
 
 /* —— 移动端沉浸全屏：固定铺满视口，不受外层滚动容器影响 —— */
 .fs-immersive {
