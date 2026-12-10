@@ -219,7 +219,7 @@ try {
     await context.close();
   }
   {
-    const { page, context } = await open({ group: "sources" });
+    const { page, context } = await open();
     await page.evaluate(() => { window.networkSettingsFixture.failState = true; });
     await row(page, "代理访问").click();
     const dialog = page.getByRole("dialog", { name: "代理访问" });
