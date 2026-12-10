@@ -1739,9 +1739,11 @@ pub(crate) fn persisted_line_matches_source(ctx: &PersistedLineMatch<'_>) -> boo
     }
     let is_active_fixed = ctx.active_origins.iter().any(|o| o.eq_ignore_ascii_case(ctx.base));
     if !ctx.boot {
-        return is_active_fixed || ctx.trusted_mirror;
+        return is_active_fixed
+            || ctx.trusted_mirror
+            || (ctx.active_supports_lines && ctx.saved_source_id.is_some());
     }
-    if ctx.saved_source_id.is_some() || is_active_fixed || ctx.trusted_mirror {
+    if is_active_fixed || ctx.trusted_mirror || (ctx.active_supports_lines && ctx.saved_source_id.is_some()) {
         return true;
     }
     if ctx.inactive_origins.iter().any(|o| o.eq_ignore_ascii_case(ctx.base)) {

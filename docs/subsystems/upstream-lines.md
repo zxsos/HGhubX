@@ -40,20 +40,16 @@
 - 前端自动选线：[`src/shared/network/autoLine.ts`](../../src/shared/network/autoLine.ts) 的 `autoLineEnabled()`、
   `setAutoLineSupported()`、`pickLine()`、`check()`、`attach()`、`initAutoLine()`、`setAutoLine()`。
 - 线路 UI：[`src/features/settings/LinePicker.tsx`](../../src/features/settings/LinePicker.tsx) 的
-  `readState()`、`readMirrors()`、`probe()`、`applyLine()`、`saveCustom()`。
+  `readState()`、`readMirrors()`、`probe()`、`applyLine()`、`saveCustom()`（头部标明当前激活源并内置自动选线开关），由标准版「设置 → 视频源」（[`SourceManager.tsx`](../../src/features/settings/SourceManager.tsx) 当前激活源卡片与移动端「视频源」分组）及播放出错快捷切线入口打开。
 - 已安装视频源检测：[`src-tauri/src/source/commands.rs`](../../src-tauri/src/source/commands.rs) 的
   `source_test`，由 [`src/features/settings/useSourceChecks.ts`](../../src/features/settings/useSourceChecks.ts)
   调度标准版单个或批量检测。它不是当前线路的 `line_health`，不会触发自动选线。
 
 ## 主运行时路径
 
-1. 启动时 `bind_base(app_data_dir)` 读取 `line.json`。格式是 `{v:2, base, custom, source_id?}`；
-   `persisted_line()` 只接受纯 HTTPS origin，旧 `{base}` 格式恢复地址但不恢复自定义线路的登录
-   授权。`source::bind` 冷启动调用 `sync_base_for_source(..., true)` 对齐当前激活源（过滤掉 `source_id`
-   不匹配、归属其他已安装源或当前源不支持切线时的残留地址，同时保留同源固定线路、带匹配 `source_id`
-   的历史线路以及不冲突的旧版镜像/自定义线路）；运行时切换视频源（`source_activate` / `source_import` /
-   `source_resolve_import` / `source_import_subscription` / `source_rollback` / `source_remove` /
-   `source_remove_many`）调用 `sync_base_for_source(..., false)` 对齐默认线路，并由 `refresh_media_scope()`
+1. 启动时 `bind_base(app_data_dir)` 读取 `line.json`。当前格式为 v3（`{v:3, base, custom, source_id?, sources?: { [source_id]: { base, custom } }}`，按 `source_id` 独立保存每个视频源选定的线路与自定义镜像，最多保留 64 项，同时保留顶层字段向下兼容 v2 与旧版 `{base}`）；
+   `persisted_line()` / `persisted_line_for_source()` 只接受纯 HTTPS origin，旧 `{base}` 格式恢复地址但不恢复自定义线路的登录
+   授权。`source::bind` 冷启动与运行时切源均调用 `sync_base_for_source(...)`，优先从 `sources[active_source_id]` 恢复当前激活源各自保存的线路（校验归属与 `capabilities.lines`，过滤不匹配或无切线能力的残留地址，找不到则回退当前源默认 origin 且绝不覆写其他源记录），并由 `refresh_media_scope()`
    让媒体缓存看到新的线路代次。
 2. 固定线路列表 `fixed()` 动态读取当前激活视频源的 `manifest.network.origins`；没有导入源或
    `origins` 为空（例如纯离线源）时返回空列表，`auto_pick()` 直接返回 `reason="no-source"`。
@@ -96,9 +92,8 @@
 
 ## 状态转换
 
-- 启动：无 `line.json` 或内容损坏 → `DEFAULT_BASE`；有效 v2 自定义线路 → 恢复
-  `{base, custom:true, source_id?}`；旧格式 → 只恢复地址，`custom=false`。`source::bind` 随后按
-  `persisted_line_matches_source()` 剔除归属其他视频源的残留线路。boot 的登录可见性受当前源
+- 启动与切源：无 `line.json` 或内容损坏 → `DEFAULT_BASE`；有效 v2/v3 按源记录或自定义线路 → 优先按 `sources[active_source_id]` 恢复 `{base, custom, source_id}`，切去其他源再切回时保留各自已选线路；旧格式 → 只恢复地址，`custom=false`。`source::bind` 随后按
+  `persisted_line_matches_source()` 剔除归属其他视频源或无切线能力的残留线路。boot 的登录可见性受当前源
   `capabilities.account` 与 `session::boot_credentials_visible()` 共同约束：不支持账号的视频源在 `app_boot`
   返回未登录且不清除磁盘上的 `session.json`；支持账号的源在严格模式下即使本进程镜像发现验证失败，
   绑在当前线路的会话仍对前端可见（不报登出），未绑当前线路的会话仍 fail closed 报登出。

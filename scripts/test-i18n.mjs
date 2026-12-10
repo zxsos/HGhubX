@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Real Settings + App i18n regression in Chromium (mocked Tauri IPC, no upstream network):
 //   1. Default locale is zh-CN (ignores navigator.language); zh-CN, zh-TW, and en are ALL built-in.
-//   2. Dedicated Language Settings section (#settings-title-language) switches zh-CN / zh-TW / en
+//   2. Appearance & General settings (#settings-title-general) switches zh-CN / zh-TW / en
 //      instantly offline with zero downloads and zero remove buttons, persists hghubx_locale across reload.
 //   3. Downloadable official community packs (e.g. ja) download, apply, persist, and remove cleanly back to zh-CN.
 import assert from "node:assert/strict";
@@ -99,10 +99,10 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.lang), "zh-CN");
   assert.equal(await page.evaluate(() => localStorage.getItem("hghubx_locale")), null);
 
-  // Open Settings -> dedicated Language section (#settings-title-language)
+  // Open Settings -> Appearance & General section (#settings-title-general)
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
-  const langBtn = page.locator("#settings-title-language");
+  const langBtn = page.locator("#settings-title-general");
   const ensureLangOpen = async () => {
     await langBtn.waitFor();
     const expanded = await langBtn.getAttribute("aria-expanded");

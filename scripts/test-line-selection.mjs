@@ -54,7 +54,35 @@ try {
         __TAURI_INTERNALS__: { async invoke(command, args = {}) {
           fixture.calls.push({ command, args });
           if (command === "app_boot") return { strict_security: true, base: fixture.base, user: fixture.loggedIn ? { id: 17, username: "fixture-user" } : null };
-          if (command === "debug_log" || command === "playback_log_write" || command === "lan_session_stop" || command === "lan_update_local_snapshot") return;
+          if (command === "source_state") return {
+            activeSourceId: "fixture-source",
+            allowUntrusted: true,
+            sources: [{
+              id: "fixture-source",
+              name: "Fixture Source",
+              version: "1.0.0",
+              description: "Line selection fixture source",
+              author: "Fixture",
+              apiVersion: "1",
+              runtimeKind: "quickjs",
+              origins: [MAIN, "https://secondary.fixture.invalid"],
+              capabilities: {
+                home: true,
+                search: true,
+                catalog: { categories: true, tags: false, rankings: false, authors: false },
+                detail: { episodes: true, related: false, comments: false },
+                playback: { hls: true, mp4: false, subtitles: false },
+                posts: false,
+                account: true,
+                lines: true,
+              },
+              updateUrls: [],
+              signature: { status: "unsigned", keyId: "", fingerprint: "" },
+              installedAt: 0,
+              active: true,
+            }],
+          };
+          if (command === "debug_log" || command === "playback_log_write" || command === "lan_session_stop" || command === "lan_update_local_snapshot" || command === "sync_app_theme") return;
           if (command === "lan_list_peers" || command === "tv_peer_list" || command === "lan_discover_refresh") return [];
           if (command === "lan_get_config") return { deviceId: "line-fixture", deviceName: "Fixture Device", allowBackground: false };
           if (command === "playback_log_status") return { enabled: false, path: "fixture.log", error: null };
@@ -105,16 +133,16 @@ try {
     }, { seed, MAIN, MIRROR });
     await page.goto(`${origin}tests/line-selection.html`);
     await page.waitForFunction(() => window.lineSelectionSnapshot?.ready);
-    const networkGroup = page.locator("#settings-title-network");
-    await networkGroup.waitFor();
+    const sourcesGroup = page.locator("#settings-title-sources");
+    await sourcesGroup.waitFor();
     if (mobile) {
-      assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
-      await networkGroup.click();
-      assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");
+      assert.equal(await sourcesGroup.getAttribute("aria-expanded"), "false");
+      await sourcesGroup.click();
+      assert.equal(await sourcesGroup.getAttribute("aria-expanded"), "true");
     } else {
-      assert.notEqual(await networkGroup.getAttribute("aria-current"), "location");
-      await networkGroup.click();
-      assert.equal(await networkGroup.getAttribute("aria-current"), "location");
+      assert.notEqual(await sourcesGroup.getAttribute("aria-current"), "location");
+      await sourcesGroup.click();
+      assert.equal(await sourcesGroup.getAttribute("aria-current"), "location");
     }
     return { context, page };
   }

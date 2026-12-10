@@ -3,15 +3,12 @@ import { PLAYBACK_BUTTONS } from "../../shared/model/playbackControls";
 
 export const SETTING_GROUP_TITLES = {
   general: N_("settings.group.general"),
-  language: N_("settings.language.title"),
   playback: N_("settings.group.playback"),
-  controls: N_("settings.group.controls"),
   content: N_("settings.group.content"),
   sources: N_("nav.sources"),
   lan: N_("lan.title"),
   network: N_("settings.group.network"),
   storage: N_("settings.group.storage"),
-  diagnostics: N_("settings.group.diagnostics"),
   about: N_("settings.group.about"),
 } as const;
 
@@ -19,15 +16,12 @@ export type SettingGroup = keyof typeof SETTING_GROUP_TITLES;
 
 export const SETTING_GROUPS: readonly SettingGroup[] = [
   "general",
-  "language",
   "playback",
-  "controls",
   "content",
   "sources",
   "lan",
   "network",
   "storage",
-  "diagnostics",
   "about",
 ];
 
@@ -57,10 +51,6 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.light"),
       N_("settings.dark"),
       N_("settings.startupPage"),
-    ],
-  },
-  language: {
-    localized: [
       N_("settings.language.title"),
       N_("i18n.interfaceLanguage"),
       N_("settings.languagePack"),
@@ -79,15 +69,6 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.fadeTransparency"),
     ],
     raw: ["HEVC"],
-  },
-  controls: {
-    localized: [
-      N_("settings.group.controls"),
-      N_("settings.onScreenButtons"),
-      N_("settings.minimalView"),
-      N_("settings.restoreScreenButtons"),
-      ...PLAYBACK_BUTTONS.map((button) => button.label),
-    ],
   },
   content: {
     localized: [
@@ -136,10 +117,6 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.cacheLimit"),
       N_("settings.clearCache"),
       N_("settings.unlimited"),
-    ],
-  },
-  diagnostics: {
-    localized: [
       N_("settings.group.diagnostics"),
       N_("settings.networkDiagnostics"),
       N_("settings.playbackDiagnosticLog"),
@@ -161,8 +138,8 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
   },
 };
 
-export function availableSettingGroups(env: Pick<SettingsSearchEnv, "isMobile">): SettingGroup[] {
-  return SETTING_GROUPS.filter((group) => group !== "controls" || env.isMobile);
+export function availableSettingGroups(_env: Pick<SettingsSearchEnv, "isMobile">): SettingGroup[] {
+  return [...SETTING_GROUPS];
 }
 
 function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: string): string {
@@ -207,13 +184,19 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
         "SPEC_2025",
       );
     }
-  }
-  if (group === "language") {
     parts.push(...getKnownLocaleLabels());
   }
   if (group === "playback") {
     if (env.isMobile) {
-      parts.push(tr(N_("settings.oledBurnInProtection")), "OLED");
+      parts.push(
+        tr(N_("settings.oledBurnInProtection")),
+        "OLED",
+        tr(N_("settings.group.controls")),
+        tr(N_("settings.onScreenButtons")),
+        tr(N_("settings.minimalView")),
+        tr(N_("settings.restoreScreenButtons")),
+        ...PLAYBACK_BUTTONS.map((button) => tr(button.label)),
+      );
     }
     if (env.hasPictureEnhance) {
       parts.push(tr(N_("common.pictureEnhancement")), tr(N_("player.enhancementStrength")));
@@ -228,8 +211,14 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
       parts.push(tr(N_("settings.autoPip")), "PiP");
     }
   }
-  if (group === "network" && env.hasLines) {
-    parts.push(tr(N_("settings.playbackLine")), tr(N_("settings.autoLineSelection")));
+  if (group === "sources" && env.hasLines) {
+    parts.push(
+      tr(N_("settings.playbackLine")),
+      tr(N_("settings.autoLineSelection")),
+      tr(N_("network.mirrorLines")),
+      tr(N_("network.customMirror")),
+      tr(N_("common.switchLine")),
+    );
   }
   if (summary) parts.push(summary);
   return parts.join("\n").toLowerCase();

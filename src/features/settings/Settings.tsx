@@ -38,7 +38,7 @@ import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
-import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale, useLocaleCatalog } from "../../shared/i18n";
+import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { SourceSelect } from "./SourceSelect";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
@@ -118,11 +118,6 @@ function SettingsOptionPicker({
       ))}
     </SegmentedControl>
   );
-}
-
-function LanguageSectionSummary() {
-  const catalog = useLocaleCatalog();
-  return <>{formatLocaleOptionSummary(catalog.activeMeta)}</>;
 }
 
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
@@ -378,8 +373,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     ? (androidUiStyle === "classic" ? tr("settings.uiStyleClassic") : tr("settings.uiStyleMd3"))
     : undefined;
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
-  const generalSummary = [themeSummary, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
   const languageSummaryText = formatLocaleOptionSummary(getLocaleMeta(locale));
+  const generalSummary = [themeSummary, languageSummaryText, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
   const hasBalanceVolume = isBalanceVolumeSupported();
@@ -390,6 +385,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     autoPip && hasAutoPip && tr("settings.autoPip"),
     skipIntroSecs > 0 && tr("settings.introS", skipIntroSecs),
     skipOutroSecs > 0 && tr("settings.outroS", skipOutroSecs),
+    isMobile && hiddenPlaybackButtons.length > 0 && tr("settings.hidden", hiddenPlaybackButtons.length),
   ].filter(Boolean).join(" · ");
   const contentSummary = contentPrefs.paused
     ? tr("settings.blockingPaused")
@@ -399,19 +395,26 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("settings.favoritesWatchHistoryItems", favs.length, history.length);
-  const sourceSummary = sourceHint || tr("common.notSet");
-  const lanSummary = pairedCount > 0 ? tr("settings.paired", pairedCount) : undefined;
-  const networkSummary = [
+  const sourceSummary = [
+    sourceHint || tr("common.notSet"),
     capabilities.lines && lineBase ? hostOf(lineBase) : "",
-    strictSecurityReady && !strictSecurity ? tr("settings.compatibilityMode") : "",
-  ].filter(Boolean).join(" · ") || (strictSecurityReady ? tr("settings.strictSecurityMode") : undefined);
+  ].filter(Boolean).join(" · ");
+  const lanSummary = pairedCount > 0 ? tr("settings.paired", pairedCount) : undefined;
+  const networkSummary = strictSecurityReady
+    ? (strictSecurity ? tr("settings.strictSecurityMode") : tr("settings.compatibilityMode"))
+    : undefined;
   const logLimitMb = playbackLog.unlimited || playbackLog.limitMb === 0 ? 0 : playbackLog.limitMb;
   const logUnlimited = logLimitMb === 0;
   const diagSummary = playbackLog.ready && playbackLog.usedBytes > 0
     ? `${playbackLog.enabled ? tr("settings.detailedLogsOn") : tr("settings.basicLogsOnly")} · ${formatLogSize(playbackLog.usedBytes)}`
     : (playbackLog.enabled ? tr("settings.detailedLogsOn") : tr("settings.basicLogsOnly"));
+  const storageSummary = playbackLog.enabled ? `${dataSummary} · ${tr("settings.detailedLogsOn")}` : dataSummary;
   const aboutSummary = appUpdate?.has_update ? tr("common.newVersionV", appUpdate.latest) : `v${APP_VERSION}`;
-  const controlsSummary = hiddenPlaybackButtons.length > 0 ? tr("settings.hidden", hiddenPlaybackButtons.length) : tr("settings.allShown");
+  const handleToggleAutoLine = useCallback((on: boolean) => {
+    void setAutoLine(on).catch(() => toast(tr("settings.failedToPauseAutoLineSelection"), "info"));
+    setAutoLineOn(on);
+    toast(on ? tr("settings.autoLineSelectionEnabled") : tr("settings.autoLineSelectionDisabledChooseA"), "info");
+  }, [toast]);
 
   const visibleGroups = useMemo(
     () => matchSettingGroups(
@@ -419,26 +422,23 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
       {
         general: generalSummary,
-        language: languageSummaryText,
         playback: playbackSummary,
-        controls: controlsSummary,
         content: contentSummary,
         sources: sourceSummary,
         lan: lanSummary,
         network: networkSummary,
-        storage: dataSummary,
-        diagnostics: diagSummary,
+        storage: `${storageSummary} ${diagSummary}`,
         about: aboutSummary,
       },
     ),
     [
       normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, androidUiStyleSupported, dynamicColorSupported, hasAutoPip,
-      generalSummary, languageSummaryText, playbackSummary, controlsSummary, contentSummary, sourceSummary, lanSummary, networkSummary, dataSummary, diagSummary, aboutSummary,
+      generalSummary, playbackSummary, contentSummary, sourceSummary, lanSummary, networkSummary, storageSummary, diagSummary, aboutSummary,
     ],
   );
   const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
   useEffect(() => {
-    if (searchActive && visibleGroupSet.has("diagnostics")) void refreshPlaybackLogStatus();
+    if (searchActive && visibleGroupSet.has("storage")) void refreshPlaybackLogStatus();
   }, [searchActive, visibleGroupSet]);
   useEffect(() => {
     if (visibleGroups.length && !visibleGroups.includes(activeGroup)) {
@@ -449,15 +449,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const showRail = masterDetail;
   const groupIcons: Record<SettingGroup, ReactNode> = {
     general: <ISpark size={16} />,
-    language: <IGlobe size={16} />,
     playback: <IFilm size={16} />,
-    controls: <ISettings size={16} />,
     content: <IFilter size={16} />,
     sources: <ILayers size={16} />,
     lan: <LanInterconnectIcon size={16} />,
     network: <ILink size={16} />,
     storage: <IBroom size={16} />,
-    diagnostics: <IFileText size={16} />,
     about: <IInfo size={16} />,
   };
 
@@ -483,10 +480,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   const selectGroup = (group: SettingGroup) => {
     setActiveGroup(group);
-    if (group === "diagnostics") void initPlaybackLog().then(() => refreshPlaybackLogStatus());
-    if (group === "storage") void readCache();
+    if (group === "storage") {
+      void readCache();
+      void initPlaybackLog().then(() => refreshPlaybackLogStatus());
+    }
     if (group === "lan") refreshPeers();
-    if (group === "network" && capabilities.lines && !lineLoaded) readLine();
+    if (group === "sources" && capabilities.lines && !lineLoaded) readLine();
     if (masterDetail) {
       scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
       return;
@@ -571,14 +570,16 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         open={isOpen}
         pane={masterDetail}
         active={masterDetail ? activeGroup === group : isOpen}
-        eagerMount={group === "diagnostics"}
+        eagerMount={group === "storage"}
         onToggle={() => {
           const opening = !isOpen;
           if (opening) {
-            if (group === "diagnostics") void initPlaybackLog().then(() => refreshPlaybackLogStatus());
-            if (group === "storage") void readCache();
+            if (group === "storage") {
+              void readCache();
+              void initPlaybackLog().then(() => refreshPlaybackLogStatus());
+            }
             if (group === "lan") refreshPeers();
-            if (group === "network" && capabilities.lines && !lineLoaded) readLine();
+            if (group === "sources" && capabilities.lines && !lineLoaded) readLine();
           }
           if (searchActive) {
             setSearchCollapsed((previous) => {
@@ -782,11 +783,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 }))}
               />
             </div>
+            <div className="ios-settings-subhead">
+              <IGlobe size={14} aria-hidden="true" />
+              <span>{tr("settings.language.title")}</span>
+            </div>
+            <LanguageSettings open={isGroupVisible("general")} />
           </>)}
-
-          {section("language", <LanguageSectionSummary />, () => (
-            <LanguageSettings open={isGroupVisible("language")} />
-          ))}
 
           {section("playback", playbackSummary, () => <>
             <div className="ios-settings-row">
@@ -865,19 +867,34 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
             )}
             <IdleControlsSetting />
+            {isMobile && <>
+              <div className="ios-settings-subhead">
+                <ISettings size={14} aria-hidden="true" />
+                <span>{tr("settings.group.controls")}</span>
+              </div>
+              <PlaybackControlSettings />
+            </>}
           </>)}
-
-          {isMobile && section("controls", controlsSummary, () => <PlaybackControlSettings />)}
 
           {section("content", contentSummary, () => <ContentPreferencesSettings />)}
 
           {section("sources", sourceSummary, () => (wideDesktop ? (
             (sourcesGroupVisited || sourcesVisible) ? (
               <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
-                <SourceManager embedded open={sourcesVisible} onClose={() => {}} />
+                <SourceManager
+                  embedded
+                  open={sourcesVisible}
+                  onClose={() => {}}
+                  onOpenLines={capabilities.lines ? () => setLineOpen(true) : undefined}
+                  lineBase={lineBase}
+                  lineLoaded={lineLoaded}
+                  lineError={lineError}
+                  autoLineOn={autoLineOn}
+                  onToggleAutoLine={handleToggleAutoLine}
+                />
               </Suspense>
             ) : null
-          ) : (
+          ) : <>
             <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -886,7 +903,27 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          )))}
+            {capabilities.lines && (
+              <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
+                <span className="ios-setting-icon"><IBoltF size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("settings.playbackLine")}</div>
+                  <div className="text-[12px] text-mut truncate">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("common.notSet") : tr("network.loading"))}</div>
+                </div>
+                <IChevR size={15} className="text-mut" />
+              </Button>
+            )}
+            {capabilities.lines && (
+              <div className="ios-settings-row">
+                <span className="ios-setting-icon"><IRefresh size={15} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("settings.autoLineSelection")}</div>
+                  <div className="text-[12px] text-mut">{tr("settings.probeAlternativeLinesWhenDefaultIs")}</div>
+                </div>
+                <Toggle desktop label={tr("settings.autoLineSelection")} on={autoLineOn} onChange={handleToggleAutoLine} />
+              </div>
+            )}
+          </>))}
 
           {section("lan", lanSummary, () => (wideDesktop ? (
             (lanGroupVisited || lanVisible) ? (
@@ -911,30 +948,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           )))}
 
           {section("network", networkSummary, () => <>
-            {capabilities.lines && (
-              <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
-                <span className="ios-setting-icon"><IBoltF size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.playbackLine")}</div>
-                  <div className="text-[12px] text-mut truncate">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("common.notSet") : tr("network.loading"))}</div>
-                </div>
-                <IChevR size={15} className="text-mut" />
-              </Button>
-            )}
-            {capabilities.lines && (
-              <div className="ios-settings-row">
-                <span className="ios-setting-icon"><IRefresh size={15} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.autoLineSelection")}</div>
-                  <div className="text-[12px] text-mut">{tr("settings.probeAlternativeLinesWhenDefaultIs")}</div>
-                </div>
-                <Toggle desktop label={tr("settings.autoLineSelection")} on={autoLineOn} onChange={(on) => {
-                  void setAutoLine(on).catch(() => toast(tr("settings.failedToPauseAutoLineSelection"), "info"));
-                  setAutoLineOn(on);
-                  toast(on ? tr("settings.autoLineSelectionEnabled") : tr("settings.autoLineSelectionDisabledChooseA"), "info");
-                }} />
-              </div>
-            )}
             {(networkGroupVisited || networkVisible) && (
               <Suspense fallback={null}>
                 <ProxySettings />
@@ -963,7 +976,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             </div>
           </>)}
 
-          {section("storage", dataSummary, () => <>
+          {section("storage", storageSummary, () => <>
             <div className="ios-settings-row bg-s2/60 cursor-default" data-readonly="true">
               <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-(--r-sm) bg-s3 text-mut" aria-hidden="true">
                 <IHeart size={16} />
@@ -1022,9 +1035,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          </>)}
-
-          {section("diagnostics", diagSummary, () => <>
+            <div className="ios-settings-subhead">
+              <IFileText size={14} aria-hidden="true" />
+              <span>{tr("settings.group.diagnostics")}</span>
+            </div>
             {/* 打不开时先点这里：把 DNS / 代理 / HTTP 结果复制给维护者 */}
             <Button disabled={diagnosing} onClick={async () => {
               setDiagnosing(true);
@@ -1190,7 +1204,16 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       )}
       {!wideDesktop && sourceMounted && (
         <Suspense fallback={null}>
-          <SourceManager open={sourceOpen} onClose={() => setSourceOpen(false)} />
+          <SourceManager
+            open={sourceOpen}
+            onClose={() => setSourceOpen(false)}
+            onOpenLines={capabilities.lines ? () => setLineOpen(true) : undefined}
+            lineBase={lineBase}
+            lineLoaded={lineLoaded}
+            lineError={lineError}
+            autoLineOn={autoLineOn}
+            onToggleAutoLine={handleToggleAutoLine}
+          />
         </Suspense>
       )}
       {!wideDesktop && lanOpen && (

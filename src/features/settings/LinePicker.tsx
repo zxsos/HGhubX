@@ -5,8 +5,8 @@ import { api, hostOf, isMobile, type LineApply, type LineItem, type LineProbe, t
 import { classifyApiError } from "../../shared/api/errorFormat";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-import { useToast } from "../../shared/model/store";
-import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
+import { useSourceState, useToast } from "../../shared/model/store";
+import { DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
 import { ICheck, IRefresh, ISettings } from "../../shared/ui/icons";
 import { tr, trDynamic } from "../../shared/i18n";
 import "../../styles/line-picker.css";
@@ -53,7 +53,9 @@ function GroupHead({ title, hint, actions }: { title: string; hint: string; acti
 /* 线路选择：桌面居中弹窗，移动端底部抽屉 */
 export default function LinePicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   const toast = useToast();
+  const { activeSource } = useSourceState();
   const [state, setState] = useState<LineState | null>(null);
+  const [autoLineOn, setAutoLineOn] = useState(autoLineEnabled);
   const [mirrors, setMirrors] = useState<LineItem[] | null>(null);
   const [mirrorErr, setMirrorErr] = useState("");
   const [loadingMirrors, setLoadingMirrors] = useState(false);
@@ -102,6 +104,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   useEffect(() => {
     if (!open) return;
     readState(true);
+    setAutoLineOn(autoLineEnabled());
     setCustomError("");
     if (mirrors === null) void readMirrors();
     return () => { stateRequest.current++; };
@@ -110,12 +113,16 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
 
   useEffect(() => {
     if (!open) return;
-    const sync = () => readState();
+    const sync = () => { readState(); setAutoLineOn(autoLineEnabled()); };
+    const syncAuto = () => setAutoLineOn(autoLineEnabled());
+    const syncSource = () => { setMirrors(null); setProbes({}); readState(true); setAutoLineOn(autoLineEnabled()); void readMirrors(); };
     window.addEventListener("hg:line-changed", sync);
-    window.addEventListener("hg:source-changed", sync);
+    window.addEventListener("hg:auto-line-changed", syncAuto);
+    window.addEventListener("hg:source-changed", syncSource);
     return () => {
       window.removeEventListener("hg:line-changed", sync);
-      window.removeEventListener("hg:source-changed", sync);
+      window.removeEventListener("hg:auto-line-changed", syncAuto);
+      window.removeEventListener("hg:source-changed", syncSource);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -189,12 +196,15 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   const busyAll = !!probing || !!switching || !ready;
   const close = () => { if (!applying.current) onClose(); };
 
+  const currentLineLabel = tr("network.current", state ? (hostOf(state.base) || tr("common.notSet")) : tr("network.loading"));
+  const headerSubtitle = activeSource?.name ? `${activeSource.name} · ${currentLineLabel}` : currentLineLabel;
+
   const body = (
     <div data-sheet-body="" className="flex flex-col min-h-0 max-h-full" style={isMobile ? undefined : { maxHeight: "min(72dvh, 620px)" }}>
       <DialogHeader
         leading={<span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>}
         title={tr("network.selectPlaybackLine")}
-        subtitle={tr("network.current", state ? (hostOf(state.base) || tr("common.notSet")) : tr("network.loading"))}
+        subtitle={headerSubtitle}
         onClose={close}
         closeDisabled={!!switching}
       />
@@ -203,6 +213,23 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
         {stateError && <div role="alert" className="text-[13px] text-danger px-1">
           {stateError}<Button className="min-h-12 px-3 text-primary" onClick={() => readState(true)}>{tr("network.reload")}</Button>
         </div>}
+        <Surface className="rounded-(--r-md) bg-s2 px-3.5 py-3 mb-3 flex items-center gap-3">
+          <div className="flex-1 min-w-0">
+            <div className="text-[14px] text-on">{tr("settings.autoLineSelection")}</div>
+            <div className="text-[12px] text-mut mt-0.5">{tr("settings.probeAlternativeLinesWhenDefaultIs")}</div>
+          </div>
+          <Toggle
+            desktop
+            label={tr("settings.autoLineSelection")}
+            on={autoLineOn}
+            disabled={!!switching}
+            onChange={(on) => {
+              void setAutoLine(on).catch(() => toast(tr("settings.failedToPauseAutoLineSelection"), "info"));
+              setAutoLineOn(on);
+              toast(on ? tr("settings.autoLineSelectionEnabled") : tr("settings.autoLineSelectionDisabledChooseA"), "info");
+            }}
+          />
+        </Surface>
         <GroupHead title={tr("network.customMirror")} hint={tr("network.savedUsingManualLineSelection")} />
         <Surface className="rounded-(--r-md) bg-s2 px-3.5 py-3">
           <form noValidate onSubmit={event => { event.preventDefault(); saveCustom(); }}>

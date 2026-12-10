@@ -266,7 +266,7 @@ try {
   assert.equal(stored.results?.["legacy-source"]?.reasonCode, undefined);
 
   // Switch locale to English, switch back to Sources pane -> re-translates immediately
-  const langBtn = page.locator("#settings-title-language");
+  const langBtn = page.locator("#settings-title-general");
   if ((await langBtn.getAttribute("aria-current")) !== "location" && (await langBtn.getAttribute("aria-expanded")) !== "true") {
     await langBtn.click();
   }

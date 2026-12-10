@@ -310,9 +310,13 @@ fn custom_line_round_trip_and_failed_save_preserve_previous_selection() {
     assert!(save_line(&mut current, LineConfig::default(), Some(&failed_path)).is_err());
     assert_eq!(current, next);
     assert_eq!(persisted_line(&std::fs::read_to_string(&path).unwrap()), Some(next));
-    let fallback = LineConfig { base: "https://fallback.fixture.invalid".into(), custom: false, source_id: None };
+    let fallback = LineConfig { base: "https://fallback.fixture.invalid".into(), custom: false, source_id: Some("src-a".into()) };
     save_line(&mut current, fallback.clone(), Some(&path)).unwrap();
-    assert_eq!(persisted_line(&std::fs::read_to_string(&path).unwrap()), Some(fallback));
+    let other = LineConfig { base: "https://other.fixture.invalid".into(), custom: true, source_id: Some("src-b".into()) };
+    save_line(&mut current, other.clone(), Some(&path)).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(persisted_line_for_source(&saved, Some("src-a")), Some(fallback));
+    assert_eq!(persisted_line_for_source(&saved, Some("src-b")), Some(other));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

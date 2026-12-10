@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  api, isMobile,
+  api, hostOf, isMobile,
   type InstalledSourceSummary, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
 import { formatApiErrorReason, formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
@@ -9,8 +9,8 @@ import { useToast } from "../../shared/model/store";
 import { Button, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
-import { ConfirmDialog, DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
-import { IBack, ICheck, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
+import { ConfirmDialog, DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
+import { IBack, IBoltF, ICheck, IChevR, IClose, IHistory, ILink, IMore, IPin, IPinF, IRefresh, IScan } from "../../shared/ui/icons";
 import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../shared/i18n";
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { registerOverlayBack } from "../../shared/lib/back";
@@ -151,10 +151,26 @@ type OrganizationView =
   | { kind: "share"; name: string; url: string };
 const SOURCE_ACTION = isMobile ? "min-h-11 text-[13px] font-medium" : "min-h-[38px] text-[13px] font-medium";
 
-export default function SourceManager({ open, onClose, embedded = false }: {
+export default function SourceManager({
+  open,
+  onClose,
+  embedded = false,
+  onOpenLines,
+  lineBase = "",
+  lineLoaded = false,
+  lineError = "",
+  autoLineOn = false,
+  onToggleAutoLine,
+}: {
   open: boolean;
   onClose: () => void;
   embedded?: boolean;
+  onOpenLines?: () => void;
+  lineBase?: string;
+  lineLoaded?: boolean;
+  lineError?: string;
+  autoLineOn?: boolean;
+  onToggleAutoLine?: (on: boolean) => void;
 }) {
   const locale = useLocale();
   const checkedAtFormatter = useMemo(
@@ -1293,6 +1309,41 @@ export default function SourceManager({ open, onClose, embedded = false }: {
           )}
           <LiveSourceTransferProgress kind="export" active={actionId === "share:batch"} />
 
+          {(() => {
+            const lineHostText = lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("common.notSet") : tr("network.loading"));
+            const activeCardHasLines = Boolean(
+              onOpenLines
+              && !managing
+              && renderedSources.some((s) => s.active && s.capabilities?.lines),
+            );
+            if (!onOpenLines || activeCardHasLines) return null;
+            return (
+              <Surface className="src-active-lines-card">
+                <Button
+                  type="button"
+                  onClick={onOpenLines}
+                  className="src-card-line-btn pressable"
+                >
+                  <span className="src-card-line-icon" aria-hidden="true"><IBoltF size={14} /></span>
+                  <span className="src-card-line-main">
+                    <span className="src-card-line-label">{tr("settings.playbackLine")}</span>
+                    <span className="src-card-line-host">{lineHostText}</span>
+                  </span>
+                  <IChevR size={14} className="text-mut shrink-0" />
+                </Button>
+                {onToggleAutoLine && (
+                  <div className="src-card-auto-line">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-medium text-on">{tr("settings.autoLineSelection")}</div>
+                      <div className="text-[11.5px] text-mut">{tr("settings.probeAlternativeLinesWhenDefaultIs")}</div>
+                    </div>
+                    <Toggle desktop label={tr("settings.autoLineSelection")} on={autoLineOn} onChange={onToggleAutoLine} />
+                  </div>
+                )}
+              </Surface>
+            );
+          })()}
+
           {!state?.sources.length ? (
             <Surface className="rounded-(--r-md) bg-s2 p-4 text-center space-y-2.5">
               <div className="text-[12px] text-mut">{tr("common.noSourcesYet")}</div>
@@ -1429,6 +1480,32 @@ export default function SourceManager({ open, onClose, embedded = false }: {
                         : undefined;
                       return reasonText ? <div className="src-card-result-reason">{reasonText}</div> : null;
                     })()}
+                  </div>
+                )}
+
+                {src.active && src.capabilities?.lines && onOpenLines && (
+                  <div className="src-card-lines">
+                    <Button
+                      type="button"
+                      onClick={onOpenLines}
+                      className="src-card-line-btn pressable"
+                    >
+                      <span className="src-card-line-icon" aria-hidden="true"><IBoltF size={14} /></span>
+                      <span className="src-card-line-main">
+                        <span className="src-card-line-label">{tr("settings.playbackLine")}</span>
+                        <span className="src-card-line-host">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("common.notSet") : tr("network.loading"))}</span>
+                      </span>
+                      <IChevR size={14} className="text-mut shrink-0" />
+                    </Button>
+                    {onToggleAutoLine && (
+                      <div className="src-card-auto-line">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-on">{tr("settings.autoLineSelection")}</div>
+                          <div className="text-[11.5px] text-mut">{tr("settings.probeAlternativeLinesWhenDefaultIs")}</div>
+                        </div>
+                        <Toggle desktop label={tr("settings.autoLineSelection")} on={autoLineOn} onChange={onToggleAutoLine} />
+                      </div>
+                    )}
                   </div>
                 )}
               </Surface>

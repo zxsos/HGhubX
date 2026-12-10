@@ -25,7 +25,7 @@ try {
     }
   }
   browser = await chromium.launch({ headless: true, executablePath });
-  async function open({ mobile = false, theme = "dark", width = 375, height = 812 } = {}) {
+  async function open({ mobile = false, theme = "dark", width = 375, height = 812, group = "network" } = {}) {
     const context = await browser.newContext({ viewport: mobile ? { width, height } : { width: 1280, height: 900 }, reducedMotion: "reduce",
       ...(mobile ? { userAgent: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36" } : {}) });
     const page = await context.newPage();
@@ -138,20 +138,20 @@ try {
     }, { theme });
     await page.goto(`${origin}tests/line-selection.html`);
     await page.waitForFunction(() => window.lineSelectionSnapshot?.ready);
-    const networkGroup = expectMissing
+    const targetGroup = expectMissing
       ? page.getByRole("button", { name: connectionGroupLabel, exact: true })
-      : page.locator("#settings-title-network");
+      : page.locator(`#settings-title-${group}`);
     // Historical baselines can predate the collapsible settings groups.
-    if (!expectMissing || await networkGroup.count()) {
-      await networkGroup.waitFor();
+    if (!expectMissing || await targetGroup.count()) {
+      await targetGroup.waitFor();
       if (mobile || expectMissing) {
-        assert.equal(await networkGroup.getAttribute("aria-expanded"), "false");
-        await networkGroup.click();
-        assert.equal(await networkGroup.getAttribute("aria-expanded"), "true");
+        assert.equal(await targetGroup.getAttribute("aria-expanded"), "false");
+        await targetGroup.click();
+        assert.equal(await targetGroup.getAttribute("aria-expanded"), "true");
       } else {
-        assert.notEqual(await networkGroup.getAttribute("aria-current"), "location");
-        await networkGroup.click();
-        assert.equal(await networkGroup.getAttribute("aria-current"), "location");
+        assert.notEqual(await targetGroup.getAttribute("aria-current"), "location");
+        await targetGroup.click();
+        assert.equal(await targetGroup.getAttribute("aria-current"), "location");
       }
     }
     return { page, context };
@@ -172,7 +172,7 @@ try {
     await context.close();
   } else {
   {
-    const { page, context } = await open();
+    const { page, context } = await open({ group: "sources" });
     await openLinePicker(page);
     const dialog = page.getByRole("dialog", { name: "选择播放线路" });
     const input = dialog.getByRole("textbox", { name: "镜像地址" });
@@ -195,7 +195,7 @@ try {
     await context.close();
   }
   {
-    const { page, context } = await open();
+    const { page, context } = await open({ group: "sources" });
     await page.evaluate(() => {
       window.networkSettingsFixture.base = "https://custom.fixture.invalid";
       window.networkSettingsFixture.custom = true;
@@ -217,7 +217,7 @@ try {
     await context.close();
   }
   {
-    const { page, context } = await open();
+    const { page, context } = await open({ group: "sources" });
     await page.evaluate(() => { window.networkSettingsFixture.failState = true; });
     await row(page, "代理访问").click();
     const dialog = page.getByRole("dialog", { name: "代理访问" });

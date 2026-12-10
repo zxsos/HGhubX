@@ -17,20 +17,20 @@ pub fn base() -> String {
 }
 
 /// 切换/启动激活视频源时同步当前线路基址：
-/// - 切源（`boot=false`）只恢复属于新激活源的可信固定线路或本进程已验证镜像；
-/// - 冷启动（`boot=true`）保留同源固定线路、带匹配 `source_id` 的历史线路以及不冲突的旧版镜像/自定义线路，
-///   过滤掉属于其他视频源的残留线路，否则回退为当前激活源默认 origin。
+/// - 优先从 `line.json` 的 `sources[active_source_id]` 恢复当前源保存的线路，兼容旧版单槽字段；
+/// - 切源与冷启动均校验线路归属与当前源切线能力，不匹配时回退为当前激活源默认 origin 且不覆写其他源记录。
 pub fn sync_base_for_source(origin: &str, boot: bool) {
+    let active_sid = crate::source::active_source_id_opt();
     let restored = BASE_FILE
         .read()
         .ok()
         .and_then(|f| f.as_ref().and_then(|p| std::fs::read_to_string(p).ok()))
-        .and_then(|text| persisted_line(&text))
+        .and_then(|text| persisted_line_for_source(&text, active_sid.as_deref()))
         .filter(|cfg| crate::source::accepts_persisted_line(&cfg.base, cfg.custom, cfg.source_id.as_deref(), boot));
     let next = restored.unwrap_or_else(|| LineConfig {
         base: normalize_base(origin).unwrap_or_default(),
         custom: false,
-        source_id: crate::source::active_source_id_opt(),
+        source_id: active_sid,
     });
     if let Ok(mut current) = BASE.write() {
         if *current != next {
@@ -72,16 +72,30 @@ pub(super) fn persisted_base(text: &str) -> Option<String> {
     normalize_base(value.get("base")?.as_str()?)
 }
 
-pub(super) fn persisted_line(text: &str) -> Option<LineConfig> {
-    let base = persisted_base(text)?;
-    let value: Value = serde_json::from_str(text).ok()?;
-    // Accept the fork's v2 format as well as legacy {base}. Only explicit v2
-    // custom selections carry custom-origin consent across restarts.
-    let custom = value.get("v").and_then(Value::as_u64) == Some(2)
-        && value.get("custom").and_then(Value::as_bool).unwrap_or(false)
-        && base != DEFAULT_BASE;
-    let source_id = value.get("source_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+fn persisted_entry(value: &Value, v: u64, source_id: Option<String>) -> Option<LineConfig> {
+    let base = normalize_base(value.get("base")?.as_str()?)?;
+    // Only explicit v2+ custom selections carry custom-origin consent across restarts.
+    let custom = v >= 2 && value.get("custom").and_then(Value::as_bool).unwrap_or(false) && base != DEFAULT_BASE;
     Some(LineConfig { base, custom, source_id })
+}
+
+pub(super) fn persisted_line(text: &str) -> Option<LineConfig> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let v = value.get("v").and_then(Value::as_u64).unwrap_or(0);
+    let sid = value.get("source_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    persisted_entry(&value, v, sid)
+}
+
+pub(super) fn persisted_line_for_source(text: &str, source_id: Option<&str>) -> Option<LineConfig> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let v = value.get("v").and_then(Value::as_u64).unwrap_or(0);
+    if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+        if let Some(entry) = value.get("sources").and_then(Value::as_object).and_then(|m| m.get(sid)) {
+            return persisted_entry(entry, v, Some(sid.to_owned()));
+        }
+    }
+    let sid = value.get("source_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    persisted_entry(&value, v, sid)
 }
 
 /// 读取已落盘 `line.json` 中的 `(base, source_id)` 绑定，供旧版单槽 `session.json` 升级迁移判定归属。
@@ -122,9 +136,28 @@ pub fn set_custom_base(url: &str) -> Result<String, String> {
 
 pub(super) fn save_line(current: &mut LineConfig, next: LineConfig, path: Option<&std::path::Path>) -> Result<(), String> {
     if let Some(path) = path {
+        let mut sources = serde_json::Map::new();
+        if let Some(existing) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            let ev = existing.get("v").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(map) = existing.get("sources").and_then(Value::as_object) {
+                for (k, val) in map {
+                    if sources.len() < 64 && !k.is_empty() && persisted_entry(val, ev, None).is_some() {
+                        sources.insert(k.clone(), val.clone());
+                    }
+                }
+            } else if let Some(prev) = persisted_entry(&existing, ev, existing.get("source_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)) {
+                if let Some(prev_sid) = prev.source_id {
+                    sources.insert(prev_sid, json!({ "base": prev.base, "custom": prev.custom }));
+                }
+            }
+        }
+        if let Some(sid) = next.source_id.as_deref().filter(|s| !s.is_empty()) {
+            sources.insert(sid.to_owned(), json!({ "base": next.base, "custom": next.custom }));
+        }
         let temp = path.with_extension("json.tmp");
-        let mut doc = json!({ "v": 2, "base": next.base, "custom": next.custom });
+        let mut doc = json!({ "v": 3, "base": next.base, "custom": next.custom });
         if let Some(sid) = next.source_id.as_deref().filter(|s| !s.is_empty()) { doc["source_id"] = json!(sid); }
+        if !sources.is_empty() { doc["sources"] = Value::Object(sources); }
         std::fs::write(&temp, doc.to_string())
             .and_then(|_| std::fs::rename(&temp, path))
             .map_err(|_| "error.lineSaveFailed")?;

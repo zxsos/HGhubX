@@ -1295,7 +1295,7 @@ async function seekChecks(page, legacy) {
   await clickProgress(page, .1);
   assert.equal((await getLogs(page)).length, 0, "Default-off must not record seeks");
   await page.getByRole("button", { name: "诊断设置", exact: true }).click();
-  const diagnostics = page.locator("#settings-title-diagnostics");
+  const diagnostics = page.locator("#settings-title-storage");
   await diagnostics.waitFor();
   const diagExpanded = await diagnostics.getAttribute("aria-expanded");
   if (diagExpanded !== null) {

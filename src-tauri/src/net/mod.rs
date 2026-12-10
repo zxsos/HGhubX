@@ -88,7 +88,7 @@ use client::{client_key, media_config_fingerprint, update_media_generation};
 #[cfg(test)]
 use edge::with_retry;
 #[cfg(test)]
-use line::{persisted_base, persisted_line, save_line};
+use line::{persisted_base, persisted_line, persisted_line_for_source, save_line};
 
 #[cfg(test)]
 mod tests;
