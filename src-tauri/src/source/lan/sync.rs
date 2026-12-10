@@ -543,9 +543,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
     pkg: &super::super::manifest::SourcePackage,
     apply_global_side_effects: bool,
 ) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push_fixed_if_valid = |raw: &str| {
+    fn push_fixed_if_valid(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
         if super::super::manifest::is_wildcard_origin(raw) {
             return;
         }
@@ -558,7 +556,10 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
                 }
             }
         }
-    };
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
 
     if apply_global_side_effects && store.snapshot().active_source_id.as_deref() == Some(source_id) {
         let current = crate::net::base();
@@ -572,7 +573,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
                         .iter()
                         .any(|entry| super::super::manifest::origin_entry_matches(&parsed, entry))
                 {
-                    push_fixed_if_valid(parsed.as_str());
+                    push_fixed_if_valid(parsed.as_str(), &mut seen, &mut out);
                 }
             }
         }
@@ -586,7 +587,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
                         .iter()
                         .any(|entry| super::super::manifest::origin_entry_matches(&parsed, entry))
                 {
-                    push_fixed_if_valid(parsed.as_str());
+                    push_fixed_if_valid(parsed.as_str(), &mut seen, &mut out);
                 }
             }
         }
@@ -599,7 +600,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
                 out.push(norm);
             }
         } else {
-            push_fixed_if_valid(raw);
+            push_fixed_if_valid(raw, &mut seen, &mut out);
         }
     }
     out
