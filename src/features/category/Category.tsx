@@ -11,6 +11,7 @@ import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/us
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Empty, PosterGridSkeleton, ShelfSkeleton } from "../../shared/ui/ui";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
@@ -861,7 +862,9 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
             <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, orderSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
           </div>
         ) : err ? (
-          <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />
+          <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))}>
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} className="mt-3" />
+          </Empty>
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} action={tr("common.refresh")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />}

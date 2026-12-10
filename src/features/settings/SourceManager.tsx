@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  api, hostOf, isMobile,
-  type InstalledSourceSummary, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
+  api, hasBrowsableSourceOrigin, hostOf, isMobile,
+  type InstalledSourceSummary, type SourceCookieOverviewItem, type SourceStateSnapshot, type SubscriptionPreview, type SubscriptionSiteInput,
 } from "../../shared/api/api";
 import { formatApiErrorReason, formatSourceImportError, formatUserError } from "../../shared/api/errorFormat";
 import { clearCredential } from "../../shared/model/accountData";
@@ -15,7 +15,6 @@ import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../share
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
-import { hasBrowsableSourceOrigin, openSourceBrowser } from "../../shared/lib/sourceBrowser";
 import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 import { clearHomePagesForSource, STORAGE_KEYS } from "../../shared/storage/storage";
@@ -32,6 +31,7 @@ import { useSourceChecks } from "./useSourceChecks";
 import "./source-manager.css";
 
 const LanInterconnect = lazy(() => import("./LanInterconnect"));
+const SiteCookieManagerModal = lazy(() => import("./SiteCookieManagerModal"));
 const SubscriptionPicker = lazy(() => import("./SubscriptionPicker"));
 const TvQrSyncModal = lazy(() => import("./TvQrSyncModal"));
 const DIRECT_PASTE_IMPORT_BYTES = 64 * 1024;
@@ -108,17 +108,6 @@ function ITrash({ size = 15 }: { size?: number }) {
       <path d="M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7" />
       <path d="M6.5 7 7.4 19a1.8 1.8 0 0 0 1.8 1.6h5.6a1.8 1.8 0 0 0 1.8-1.6L17.5 7" />
       <path d="M10 11.5v5M14 11.5v5" />
-    </svg>
-  );
-}
-
-function IGlobe({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M3.5 12h17" />
-      <path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z" />
     </svg>
   );
 }
@@ -204,6 +193,8 @@ export default function SourceManager({
   }, [scanOpen, scanRendered]);
   const [lanOpen, setLanOpen] = useState(false);
   const [lanTarget, setLanTarget] = useState<string | null>(null);
+  const [cookieManagerOpen, setCookieManagerOpen] = useState(false);
+  const [cookieBySource, setCookieBySource] = useState<ReadonlyMap<string, SourceCookieOverviewItem>>(() => new Map());
   const [subscription, setSubscription] = useState<SubscriptionPreview | null>(null);
   const [sourceQuery, setSourceQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -258,12 +249,25 @@ export default function SourceManager({
     }
   };
 
+  const loadCookieOverview = useCallback(async () => {
+    try {
+      const list = await api.sourceCookieListAll();
+      if (!openRef.current) return;
+      setCookieBySource(new Map(list.map((item) => [item.sourceId, item])));
+    } catch {
+      /* keep previous cookie overview badges */
+    }
+  }, []);
+
   useEffect(() => {
-    if (open) void load();
-    else {
+    if (open) {
+      void load();
+      void loadCookieOverview();
+    } else {
       setScanOpen(false);
       setLanOpen(false);
       setLanTarget(null);
+      setCookieManagerOpen(false);
       setSubscription(null);
       setSourceQuery("");
       setSourceFilter("all");
@@ -277,7 +281,16 @@ export default function SourceManager({
       setOpenMenu(null);
       setMenuPos(null);
     }
-  }, [open]);
+  }, [open, loadCookieOverview]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onCookiesUpdated = () => {
+      void loadCookieOverview();
+    };
+    window.addEventListener("hg:source-cookies-updated", onCookiesUpdated);
+    return () => window.removeEventListener("hg:source-cookies-updated", onCookiesUpdated);
+  }, [open, loadCookieOverview]);
 
   useEffect(() => {
     if (!open) return;
@@ -920,23 +933,6 @@ export default function SourceManager({
           {actionId === `share:${activeMenuSource.id}` ? tr("source.sharingLink") : tr("source.shareLink")}
         </span>
       </Button>
-      {hasBrowsableSourceOrigin(activeMenuSource.origins) && (
-        <Button
-          role="menuitem"
-          disabled={sourceActionsBusy}
-          className="src-menu-item"
-          onClick={() => {
-            const id = activeMenuSource.id;
-            closeMenu(true);
-            void openSourceBrowser(id).catch((err) => {
-              toast(formatUserError(err), "info");
-            });
-          }}
-        >
-          <span className="src-menu-icon" aria-hidden="true"><IGlobe size={15} /></span>
-          <span className="src-menu-label">{tr("source.openBrowser")}</span>
-        </Button>
-      )}
       {!isDemoOfflineSource(activeMenuSource) && (hasBrowsableSourceOrigin(activeMenuSource.origins) || activeMenuSource.active) && (
         <Button
           role="menuitem"
@@ -1049,7 +1045,7 @@ export default function SourceManager({
           {organizationView.kind === "groups"
             ? <SourceGroupsPanel organization={organization} commit={commitOrganization} />
             : organizationView.kind === "siteAccess"
-              ? <SourceSiteAccessPanel key={organizationView.id} sourceId={organizationView.id} />
+              ? <SourceSiteAccessPanel key={organizationView.id} sourceId={organizationView.id} onStatusChange={() => { void loadCookieOverview(); }} />
             : organizationView.kind === "share"
               ? <div className="space-y-3">
                   <p className="text-[13px] text-mut">{tr("source.shareLinkExpiresHint")}</p>
@@ -1144,6 +1140,20 @@ export default function SourceManager({
               {tr("i18n.installed")}{installed.length > 0 ? ` (${installed.length})` : ""}
             </div>
             <div className="flex gap-2 flex-wrap">
+              {installed.length > 0 && !managing && (
+                <Button
+                  variant="secondary"
+                  disabled={sourceActionsBusy}
+                  className={`${SOURCE_ACTION} inline-flex items-center gap-1.5`}
+                  onClick={() => setCookieManagerOpen(true)}
+                >
+                  <IShield size={14} />
+                  <span>{tr("source.cookieManagerButton")}</span>
+                  {cookieBySource.size > 0 && (
+                    <span className="tabular-nums opacity-75">({cookieBySource.size})</span>
+                  )}
+                </Button>
+              )}
               {!managing && !showFilterSelect && (
                 <Button variant="secondary" className={SOURCE_ACTION} onClick={event => showOrganizationView({ kind: "groups" }, event.currentTarget)}>
                   {tr("source.manageGroups")}
@@ -1404,6 +1414,21 @@ export default function SourceManager({
                       {isDemoOfflineSource(src) && (
                         <span className="src-badge src-badge-demo">{tr("common.demo")}</span>
                       )}
+                      {(() => {
+                        const cookieInfo = cookieBySource.get(src.id);
+                        const count = cookieInfo?.status.cookieCount ?? 0;
+                        if (count <= 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(event) => showOrganizationView({ kind: "siteAccess", id: src.id, name: displayName }, event.currentTarget)}
+                            aria-label={`${tr("source.siteAccess")} · ${tr("source.cookieCountCompact", count)}`}
+                            className="src-badge bg-primary/12 text-primary hover:bg-primary/20 cursor-pointer border-0 pressable"
+                          >
+                            <IShield size={10} /> {tr("source.cookieCountCompact", count)}
+                          </button>
+                        );
+                      })()}
                       {groupName && <span className="src-badge src-badge-group">{groupName}</span>}
                     </div>
                     {entry.alias && entry.alias !== src.name && (
@@ -1597,9 +1622,23 @@ export default function SourceManager({
     </Suspense>
   ) : null;
 
+  const cookieManagerDialog = open && cookieManagerOpen ? (
+    <Suspense fallback={null}>
+      <SiteCookieManagerModal
+        open={open && cookieManagerOpen}
+        onClose={() => { setCookieManagerOpen(false); void loadCookieOverview(); }}
+        onManageSource={(id, name) => {
+          setCookieManagerOpen(false);
+          showOrganizationView({ kind: "siteAccess", id, name }, null);
+        }}
+        onChanged={() => { void loadCookieOverview(); }}
+      />
+    </Suspense>
+  ) : null;
+
   const mobileActionSheet = isMobile ? (
     <Sheet
-      open={open && !scanOpen && !lanOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
+      open={open && !scanOpen && !lanOpen && !cookieManagerOpen && !!(openMenu && activeMenuSource && activeMenuEntry)}
       onClose={() => closeMenu(true)}
       label={activeMenuSource ? `${sourceDisplayName(activeMenuSource, organization)} · ${tr("source.moreActions")}` : tr("source.moreActions")}
     >
@@ -1660,6 +1699,7 @@ export default function SourceManager({
         {mobileActionSheet}
         {removeConfirmDialog}
         {lanDialog}
+        {cookieManagerDialog}
         {mobileScanModal}
       </>
     );
@@ -1668,11 +1708,12 @@ export default function SourceManager({
   return (
     <>
       {isMobile
-        ? <Sheet open={open && !scanOpen && !lanOpen} onClose={closePanel} label={panelTitle} avoidNativeKeyboard>{body}</Sheet>
-        : <Modal open={open && !scanOpen && !lanOpen} onClose={closePanel} label={panelTitle} width={720}>{body}</Modal>}
+        ? <Sheet open={open && !scanOpen && !lanOpen && !cookieManagerOpen} onClose={closePanel} label={panelTitle} avoidNativeKeyboard>{body}</Sheet>
+        : <Modal open={open && !scanOpen && !lanOpen && !cookieManagerOpen} onClose={closePanel} label={panelTitle} width={720}>{body}</Modal>}
       {mobileActionSheet}
       {removeConfirmDialog}
       {lanDialog}
+      {cookieManagerDialog}
       {mobileScanModal}
     </>
   );

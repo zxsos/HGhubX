@@ -10,6 +10,12 @@ type AndroidSystemBarBridge = {
   setSystemBarTheme?: (dark: boolean) => void;
 };
 
+type NativeCaptureLabels = {
+  saveLabel?: string;
+  reloadLabel?: string;
+  cancelLabel?: string;
+};
+
 let nativeSystemTheme: ResolvedTheme | null = null;
 let nativeInitialized = false;
 let ownerCount = 0;
@@ -17,6 +23,8 @@ let baseBarTheme: ResolvedTheme | null = null;
 let lastSyncedBarTheme: ResolvedTheme | null = null;
 let lastSyncedAppTheme: ResolvedTheme | null = null;
 let lastSyncedVerifyTitle: string | null = null;
+let lastSyncedCaptureLabelsKey: string | null = null;
+let lastSyncedCaptureLabels: NativeCaptureLabels | null = null;
 let lastSyncedAndroidBridge: AndroidSystemBarBridge | undefined;
 const darkSystemBarTokens = new Set<symbol>();
 const listeners = new Set<() => void>();
@@ -100,24 +108,45 @@ export function syncNativeAppTheme(theme: ResolvedTheme): void {
     void invoke("sync_app_theme", {
       dark: theme === "dark",
       verifyTitle: lastSyncedVerifyTitle ?? undefined,
+      saveLabel: lastSyncedCaptureLabels?.saveLabel ?? undefined,
+      reloadLabel: lastSyncedCaptureLabels?.reloadLabel ?? undefined,
+      cancelLabel: lastSyncedCaptureLabels?.cancelLabel ?? undefined,
     }).catch(() => {});
   } catch { /* ignore */ }
 }
 
 /**
- * 将当前界面语言的「安全验证」标题同步给原生验证窗与卡片顶栏。
+ * 将当前界面语言的「安全验证」标题与移动端交互按钮文案同步给原生验证窗与卡片顶栏。
  */
-export function syncNativeVerifyTitle(title: string): void {
+export function syncNativeVerifyTitle(title: string, labels?: NativeCaptureLabels): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   if (root.dataset.appEdition === "tv") return;
   const clean = title.trim();
-  if (!clean || lastSyncedVerifyTitle === clean) return;
+  const cleanLabels: NativeCaptureLabels | null = labels
+    ? {
+        saveLabel: labels.saveLabel?.trim() || undefined,
+        reloadLabel: labels.reloadLabel?.trim() || undefined,
+        cancelLabel: labels.cancelLabel?.trim() || undefined,
+      }
+    : lastSyncedCaptureLabels;
+  const labelsKey = cleanLabels
+    ? `${cleanLabels.saveLabel ?? ""}\0${cleanLabels.reloadLabel ?? ""}\0${cleanLabels.cancelLabel ?? ""}`
+    : "";
+  if (!clean || (lastSyncedVerifyTitle === clean && lastSyncedCaptureLabelsKey === labelsKey)) return;
   lastSyncedVerifyTitle = clean;
+  lastSyncedCaptureLabels = cleanLabels;
+  lastSyncedCaptureLabelsKey = labelsKey;
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   const dark = resolveDocumentTheme() === "dark";
   try {
-    void invoke("sync_app_theme", { dark, verifyTitle: clean }).catch(() => {});
+    void invoke("sync_app_theme", {
+      dark,
+      verifyTitle: clean,
+      saveLabel: cleanLabels?.saveLabel ?? undefined,
+      reloadLabel: cleanLabels?.reloadLabel ?? undefined,
+      cancelLabel: cleanLabels?.cancelLabel ?? undefined,
+    }).catch(() => {});
   } catch { /* ignore */ }
 }
 

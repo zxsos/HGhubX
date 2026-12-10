@@ -412,7 +412,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             </div>
           )}
           <Empty icon={<ISearch size={26} />} title={tr("feed.failedToLoadHomeFeed")} sub={error} action={tr("common.retry")} onAction={() => void load(true)}>
-            <ErrorRecoveryActions variant="surface" className="mt-3" />
+            <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(true)} className="mt-3" />
           </Empty>
         </div>
       ) : !loading && done ? (

@@ -10,6 +10,7 @@ import { Masonry, MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Empty, Img, PosterGridSkeleton } from "../../shared/ui/ui";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { IBack, IFireF, ILayers, IPin, IPinF, IRefresh, ISearch, ITag } from "../../shared/ui/icons";
@@ -166,7 +167,9 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
         {loading && !items.length ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : err && !items.length ? (
-          <Empty icon={<TopicIcon size={26} />} title={tr("discover.failedToLoadCollections")} sub={err} action={tr("common.retry")} onAction={load} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("discover.failedToLoadCollections")} sub={err} action={tr("common.retry")} onAction={load}>
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => void load()} className="mt-3" />
+          </Empty>
         ) : items.length ? (
           <div className={`grid gap-3.5 ${wide ? "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]" : "grid-cols-2"}`}>
             {items.map((t, index) => (
@@ -345,7 +348,9 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         {loading && !videos.length ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : error && !videos.length ? (
-          <Empty icon={<TopicIcon size={26} />} title={tr("common.loadFailed")} sub={error} action={tr("common.retry")} onAction={() => void load(1, true)} />
+          <Empty icon={<TopicIcon size={26} />} title={tr("common.loadFailed")} sub={error} action={tr("common.retry")} onAction={() => void load(1, true)}>
+            <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(1, true)} className="mt-3" />
+          </Empty>
         ) : videos.length ? (
           <Masonry videos={videos} scopeKey={slug} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: topic?.title || name })} />
         ) : (
@@ -669,7 +674,9 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
         {loading && !groups.length ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8" /></div>
         ) : err && !groups.length ? (
-          <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadTags")} sub={err} action={tr("common.retry")} onAction={() => void refresh()} />
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadTags")} sub={err} action={tr("common.retry")} onAction={() => void refresh()}>
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => void refresh()} className="mt-3" />
+          </Empty>
         ) : groups.length ? (
           filterActive && filteredGroups.length === 0 ? (
             <Empty
@@ -1076,7 +1083,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
               serverOptions={listSorts} serverValue={orderSort} onServerChange={changeOrderSort} />
           </div>
         )}
-        {videoErr && !visibleVideos.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} />}
+        {videoErr && !visibleVideos.length && (
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))}>
+            <ErrorRecoveryActions variant="surface" error={videoErr} onRetry={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} className="mt-3" />
+          </Empty>
+        )}
         {visibleVideos.length > 0 && <section className="mb-6">
           <div className="mb-3 flex items-center gap-2">
             <TagStatusMenu total={videoTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
@@ -1092,7 +1103,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
 
         {capabilities.posts && <>
           {postLoading && !visiblePosts.length && <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} className="mb-6" />}
-          {postErr && !visiblePosts.length && <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadPosts")} sub={postErr} action={tr("common.retry")} onAction={() => void load("post", 1, true)} />}
+          {postErr && !visiblePosts.length && (
+            <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadPosts")} sub={postErr} action={tr("common.retry")} onAction={() => void load("post", 1, true)}>
+              <ErrorRecoveryActions variant="surface" error={postErr} onRetry={() => void load("post", 1, true)} className="mt-3" />
+            </Empty>
+          )}
           {visiblePosts.length > 0 && <section className="mb-6">
             <div className="mb-3 flex items-baseline gap-2">
               <h2 className="text-[15px] font-bold text-on">{tr("common.posts")}</h2>

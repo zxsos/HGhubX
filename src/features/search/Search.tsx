@@ -9,6 +9,7 @@ import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { MediaCard, Masonry, RankRow, VirtualMediaGrid, type RankRowItem } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty, PosterGridSkeleton } from "../../shared/ui/ui";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { useSearchResults } from "./useSearchResults";
@@ -327,10 +328,15 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
               {loading && <span className="block">{request?.page === 1 ? tr("search.searchingWithValue", submitted) : tr("search.loadingMore")}</span>}
               {result && renderSearchLoadedSummary(result.keyword, count, result.total, result.kind === "post" ? tr("common.posts") : tr("common.video"))}
             </div>
-            {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-              <span>{tr("search.failedSummary", submitted, request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed"), err)}</span>
-              <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
-            </div>}
+            {err && (
+              <div role="alert" className="mb-3 space-y-2 text-[13px] text-danger">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>{tr("search.failedSummary", submitted, request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed"), err)}</span>
+                  <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
+                </div>
+                {count === 0 && <ErrorRecoveryActions variant="surface" compact disabled={loading} error={err} onRetry={results.retry} className="justify-start" />}
+              </div>
+            )}
             <section aria-label={tr("search.searchResults")} aria-busy={loading}>
               {result && count > 0 ? <>
                 {result.kind === "video" ? (
@@ -506,10 +512,15 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
       )}
 
       <div ref={scrollRef} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className="flex-1 scroll-y pt-3.5 pb-8">
-        {err && <div role="alert" className="flex flex-wrap items-center gap-2 mb-3 text-[13px] text-danger">
-          <span>{tr("search.failedToLoadRankings", err, items.length > 0 ? tr("search.previousRankingsRetained") : "")}</span>
-          <Button onClick={() => void load(tab)} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
-        </div>}
+        {err && (
+          <div role="alert" className="mb-3 space-y-2 text-[13px] text-danger">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>{tr("search.failedToLoadRankings", err, items.length > 0 ? tr("search.previousRankingsRetained") : "")}</span>
+              <Button onClick={() => void load(tab)} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
+            </div>
+            {items.length === 0 && <ErrorRecoveryActions variant="surface" compact disabled={loading} error={err} onRetry={() => void load(tab)} className="justify-start" />}
+          </div>
+        )}
         <section aria-label={tr(meta.label)} aria-busy={loading}>
           {items.length > 0 ? <>
             {loading && <p role="status" className="text-[12px] text-mut mb-2">{tr("search.refreshingShowingPreviousRankings")}</p>}

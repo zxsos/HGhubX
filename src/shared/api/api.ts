@@ -172,6 +172,7 @@ function makeApiError(classified: ClassifiedApiError): ApiCallError {
   err.code = classified.code;
   err.reasonCode = classified.reasonCode;
   err.networkish = classified.networkish;
+  if (classified.needsSiteAccess) err.needsSiteAccess = true;
   return err;
 }
 
@@ -487,15 +488,23 @@ export const api = {
     call<SourceTestOutcome>("source_test", { id, query: query ?? null }),
   sourceCookieStatus: (id: string) =>
     call<SourceCookieStatus>("source_cookie_status", { id }),
+  sourceCookieListAll: () =>
+    call<SourceCookieOverviewItem[]>("source_cookie_list_all"),
   sourceImportCookies: (id: string, raw: string) =>
     call<SourceCookieStatus>("source_import_cookies", { id, raw }),
-  sourceClearCookies: (id: string) =>
-    call<SourceCookieStatus>("source_clear_cookies", { id }),
+  sourceClearCookies: (id: string, origin?: string | null) =>
+    call<SourceCookieStatus>("source_clear_cookies", { id, origin: origin ?? null }),
+  sourceClearAllCookies: () =>
+    call<void>("source_clear_all_cookies"),
   sourceVerifySite: (id: string) =>
     call<SourceSiteVerifyResult>("source_verify_site", { id }),
+  browserVerifyFocus: () => invoke<void>("browser_verify_focus"),
+  browserVerifyCancel: () => invoke<void>("browser_verify_cancel"),
+  browserVerifyConfirm: () => invoke<boolean>("browser_verify_confirm"),
+  browserVerifyReload: () => invoke<boolean>("browser_verify_reload"),
+  browserVerifyBounds: (x: number, y: number, width: number, height: number) =>
+    invoke<void>("browser_verify_bounds", { x, y, width, height }),
   sourceTakeDeepLink: () => call<string | null>("source_take_deep_link"),
-  sourceOpenBrowser: (sourceId: string, labels: SourceBrowserLabels) =>
-    call<SourceBrowserLaunch>("source_open_browser", { sourceId, labels }),
   sourceBrowserFetchComplete: (requestId: string, token: string, result: BrowserFetchBridgeResult) =>
     call<void>("source_browser_fetch_complete", { requestId, token, result }),
   sourceLanPushStart: async () => {
@@ -584,14 +593,17 @@ export const api = {
   lanPushSources: (
     sessionId: string,
     sourceIds: string[],
-    opts?: { overwriteConflicts?: boolean | null; activateFirstIfNone?: boolean | null },
+    opts?: { overwriteConflicts?: boolean | null; activateFirstIfNone?: boolean | null; includeCookies?: boolean | null },
   ) =>
     call<LanSourceTransferReport>("lan_push_sources", {
       sessionId,
       sourceIds,
       overwriteConflicts: opts?.overwriteConflicts ?? null,
       activateFirstIfNone: opts?.activateFirstIfNone ?? null,
+      includeCookies: opts?.includeCookies ?? null,
     }),
+  lanPushSourceCookies: (sessionId: string, sourceId: string) =>
+    call<LanCookiePushReport>("lan_push_source_cookies", { sessionId, sourceId }),
   lanPullSources: (
     sessionId: string,
     sourceIds: string[],
@@ -923,18 +935,18 @@ export type SourceStateSnapshot = {
   sources: InstalledSourceSummary[];
 };
 
-export type SourceBrowserLabels = {
-  back: string;
-  reload: string;
-  close: string;
-};
-
-export type SourceBrowserLaunch = {
-  mode: "native" | "android_bridge" | string;
-  url?: string;
-  title?: string;
-  allowedOrigins?: string[];
-};
+export function hasBrowsableSourceOrigin(origins: readonly string[] | null | undefined): boolean {
+  if (!origins || origins.length === 0) return false;
+  for (const raw of origins) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith("https://") && !lower.startsWith("https://*.")) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export type BrowserFetchBridgeResult = {
   ok: boolean;
@@ -943,6 +955,7 @@ export type BrowserFetchBridgeResult = {
   value?: string;
   loadSeq?: number;
   userCancelled?: boolean;
+  userConfirmed?: boolean;
   hiddenOnNav?: boolean;
   cookies: Record<string, string>;
   error?: string;
@@ -964,6 +977,15 @@ export type SourceTestOutcome = {
   error?: string | null;
 };
 
+export type SourceCookieOriginSummary = {
+  origin: string;
+  count: number;
+  cookieNames: string[];
+  hasClearance: boolean;
+  source: "browser" | "manual" | "auto" | "lan" | string;
+  updatedAt: number;
+};
+
 export type SourceCookieStatus = {
   cookieCount: number;
   manualCount: number;
@@ -971,6 +993,29 @@ export type SourceCookieStatus = {
   hasClearance: boolean;
   hasLearnedUa: boolean;
   preferBrowser: boolean;
+  updatedAt?: number | null;
+  origins?: SourceCookieOriginSummary[];
+};
+
+export type SourceCookieOverviewItem = {
+  sourceId: string;
+  sourceName: string;
+  status: SourceCookieStatus;
+};
+
+export type SourceCookiesUpdatedEvent = {
+  sourceId: string | null;
+  sourceName?: string | null;
+  fromLan: boolean;
+  fromName?: string | null;
+  cookieCount: number;
+  originCount?: number;
+};
+
+export type LanCookiePushReport = {
+  sourceId: string;
+  cookieCount: number;
+  originCount: number;
 };
 
 export type SourceSiteVerifyResult = {

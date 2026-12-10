@@ -20,6 +20,11 @@ type AndroidBrowserFetchEvent = {
   script?: string;
   visible?: boolean;
   dark?: boolean;
+  allowAnyHttpsNav?: boolean;
+  manualCapture?: boolean;
+  saveLabel?: string;
+  reloadLabel?: string;
+  cancelLabel?: string;
 };
 
 type AndroidBrowserFetchClearEvent = {
@@ -90,6 +95,7 @@ function makeFailedResult(error: string): BrowserFetchBridgeResult {
     url: "",
     loadSeq: 0,
     userCancelled: false,
+    userConfirmed: false,
     hiddenOnNav: false,
     cookies: {},
     error,
@@ -108,6 +114,7 @@ function parseBridgeResult(resultJson: string): BrowserFetchBridgeResult {
       url: typeof raw.url === "string" ? raw.url : "",
       loadSeq: clampLoadSeq(raw.loadSeq),
       userCancelled: raw.userCancelled === true,
+      userConfirmed: raw.userConfirmed === true,
       hiddenOnNav: raw.hiddenOnNav === true,
       cookies: sanitizeCookies(raw.cookies),
     };
@@ -226,6 +233,11 @@ export function installAndroidBrowserFetchBridge(): () => void {
           ...(payload.script != null ? { script: payload.script } : {}),
           ...(payload.visible != null ? { visible: payload.visible } : {}),
           ...(payload.dark != null ? { dark: payload.dark } : {}),
+          ...(payload.allowAnyHttpsNav != null ? { allowAnyHttpsNav: payload.allowAnyHttpsNav } : {}),
+          ...(payload.manualCapture != null ? { manualCapture: payload.manualCapture } : {}),
+          ...(payload.saveLabel != null ? { saveLabel: payload.saveLabel } : {}),
+          ...(payload.reloadLabel != null ? { reloadLabel: payload.reloadLabel } : {}),
+          ...(payload.cancelLabel != null ? { cancelLabel: payload.cancelLabel } : {}),
         };
         const started = bridge.browserFetch(JSON.stringify(forwarded));
         if (!started) {

@@ -13,6 +13,7 @@ import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } fro
 import { WorkStatusMenu, type WorkStatus } from "./WorkStatusMenu";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Avatar, Empty, PosterGridSkeleton } from "../../shared/ui/ui";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
@@ -127,7 +128,11 @@ function FollowingContent({ onBack, wide }: { onBack: () => void; wide: boolean 
           </Surface>
         )}
         {state.loading && !state.items.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
-          : state.err && !state.items.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadFollowingFeed")} sub={state.err} action={tr("common.retry")} onAction={() => void state.loadMore()} />
+          : state.err && !state.items.length ? (
+            <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadFollowingFeed")} sub={state.err} action={tr("common.retry")} onAction={() => void state.loadMore()}>
+              <ErrorRecoveryActions variant="surface" error={state.err} onRetry={() => void state.loadMore()} className="mt-3" />
+            </Empty>
+          )
           : state.items.length ? <>
             {followSlice.length > 0 && <h2 className="mb-2.5 text-[14px] font-bold text-on">{tr("account.latestUpdates")}</h2>}
             <Masonry videos={state.items} scopeKey={`following:${accountScope}`} wide={wide} onOpen={(video, visible) => push({ kind: "feed", videoIds: visible.map(item => item.id), index: visible.findIndex(item => item.id === video.id), title: tr("account.following") })} />
@@ -364,7 +369,11 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
       </div>
       {worksLoading && !works.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
-        : worksError && !works.length ? <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))} />
+        : worksError && !works.length ? (
+          <Empty icon={<IGrid size={26} />} title={tr("account.failedToLoadWorks")} sub={worksError} action={tr("common.retry")} onAction={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))}>
+            <ErrorRecoveryActions variant="surface" error={worksError} onRetry={() => void (needsAllWorks ? loadAllWorks() : state.loadMore(true))} className="mt-3" />
+          </Empty>
+        )
         : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
         : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")}
           action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}

@@ -107,7 +107,11 @@ function LazyOledBurnInGuard() {
 function NativeVerifyTitleSync() {
   const locale = useLocale();
   useEffect(() => {
-    syncNativeVerifyTitle(tr("source.browserVerifyTitle"));
+    syncNativeVerifyTitle(tr("source.browserVerifyTitle"), {
+      saveLabel: tr("source.browserCaptureSave"),
+      reloadLabel: tr("common.refresh"),
+      cancelLabel: tr("common.cancel"),
+    });
   }, [locale]);
   return null;
 }

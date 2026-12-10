@@ -5,6 +5,7 @@ import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { Empty } from "../../shared/ui/ui";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { VideoSortMenu, type ServerSortOption } from "../../shared/ui/VideoSortMenu";
@@ -265,7 +266,9 @@ export function AuthorsPage({ onBack, wide }: { onBack: () => void; wide: boolea
       ) : loading && !authors ? (
         <div className="flex justify-center py-12"><Loader className="w-8 h-8" /></div>
       ) : error && !authors ? (
-        <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(true)} />
+        <Empty icon={<IUserF size={26} />} title={tr("authors.authorsFailedToLoad")} sub={error} action={tr("common.retry")} onAction={() => void load(true)}>
+          <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(true)} className="mt-3" />
+        </Empty>
       ) : authors?.length ? (
         filterActive && filteredAuthors.length === 0 ? (
           <Empty

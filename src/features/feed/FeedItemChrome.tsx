@@ -448,7 +448,7 @@ const FeedItemChrome = memo(function FeedItemChrome({
             <span className="font-semibold">{tr("feed.videoTemporarilyUnavailable")}</span>
             <span className="text-[12px] text-white/75 max-w-[268px] leading-relaxed text-center break-words">{err}</span>
             <Button className="mt-1 min-h-10 px-6 rounded-full bg-white text-[#191919] text-[13.5px] font-semibold pressable" onClick={onRetryStream}>{tr("common.retry")}</Button>
-            <ErrorRecoveryActions variant="overlay" />
+            <ErrorRecoveryActions variant="overlay" error={err} onRetry={onRetryStream} />
           </div>
         </div>
       )}

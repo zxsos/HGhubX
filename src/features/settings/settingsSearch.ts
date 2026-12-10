@@ -116,6 +116,8 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.localLibrary"),
       N_("settings.cacheLimit"),
       N_("settings.clearCache"),
+      N_("settings.siteCookies"),
+      N_("source.siteAccess"),
       N_("settings.unlimited"),
       N_("settings.group.diagnostics"),
       N_("settings.networkDiagnostics"),
@@ -125,7 +127,7 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.clearLogs"),
       N_("settings.logStorageLocation"),
     ],
-    raw: ["DNS", "HTTP"],
+    raw: ["DNS", "HTTP", "Cookie", "Cookies"],
   },
   about: {
     localized: [

@@ -335,7 +335,7 @@ export default function Player({
                 <span className="break-all flex-1 min-w-0">{errMsg}</span>
                 <Button onClick={retry} disabled={!active} className="shrink-0 min-h-8 px-3 rounded-full bg-white text-[#191919] text-[12px] font-semibold pressable">{tr("common.retry")}</Button>
               </div>
-              <ErrorRecoveryActions variant="overlay" compact disabled={!active} className="mt-2 justify-start" />
+              <ErrorRecoveryActions variant="overlay" compact disabled={!active} error={errMsg} onRetry={retry} className="mt-2 justify-start" />
             </div>
           )}
 

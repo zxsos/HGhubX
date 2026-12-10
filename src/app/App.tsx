@@ -3,9 +3,15 @@ import { Button } from "../shared/ui/ios/controls";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
 import { PageCoveredContext } from "../shared/model/pageVisibility";
-import { closeQuickOverlay, openSourceSwitcher as requestOpenSourceSwitcher, useQuickOverlay } from "../shared/model/quickOverlays";
+import {
+  closeQuickOverlay,
+  notifySiteAccessResolved,
+  openSourceSwitcher as requestOpenSourceSwitcher,
+  useQuickOverlay,
+  useSiteAccessOverlay,
+} from "../shared/model/quickOverlays";
 import { ActiveSourcePill } from "../shared/ui/ActiveSourcePill";
-import { api, APP_VERSION, isMobile, platform, selfTest } from "../shared/api/api";
+import { api, APP_VERSION, isMobile, platform, selfTest, type SourceCookiesUpdatedEvent } from "../shared/api/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { exportSourceOrganizationMap } from "../shared/lan/merge";
@@ -70,6 +76,7 @@ const SourceQuickSwitcher = lazy(() => import("../features/settings/SourceQuickS
 const SourceManager = lazy(() => import("../features/settings/SourceManager"));
 const LinePicker = lazy(() => import("../features/settings/LinePicker"));
 const ProxySettingsOverlay = lazy(() => import("../features/settings/ProxySettings").then(module => ({ default: module.ProxySettingsOverlay })));
+const SiteAccessQuickOverlay = lazy(() => import("../features/settings/SourceSiteAccessPanel").then(module => ({ default: module.SiteAccessQuickOverlay })));
 const PostsPage = lazy(() => import("../features/posts/Posts").then(module => ({ default: module.PostsPage })));
 const PostDetail = lazy(() => import("../features/posts/Posts").then(module => ({ default: module.PostDetail })));
 const TopicsPage = lazy(() => import("../features/discover/Discover").then(module => ({ default: module.TopicsPage })));
@@ -1678,6 +1685,24 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
       }).catch(() => {});
     });
 
+    register<SourceCookiesUpdatedEvent>("hg:source-cookies-updated", (ev) => {
+      window.dispatchEvent(new CustomEvent<SourceCookiesUpdatedEvent>("hg:source-cookies-updated", { detail: ev }));
+      if (ev.fromLan && ev.cookieCount > 0) {
+        if (!isLanInterconnectForegroundActive()) {
+          const ctx = lanCtxRef.current;
+          const matchedSource =
+            ev.sourceId && ctx.sourceState && ctx.sourceState !== "unsupported"
+              ? ctx.sourceState.sources.find((s) => s.id === ev.sourceId)
+              : undefined;
+          const label = ev.sourceName?.trim() || matchedSource?.name || ev.sourceId || "";
+          ctx.toast(tr("lan.cookiesReceivedToast", label, ev.cookieCount), "ok", "lan-cookies");
+        }
+        if (ev.sourceId) {
+          notifySiteAccessResolved(ev.sourceId);
+        }
+      }
+    });
+
     return () => {
       disposed = true;
       for (const unlisten of unlisteners) {
@@ -1833,18 +1858,20 @@ const App = memo(function App() {
   const { setTab } = useNavigationActions();
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
-  const { capabilities, sourceStateStatus, activeSource, refreshSourceState } = useSourceState();
+  const { capabilities, sourceState, sourceStateStatus, activeSource, refreshSourceState } = useSourceState();
   const toast = useToast();
   const availableTabs = useAvailableTabs();
   const defaultTab = availableTabs[0] ?? "profile";
   const tabRef = useRef<Tab>(defaultTab);
   const sourceSwitchAvailable = sourceStateStatus === "ready";
   const quickOverlay = useQuickOverlay();
+  const siteAccessOverlay = useSiteAccessOverlay();
   const [sourceSwitcherVisited, setSourceSwitcherVisited] = useState(false);
   const [sourceManagerOpen, setSourceManagerOpen] = useState(false);
   const sourceManagerMounted = useDelayedUnmount(sourceManagerOpen);
   const [linePickerVisited, setLinePickerVisited] = useState(false);
   const [proxySettingsVisited, setProxySettingsVisited] = useState(false);
+  const [siteAccessVisited, setSiteAccessVisited] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcutsVisited, setShortcutsVisited] = useState(false);
   const [lanOpen, setLanOpen] = useState(false);
@@ -1855,6 +1882,16 @@ const App = memo(function App() {
   const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
   const linePickerOpen = capabilities.lines && quickOverlay === "line";
   const proxySettingsOpen = quickOverlay === "proxy";
+  const siteAccessSourceId = siteAccessOverlay.sourceId ?? activeSource?.id ?? null;
+  const siteAccessOpen = quickOverlay === "siteAccess" && Boolean(siteAccessSourceId);
+  const siteAccessSourceName = useMemo(() => {
+    if (!siteAccessSourceId) return undefined;
+    if (sourceState && sourceState !== "unsupported") {
+      const matched = sourceState.sources.find((s) => s.id === siteAccessSourceId);
+      if (matched) return matched.name;
+    }
+    return activeSource?.id === siteAccessSourceId ? activeSource.name : undefined;
+  }, [siteAccessSourceId, sourceState, activeSource]);
   const openSourceSwitcher = useCallback(() => {
     if (!sourceSwitchAvailable) return;
     requestOpenSourceSwitcher();
@@ -1872,7 +1909,7 @@ const App = memo(function App() {
     setLanInitialTarget(null);
     setLanOpen(true);
   }, []);
-  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || shortcutsOpen || lanOpen;
+  const rootOverlayOpen = sourceSwitcherOpen || sourceManagerOpen || linePickerOpen || proxySettingsOpen || siteAccessOpen || shortcutsOpen || lanOpen;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1892,13 +1929,18 @@ const App = memo(function App() {
     if (sourceSwitcherOpen) setSourceSwitcherVisited(true);
     if (linePickerOpen) setLinePickerVisited(true);
     if (proxySettingsOpen) setProxySettingsVisited(true);
-  }, [sourceSwitcherOpen, linePickerOpen, proxySettingsOpen]);
+    if (siteAccessOpen) setSiteAccessVisited(true);
+  }, [sourceSwitcherOpen, linePickerOpen, proxySettingsOpen, siteAccessOpen]);
 
   useEffect(() => {
-    if ((quickOverlay === "line" && !capabilities.lines) || (quickOverlay === "source" && !sourceSwitchAvailable)) {
+    if (
+      (quickOverlay === "line" && !capabilities.lines)
+      || (quickOverlay === "source" && !sourceSwitchAvailable)
+      || (quickOverlay === "siteAccess" && !siteAccessSourceId)
+    ) {
       closeQuickOverlay();
     }
-  }, [quickOverlay, capabilities.lines, sourceSwitchAvailable]);
+  }, [quickOverlay, capabilities.lines, sourceSwitchAvailable, siteAccessSourceId]);
 
   useEffect(() => {
     if (quickOverlay !== null && sourceManagerOpen) setSourceManagerOpen(false);
@@ -2141,6 +2183,17 @@ const App = memo(function App() {
       {(proxySettingsVisited || proxySettingsOpen) && (
         <Suspense fallback={proxySettingsOpen ? <OverlayLoading label={tr("app.proxySettings")} /> : null}>
           <ProxySettingsOverlay open={proxySettingsOpen} onClose={closeQuickOverlay} />
+        </Suspense>
+      )}
+      {(siteAccessVisited || siteAccessOpen) && siteAccessSourceId && (
+        <Suspense fallback={siteAccessOpen ? <OverlayLoading label={tr("source.siteAccess")} /> : null}>
+          <SiteAccessQuickOverlay
+            open={siteAccessOpen}
+            sourceId={siteAccessSourceId}
+            sourceName={siteAccessSourceName}
+            onClose={closeQuickOverlay}
+            onCookiesSaved={() => notifySiteAccessResolved(siteAccessSourceId)}
+          />
         </Suspense>
       )}
       {!isMobile && (shortcutsVisited || shortcutsOpen) && (

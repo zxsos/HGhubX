@@ -7,6 +7,7 @@ import type { Post, PostCategory } from "../../shared/api/types";
 import { ACTION_TOAST_SLOT, useAccount, useNavigationActions, usePlaybackAudio, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { copyText } from "../../shared/lib/clipboard";
 import { Empty, Img, PosterGridSkeleton, Sheet } from "../../shared/ui/ui";
+import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { Player, preloadHls } from "../playback";
 import { IBack, IClose, IComment, IFireF, IFlame, IHeart, IHeartF, IPlayF, ISearch, IStar, IStarF } from "../../shared/ui/icons";
@@ -134,7 +135,9 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         {categoriesLoading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : categoriesErr ? (
-          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPostCategories")} sub={categoriesErr} action={tr("common.retry")} onAction={() => setCategoriesReload(n => n + 1)} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPostCategories")} sub={categoriesErr} action={tr("common.retry")} onAction={() => setCategoriesReload(n => n + 1)}>
+            <ErrorRecoveryActions variant="surface" error={categoriesErr} onRetry={() => setCategoriesReload(n => n + 1)} className="mt-3" />
+          </Empty>
         ) : !categoriesReady ? (
           <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} action={tr("common.refresh")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : items.length ? (
@@ -152,7 +155,9 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : err ? (
-          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPosts")} sub={err} action={tr("common.retry")} onAction={() => loadMore(true)} />
+          <Empty icon={<IFireF size={26} />} title={tr("posts.failedToLoadPosts")} sub={err} action={tr("common.retry")} onAction={() => loadMore(true)}>
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => loadMore(true)} className="mt-3" />
+          </Empty>
         ) : (
           <Empty icon={<IFireF size={26} />} title={tr("posts.noPostsAvailable")} action={tr("common.refresh")} onAction={() => loadMore(true)} />
         )}
@@ -360,7 +365,9 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
         });
       }}>
         {err ? (
-          <Empty icon={<IFireF size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => setReload(n => n + 1)} />
+          <Empty icon={<IFireF size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => setReload(n => n + 1)}>
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => setReload(n => n + 1)} className="mt-3" />
+          </Empty>
         ) : !currentPost ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
         ) : (
@@ -398,7 +405,15 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
               )}
               {resolving && !src && <div className="absolute inset-0 flex items-center justify-center gap-3 pointer-events-none bg-black/40 text-white"><Loader label={tr("posts.resolvingVideo")} /><span>{tr("posts.resolvingVideoPending")}</span></div>}
             </div>
-            {mediaError && !src && <div role="alert" className={`${gutterClass} flex flex-wrap items-center justify-center gap-3 py-3 text-[13px] text-danger`}><span>{mediaError}</span><Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button></div>}
+            {mediaError && !src && (
+              <div role="alert" className={`${gutterClass} flex flex-col items-center gap-2 py-3 text-[13px] text-danger`}>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <span>{mediaError}</span>
+                  <Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button>
+                </div>
+                <ErrorRecoveryActions variant="surface" compact disabled={resolving} error={mediaError} onRetry={() => setMediaRetry(n => n + 1)} />
+              </div>
+            )}
               {segs.length > 1 && (
                 <div role="group" aria-label={tr("posts.videoParts")} className={`${gutterClass} flex items-center gap-2 py-3 overflow-x-auto`}>
                   {segs.map((_, i) => (

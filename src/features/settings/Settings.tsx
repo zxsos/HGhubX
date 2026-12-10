@@ -48,8 +48,19 @@ import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./s
 const LinePicker = lazy(() => import("./LinePicker"));
 const ProxySettings = lazy(() => import("./ProxySettings"));
 const SourceManager = lazy(() => import("./SourceManager"));
+const SiteCookieManagerModal = lazy(() => import("./SiteCookieManagerModal"));
 const LanInterconnect = lazy(() => import("./LanInterconnect"));
 const UsageAgreementText = lazy(() => import("../../shared/ui/UsageAgreement").then((m) => ({ default: m.UsageAgreementText })));
+
+function IShield({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />
+      <path d="m9.5 12.2 1.8 1.8 3.5-3.8" />
+    </svg>
+  );
+}
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 const DYNAMIC_COLOR_STYLE_GROUPS = [{
@@ -176,6 +187,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [about, setAbout] = useState(false);
   const [agreementOpen, setAgreementOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
+  const [cookieManagerOpen, setCookieManagerOpen] = useState(false);
+  const [cookieSummary, setCookieSummary] = useState<{ sources: number; cookies: number } | null>(null);
   const [lineOpen, setLineOpen] = useState(false);
   const [lineVisited, setLineVisited] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -311,6 +324,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const readCache = useCallback(() =>
     api.cacheStats().then((s) => { if (s && typeof s.usedBytes === "number") setCacheInfo(s); }).catch(() => {}),
   []);
+  const readCookies = useCallback(() =>
+    api.sourceCookieListAll()
+      .then((list) => {
+        const cookies = list.reduce((sum, item) => sum + (item.status.cookieCount || 0), 0);
+        setCookieSummary({ sources: list.length, cookies });
+      })
+      .catch(() => {}),
+  []);
   const formatCacheBytes = (bytes: number) => {
     if (bytes >= 1024 * 1024 * 1024) {
       return `${(bytes / (1024 * 1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 * 1024 ? 1 : 2).replace(/\.0+$/, "")} GB`;
@@ -335,6 +356,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       void initPlaybackLog();
       refreshPeers();
       void readCache();
+      void readCookies();
     };
     if (typeof window.requestIdleCallback === "function") {
       idleId = window.requestIdleCallback(run, { timeout: 220 });
@@ -348,7 +370,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         window.cancelIdleCallback(idleId);
       }
     };
-  }, [refreshPeers, readCache]);
+  }, [refreshPeers, readCache, readCookies]);
+  useEffect(() => {
+    const onCookiesUpdated = () => { void readCookies(); };
+    window.addEventListener("hg:source-cookies-updated", onCookiesUpdated);
+    return () => window.removeEventListener("hg:source-cookies-updated", onCookiesUpdated);
+  }, [readCookies]);
   useEffect(() => {
     const syncNetwork = () => { if (capabilities.lines) readLine(); setAutoLineOn(autoLineEnabled()); };
     setAutoLineOn(autoLineEnabled());
@@ -485,6 +512,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     setActiveGroup(group);
     if (group === "storage") {
       void readCache();
+      void readCookies();
       void initPlaybackLog().then(() => refreshPlaybackLogStatus());
     }
     if (group === "lan") refreshPeers();
@@ -579,6 +607,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           if (opening) {
             if (group === "storage") {
               void readCache();
+              void readCookies();
               void initPlaybackLog().then(() => refreshPlaybackLogStatus());
             }
             if (group === "lan") refreshPeers();
@@ -1038,6 +1067,20 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
+            <Button onClick={() => setCookieManagerOpen(true)} className="ios-settings-row text-left pressable">
+              <span className="ios-setting-icon"><IShield size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.siteCookies")}</div>
+                {cookieSummary !== null && (
+                  <div className="text-[12px] text-mut">
+                    {cookieSummary.cookies > 0
+                      ? tr("settings.siteCookiesSummary", cookieSummary.sources, cookieSummary.cookies)
+                      : tr("settings.siteCookiesEmpty")}
+                  </div>
+                )}
+              </div>
+              <IChevR size={15} className="text-mut" />
+            </Button>
             <div className="ios-settings-subhead">
               <IFileText size={14} aria-hidden="true" />
               <span>{tr("settings.group.diagnostics")}</span>
@@ -1197,8 +1240,18 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       <ScrollEdgeButtons
         target={scrollRef}
         inset="page"
-        active={!covered && !about && !agreementOpen && !clearOpen && !clearLogOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
+        active={!covered && !about && !agreementOpen && !clearOpen && !clearLogOpen && !cookieManagerOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
       />
+
+      {cookieManagerOpen && (
+        <Suspense fallback={null}>
+          <SiteCookieManagerModal
+            open={cookieManagerOpen}
+            onClose={() => { setCookieManagerOpen(false); void readCookies(); }}
+            onChanged={readCookies}
+          />
+        </Suspense>
+      )}
 
       {capabilities.lines && (lineVisited || lineOpen) && (
         <Suspense fallback={null}>
