@@ -64,10 +64,9 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
   const [topics, setTopics] = useState<TopicCard[]>([]);
   const [tags, setTags] = useState<TagGroup[]>([]);
   const [busy, setBusy] = useState(false);
-  const [errorState, setErrorState] = useState<TvDisplayError | null>(null);
+  const [loadError, setErrorState] = useState<(TvDisplayError & { request: object }) | null>(null);
   const [retryable, setRetryable] = useState(0);
   const [done, setDone] = useState(false);
-  const error = errorState?.message ?? "";
 
   useEffect(() => {
     if (!channels.some((c) => c.id === channel)) {
@@ -79,6 +78,8 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
   const activeChannel = channels.find((c) => c.id === channel) ?? null;
   const route = `${sourceKey}:${channel}:${selection}:${preferences.revision}`;
   const [request, setRequest] = useState({ route: "", page: 1, retry: 0 });
+  const errorState = request.route === route && loadError?.request === request ? loadError : null;
+  const error = errorState?.message ?? "";
   const routeRef = useRef(route); routeRef.current = route;
   const activeRef = useRef(active); activeRef.current = active;
   const canSearchRef = useRef(canSearch); canSearchRef.current = canSearch;
@@ -227,7 +228,7 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
       } catch (e) {
         if (current()) {
           pendingRevealEndRef.current = false;
-          setErrorState(formatTvDisplayError(e));
+          setErrorState({ ...formatTvDisplayError(e), request });
         }
       } finally {
         if (current()) setBusy(false);
@@ -263,7 +264,7 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
       } catch (e) {
         if (current()) {
           pendingRevealEndRef.current = false;
-          setErrorState(formatTvDisplayError(e));
+          setErrorState({ ...formatTvDisplayError(e), request });
         }
       } finally {
         if (current()) setBusy(false);
@@ -274,7 +275,7 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
   };
 
   useTvAutoRetryOnCookies({
-    enabled: active && Boolean(errorState),
+    enabled: active && Boolean(activeChannel) && !busy && Boolean(errorState?.needsSiteAccess),
     activeSourceId: activeSource?.id ?? null,
     onRetry: () => {
       fulfilled.current = null;

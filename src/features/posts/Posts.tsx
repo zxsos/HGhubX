@@ -248,6 +248,14 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const [reload, setReload] = useState(0);
   const [mediaRetry, setMediaRetry] = useState(0);
   const [mediaError, setMediaError] = useState("");
+  const mediaInteraction = useRef("");
+  const mediaAttemptKey = JSON.stringify([accountScope, lineEpoch, id, reload, mediaRetry]);
+  const retryMedia = (interactive = false) => {
+    if (interactive && active && allowed) {
+      mediaInteraction.current = JSON.stringify([accountScope, lineEpoch, id, reload, mediaRetry + 1]);
+    }
+    setMediaRetry(n => n + 1);
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const progressFillRef = useRef<HTMLDivElement>(null);
@@ -336,7 +344,9 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
     /* 已有可播地址时静默刷新：遮罩与错误条只在没有画面时出现。 */
     const silent = latestView.current.segs.length > 0;
     setResolving(!silent); setMediaError("");
-    api.postPlayback(id)
+    const interactive = active && !document.hidden && mediaInteraction.current === mediaAttemptKey;
+    mediaInteraction.current = "";
+    (interactive ? api.postPlayback(id, true) : api.postPlayback(id))
       .then((r) => {
         if (!alive) return;
         const list = (r?.videos || []).map((v) => v?.url || "").filter(Boolean);
@@ -346,7 +356,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
       .finally(() => { if (alive) setResolving(false); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, reload, mediaRetry, allowed, lineEpoch, accountScope]);
+  }, [mediaAttemptKey, allowed]);
 
   // Keep blocked content out of the surface while the host navigates back.
   if (currentPost && blocked) return <div className="absolute inset-0 flex items-center justify-center bg-bg" aria-label={tr("posts.goingBack")}>
@@ -383,7 +393,8 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
       }}>
         {err ? (
           <Empty icon={<IFireF size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => setReload(n => n + 1)}>
-            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => setReload(n => n + 1)} className="mt-3" />
+            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => setReload(n => n + 1)}
+              recoveryKey={JSON.stringify([id, reload])} className="mt-3" />
           </Empty>
         ) : !currentPost ? (
           <div className="flex justify-center py-12"><Loader className="w-8 h-8 spinner" /></div>
@@ -426,9 +437,10 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
               <div role="alert" className={`${gutterClass} flex flex-col items-center gap-2 py-3 text-[13px] text-danger`}>
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <span>{mediaError}</span>
-                  <Button disabled={resolving} onClick={() => setMediaRetry(n => n + 1)} className="text-primary">{tr("posts.reResolve")}</Button>
+                  <Button disabled={resolving} onClick={() => retryMedia(true)} className="text-primary">{tr("posts.reResolve")}</Button>
                 </div>
-                <ErrorRecoveryActions variant="surface" compact disabled={resolving} error={mediaError} onRetry={() => setMediaRetry(n => n + 1)} />
+                <ErrorRecoveryActions variant="surface" compact disabled={resolving} error={mediaError}
+                  onRetry={() => retryMedia()} onSiteAccessResolved={() => retryMedia()} recoveryKey={mediaAttemptKey} />
               </div>
             )}
               {segs.length > 1 && (

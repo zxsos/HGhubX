@@ -1028,6 +1028,7 @@ struct ActiveCallState {
     timeout_ms: u64,
     network_mode_browser: bool,
     allow_interactive_browser: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
     allowed_origins: Rc<Vec<String>>,
     navigation_origins: Rc<Vec<String>>,
@@ -1449,6 +1450,7 @@ async fn execute_http_with_clearance(
     publish_origins: Vec<String>,
     cookie_origins: Vec<String>,
     allow_interactive_browser: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     remaining: Duration,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
@@ -1494,6 +1496,7 @@ async fn execute_http_with_clearance(
                     wait_ms: 0,
                     render: false,
                     allow_interactive: allow_interactive_browser,
+                    interactive_budget,
                     manual_capture: false,
                     allow_any_https_nav: false,
                     cancel_flag,
@@ -1577,7 +1580,10 @@ async fn execute_http_with_clearance(
         return (Ok(AsyncFetchPayload::Http(resp)), 0);
     };
     if super::clearance::is_in_failure_cooldown(&source_id, &origin) {
-        return (Ok(AsyncFetchPayload::Http(resp)), 0);
+        return (
+            Err(crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification")),
+            0,
+        );
     }
 
     let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight);
@@ -1601,6 +1607,7 @@ async fn execute_http_with_clearance(
         wait_ms: 0,
         render: false,
         allow_interactive: allow_interactive_browser,
+        interactive_budget,
         manual_capture: false,
         allow_any_https_nav: false,
         cancel_flag,
@@ -1672,6 +1679,9 @@ async fn execute_http_with_clearance(
             (Ok(AsyncFetchPayload::Browser(bf_resp)), elapsed_ms)
         }
         Err(e) => {
+            if e == crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification") {
+                return (Err(e), elapsed_ms);
+            }
             super::clearance::record_solve_failure(&source_id, &origin);
             let propagate = e == "SRC_CANCELLED"
                 || e == crate::i18n_err::key("error.sourceBrowserFetchCancelled")
@@ -1743,6 +1753,7 @@ fn run_browser_fetch_for_call<'js>(
     wait_ms: u64,
     render: bool,
     allow_interactive: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     fetch_handle: &tokio::runtime::Handle,
     deadline_extra_ms: &Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
@@ -1773,6 +1784,7 @@ fn run_browser_fetch_for_call<'js>(
         wait_ms,
         render,
         allow_interactive,
+        interactive_budget,
         manual_capture: false,
         allow_any_https_nav: false,
         cancel_flag,
@@ -2099,6 +2111,7 @@ fn make_fetch_fn<'js>(
                 source_name,
                 network_mode_browser,
                 allow_interactive_browser,
+                interactive_budget,
                 detail_playback_read,
                 fetch_origins,
                 navigation_origins,
@@ -2121,6 +2134,7 @@ fn make_fetch_fn<'js>(
                     st.source_name.clone(),
                     st.network_mode_browser,
                     st.allow_interactive_browser,
+                    st.interactive_budget.clone(),
                     st.detail_playback_read.clone(),
                     Rc::clone(&st.allowed_origins),
                     Rc::clone(&st.navigation_origins),
@@ -2173,6 +2187,7 @@ fn make_fetch_fn<'js>(
                     0,
                     false,
                     allow_interactive_browser,
+                    interactive_budget,
                     &fetch_handle,
                     &deadline_extra_ms,
                     cancel_flag,
@@ -2196,6 +2211,7 @@ fn make_fetch_fn<'js>(
                 publish_origins.as_ref().clone(),
                 cookie_origins.as_ref().clone(),
                 allow_interactive_browser,
+                interactive_budget,
                 remaining,
                 cancel_flag,
                 cancel_notify,
@@ -2230,6 +2246,7 @@ fn make_fetch_async_start_fn<'js>(
                 source_name,
                 network_mode_browser,
                 allow_interactive_browser,
+                interactive_budget,
                 fetch_origins,
                 navigation_origins,
                 publish_origins,
@@ -2261,6 +2278,7 @@ fn make_fetch_async_start_fn<'js>(
                     st.source_name.clone(),
                     st.network_mode_browser,
                     st.allow_interactive_browser,
+                    st.interactive_budget.clone(),
                     st.allowed_origins.as_ref().clone(),
                     st.navigation_origins.as_ref().clone(),
                     st.publish_origins.as_ref().clone(),
@@ -2376,6 +2394,7 @@ fn make_fetch_async_start_fn<'js>(
                         wait_ms: 0,
                         render: false,
                         allow_interactive: allow_interactive_browser,
+                        interactive_budget,
                         manual_capture: false,
                         allow_any_https_nav: false,
                         cancel_flag: Arc::clone(&cancel_flag),
@@ -2404,6 +2423,7 @@ fn make_fetch_async_start_fn<'js>(
                             publish_origins,
                             cookie_origins,
                             allow_interactive_browser,
+                            interactive_budget,
                             rem,
                             Arc::clone(&cancel_flag),
                             Arc::clone(&cancel_notify),
@@ -2460,6 +2480,7 @@ fn make_browser_fetch_fn<'js>(
                 source_id,
                 source_name,
                 allow_interactive_browser,
+                interactive_budget,
                 fetch_origins,
                 navigation_origins,
                 cookie_origins,
@@ -2478,6 +2499,7 @@ fn make_browser_fetch_fn<'js>(
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.allow_interactive_browser,
+                    st.interactive_budget.clone(),
                     Rc::clone(&st.allowed_origins),
                     Rc::clone(&st.navigation_origins),
                     Rc::clone(&st.cookie_origins),
@@ -2586,6 +2608,7 @@ fn make_browser_fetch_fn<'js>(
                 wait_ms,
                 effective_render,
                 allow_interactive,
+                interactive_budget,
                 &fetch_handle,
                 &deadline_extra_ms,
                 cancel_flag,
@@ -3178,6 +3201,7 @@ pub async fn invoke_source_with_ctx(
         true,
         true,
         None,
+        false,
     )
     .await
 }
@@ -3192,6 +3216,7 @@ pub(super) async fn invoke_active_source_with_ctx(
     base_override: Option<String>,
     timeout_secs: Option<u64>,
     active_epoch: u64,
+    interactive: bool,
 ) -> Result<Value, String> {
     invoke_source_in_scope(
         store,
@@ -3204,6 +3229,7 @@ pub(super) async fn invoke_active_source_with_ctx(
         true,
         true,
         Some(active_epoch),
+        interactive,
     )
     .await
 }
@@ -3227,6 +3253,7 @@ pub(super) async fn invoke_source_init_ephemeral(
         false,
         false,
         None,
+        false,
     )
     .await
 }
@@ -3255,6 +3282,7 @@ pub(super) async fn invoke_source_with_fallback(
         true,
         true,
         active_epoch,
+        false,
     )
     .await
 }
@@ -3277,6 +3305,7 @@ pub(super) async fn invoke_source_for_check(
         true,
         false,
         None,
+        false,
     )
     .await
 }
@@ -3415,6 +3444,7 @@ struct SandboxJob {
     publish_origins: Vec<String>,
     cookie_origins: Vec<String>,
     allow_interactive_browser: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     handle: tokio::runtime::Handle,
     timeout_secs: u64,
     cancel_flag: Arc<AtomicBool>,
@@ -3615,6 +3645,7 @@ fn build_active_call_state(
             timeout_ms: job.timeout_secs * 1000,
             network_mode_browser: job.pkg.manifest.network.is_browser_mode(),
             allow_interactive_browser: job.allow_interactive_browser,
+            interactive_budget: job.interactive_budget.clone(),
             detail_playback_read,
             allowed_origins: Rc::new(job.allowed_origins.clone()),
             navigation_origins: Rc::new(job.navigation_origins.clone()),
@@ -4139,7 +4170,8 @@ impl WarmRuntime {
                             let has_dynamic_browser = dynamic_browser_in_flight
                                 .as_ref()
                                 .is_some_and(|c| c.load(Ordering::Acquire) > 0)
-                                || super::browser_fetch::is_interactive_open(&job.pkg.manifest.id);
+                                || (job.allow_interactive_browser
+                                    && super::browser_fetch::is_interactive_round_active(&job.pkg.manifest.id));
                             let eff_deadline = deadline
                                 + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
                             let mut extended_for_browser =
@@ -4159,6 +4191,7 @@ impl WarmRuntime {
                             let cancel_notify = &job.cancel_notify;
                             let active_epoch = job.active_epoch;
                             let source_id_ref = job.pkg.manifest.id.as_str();
+                            let allow_interactive = job.allow_interactive_browser;
                             let res = job.handle.block_on(async {
                                 let notified = cancel_notify.notified();
                                 tokio::pin!(notified);
@@ -4193,9 +4226,8 @@ impl WarmRuntime {
                                             let dynamic_active = dynamic_browser_in_flight
                                                 .as_ref()
                                                 .is_some_and(|c| c.load(Ordering::Acquire) > 0)
-                                                || super::browser_fetch::is_interactive_open(
-                                                    source_id_ref,
-                                                );
+                                                || (allow_interactive
+                                                    && super::browser_fetch::is_interactive_round_active(source_id_ref));
                                             if !extended_for_browser && dynamic_active {
                                                 extended_for_browser = true;
                                                 wait_started = Some(Instant::now());
@@ -4710,6 +4742,7 @@ async fn invoke_source_in_scope(
     cache_bytecode: bool,
     use_warm_pool: bool,
     active_epoch: Option<u64>,
+    interactive: bool,
 ) -> Result<Value, String> {
     if is_source_switched(active_epoch) {
         return Err("SRC_CANCELLED".to_string());
@@ -4720,13 +4753,14 @@ async fn invoke_source_in_scope(
     let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
     let has_line_context = line_context.is_some();
     let allow_interactive_browser =
-        has_line_context && !matches!(method, "init" | "discoverMirrors" | "probeLine");
+        interactive && has_line_context && !matches!(method, "init" | "discoverMirrors" | "probeLine");
+    let interactive_budget = allow_interactive_browser.then(|| Arc::new(AtomicBool::new(false)));
     let permit = match acquire_quickjs_permit_once(Duration::from_secs(timeout), active_epoch).await?
     {
         Ok(permit) => permit,
         Err(())
             if allow_interactive_browser
-                && super::browser_fetch::is_interactive_open(&pkg.manifest.id) =>
+                && super::browser_fetch::is_interactive_round_active(&pkg.manifest.id) =>
         {
             match acquire_quickjs_permit_once(
                 Duration::from_millis(super::browser_fetch::INTERACTIVE_VERIFY_MAX_WAIT_MS),
@@ -4738,7 +4772,15 @@ async fn invoke_source_in_scope(
                 Err(()) => return Err("SRC_TIMEOUT".to_string()),
             }
         }
-        Err(()) => return Err("SRC_TIMEOUT".to_string()),
+        Err(()) => {
+            if let Some((_, base_override)) = &line_context {
+                let base = base_override.clone().unwrap_or_else(crate::net::base);
+                if super::browser_fetch::is_interactive_round_active_for_origin(&pkg.manifest.id, &base) {
+                    return Err(crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification"));
+                }
+            }
+            return Err("SRC_TIMEOUT".to_string());
+        }
     };
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -4847,6 +4889,7 @@ async fn invoke_source_in_scope(
         publish_origins,
         cookie_origins,
         allow_interactive_browser,
+        interactive_budget,
         handle,
         timeout_secs: timeout,
         cancel_flag,

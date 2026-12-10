@@ -142,8 +142,10 @@ pub async fn api_post(state: State<'_, Api>, id: i64) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn api_post_playback(state: State<'_, Api>, id: i64) -> Result<Value, String> {
-    state.source_call("postPlayback", json!({ "id": id })).await
+pub async fn api_post_playback(state: State<'_, Api>, id: i64, interactive: Option<bool>) -> Result<Value, String> {
+    crate::source::commands::invoke_active_with_interaction(
+        "postPlayback", json!({ "id": id }), state.optional_token(), None, interactive.unwrap_or(false),
+    ).await
 }
 
 #[tauri::command]

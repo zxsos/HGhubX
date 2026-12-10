@@ -89,7 +89,6 @@ fn request_digest(req: &BrowserFetchRequest) -> Option<[u8; 32]> {
         &req.navigation_origins,
         &req.cookie_origins,
         req.timeout_ms,
-        req.allow_interactive,
     ))
     .ok()?;
     ring::digest::digest(&ring::digest::SHA256, &fields)
@@ -145,6 +144,14 @@ pub(in crate::source) async fn execute(
     if joined && crate::playback_log::enabled() {
         crate::playback_log::record("bfetch.detail_playback_join", serde_json::json!({}));
     }
+    // Share only a silent page read. The detail caller must not inherit permission
+    // to open a prompt or wait for one initiated by the playback caller.
+    let interactive_request = (kind == DetailPlaybackReadKind::Playback && req.allow_interactive
+        && !req.interactive_budget.as_ref().is_some_and(|budget| budget.load(Ordering::Acquire)))
+        .then(|| req.clone());
+    let mut silent_request = req;
+    silent_request.allow_interactive = false;
+    silent_request.interactive_budget = None;
     // No detached fetch: if the caller running it is cancelled, an active waiter can
     // take over initialization. A waiter that is cancelled drops its own wait only.
     let result = tokio::select! {
@@ -154,7 +161,7 @@ pub(in crate::source) async fn execute(
             if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
                 return Err("SRC_CANCELLED".to_string());
             }
-            let result = super::execute(req).await.map(Arc::new);
+            let result = super::execute(silent_request).await.map(Arc::new);
             if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
                 return Err("SRC_CANCELLED".to_string());
             }
@@ -173,6 +180,18 @@ pub(in crate::source) async fn execute(
     }
     if cancel_flag.load(Ordering::Acquire) || !scope_is_current() {
         return Err("SRC_CANCELLED".into());
+    }
+    if let Some(interactive_request) = interactive_request {
+        if result.as_ref().is_err_and(|error| {
+            *error == crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification")
+        }) {
+            let result = super::execute(interactive_request).await;
+            return if !cancel_flag.load(Ordering::Acquire) && scope_is_current() {
+                result
+            } else {
+                Err("SRC_CANCELLED".into())
+            };
+        }
     }
     result
         .as_ref()

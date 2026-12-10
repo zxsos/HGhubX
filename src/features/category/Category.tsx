@@ -2,6 +2,7 @@ import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
+import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { Post, SourceCategory, VideoCard } from "../../shared/api/types";
 import { useAccountScope, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
@@ -193,7 +194,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const channelSignature = useMemo(() => channels.map(ch => [
     ch.id, ch.kind, ch.preview?.cate?.trim(), configuredLimit(ch), catalogSortDefaultKey(ch.sorts),
   ]), [channels]);
-  const previewScope = JSON.stringify([accountScope, accountGeneration(), lineEpoch, channelSignature, showDefaultPosts]);
+  const previewScope = JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt,
+    accountScope, accountGeneration(), lineEpoch, channelSignature, showDefaultPosts,
+  ]);
   const scopeRef = useRef(previewScope);
   scopeRef.current = previewScope;
   const previewFor = (key: string) => previews.scope === previewScope ? previews.byChannel.get(key) : undefined;
@@ -211,12 +215,12 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       setPreviews(previous => {
         if (scopeRef.current !== previewScope) return previous;
         const byChannel = previous.scope === previewScope ? new Map(previous.byChannel) : new Map<string, PreviewEntry>();
-        byChannel.set(key, entry);
+        byChannel.set(key, { ...byChannel.get(key), ...entry });
         return { scope: previewScope, byChannel };
       });
     };
     pending.current.add(inFlightKey);
-    publish({ loading: true });
+    publish({ loading: true, error: undefined });
     try {
       const cap = configuredLimit(ch);
       const size = cap ?? DEFAULT_PREVIEW_LIMIT;
@@ -305,7 +309,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     };
   }, [active, previewScope, channels, showDefaultPosts, ensurePreviewLoaded]);
 
-  const runtimeCategoriesScope = JSON.stringify([accountScope, accountGeneration(), lineEpoch, activeSource?.id]);
+  const runtimeCategoriesScope = JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountGeneration(), lineEpoch,
+  ]);
   const runtimeCategoriesScopeRef = useRef(runtimeCategoriesScope);
   runtimeCategoriesScopeRef.current = runtimeCategoriesScope;
   const [runtimeCategoriesState, setRuntimeCategoriesState] = useState<{ scope: string; items: SourceCategory[] } | null>(null);
@@ -315,11 +321,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     capabilities.catalog.categories && runtimeCategoriesState?.scope === runtimeCategoriesScope
       ? runtimeCategoriesState.items
       : null;
-  useEffect(() => {
+  const [runtimeSiteAccess, setRuntimeSiteAccess] = useState<{ scope: string; error: string } | null>(null);
+  const categoriesVerification = runtimeSiteAccess?.scope === runtimeCategoriesScope ? runtimeSiteAccess.error : null;
+  const loadRuntimeCategories = useCallback(() => {
     if (!active || !capabilities.catalog.categories) return;
     const scope = runtimeCategoriesScope;
     if (runtimeCategoriesLoadedScope.current === scope || runtimeCategoriesPendingScope.current === scope) return;
     runtimeCategoriesPendingScope.current = scope;
+    setRuntimeSiteAccess(null);
     void api.categories().then((result) => {
       if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
       runtimeCategoriesLoadedScope.current = scope;
@@ -327,14 +336,19 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         scope,
         items: result?.supported === false ? [] : sanitizeRuntimeCategories(result?.items),
       });
-    }).catch(() => {
-      // Leave loaded scope unset so re-activating the overview can retry; manifest channels remain visible.
+    }).catch((error) => {
+      if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
+      if (isSiteAccessError(error)) setRuntimeSiteAccess({ scope, error: (error as Error).message });
+      // Other failures may retry when the overview is reactivated; manifest channels remain visible.
     }).finally(() => {
       if (runtimeCategoriesPendingScope.current === scope) {
         runtimeCategoriesPendingScope.current = "";
       }
     });
   }, [active, runtimeCategoriesScope, capabilities.catalog.categories]);
+  useEffect(() => {
+    if (!categoriesVerification) loadRuntimeCategories();
+  }, [categoriesVerification, loadRuntimeCategories]);
 
   const defaultPostPreview = previewFor("__posts__");
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
@@ -385,6 +399,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           </CollectionLinks>
         )}
 
+        {categoriesVerification && (
+          <ErrorRecoveryActions siteAccessOnly compact error={categoriesVerification}
+            onRetry={loadRuntimeCategories} recoveryKey={runtimeCategoriesScope} className="mb-3 justify-start" />
+        )}
         {runtimeCategories !== null && runtimeCategories.length > 0 && (
           <section aria-label={tr("category.allCategories")} className="mb-6 a-rise">
             <div className="flex items-center gap-3 mb-3">
@@ -408,12 +426,18 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           const ChannelIcon = c.Icon;
           const preview = previewFor(c.id);
           const loadingPreview = preview?.loading !== false;
+          const verification = isSiteAccessError(preview?.error) && (
+            <ErrorRecoveryActions siteAccessOnly compact error={preview?.error}
+              onRetry={() => void loadPreview(c.id, c)} recoveryKey={JSON.stringify([previewScope, c.id])}
+              className="mb-2 justify-start" />
+          );
           if (c.kind === "post") {
             const list = preview?.posts || [];
             return (
               <section key={c.id} ref={(el) => setShelfNode(c.id, el)} data-channel-shelf={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
                 <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                   onOpenAll={() => push({ kind: "posts" })} />
+                {verification}
                 {!list.length && loadingPreview ? (
                   <ShelfSkeleton count={wide ? 7 : 4} />
                 ) : !list.length ? (
@@ -438,6 +462,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 onOpenAll={() => c.preview?.moreKind === "ranks" && capabilities.catalog.rankings
                   ? push({ kind: "ranks" })
                   : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
+              {verification}
               {!list.length && loadingPreview ? (
                 <ShelfSkeleton count={wide ? 7 : 4} />
               ) : !list.length ? (
@@ -455,6 +480,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           <section ref={(el) => setShelfNode("__posts__", el)} data-channel-shelf="__posts__" aria-label={tr("category.posts")} className="mb-5 a-rise">
             <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("category.posts")}
               onOpenAll={() => push({ kind: "posts" })} />
+            {isSiteAccessError(defaultPostPreview?.error) && (
+              <ErrorRecoveryActions siteAccessOnly compact error={defaultPostPreview?.error}
+                onRetry={() => void loadPreview("__posts__")} recoveryKey={JSON.stringify([previewScope, "__posts__"])}
+                className="mb-2 justify-start" />
+            )}
             {!defaultPostPreview?.posts?.length && defaultPostPreview?.loading !== false ? (
               <ShelfSkeleton count={wide ? 7 : 4} />
             ) : !defaultPostPreview?.posts?.length ? (
@@ -555,6 +585,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   const [err, setErr] = useState<string | null>(null);
   const busy = useRef(false);
   const requestSeq = useRef(0);
+  const failedReset = useRef(false);
   const sentinel = useRef<HTMLDivElement>(null);
   const scrollContainer = useRef<HTMLDivElement>(null);
 
@@ -684,7 +715,10 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       setPages(nextPages);
       setErr(null);
     } catch (e) {
-      if (seq === requestSeq.current) setErr((e as Error).message || tr("common.loadFailed"));
+      if (seq === requestSeq.current) {
+        failedReset.current = reset;
+        setErr((e as Error).message || tr("common.loadFailed"));
+      }
     } finally {
       if (seq === requestSeq.current) {
         busy.current = false;
@@ -873,6 +907,10 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   };
   const filterPending = displayedFilter !== filterKey(serverSort, orderSort, metricSort);
   const replacing = refreshing || filterPending;
+  const retryChannel = () => void (metricSort === "default"
+    ? loadMore(isSiteAccessError(err) ? failedReset.current : !visibleItems.length || replacing, serverSort, orderSort, true)
+    : loadMetricPages(metricSort));
+  const recoveryKey = JSON.stringify([cate, serverSort, orderSort, metricSort, metricDirection, page]);
   useEffect(() => { setEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
   const autoLoadPaused = filtering && emptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
   useAutoLoadMore({
@@ -965,14 +1003,22 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       <div ref={scrollContainer} {...channelTabSwipe} style={{ touchAction: "pan-y" }}
         className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
         {sortedItems.length > 0 && replacing && <p role="status" className="mb-3 text-[12px] text-mut">{loading ? tr("category.updatingKeepingPreviousResults") : tr("category.showingPreviousResultsRetryToUpdate")}</p>}
-        {sortedItems.length > 0 && err && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut"><span>{err}</span><Button className="px-3 text-primary" onClick={() => void (metricSort === "default" ? loadMore(replacing, serverSort, orderSort, true) : loadMetricPages(metricSort))}>{tr("common.retry")}</Button></div>}
+        {visibleItems.length > 0 && err && (
+          <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut">
+            <span>{err}</span>
+            <Button className="px-3 text-primary" onClick={retryChannel}>{tr("common.retry")}</Button>
+            <ErrorRecoveryActions siteAccessOnly compact error={err} disabled={loading}
+              onRetry={retryChannel} recoveryKey={recoveryKey} className="justify-start" />
+          </div>
+        )}
         {visibleItems.length ? (
           <div inert={replacing || undefined} className={replacing ? "opacity-60" : undefined}>
             <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, orderSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
           </div>
         ) : err ? (
           <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true, serverSort, orderSort, true) : loadMetricPages(metricSort))}>
-            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => void (metricSort === "default" ? loadMore(true, serverSort, orderSort, true) : loadMetricPages(metricSort))} className="mt-3" />
+            <ErrorRecoveryActions variant="surface" error={err} disabled={loading} onRetry={retryChannel}
+              recoveryKey={recoveryKey} className="mt-3" />
           </Empty>
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />

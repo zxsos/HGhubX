@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import { classifyApiError, formatUserError, type ApiCallError } from "../shared/api/errorFormat";
 import { N_, type MessageKey } from "../shared/i18n";
 import { LAN_EVENTS, type SourceCookiesUpdatedEvent } from "../shared/lan/types";
 
 export const TV_COOKIES_UPDATED_DOM_EVENT = LAN_EVENTS.sourceCookiesUpdated;
+export const TvSiteAccessContext = createContext({ covered: false, syncing: false });
 
 export type TvDisplayError = {
   message: string;
@@ -38,34 +39,40 @@ export function formatTvDisplayError(
   };
 }
 
+export function isTvLanCookieUpdateForSource(
+  update: SourceCookiesUpdatedEvent | undefined,
+  sourceId: string | null | undefined,
+): boolean {
+  return Boolean(sourceId && update?.fromLan && update.cookieCount > 0 && update.sourceId?.trim() === sourceId);
+}
+
 /**
- * Listens for `hg:source-cookies-updated` forwarded by `TvProvider`.
- * When `enabled` (typically while this view has an active error) and new cookies arrive
- * for the active source, marks the event as handled (`preventDefault`) and retries automatically.
+ * Only the current visible operation blocked on site access may consume a LAN update.
+ * TvProvider dispatches a cancelable event so it can report whether a retry actually started.
  */
 export function useTvAutoRetryOnCookies({
   enabled,
   activeSourceId,
+  isCurrent,
   onRetry,
 }: {
   enabled: boolean;
   activeSourceId?: string | null;
+  isCurrent?: () => boolean;
   onRetry: () => void;
 }): void {
-  const ref = useRef({ enabled, activeSourceId, onRetry });
-  ref.current = { enabled, activeSourceId, onRetry };
+  const { covered } = useContext(TvSiteAccessContext);
+  const ref = useRef({ enabled: false, activeSourceId, isCurrent, onRetry });
+  useLayoutEffect(() => { ref.current = { enabled: enabled && !covered, activeSourceId, isCurrent, onRetry }; });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onCookiesUpdated = (event: Event) => {
       const cur = ref.current;
-      if (!cur.enabled) return;
+      if (!cur.enabled || document.hidden || !event.cancelable || event.defaultPrevented) return;
       const detail = (event as CustomEvent<SourceCookiesUpdatedEvent>).detail;
-      if (!detail || detail.cookieCount <= 0) return;
-      const incomingId = detail.sourceId?.trim() || "";
-      if (incomingId && cur.activeSourceId && incomingId !== cur.activeSourceId) {
-        return;
-      }
+      if (!isTvLanCookieUpdateForSource(detail, cur.activeSourceId) || cur.isCurrent?.() === false) return;
       event.preventDefault();
+      cur.enabled = false;
       cur.onRetry();
     };
     window.addEventListener(TV_COOKIES_UPDATED_DOM_EVENT, onCookiesUpdated);

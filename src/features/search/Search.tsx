@@ -2,6 +2,7 @@ import { Button, Form, Input, SegmentedControl, Surface } from "../../shared/ui/
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
+import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api/types";
 import { useAccountScope, useNavigationActions, useNavigationStack, useSearchHistory, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -39,8 +40,8 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     <MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} />
   ), [handleOpenPost]);
   const { searchHist, addSearch, removeSearch, clearSearchHist } = useSearchHistory();
-  const { lineEpoch, capabilities } = useSourceState();
-  const { accountScope } = useAccountScope();
+  const { lineEpoch, capabilities, activeSource, sourceStateStatus } = useSourceState();
+  const { accountScope, accountGeneration } = useAccountScope();
   const { preferences } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [q, setQ] = useState("");
@@ -56,18 +57,24 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const resetSearchRef = useRef<(focus?: boolean) => void>(() => {});
+  const hotScope = JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt, lineEpoch, accountScope, accountGeneration(),
+  ]);
   const [hotVideos, setHotVideos] = useState<HotSearchVideo[]>([]);
   const [hotLoading, setHotLoading] = useState(false);
   const [hotError, setHotError] = useState<string | null>(null);
   const [hotTagState, setHotTagState] = useState<{
-    epoch: number;
+    scope: string;
     tags: Record<number, readonly string[]>;
     failed: number[];
     retry: number;
-  }>({ epoch: lineEpoch, tags: {}, failed: [], retry: 0 });
+  }>({ scope: hotScope, tags: {}, failed: [], retry: 0 });
   const hotBusy = useRef(false);
   const hotSeq = useRef(0);
-  const hotEpoch = useRef(lineEpoch);
+  const hotScopeRef = useRef(hotScope);
+  hotScopeRef.current = hotScope;
+  const hotLoadedScope = useRef(hotScope);
+  const hotNeedsVerification = useRef(false);
   const hotLoadedAt = useRef(0);
   const aliveRef = useRef(true);
   useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
@@ -86,17 +93,19 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const refreshHot = async (force = false) => {
     if (hotBusy.current && !force) return;
     const seq = ++hotSeq.current;
-    const reqEpoch = hotEpoch.current;
+    const reqScope = hotScope;
+    hotNeedsVerification.current = false;
     hotBusy.current = true;
     setHotLoading(true);
     setHotError(null);
     try {
       const res = await api.searchHot();
-      if (!aliveRef.current || seq !== hotSeq.current || reqEpoch !== hotEpoch.current) return;
+      if (!aliveRef.current || seq !== hotSeq.current || reqScope !== hotScopeRef.current) return;
       setHotVideos(res.items);
       hotLoadedAt.current = Date.now();
     } catch (e) {
-      if (!aliveRef.current || seq !== hotSeq.current || reqEpoch !== hotEpoch.current) return;
+      if (!aliveRef.current || seq !== hotSeq.current || reqScope !== hotScopeRef.current) return;
+      hotNeedsVerification.current = isSiteAccessError(e);
       setHotError(e instanceof Error ? e.message : tr("search.failedToLoadTrendingSearchesPlease"));
     } finally {
       if (seq === hotSeq.current) {
@@ -106,18 +115,21 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     }
   };
   useEffect(() => {
-    const epochChanged = hotEpoch.current !== lineEpoch;
-    if (epochChanged) {
-      hotEpoch.current = lineEpoch;
+    const scopeChanged = hotLoadedScope.current !== hotScope;
+    if (scopeChanged) {
+      hotLoadedScope.current = hotScope;
       hotLoadedAt.current = 0;
       hotBusy.current = false;
+      hotNeedsVerification.current = false;
+      setHotLoading(false);
       setHotVideos([]);
       setHotError(null);
     }
-    if (!capabilities.catalog.rankings) return;
-    // Reuse the ranking briefly when switching tabs; refresh it after the short cache expires.
-    if (active && (epochChanged || Date.now() - hotLoadedAt.current > 60_000)) void refreshHot(epochChanged);
-  }, [active, lineEpoch, capabilities.catalog.rankings]);
+    if (sourceStateStatus === "loading" || !capabilities.catalog.rankings) return;
+    // Covering and uncovering Search should not retry an uncompleted verification.
+    if (active && !submitted && !hotNeedsVerification.current
+      && Date.now() - hotLoadedAt.current > 60_000) void refreshHot(scopeChanged);
+  }, [active, hotScope, submitted, sourceStateStatus, capabilities.catalog.rankings]);
 
   useEffect(() => {
     if (!capabilities.posts && tab === "post") setTab("video");
@@ -156,8 +168,8 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     tabCount: querying && capabilities.posts ? 2 : 1,
     onTabChange: index => { if (capabilities.posts) changeTab(index === 0 ? "video" : "post"); },
   });
-  const currentHotTags = hotTagState.epoch === lineEpoch ? hotTagState.tags : {};
-  const currentHotFailed = hotTagState.epoch === lineEpoch ? hotTagState.failed : [];
+  const currentHotTags = hotTagState.scope === hotScope ? hotTagState.tags : {};
+  const currentHotFailed = hotTagState.scope === hotScope ? hotTagState.failed : [];
   const hotFailedSet = new Set(currentHotFailed);
   const missingHotIds = filtering
     ? hotVideos.map(v => v.video_id).filter(id => !(id in currentHotTags) && !hotFailedSet.has(id))
@@ -169,7 +181,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   useEffect(() => {
     if (!active || querying || !filtering || !missingHotIds.length) return;
     let cancelled = false;
-    const reqEpoch = lineEpoch;
+    const reqScope = hotScope;
     const queue = [...missingHotIds];
     const loaded: Record<number, readonly string[]> = {};
     const failed: number[] = [];
@@ -186,18 +198,18 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
       }
     };
     void Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker())).then(() => {
-      if (cancelled || !aliveRef.current || hotEpoch.current !== reqEpoch) return;
+      if (cancelled || !aliveRef.current || hotScopeRef.current !== reqScope) return;
       setHotTagState(prev => {
-        const baseTags = prev.epoch === reqEpoch ? prev.tags : {};
-        const baseFailed = prev.epoch === reqEpoch ? prev.failed : [];
+        const baseTags = prev.scope === reqScope ? prev.tags : {};
+        const baseFailed = prev.scope === reqScope ? prev.failed : [];
         const nextTags = { ...baseTags, ...loaded };
         const nextFailed = [...new Set([...baseFailed.filter(id => !(id in nextTags)), ...failed])];
-        return { epoch: reqEpoch, tags: nextTags, failed: nextFailed, retry: prev.retry };
+        return { scope: reqScope, tags: nextTags, failed: nextFailed, retry: prev.retry };
       });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, querying, filtering, lineEpoch, missingHotKey, hotTagState.retry]);
+  }, [active, querying, filtering, hotScope, missingHotKey, hotTagState.retry]);
 
   const verifiedHotVideos = filtering
     ? hotVideos.filter(v => v.video_id in currentHotTags).map(v => ({ ...v, tags: currentHotTags[v.video_id] }))
@@ -278,6 +290,10 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 {hotError && <p role="status" className="mt-2 text-[12px] text-mut leading-relaxed">
                   {hotVideos.length > 0 ? tr("search.refreshFailedKeepingPreviousRankings") : tr("search.trendingSearchesUnavailable")}{hotError}
                 </p>}
+                {hotError && (
+                  <ErrorRecoveryActions siteAccessOnly compact disabled={hotLoading} error={hotError}
+                    onRetry={() => void refreshHot()} recoveryKey={hotScope} className="mt-2 justify-start" />
+                )}
                 {hotVideos.length > 0 ? (
                   filtering ? (
                     <>
@@ -285,7 +301,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                         <p role="status" className="mt-3 text-[12px] text-mut">{tr("search.checkingTrendingItemsAgainstBlocked")}</p>
                       )}
                       {verifiedHotVideos.length > 0 && (
-                        <FilteredContent items={verifiedHotVideos} scopeKey={`hot:${lineEpoch}`} className="mt-3 mb-0 bg-s3/80">
+                        <FilteredContent items={verifiedHotVideos} scopeKey={hotScope} className="mt-3 mb-0 bg-s3/80">
                           {visible => renderHotList(visible)}
                         </FilteredContent>
                       )}
@@ -293,8 +309,8 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                         <div role="status" className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-mut">
                           <span>{tr("search.trendingItemsHeldBackDueTo", currentHotFailed.length)}</span>
                           <Button onClick={() => setHotTagState(prev => ({
-                            epoch: lineEpoch,
-                            tags: prev.epoch === lineEpoch ? prev.tags : {},
+                            scope: hotScope,
+                            tags: prev.scope === hotScope ? prev.tags : {},
                             failed: [],
                             retry: prev.retry + 1,
                           }))} className="-mr-2 px-2 min-h-9 inline-flex items-center text-primary">{tr("search.retryVerification")}</Button>
@@ -335,7 +351,9 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                   <span>{tr("search.failedSummary", submitted, request?.page && request.page > 1 ? tr("account.failedToLoadMore") : tr("search.searchFailed"), err)}</span>
                   <Button onClick={results.retry} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
                 </div>
-                {count === 0 && <ErrorRecoveryActions variant="surface" compact disabled={loading} error={err} onRetry={results.retry} className="justify-start" />}
+                <ErrorRecoveryActions variant="surface" siteAccessOnly={count > 0} compact disabled={loading}
+                  error={err} onRetry={results.retry} recoveryKey={JSON.stringify([submitted, tab, request?.page])}
+                  className="justify-start" />
               </div>
             )}
             <section aria-label={tr("search.searchResults")} aria-busy={loading}>
@@ -481,7 +499,8 @@ export function RankPage({ active, onBack, wide }: { active: boolean; onBack: ()
               <span>{tr("search.failedToLoadRankings", err, items.length > 0 ? tr("search.previousRankingsRetained") : "")}</span>
               <Button onClick={refresh} disabled={loading} className="px-3 text-primary">{tr("common.retry")}</Button>
             </div>
-            {items.length === 0 && <ErrorRecoveryActions variant="surface" compact disabled={loading} error={err} onRetry={refresh} className="justify-start" />}
+            <ErrorRecoveryActions variant="surface" siteAccessOnly={items.length > 0} compact disabled={loading}
+              error={err} onRetry={refresh} recoveryKey={tab} className="justify-start" />
           </div>
         )}
         <section aria-label={tr(meta.label)} aria-busy={loading}>

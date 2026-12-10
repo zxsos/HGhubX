@@ -280,6 +280,7 @@ export default function PlayerPage({
   const mounted = useRef(true);
   const serial = useRef(0);
   const transportEpoch = useRef(0);
+  const siteAccessFailure = useRef<{ request: string; transport: number } | null>(null);
   const endedSession = useRef("");
   const restoredSession = useRef("");
   const outroSkippedSession = useRef("");
@@ -312,6 +313,8 @@ export default function PlayerPage({
   const cancelPreheat = () => { preheatFlight.current?.controller.abort(); preheatFlight.current = null; };
   const sourceReady = !!sourceKey.split("@")[0];
   const request = `${sourceKey}:${key}:${part}:${preferences.revision}:${attempt}`;
+  const canRetrySiteAccess = () => siteAccessFailure.current?.request === request
+    && siteAccessFailure.current.transport === transportEpoch.current;
   const loaded = sourceReady && prepared?.request === request ? prepared : null;
   const item = denied?.request === request ? denied.content : loaded?.content ?? { ...content, title: tr("tv.loadingFromCurrentSource"), cover: "", description: undefined };
   const blocked = preferences.blockReason(item.tags);
@@ -452,6 +455,7 @@ export default function PlayerPage({
     const transport = transportEpoch.current;
     const current = () => alive && mounted.current && latest.current.request === request && transport === transportEpoch.current;
     clearSeekTimer(); seekRef.current = null;
+    siteAccessFailure.current = null;
     setErrorState(null); setFallbackNotice(pendingNotice.current); pendingNotice.current = ""; setOutroCountdown(null); setWaiting(true); setPlaying(false); setSeek(null); setModal(null); setControls(true);
     setHlsLevels([]); setFailedQualityIds([]);
     persistRef.current(true);
@@ -520,7 +524,11 @@ export default function PlayerPage({
       clock.current.content = resolved;
       setPrepared({ request, content: resolved, parts, streams, serial: ++serial.current, transportEpoch: transport });
     })().catch(cause => {
-      if (current()) { setErrorState(formatTvDisplayError(cause, N_("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); }
+      if (current()) {
+        const error = formatTvDisplayError(cause, N_("tv.failedToLoadStreamUrlPlease"));
+        if (error.needsSiteAccess) siteAccessFailure.current = { request, transport };
+        setErrorState(error); setWaiting(false);
+      }
     });
     return () => { alive = false; };
   }, [request]);
@@ -695,8 +703,9 @@ export default function PlayerPage({
   };
   const retryPlayback = () => { prefetched.current.clear(); prefetchFlight.current = ""; prefetchFailedAt.current.clear(); persist(true); setAttempt(value => value + 1); interact(); };
   useTvAutoRetryOnCookies({
-    enabled: Boolean(error) && !blocked,
+    enabled: errorNeedsSiteAccess && foreground && !blocked && !modal && canRetrySiteAccess(),
     activeSourceId: activeSource?.id ?? null,
+    isCurrent: canRetrySiteAccess,
     onRetry: retryPlayback,
   });
   const replay = () => {
@@ -985,7 +994,9 @@ export default function PlayerPage({
                 }
                 return;
               }
-              setFallbackNotice(""); setErrorState(formatTvDisplayError(message, N_("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); setPlaying(false); setControls(false);
+              const error = formatTvDisplayError(message, N_("tv.failedToLoadStreamUrlPlease"));
+              if (error.needsSiteAccess) siteAccessFailure.current = { request, transport: transportEpoch.current };
+              setFallbackNotice(""); setErrorState(error); setWaiting(false); setPlaying(false); setControls(false);
             }}
             onClick={showControls}
           />

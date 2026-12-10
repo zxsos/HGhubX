@@ -94,10 +94,9 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
   const library = useTvLibrary(active);
   const { blockReason, revision } = useContentPreferences();
   const [rows, setRows] = useState<HomeRow[]>([]);
-  const [errorState, setErrorState] = useState<TvDisplayError | null>(null);
+  const [loadError, setErrorState] = useState<(TvDisplayError & { identity: string }) | null>(null);
   const [busy, setBusy] = useState(true);
   const [retry, setRetry] = useState(0);
-  const error = errorState?.message ?? "";
   const spotlightStoreRef = useRef<SpotlightStore | null>(null);
   if (!spotlightStoreRef.current) spotlightStoreRef.current = createSpotlightStore();
   const spotlightStore = spotlightStoreRef.current;
@@ -112,6 +111,8 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
   const shelfChannels = videoChannels.slice(0, canRank ? 1 : 3);
   const shelfChannelKey = shelfChannels.map((c) => c.id).join(",");
   const identity = `${sourceKey}:${activeSource?.id ?? ""}:${shelfChannelKey}:${retry}:${revision}`;
+  const errorState = loadError?.identity === identity ? loadError : null;
+  const error = errorState?.message ?? "";
 
   useEffect(() => {
     if (!source) {
@@ -169,7 +170,7 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
         setRows(next);
         void indexMetadata(source, next.flatMap((row) => row.items)).catch(() => {});
       } catch (e) {
-        if (current) setErrorState(formatTvDisplayError(e));
+        if (current) setErrorState({ ...formatTvDisplayError(e), identity });
       } finally {
         if (current) setBusy(false);
       }
@@ -178,7 +179,7 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
   }, [sourceKey, source, providerError, retry, revision, active, identity, canHome, canRank, shelfChannelKey]);
 
   useTvAutoRetryOnCookies({
-    enabled: active && Boolean(errorState),
+    enabled: active && canHome && !busy && Boolean(errorState?.needsSiteAccess),
     activeSourceId: activeSource?.id ?? null,
     onRetry: () => {
       fulfilled.current = "";
