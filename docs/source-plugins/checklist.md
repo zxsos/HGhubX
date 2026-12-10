@@ -17,12 +17,13 @@
 | 报错修复（如失败） | 定向微调 | ≤ 2 轮 | 只按终端「原因 / 修法」改报错行并重跑，禁推倒重写 |
 
 > [!CAUTION]
-> **五条防跑偏铁律（收到制源请求时严格遵守）**
-> 1. **按路标即停 + 抓取前先扫教训**：读到下方「停止阅读路标」即按判型分流，不必一口气通读全文或翻 `host.md`/`index.d.ts`；写解析前先快速扫一眼 [`lessons.md`](lessons.md)（SDK 克隆后位于 `/tmp/hghubx-sdk/docs/source-plugins/lessons.md`）避免踩同类坑。
-> 2. **探站只跑 1 次脚本**：先跑 `probe-site.mjs` 并以第 `[5]` 节结论为准；除非标 `[MISS]`，禁手工 `curl`/`grep` 超 2 次。无终端直接说明限制，禁编造接口。
-> 3. **第 3 轮前落盘双文件（有分类必接）**：基于下方骨架替换探站实测的域名、路径、字段与 `media` 块；**凡站点存在导航分类、频道栏或分类接口，必须默认接入 `catalog.categories: true`（配 `manifest.catalog.channels` 与 `category()`）**，严禁偷懒套空骨架把站点已有分类全置 `false`；仅站点确实没有或未打通的能力才置 `false`。
-> 4. **唯一合法写法（禁编造 API）**：请求**只用** `host.fetchAsync({ url, method, headers, timeoutMs })`（返回 `{ ok, status, text }`，**无** `host.http`/`res.bodyText`/`res.json()`）；末尾**只用** `module.exports = { init, home, search, category, detail, playback }`（仅真正无分类站点可省 `category`）；禁用 `fetch`/`new URL`/`URLSearchParams`/`atob`/`btoa`/`Buffer`/`TextEncoder`/`console`/`setTimeout`/`DOMParser`/`window`/`document`/`require`/`export default`/`host.storage.remove`；未知 ID 与错误信封必须 `throw`。
-> 5. **以 `verify-source.mjs --pack` 全绿为唯一门槛**：禁把 `--check` 当通过，禁手拼 JSON，禁改 HGhubX 本体；报错只改报错行重跑，最多 2 轮；排查到新的通用抓取/解析坑时，按格式追加到 [`lessons.md`](lessons.md)（若在 HGhubX 仓库内）。
+> **六条防跑偏与防偷懒铁律（收到制源请求时严格遵守）**
+> 1. **按路标即停 + 抓取前先扫教训**：完整读完「快速执行卡」直至「停止阅读路标」即按判型分流，不必一口气通读全文或翻 `host.md`/`index.d.ts`；写解析前先快速扫一眼 [`lessons.md`](lessons.md)（SDK 克隆后位于 `/tmp/hghubx-sdk/docs/source-plugins/lessons.md`）避免踩同类坑。
+> 2. **探站只跑 1 次脚本，随后逐模块核实**：先跑 `probe-site.mjs` 并以第 `[5]` 节结论为准；对站点实际存在的分类、标签、搜索分页、第 2+ 集播放及登录/注册页，按下方「步骤 1.5」补查确认（无需重复盲试，禁编造接口；无终端直接说明限制）。
+> 3. **第 3 轮前落盘双文件（全模块盘点，严禁偷懒）**：基于下方骨架替换探站实测的域名、路径、字段与 `media` 块；**凡站点真实存在导航分类/频道、标签筛选、搜索分页、专题/榜单/评论/相关/作者/帖子或登录门槛，均须接入并实测完善**，严禁偷懒套空骨架把站点已有模块全置 `false`；仅站点确实没有的能力才置 `false`（禁漏接也禁虚标）。
+> 4. **唯一合法写法（禁编造 API）**：请求**只用** `host.fetchAsync({ url, method, headers, timeoutMs })`（返回 `{ ok, status, text }`，**无** `host.http`/`res.bodyText`/`res.json()`）；末尾**只用** `module.exports = { init, home, search, category, detail, playback, ... }`（仅真正无分类站点可省 `category`）；禁用 `fetch`/`new URL`/`URLSearchParams`/`atob`/`btoa`/`Buffer`/`TextEncoder`/`console`/`setTimeout`/`DOMParser`/`window`/`document`/`require`/`export default`/`host.storage.remove`；未知 ID 与错误信封必须 `throw`。
+> 5. **多集与账号/注册细节必核查**：除第 1 集外必须探活**第 2 集及以上**确认是否存在登录门槛；启用账号时须按真实页面声明 `manifest.account`（HGhubX 软件默认注册表单仅输入一次密码，若上游注册要求**确认密码（输入两次）**须在源清单 `register.fields` 用 `confirmOf` 声明，不需要时保持单次密码，不开放注册设 `register.enabled: false`）。
+> 6. **以 `verify-source.mjs --pack` 全绿为唯一门槛**：禁把 `--check` 当通过，禁手拼 JSON，禁改 HGhubX 本体；报错只改报错行重跑，最多 2 轮；排查到新的通用抓取/解析坑时，按格式追加到 [`lessons.md`](lessons.md)（若在 HGhubX 仓库内）。
 
 ---
 
@@ -36,9 +37,22 @@
 
 报告输出：判型（`REST_JSON`/`MacCMS_JSON`/`SSR_HTML`）、接口样例与分页、封面魔数与自动试解出的 `imageDecrypt`、播放真链，及第 `[5]` 节可直贴的 `network`/`media` 配置与建议词。
 
+### 步骤 1.5：逐模块盘点与防偷懒核查（编码前必做）
+
+写代码前必须对照目标站点逐项盘点下表，**站点真实具备的模块一律接入完善，不得图省事全部置 `false`**；确实不存在的模块保持 `false`（禁虚标）：
+
+| 模块 | 必须核实并做全的细节（防偷懒 / 防漏项） |
+| :--- | :--- |
+| **首页功能**（`home` / `shortcuts`） | 锁定正文列表主容器与独立卡片节点（禁整页裸抓 `<a>`、禁误取作者头像当封面）；完整提取标题、缩略图 `cover`（优先 `srcset`）+ `cover_fallbacks`、简介、标签、集数、热度、评分、完结态；按海报比例设置 `media.coverAspect`（竖版短剧填 `"portrait"`）；核实第 1/2 页真实分页参数且越界返空；站点首页有「最新/热门/推荐」等分区时配齐 `manifest.catalog.shortcuts` |
+| **搜索功能**（`search`） | 接入真实搜索接口/页面并核实**搜索第 2 页真实分页路径**（禁硬猜 `?page=`）；固定回传 `keyword: q`，空词或 0 命中严格返 `items: [], pages: 0, total: 0`；限定搜索结果主容器（排除底部猜你喜欢/热榜），避免仅按标题子串误杀标签/演员命中；开 `posts: true` 时同步处理 `kind: "post"`；仅支持精确编号时在 `manifest.description` 明示 |
+| **分类体系**（`catalog.categories`） | 站点有频道/分区/剧种时**必须开启**并接入全部主要频道（不得只配 1～2 个敷衍）：成对声明非空 `manifest.catalog.channels`（含频道内二级分类 `sorts`），有动态全部分类接口另实现 `categories()`；支持列表排序（最新/最热/评分）时在顶层声明 `manifest.catalog.sorts` 并在 `category({ cate, page, size, sort, order })` 同时正确消费 `sort` 与 `order`；多频道实测返回各自真实数据 |
+| **标签体系**（`catalog.tags` 与 `tags` 字段） | 站点有标签页/按标签筛选时**必须开启**并做全 `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` 三件套（含翻页与顶层 `catalog.sorts`）；注意客户端传给 `tagVideos` 的 `tag` 是 **`TagItem.name`（显示名）而非 `slug`/`id`**，脚本须维护名称到上游参数的映射；`tags()` 建议填准 `video_count`；同时确保列表卡片与 `detail()` 的 `tags` 真实提取非空 |
+| **详情与多集播放**（`detail` / `playback`） | 详情元数据（简介、标签、完结态、作者、计数）限定在详情主区域提取并剥离「剧情简介：」等前缀；`episodes[].ep_num` 为 1 起始真实集号（不为纯图文贴造假集）；`playback({ id, ep })` 按真实 `ep` 定位且越界 `ep` 必须 `throw`，**实测第 1 集与第 2+ 集**，`capabilities.playback` 开关覆盖全部真实流格式；扩展能力（专题 `topics`、榜单 `rank`+`searchHot` 按 `kind` 映射、相关 `related`、评论 `comments`/`commentSend`、作者、图文 `posts`）站点有就按[参考 A](#参考-a能力声明与导出方法-11-对照表)补全 |
+| **是否需要登录与注册细节**（`account` / `manifest.account`） | 必须实查**第 2 集及以上**、高清画质、评论、收藏/历史是否需登录（勿因第 1 集免费就误判无需登录）；站点开放登录/注册且可解锁内容时开启 `account: true` 并按真实页面声明 `manifest.account`：① 登录标识（用户名/邮箱/手机号）与密码长度规则（`minLength`/`maxLength`/`hint`）；② **注册确认密码（输入两次）**：HGhubX 软件默认注册页**只需输入一次密码**，若站点注册需要输入两次确认密码，**必须在源清单 `manifest.account.register.fields` 中通过 `confirmOf` 声明确认密码字段**，若不需要输入两次则保持单次密码字段即可，不开放注册设 `register.enabled: false`；③ 核实邮箱/短信验证码（`type: "code"` + `authSendCode`）、图形验证码（`type: "captcha"` + `authCaptcha`）及邀请码等字段；④ 按实有云端能力设置 `manifest.account.features`（`favorites`/`history`/`following`/`profile`）；⑤ 凭据一律走宿主 `SessionStore`（`host.auth.token`），禁写 `host.storage`，并按[配方 6](#配方-6cookie-会话登录站点交由宿主-sessionstore-托管)完成真实端到端闭环验收 |
+
 ### 步骤 2：同时写入 `./mysource/manifest.json` 与 `./mysource/source.js`
 
-**标准 `manifest.json` 骨架（纯 JSON 无注释；按探站实测替换 `network`、`media` 与 `catalog.channels`；仅真正单流无分类站点才设 `categories: false` 并删去 `catalog` 块）**
+**标准 `manifest.json` 骨架（纯 JSON 无注释；按步骤 1.5 盘点结果与探站实测替换 `network`、`media`、`catalog` 与 `account`，站点实际支持的能力均须设为 `true`；仅真正单流无分类站点才设 `categories: false` 并删去 `catalog` 块）**
 
 ```json
 {
@@ -517,6 +531,36 @@ login: function (input) {
 }
 ```
 
+**`manifest.account` 登录与注册表单声明（含确认密码规则）**：
+
+- **HGhubX 软件内置默认注册表单仅包含一次密码输入**（用户名 + 单次密码 + 选填邮箱），无需改动客户端。
+- 核对目标站点真实的登录页、注册页与接口校验后，在 `manifest.account` 如实声明：
+  - 注册需要**确认密码（输入两次）**时：在 `register.fields` 中声明第二个 `type: "password"` 字段并设置 `"confirmOf": "<主密码字段name>"`（客户端自动渲染确认框、校验两次输入一致并将字段传给 `register()`）；
+  - 注册**不需要确认密码**时：只声明单个密码字段（或字段与默认表单一致时直接省略 `register.fields` 沿用软件默认单次输入）；
+  - 站点不开放注册时：显式设置 `"register": { "enabled": false }`；
+  - 同步核对邮箱/短信验证码（`type: "code"` + `targetField` + `cooldownSecs` + `authSendCode`）、图形验证码（`type: "captcha"` + `authCaptcha`）、密码长度限制（`minLength`/`maxLength`/`hint`）与真实云端能力 `features`（不支持的项显式设 `false`）。
+
+```json
+"account": {
+  "login": {
+    "fields": [
+      { "name": "email", "type": "email", "label": "邮箱", "required": true, "autoComplete": "email" },
+      { "name": "password", "type": "password", "label": "密码", "required": true, "autoComplete": "current-password" }
+    ]
+  },
+  "register": {
+    "enabled": true,
+    "fields": [
+      { "name": "email", "type": "email", "label": "邮箱", "required": true, "autoComplete": "email" },
+      { "name": "emailCode", "type": "code", "label": "邮箱验证码", "required": true, "targetField": "email", "purpose": "register", "cooldownSecs": 60 },
+      { "name": "password", "type": "password", "label": "密码", "required": true, "minLength": 8, "maxLength": 64, "autoComplete": "new-password" },
+      { "name": "confirmPassword", "type": "password", "label": "确认密码", "required": true, "minLength": 8, "maxLength": 64, "confirmOf": "password", "autoComplete": "new-password" }
+    ]
+  },
+  "features": { "favorites": true, "history": true, "following": false, "profile": true }
+}
+```
+
 **账号模块真实端到端验收（公开临时邮箱收码闭环）**：
 
 启用 `account: true` 且上游支持无验证码邮箱注册时，不要只停留在错误账密探测或本地 Mock，须按以下顺序跑通线上真实登录态：
@@ -551,13 +595,13 @@ login: function (input) {
 
 ## 参考 E：交付前自检清单
 
-交付单文件 `.json` 前确认以下各项均已由 `verify-source.mjs --pack` 实测 `[PASS]`，并在回复中附上成品路径与关键实测数字：
+交付单文件 `.json` 前确认以下各项均已逐模块核实并经 `verify-source.mjs --pack` 实测 `[PASS]`，在回复中附上成品路径、各模块支持情况与关键实测数字（如某模块确实不支持，简明说明是上游站点本身无此功能而非遗漏）：
 
-- [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、填写真实署名禁留占位词 `"author"`、`description` 与实际开启的能力一致、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路），`source.js` QuickJS 禁用 API 为 0。
-- [ ] **分类与频道完整**：凡站点存在导航分类、频道栏或分类接口，已启用 `catalog.categories: true`、配置非空 `manifest.catalog.channels` 并实现 `category()`（未套空骨架省掉已有分类）。
-- [ ] **列表与搜索**：`home` 第 1 页 ≥ 1 条且第 1/2 页无重复；`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`。
-- [ ] **冷沙箱直开**：不共享内存状态下直调 `detail({ id })` 返回有效 1 起始 `episodes`（不为纯图文贴造假集），未知 ID 与越界 `ep` 均明确抛错。
-- [ ] **封面与播放真链**：封面取视频缩略图（禁误取作者头像）且返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达；多集源已顺手探活 `ep >= 2` 确认非登录墙漏接账号或盲拼 401/402。
-- [ ] **账号真链（多集源第 2 集起需登录时必须启用 `account: true`）**：已通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，且清理测试互动记录、未把凭据写入 `host.storage` 或日志。
+- [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、填写真实署名禁留占位词 `"author"`、`description` 与实际开启的能力一致、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路、`media.coverAspect` 匹配实际海报比例），`source.js` QuickJS 禁用 API 为 0。
+- [ ] **首页完善度**：锁定主列表与单卡容器（无轮播隐藏链接占位、白图假标题或误取作者头像），卡片元数据（标题、缩略图 `cover`、简介、标签、集数、热度、完结态）完整；第 1 页 ≥ 1 条且第 1/2 页无重复、越界返空；站点有首页快捷分区时已配 `manifest.catalog.shortcuts`。
+- [ ] **搜索完善度**：`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`（且不误杀标签/演员命中）；启用 `posts` 时支持 `kind: "post"`。
+- [ ] **分类与标签完善度**：凡站点存在导航分类、频道栏或分类接口，已启用 `catalog.categories: true`、完整配置非空 `manifest.catalog.channels`（含频道内二级 `sorts`）、顶层 `catalog.sorts` 及按需 `categories()`，实测多个频道与排序均返回差异化真实数据；站点有标签筛选时已启用 `catalog.tags: true` 并做全 `tags()`、`hotTags()`、`tagVideos()`（正确处理 `TagItem.name` 入参与分页/排序，卡片与详情 `tags` 非空）。
+- [ ] **详情、多集播放与扩展模块**：冷沙箱直调 `detail({ id })` 返回准确详情元数据与 1 起始真实 `episodes`（不为纯图文贴造假集），未知 ID 与越界 `ep` 均明确抛错；封面返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达，并实测**第 1 集与第 2+ 集**；站点真实具备的专题、榜单+热搜（按 `kind` 映射）、相关推荐、评论、作者或图文帖子均已接入不漏项。
+- [ ] **账号与注册表单细节（多集源第 2 集起需登录时必须启用 `account: true`）**：已按站点真实页面声明 `manifest.account`（登录标识、密码长度、验证码、`features`，以及注册需要输入两次确认密码时在源清单 `register.fields` 声明 `confirmOf`、不需要时保持单次密码、不开放注册设 `register.enabled: false`），并通过测试号或公开临时邮箱实测「注册/登录 → `me` → 受限分集播放 → 退出后 `HTTP 401:`」真实闭环，清理测试互动记录且未把凭据写入 `host.storage` 或日志。
 - [ ] **成品闭环**：`verify-source.mjs <目录> --search "<词>" --pack ./out` 退出码 `0`，生成的 `./out/<源ID>-v<版本>.json` 回读校验与 SHA-256 一致且 ≤ 2 MiB。
 - [ ] **教训沉淀**：本次抓取、解析或排障若遇到 [`lessons.md`](lessons.md) 未覆盖的新通用坑，已按脱敏格式追加记录（或仓库外交付时在总结中列出建议沉淀条目）。

@@ -281,8 +281,9 @@ JSON 包校验要求 `capabilities.search`、`capabilities.detail.episodes` 为 
 
 ## 账号与互动
 
-只在上游已有账号体系时声明 `account`。宿主管理凭据绑定的线路和会话代次；普通输入对象不附
+只在上游已有账号体系时声明 `account`（制作或升级源时须同步排查第 2 集及以上分集、评论或互动是否存在登录门槛，切勿因第 1 集免费而误判无需登录）。宿主管理凭据绑定的线路和会话代次；普通输入对象不附
 `expectedUserId`、`expectedOrigin`，这些是客户端与宿主间的参数，不是插件方法入参。
+HGhubX 客户端内置默认注册表单仅要求输入一次密码；若上游注册需要**确认密码（输入两次）**、邮箱/短信验证码、图形验证码或特定密码长度限制，须在源清单 [`manifest.account`](host.md#包与清单) 的 `register.fields` 中如实声明（确认密码使用 `confirmOf` 指向主密码字段），若无需确认密码则保持单次密码字段即可，不开放注册时显式设 `register.enabled: false`。
 需登录的插件调用从 [`host.auth`](host.md) 获取宿主允许的凭据；不要另存一份、不写入日志，
 也不要通过任意扩展线路或外部域名转发凭据。若上游站点采用 Cookie 会话（例如 `HttpOnly` `Set-Cookie`），
 可在 `login`/`register` 中从 `res.cookies` 或 `res.cookieHeader` 读取会话值并作为 `token` 返回给宿主 `SessionStore`，

@@ -75,6 +75,9 @@ manifest 里声明分类，`categories()` 返回的条目直接作为频道键�
 
 ```json
 // manifest.account：按站点实际登录/注册字段与云端能力声明（不支持的云端能力显式设 false）
+// 说明：HGhubX 客户端内置默认注册表单仅包含一次密码输入；
+// 若目标站点注册需要确认密码（输入两次），须在源清单 register.fields 中显式声明 confirmOf 字段，
+// 若不需要确认密码则仅声明单个密码字段（或省略 fields 沿用默认单次密码）；不开放注册时设 register.enabled: false。
 "account": {
   "login": {
     "fields": [
@@ -83,7 +86,15 @@ manifest 里声明分类，`categories()` 返回的条目直接作为频道键�
       { "name": "captcha", "type": "captcha", "label": "图形验证码", "required": true }
     ]
   },
-  "register": { "enabled": false },
+  "register": {
+    "enabled": true,
+    "fields": [
+      { "name": "email", "type": "email", "label": "邮箱", "required": true, "autoComplete": "email" },
+      { "name": "emailCode", "type": "code", "label": "邮箱验证码", "required": true, "targetField": "email", "purpose": "register", "cooldownSecs": 60 },
+      { "name": "password", "type": "password", "label": "密码", "required": true, "minLength": 8, "maxLength": 64, "autoComplete": "new-password" },
+      { "name": "confirmPassword", "type": "password", "label": "确认密码", "required": true, "minLength": 8, "maxLength": 64, "confirmOf": "password", "autoComplete": "new-password" }
+    ]
+  },
   "features": { "favorites": true, "history": false, "following": false, "profile": true }
 }
 ```
