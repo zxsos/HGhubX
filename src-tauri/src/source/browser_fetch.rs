@@ -38,7 +38,7 @@ pub(crate) const MANUAL_CAPTURE_MAX_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const MAX_BROWSER_FETCH_WAIT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_SELECTOR_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
-pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 4_000;
+pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 6_000;
 const REOPEN_INTERACTIVE_GRACE_MS: u64 = 800;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const FAST_FETCH_MAX_CONCURRENCY: usize = 2;
@@ -365,6 +365,9 @@ pub(crate) struct BrowserFetchRequest {
     pub url: String,
     pub headers: HashMap<String, String>,
     pub request_cookies: BTreeMap<String, String>,
+    /// Persisted cookies from `clearance` jar used only to seed a cold WebView;
+    /// never invalidates `cookies_compatible` on an already-warmed same-origin WebView.
+    pub seed_cookies: BTreeMap<String, String>,
     pub allowed_origins: Vec<String>,
     pub navigation_origins: Vec<String>,
     pub cookie_origins: Vec<String>,
@@ -454,7 +457,8 @@ struct FastFetchPollPayload {
 pub(crate) struct ValidatedFetchPlan {
     pub target_url: url::Url,
     pub initial_origin: String,
-    pub initial_cookies: BTreeMap<String, String>,
+    pub explicit_cookies: BTreeMap<String, String>,
+    pub seed_cookies: BTreeMap<String, String>,
     pub safe_fetch_headers: BTreeMap<String, String>,
     pub navigation_origins: Vec<String>,
     pub timeout_ms: u64,
@@ -781,8 +785,13 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
     let initial_origin = target_url.origin().ascii_serialization();
     let cookies_allowed_initial =
         !req.cookie_origins.is_empty() && origin_allowed(&target_url, &req.cookie_origins);
-    let initial_cookies = if cookies_allowed_initial {
+    let explicit_cookies = if cookies_allowed_initial {
         req.request_cookies.clone()
+    } else {
+        BTreeMap::new()
+    };
+    let seed_cookies = if cookies_allowed_initial {
+        req.seed_cookies.clone()
     } else {
         BTreeMap::new()
     };
@@ -825,7 +834,8 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
     Ok(ValidatedFetchPlan {
         target_url,
         initial_origin,
-        initial_cookies,
+        explicit_cookies,
+        seed_cookies,
         safe_fetch_headers,
         navigation_origins: nav_origins,
         timeout_ms,
@@ -973,10 +983,9 @@ pub(crate) fn is_http_challenge_response(
     false
 }
 
-/// Harmonizes the outer challenge shell with HGhubX's active theme, isolates ONLY the
-/// verification widget (hiding site banners/domain copy/Ray ID footers without altering
-/// cross-origin iframes or closed Shadow DOM hosts), and installs an outgoing `beforeunload`
-/// solid-background veil so target HTML never flashes during redirect.
+/// Harmonizes the outer challenge shell with HGhubX's active theme without aggressively
+/// hiding the challenge status text, Turnstile/widget host, or painting a stuck opaque veil
+/// across reloads.
 pub(crate) fn build_challenge_presentation_script(dark: bool) -> String {
     let (scheme, bg, fg, muted) = if dark {
         ("dark", "#191919", "#f4f1eb", "#9e9990")
@@ -984,7 +993,7 @@ pub(crate) fn build_challenge_presentation_script(dark: bool) -> String {
         ("light", "#eeece7", "#25241f", "#6e6a62")
     };
     format!(
-        r#"(function(){{try{{var bg='{bg}',fg='{fg}',mut='{muted}',scheme='{scheme}';window.__hg_bf_bg=bg;var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:'+scheme+'!important;}}html,body{{background:'+bg+'!important;color:'+fg+'!important;margin:0!important;padding:0!important;min-height:100vh!important;width:100%!important;overflow-x:hidden!important;}}.footer,.footer *,.ray-id,.zone-name-title,.core-msg,#challenge-fact-wrapper,.diagnostic-wrapper{{display:none!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;padding:12px!important;box-sizing:border-box!important;background:transparent!important;}}.main-content{{margin:0 auto!important;padding:0!important;width:100%!important;max-width:360px!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;color:'+fg+'!important;background:transparent!important;}}.text-gray-600{{color:'+mut+'!important;}}html[data-hg-bf-isolate="1"] body>:not([data-hg-bf-keep]):not([data-hg-bf-widget]):not(script):not(style):not(link):not(#__hg_bf_veil){{display:none!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-keep]>:not([data-hg-bf-keep]):not([data-hg-bf-widget]):not(script):not(style):not(link):not(input):not(form){{display:none!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-keep]{{display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;width:100%!important;margin:0!important;padding:0!important;background:transparent!important;border:none!important;box-shadow:none!important;}}html[data-hg-bf-isolate="1"] body>[data-hg-bf-keep]{{min-height:100vh!important;padding:12px!important;box-sizing:border-box!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-widget]{{margin:0 auto!important;max-width:100%!important;}}';var findWidget=function(){{var ifr=document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"]');if(ifr){{var p=ifr.parentElement;return (p&&p!==document.body&&p!==document.documentElement)?p:ifr;}}var inp=document.querySelector('input[name="cf-turnstile-response"],input[id^="cf-chl-widget-"]');if(inp){{var cur=inp.parentElement;while(cur&&cur!==document.body&&cur!==document.documentElement&&!cur.classList.contains('main-content')&&!cur.classList.contains('main-wrapper')){{var r=cur.getBoundingClientRect();if(r.height>=40&&r.width>=120)return cur;cur=cur.parentElement;}}}}var known=document.querySelector('#challenge-stage,.cf-turnstile,.h-captcha,.g-recaptcha,[data-sitekey],#challenge-form');if(known){{var kr=known.getBoundingClientRect();if((kr.height>=40&&kr.width>=120)||known.querySelector('iframe,input[type="checkbox"],canvas'))return known;}}return null;}};var isolate=function(){{var w=findWidget();if(!w||w===document.body||w===document.documentElement)return false;var oldK=document.querySelectorAll('[data-hg-bf-keep],[data-hg-bf-widget]');for(var i=0;i<oldK.length;i++){{oldK[i].removeAttribute('data-hg-bf-keep');oldK[i].removeAttribute('data-hg-bf-widget');}}w.setAttribute('data-hg-bf-widget','1');var a=w.parentElement;while(a&&a!==document.body&&a!==document.documentElement){{a.setAttribute('data-hg-bf-keep','1');a=a.parentElement;}}document.documentElement.setAttribute('data-hg-bf-isolate','1');if(typeof w.scrollIntoView==='function'){{w.scrollIntoView({{block:'center',inline:'center'}});}}return true;}};isolate();if(!window.__hg_bf_mo&&document.body&&typeof MutationObserver==='function'){{var raf=0;var mo=new MutationObserver(function(){{if(raf)return;raf=requestAnimationFrame(function(){{raf=0;try{{isolate();}}catch(_){{}}}});}});mo.observe(document.body,{{childList:true,subtree:true}});window.__hg_bf_mo=mo;}}if(!window.__hg_bf_veil_hook){{window.__hg_bf_veil_hook=true;var showVeil=function(){{try{{var v=document.getElementById('__hg_bf_veil');if(!v){{v=document.createElement('div');v.id='__hg_bf_veil';v.style.cssText='position:fixed;inset:0;z-index:2147483647;background:'+(window.__hg_bf_bg||bg)+';pointer-events:none;';(document.body||document.documentElement).appendChild(v);}}}}catch(_){{}}}};window.addEventListener('beforeunload',showVeil);window.addEventListener('pagehide',showVeil);}}try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
+        r#"(function(){{try{{var bg='{bg}',fg='{fg}',mut='{muted}',scheme='{scheme}';window.__hg_bf_bg=bg;var oldVeil=document.getElementById('__hg_bf_veil');if(oldVeil&&oldVeil.parentNode){{oldVeil.parentNode.removeChild(oldVeil);}}if(document.documentElement){{document.documentElement.removeAttribute('data-hg-bf-isolate');}}var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:'+scheme+'!important;}}html,body{{background:'+bg+'!important;color:'+fg+'!important;margin:0!important;padding:0!important;min-height:100vh!important;width:100%!important;overflow-x:hidden!important;}}.footer,.footer *,.ray-id,.diagnostic-wrapper{{display:none!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;padding:16px!important;box-sizing:border-box!important;background:transparent!important;}}.main-content{{margin:0 auto!important;padding:0!important;width:100%!important;max-width:400px!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;color:'+fg+'!important;background:transparent!important;}}.text-gray-600{{color:'+mut+'!important;}}';try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
         scheme = scheme,
         bg = bg,
         fg = fg,
@@ -1076,6 +1085,22 @@ fn validate_final_url(raw_url: &str, plan: &ValidatedFetchPlan) -> Result<url::U
         ));
     }
     Ok(final_url)
+}
+
+fn merge_seed_and_explicit_cookies(
+    seed: &BTreeMap<String, String>,
+    explicit: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    if seed.is_empty() {
+        return explicit.clone();
+    }
+    let mut merged = seed.clone();
+    for (k, v) in explicit {
+        if merged.len() < MAX_COOKIES_RETURNED || merged.contains_key(k) {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    merged
 }
 
 fn cookies_allowed_for_url(
@@ -2742,12 +2767,17 @@ async fn run_full_page_warmup(
 
     state.webview_touched = true;
 
+    let nav_cookies = if had_live_webview {
+        plan.explicit_cookies.clone()
+    } else {
+        merge_seed_and_explicit_cookies(&plan.seed_cookies, &plan.explicit_cookies)
+    };
     let nav_timeout = Duration::from_millis(plan.timeout_ms).min(Duration::from_secs(12));
     let nav_res = driver_navigate(
         &req.source_id,
         plan.target_url.as_str(),
         &plan.navigation_origins,
-        &plan.initial_cookies,
+        &nav_cookies,
         &plan.clean_title,
         plan.allow_any_https_nav,
         nav_timeout,
@@ -3192,7 +3222,7 @@ async fn run_full_page_warmup(
         state.warmed_epoch = state.warmed_epoch.saturating_add(1);
         state.captured_clear_epoch = start_clear_epoch;
         state.captured_global_epoch = start_global_epoch;
-        state.injected_cookies = plan.initial_cookies.clone();
+        state.injected_cookies = plan.explicit_cookies.clone();
         state.last_interactive_abort = None;
         if visible_guard.ever_shown {
             // Fresh interactive verification succeeded; re-enable fast-path attempts.
@@ -3333,12 +3363,13 @@ async fn run_manual_capture(
 
     state.webview_touched = true;
 
+    let nav_cookies = merge_seed_and_explicit_cookies(&plan.seed_cookies, &plan.explicit_cookies);
     let nav_timeout = Duration::from_secs(12);
     let _nav_res = driver_navigate(
         &req.source_id,
         plan.target_url.as_str(),
         &plan.navigation_origins,
-        &plan.initial_cookies,
+        &nav_cookies,
         &plan.clean_title,
         plan.allow_any_https_nav,
         nav_timeout,
@@ -3665,7 +3696,7 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
                 cur_clear,
                 cur_global,
                 Instant::now(),
-            ) && read_guard.cookies_compatible(&plan.initial_cookies);
+            ) && read_guard.cookies_compatible(&plan.explicit_cookies);
             if can_fast {
                 let fast_started = Instant::now();
                 let fast_deadline = fast_started + Duration::from_millis(plan.timeout_ms);
@@ -3713,7 +3744,7 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
                 cur_global,
                 Instant::now(),
             )
-            && write_guard.cookies_compatible(&plan.initial_cookies)
+            && write_guard.cookies_compatible(&plan.explicit_cookies)
             && (observed_epoch == 0 || fast_retries < 2)
         {
             if observed_epoch > 0 {
@@ -3748,6 +3779,7 @@ mod tests {
             url: url.into(),
             headers: HashMap::new(),
             request_cookies: BTreeMap::new(),
+            seed_cookies: BTreeMap::new(),
             allowed_origins: vec!["https://example.com".into()],
             navigation_origins: vec![
                 "https://example.com".into(),

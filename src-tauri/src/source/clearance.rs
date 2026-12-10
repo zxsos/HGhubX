@@ -321,6 +321,10 @@ pub(crate) fn sanitize_user_agent(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+fn is_ephemeral_challenge_cookie(name: &str) -> bool {
+    name.len() >= 7 && name[..7].eq_ignore_ascii_case("cf_chl_")
+}
+
 fn sanitize_cookie_map<'a, I>(iter: I) -> BTreeMap<String, String>
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
@@ -329,7 +333,7 @@ where
     for (raw_k, raw_v) in iter {
         let name = raw_k.trim();
         let val = raw_v.trim();
-        if name.is_empty() || val.is_empty() {
+        if name.is_empty() || val.is_empty() || is_ephemeral_challenge_cookie(name) {
             continue;
         }
         if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {

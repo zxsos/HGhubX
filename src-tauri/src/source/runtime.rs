@@ -1399,26 +1399,15 @@ fn browser_fetch_response_to_js<'js>(
     Ok(obj.into_value())
 }
 
-fn merge_manual_cookies_for_browser_req(
+fn persisted_seed_cookies_for_browser_req(
     source_id: &str,
     raw_url: &str,
     cookie_origins: &[String],
-    request_cookies: BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let Ok(parsed) = url::Url::parse(raw_url) else {
-        return request_cookies;
+        return BTreeMap::new();
     };
-    let mut merged =
-        super::clearance::persisted_cookies_for_origin(source_id, &parsed, cookie_origins);
-    if merged.is_empty() {
-        return request_cookies;
-    }
-    for (k, v) in request_cookies {
-        if merged.len() < super::clearance::MAX_COOKIES_PER_ORIGIN || merged.contains_key(&k) {
-            merged.insert(k, v);
-        }
-    }
-    merged
+    super::clearance::persisted_cookies_for_origin(source_id, &parsed, cookie_origins)
 }
 
 fn sync_browser_response_clearance(
@@ -1482,18 +1471,18 @@ async fn execute_http_with_clearance(
             if super::clearance::should_prefer_browser(&source_id, origin) {
                 let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight.clone());
                 let bf_started = Instant::now();
-                let merged_browser_cookies = merge_manual_cookies_for_browser_req(
+                let seed_browser_cookies = persisted_seed_cookies_for_browser_req(
                     &source_id,
                     &parsed.url,
                     &cookie_origins,
-                    parsed.request_cookies,
                 );
                 let bf_req = super::browser_fetch::BrowserFetchRequest {
                     source_id: source_id.clone(),
                     source_name,
                     url: parsed.url,
                     headers: parsed.headers,
-                    request_cookies: merged_browser_cookies,
+                    request_cookies: parsed.request_cookies,
+                    seed_cookies: seed_browser_cookies,
                     allowed_origins,
                     navigation_origins,
                     cookie_origins: cookie_origins.clone(),
@@ -1592,18 +1581,15 @@ async fn execute_http_with_clearance(
 
     let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight);
     let bf_started = Instant::now();
-    let merged_browser_cookies = merge_manual_cookies_for_browser_req(
-        &source_id,
-        &parsed.url,
-        &cookie_origins,
-        parsed.request_cookies,
-    );
+    let seed_browser_cookies =
+        persisted_seed_cookies_for_browser_req(&source_id, &parsed.url, &cookie_origins);
     let bf_req = super::browser_fetch::BrowserFetchRequest {
         source_id: source_id.clone(),
         source_name,
         url: parsed.url,
         headers: parsed.headers,
-        request_cookies: merged_browser_cookies,
+        request_cookies: parsed.request_cookies,
+        seed_cookies: seed_browser_cookies,
         allowed_origins,
         navigation_origins,
         cookie_origins: cookie_origins.clone(),
@@ -1766,12 +1752,8 @@ fn run_browser_fetch_for_call<'js>(
         return host_error_obj(ctx, "SRC_CANCELLED".to_string());
     }
     let started = Instant::now();
-    let merged_cookies = merge_manual_cookies_for_browser_req(
-        &source_id,
-        &url,
-        &cookie_origins,
-        request_cookies,
-    );
+    let seed_cookies =
+        persisted_seed_cookies_for_browser_req(&source_id, &url, &cookie_origins);
     let sync_source_id = source_id.clone();
     let sync_cookie_origins = cookie_origins.clone();
     let bf_req = super::browser_fetch::BrowserFetchRequest {
@@ -1779,7 +1761,8 @@ fn run_browser_fetch_for_call<'js>(
         source_name,
         url,
         headers,
-        request_cookies: merged_cookies,
+        request_cookies,
+        seed_cookies,
         allowed_origins,
         navigation_origins,
         cookie_origins,
@@ -2356,11 +2339,10 @@ fn make_fetch_async_start_fn<'js>(
                 };
 
                 let (outcome, extra_browser_elapsed_ms) = if route_via_browser {
-                    let merged_cookies = merge_manual_cookies_for_browser_req(
+                    let seed_cookies = persisted_seed_cookies_for_browser_req(
                         &source_id,
                         &parsed.url,
                         &cookie_origins,
-                        parsed.request_cookies,
                     );
                     let sync_sid = source_id.clone();
                     let sync_origins = cookie_origins.clone();
@@ -2369,7 +2351,8 @@ fn make_fetch_async_start_fn<'js>(
                         source_name,
                         url: parsed.url,
                         headers: parsed.headers,
-                        request_cookies: merged_cookies,
+                        request_cookies: parsed.request_cookies,
+                        seed_cookies,
                         allowed_origins: fetch_origins,
                         navigation_origins,
                         cookie_origins,

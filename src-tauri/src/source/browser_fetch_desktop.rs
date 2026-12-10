@@ -5,7 +5,7 @@
 //! - **Embedded child WebView** (`Window::add_child` on Windows/macOS): attached directly inside
 //!   the `"main"` window and positioned/resized to match the React `<BrowserVerifyOverlay>` slot
 //!   via `set_embedded_bounds(x, y, width, height)`, with zero separate OS window chrome.
-//! - **Safe fallback undecorated child window** (`WebviewWindowBuilder::decorations(false)`):
+//! - **Safe fallback decorated child window** (`WebviewWindowBuilder::decorations(true)`):
 //!   used automatically if `add_child` fails on any desktop environment, and on Linux GTK where
 //!   `tauri-runtime-wry` / `wry` packs `add_child` into the main window's vertical `GtkBox`
 //!   rather than a floating container (ignoring `set_position`/`set_size`).
@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
-const VERIFY_WIN_WIDTH: f64 = 420.0;
-const VERIFY_WIN_HEIGHT: f64 = 280.0;
+const VERIFY_WIN_WIDTH: f64 = 460.0;
+const VERIFY_WIN_HEIGHT: f64 = 360.0;
 const MANUAL_WIN_WIDTH: f64 = 640.0;
 const MANUAL_WIN_HEIGHT: f64 = 500.0;
 const VERIFY_WIN_MIN_WIDTH: f64 = 340.0;
@@ -984,7 +984,7 @@ fn build_fallback_window(
             .title(win_title)
             .inner_size(VERIFY_WIN_WIDTH, VERIFY_WIN_HEIGHT)
             .min_inner_size(VERIFY_WIN_MIN_WIDTH, VERIFY_WIN_MIN_HEIGHT)
-            .decorations(false)
+            .decorations(true)
             .resizable(true)
             .minimizable(false)
             .maximizable(false)

@@ -1106,12 +1106,12 @@ struct BrowserFetchModalView {
       }
     }
     .width(this.manualCapture ? '94%' : '92%')
-    .height(this.manualCapture ? '80%' : '48%')
+    .height(this.manualCapture ? '80%' : '56%')
     .constraintSize({
       minWidth: 288,
       maxWidth: this.manualCapture ? 520 : 400,
-      minHeight: this.manualCapture ? 360 : 280,
-      maxHeight: this.manualCapture ? 620 : 340,
+      minHeight: this.manualCapture ? 360 : 320,
+      maxHeight: this.manualCapture ? 620 : 420,
     })
     .margin({
       top: px2vp(this.topInsetPx) + 12,
