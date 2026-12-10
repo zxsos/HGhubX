@@ -40,6 +40,7 @@ pub(crate) const MAX_BROWSER_FETCH_SELECTOR_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
 pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 6_000;
 const REOPEN_INTERACTIVE_GRACE_MS: u64 = 800;
+const INTERACTIVE_SHOW_HEADROOM_MS: u64 = 1_500;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const FAST_FETCH_MAX_CONCURRENCY: usize = 2;
 const FAST_FETCH_COOLDOWN_SECS: u64 = 120;
@@ -2727,6 +2728,23 @@ async fn sleep_full_page_poll(
     sleep_cancellable(step, cancel_flag, cancel_notify).await
 }
 
+fn interactive_challenge_due(
+    now: Instant,
+    first_seen: Instant,
+    deadline: Instant,
+    grace_ms: u64,
+    allow_interactive: bool,
+    ever_shown: bool,
+) -> bool {
+    if now.saturating_duration_since(first_seen) >= Duration::from_millis(grace_ms) {
+        return true;
+    }
+    allow_interactive
+        && !ever_shown
+        && deadline.saturating_duration_since(now)
+            <= Duration::from_millis(INTERACTIVE_SHOW_HEADROOM_MS)
+}
+
 async fn run_full_page_warmup(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
@@ -2927,6 +2945,7 @@ async fn run_full_page_warmup(
                 return Err(e);
             }
         };
+        let now = Instant::now();
         if eval.status > 0 {
             last_status = eval.status;
         }
@@ -3004,7 +3023,14 @@ async fn run_full_page_warmup(
                 AUTO_SETTLE_GRACE_MS
             };
             if !visible_guard.shown
-                && now.duration_since(first) >= Duration::from_millis(grace_ms)
+                && interactive_challenge_due(
+                    now,
+                    first,
+                    deadline,
+                    grace_ms,
+                    req.allow_interactive,
+                    visible_guard.ever_shown,
+                )
             {
                 if !req.allow_interactive {
                     visible_guard.abort_cleanup().await;
