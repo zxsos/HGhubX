@@ -16,6 +16,13 @@ import { focusElement, focusables, registerModalElement, useRemoteScope } from "
 /** Propagated by TvApp around each kept-alive tab so offscreen/hidden tabs release decoded cover bitmaps. */
 export const TvTabActiveContext = createContext(true);
 
+/** Callback provided by TvApp to open the remote-friendly LAN cookie sync modal over any page/player. */
+export const TvLanCookieSyncContext = createContext<(() => void) | null>(null);
+
+export function useTvLanCookieSync(): (() => void) | null {
+  return useContext(TvLanCookieSyncContext);
+}
+
 const SUPPORTS_NATIVE_LAZY = typeof HTMLImageElement !== "undefined" && "loading" in HTMLImageElement.prototype;
 
 let sharedCoverObserver: IntersectionObserver | null = null;
@@ -356,6 +363,43 @@ export function TvModal({
   );
 }
 
-export function TvStatus({ busy, error, onRetry, empty }: { busy?: boolean; error?: string; onRetry?: () => void; empty?: string }) {
-  return <div className="tv-status" role="status">{busy ? tr("common.loadingPending") : error || empty}{!busy && error && onRetry && <button data-tv-focus="retry" onClick={onRetry}>{tr("common.retry")}</button>}</div>;
+export function TvStatus({
+  busy,
+  error,
+  needsSiteAccess = false,
+  onRetry,
+  empty,
+}: {
+  busy?: boolean;
+  error?: string;
+  needsSiteAccess?: boolean;
+  onRetry?: () => void;
+  empty?: string;
+}) {
+  const openLanCookieSync = useContext(TvLanCookieSyncContext);
+  const showSyncCookies = Boolean(!busy && error && needsSiteAccess && openLanCookieSync);
+  return (
+    <div className="tv-status" role="status">
+      <span>{busy ? tr("common.loadingPending") : error || empty}</span>
+      {!busy && error && (showSyncCookies || onRetry) && (
+        <span className="tv-status-actions" data-tv-region="tv-status-actions">
+          {showSyncCookies && (
+            <button
+              type="button"
+              className="tv-primary"
+              data-tv-focus="sync-cookies-lan"
+              onClick={openLanCookieSync!}
+            >
+              {tr("tv.syncCookiesFromPhoneOrPc")}
+            </button>
+          )}
+          {onRetry && (
+            <button type="button" data-tv-focus="retry" onClick={onRetry}>
+              {tr("common.retry")}
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  );
 }

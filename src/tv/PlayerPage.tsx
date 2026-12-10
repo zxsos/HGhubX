@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, fmtTime } from "../shared/api/api";
-import { tr, trDynamic, useLocale } from "../shared/i18n";
+import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
 import VideoSurface, { preloadHls, type VideoHandle } from "../features/playback/VideoSurface";
 import { createPlaybackClock, type PlaybackClock } from "../features/playback/playbackClock";
 import { formatNetSpeed, useMediaSpeed } from "../features/playback/BufferingIndicator";
@@ -19,10 +19,11 @@ import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail, PlayInfo, PlayQuality } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
 import { focusElement, registerModalElement, useRemoteScope } from "./remote";
-import { TvModal } from "./ui";
+import { TvModal, useTvLanCookieSync } from "./ui";
 import { usePlaybackPreferences } from "./preferences";
 import { detailContent, failureMessage, playStreams, postParts, videoParts, type TvPart, type TvStreams } from "./player/content";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
+import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
 import TvErrorBoundary from "./TvErrorBoundary";
 import TvHandoffModal from "./TvHandoffModal";
 import { useTvActions, useTvSource } from "./TvProvider";
@@ -230,6 +231,7 @@ export default function PlayerPage({
 }: Props) {
   const { activeSource } = useTvSource();
   const { notifySyncNotice } = useTvActions();
+  const openLanCookieSync = useTvLanCookieSync();
   const preferences = useContentPreferences();
   const { pictureEnhancement } = usePlaybackPreferences();
   const key = `${content.kind}:${content.id}`;
@@ -237,7 +239,9 @@ export default function PlayerPage({
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [denied, setDenied] = useState<{ request: string; content: TvContent } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState("");
+  const [errorState, setErrorState] = useState<TvDisplayError | null>(null);
+  const error = errorState?.message ?? "";
+  const errorNeedsSiteAccess = Boolean(errorState?.needsSiteAccess);
   const [fallbackNotice, setFallbackNotice] = useState("");
   const [outroCountdown, setOutroCountdown] = useState<number | null>(null);
   const [saveError, setSaveError] = useState("");
@@ -433,7 +437,7 @@ export default function PlayerPage({
     const transport = transportEpoch.current;
     const current = () => alive && mounted.current && latest.current.request === request && transport === transportEpoch.current;
     clearSeekTimer(); seekRef.current = null;
-    setError(""); setFallbackNotice(pendingNotice.current); pendingNotice.current = ""; setOutroCountdown(null); setWaiting(true); setPlaying(false); setSeek(null); setModal(null); setControls(true);
+    setErrorState(null); setFallbackNotice(pendingNotice.current); pendingNotice.current = ""; setOutroCountdown(null); setWaiting(true); setPlaying(false); setSeek(null); setModal(null); setControls(true);
     setHlsLevels([]); setFailedQualityIds([]);
     persistRef.current(true);
     if (clock.current.key !== key || clock.current.part !== part) {
@@ -501,7 +505,7 @@ export default function PlayerPage({
       clock.current.content = resolved;
       setPrepared({ request, content: resolved, parts, streams, serial: ++serial.current, transportEpoch: transport });
     })().catch(cause => {
-      if (current()) { setError(cleanFailure(cause, tr("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); }
+      if (current()) { setErrorState(formatTvDisplayError(cause, N_("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); }
     });
     return () => { alive = false; };
   }, [request]);
@@ -547,11 +551,12 @@ export default function PlayerPage({
 
   useEffect(() => {
     if (!error || blocked) return;
+    const targetFocus = errorNeedsSiteAccess && openLanCookieSync ? "player:sync-cookies" : "player:retry";
     const frame = window.requestAnimationFrame(() => {
-      focusElement(document.querySelector<HTMLButtonElement>('[data-tv-focus="player:retry"]'));
+      focusElement(document.querySelector<HTMLButtonElement>(`[data-tv-focus="${targetFocus}"]`));
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [error, blocked]);
+  }, [error, errorNeedsSiteAccess, openLanCookieSync, blocked]);
 
   const outroActive = outroCountdown !== null && outroCountdown > 0 && !error;
   useEffect(() => {
@@ -609,7 +614,7 @@ export default function PlayerPage({
         else if (target < duration - skipOutroSecs - 1 && outroSkippedSession.current === session) outroSkippedSession.current = "";
       }
       clock.current.seconds = target; seekRef.current = null; playbackClock.publish(target); setSeek(null); persist(true); interact();
-    } catch { setError(tr("tv.seekFailedPleaseRetry")); }
+    } catch { setErrorState({ message: tr("tv.seekFailedPleaseRetry"), needsSiteAccess: false }); }
   };
   const commitSeekRef = useRef(commitSeek); commitSeekRef.current = commitSeek;
   const handleProgressFocus = useCallback(() => {
@@ -646,6 +651,11 @@ export default function PlayerPage({
     }, SEEK_AUTO_COMMIT_MS);
   };
   const retryPlayback = () => { prefetched.current.clear(); persist(true); setAttempt(value => value + 1); interact(); };
+  useTvAutoRetryOnCookies({
+    enabled: Boolean(error) && !blocked,
+    activeSourceId: activeSource?.id ?? null,
+    onRetry: retryPlayback,
+  });
   const replay = () => {
     clock.current.seconds = 0; pendingRestore.current = 0; wanted.current = true;
     outroSkippedSession.current = ""; setOutroCountdown(null);
@@ -712,7 +722,7 @@ export default function PlayerPage({
       return;
     }
     persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = ""; pendingNotice.current = "";
-    setError(""); setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setQuality(next);
+    setErrorState(null); setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setQuality(next);
     persistPreferences({ rate, quality: next });
   };
   const selectQualityOption = (option: ResolvedQualityOption) => {
@@ -724,7 +734,7 @@ export default function PlayerPage({
     }
     const notice = formatQualitySwitchedMessage(option, qualityPlan.mode);
     if (option.kind === "hls-level") {
-      setError("");
+      setErrorState(null);
       setSelectedQualityId(option.id);
       setFallbackNotice(notice);
       return;
@@ -736,7 +746,7 @@ export default function PlayerPage({
       return;
     }
     persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = ""; pendingNotice.current = "";
-    setError(""); setFallbackNotice(notice); setOutroCountdown(null); setPlaying(false); setWaiting(true);
+    setErrorState(null); setFallbackNotice(notice); setOutroCountdown(null); setPlaying(false); setWaiting(true);
     setSelectedQualityId(option.id);
   };
   const changeRate = (next: number) => {
@@ -886,7 +896,7 @@ export default function PlayerPage({
                 }
               }
             }}
-            onPlaying={() => { if (currentSession(session)) { setPlaying(true); setWaiting(false); setError(""); } }}
+            onPlaying={() => { if (currentSession(session)) { setPlaying(true); setWaiting(false); setErrorState(null); } }}
             onPause={() => { if (currentSession(session)) { setOutroCountdown(null); setPlaying(false); playbackClock.publish(clock.current.seconds); setControls(true); persist(true); } }}
             onWaiting={() => { if (currentSession(session)) { setWaiting(true); playbackClock.publish(clock.current.seconds); setControls(true); } }}
             onEnded={() => onEnded(session)}
@@ -897,23 +907,23 @@ export default function PlayerPage({
                 setFailedQualityIds(prev => (prev.includes(fallback.failed.id) ? prev : [...prev, fallback.failed.id]));
                 if (qualityPlan.mode === "legacy") {
                   persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = "";
-                  setError(""); setPlaying(false); setWaiting(true); setQuality("main"); setSelectedQualityId(null);
+                  setErrorState(null); setPlaying(false); setWaiting(true); setQuality("main"); setSelectedQualityId(null);
                   setFallbackNotice(fallback.message);
                   persistPreferences({ rate, quality: "main" });
                 } else if (fallback.fallback.kind === "hls-level") {
-                  setError("");
+                  setErrorState(null);
                   setSelectedQualityId(fallback.fallback.id);
                   setFallbackNotice(fallback.message);
                   video.current?.retry();
                 } else {
                   persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = "";
-                  setError(""); setPlaying(false); setWaiting(true);
+                  setErrorState(null); setPlaying(false); setWaiting(true);
                   setSelectedQualityId(fallback.fallback.id);
                   setFallbackNotice(fallback.message);
                 }
                 return;
               }
-              setFallbackNotice(""); setError(trDynamic(message)); setWaiting(false); setPlaying(false); setControls(false);
+              setFallbackNotice(""); setErrorState(formatTvDisplayError(message, N_("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); setPlaying(false); setControls(false);
             }}
             onClick={showControls}
           />
@@ -953,11 +963,21 @@ export default function PlayerPage({
             <div className="tv-player-message" role="alert">
               <h2>{tr("tv.playbackInterrupted")}</h2>
               <p>{error}</p>
-              <div data-tv-region="player-error">
-                <button data-tv-focus="player:retry" onClick={retryPlayback}>
+              <div className="tv-player-error-actions" data-tv-region="player-error">
+                {errorNeedsSiteAccess && openLanCookieSync && (
+                  <button
+                    type="button"
+                    className="tv-primary"
+                    data-tv-focus="player:sync-cookies"
+                    onClick={openLanCookieSync}
+                  >
+                    {tr("tv.syncCookiesFromPhoneOrPc")}
+                  </button>
+                )}
+                <button type="button" data-tv-focus="player:retry" onClick={retryPlayback}>
                   {content.kind === "post" ? tr("tv.retrySegment") : tr("tv.retryEpisode")}
                 </button>
-                <button data-tv-focus="player:error-back" onClick={exit}>
+                <button type="button" data-tv-focus="player:error-back" onClick={exit}>
                   {tr("tv.backToDetails")}
                 </button>
               </div>

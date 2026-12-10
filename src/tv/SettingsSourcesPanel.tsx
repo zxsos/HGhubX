@@ -26,6 +26,7 @@ import {
 import { pickLine, setAutoLine } from "../shared/network/autoLine";
 import { STORAGE_KEYS } from "../shared/storage/storage";
 import { focusElement, useRemoteScope, type RemoteKey } from "./remote";
+import { TV_COOKIES_UPDATED_DOM_EVENT } from "./siteAccessError";
 import { TvModal } from "./ui";
 
 const ALIAS_KEYS = [
@@ -89,6 +90,7 @@ export default function SettingsSourcesPanel({
   const [editingAliasSource, setEditingAliasSource] = useState<InstalledSourceSummary | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
   const [sourceStatuses, setSourceStatuses] = useState<Record<string, SourceCardStatus>>({});
+  const [cookieCounts, setCookieCounts] = useState<Record<string, number>>({});
   const [organization, setOrganization] = useState<SourceOrganization>(() => {
     try { return readSourceOrganization(); } catch { return EMPTY_ORGANIZATION; }
   });
@@ -109,6 +111,32 @@ export default function SettingsSourcesPanel({
       window.removeEventListener("storage", onStorage);
     };
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    let alive = true;
+    const refreshCookies = () => {
+      void api
+        .sourceCookieListAll()
+        .then((items) => {
+          if (!alive) return;
+          const next: Record<string, number> = {};
+          for (const item of items) {
+            next[item.sourceId] = item.status.cookieCount;
+          }
+          setCookieCounts(next);
+        })
+        .catch(() => {});
+    };
+    refreshCookies();
+    window.addEventListener(TV_COOKIES_UPDATED_DOM_EVENT, refreshCookies);
+    window.addEventListener("hg:source-changed", refreshCookies);
+    return () => {
+      alive = false;
+      window.removeEventListener(TV_COOKIES_UPDATED_DOM_EVENT, refreshCookies);
+      window.removeEventListener("hg:source-changed", refreshCookies);
+    };
+  }, [active, sources]);
 
   const resetBatchState = () => {
     setManagingSources(false);
@@ -405,6 +433,8 @@ export default function SettingsSourcesPanel({
             );
           }
           const cardStatus = sourceStatuses[src.id];
+          const isDemo = isDemoOfflineSource(src);
+          const cookieCount = cookieCounts[src.id] ?? 0;
           return (
             <div key={src.id} className={`tv-source-card${src.active ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}>
               <div className="tv-source-head">
@@ -414,8 +444,11 @@ export default function SettingsSourcesPanel({
                 )}
                 <span className="tv-source-ver">v{src.version}</span>
                 {pinned && <span className="tv-badge tv-badge-pin">{tr("source.pinned")}</span>}
-                {isDemoOfflineSource(src) && <span className="tv-badge">{tr("common.demo")}</span>}
+                {isDemo && <span className="tv-badge">{tr("common.demo")}</span>}
                 {src.active && <span className="tv-badge">{tr("common.active")}</span>}
+                {!isDemo && cookieCount > 0 && (
+                  <span className="tv-badge tv-badge-cookie">{tr("tv.cookieCountBadge", cookieCount)}</span>
+                )}
               </div>
               <div className="tv-source-actions-row" data-tv-region={`source-row-${src.id}`}>
                 {src.active ? (
@@ -522,6 +555,28 @@ export default function SettingsSourcesPanel({
                     }, "")}
                   >
                     {tr("source.rollback")}
+                  </button>
+                )}
+                {!isDemo && (
+                  <button
+                    data-tv-focus={`src-cookie-lan-${src.id}`}
+                    disabled={busy}
+                    onClick={onGoSync}
+                  >
+                    {tr("tv.receiveCookiesViaLan")}
+                  </button>
+                )}
+                {!isDemo && cookieCount > 0 && (
+                  <button
+                    data-tv-focus={`src-cookie-clear-${src.id}`}
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      await api.sourceClearCookies(src.id);
+                      setCookieCounts((prev) => ({ ...prev, [src.id]: 0 }));
+                      setCardStatus(src.id, { text: tr("source.siteAccessCleared"), isError: false });
+                    }, tr("source.siteAccessCleared"))}
+                  >
+                    {tr("source.siteAccessClearCookies")}
                   </button>
                 )}
                 <button

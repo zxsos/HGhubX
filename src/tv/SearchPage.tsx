@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tr, trDynamic, useLocale } from "../shared/i18n";
-import { TvCoverImg } from "./ui";
+import { TvCoverImg, useTvLanCookieSync } from "./ui";
 import { blockReason, useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { qualifyVisiblePosts } from "./postEligibility";
 import { queryCatalog, retryCatalog, startCatalog, useCatalogStatus } from "./search/catalog";
+import { formatTvDisplayError, isTvSiteAccessError, useTvAutoRetryOnCookies } from "./siteAccessError";
 import { useTvSource } from "./TvProvider";
 import { useGridWindow } from "./useGridWindow";
 import "./search/search.css";
@@ -14,14 +15,8 @@ const SEARCH_GRID_COLUMNS = 3;
 const SEARCH_WINDOW_SIZE = 36;
 const CATALOG_REFRESH_THROTTLE_MS = 4000;
 const EMPTY_ITEMS: TvContent[] = [];
-type Results = { identity: string; items: TvContent[]; offset: number; hasMore: boolean; total: number; retryable: number; loading: boolean; error: string };
-const initial = (identity: string): Results => ({ identity, items: EMPTY_ITEMS, offset: 0, hasMore: false, total: 0, retryable: 0, loading: false, error: "" });
-
-function formatError(cause: unknown): string {
-  const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
-  const cleaned = raw.replace(/^Error:\s*/i, "").trim();
-  return cleaned ? trDynamic(cleaned) : tr("common.failedToLoadPleaseRetry");
-}
+type Results = { identity: string; items: TvContent[]; offset: number; hasMore: boolean; total: number; retryable: number; loading: boolean; error: string; needsSiteAccess: boolean };
+const initial = (identity: string): Results => ({ identity, items: EMPTY_ITEMS, offset: 0, hasMore: false, total: 0, retryable: 0, loading: false, error: "", needsSiteAccess: false });
 
 const SearchKeyboard = memo(function SearchKeyboard({
   onAppend,
@@ -164,6 +159,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
 }) {
   useLocale();
   const { activeSource, sourceState } = useTvSource();
+  const openLanCookieSync = useTvLanCookieSync();
   const canSearch = sourceState === "unsupported" || Boolean(activeSource?.capabilities.search);
   const searchOnly = !allowVideos && !allowPosts && canSearch;
   const [query, setQuery] = useState("");
@@ -214,7 +210,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
     busy.current = true;
     const previous = append && state.current.identity === key ? state.current : initial(key);
     const retained = state.current.identity === key ? state.current : initial(key);
-    setResults({ ...retained, loading: true, error: "" });
+    setResults({ ...retained, loading: true, error: "", needsSiteAccess: false });
     let offset = previous.offset, found = [...previous.items], retryable = previous.retryable, hasMore = false, total = previous.total;
     try {
       // One current page plus at most two extra pages. The next step is explicit.
@@ -241,12 +237,13 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
         } else if (append) {
           pendingRevealEndRef.current = false;
         }
-        setResults({ identity: key, items: found, offset, hasMore, total, retryable, loading: false, error: "" });
+        setResults({ identity: key, items: found, offset, hasMore, total, retryable, loading: false, error: "", needsSiteAccess: false });
       }
     } catch (error) {
       if (current()) {
         pendingRevealEndRef.current = false;
-        setResults({ ...retained, loading: false, error: formatError(error) });
+        const formatted = formatTvDisplayError(error);
+        setResults({ ...retained, loading: false, error: formatted.message, needsSiteAccess: formatted.needsSiteAccess });
       }
     } finally { if (token === sequence.current) busy.current = false; }
   }, [source, paused, identity, term]);
@@ -299,7 +296,21 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
     () => rawItems.filter(item => !blockReason(item.tags, preferences.preferences)),
     [rawItems, preferences.preferences],
   );
+  const catalogNeedsSiteAccess = Boolean(!searchOnly && status.error && isTvSiteAccessError(status.error));
   const showLoadActions = visible.hasMore || visible.retryable > 0 || Boolean(visible.error);
+
+  useTvAutoRetryOnCookies({
+    enabled: !paused && (Boolean(visible.error) || Boolean(!searchOnly && status.error)),
+    activeSourceId: activeSource?.id ?? null,
+    onRetry: () => {
+      if (!searchOnly && status.error) {
+        void retryCatalog(source, false, { videos: allowVideos, posts: allowPosts, search: canSearch });
+      }
+      if (state.current.error) {
+        void load(false, true);
+      }
+    },
+  });
 
   return (
     <section className="tv-search" aria-label={tr("tv.initialsSearch")}>
@@ -308,6 +319,16 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
         {!searchOnly && status.error ? (
           <div className="tv-search-sync-error" role="alert" data-tv-region="search-catalog-actions">
             <span className="tv-search-sync-badge is-error">{tr("tv.syncStopped", trDynamic(status.error))}</span>
+            {catalogNeedsSiteAccess && openLanCookieSync && (
+              <button
+                className="tv-primary"
+                data-tv-focus="search:sync-cookies-catalog"
+                type="button"
+                onClick={openLanCookieSync}
+              >
+                {tr("tv.syncCookiesFromPhoneOrPc")}
+              </button>
+            )}
             <button
               data-tv-focus="search:retry-catalog"
               type="button"
@@ -361,6 +382,17 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
           {visible.retryable > 0 && <p className="tv-status">{tr("tv.itemsCouldNotBeVerifiedRetry", visible.retryable)}</p>}
           {showLoadActions && (
             <div className="tv-search-actions" data-tv-region="search-load" data-tv-columns="2">
+              {visible.error && visible.needsSiteAccess && openLanCookieSync && (
+                <button
+                  className="tv-primary"
+                  data-tv-focus="search:sync-cookies"
+                  disabled={visible.loading}
+                  type="button"
+                  onClick={openLanCookieSync}
+                >
+                  {tr("tv.syncCookiesFromPhoneOrPc")}
+                </button>
+              )}
               {visible.hasMore && (
                 <button
                   data-tv-focus="search:load-more"

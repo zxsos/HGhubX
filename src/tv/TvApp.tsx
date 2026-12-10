@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime } from "../shared/api/api";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
-import type { LanHandoffPayload } from "../shared/lan/types";
+import type { LanHandoffPayload, SourceCookiesUpdatedEvent } from "../shared/lan/types";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { runBack } from "../shared/lib/back";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
@@ -28,7 +28,8 @@ import PlayerPage from "./PlayerPage";
 import TvLanInterconnect from "./TvLanInterconnect";
 import TvDeepLinkImportModal from "./TvDeepLinkImportModal";
 import TvSourceSwitcher from "./TvSourceSwitcher";
-import { TvModal, TvStatus, TvTabActiveContext } from "./ui";
+import { TvLanCookieSyncContext, TvModal, TvStatus, TvTabActiveContext } from "./ui";
+import { TV_COOKIES_UPDATED_DOM_EVENT } from "./siteAccessError";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import OledBurnInGuard from "../shared/ui/OledBurnInGuard";
 import TvErrorBoundary from "./TvErrorBoundary";
@@ -145,6 +146,7 @@ export default function TvApp(){
   const [demoBusy,setDemoBusy]=useState(false);
   const [demoErr,setDemoErr]=useState("");
   const [sourceSwitcherOpen,setSourceSwitcherOpen]=useState(false);
+  const [lanCookieSyncOpen,setLanCookieSyncOpen]=useState(false);
   const [settingsGroupRequest,setSettingsGroupRequest]=useState<{group:string;seq:number}|null>(null);
   const [handoffBusy,setHandoffBusy]=useState(false);
   const [handoffErr,setHandoffErr]=useState("");
@@ -156,6 +158,8 @@ export default function TvApp(){
   const sourceSwitchAvailable=sourceState!==null&&sourceState!=="unsupported";
   const needsSource=sourceState!==null&&sourceState!=="unsupported"&&!activeSource;
   const demoActive=!needsSource&&isDemoOfflineSource(activeSource);
+  const canOpenLanCookieSync=Boolean(activeSource&&!demoActive);
+  const openLanCookieSync=useCallback(()=>{setLanCookieSyncOpen(true);},[]);
   const allowPlayback=!activeSource||hasPlaybackCapability(activeSource.capabilities);
   const openHandoffRoute=(payload:LanHandoffPayload,canPlay:boolean)=>{
     const content:TvContent={
@@ -205,9 +209,21 @@ export default function TvApp(){
     }
     if(prevSourceId.current!==nextId){
       setDemoErr("");
+      setLanCookieSyncOpen(false);
     }
     prevSourceId.current=nextId;
   },[activeSource?.id,needsSource]);
+  useEffect(()=>{
+    if(!lanCookieSyncOpen)return;
+    const onCookiesUpdated=(event:Event)=>{
+      const detail=(event as CustomEvent<SourceCookiesUpdatedEvent>).detail;
+      if(detail&&detail.fromLan&&detail.cookieCount>0){
+        setLanCookieSyncOpen(false);
+      }
+    };
+    window.addEventListener(TV_COOKIES_UPDATED_DOM_EVENT,onCookiesUpdated);
+    return()=>window.removeEventListener(TV_COOKIES_UPDATED_DOM_EVENT,onCookiesUpdated);
+  },[lanCookieSyncOpen]);
   useEffect(()=>{
     if(!enabledNav.some(item=>item.id===tab)){
       setTab(defaultTab);
@@ -260,7 +276,7 @@ export default function TvApp(){
       if(!current&&active?.closest(".tv-sidebar")&&focusContent(page))return true;
       back();return true;
     }
-    if(key==="menu"&&!playing&&!sourceSwitcherOpen&&sourceSwitchAvailable){
+    if(key==="menu"&&!playing&&!sourceSwitcherOpen&&!lanCookieSyncOpen&&sourceSwitchAvailable){
       setSourceSwitcherOpen(true);
       return true;
     }
@@ -304,7 +320,7 @@ export default function TvApp(){
   const globalNotice=tv.error||prefs.storageError||(!needsSource?demoErr:"");
   const installedCount=sourceState&&sourceState!=="unsupported"?sourceState.sources.length:0;
   if(!tv.ready||sourceState===null)return <main className="tv-boot-status"><h1>{tr("tv.preparingLocalLibrary")}</h1><TvStatus busy={!tv.error} error={tv.error} onRetry={actions.retry}/></main>;
-  return <div className="tv-app">
+  return <TvLanCookieSyncContext.Provider value={canOpenLanCookieSync?openLanCookieSync:null}><div className="tv-app">
     {!current&&<nav className="tv-sidebar" aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);const disabledNav=needsSource&&id!=="settings";const navClass=id==="settings"?"tv-nav-settings":undefined;return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable&&!disabledNav?"true":undefined} disabled={disabledNav} className={navClass} aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText} title={id==="home"&&sourceSwitchAvailable&&!disabledNav?tr("tv.longPressOrPressMenuTo"):undefined} aria-current={tab===id&&!disabledNav?"page":undefined} {...(id==="home"&&!disabledNav?homeLongPress.bind:{})} onClick={event=>{if(disabledNav)return;if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
     {!current&&<div className="tv-sidebar-scrim" aria-hidden="true"/>}
     <main className={`tv-main-area${demoActive&&!current?" is-demo-active":""}`} hidden={!!current}>
@@ -453,7 +469,16 @@ export default function TvApp(){
         )}
       </TvModal>;
     })()}
-    <TvLaunchLanguageBar suppressed={!needsSource || Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink) || Boolean(incomingHandoff)} />
+    {lanCookieSyncOpen&&(
+      <TvModal
+        id="tv-lan-cookie-sync"
+        title={tr("tv.receiveCookiesViaLan")}
+        onClose={()=>setLanCookieSyncOpen(false)}
+      >
+        <TvLanInterconnect compact onImported={refreshSourceState}/>
+      </TvModal>
+    )}
+    <TvLaunchLanguageBar suppressed={!needsSource || Boolean(current) || tab === "settings" || sourceSwitcherOpen || Boolean(deepLink) || Boolean(incomingHandoff) || lanCookieSyncOpen} />
     <OledBurnInGuard
       enabled={playback.oledGuard}
       edition="tv"
@@ -461,5 +486,5 @@ export default function TvApp(){
       subscribeActivity={subscribeRemoteActivity}
       registerWakeInterceptor={registerOledWake}
     />
-  </div>;
+  </div></TvLanCookieSyncContext.Provider>;
 }

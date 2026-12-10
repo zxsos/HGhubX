@@ -455,6 +455,13 @@ html[data-cover-aspect="square"] .tv-detail-cover { flex-basis: 10.6rem; width: 
   overflow-wrap: anywhere;
 }
 .tv-player-message button + button { margin-left: .88rem; }
+.tv-player-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .75rem;
+}
+.tv-player-error-actions button + button { margin-left: 0; }
 
 /* Player episode selector modal */
 .tv-player-parts {

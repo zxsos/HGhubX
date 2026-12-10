@@ -10,7 +10,9 @@ import {
   type LanSourcesReceivedEvent,
   type LanSyncPayload,
   type LanSyncReceivedEvent,
+  type SourceCookiesUpdatedEvent,
 } from "../shared/lan/types";
+import { TV_COOKIES_UPDATED_DOM_EVENT } from "./siteAccessError";
 import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
 import { extractSourceChangedSnapshot, notifySourceChanged } from "../shared/lib/sourceEvents";
 import { useContentPreferences } from "../shared/model/contentPreferences";
@@ -700,6 +702,27 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
     register<LanHandoffEvent>(LAN_EVENTS.handoff, (ev) => {
       setIncomingHandoff(ev);
+    });
+
+    register<SourceCookiesUpdatedEvent>(LAN_EVENTS.sourceCookiesUpdated, (ev) => {
+      const sid = ev.sourceId?.trim() || "";
+      const snap = sourceStateRef.current;
+      const matched =
+        sid && snap && snap !== "unsupported"
+          ? snap.sources.find((s) => s.id === sid) ?? null
+          : null;
+      const label = ev.sourceName?.trim() || matched?.name || sid;
+      const domEvent = new CustomEvent<SourceCookiesUpdatedEvent>(TV_COOKIES_UPDATED_DOM_EVENT, {
+        detail: ev,
+        cancelable: true,
+      });
+      window.dispatchEvent(domEvent);
+      if (ev.fromLan && ev.cookieCount > 0) {
+        const msg = domEvent.defaultPrevented
+          ? tr("tv.cookiesReceivedAutoRetry", label, ev.cookieCount)
+          : tr("lan.cookiesReceivedToast", label, ev.cookieCount);
+        notifySyncNotice(msg);
+      }
     });
 
     void (async () => {

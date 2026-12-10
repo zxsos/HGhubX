@@ -32,8 +32,9 @@ use discovery::{
 use http::{
     handle_tcp_connection, post_encrypted_rpc, post_lan_http_bytes, IpRateLimiter,
     V2ByeRequest, V2CatalogResponse, V2ConnectPollBody, V2ConnectRequestBody,
-    V2LibrarySyncResponse, V2SourcePkgRequest, V2SourcePkgResponse, V2SourcePushRequest,
-    V2SourcePushResponse, WirePeerIdentity, PENDING_REQUEST_TTL,
+    V2LibrarySyncResponse, V2SourceCookiesPushRequest, V2SourceCookiesPushResponse,
+    V2SourcePkgRequest, V2SourcePkgResponse, V2SourcePushRequest, V2SourcePushResponse,
+    WirePeerIdentity, PENDING_REQUEST_TTL,
 };
 use legacy::{LanPushSession, LanPushStatus, TvSyncEnvelope};
 use once_cell::sync::Lazy;
@@ -48,8 +49,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sync::{
     build_peer_catalog, import_source_package_local, sanitize_lan_sync_payload,
-    validate_handoff_payload, LanConnectResult, LanDiscoveredPeer, LanHandoffPayload,
-    LanHandoffResult, LanOutgoingSas, LanPeerCatalog, LanSessionClosedEvent,
+    validate_handoff_payload, LanConnectResult, LanCookiePushReport, LanDiscoveredPeer,
+    LanHandoffPayload, LanHandoffResult, LanOutgoingSas, LanPeerCatalog, LanSessionClosedEvent,
     LanSessionConnectedEvent, LanSessionInfo, LanSourceTransferFailure, LanSourceTransferReport,
     LanSyncPayload, LanSyncStateResult, LocalImportOutcome, TvSyncData,
 };
@@ -325,6 +326,14 @@ impl LanRuntime {
         *g = sink;
     }
 
+    pub(crate) fn tauri_app_handle(&self) -> Option<AppHandle> {
+        let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        match &*sink {
+            LanEventSink::Tauri(app) => Some(app.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn emit_json<T: Serialize>(&self, event: &str, payload: &T) {
         let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
         sink.emit_json(event, payload);
@@ -400,7 +409,13 @@ impl LanRuntime {
             edition: cfg.edition,
             app_version: cfg.app_version,
             port: cfg.tcp_port,
-            caps: vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()],
+            caps: vec![
+                "sources".into(),
+                "library".into(),
+                "prefs".into(),
+                "handoff".into(),
+                "cookies".into(),
+            ],
         }
     }
 
@@ -2267,7 +2282,13 @@ impl LanRuntime {
             pair_id: pair_id.clone(),
             last_seen_at: now,
             online: true,
-            caps: vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()],
+            caps: vec![
+                "sources".into(),
+                "library".into(),
+                "prefs".into(),
+                "handoff".into(),
+                "cookies".into(),
+            ],
         };
 
         self.insert_session(ActiveLanSession {
@@ -2367,6 +2388,7 @@ impl LanRuntime {
         source_ids: Vec<String>,
         overwrite_conflicts: bool,
         activate_first_if_none: bool,
+        include_cookies: bool,
     ) -> Result<LanSourceTransferReport, String> {
         let session = self
             .get_session(session_id)
@@ -2389,10 +2411,23 @@ impl LanRuntime {
                 });
                 continue;
             };
+            let cookies = if include_cookies {
+                let export_sid = sid.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::source::clearance::export_source_cookies_for_lan(&export_sid)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+            } else {
+                None
+            };
             let req = V2SourcePushRequest {
                 raw,
                 overwrite_conflicts,
                 activate_if_none: activate_first_if_none && imported.is_empty(),
+                cookies,
             };
             match post_encrypted_rpc::<_, V2SourcePushResponse>(&session, "/v2/source/push", &req, 25)
                 .await
@@ -2420,6 +2455,50 @@ impl LanRuntime {
             imported,
             skipped,
             failed,
+        })
+    }
+
+    pub(crate) async fn push_source_cookies_internal(
+        &self,
+        session_id: &str,
+        source_id: &str,
+    ) -> Result<LanCookiePushReport, String> {
+        let sid = source_id.trim().to_string();
+        if sid.is_empty() || !crate::source::manifest::is_safe_id(&sid) {
+            return Err(crate::i18n_err::key("error.sourceNotFound"));
+        }
+        let session = self
+            .get_session(session_id)
+            .ok_or_else(|| crate::i18n_err::key("error.lanNotConnected"))?;
+
+        let store = Arc::clone(&self.source_store);
+        let export_sid = sid.clone();
+        let bundle = tokio::task::spawn_blocking(move || {
+            if store.get_package(&export_sid).is_none() {
+                return Err(crate::i18n_err::key("error.lanLocalSourceNotFound"));
+            }
+            crate::source::clearance::export_source_cookies_for_lan(&export_sid)
+        })
+        .await
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+
+        let Some(bundle) = bundle.filter(|b| !b.origins.is_empty()) else {
+            return Err(crate::i18n_err::key("error.lanNoCookiesToPush"));
+        };
+
+        let req = V2SourceCookiesPushRequest {
+            source_id: sid,
+            cookies: bundle,
+        };
+        let resp: V2SourceCookiesPushResponse =
+            post_encrypted_rpc(&session, "/v2/source/cookies/push", &req, 20).await?;
+        if !resp.ok {
+            return Err(crate::i18n_err::key("error.lanCookiePushFailed"));
+        }
+        Ok(LanCookiePushReport {
+            source_id: resp.source_id,
+            cookie_count: resp.cookie_count,
+            origin_count: resp.origin_count,
         })
     }
 
@@ -2777,6 +2856,7 @@ pub async fn lan_push_sources(
     source_ids: Vec<String>,
     overwrite_conflicts: Option<bool>,
     activate_first_if_none: Option<bool>,
+    include_cookies: Option<bool>,
 ) -> Result<LanSourceTransferReport, String> {
     let rt = global_runtime();
     rt.set_sink(LanEventSink::Tauri(app));
@@ -2785,8 +2865,20 @@ pub async fn lan_push_sources(
         source_ids,
         overwrite_conflicts.unwrap_or(false),
         activate_first_if_none.unwrap_or(true),
+        include_cookies.unwrap_or(false),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn lan_push_source_cookies(
+    app: AppHandle,
+    session_id: String,
+    source_id: String,
+) -> Result<LanCookiePushReport, String> {
+    let rt = global_runtime();
+    rt.set_sink(LanEventSink::Tauri(app));
+    rt.push_source_cookies_internal(&session_id, &source_id).await
 }
 
 #[tauri::command]
@@ -3057,7 +3149,13 @@ mod tests {
 
         // 3. Encrypted push source A -> B (verifies QuickJS init + KV isolation + event emitted).
         let push_rep = rt_a
-            .push_sources_internal(&session_id, vec!["com.test.only-a".into(), "com.test.shared".into()], false, false)
+            .push_sources_internal(
+                &session_id,
+                vec!["com.test.only-a".into(), "com.test.shared".into()],
+                false,
+                false,
+                false,
+            )
             .await
             .unwrap();
         assert!(push_rep.ok);

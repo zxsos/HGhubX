@@ -13,15 +13,17 @@ use super::crypto::{
 use super::discovery::{is_allowed_lan_ipv4, is_allowed_lan_peer_ip, normalize_peer_ipv4};
 use super::legacy;
 use super::sync::{
-    import_source_package_local, sanitize_lan_sync_payload, validate_handoff_payload,
-    LanDiscoveredPeer, LanHandoffEvent, LanHandoffPayload, LanHandoffResult, LanIncomingRequest,
-    LanSessionClosedEvent, LanSessionConnectedEvent, LanSourcesReceivedEvent, LanSyncPayload,
-    LanSyncReceivedEvent, LocalImportOutcome, WireCatalogEntry,
+    import_source_package_local, resolve_authorized_fixed_origins_for_lan,
+    sanitize_lan_sync_payload, validate_handoff_payload, LanDiscoveredPeer, LanHandoffEvent,
+    LanHandoffPayload, LanHandoffResult, LanIncomingRequest, LanSessionClosedEvent,
+    LanSessionConnectedEvent, LanSourcesReceivedEvent, LanSyncPayload, LanSyncReceivedEvent,
+    LocalImportOutcome, SourceCookiesUpdatedEvent, WireCatalogEntry,
 };
 use super::{
     ActiveLanSession, LanRuntime, PendingIncomingOutcome, PendingIncomingRequest,
 };
-use crate::source::manifest::MAX_PACKAGE_JSON_BYTES;
+use crate::source::clearance::LanSourceCookiesBundle;
+use crate::source::manifest::{is_safe_id, MAX_PACKAGE_JSON_BYTES};
 use crate::source::peer_store::{clean_device_name, now_secs, PairedPeer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -170,12 +172,50 @@ pub(crate) struct V2SourcePkgResponse {
     pub(crate) error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct V2SourcePushRequest {
     pub(crate) raw: String,
     pub(crate) overwrite_conflicts: bool,
     pub(crate) activate_if_none: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cookies: Option<LanSourceCookiesBundle>,
+}
+
+impl std::fmt::Debug for V2SourcePushRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("V2SourcePushRequest")
+            .field("raw_len", &self.raw.len())
+            .field("overwrite_conflicts", &self.overwrite_conflicts)
+            .field("activate_if_none", &self.activate_if_none)
+            .field("has_cookies", &self.cookies.is_some())
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct V2SourceCookiesPushRequest {
+    pub(crate) source_id: String,
+    pub(crate) cookies: LanSourceCookiesBundle,
+}
+
+impl std::fmt::Debug for V2SourceCookiesPushRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("V2SourceCookiesPushRequest")
+            .field("source_id", &self.source_id)
+            .field("cookies", &"[redacted]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct V2SourceCookiesPushResponse {
+    pub(crate) ok: bool,
+    pub(crate) source_id: String,
+    pub(crate) cookie_count: usize,
+    pub(crate) origin_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +278,7 @@ fn max_body_for_path(path: &str) -> (usize, &'static str) {
         "/v2/connect/request" | "/v2/connect/poll" | "/v2/connect/cancel" | "/v2/bye" => {
             (MAX_CONNECT_BODY_BYTES, "body_too_large")
         }
+        "/v2/source/cookies/push" => (1024 * 1024, "body_too_large_v2"),
         "/v2/catalog" | "/v2/source/pkg" | "/v2/source/push" | "/v2/library/sync"
         | "/v2/handoff" => (MAX_V2_BODY_BYTES, "body_too_large_v2"),
         "/sync" | "/pair" | "/peer/sync" => (MAX_SYNC_BODY_BYTES, "body_too_large_sync"),
@@ -547,8 +588,8 @@ async fn handle_v2_route(
         "/v2/connect/request" => handle_v2_connect_request(stream, peer_v4, runtime, body).await,
         "/v2/connect/poll" => handle_v2_connect_poll(stream, runtime, body).await,
         "/v2/connect/cancel" => handle_v2_connect_cancel(stream, runtime, body).await,
-        "/v2/catalog" | "/v2/source/pkg" | "/v2/source/push" | "/v2/library/sync"
-        | "/v2/handoff" | "/v2/bye" => {
+        "/v2/catalog" | "/v2/source/pkg" | "/v2/source/push" | "/v2/source/cookies/push"
+        | "/v2/library/sync" | "/v2/handoff" | "/v2/bye" => {
             handle_v2_encrypted_route(stream, runtime, path, headers, body).await;
         }
         _ => {
@@ -740,7 +781,13 @@ async fn handle_v2_connect_request(
             pair_id: Some(pair_id.to_string()),
             last_seen_at: now,
             online: true,
-            caps: vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()],
+            caps: vec![
+                "sources".into(),
+                "library".into(),
+                "prefs".into(),
+                "handoff".into(),
+                "cookies".into(),
+            ],
         };
 
         let _ = runtime.peer_store.touch_peer_meta(
@@ -925,7 +972,13 @@ async fn handle_v2_connect_request(
             pair_id: pair_id.clone(),
             last_seen_at: now,
             online: true,
-            caps: vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()],
+            caps: vec![
+                "sources".into(),
+                "library".into(),
+                "prefs".into(),
+                "handoff".into(),
+                "cookies".into(),
+            ],
         };
 
         runtime.insert_session(ActiveLanSession {
@@ -1150,6 +1203,65 @@ async fn handle_v2_connect_cancel(
     write_json(stream, "200 OK", &json!({ "ok": true })).await;
 }
 
+async fn import_received_lan_cookies(
+    runtime: &Arc<LanRuntime>,
+    peer_name: &str,
+    source_id: &str,
+    bundle: LanSourceCookiesBundle,
+) -> Result<(usize, usize), String> {
+    let sid = source_id.trim().to_string();
+    if sid.is_empty() || !is_safe_id(&sid) {
+        return Err(crate::i18n_err::key("error.lanRequestFormatInvalid"));
+    }
+    let bundle_sid = bundle.source_id.trim();
+    if !bundle_sid.is_empty() && bundle_sid != sid {
+        return Err(crate::i18n_err::key("error.lanRequestFormatInvalid"));
+    }
+
+    let store = Arc::clone(&runtime.source_store);
+    let apply_side_effects = runtime.apply_global_side_effects;
+    let import_sid = sid.clone();
+    let (source_name, cookie_count, origin_count) = tokio::task::spawn_blocking(move || {
+        let pkg = store
+            .get_package(&import_sid)
+            .ok_or_else(|| crate::i18n_err::key("error.lanPeerSourceNotInstalled"))?;
+        let source_name = pkg.manifest.name.clone();
+        let authorized_origins =
+            resolve_authorized_fixed_origins_for_lan(&store, &import_sid, &pkg, apply_side_effects);
+        let status = crate::source::clearance::import_lan_cookies(
+            &import_sid,
+            bundle,
+            &authorized_origins,
+        )?;
+        Ok::<(String, usize, usize), String>((
+            source_name,
+            status.cookie_count,
+            status.origins.len(),
+        ))
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+
+    if runtime.apply_global_side_effects {
+        let app_handle = runtime.tauri_app_handle();
+        crate::source::browser_fetch::clear_for_source(app_handle.as_ref(), &sid);
+    }
+
+    runtime.emit_json(
+        "hg:source-cookies-updated",
+        &SourceCookiesUpdatedEvent {
+            source_id: Some(sid),
+            source_name: Some(source_name),
+            from_lan: true,
+            from_name: Some(peer_name.to_string()),
+            cookie_count,
+            origin_count,
+        },
+    );
+
+    Ok((cookie_count, origin_count))
+}
+
 async fn handle_v2_encrypted_route(
     stream: &mut TcpStream,
     runtime: &Arc<LanRuntime>,
@@ -1228,6 +1340,7 @@ async fn handle_v2_encrypted_route(
                 .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"));
             match parsed {
                 Ok(req) => {
+                    let attached_cookies = req.cookies;
                     let resp = match import_source_package_local(
                         Arc::clone(&runtime.source_store),
                         &req.raw,
@@ -1248,6 +1361,15 @@ async fn handle_v2_encrypted_route(
                                     skipped: Vec::new(),
                                 },
                             );
+                            if let Some(bundle) = attached_cookies {
+                                let _ = import_received_lan_cookies(
+                                    runtime,
+                                    &session.peer.name,
+                                    &summary.id,
+                                    bundle,
+                                )
+                                .await;
+                            }
                             V2SourcePushResponse {
                                 status: "imported".into(),
                                 id: Some(summary.id.clone()),
@@ -1265,6 +1387,15 @@ async fn handle_v2_encrypted_route(
                                     skipped: vec![id.clone()],
                                 },
                             );
+                            if let Some(bundle) = attached_cookies {
+                                let _ = import_received_lan_cookies(
+                                    runtime,
+                                    &session.peer.name,
+                                    &id,
+                                    bundle,
+                                )
+                                .await;
+                            }
                             V2SourcePushResponse {
                                 status: "skipped".into(),
                                 id: Some(id),
@@ -1281,6 +1412,36 @@ async fn handle_v2_encrypted_route(
                     };
                     serde_json::to_vec(&resp)
                         .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "/v2/source/cookies/push" => {
+            let parsed = serde_json::from_slice::<V2SourceCookiesPushRequest>(&plaintext)
+                .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"));
+            match parsed {
+                Ok(req) => {
+                    let target_id = req.source_id.trim().to_string();
+                    match import_received_lan_cookies(
+                        runtime,
+                        &session.peer.name,
+                        &target_id,
+                        req.cookies,
+                    )
+                    .await
+                    {
+                        Ok((cookie_count, origin_count)) => {
+                            let resp = V2SourceCookiesPushResponse {
+                                ok: true,
+                                source_id: target_id,
+                                cookie_count,
+                                origin_count,
+                            };
+                            serde_json::to_vec(&resp)
+                                .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 Err(e) => Err(e),
             }

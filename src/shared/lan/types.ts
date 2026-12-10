@@ -15,6 +15,7 @@ export const LAN_EVENTS = {
   sourcesReceived: "hg:lan-sources-received",
   syncReceived: "hg:lan-sync-received",
   handoff: "hg:lan-handoff",
+  sourceCookiesUpdated: "hg:source-cookies-updated",
 } as const;
 
 export type LanSessionInfo = {
@@ -202,6 +203,28 @@ export type LanSyncReceivedEvent = {
   fromDeviceId: string;
   fromName: string;
   payload: LanSyncPayload;
+};
+
+export type LanActiveSession = {
+  sessionId: string;
+  peer: LanDiscoveredPeer;
+  pairId?: string | null;
+  sas?: string | null;
+};
+
+export type LanCookiePushReport = {
+  sourceId: string;
+  cookieCount: number;
+  originCount: number;
+};
+
+export type SourceCookiesUpdatedEvent = {
+  sourceId?: string | null;
+  sourceName?: string | null;
+  fromLan?: boolean;
+  fromName?: string | null;
+  cookieCount: number;
+  originCount?: number;
 };
 
 export type LanSourcesReceivedEvent = {

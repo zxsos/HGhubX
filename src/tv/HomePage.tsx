@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
-import { N_, tr, trDynamic, useLocale, type MessageKey } from "../shared/i18n";
+import { N_, tr, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, needsLibraryMetadata, type TvContent } from "./model";
 import { rankCard, videoCard } from "./catalogCards";
 import { indexMetadata } from "./search/catalog";
+import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
 import { useTvLibrary, useTvSource } from "./TvProvider";
 import { TvCard, TvCoverImg, TvStatus } from "./ui";
 import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
@@ -87,21 +88,16 @@ const HomeSpotlight = memo(function HomeSpotlight({
   );
 });
 
-function formatError(cause: unknown): string {
-  const raw = (cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "").trim();
-  const cleaned = raw.replace(/^Error:\s*/i, "").trim();
-  return cleaned ? trDynamic(cleaned) : tr("common.failedToLoadPleaseRetry");
-}
-
 export default memo(function HomePage({ onOpen, active = true }: { onOpen: (content: TvContent) => void; active?: boolean }) {
   const locale = useLocale();
   const { source, sourceKey, activeSource, sourceState, error: providerError } = useTvSource();
   const library = useTvLibrary(active);
   const { blockReason, revision } = useContentPreferences();
   const [rows, setRows] = useState<HomeRow[]>([]);
-  const [error, setError] = useState("");
+  const [errorState, setErrorState] = useState<TvDisplayError | null>(null);
   const [busy, setBusy] = useState(true);
   const [retry, setRetry] = useState(0);
+  const error = errorState?.message ?? "";
   const spotlightStoreRef = useRef<SpotlightStore | null>(null);
   if (!spotlightStoreRef.current) spotlightStoreRef.current = createSpotlightStore();
   const spotlightStore = spotlightStoreRef.current;
@@ -123,11 +119,11 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
       return;
     }
     if (!active) return;
-    if (!canHome) { setRows([]); setBusy(false); setError(""); return; }
+    if (!canHome) { setRows([]); setBusy(false); setErrorState(null); return; }
     if (fulfilled.current === identity) return;
     let current = true;
     setBusy(true);
-    setError("");
+    setErrorState(null);
     setRows([]);
     void (async () => {
       try {
@@ -173,13 +169,22 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
         setRows(next);
         void indexMetadata(source, next.flatMap((row) => row.items)).catch(() => {});
       } catch (e) {
-        if (current) setError(formatError(e));
+        if (current) setErrorState(formatTvDisplayError(e));
       } finally {
         if (current) setBusy(false);
       }
     })();
     return () => { current = false; };
   }, [sourceKey, source, providerError, retry, revision, active, identity, canHome, canRank, shelfChannelKey]);
+
+  useTvAutoRetryOnCookies({
+    enabled: active && Boolean(errorState),
+    activeSourceId: activeSource?.id ?? null,
+    onRetry: () => {
+      fulfilled.current = "";
+      setRetry((r) => r + 1);
+    },
+  });
 
   const historyEntries = useMemo(
     () => library.filter((entry) => entry.progress).sort((a, b) => b.progress!.updatedAt - a.progress!.updatedAt).slice(0, 15),
@@ -261,6 +266,7 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
         <TvStatus
           busy={busy}
           error={error}
+          needsSiteAccess={Boolean(errorState?.needsSiteAccess)}
           empty={!busy && !error && visibleRows.length === 0 ? tr("tv.noContentToDisplayOnThis") : undefined}
           onRetry={() => setRetry((r) => r + 1)}
         />

@@ -1,10 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { isMobile } from "../../../shared/api/api";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { api, isMobile } from "../../../shared/api/api";
 import { formatUserError } from "../../../shared/api/errorFormat";
 import { formatI18nList, formatNamedError, N_, tr, trDynamic } from "../../../shared/i18n";
-import type { LanCatalogItem, LanCatalogStatus, LanDiscoveredPeer } from "../../../shared/lan/types";
+import {
+  LAN_EVENTS,
+  type LanCatalogItem,
+  type LanCatalogStatus,
+  type LanDiscoveredPeer,
+  type SourceCookiesUpdatedEvent,
+} from "../../../shared/lan/types";
 import type { LanInterconnectHandle } from "../../../shared/lan/useLanInterconnect";
-import { IChevronDown, ILayers, IMore, IRefresh, IVertSwap } from "../../../shared/ui/icons";
+import { IChevronDown, ILayers, ILockF, IMore, IRefresh, IVertSwap } from "../../../shared/ui/icons";
 import { Button, SegmentedControl } from "../../../shared/ui/ios/controls";
 import { Loader } from "../../../shared/ui/ios/effects";
 import SourceCheckbox from "../SourceCheckbox";
@@ -80,12 +87,20 @@ export default function LanActionDock({
   const [sendIds, setSendIds] = useState<string[]>([]);
   const [pullIds, setPullIds] = useState<string[]>([]);
   const [overwriteConflicts, setOverwriteConflicts] = useState(false);
+  const [includeCookies, setIncludeCookies] = useState(false);
+  const [cookieSourceId, setCookieSourceId] = useState("");
+  const [cookieCounts, setCookieCounts] = useState<Record<string, number> | null>(null);
+  const [cookiePushing, setCookiePushing] = useState(false);
   const [syncLibrary, setSyncLibrary] = useState(true);
   const [syncContentPrefs, setSyncContentPrefs] = useState(true);
   const [syncSourceOrg, setSyncSourceOrg] = useState(true);
   const [syncPlaybackPrefs, setSyncPlaybackPrefs] = useState(false);
   const seededRef = useRef<string | null>(null);
   const dockRef = useRef<HTMLElement>(null);
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const catalogRef = useRef(lan.catalog);
+  catalogRef.current = lan.catalog;
   const panelId = useId();
 
   const sessionId = lan.activeSession?.sessionId ?? null;
@@ -116,6 +131,7 @@ export default function LanActionDock({
   useEffect(() => {
     setPanel(DEFAULT_PANEL);
     setDirection("send");
+    setIncludeCookies(false);
     // On a single column the dock lands below the fold: bring it into view once connected.
     const el = dockRef.current;
     if (!el || typeof el.scrollIntoView !== "function") return;
@@ -125,10 +141,78 @@ export default function LanActionDock({
     el.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
   }, [sessionId]);
 
+  useEffect(() => {
+    let alive = true;
+    let unlisten: UnlistenFn | null = null;
+    const loadCookieCounts = () => {
+      void api
+        .sourceCookieListAll()
+        .then((items) => {
+          if (!alive) return;
+          const map: Record<string, number> = {};
+          for (const item of items) {
+            map[item.sourceId] = item.status.cookieCount;
+          }
+          setCookieCounts(map);
+        })
+        .catch(() => {
+          if (alive) setCookieCounts(null);
+        });
+    };
+    loadCookieCounts();
+    void listen<SourceCookiesUpdatedEvent>(LAN_EVENTS.sourceCookiesUpdated, (event) => {
+      if (!alive || !event.payload) return;
+      loadCookieCounts();
+      if (event.payload.fromLan) {
+        const sid = event.payload.sourceId?.trim() || "";
+        const matched = sid ? catalogRef.current?.localSources.find((s) => s.id === sid) : undefined;
+        const label = event.payload.sourceName?.trim() || matched?.name || sid;
+        if (label) {
+          toastRef.current(tr("lan.cookiesReceivedToast", label, event.payload.cookieCount), "ok");
+        }
+      }
+    })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [sessionId]);
+
   const missingCount = useMemo(
     () => (catalog ? missingOnOtherSide(catalog.localSources).length : 0),
     [catalog],
   );
+
+  const localCookieSources = useMemo(
+    () => (catalog?.localSources ?? []).filter((s) => !s.isDemo),
+    [catalog?.localSources],
+  );
+
+  const effectiveCookieSourceId = useMemo(() => {
+    if (cookieSourceId && localCookieSources.some((s) => s.id === cookieSourceId)) {
+      return cookieSourceId;
+    }
+    if (sendIds.length === 1 && localCookieSources.some((s) => s.id === sendIds[0])) {
+      return sendIds[0];
+    }
+    const activeLocal = localCookieSources.find((s) => s.active);
+    if (activeLocal && (!cookieCounts || (cookieCounts[activeLocal.id] ?? 0) > 0)) {
+      return activeLocal.id;
+    }
+    if (cookieCounts) {
+      const firstWithCookies = localCookieSources.find((s) => (cookieCounts[s.id] ?? 0) > 0);
+      if (firstWithCookies) return firstWithCookies.id;
+    }
+    return activeLocal?.id ?? localCookieSources[0]?.id ?? "";
+  }, [cookieSourceId, localCookieSources, sendIds, cookieCounts]);
+
+  const selectedCookieCount =
+    cookieCounts && effectiveCookieSourceId ? (cookieCounts[effectiveCookieSourceId] ?? 0) : null;
 
   const items = catalog ? (direction === "send" ? catalog.localSources : catalog.peerSources) : [];
   const selected = direction === "send" ? sendIds : pullIds;
@@ -142,7 +226,11 @@ export default function LanActionDock({
     if (!selected.length || lan.busy) return;
     try {
       if (direction === "send") {
-        const report = await lan.pushSources(sendIds, { overwriteConflicts, activateFirstIfNone: true });
+        const report = await lan.pushSources(sendIds, {
+          overwriteConflicts,
+          activateFirstIfNone: true,
+          includeCookies,
+        });
         if (report.imported.length > 0) toast(tr("lan.sourcesSent", report.imported.length), "ok");
         else if (report.failed.length > 0) {
           toast(
@@ -179,6 +267,17 @@ export default function LanActionDock({
         playbackPrefs: syncPlaybackPrefs,
       });
     } catch { /* surfaced via lan.error */ }
+  };
+
+  const runPushCookies = async () => {
+    if (!effectiveCookieSourceId || lan.busy || cookiePushing) return;
+    setCookiePushing(true);
+    try {
+      const report = await lan.pushSourceCookies(effectiveCookieSourceId);
+      toast(tr("lan.cookiesPushed", trDynamic(peer.name), report.cookieCount), "ok");
+    } catch { /* surfaced via lan.error */ } finally {
+      setCookiePushing(false);
+    }
   };
 
   const sourcesSub = !catalog
@@ -293,6 +392,14 @@ export default function LanActionDock({
         </>
       )}
 
+      {direction === "send" && (
+        <div className="lan-panel-list">
+          {checkRow(tr("lan.includeSiteCookies"), includeCookies, setIncludeCookies, {
+            sub: tr("lan.includeSiteCookiesHint"),
+          })}
+        </div>
+      )}
+
       <MoreOptions>
         {checkRow(tr("lan.overwriteConflicts"), overwriteConflicts, setOverwriteConflicts)}
       </MoreOptions>
@@ -376,6 +483,53 @@ export default function LanActionDock({
       {panel && (
         <div id={panelId} className="lan-panel" role="region" aria-label={panel === "sources" ? tr("lan.transferSources") : tr("lan.syncData")}>
           {panel === "sources" ? sourcesPanel : syncPanel}
+        </div>
+      )}
+      {localCookieSources.length > 0 && (
+        <div className="lan-panel" role="region" aria-label={tr("lan.pushSiteCookies")}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="lan-tile-icon shrink-0" aria-hidden="true">
+              <ILockF size={16} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="lan-row-title">{tr("lan.pushSiteCookies")}</div>
+              {selectedCookieCount !== null && (
+                <div className="lan-row-sub">
+                  {selectedCookieCount > 0
+                    ? tr("source.siteAccessStatusCount", selectedCookieCount)
+                    : tr("source.siteAccessStatusEmpty")}
+                </div>
+              )}
+            </div>
+          </div>
+          {localCookieSources.length > 1 && (
+            <select
+              aria-label={tr("lan.selectSourceForCookies")}
+              value={effectiveCookieSourceId}
+              disabled={lan.busy || cookiePushing}
+              onChange={(e) => setCookieSourceId(e.target.value)}
+              className="w-full min-h-[38px] px-3 rounded-(--r-sm) bg-s2 text-[13px] text-on border border-(--ios-edge)"
+            >
+              {localCookieSources.map((src) => {
+                const cnt = cookieCounts?.[src.id] ?? 0;
+                return (
+                  <option key={src.id} value={src.id}>
+                    {cnt > 0 ? `${src.name} · ${tr("tv.cookieCountBadge", cnt)}` : src.name}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={lan.busy || cookiePushing || !effectiveCookieSourceId || selectedCookieCount === 0}
+            onClick={() => void runPushCookies()}
+            className="lan-action-btn w-full"
+          >
+            {cookiePushing && <Loader className="w-4 h-4" />}
+            <span>{cookiePushing ? tr("lan.pushingCookies") : tr("lan.pushSiteCookies")}</span>
+          </Button>
         </div>
       )}
     </section>

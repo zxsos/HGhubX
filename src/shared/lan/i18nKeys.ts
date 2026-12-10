@@ -124,4 +124,13 @@ export const LAN_KEYS = {
   sourcesUpToDate: N_("lan.sourcesUpToDate"),
   lastSynced: N_("lan.lastSynced"),
   neverSynced: N_("lan.neverSynced"),
+
+  // Encrypted site cookie push
+  includeSiteCookies: N_("lan.includeSiteCookies"),
+  includeSiteCookiesHint: N_("lan.includeSiteCookiesHint"),
+  pushSiteCookies: N_("lan.pushSiteCookies"),
+  pushingCookies: N_("lan.pushingCookies"),
+  cookiesPushed: N_("lan.cookiesPushed"),
+  cookiesReceivedToast: N_("lan.cookiesReceivedToast"),
+  selectSourceForCookies: N_("lan.selectSourceForCookies"),
 } as const;
