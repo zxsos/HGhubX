@@ -164,9 +164,10 @@ chore(release): prepare 2.3.0
 Merge PR #152 into staging: bottom scrub rail highlight and TV launch PIN
 ```
 
-## PR 描述格式
+## PR 标题与描述格式
 
-中文两段式，骨架内联如下（不引用既有 PR 作为格式来源）：
+- PR 标题使用英文，简洁说明这次变更。例如：`fix(source): avoid duplicate quick-switch work`。
+- PR 描述使用中文两段式，骨架内联如下（不引用既有 PR 作为格式来源）：
 
 ```markdown
 Closes #N            <- 仅关联 issue 时保留
@@ -228,5 +229,5 @@ Closes #N            <- 仅关联 issue 时保留
 - `docs/lessons.md` 行格式：`| 日期 | 主题 | 症状 | 根因 | 规则 | 回归测试或来源 |`，
   来源指向真实测试或代码路径；`docs/source-plugins/lessons.md` 行格式：
   `| 日期 | 主题 | 症状 | 根因 | 规则（抓取/解析必查） | 验证或对应工具 |`，须脱敏且遵守壳净度。
-- 英文只出现在：commit subject、代码标识符、命令与字面输出、CI job 名。
+- 英文只出现在：PR 标题、commit subject、代码标识符、命令与字面输出、CI job 名。
 - 风格规则一律内联模板自包含；历史提交/PR/Release 可能被改写或删除，不得作为格式定义的唯一来源。
