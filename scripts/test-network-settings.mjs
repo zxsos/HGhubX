@@ -77,7 +77,7 @@ try {
             active: true,
           }],
         };
-        if (command === "tv_peer_list" || command === "lan_list_peers" || command === "lan_discover_refresh" || command === "lan_unpair_peer") return [];
+        if (command === "tv_peer_list" || command === "lan_list_peers" || command === "lan_discover_refresh" || command === "lan_unpair_peer" || command === "source_cookie_list_all") return [];
         if (command === "lan_get_config") return { deviceId: "settings-fixture", deviceName: "Fixture Device", allowBackground: false };
         if (command === "lan_session_update_config") return { deviceId: "settings-fixture", deviceName: args.deviceName || "Fixture Device", allowBackground: Boolean(args.allowBackground) };
         if (command === "lan_session_start") {
@@ -104,7 +104,7 @@ try {
         if (command === "cache_clear") return { webCache: true, platform: "linux", freedBytes: 0, remainingBytes: 0 };
         if (command === "api_me") return { user, interactions, origin: fixture.base };
         if (command === "api_account_history") return { items: [], pagination: { page: args.page, pages: 1, size: args.size, total: 0 } };
-        if (command === "debug_log" || command === "playback_log_write" || command === "line_cancel" || command === "sync_app_theme" || command === "browser_verify_focus" || command === "browser_verify_cancel") return;
+        if (command === "debug_log" || command === "playback_log_write" || command === "line_cancel" || command === "sync_app_theme" || command === "browser_verify_focus" || command === "browser_verify_cancel" || command === "browser_verify_confirm" || command === "browser_verify_reload" || command === "browser_verify_bounds") return;
         if (command === "i18n_fetch_registry") return { revision: 1, packs: [] };
         if (command === "i18n_list_installed") return [];
         if (command === "playback_log_status") return { enabled: false, path: "fixture.log", error: null };

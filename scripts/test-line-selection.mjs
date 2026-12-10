@@ -83,7 +83,7 @@ try {
             }],
           };
           if (command === "debug_log" || command === "playback_log_write" || command === "lan_session_stop" || command === "lan_update_local_snapshot" || command === "sync_app_theme") return;
-          if (command === "lan_list_peers" || command === "tv_peer_list" || command === "lan_discover_refresh") return [];
+          if (command === "lan_list_peers" || command === "tv_peer_list" || command === "lan_discover_refresh" || command === "source_cookie_list_all") return [];
           if (command === "lan_get_config") return { deviceId: "line-fixture", deviceName: "Fixture Device", allowBackground: false };
           if (command === "playback_log_status") return { enabled: false, path: "fixture.log", error: null };
           if (command === "proxy_state") return { mode: "system", url: "", effective: null, system_proxy: false, env_proxy: false };

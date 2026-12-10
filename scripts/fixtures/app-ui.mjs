@@ -331,7 +331,11 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
           localNetworkError: null,
         };
       }
-      if (command === "lan_list_peers" || command === "lan_discover_refresh" || command === "lan_unpair_peer" || command === "tv_peer_list" || command === "tv_peer_discover") return [];
+      if (command === "lan_list_peers" || command === "lan_discover_refresh" || command === "lan_unpair_peer" || command === "tv_peer_list" || command === "tv_peer_discover" || command === "source_cookie_list_all") return [];
+      if (command === "source_cookie_status" || command === "source_clear_cookies") {
+        return { cookieCount: 0, manualCount: 0, clearanceCount: 0, hasClearance: false, hasLearnedUa: false, preferBrowser: false, updatedAt: null, origins: [] };
+      }
+      if (command === "source_clear_all_cookies" || command === "browser_verify_focus" || command === "browser_verify_cancel" || command === "browser_verify_confirm" || command === "browser_verify_reload" || command === "browser_verify_bounds") return null;
       if (command === "lan_session_stop" || command === "lan_update_local_snapshot" || command === "lan_connect_cancel" || command === "lan_respond_request" || command === "lan_disconnect") return null;
       if (command === "lan_send_handoff") return { ok: true, sourceInstalled: true };
       return null;
