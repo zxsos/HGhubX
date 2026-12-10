@@ -2,13 +2,22 @@ name: CI
 run-name: "CI · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('{0} ({1})', inputs.mode, github.ref_name) || (github.event_name == 'schedule' && 'scheduled audit' || github.ref_name)) }}"
 
 # 标准版持续集成（CI）：PR、推送 main 或手动触发时执行前端、Rust、Smoke 与播放诊断。
-# 纯文档/纯语言包变更（docs/** / *.md / i18n/**）仅跑前端与校验脚本，跳过耗时的 Rust / Smoke / Playback。
+# 除 i18n 变更外，纯文档修改（docs/** / *.md / .github/pull_request_template.md）不触发 CI；
+# 纯语言包变更（i18n/**，可伴随文档修改）仅跑前端与校验脚本，跳过耗时的 Rust / Smoke / Playback。
 # 每周定时与手动 mode=audit 仅运行依赖安全审计，不阻塞日常 PR。
 # 打包与正式发版（v*）见独立 CD 工作流 .github/workflows/release.yml。
 on:
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - ".github/pull_request_template.md"
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - ".github/pull_request_template.md"
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:

@@ -132,6 +132,7 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
     - **词典维护与门禁**：增删改语义键时同步更新统一基准模板 `i18n/packs/zh-CN.json` 及内置官方包
       `i18n/packs/zh-TW.json`、`i18n/packs/en.json`（不留未引用孤儿键；非中文社区包缺词运行期自动回退内置英语 `en`，
       中文变体回退简体中文），并执行 `pnpm check:i18n` 与 `pnpm check:i18n-packs` 核验 1:1 键对齐、占位符与安全护栏。
+16. **除 i18n 外，纯文档修改不跑 CI。** 仅改动文档（`docs/**`、根目录 `*.md`、`.github/pull_request_template.md`）且不涉及 `i18n/**` 或代码/配置的变更，不触发 GitHub Actions CI（`.github/workflows/ci.yml` 与 `.github/workflows/i18n-packs-check.yml` 均经 `paths-ignore` 跳过）；提交前在本地运行轻量的 `node scripts/check-doc-links.mjs` 与 `node scripts/check-shell-purity.mjs` 即可，无需等待或手动触发 CI。涉及 `i18n/**` 的变更仍照常运行 CI 与语言包门禁。
 
 ## 变更协议
 
@@ -139,7 +140,7 @@ CI 是验证记录。常规全量校验（`make check`、`pnpm test:smoke`、`ma
 2. 先决定这是纯移动还是行为变更。纯移动只改路径/import/注册，Tauri 名称和 JSON 不变。
 3. 行为变更先确保能在旧代码上复现验证（新增常驻测试须先经维护者同意，见不变量 11；未获批时记录实测方式并注明「常驻回归待核实」），再做最小修复；同时更新 owning subsystem 页。
 4. 客户端与宿主回归补一行 `docs/lessons.md`，并指向实际测试或代码路径；视频源制作、抓取、解析或验收发现的新通用坑，脱敏后补一行 `docs/source-plugins/lessons.md`（不写具体站点名/域名）；均不编造 issue/PR 编号。
-5. 全量验证默认交由 PR 的 GitHub Actions CI 承担（不变量 13）；本地若执行了定向核验，记录字面输出和退出状态，不把“看过代码”或“已提 PR 待跑”写成“测试通过”。
+5. 全量验证默认交由 PR 的 GitHub Actions CI 承担（不变量 13；除 `i18n/**` 外纯文档修改免跑 CI，见不变量 16）；本地若执行了定向核验，记录字面输出和退出状态，不把“看过代码”或“已提 PR 待跑”写成“测试通过”。
 6. 一个 PR 只解决一个目标。维护者明确要求发布时，agent 可直接完成版本准备、提交并推送对应 tag（标准版 `v*` / TV 版 `tv-v*`）触发 CI 签名构建与发布；未获明确指令时不得自行打标或发布。
 7. 合并到 `main` 必须每次先获维护者明确授权（未授权只提 PR、跑 CI、汇报，停在待合并状态）；合并到非 `main` 分支前同样先确认目标分支。
 
