@@ -3,7 +3,7 @@
 use super::{session_for_source, BrowserFetchRequest, BrowserFetchResponse, GLOBAL_CLEAR_EPOCH};
 use crate::source::runtime::{DetailPlaybackReadKind, DetailPlaybackReadScope};
 use once_cell::sync::Lazy;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::OnceCell;
@@ -73,11 +73,17 @@ fn request_digest(req: &BrowserFetchRequest) -> Option<[u8; 32]> {
     }
     // Equality covers the full URL and allowed origins. Never retain or log raw URL/seed
     // cookies in the in-flight registry. Responses still go through normal browser validation.
+    let mut normalized_headers: Vec<(String, &str)> = req
+        .headers
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.as_str()))
+        .collect();
+    normalized_headers.sort_unstable();
     let fields = serde_json::to_vec(&(
         &req.source_id,
         &req.source_name,
         &req.url,
-        req.headers.iter().collect::<BTreeMap<_, _>>(),
+        normalized_headers,
         &req.seed_cookies,
         &req.allowed_origins,
         &req.navigation_origins,
