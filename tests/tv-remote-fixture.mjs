@@ -218,6 +218,20 @@ export function installTvFixture({ accepted = false, legacy, contentPreferences,
       };
       if (command === "source_take_deep_link") return null;
       if (command === "source_browser_fetch_complete") return null;
+      if (command === "source_cookie_list_all") return [];
+      if (command === "source_cookie_status" || command === "source_clear_cookies") {
+        return {
+          cookieCount: 0,
+          manualCount: 0,
+          clearanceCount: 0,
+          hasClearance: false,
+          hasLearnedUa: false,
+          preferBrowser: false,
+          updatedAt: null,
+          origins: [],
+        };
+      }
+      if (command === "source_clear_all_cookies") return null;
       if (command === "source_check_update") return { updated: false, fromVersion: "1.0.0", toVersion: "1.0.0", summary: null };
       if (command === "tv_peer_start") return { url: "", ip: "127.0.0.1", port: 0, token: "" };
       if (command === "source_lan_push_status") return { active: false, pairing: false, url: null, code: null, lastImported: null, lastSync: null };
@@ -258,6 +272,9 @@ export function installTvFixture({ accepted = false, legacy, contentPreferences,
       if (command === "lan_connect") return { status: "rejected", sessionId: null, peer: null, pairId: null, sas: null };
       if (command === "lan_fetch_peer_catalog") return { peerDeviceId: "", peerName: "", peerKind: "phone", peerEdition: "standard", localSources: [], peerSources: [] };
       if (command === "lan_push_sources" || command === "lan_pull_sources") return { ok: true, imported: [], skipped: [], failed: [] };
+      if (command === "lan_push_source_cookies") {
+        return { sourceId: String(args.sourceId || ""), cookieCount: 0, originCount: 0 };
+      }
       if (command === "lan_sync_state") return { ok: true, remotePayload: null };
       if (command === "lan_send_handoff") return { ok: true, sourceInstalled: true };
       if (command === "plugin:event|listen") {

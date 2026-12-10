@@ -13,7 +13,7 @@ use super::crypto::{
 use super::discovery::{is_allowed_lan_ipv4, is_allowed_lan_peer_ip, normalize_peer_ipv4};
 use super::legacy;
 use super::sync::{
-    import_source_package_local, resolve_authorized_fixed_origins_for_lan,
+    import_source_package_local, resolve_authorized_cookie_origins_for_lan,
     sanitize_lan_sync_payload, validate_handoff_payload, LanDiscoveredPeer, LanHandoffEvent,
     LanHandoffPayload, LanHandoffResult, LanIncomingRequest, LanSessionClosedEvent,
     LanSessionConnectedEvent, LanSourcesReceivedEvent, LanSyncPayload, LanSyncReceivedEvent,
@@ -1227,7 +1227,7 @@ async fn import_received_lan_cookies(
             .ok_or_else(|| crate::i18n_err::key("error.lanPeerSourceNotInstalled"))?;
         let source_name = pkg.manifest.name.clone();
         let authorized_origins =
-            resolve_authorized_fixed_origins_for_lan(&store, &import_sid, &pkg, apply_side_effects);
+            resolve_authorized_cookie_origins_for_lan(&store, &import_sid, &pkg, apply_side_effects);
         let status = crate::source::clearance::import_lan_cookies(
             &import_sid,
             bundle,

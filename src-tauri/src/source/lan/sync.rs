@@ -534,9 +534,10 @@ fn clean_short_text(raw: &str, max_chars: usize) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// Resolves fixed HTTPS origins authorized for a locally installed source
-/// (`manifest.network.origins` plus active custom line / trusted mirrors if matching).
-pub(crate) fn resolve_authorized_fixed_origins_for_lan(
+/// Resolves authorized HTTPS cookie origin patterns/origins for a locally installed source
+/// (`manifest.network.origins` including valid wildcard patterns, plus active custom line /
+/// trusted mirrors when matching the manifest allowlist).
+pub(crate) fn resolve_authorized_cookie_origins_for_lan(
     store: &SourceStore,
     source_id: &str,
     pkg: &super::super::manifest::SourcePackage,
@@ -544,7 +545,7 @@ pub(crate) fn resolve_authorized_fixed_origins_for_lan(
 ) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let mut push_if_valid = |raw: &str| {
+    let mut push_fixed_if_valid = |raw: &str| {
         if super::super::manifest::is_wildcard_origin(raw) {
             return;
         }
@@ -571,7 +572,7 @@ pub(crate) fn resolve_authorized_fixed_origins_for_lan(
                         .iter()
                         .any(|entry| super::super::manifest::origin_entry_matches(&parsed, entry))
                 {
-                    push_if_valid(parsed.as_str());
+                    push_fixed_if_valid(parsed.as_str());
                 }
             }
         }
@@ -585,14 +586,21 @@ pub(crate) fn resolve_authorized_fixed_origins_for_lan(
                         .iter()
                         .any(|entry| super::super::manifest::origin_entry_matches(&parsed, entry))
                 {
-                    push_if_valid(parsed.as_str());
+                    push_fixed_if_valid(parsed.as_str());
                 }
             }
         }
     }
 
     for raw in &pkg.manifest.network.origins {
-        push_if_valid(raw);
+        if super::super::manifest::is_wildcard_origin(raw) {
+            let norm = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+            if seen.insert(norm.clone()) {
+                out.push(norm);
+            }
+        } else {
+            push_fixed_if_valid(raw);
+        }
     }
     out
 }
