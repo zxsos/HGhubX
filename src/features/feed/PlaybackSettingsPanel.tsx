@@ -6,6 +6,8 @@ import {
   IList, ILockF, IRefresh, IStar, IStarF, IVertSwap, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
+import { triggerHaptic } from "../../shared/lib/haptics";
+import type { ResolvedQualityOption } from "../playback/qualityPolicy";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
@@ -28,6 +30,9 @@ export type PlaybackSettingsPanelProps = {
   onRate: (rate: number) => void;
   preferHevc: boolean;
   onPreferHevc: (on: boolean) => void;
+  qualityOptions?: readonly ResolvedQualityOption[];
+  activeQualityId?: string | null;
+  onSelectQuality?: (option: ResolvedQualityOption) => void;
   portraitFit: "contain" | "cover";
   onPortraitFit: (fit: "contain" | "cover") => void;
   showPortraitFit?: boolean;
@@ -60,7 +65,7 @@ export type PlaybackSettingsPanelProps = {
 };
 
 export function PlaybackSettingsPanel({
-  rate, onRate, preferHevc, onPreferHevc, portraitFit, onPortraitFit,
+  rate, onRate, preferHevc, onPreferHevc, qualityOptions, activeQualityId = null, onSelectQuality, portraitFit, onPortraitFit,
   showPortraitFit = true, hasMedia = true, playbackDisabled = false,
   muted = false, onToggleMuted, onLock,
   collected = false, collectPending = false, onFav,
@@ -200,6 +205,38 @@ export function PlaybackSettingsPanel({
       )}
       {hasMedia && (
         <Surface className="ios-setting-group playback-settings-group">
+          {qualityOptions && qualityOptions.length >= 2 && onSelectQuality && (
+            <div className="ios-settings-row playback-setting-row playback-setting-rate-row">
+              <span className="ios-setting-icon"><IBoltF size={16} /></span>
+              <div className="playback-setting-copy flex-1 min-w-0">
+                <div className="playback-setting-title text-[14px] text-on">{tr("player.quality")}</div>
+              </div>
+              <div className="playback-setting-rates scroll-x" role="group" aria-label={tr("player.quality")}>
+                <div className="ios-segmented-items playback-rate-pills">
+                  {qualityOptions.map((opt) => {
+                    const active = opt.id === activeQualityId;
+                    const showBadge = Boolean(opt.badge && opt.badge !== opt.label);
+                    return (
+                      <Button
+                        key={opt.id}
+                        type="button"
+                        className={`playback-rate-pill playback-quality-pill pressable${active ? " is-active" : ""}`}
+                        aria-pressed={active}
+                        aria-label={tr("feed.currentQuality", opt.label)}
+                        onClick={() => {
+                          triggerHaptic("tap");
+                          onSelectQuality(opt);
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                        {showBadge && <span className="playback-quality-pill-badge">{opt.badge}</span>}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
           <div className="ios-settings-row playback-setting-row">
             <span className="ios-setting-icon"><IBoltF size={16} /></span>
             <div className="playback-setting-copy flex-1 min-w-0">

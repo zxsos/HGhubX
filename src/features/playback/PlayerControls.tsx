@@ -7,6 +7,9 @@ import type { PlaybackClock } from "./playbackClock";
 import { PLAYBACK_RATES } from "./playbackRates";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { tr } from "../../shared/i18n";
+import { triggerHaptic } from "../../shared/lib/haptics";
+import type { QualitySourceMode, ResolvedQualityOption } from "./qualityPolicy";
+import { QuickLineMenuContent, QuickQualityMenuContent, type QuickLinesController } from "./LandscapeGestureHud";
 
 function IHelpCircle({ size = 18, strokeWidth = 1.7 }: { size?: number; strokeWidth?: number }) {
   return (
@@ -38,6 +41,13 @@ type Props = {
   nextTitle?: string;
   swipeEp?: boolean;
   preferHevc?: boolean;
+  qualityOptions?: readonly ResolvedQualityOption[];
+  activeQuality?: ResolvedQualityOption | null;
+  qualityMode?: QualitySourceMode;
+  qualityPillLabel?: string;
+  onSelectQuality?: (option: ResolvedQualityOption) => void;
+  quickLines?: QuickLinesController;
+  onMenuOpenChange?: (open: boolean) => void;
   onToggle: () => void;
   onSeek: (t: number, source?: string) => void;
   onSeekInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
@@ -181,23 +191,38 @@ function DesktopTimecode({ clock, previewStore, duration, active }: {
 export default function PlayerControls({
   paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false, hasDock = false, dockInset = 0,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
+  qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onFullscreen,
   onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts,
 }: Props) {
-  const [speedOpen, setSpeedOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
+  const speedOpen = openMenu === "speed";
+  const qualityOpen = openMenu === "quality";
+  const lineOpen = openMenu === "line";
   const boxRef = useRef<HTMLDivElement>(null);
   const previewStore = useMemo(() => createPreviewTimeStore(), []);
   const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
   const clockActive = visible && docVisible;
 
   useEffect(() => {
-    if (!speedOpen) return;
+    onMenuOpenChange?.(openMenu !== null);
+    return () => onMenuOpenChange?.(false);
+  }, [openMenu, onMenuOpenChange]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    if (openMenu === "line") quickLines?.loadOnOpen();
+    const triggerSelector = openMenu === "speed"
+      ? ".player-speed"
+      : openMenu === "quality"
+        ? ".player-quality-btn"
+        : ".player-line-btn";
     const closeMenu = () => {
-      setSpeedOpen(false);
-      boxRef.current?.querySelector<HTMLButtonElement>(".player-speed")?.focus();
+      setOpenMenu(null);
+      boxRef.current?.querySelector<HTMLButtonElement>(triggerSelector)?.focus();
     };
     const frame = requestAnimationFrame(() => boxRef.current?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')?.focus());
-    const outside = (e: PointerEvent) => { if (!boxRef.current?.contains(e.target as Node)) setSpeedOpen(false); };
+    const outside = (e: PointerEvent) => { if (!boxRef.current?.contains(e.target as Node)) setOpenMenu(null); };
     const isCovered = () => !boxRef.current || Boolean(boxRef.current.closest("[inert]"));
     const onEscape = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || isCovered()) return;
@@ -218,11 +243,17 @@ export default function PlayerControls({
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", onEscape, true);
     };
-  }, [speedOpen]);
+  }, [openMenu, quickLines]);
 
   useEffect(() => {
-    if (!visible) setSpeedOpen(false);
+    if (!visible) setOpenMenu(null);
   }, [visible]);
+
+  const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
+  const isLegacyTwoQuality = hasDynamicQualities && qualityMode === "legacy" && qualityOptions!.length === 2;
+  const activeQualityLabel = qualityPillLabel || activeQuality?.label || (preferHevc ? tr("feed.hd") : tr("feed.sd"));
+  const showQuickLinePopover = Boolean(quickLines?.canShow);
+  const showFallbackLineBtn = !quickLines && Boolean(onOpenLines);
 
   return (
     <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${hasDock ? "has-dock" : ""} ${visible ? "" : "is-hidden"}`}
@@ -267,7 +298,50 @@ export default function PlayerControls({
         )}
         <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} active={clockActive} />
         <div className="player-control-spacer" />
-        {onToggleQuality && (
+        {hasDynamicQualities ? (
+          isLegacyTwoQuality ? (
+            <Button
+              className={`player-control player-quality-btn text-[12px] font-bold tracking-[0.02em] ${preferHevc ? "is-on" : ""}`}
+              aria-pressed={preferHevc}
+              aria-label={tr("feed.switchQualityCurrent", activeQualityLabel)}
+              data-tooltip={activeQualityLabel}
+              onClick={() => {
+                const next = qualityOptions!.find((opt) => opt.id !== activeQuality?.id) ?? qualityOptions![0];
+                if (!next) return;
+                triggerHaptic("tap");
+                onSelectQuality!(next);
+              }}
+            >
+              {activeQualityLabel}
+            </Button>
+          ) : (
+            <div className="player-speed-slot">
+              <Button
+                className={`player-control player-quality-btn text-[12px] font-bold tracking-[0.02em] ${qualityOpen || (activeQuality && !activeQuality.isAuto) ? "is-on" : ""}`}
+                aria-label={tr("feed.switchQualityCurrent", activeQualityLabel)}
+                aria-haspopup="menu"
+                aria-expanded={qualityOpen}
+                data-tooltip={tr("player.quality")}
+                onClick={() => setOpenMenu((m) => (m === "quality" ? null : "quality"))}
+              >
+                {activeQualityLabel}
+              </Button>
+              {qualityOpen && (
+                <div className="player-speed-menu player-popover-menu player-quality-menu">
+                  <QuickQualityMenuContent
+                    options={qualityOptions!}
+                    activeId={activeQuality?.id ?? null}
+                    onPick={onSelectQuality!}
+                    onClose={() => {
+                      setOpenMenu(null);
+                      boxRef.current?.querySelector<HTMLButtonElement>(".player-quality-btn")?.focus();
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )
+        ) : onToggleQuality && (
           <Button
             className={`player-control text-[12px] font-bold tracking-[0.02em] ${preferHevc ? "is-on" : ""}`}
             aria-pressed={preferHevc}
@@ -278,14 +352,40 @@ export default function PlayerControls({
             {preferHevc ? tr("feed.hd") : tr("feed.sd")}
           </Button>
         )}
-        {onOpenLines && (
+        {showQuickLinePopover ? (
+          <div className="player-speed-slot">
+            <Button
+              className={`player-control player-line-btn ${lineOpen ? "is-on" : ""}`}
+              aria-label={tr("common.switchLine")}
+              aria-haspopup="menu"
+              aria-expanded={lineOpen}
+              data-tooltip={tr("common.switchLine")}
+              onClick={() => setOpenMenu((m) => (m === "line" ? null : "line"))}
+            >
+              <IGlobe size={16} strokeWidth={1.7} />
+              <span className="player-line-btn-label">{tr("network.line")}</span>
+            </Button>
+            {lineOpen && quickLines && (
+              <div className="player-speed-menu player-popover-menu player-line-menu">
+                <QuickLineMenuContent
+                  lines={quickLines}
+                  onClose={() => {
+                    setOpenMenu(null);
+                    boxRef.current?.querySelector<HTMLButtonElement>(".player-line-btn")?.focus();
+                  }}
+                  onOpenFullPicker={onOpenLines}
+                />
+              </div>
+            )}
+          </div>
+        ) : showFallbackLineBtn && (
           <Button className="player-control" aria-label={tr("common.switchLine")} data-tooltip={tr("common.switchLine")} onClick={onOpenLines}>
             <IGlobe size={18} strokeWidth={1.7} />
           </Button>
         )}
         <div className="player-speed-slot">
           <Button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label={tr("common.speed")} aria-haspopup="menu" aria-expanded={speedOpen}
-            data-tooltip={tr("player.playbackSpeed")} onClick={() => setSpeedOpen((v) => !v)}>
+            data-tooltip={tr("player.playbackSpeed")} onClick={() => setOpenMenu((m) => (m === "speed" ? null : "speed"))}>
             {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
           </Button>
           {speedOpen && (
@@ -293,10 +393,10 @@ export default function PlayerControls({
               const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
               const index = entries.indexOf(document.activeElement as HTMLButtonElement);
               if (event.key === "Escape") {
-                event.preventDefault(); event.stopPropagation(); setSpeedOpen(false);
+                event.preventDefault(); event.stopPropagation(); setOpenMenu(null);
                 boxRef.current?.querySelector<HTMLButtonElement>('.player-speed')?.focus();
               } else if (event.key === "Tab") {
-                setSpeedOpen(false);
+                setOpenMenu(null);
                 boxRef.current?.querySelector<HTMLButtonElement>('.player-speed')?.focus();
               } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
                 event.preventDefault(); event.stopPropagation();
@@ -308,7 +408,7 @@ export default function PlayerControls({
               <span className="player-menu-title">{tr("player.playbackSpeed")}</span>
               {PLAYBACK_RATES.map((v) => (
                 <Button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => {
-                  onRate(v); setSpeedOpen(false);
+                  onRate(v); setOpenMenu(null);
                   boxRef.current?.querySelector<HTMLButtonElement>('.player-speed')?.focus();
                 }}>
                   <span>{v === 1 ? tr("player.normal") : `${v}x`}</span>{rate === v && <ICheck size={14} />}
