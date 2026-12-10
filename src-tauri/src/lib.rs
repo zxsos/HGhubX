@@ -14,8 +14,6 @@ mod ios_layout;
 mod ios_media_http;
 #[cfg(target_os = "ios")]
 mod ios_media_session;
-#[cfg(target_os = "ios")]
-mod ios_source_browser;
 mod lines;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod linux_activation;
@@ -155,7 +153,7 @@ fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
     if prev == visible {
         return;
     }
-    let Some(wv) = window.app_handle().get_webview_window("main") else {
+    let Some(wv) = window.app_handle().get_webview("main") else {
         let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
             visible,
             prev,
@@ -230,11 +228,18 @@ async fn set_system_bar_theme(dark: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// 同步当前应用深浅色主题与安全验证窗本地化标题到原生壳（供隔离验证窗与移动端卡片匹配主题）。
+/// 同步当前应用深浅色主题与安全验证窗本地化标题/操作按钮文案到原生壳（供隔离验证窗与移动端卡片匹配主题）。
 #[tauri::command]
-fn sync_app_theme(dark: bool, verify_title: Option<String>) -> Result<(), String> {
+fn sync_app_theme(
+    dark: bool,
+    verify_title: Option<String>,
+    save_label: Option<String>,
+    reload_label: Option<String>,
+    cancel_label: Option<String>,
+) -> Result<(), String> {
     source::browser_fetch::set_app_theme_dark(dark);
     source::browser_fetch::set_app_verify_title(verify_title);
+    source::browser_fetch::set_app_capture_labels(save_label, reload_label, cancel_label);
     Ok(())
 }
 
@@ -401,7 +406,7 @@ fn focus_main_window(app: &tauri::AppHandle) {
         linux_activation::focus_main_window(app, None);
     }
     #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-    if let Some(win) = app.get_webview_window("main") {
+    if let Some(win) = app.get_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -445,7 +450,7 @@ fn deliver_deep_link_inner(app: &tauri::AppHandle, raw: &str, focus: bool) {
     #[cfg(not(all(desktop, not(target_env = "ohos"))))]
     let _ = focus;
     let _ = app.emit("hg:deep-link", trimmed);
-    if let Some(win) = app.get_webview_window("main") {
+    if let Some(win) = app.get_webview("main") {
         if let Ok(quoted) = serde_json::to_string(trimmed) {
             let quoted = quoted
                 .replace('\u{2028}', "\\u2028")
@@ -591,7 +596,6 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == "main" {
                         source::browser_fetch::clear_all(Some(window.app_handle()));
-                        source::browser::close_for_removed_or_switched(window.app_handle(), None);
                     } else if source::browser_fetch::on_window_close_requested(window.label()) {
                         api.prevent_close();
                     }
@@ -599,9 +603,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     if window.label() == "main" {
                         source::browser_fetch::clear_all(Some(window.app_handle()));
-                        source::browser::close_for_removed_or_switched(window.app_handle(), None);
                     }
-                    source::browser::unregister_window(window.label());
                     source::browser_fetch::on_window_destroyed(window.label());
                 }
                 _ => {}
@@ -729,9 +731,6 @@ pub fn run() {
                     let _ = webview;
                 })
                 .on_navigation(|webview, url| {
-                    if source::browser::is_source_browser_label(webview.label()) {
-                        return source::browser::allow_webview_navigation(webview.label(), url);
-                    }
                     if source::browser_fetch::is_browser_fetch_label(webview.label()) {
                         return source::browser_fetch::allow_webview_navigation(webview.label(), url);
                     }
@@ -843,6 +842,9 @@ pub fn run() {
             sync_app_theme,
             browser_verify_focus,
             browser_verify_cancel,
+            source::commands::browser_verify_confirm,
+            source::commands::browser_verify_reload,
+            source::commands::browser_verify_bounds,
             trigger_haptic,
             sync_native_media_session,
             clear_native_media_session,
@@ -948,11 +950,12 @@ pub fn run() {
             source::commands::source_check_update,
             source::commands::source_test,
             source::commands::source_cookie_status,
+            source::commands::source_cookie_list_all,
             source::commands::source_import_cookies,
             source::commands::source_clear_cookies,
+            source::commands::source_clear_all_cookies,
             source::commands::source_verify_site,
             source::commands::source_take_deep_link,
-            source::browser::source_open_browser,
             source::browser_fetch::source_browser_fetch_complete,
             source::file_import::source_peek_file_import,
             source::file_import::source_ack_file_import,
@@ -980,6 +983,7 @@ pub fn run() {
             source::lan::lan_disconnect,
             source::lan::lan_fetch_peer_catalog,
             source::lan::lan_push_sources,
+            source::lan::lan_push_source_cookies,
             source::lan::lan_pull_sources,
             source::lan::lan_sync_state,
             source::lan::lan_update_local_snapshot,

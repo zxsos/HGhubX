@@ -1408,7 +1408,8 @@ fn merge_manual_cookies_for_browser_req(
     let Ok(parsed) = url::Url::parse(raw_url) else {
         return request_cookies;
     };
-    let mut merged = super::clearance::manual_cookies_for_origin(source_id, &parsed, cookie_origins);
+    let mut merged =
+        super::clearance::persisted_cookies_for_origin(source_id, &parsed, cookie_origins);
     if merged.is_empty() {
         return request_cookies;
     }
@@ -1438,11 +1439,13 @@ fn sync_browser_response_clearance(
         return;
     }
     let final_origin = origin_string(&final_url);
-    super::clearance::record_clearance(
+    let _ = super::clearance::record_browser_cookies(
         source_id,
         &final_origin,
         &resp.cookies,
         resp.user_agent.as_deref(),
+        "auto",
+        false,
     );
 }
 
@@ -1501,6 +1504,8 @@ async fn execute_http_with_clearance(
                     wait_ms: 0,
                     render: false,
                     allow_interactive: allow_interactive_browser,
+                    manual_capture: false,
+                    allow_any_https_nav: false,
                     cancel_flag,
                     cancel_notify,
                 };
@@ -1609,6 +1614,8 @@ async fn execute_http_with_clearance(
         wait_ms: 0,
         render: false,
         allow_interactive: allow_interactive_browser,
+        manual_capture: false,
+        allow_any_https_nav: false,
         cancel_flag,
         cancel_notify,
     };
@@ -1629,23 +1636,31 @@ async fn execute_http_with_clearance(
                 .ok()
                 .map(|u| origin_string(&u))
                 .unwrap_or_else(|| origin.clone());
-            let new_cf = bf_resp.cookies.get("cf_clearance").cloned();
+            let new_cf = bf_resp
+                .cookies
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("cf_clearance"))
+                .map(|(_, v)| v.clone());
             let same_cf_rejected = prepared.sent_cf_clearance.is_some()
                 && prepared.sent_cf_clearance == new_cf;
             let no_cookie_pass = new_cf.is_none() && bf_resp.ok;
-            super::clearance::record_clearance(
+            let _ = super::clearance::record_browser_cookies(
                 &source_id,
                 &final_origin,
                 &bf_resp.cookies,
                 bf_resp.user_agent.as_deref(),
+                "auto",
+                false,
             );
             if final_origin != origin {
                 if let Some(ua) = bf_resp.user_agent.as_deref() {
-                    super::clearance::record_clearance(
+                    let _ = super::clearance::record_browser_cookies(
                         &source_id,
                         &origin,
                         &BTreeMap::new(),
                         Some(ua),
+                        "auto",
+                        false,
                     );
                 }
             }
@@ -1773,6 +1788,8 @@ fn run_browser_fetch_for_call<'js>(
         wait_ms,
         render,
         allow_interactive,
+        manual_capture: false,
+        allow_any_https_nav: false,
         cancel_flag,
         cancel_notify,
     };
@@ -2361,6 +2378,8 @@ fn make_fetch_async_start_fn<'js>(
                         wait_ms: 0,
                         render: false,
                         allow_interactive: allow_interactive_browser,
+                        manual_capture: false,
+                        allow_any_https_nav: false,
                         cancel_flag: Arc::clone(&cancel_flag),
                         cancel_notify: Arc::clone(&cancel_notify),
                     };

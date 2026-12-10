@@ -1123,9 +1123,7 @@ pub async fn source_activate(
     let snap = tokio::task::spawn_blocking(move || store.activate(id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
-    super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     super::browser_fetch::clear_all(Some(&app));
-    super::clearance::clear_transient_except(snap.active_source_id.as_deref());
     sync_active_source_side_effects().await;
     Ok(snap)
 }
@@ -1162,9 +1160,9 @@ pub async fn source_remove(app: tauri::AppHandle, id: String) -> Result<SourceSt
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     if removed {
-        super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
         super::browser_fetch::clear_for_source(Some(&app), &removed_id);
         let _ = super::clearance::clear_all_for_source(&removed_id);
+        emit_source_cookies_updated(&app, Some(&removed_id), false, 0, 0);
     }
     sync_active_source_side_effects().await;
     Ok(snap)
@@ -1201,10 +1199,12 @@ pub async fn source_remove_many(
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
-    super::browser::close_for_removed_or_switched(&app, snap.active_source_id.as_deref());
     for removed_id in &removed_ids {
         super::browser_fetch::clear_for_source(Some(&app), removed_id);
         let _ = super::clearance::clear_all_for_source(removed_id);
+    }
+    if !removed_ids.is_empty() {
+        emit_source_cookies_updated(&app, None, false, 0, 0);
     }
     sync_active_source_side_effects().await;
     Ok(snap)
@@ -1421,7 +1421,7 @@ pub struct SourceSiteVerifyResult {
     pub status: super::clearance::SourceCookieStatus,
 }
 
-fn resolve_site_access_fixed_origins(source_id: &str, pkg: &SourcePackage) -> Vec<String> {
+pub(crate) fn resolve_site_access_fixed_origins(source_id: &str, pkg: &SourcePackage) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push_if_valid = |raw: &str| {
@@ -1477,6 +1477,25 @@ fn resolve_site_access_fixed_origins(source_id: &str, pkg: &SourcePackage) -> Ve
     out
 }
 
+fn emit_source_cookies_updated(
+    app: &tauri::AppHandle,
+    source_id: Option<&str>,
+    from_lan: bool,
+    cookie_count: usize,
+    origin_count: usize,
+) {
+    use tauri::Emitter;
+    let _ = app.emit(
+        "hg:source-cookies-updated",
+        json!({
+            "sourceId": source_id,
+            "fromLan": from_lan,
+            "cookieCount": cookie_count,
+            "originCount": origin_count,
+        }),
+    );
+}
+
 #[tauri::command]
 pub async fn source_cookie_status(
     id: String,
@@ -1491,6 +1510,23 @@ pub async fn source_cookie_status(
             return Err(crate::i18n_err::key("error.sourceNotFound"));
         }
         Ok(super::clearance::status_for_source(&trimmed))
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
+}
+
+#[tauri::command]
+pub async fn source_cookie_list_all(
+) -> Result<Vec<super::clearance::SourceCookieOverviewItem>, String> {
+    let store = store_arc();
+    tokio::task::spawn_blocking(move || {
+        let sources: Vec<(String, String)> = store
+            .snapshot()
+            .sources
+            .into_iter()
+            .map(|s| (s.id, s.name))
+            .collect();
+        Ok(super::clearance::list_all_source_cookie_statuses(&sources))
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?
@@ -1518,6 +1554,13 @@ pub async fn source_import_cookies(
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     super::browser_fetch::clear_for_source(Some(&app), &clear_id);
+    emit_source_cookies_updated(
+        &app,
+        Some(&clear_id),
+        false,
+        status.cookie_count,
+        status.origins.len(),
+    );
     Ok(status)
 }
 
@@ -1525,24 +1568,70 @@ pub async fn source_import_cookies(
 pub async fn source_clear_cookies(
     app: tauri::AppHandle,
     id: String,
+    origin: Option<String>,
 ) -> Result<super::clearance::SourceCookieStatus, String> {
     let trimmed = id.trim().to_string();
     if trimmed.is_empty() {
         return Err(crate::i18n_err::key("error.sourceNotFound"));
     }
+    let trimmed_origin = origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let store = store_arc();
     let clear_id = trimmed.clone();
     let status = tokio::task::spawn_blocking(move || {
         if store.get_package(&trimmed).is_none() {
             return Err(crate::i18n_err::key("error.sourceNotFound"));
         }
-        super::clearance::clear_all_for_source(&trimmed)?;
-        Ok(super::clearance::status_for_source(&trimmed))
+        if let Some(orig) = trimmed_origin {
+            super::clearance::clear_origin_for_source(&trimmed, &orig)
+        } else {
+            super::clearance::clear_all_for_source(&trimmed)?;
+            Ok(super::clearance::status_for_source(&trimmed))
+        }
     })
     .await
     .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     super::browser_fetch::clear_for_source(Some(&app), &clear_id);
+    emit_source_cookies_updated(
+        &app,
+        Some(&clear_id),
+        false,
+        status.cookie_count,
+        status.origins.len(),
+    );
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn source_clear_all_cookies(app: tauri::AppHandle) -> Result<(), String> {
+    tokio::task::spawn_blocking(super::clearance::clear_all_sources)
+        .await
+        .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    super::browser_fetch::clear_all(Some(&app));
+    emit_source_cookies_updated(&app, None, false, 0, 0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_verify_confirm() -> Result<bool, String> {
+    Ok(super::browser_fetch::confirm_active_capture())
+}
+
+#[tauri::command]
+pub fn browser_verify_reload() -> Result<bool, String> {
+    Ok(super::browser_fetch::reload_active_capture())
+}
+
+#[tauri::command]
+pub fn browser_verify_bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
+        return Ok(());
+    }
+    super::browser_fetch::set_embedded_bounds(x, y, width.max(0.0), height.max(0.0));
+    Ok(())
 }
 
 #[tauri::command]
@@ -1586,51 +1675,126 @@ pub async fn source_verify_site(
         }
     }
 
-    // Clear stale WebView and transient clearance state for this source so verification starts clean.
-    super::clearance::clear_transient_for_source(&trimmed);
+    // Clear stale WebView and transient routing state for this source so manual capture starts clean.
+    super::clearance::clear_transient_routing_for_source(&trimmed);
     super::browser_fetch::clear_for_source(Some(&app), &trimmed);
-    let manual_cookies =
-        super::clearance::manual_cookies_for_origin(&trimmed, &entry_url, &cookie_origins);
+    let existing_cookies = {
+        let sid = trimmed.clone();
+        let entry_for_cookies = entry_url.clone();
+        let origins_for_cookies = cookie_origins.clone();
+        tokio::task::spawn_blocking(move || {
+            super::clearance::persisted_cookies_for_origin(
+                &sid,
+                &entry_for_cookies,
+                &origins_for_cookies,
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
     let bf_req = super::browser_fetch::BrowserFetchRequest {
         source_id: trimmed.clone(),
         source_name: pkg.manifest.name.clone(),
         url: entry_url.as_str().to_string(),
         headers: HashMap::new(),
-        request_cookies: manual_cookies,
+        request_cookies: existing_cookies,
         allowed_origins: allowed_origins.clone(),
         navigation_origins,
         cookie_origins: cookie_origins.clone(),
-        timeout_ms: 25_000,
+        timeout_ms: 300_000,
         wait_for_selector: None,
         wait_ms: 0,
         render: true,
         allow_interactive: true,
+        manual_capture: true,
+        allow_any_https_nav: true,
         cancel_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         cancel_notify: Arc::new(tokio::sync::Notify::new()),
     };
 
     let bf_resp = super::browser_fetch::execute(bf_req).await?;
-    if super::browser_fetch::looks_like_challenge_page(bf_resp.status, "", &bf_resp.text) {
+
+    let final_url_authorized = url::Url::parse(&bf_resp.url)
+        .ok()
+        .filter(|u| u.scheme() == "https" && super::browser_fetch::origin_allowed(u, &cookie_origins));
+    let final_url = final_url_authorized
+        .clone()
+        .unwrap_or_else(|| entry_url.clone());
+
+    let mut captured_by_origin: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, String>,
+    > = std::collections::BTreeMap::new();
+    for (raw_origin, map) in &bf_resp.cookies_by_origin {
+        if map.is_empty() {
+            continue;
+        }
+        let Ok(parsed) = url::Url::parse(raw_origin) else {
+            continue;
+        };
+        if parsed.scheme() != "https" || !super::browser_fetch::origin_allowed(&parsed, &cookie_origins)
+        {
+            continue;
+        }
+        let norm_origin = parsed.origin().ascii_serialization();
+        let bucket = captured_by_origin.entry(norm_origin).or_default();
+        for (k, v) in map {
+            bucket.insert(k.clone(), v.clone());
+        }
+    }
+    if captured_by_origin.is_empty() && !bf_resp.cookies.is_empty() {
+        if let Some(ref auth_url) = final_url_authorized {
+            captured_by_origin.insert(
+                auth_url.origin().ascii_serialization(),
+                bf_resp.cookies.clone(),
+            );
+        }
+    }
+
+    let captured_total: usize = captured_by_origin
+        .values()
+        .map(std::collections::BTreeMap::len)
+        .sum();
+    if captured_total == 0 {
         return Err(crate::i18n_err::key("error.sourceSiteVerifyIncomplete"));
     }
 
-    let final_url = url::Url::parse(&bf_resp.url).unwrap_or(entry_url);
-    let final_origin = final_url.origin().ascii_serialization();
-    super::clearance::record_clearance(
-        &trimmed,
-        &final_origin,
-        &bf_resp.cookies,
-        bf_resp.user_agent.as_deref(),
-    );
+    let persist_id = trimmed.clone();
+    let persist_ua = bf_resp.user_agent.clone();
+    let post_persist_status = tokio::task::spawn_blocking(move || -> Result<super::clearance::SourceCookieStatus, String> {
+        for (origin, cookies) in &captured_by_origin {
+            super::clearance::record_browser_cookies(
+                &persist_id,
+                origin,
+                cookies,
+                persist_ua.as_deref(),
+                "browser",
+                true,
+            )?;
+        }
+        Ok(super::clearance::status_for_source(&persist_id))
+    })
+    .await
+    .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
 
+    if post_persist_status.cookie_count == 0 {
+        return Err(crate::i18n_err::key("error.sourceSiteVerifyIncomplete"));
+    }
+
+    let probe_url = if super::browser_fetch::origin_allowed(&final_url, &allowed_origins) {
+        final_url.clone()
+    } else {
+        entry_url.clone()
+    };
+    let probe_origin = probe_url.origin().ascii_serialization();
     let prepared = super::clearance::prepare_http_request(
         &trimmed,
-        &final_url,
+        &probe_url,
         &cookie_origins,
         &std::collections::BTreeMap::new(),
     );
     let native_verified = super::runtime::probe_http_clearance_recheck(
-        final_url.as_str(),
+        probe_url.as_str(),
         &allowed_origins,
         &cookie_origins,
         prepared.cookies,
@@ -1642,15 +1806,22 @@ pub async fn source_verify_site(
     if !native_verified {
         super::clearance::mark_prefer_browser(
             &trimmed,
-            &final_origin,
-            bf_resp.cookies.get("cf_clearance").cloned(),
+            &probe_origin,
+            prepared.sent_cf_clearance,
         );
     } else if active_source_id_opt().as_deref() != Some(trimmed.as_str()) {
-        // Native HTTP already works with synced clearance; release idle WebView for inactive source.
+        // Native HTTP already works with synced cookies; release idle WebView for inactive source.
         super::browser_fetch::clear_if_touched(Some(&app), &trimmed);
     }
 
     let status = super::clearance::status_for_source(&trimmed);
+    emit_source_cookies_updated(
+        &app,
+        Some(&trimmed),
+        false,
+        status.cookie_count,
+        status.origins.len(),
+    );
     Ok(SourceSiteVerifyResult {
         verified: true,
         native_verified,

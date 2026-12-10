@@ -122,8 +122,8 @@ pub async fn api_logout(app: tauri::AppHandle, state: State<'_, Api>, expected_u
     if !state.session.clear_if_current(&session) {
         return Err("error.accountStateChanged".into());
     }
-    crate::source::browser_fetch::clear_all(Some(&app));
-    crate::source::clearance::clear_transient_all();
+    crate::source::browser_fetch::clear_for_source(Some(&app), &session.source_id);
+    crate::source::clearance::clear_transient_routing_for_source(&session.source_id);
     Ok(json!({ "ok": true }))
 }
 

@@ -1,7 +1,6 @@
 //! Sandboxed video-source plugin runtime, Ed25519 verification, share-code codec, and atomic store.
 
 pub(crate) mod auth;
-pub(crate) mod browser;
 pub(crate) mod browser_fetch;
 #[cfg(all(desktop, not(target_env = "ohos")))]
 pub(crate) mod browser_fetch_desktop;
