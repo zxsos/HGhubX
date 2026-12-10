@@ -450,7 +450,11 @@ fn deliver_deep_link_inner(app: &tauri::AppHandle, raw: &str, focus: bool) {
     #[cfg(not(all(desktop, not(target_env = "ohos"))))]
     let _ = focus;
     let _ = app.emit("hg:deep-link", trimmed);
-    if let Some(win) = app.get_webview("main") {
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    let main_webview = app.get_webview("main");
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    let main_webview = app.get_webview_window("main");
+    if let Some(win) = main_webview {
         if let Ok(quoted) = serde_json::to_string(trimmed) {
             let quoted = quoted
                 .replace('\u{2028}', "\\u2028")
