@@ -153,8 +153,8 @@
 - 账号：切源时 `setGuestSource()` 先刷盘旧源待落盘进度并递增 `generation`、重置会话视图，随后 `app_boot`/restoreSession 仅按当前源恢复会话槽 → `setUser()`（仅同 `sourceId` 允许跨可信线路迁移本地桶）→ `generation++` → 读取该 `[origin,id]` 的本地桶 →
   后台同步；当前激活源 `capabilities.account` 为 `false` 时屏蔽会话恢复并退回当前源游客桶（不删除磁盘
   `session.json` 与本机凭据）。同步失败保留旧数据且在本地快照未变更时不重复写 `localStorage`，`sync.error`
-  展示错误；`focus`/`visibilitychange` 自动重试经 300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，
-  收到 `SRC_UNSUPPORTED` 时在当前代次内熔断自动同步与脏历史上传，直到手动点击「重试」或切换账号/视频源后解除。
+  展示错误；`focus`/`visibilitychange` 自动重试经 300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却；
+  仅当 `api.me` 返回 `SRC_UNSUPPORTED` 时在当前代次内熔断整套自动同步（直到手动点击「重试」或切换账号/视频源后解除），`accountHistoryRecord`/`accountHistory` 单独返回 `SRC_UNSUPPORTED` 仅按能力分别静默降级历史进度上报或历史拉取，不再阻塞 `api.me` 资料、点赞与收藏同步。
   同步收到账号 401 且本机有同账号凭据时，由 `api_login` 刷新客户端并通过
   `session::verify_relogin_origins()` 核对当前会话的 origin、用户 ID 和代次（跨镜像且未缓存信任时
   按需刷新发布页）；自动重登只走原线路，或两端均可信且共享账号体系的线路。返回用户 ID 匹配且

@@ -423,6 +423,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const accountFeatures = useRef<ResolvedAccountFeatures>(DEFAULT_ACCOUNT_FEATURES);
   const silentReloginEnabled = useRef(true);
   const accountUnsupported = useRef(false);
+  const historyRecordUnsupported = useRef(false);
+  const historyReadUnsupported = useRef(false);
   const lastAutoSyncAt = useRef(0);
   const isCurrent = (generation: number) => mounted.current && state.current!.generation === generation;
   const identity = (): AccountIdentity => {
@@ -521,7 +523,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   };
   const flushHistory = async () => {
     const generation = state.current!.generation;
-    if (!state.current!.user || !accountEnabled.current || !accountFeatures.current.history || accountUnsupported.current || clearing.current === generation) return;
+    if (!state.current!.user || !accountEnabled.current || !accountFeatures.current.history || accountUnsupported.current || historyRecordUnsupported.current || clearing.current === generation) return;
     if (upload.current?.generation === generation) return upload.current.promise;
     const auth = identity();
     const run = (async () => {
@@ -532,8 +534,9 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
           await api.accountHistoryRecord(auth, id, row.ep);
         } catch (error) {
           if (isCurrent(generation) && isSourceUnsupported(error)) {
-            accountUnsupported.current = true;
+            historyRecordUnsupported.current = true;
             window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
+            return;
           }
           throw error;
         }
@@ -550,14 +553,14 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     try {
       await run;
       // A timer firing while an upload was in flight joined that upload. Drain new entries afterwards.
-      if (isCurrent(generation) && !accountUnsupported.current && Object.keys(state.current!.data.dirtyHistory).length) scheduleUpload(generation);
+      if (isCurrent(generation) && !accountUnsupported.current && !historyRecordUnsupported.current && Object.keys(state.current!.data.dirtyHistory).length) scheduleUpload(generation);
     } finally { if (upload.current?.promise === run) upload.current = null; }
   };
   function scheduleUpload(generation: number) {
-    if (flushTimer.current || clearing.current === generation || !accountEnabled.current || !accountFeatures.current.history || accountUnsupported.current) return;
+    if (flushTimer.current || clearing.current === generation || !accountEnabled.current || !accountFeatures.current.history || accountUnsupported.current || historyRecordUnsupported.current) return;
     flushTimer.current = window.setTimeout(() => {
       flushTimer.current = undefined;
-      if (isCurrent(generation) && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current) void flushHistory().catch(error => {
+      if (isCurrent(generation) && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && !historyRecordUnsupported.current) void flushHistory().catch(error => {
         if (isCurrent(generation)) { state.current!.sync = { ...state.current!.sync, error: tr("shared.watchHistoryPendingSync", message(error)) }; render(); }
       });
     }, 1500);
@@ -583,7 +586,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     const s = state.current!;
     if (!s.user || !accountEnabled.current) return;
     if (options?.manual) {
-      authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false;
+      authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false; historyRecordUnsupported.current = false; historyReadUnsupported.current = false;
     } else if (accountUnsupported.current) {
       return;
     }
@@ -602,8 +605,22 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       }
       const features = accountFeatures.current;
       const runHistorySync = (): Promise<AccountHistoryItem[] | null> =>
-        features.history
-          ? (async () => { await flushHistory(); return readHistory(auth, generation); })()
+        features.history && !historyReadUnsupported.current
+          ? (async () => {
+              await flushHistory();
+              if (!isCurrent(generation)) return null;
+              try {
+                return await readHistory(auth, generation);
+              } catch (error) {
+                if (isCurrent(generation) && isSourceUnsupported(error)) {
+                  historyReadUnsupported.current = true;
+                  historyRecordUnsupported.current = true;
+                  window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
+                  return null;
+                }
+                throw error;
+              }
+            })()
           : Promise.resolve(null);
       // Only replay observed playback, never silently upload the guest's library.
       let [profile, remote] = await Promise.allSettled([
@@ -734,8 +751,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         errors.push(authFallback);
         if (unresolvedAuth401) authError = true;
       } else if (remote.status === "rejected") errors.push(message(remote.reason));
-      if ((profile.status === "rejected" && isSourceUnsupported(profile.reason))
-        || (remote.status === "rejected" && isSourceUnsupported(remote.reason))) {
+      if (profile.status === "rejected" && isSourceUnsupported(profile.reason)) {
         accountUnsupported.current = true;
         window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
         needsResync.current = false;
@@ -792,7 +808,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     s.data = next ? getAccountBucket(key) || applyInteractions(empty(), next.interactions) : resolveGuestData(nextSourceId);
     publishHistorySnapshot(s.data.history);
     s.sync = { busy: false, error: "", authError: false, lastSynced: 0, favoritesKnown: false };
-    sentHistory.current.clear(); pending.current.clear(); needsResync.current = false; storageError.current = ""; authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false; lastAutoSyncAt.current = 0;
+    sentHistory.current.clear(); pending.current.clear(); needsResync.current = false; storageError.current = ""; authRejected.current = false; authRejectedMsg.current = ""; lineRecovered.current = false; accountUnsupported.current = false; historyRecordUnsupported.current = false; historyReadUnsupported.current = false; lastAutoSyncAt.current = 0;
     render();
     if (next && accountEnabled.current) void syncRef.current().catch(() => {});
   }, []);
@@ -809,6 +825,10 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
   const setAccountFeatures = useCallback((next: ResolvedAccountFeatures) => {
     const prev = accountFeatures.current;
     accountFeatures.current = next;
+    if (prev.history !== next.history) {
+      historyRecordUnsupported.current = false;
+      historyReadUnsupported.current = false;
+    }
     if (!next.history) {
       window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
     }
@@ -853,6 +873,8 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       authRejectedMsg.current = "";
       lineRecovered.current = false;
       accountUnsupported.current = false;
+      historyRecordUnsupported.current = false;
+      historyReadUnsupported.current = false;
       lastAutoSyncAt.current = 0;
       render();
       return;
@@ -972,7 +994,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     if (!validProgress(row)) return;
     historyMutation.current++;
     let dirtyHistory = s.data.dirtyHistory;
-    if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && time !== undefined && time >= 3 && sentHistory.current.get(id) !== nextEp && dirtyHistory[id]?.ep !== nextEp) {
+    if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && !historyRecordUnsupported.current && time !== undefined && time >= 3 && sentHistory.current.get(id) !== nextEp && dirtyHistory[id]?.ep !== nextEp) {
       dirtyHistory = { ...dirtyHistory, [id]: { ep: nextEp, at: row.at } };
     }
     let favEpCounts = s.data.favEpCounts;
@@ -991,7 +1013,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       { ...s.data, history: nextHistory, dirtyHistory, localHistory: nextLocalHistory, favEpCounts },
       { defer: historyOnly, historyOnly },
     );
-    if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
+    if (s.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && !historyRecordUnsupported.current && Object.keys(dirtyHistory).length) scheduleUpload(currentGeneration);
   }, [currentGeneration, currentClearVersion]);
   const clearHistory = useCallback(async () => {
     const version = state.current!.generation;
@@ -1001,7 +1023,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     render();
     window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
     try {
-      if (state.current!.user && accountFeatures.current.history) {
+      if (state.current!.user && accountFeatures.current.history && !historyReadUnsupported.current) {
         if (upload.current?.generation === version) await upload.current.promise.catch(() => {});
         if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         const auth = identity();
@@ -1027,7 +1049,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
     render();
     window.clearTimeout(flushTimer.current); flushTimer.current = undefined;
     try {
-      if (state.current!.user && accountFeatures.current.history) {
+      if (state.current!.user && accountFeatures.current.history && !historyReadUnsupported.current) {
         if (synchronizing.current?.generation === version) await synchronizing.current.promise.catch(() => {});
         if (!isCurrent(version)) throw new Error(tr("shared.accountSwitched"));
         if (upload.current?.generation === version) await upload.current.promise.catch(() => {});
@@ -1050,7 +1072,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       }
     } finally {
       if (clearing.current === version) clearing.current = null;
-      if (isCurrent(version) && state.current!.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && Object.keys(state.current!.data.dirtyHistory).length) scheduleUpload(version);
+      if (isCurrent(version) && state.current!.user && accountEnabled.current && accountFeatures.current.history && !accountUnsupported.current && !historyRecordUnsupported.current && Object.keys(state.current!.data.dirtyHistory).length) scheduleUpload(version);
     }
   }, []);
   const seedFavoriteEpisodes = useCallback((entries: Record<number, number>) => {
@@ -1228,6 +1250,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         accountEnabled.current &&
         accountFeatures.current.history &&
         !accountUnsupported.current &&
+        !historyRecordUnsupported.current &&
         row.t >= 3 &&
         sentHistory.current.get(row.id) !== row.ep &&
         dirtyHistory[row.id]?.ep !== row.ep &&
@@ -1253,7 +1276,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
       isCurrent(version) && `${state.current!.key}:${state.current!.generation}` === currentScope;
 
     if (s.user && accountEnabled.current && !accountUnsupported.current && isSameScope()) {
-      if (dirtyAdded > 0 && accountFeatures.current.history) scheduleUpload(version);
+      if (dirtyAdded > 0 && accountFeatures.current.history && !historyRecordUnsupported.current) scheduleUpload(version);
       if (accountFeatures.current.favorites && (merged.addedFavs.length || merged.addedPostFavs.length)) {
         const auth = identity();
         const videoIds = merged.addedFavs.slice(0, 30);
