@@ -2380,8 +2380,177 @@ tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.c
 `;
     gradleNext = gradleNext.trimEnd() + "\n" + wryPermissionQueueBlock;
   }
+  if (!gradleNext.includes("// hghubx-wry-render-process-gone")) {
+    const wryRenderProcessGoneBlock = `
+// hghubx-wry-render-process-gone
+// wry 0.57.x generates RustWebViewClient without overriding onRenderProcessGone, so any Android
+// WebView renderer crash or system OOM kill triggers Chromium's fatal host-process abort.
+// Destroy the dead WebView and recreate the host WryActivity while preserving wry/tao Rust window
+// state via isChangingConfigurations(), with an anti-loop throttle to avoid infinite recreate loops.
+val hghubxRenderJavaSrcDir = layout.projectDirectory.dir("src/main/java").asFile
+val patchWryRenderProcessGone = tasks.register("patchWryRenderProcessGone") {
+    mustRunAfter(tasks.matching {
+        it.name.startsWith("rustBuild") ||
+            it.name == "patchWryWebViewClient" ||
+            it.name == "patchWryPermissions"
+    })
+    doLast {
+        if (!hghubxRenderJavaSrcDir.exists()) return@doLast
+        hghubxRenderJavaSrcDir.walkTopDown()
+            .filter { it.isFile && (it.name == "WryActivity.kt" || it.name == "RustWebViewClient.kt") }
+            .forEach { target ->
+                val original = target.readText(Charsets.UTF_8)
+                var updated = original
+                if (target.name == "WryActivity.kt" && !updated.contains("hghubxRecreatingForRenderLoss")) {
+                    updated = updated.replace(
+                        "    var id: Int = 0",
+                        listOf(
+                            "    var id: Int = 0",
+                            "    @Volatile internal var hghubxRecreatingForRenderLoss: Boolean = false",
+                            "",
+                            "    override fun isChangingConfigurations(): Boolean {",
+                            "        return (hghubxRecreatingForRenderLoss && !isFinishing) || super.isChangingConfigurations()",
+                            "    }",
+                        ).joinToString("\\n")
+                    )
+                    updated = updated.replace(
+                        listOf(
+                            "        if (::mWebView.isInitialized) {",
+                            "            mWebView.onPause()",
+                            "        }",
+                        ).joinToString("\\n"),
+                        listOf(
+                            "        if (::mWebView.isInitialized && !hghubxRecreatingForRenderLoss) {",
+                            "            try { mWebView.onPause() } catch (_: Throwable) {}",
+                            "        }",
+                        ).joinToString("\\n")
+                    )
+                }
+                if (target.name == "RustWebViewClient.kt" && !updated.contains("override fun onRenderProcessGone")) {
+                    updated = updated.replace(
+                        "    var currentUrl: String = \\"about:blank\\"",
+                        listOf(
+                            "    var currentUrl: String = \\"about:blank\\"",
+                            "    private val hghubxHostContextRef = java.lang.ref.WeakReference(context)",
+                        ).joinToString("\\n")
+                    )
+                    updated = updated.replace(
+                        listOf(
+                            "        } else {",
+                            "            super.onReceivedError(view, request, error)",
+                            "        }",
+                            "    }",
+                        ).joinToString("\\n"),
+                        listOf(
+                            "        } else {",
+                            "            super.onReceivedError(view, request, error)",
+                            "        }",
+                            "    }",
+                            "",
+                            "    companion object {",
+                            "        private val hghubxRenderRecoveryLock = Any()",
+                            "        private var hghubxLastRenderRecoveryAtMs: Long = 0L",
+                            "        private var hghubxRenderRecoveryWindowStartMs: Long = 0L",
+                            "        private var hghubxRenderRecoveryCount: Int = 0",
+                            "    }",
+                            "",
+                            "    private fun hghubxFindWryActivity(ctx: Context?): WryActivity? {",
+                            "        var cur = ctx",
+                            "        var depth = 0",
+                            "        while (cur != null && depth++ < 16) {",
+                            "            if (cur is WryActivity) return cur",
+                            "            cur = (cur as? android.content.ContextWrapper)?.baseContext",
+                            "        }",
+                            "        return null",
+                            "    }",
+                            "",
+                            "    @android.annotation.TargetApi(android.os.Build.VERSION_CODES.O)",
+                            "    override fun onRenderProcessGone(",
+                            "        view: WebView,",
+                            "        detail: RenderProcessGoneDetail",
+                            "    ): Boolean {",
+                            "        val didCrash = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {",
+                            "            try { detail.didCrash() } catch (_: Throwable) { true }",
+                            "        } else {",
+                            "            true",
+                            "        }",
+                            "        val priority = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {",
+                            "            try { detail.rendererPriorityAtExit() } catch (_: Throwable) { -1 }",
+                            "        } else {",
+                            "            -1",
+                            "        }",
+                            "        android.util.Log.e(",
+                            "            \\"HGhubXWebView\\",",
+                            "            \\"WebView render process gone (didCrash=\\" + didCrash + \\", priority=\\" + priority + \\")\\"",
+                            "        )",
+                            "        val activity = hghubxFindWryActivity(view.context) ?: hghubxFindWryActivity(hghubxHostContextRef.get())",
+                            "        if (activity == null || activity.isFinishing || activity.isDestroyed) {",
+                            "            return false",
+                            "        }",
+                            "        if (activity.hghubxRecreatingForRenderLoss) {",
+                            "            return true",
+                            "        }",
+                            "        val now = android.os.SystemClock.elapsedRealtime()",
+                            "        val allowRecover = synchronized(hghubxRenderRecoveryLock) {",
+                            "            if (hghubxRenderRecoveryWindowStartMs == 0L || now - hghubxRenderRecoveryWindowStartMs > 60_000L) {",
+                            "                hghubxRenderRecoveryWindowStartMs = now",
+                            "                hghubxRenderRecoveryCount = 0",
+                            "            }",
+                            "            val cooledDown = hghubxLastRenderRecoveryAtMs == 0L || now - hghubxLastRenderRecoveryAtMs >= 5_000L",
+                            "            if (cooledDown && hghubxRenderRecoveryCount < 2) {",
+                            "                hghubxLastRenderRecoveryAtMs = now",
+                            "                hghubxRenderRecoveryCount += 1",
+                            "                true",
+                            "            } else {",
+                            "                false",
+                            "            }",
+                            "        }",
+                            "        if (!allowRecover) {",
+                            "            android.util.Log.e(",
+                            "                \\"HGhubXWebView\\",",
+                            "                \\"WebView render process crash loop detected; letting system terminate\\"",
+                            "            )",
+                            "            return false",
+                            "        }",
+                            "        try {",
+                            "            (view.parent as? android.view.ViewGroup)?.removeView(view)",
+                            "        } catch (_: Throwable) {}",
+                            "        try {",
+                            "            view.destroy()",
+                            "        } catch (_: Throwable) {}",
+                            "        activity.hghubxRecreatingForRenderLoss = true",
+                            "        Handler(Looper.getMainLooper()).post {",
+                            "            if (activity.isFinishing || activity.isDestroyed) {",
+                            "                activity.hghubxRecreatingForRenderLoss = false",
+                            "                return@post",
+                            "            }",
+                            "            try {",
+                            "                activity.recreate()",
+                            "            } catch (ex: Throwable) {",
+                            "                activity.hghubxRecreatingForRenderLoss = false",
+                            "                android.util.Log.e(\\"HGhubXWebView\\", \\"Failed to recreate Activity after render process loss\\", ex)",
+                            "            }",
+                            "        }",
+                            "        return true",
+                            "    }",
+                        ).joinToString("\\n")
+                    )
+                }
+                if (updated != original) {
+                    target.writeText(updated, Charsets.UTF_8)
+                    println("[hghubx] Patched \${target.name} for WebView render-process recovery")
+                }
+            }
+    }
+}
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach {
+    dependsOn(patchWryRenderProcessGone)
+}
+`;
+    gradleNext = gradleNext.trimEnd() + "\n" + wryRenderProcessGoneBlock;
+  }
   if (gradleNext !== gradleRaw) {
     writeFileSync(gradlePath, gradleNext);
   }
-  console.log("[splash] Android 构建体积优化与 Wry 并发/权限安全补丁已写入 build.gradle.kts");
+  console.log("[splash] Android 构建体积优化与 Wry 并发/权限/渲染恢复安全补丁已写入 build.gradle.kts");
 }
