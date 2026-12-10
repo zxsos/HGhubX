@@ -23,7 +23,7 @@
   [`src/features/feed/useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts)，长宽比分档、折叠姿态引擎与自动全屏判据（`isAutoFullscreenSlab`）位于
   [`src/shared/lib/viewportLayout.ts`](../../src/shared/lib/viewportLayout.ts)（见 [viewport-layout.md](viewport-layout.md)）。
 - Feed 播放内核：[`src/features/playback/VideoSurface.tsx`](../../src/features/playback/VideoSurface.tsx)
-  的 `VideoSurface`、`VideoHandle.seek`、`reportSize`、`handleVideoError`。
+  的 `VideoSurface`、`VideoHandle.seek`、`reportSize`、`handleVideoError`，以及动态画质策略模块 [`src/features/playback/qualityPolicy.ts`](../../src/features/playback/qualityPolicy.ts)（`resolveQualityPlan`、`resolvePreferredStreamUrl`、`pickFallbackQuality`、`formatQualitySwitchedMessage`）。
 - 内嵌播放器：[`src/features/playback/Player.tsx`](../../src/features/playback/Player.tsx)
   的 `Player`，以及 `PlayerControls.tsx`、`PlaybackLock.tsx`、`PlaybackProgress.tsx`、`BufferingIndicator.tsx`（仅在缓冲态按 500ms 采样 `media_rx_bytes` 展示实时网速，持续 0 速 2.5s 后置琥珀色提示停滞，TV 端 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 复用 `useMediaSpeed`/`formatNetSpeed`）。
 - 恢复与时钟：[`hlsRecovery.ts`](../../src/features/playback/hlsRecovery.ts) 的
@@ -56,8 +56,7 @@
 
 ## 主运行时路径
 
-1. Feed 与 TV `PlayerPage`（[`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx)）通过 `api.play(id, ep)` 取得 `streams.main`、旧字段 `video_url`，或仅存在 HEVC 时的
-   `streams.hevc`/`video_url_hevc` 回退；`preferHevc`（TV 端为 `quality === "hevc"`）且存在 `streams.hevc` 时优先 HEVC，当 HEVC 播放报错且存在不同的 `streams.main` 时自动回退到默认线路并将偏好持久化为非 HEVC，避免不支持 HEVC 解码的设备卡在报错页（#286）。`playbackSource` 根据流类型把地址包裹到本地协议：外链路径为 `.mp4`/`.m4v`/`.webm`/`.mov`/`.ogv`，或非 `.m3u8`/`.m3u` 且活动源仅声明 `mp4`（`mp4 && !hls`）时，转成 `${LOCAL}/seg?u=...` 直通原生 `<video>`；其余走 `${LOCAL}/hls?u=...`；已经是 `/hls`、`/seg` 的本地地址不会被重复包裹。
+1. Feed（经 [`useFeedMediaLoader.ts`](../../src/features/feed/useFeedMediaLoader.ts) 缓存作用域化的 `playUrls`/`hevcUrls`/`playQualities`）与 TV `PlayerPage`（[`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx)）通过 `api.play(id, ep)` 取得 `qualities`（可选）、`streams.main`、旧字段 `video_url`，或仅存在 HEVC 时的 `streams.hevc`/`video_url_hevc` 回退，并统一交由 [`qualityPolicy.ts`](../../src/features/playback/qualityPolicy.ts)（纯模块，不导入 `store.tsx`）按三种向后兼容模式派生画质选项与当前播放流：（a）**视频源声明 `PlayInfo.qualities`（≥ 2 项）**：完整动态暴露所有声明档位，默认按「优先高清」`preferHevc`（TV 端为 `quality === "hevc"`）选取最高非自动档位（优先 `height` 再 `bandwidth`）或自动/默认档位，并跨集/跨片保留用户手动选定的 `selectedQualityId`；（b）**单地址多码率 HLS 主清单（无多档 `qualities` 且无独立 `hevc`，`hls.levels.length > 1`）**：由 `VideoSurface` 在 `MANIFEST_PARSED`/`LEVELS_UPDATED` 通过 `onHlsLevelsChange` 上报变体列表（换源/挂起/原生回退时清空）动态去重生成「自动 + 按分辨率/码率降序档位」，并通过可选 `hlsLevel` 属性在不重建 `<video>` 或 `Hls` 实例的前提下平滑切档——`hlsLevel >= 0` 时主动关闭 `capLevelToPlayerSize` 并清零 `autoLevelCapping = -1` 以锁定高分辨率档位（不被视口尺寸降档），切回 `-1`（自动）时重新开启 `ResponsiveCapLevelController` 视口封顶与自动 ABR；（c）**旧版双流源（仅 `main` + `hevc`）**：保持原有「高清 / 标清」（TV 端「高清 HEVC / 标准」）双档切换与回退。任意高档位解码或播放致命失败时，统一经 `pickFallbackQuality` 自动回退至「自动」或次一级可用清晰度并提示（旧版 `hevc` 失败同步持久化关闭优先高清，避免不支持对应编码的设备卡在报错页，#286；`hls-level` 致命回退触发 `retry()` 重建干净实例）。`playbackSource` 根据流类型把地址包裹到本地协议：外链路径为 `.mp4`/`.m4v`/`.webm`/`.mov`/`.ogv`，或非 `.m3u8`/`.m3u` 且活动源仅声明 `mp4`（`mp4 && !hls`）时，转成 `${LOCAL}/seg?u=...` 直通原生 `<video>`；其余走 `${LOCAL}/hls?u=...`；已经是 `/hls`、`/seg` 的本地地址不会被重复包裹。
 2. `VideoSurface` 与 `nextEpisodePreheat.ts` 不再直接导入 `store.tsx`（画质增强、跳过片头片尾、直通 `/seg` 等偏好改由 `Feed`/`Player`/`TV PlayerPage` 通过可选 props 传入，避免 TV 构建误拉标准版全局 store）。`VideoSurface` 另导出 `preloadHls()`，在 `Feed` 与 `PostDetail` 活跃挂载且非直通 `/seg` 时与首帧播放接口并行预加载 `hls.js`；先同步探测 MSE/MMS 与编解码支持（`canUseHlsJs()`）且非直通 `/seg` 时按需动态 `import("hls.js")`（模块级缓存，加载后再校验 `Hls.isSupported()`，不支持则回退原生 `<video>`），使 MP4、iOS 原生 HLS 与 Linux GStreamer 路径不解析 `hls.js`；
    原生路径由 `connectNativeMedia` 在写入 `video.src` 前设置 `crossOrigin="anonymous"`，`<video>` 在非 `isLinuxWebKit` 环境默认带 `crossOrigin="anonymous"`，让 `/seg` MP4 与 iOS/HarmonyOS `media_http_origin` 具备同源级 CORS 采样权限，避免 WebGL `texImage2D` 触发 `SecurityError`。iOS 与 HarmonyOS 原生传输调用 `media_http_origin`，把能力前缀拼到
    `127.0.0.1` 的 `/hls`/`/seg` 路由；Linux 的 `LOCAL` 固定为
@@ -89,7 +88,7 @@
 7. `hg:proxy-changed` 触发 `useProxyPlaybackRecovery.retry`，Feed 过期地址刷新与手动「重试」经 `VideoHandle.stash()` 暂存进度、倍速与播放/暂停意图（按可选 `streamKey` 锚定同一逻辑视频/集数，缺省回退 `src`），在同一 `<video>` 元素上重建 HLS/原生媒体连接或无缝切换到新签名 URL；收到 metadata/data 后恢复位置、倍速与播放意图（换 URL 重载时同步还原 `activity.setPlayWanted(resume.playing)`），期间用户显式暂停则保持暂停。
 8. 片尾预热下一集首片（[`nextEpisodePreheat.ts`](../../src/features/playback/nextEpisodePreheat.ts)）：
    标准版 `Feed` 与 TV 版 `PlayerPage` 仅在 `active && !paused && !document.hidden` 且当前活跃 `<video>` 已平稳缓冲（`readyState >= 3` 且前向缓冲 `>= 4s` 或已缓冲至片尾）时触发预热：当前集剩余时间进入 `min(18s, duration * 0.5)` 窗口后预热下一集，下一部视频需同时满足播放进度与前台连续播放时长达到阈值（桌面/Android/HarmonyOS 5 秒、iOS 8 秒，防止快速连滑或历史续播瞬间触发无效清单/密钥/分片拉取与 `ArrayBuffer` 分配），
-   按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址并经本地路由 `/hls` 拉取清单（主清单解析 `RESOLUTION`/`BANDWIDTH` 匹配当前视口物理尺寸，而非盲取首个变体），随后经 `Promise.all` 并发拉取首个非 `NONE`
+   按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址（经 `resolvePreferredStreamUrl` 匹配当前生效画质偏好/手动档位）并经本地路由 `/hls` 拉取清单（主清单解析 `RESOLUTION`/`BANDWIDTH` 匹配当前视口物理尺寸，而非盲取首个变体），随后经 `Promise.all` 并发拉取首个非 `NONE`
    `#EXT-X-KEY`、`#EXT-X-MAP` 与首个媒体分片，把字节提前写入 Rust 侧 `PL_CACHE` / `KEY_CACHE` / `SEG_CACHE`
    （同 key 在途请求由 `segment.rs` 的 `coalesce` 共享，不额外创建第二个 `<video>` 解码器；同时支持预热下一部视频流 `nextFeedUrl`）。
    仅请求 `${LOCAL}/hls?` 与 `${LOCAL}/seg?` 本地地址，跳过直通 `/seg` 的 MP4；按作用域+代次+URL 去重，

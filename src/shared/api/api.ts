@@ -1,7 +1,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { tracePlayback } from "../diagnostics/playbackDiagnostics";
 import type {
-  AccountHistoryPage, AccountIdentity, AccountSnapshot, CommentPage, Detail, HotSearchVideo, HotTagItem, Paged, PlayInfo, Post, PostCategory, RankItem, SourceCategory, TagGroup, TopicCard, TopicDetail, User, UserDirectory, UserProfile, VideoCard,
+  AccountHistoryPage, AccountIdentity, AccountSnapshot, CommentPage, Detail, HotSearchVideo, HotTagItem, Paged, PlayInfo, Post, PostCategory, RankItem, SourceCategory, SourcePlaybackCapabilities, TagGroup, TopicCard, TopicDetail, User, UserDirectory, UserProfile, VideoCard,
 } from "./types";
 import type {
   LanConnectResult,
@@ -889,7 +889,7 @@ export type SourceCapabilities = {
   search: boolean;
   catalog: { categories: boolean; topics?: boolean; tags: boolean; rankings: boolean; authors?: boolean };
   detail: { episodes: boolean; related: boolean; comments: boolean };
-  playback: { hls: boolean; mp4: boolean; subtitles: boolean };
+  playback: SourcePlaybackCapabilities;
   posts: boolean;
   account: boolean;
   lines: boolean;

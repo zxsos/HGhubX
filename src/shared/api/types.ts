@@ -63,6 +63,25 @@ export type PlayHeaders = {
   Origin?: string;
 };
 
+export type PlayQuality = {
+  id: string;
+  label: string;
+  url: string;
+  isAuto?: boolean;
+  default?: boolean;
+  width?: number;
+  height?: number;
+  bandwidth?: number;
+  badge?: string;
+};
+
+export type SourcePlaybackCapabilities = {
+  hls: boolean;
+  mp4: boolean;
+  subtitles: boolean;
+  qualities?: boolean;
+};
+
 export type PlayInfo = {
   id: number | string;
   /** Current endpoints use ep, older endpoints use ep_num. Both may be strings. */
@@ -73,6 +92,7 @@ export type PlayInfo = {
   video_url: string;
   video_url_hevc?: string;
   streams?: { main?: string; hevc?: string; preview?: string };
+  qualities?: PlayQuality[];
   headers?: PlayHeaders;
 };
 
