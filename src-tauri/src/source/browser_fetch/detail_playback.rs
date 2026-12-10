@@ -1,7 +1,7 @@
 //! Share overlapping anonymous detail/playback page reads, never completed responses.
 
 use super::{session_for_source, BrowserFetchRequest, BrowserFetchResponse, GLOBAL_CLEAR_EPOCH};
-use crate::source::runtime::DetailPlaybackReadScope;
+use crate::source::runtime::{DetailPlaybackReadKind, DetailPlaybackReadScope};
 use once_cell::sync::Lazy;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
@@ -20,8 +20,41 @@ struct FlightKey {
 
 type Flight = OnceCell<Result<Arc<BrowserFetchResponse>, String>>;
 
-static FLIGHTS: Lazy<Mutex<HashMap<FlightKey, Weak<Flight>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+struct Pending {
+    flight: Weak<Flight>,
+    leader: DetailPlaybackReadKind,
+    paired: bool,
+}
+
+static FLIGHTS: Lazy<Mutex<HashMap<FlightKey, Pending>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn join_or_start(key: &FlightKey, kind: DetailPlaybackReadKind) -> Option<(Arc<Flight>, bool)> {
+    let mut flights = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
+    flights.retain(|_, pending| pending.flight.strong_count() > 0);
+    if let Some(pending) = flights.get_mut(key) {
+        if let Some(flight) = pending
+            .flight
+            .upgrade()
+            .filter(|flight| flight.get().is_none())
+        {
+            if pending.leader == kind || pending.paired {
+                return None;
+            }
+            pending.paired = true;
+            return Some((flight, true));
+        }
+    }
+    let flight = Arc::new(Flight::new());
+    flights.insert(
+        key.clone(),
+        Pending {
+            flight: Arc::downgrade(&flight),
+            leader: kind,
+            paired: false,
+        },
+    );
+    Some((flight, false))
+}
 
 fn request_digest(req: &BrowserFetchRequest) -> Option<[u8; 32]> {
     if req.render
@@ -61,6 +94,7 @@ fn request_digest(req: &BrowserFetchRequest) -> Option<[u8; 32]> {
 
 pub(in crate::source) async fn execute(
     call: DetailPlaybackReadScope,
+    kind: DetailPlaybackReadKind,
     req: BrowserFetchRequest,
 ) -> Result<BrowserFetchResponse, String> {
     let Some(request_digest) = request_digest(&req) else {
@@ -92,20 +126,15 @@ pub(in crate::source) async fn execute(
         clear_epoch,
         global_epoch,
     };
-    let (flight, joined) = {
-        let mut flights = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
-        flights.retain(|_, flight| flight.strong_count() > 0);
-        if let Some(flight) = flights
-            .get(&key)
-            .and_then(Weak::upgrade)
-            .filter(|flight| flight.get().is_none())
-        {
-            (flight, true)
+    // Only a detail/playback pair may share. Different episodes can make the same
+    // page request, but two playback invocations must keep independent lifetimes.
+    let Some((flight, joined)) = join_or_start(&key, kind) else {
+        let result = super::execute(req).await;
+        return if scope_is_current() {
+            result
         } else {
-            let flight = Arc::new(Flight::new());
-            flights.insert(key.clone(), Arc::downgrade(&flight));
-            (flight, false)
-        }
+            Err("SRC_CANCELLED".into())
+        };
     };
     if joined && crate::playback_log::enabled() {
         crate::playback_log::record("bfetch.detail_playback_join", serde_json::json!({}));
@@ -130,7 +159,7 @@ pub(in crate::source) async fn execute(
         let mut flights = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
         if flights
             .get(&key)
-            .and_then(Weak::upgrade)
+            .and_then(|pending| pending.flight.upgrade())
             .is_some_and(|existing| Arc::ptr_eq(&flight, &existing))
         {
             flights.remove(&key);

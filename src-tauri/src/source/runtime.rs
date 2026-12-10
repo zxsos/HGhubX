@@ -1028,7 +1028,7 @@ struct ActiveCallState {
     timeout_ms: u64,
     network_mode_browser: bool,
     allow_interactive_browser: bool,
-    detail_playback_read: Option<DetailPlaybackReadScope>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
     allowed_origins: Rc<Vec<String>>,
     navigation_origins: Rc<Vec<String>>,
     publish_origins: Rc<Vec<String>>,
@@ -1748,7 +1748,7 @@ fn run_browser_fetch_for_call<'js>(
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
-    detail_playback_read: Option<DetailPlaybackReadScope>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if is_source_switched(active_epoch) {
         return host_error_obj(ctx, "SRC_CANCELLED".to_string());
@@ -1779,11 +1779,11 @@ fn run_browser_fetch_for_call<'js>(
         cancel_notify,
     };
     let result = fetch_handle.block_on(async move {
-        if let Some(scope) = detail_playback_read {
+        if let Some((scope, kind)) = detail_playback_read {
             tokio::select! {
                 biased;
                 _ = wait_active_source_switch(scope.active_epoch) => Err("SRC_CANCELLED".into()),
-                res = super::browser_fetch::detail_playback::execute(scope, bf_req) => res,
+                res = super::browser_fetch::detail_playback::execute(scope, kind, bf_req) => res,
             }
         } else {
             execute_cancellable_browser_fetch(bf_req, active_epoch).await
@@ -3310,21 +3310,34 @@ pub(in crate::source) struct DetailPlaybackReadScope {
     video_id: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::source) enum DetailPlaybackReadKind {
+    Detail,
+    Playback,
+}
+
 impl DetailPlaybackReadScope {
-    fn for_job(job: &SandboxJob) -> Option<Self> {
-        if !matches!(job.method.as_str(), "detail" | "playback")
-            || job.fallback.is_some()
+    fn for_job(job: &SandboxJob) -> Option<(Self, DetailPlaybackReadKind)> {
+        let kind = match job.method.as_str() {
+            "detail" => DetailPlaybackReadKind::Detail,
+            "playback" => DetailPlaybackReadKind::Playback,
+            _ => return None,
+        };
+        if job.fallback.is_some()
             || !job.pkg.manifest.network.is_browser_mode()
             || job.pkg.manifest.capabilities.account
             || job.auth_token.is_some()
         {
             return None;
         }
-        Some(Self {
-            sandbox: job.warm_key.clone(),
-            active_epoch: job.active_epoch?,
-            video_id: job.input.get("id")?.as_i64().filter(|id| *id > 0)?,
-        })
+        Some((
+            Self {
+                sandbox: job.warm_key.clone(),
+                active_epoch: job.active_epoch?,
+                video_id: job.input.get("id")?.as_i64().filter(|id| *id > 0)?,
+            },
+            kind,
+        ))
     }
 
     pub(super) fn is_current(&self) -> bool {
@@ -3587,7 +3600,7 @@ fn build_active_call_state(
     job: &SandboxJob,
     deadline: Instant,
     deadline_extra_ms: Arc<AtomicU64>,
-    detail_playback_read: Option<DetailPlaybackReadScope>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
 ) -> (
     ActiveCallState,
     tokio::sync::mpsc::UnboundedReceiver<AsyncFetchCompletion>,
