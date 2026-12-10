@@ -3874,11 +3874,21 @@ where
     result
 }
 
+fn preheat_empty_response() -> Response<MediaBody> {
+    respond_body(
+        204,
+        "application/octet-stream",
+        MediaBody::Static(b""),
+        "no-store",
+    )
+}
+
 async fn try_range(
     url: &str,
     range: Option<&str>,
     origin: &str,
     hls_unwrap: Option<crate::source::manifest::HlsUnwrapSpec>,
+    preheat: bool,
 ) -> Option<Response<MediaBody>> {
     let raw_range = range?;
     if looks_like_playlist_url(url)
@@ -3891,10 +3901,15 @@ async fn try_range(
         return None;
     }
     let req_range = parse_and_clamp_range(raw_range)?;
-    crate::media_prefetch::on_segment_access(url);
+    if !preheat {
+        crate::media_prefetch::on_segment_access(url);
+    }
 
     let scope = range_cache_scope_with(hls_unwrap);
     if let Some(hit) = lookup_cached_range(scope, url, &req_range) {
+        if preheat {
+            return Some(preheat_empty_response());
+        }
         return Some(build_partial_body_response(
             &hit.mime,
             hit.start,
@@ -3906,6 +3921,9 @@ async fn try_range(
     if let Some(hit) =
         lookup_stream_window_cache(scope, url, window_query_from_upstream(&req_range))
     {
+        if preheat {
+            return Some(preheat_empty_response());
+        }
         return Some(build_partial_body_response(
             &hit.mime,
             hit.start,
@@ -3922,6 +3940,9 @@ async fn try_range(
     })
     .await
     {
+        RangeFlightOutcome::Partial { .. } | RangeFlightOutcome::FullBody { .. } if preheat => {
+            Some(preheat_empty_response())
+        }
         RangeFlightOutcome::Partial {
             mime,
             parsed,
@@ -4027,9 +4048,10 @@ pub(crate) async fn prefetch_variant_playlist(
 /// Unified `/seg` dispatcher: serves bounded upstream byte ranges for uncached
 /// direct media, or falls back to the cached HLS segment/sub-playlist pipeline.
 /// Rewritten nested variant playlists are cached in `PL_CACHE` as zero-copy `SharedStr`.
-/// When `preheat` is true, warms the Rust cache without cancelling active playback
-/// lookahead, returning `204 No Content` for binary segments to avoid copying 1–4 MiB
-/// over IPC, while still returning rewritten `200 OK` text for nested variant playlists.
+/// When `preheat` is true, warms the Rust cache (`SEG_CACHE` or bounded `RANGE_CACHE`
+/// when `Range` is supplied) without cancelling active playback lookahead, returning
+/// `204 No Content` for binary payloads to avoid copying 1–4 MiB over IPC, while still
+/// returning rewritten `200 OK` text for nested variant playlists.
 pub(crate) async fn serve_segment(
     url: &str,
     range: Option<&str>,
@@ -4079,10 +4101,11 @@ pub(crate) async fn serve_segment(
         }
         Ok((Some(ctype), bytes))
     } else {
-        if !preheat {
-            if let Some(resp) = try_range(url, range, origin, hls_unwrap).await {
-                return resp;
-            }
+        if let Some(resp) = try_range(url, range, origin, hls_unwrap, preheat).await {
+            return resp;
+        }
+        if preheat && range.is_some() {
+            return preheat_empty_response();
         }
         if preheat {
             load_segment_raw_with_unwrap(url, hls_unwrap).await

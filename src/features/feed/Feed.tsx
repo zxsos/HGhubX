@@ -204,7 +204,7 @@ export default function Feed({
     active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
     accountScope, lineEpoch, activeSourceRev, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
     canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canRelated: capabilities.detail.related,
-    preferDirect, preferHevc, selectedQualityId, panel, seatedDetail, relatedKey, permissionKey,
+    preferDirect, preferHevc, selectedQualityId, skipIntroSecs: prefs.skipIntroSecs, skipOutroSecs: prefs.skipOutroSecs, panel, seatedDetail, relatedKey, permissionKey,
     playKey, playingKey, setPlayingKey, playUrl: (preferHevc && hevcUrl ? hevcUrl : mainUrl), paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
     actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
     playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,

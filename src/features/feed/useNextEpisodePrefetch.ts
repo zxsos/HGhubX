@@ -1,9 +1,12 @@
-import { useEffect, type MutableRefObject } from "react";
+import { useEffect, useRef, type MutableRefObject } from "react";
 import type { Detail, PlayInfo } from "../../shared/api/types";
+import { shouldPrefetchNextUrl } from "../playback/nextEpisodePreheat";
+import type { PlaybackClock } from "../playback/playbackClock";
+import { sanitizePlayQualities } from "../playback/qualityPolicy";
 
 type PlayGuard = { allowed: boolean; id: number | undefined; permissionKey: string; playKey: string };
 
-/** 当前集拿到首帧后预取下一集播放地址，避免与当前起播争抢网络。 */
+/** 在临近当前集有效结尾（或短视频起播）时预取下一集播放地址，避免长视频过早预取在片尾前过期。 */
 export function useNextEpisodeUrlPrefetch(opts: {
   active: boolean;
   curId: number | undefined;
@@ -14,7 +17,12 @@ export function useNextEpisodeUrlPrefetch(opts: {
   playKey: string;
   accountScope: string;
   permissionKey: string;
-  hasNextUrl: boolean;
+  clock: PlaybackClock;
+  duration: number;
+  skipIntroSecs?: number;
+  skipOutroSecs?: number;
+  skipOutroEnabled?: boolean;
+  isNextUrlFresh: () => boolean;
   playGuard: MutableRefObject<PlayGuard>;
   requestPlay: (id: number, ep: number) => Promise<PlayInfo>;
   putPlayUrl: (key: string, url: string) => void;
@@ -22,26 +30,61 @@ export function useNextEpisodeUrlPrefetch(opts: {
 }) {
   const {
     active, curId, nextEpisode, kind, allowed, playingKey, playKey,
-    accountScope, permissionKey, hasNextUrl, playGuard, requestPlay, putPlayUrl, putHevcUrl,
+    accountScope, permissionKey, clock, duration,
+    skipIntroSecs = 0, skipOutroSecs = 0, skipOutroEnabled = false,
+    isNextUrlFresh, playGuard, requestPlay, putPlayUrl, putHevcUrl,
   } = opts;
+  const inFlightKeyRef = useRef("");
+  const failedAtRef = useRef(new Map<string, number>());
+  const isNextUrlFreshRef = useRef(isNextUrlFresh);
+  isNextUrlFreshRef.current = isNextUrlFresh;
 
   useEffect(() => {
-    if (!active || !curId || kind !== "video" || !allowed || playingKey !== playKey || nextEpisode === undefined || hasNextUrl) return;
+    if (!active || !curId || kind !== "video" || !allowed || playingKey !== playKey || nextEpisode === undefined || duration <= 0) return;
     let alive = true;
     const key = `${accountScope}:${curId}:${nextEpisode}`;
-    requestPlay(curId, nextEpisode)
-      .then((info) => {
-        if (!alive || !playGuard.current.allowed || playGuard.current.permissionKey !== permissionKey) return;
-        const h = info?.streams?.hevc || info?.video_url_hevc || "";
-        const u = info?.streams?.main || info?.video_url || h;
-        if (u) putPlayUrl(key, u);
-        if (h) putHevcUrl(key, h);
-      })
-      .catch(() => { /* 预热失败不影响当前播放 */ });
-    return () => { alive = false; };
+    const maybePrefetch = () => {
+      if (!alive || (typeof document !== "undefined" && document.hidden)) return;
+      if (isNextUrlFreshRef.current() || inFlightKeyRef.current === key) return;
+      const failedAt = failedAtRef.current.get(key);
+      if (failedAt !== undefined && Date.now() - failedAt < 30_000) return;
+      const t = clock.getSnapshot();
+      if (!shouldPrefetchNextUrl(t, duration, skipOutroSecs, skipIntroSecs, skipOutroEnabled)) return;
+      inFlightKeyRef.current = key;
+      requestPlay(curId, nextEpisode)
+        .then((info) => {
+          failedAtRef.current.delete(key);
+          if (!alive || !playGuard.current.allowed || playGuard.current.permissionKey !== permissionKey) return;
+          const qualities = sanitizePlayQualities(info?.qualities);
+          const h = info?.streams?.hevc || info?.video_url_hevc || "";
+          const u = info?.streams?.main || info?.video_url || h || qualities[0]?.url || "";
+          if (u) putPlayUrl(key, u);
+          if (h) putHevcUrl(key, h);
+        })
+        .catch(() => {
+          if (failedAtRef.current.size >= 32) {
+            const oldest = failedAtRef.current.keys().next().value;
+            if (oldest !== undefined) failedAtRef.current.delete(oldest);
+          }
+          failedAtRef.current.set(key, Date.now());
+        })
+        .finally(() => {
+          if (inFlightKeyRef.current === key) inFlightKeyRef.current = "";
+        });
+    };
+
+    maybePrefetch();
+    const unsub = clock.subscribe(maybePrefetch);
+    return () => {
+      alive = false;
+      unsub();
+      if (inFlightKeyRef.current === key) inFlightKeyRef.current = "";
+    };
   }, [
     active, curId, nextEpisode, kind, allowed, playingKey, playKey,
-    accountScope, permissionKey, hasNextUrl, playGuard, requestPlay, putPlayUrl, putHevcUrl,
+    accountScope, permissionKey, clock, duration,
+    skipIntroSecs, skipOutroSecs, skipOutroEnabled,
+    playGuard, requestPlay, putPlayUrl, putHevcUrl,
   ]);
 }
 
@@ -95,8 +138,9 @@ export function useNextVideoPrefetch(opts: {
     const stillRelevant = () => alive && mounted.current && playGuard.current.id === currentId
       && playGuard.current.permissionKey === currentPermission && idsRef.current[index + 1] === nextId;
     const storePlayInfo = (key: string, info: PlayInfo) => {
+      const qualities = sanitizePlayQualities(info?.qualities);
       const hevc = info?.streams?.hevc || info?.video_url_hevc || "";
-      const url = info?.streams?.main || info?.video_url || hevc;
+      const url = info?.streams?.main || info?.video_url || hevc || qualities[0]?.url || "";
       if (url) putPlayUrl(key, url);
       if (hevc) putHevcUrl(key, hevc);
     };

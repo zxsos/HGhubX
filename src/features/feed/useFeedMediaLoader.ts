@@ -7,6 +7,8 @@ import type { PlaybackClock, VideoHandle } from "../playback";
 import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
 import { resolvePreferredStreamUrl, sanitizePlayQualities } from "../playback/qualityPolicy";
 import { isPlayKeyPinned, MAX_VIDEO_CACHE, setBoundedStringRecord } from "./feedCache";
+
+const NEXT_EP_REUSE_TTL_MS = 120_000;
 import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
 import { useNextEpisodeUrlPrefetch, useNextVideoPrefetch } from "./useNextEpisodePrefetch";
@@ -84,6 +86,8 @@ type Args = {
   preferDirect: boolean;
   preferHevc: boolean;
   selectedQualityId?: string | null;
+  skipIntroSecs?: number;
+  skipOutroSecs?: number;
   panel: FeedPanel;
   seatedDetail: boolean;
   relatedKey: string;
@@ -139,7 +143,7 @@ type Args = {
 export function useFeedMediaLoader({
   active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
   accountScope, lineEpoch, activeSourceRev = "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
-  canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, selectedQualityId, panel, seatedDetail, relatedKey, permissionKey,
+  canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, selectedQualityId, skipIntroSecs = 0, skipOutroSecs = 0, panel, seatedDetail, relatedKey, permissionKey,
   playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
   actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
   playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,
@@ -439,12 +443,13 @@ export function useFeedMediaLoader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, canPlayHls, canPlayMp4]);
 
-  /* 当前集起播后按 episodes 数组顺序预取下一集，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
+  /* 当前集起播后按 episodes 数组顺序与有效片尾窗口预取下一集，进入预热窗口再预热下一集媒体与（含跳过片头时的）目标分片。 */
   const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
   const nextEpisodeNum = curEpIndex >= 0 ? episodes[curEpIndex + 1]?.ep_num : undefined;
   const nextEpKey = nextEpisodeNum !== undefined ? `${accountScope}:${curId}:${nextEpisodeNum}` : "";
   const nextFeedEp = nextVideoId ? resolvePrefetchEp(nextVideoId, details[nextVideoId]) : 1;
   const nextFeedKey = nextVideoId ? `${accountScope}:${nextVideoId}:${nextFeedEp}` : "";
+  const skipOutroEnabled = nextEpisodeNum !== undefined && skipOutroSecs > 0;
   const preheatReady = active && kind === "video" && allowed && playingKey === playKey && !paused && !err;
   const hasFreshNextEpUrl = Boolean(nextEpKey && isPlayUrlFresh(nextEpKey));
   const hasFreshNextFeedUrl = Boolean(nextFeedKey && isPlayUrlFresh(nextFeedKey));
@@ -469,12 +474,16 @@ export function useFeedMediaLoader({
   const qualityScopeTag = selectedQualityId || (preferHevc ? "h" : "m");
   useNextEpisodeUrlPrefetch({
     active, curId, nextEpisode: nextEpisodeNum, kind, allowed, playingKey, playKey,
-    accountScope, permissionKey, hasNextUrl: hasFreshNextEpUrl, playGuard, requestPlay, putPlayUrl: putPrefetchPlayUrl, putHevcUrl,
+    accountScope, permissionKey, clock: playbackClock, duration, skipIntroSecs, skipOutroSecs, skipOutroEnabled,
+    isNextUrlFresh: () => Boolean(nextEpKey && isPlayUrlFresh(nextEpKey, NEXT_EP_REUSE_TTL_MS)),
+    playGuard, requestPlay, putPlayUrl: putPrefetchPlayUrl, putHevcUrl,
   });
   useNextEpisodePreheat({
     enabled: preheatReady && nextEpisodeNum !== undefined && hasFreshNextEpUrl, clock: playbackClock, duration, preferDirect,
     nextUrl: nextEpPreheatUrl,
     scopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${qualityScopeTag}`,
+    skipIntroSecs, skipOutroSecs, skipOutroEnabled, preferredQualityId: selectedQualityId,
+    isNextUrlFresh: () => Boolean(nextEpKey && isPlayUrlFresh(nextEpKey)),
     nextFeedEnabled: preheatReady && Boolean(nextVideoId) && hasFreshNextFeedUrl,
     nextFeedUrl: nextFeedPreheatUrl,
     nextFeedScopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:feed:${nextVideoId ?? 0}:${nextFeedEp}:${qualityScopeTag}`,

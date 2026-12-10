@@ -3,15 +3,88 @@ import { LOCAL, platform } from "../../shared/api/api";
 import { playbackSource } from "./mediaTransport";
 import type { PlaybackClock } from "./playbackClock";
 
-/** Lead window before episode end to warm the next episode's HLS playlist, key, init map, and first segment. */
-export const PREHEAT_LEAD_SECONDS = 18;
+/** Lead window before effective episode end to prefetch the next episode's playback URL. */
+export const NEXT_EP_URL_LEAD_SECONDS = 45;
+/** Short-form duration threshold (inclusive) that still prefetches the next episode URL right after start. */
+export const NEXT_EP_SHORT_DURATION_SECONDS = 120;
+/** Lead window before effective episode end to warm the next episode's playlist, key, init map, and segments. */
+export const PREHEAT_LEAD_SECONDS = 20;
 const MAX_ATTEMPTED_KEYS = 24;
+const DIRECT_PREHEAT_RANGE = "bytes=0-524287";
+const DEFAULT_PREHEAT_SEGMENTS = 2;
 
-export function shouldPreheatNext(time: number, duration: number): boolean {
-  if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0 || time <= 0) return false;
-  const remaining = duration - time;
-  if (remaining <= 0) return false;
-  return remaining <= Math.min(PREHEAT_LEAD_SECONDS, duration * 0.5);
+export type HlsPreheatOptions = {
+  startTimeSec?: number;
+  preferredHeight?: number;
+  targetSegments?: number;
+};
+
+/**
+ * Compute effective end time in seconds, accounting for `skipOutroSecs` when active
+ * so URL prefetch and media preheat land before outro-skip countdown fires.
+ */
+export function effectiveEpisodeEnd(
+  duration: number,
+  skipOutroSecs = 0,
+  skipIntroSecs = 0,
+  skipOutroEnabled = false,
+): number {
+  if (!Number.isFinite(duration) || duration <= 0) return 0;
+  const outro = Number.isFinite(skipOutroSecs) && skipOutroSecs > 0 ? skipOutroSecs : 0;
+  const intro = Number.isFinite(skipIntroSecs) && skipIntroSecs > 0 ? skipIntroSecs : 0;
+  if (skipOutroEnabled && outro > 0 && duration > intro + outro + 15) {
+    return Math.max(0, duration - outro);
+  }
+  return duration;
+}
+
+/** Decide whether the next episode's playback URL should be fetched now so it stays fresh until playback switches. */
+export function shouldPrefetchNextUrl(
+  time: number,
+  duration: number,
+  skipOutroSecs = 0,
+  skipIntroSecs = 0,
+  skipOutroEnabled = false,
+): boolean {
+  if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0 || time < 0 || time >= duration) {
+    return false;
+  }
+  const end = effectiveEpisodeEnd(duration, skipOutroSecs, skipIntroSecs, skipOutroEnabled);
+  if (end <= 0) return false;
+  if (end <= NEXT_EP_SHORT_DURATION_SECONDS) return true;
+  const remaining = end - time;
+  return remaining <= Math.min(NEXT_EP_URL_LEAD_SECONDS, end * 0.5);
+}
+
+/** Decide whether the next episode's first media chunks should be preheated into Rust's cache now. */
+export function shouldPreheatNext(
+  time: number,
+  duration: number,
+  skipOutroSecs = 0,
+  skipIntroSecs = 0,
+  skipOutroEnabled = false,
+): boolean {
+  if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0 || time <= 0 || time >= duration) {
+    return false;
+  }
+  const end = effectiveEpisodeEnd(duration, skipOutroSecs, skipIntroSecs, skipOutroEnabled);
+  if (end <= 0) return false;
+  const remaining = end - time;
+  return remaining <= Math.min(PREHEAT_LEAD_SECONDS, end * 0.5);
+}
+
+/** Map a user-selected quality ID (e.g. "2160p", "4k", "8k") to target short-side resolution height. */
+export function parsePreferredQualityHeight(selectedQualityId?: string | null): number | undefined {
+  const raw = selectedQualityId?.trim().toLowerCase() || "";
+  if (!raw || raw === "auto" || raw === "hevc" || raw === "main") return undefined;
+  if (raw === "4k") return 2160;
+  if (raw === "8k") return 4320;
+  const match = /^(\d+)p$/i.exec(raw);
+  if (match) {
+    const n = Number(match[1]);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  }
+  return undefined;
 }
 
 function isAllowedLocalMediaUrl(candidate: string, localOrigin: string): boolean {
@@ -28,12 +101,28 @@ function extractQuotedUri(line: string): string | null {
   return match?.[1]?.trim() || null;
 }
 
-type StreamVariant = { url: string; width: number; height: number; bandwidth: number };
+type StreamVariant = { url: string; width: number; height: number; bandwidth: number; audioGroup: string };
+type AudioTrackVariant = { groupId: string; uri: string; isDefault: boolean; autoSelect: boolean };
 
-function pickViewportVariant(variants: StreamVariant[], viewport?: { width: number; height: number }): string | undefined {
+function pickViewportVariant(
+  variants: StreamVariant[],
+  viewport?: { width: number; height: number },
+  preferredHeight?: number,
+): StreamVariant | undefined {
   if (!variants.length) return undefined;
-  if (variants.length === 1) return variants[0].url;
+  if (variants.length === 1) return variants[0];
   const withRes = variants.filter((v) => v.width > 0 && v.height > 0);
+  if (preferredHeight && preferredHeight > 0 && withRes.length > 0) {
+    const ranked = [...withRes].sort((a, b) => {
+      const diffA = Math.abs(Math.min(a.width, a.height) - preferredHeight);
+      const diffB = Math.abs(Math.min(b.width, b.height) - preferredHeight);
+      if (diffA !== diffB) return diffA - diffB;
+      const bwDiff = b.bandwidth - a.bandwidth;
+      if (bwDiff !== 0) return bwDiff;
+      return b.width * b.height - a.width * a.height;
+    });
+    return ranked[0];
+  }
   if (withRes.length > 0) {
     const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const vw = viewport?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1280);
@@ -41,42 +130,59 @@ function pickViewportVariant(variants: StreamVariant[], viewport?: { width: numb
     const maxW = vw * dpr * 1.05;
     const maxH = vh * dpr * 1.05;
     const fitting = withRes.filter((v) => v.width <= maxW && v.height <= maxH);
-    const pool = fitting.length > 0 ? fitting : withRes;
+    const pool = [...(fitting.length > 0 ? fitting : withRes)];
     pool.sort((a, b) => {
       const areaDiff = a.width * a.height - b.width * b.height;
       if (areaDiff !== 0) return fitting.length > 0 ? -areaDiff : areaDiff;
       return fitting.length > 0 ? b.bandwidth - a.bandwidth : a.bandwidth - b.bandwidth;
     });
-    return pool[0].url;
+    return pool[0];
   }
   const withBw = variants.filter((v) => v.bandwidth > 0);
   if (withBw.length > 0) {
-    withBw.sort((a, b) => a.bandwidth - b.bandwidth);
-    return withBw[0].url;
+    const ranked = [...withBw].sort((a, b) => a.bandwidth - b.bandwidth);
+    return ranked[0];
   }
-  return variants[0].url;
+  return variants[0];
 }
 
 export function extractHlsPreheatTargets(
   playlistText: string,
   localOrigin: string = LOCAL,
   viewport?: { width: number; height: number },
-): { variantUrl?: string; assetUrls: string[] } {
+  options?: HlsPreheatOptions,
+): { variantUrl?: string; audioVariantUrl?: string; assetUrls: string[] } {
   const lines = playlistText.replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length || !lines[0].startsWith("#EXTM3U")) return { assetUrls: [] };
 
-  let pendingInf: { width: number; height: number; bandwidth: number } | null = null;
+  let pendingInf: { width: number; height: number; bandwidth: number; audioGroup: string } | null = null;
   let sawAnyStreamInf = false;
   const variants: StreamVariant[] = [];
+  const audioTracks: AudioTrackVariant[] = [];
   for (const line of lines) {
+    if (line.startsWith("#EXT-X-MEDIA:") && /\bTYPE=AUDIO\b/i.test(line)) {
+      const uri = extractQuotedUri(line);
+      if (uri && isAllowedLocalMediaUrl(uri, localOrigin)) {
+        const groupMatch = /\bGROUP-ID="([^"]*)"/i.exec(line);
+        audioTracks.push({
+          groupId: groupMatch?.[1]?.trim() || "",
+          uri,
+          isDefault: /\bDEFAULT=YES\b/i.test(line),
+          autoSelect: /\bAUTOSELECT=YES\b/i.test(line),
+        });
+      }
+      continue;
+    }
     if (line.startsWith("#EXT-X-STREAM-INF:")) {
       sawAnyStreamInf = true;
       const res = /\bRESOLUTION=(\d+)x(\d+)/i.exec(line);
       const bw = /\bBANDWIDTH=(\d+)/i.exec(line);
+      const audioMatch = /\bAUDIO="([^"]+)"/i.exec(line);
       pendingInf = {
         width: res ? Number(res[1]) : 0,
         height: res ? Number(res[2]) : 0,
         bandwidth: bw ? Number(bw[1]) : 0,
+        audioGroup: audioMatch?.[1]?.trim() || "",
       };
       continue;
     }
@@ -88,53 +194,119 @@ export function extractHlsPreheatTargets(
     }
   }
   if (sawAnyStreamInf) {
-    const picked = pickViewportVariant(variants, viewport);
-    return picked ? { variantUrl: picked, assetUrls: [] } : { assetUrls: [] };
+    const picked = pickViewportVariant(variants, viewport, options?.preferredHeight);
+    if (!picked) return { assetUrls: [] };
+    const pickAudio = (list: AudioTrackVariant[]) =>
+      list.find((t) => t.isDefault) || list.find((t) => t.autoSelect) || list[0];
+    let audioCandidate = picked.audioGroup
+      ? pickAudio(audioTracks.filter((t) => t.groupId === picked.audioGroup))
+      : undefined;
+    if (!audioCandidate) audioCandidate = pickAudio(audioTracks);
+    const audioVariantUrl = audioCandidate && audioCandidate.uri !== picked.url ? audioCandidate.uri : undefined;
+    return audioVariantUrl
+      ? { variantUrl: picked.url, audioVariantUrl, assetUrls: [] }
+      : { variantUrl: picked.url, assetUrls: [] };
   }
 
+  let currentKey: string | null = null;
+  let currentMap: string | null = null;
+  let pendingDur = 0;
+  let pendingByterange = false;
+  let totalDuration = 0;
+  const segments: Array<{
+    url: string;
+    start: number;
+    end: number;
+    key: string | null;
+    map: string | null;
+    byterange: boolean;
+  }> = [];
+
+  for (const line of lines) {
+    if (line.startsWith("#EXT-X-KEY:")) {
+      currentKey = /\bMETHOD=NONE\b/i.test(line) ? null : extractQuotedUri(line);
+      continue;
+    }
+    if (line.startsWith("#EXT-X-MAP:")) {
+      currentMap = /\bBYTERANGE=/i.test(line) ? null : extractQuotedUri(line);
+      continue;
+    }
+    if (line.startsWith("#EXTINF:")) {
+      const match = /^#EXTINF:([0-9]+(?:\.[0-9]+)?)/.exec(line);
+      pendingDur = match ? Number(match[1]) || 0 : 0;
+      continue;
+    }
+    if (line.startsWith("#EXT-X-BYTERANGE:")) {
+      pendingByterange = true;
+      continue;
+    }
+    if (!line.startsWith("#")) {
+      const start = totalDuration;
+      const end = start + pendingDur;
+      segments.push({ url: line, start, end, key: currentKey, map: currentMap, byterange: pendingByterange });
+      totalDuration = end;
+      pendingDur = 0;
+      pendingByterange = false;
+    }
+  }
+
+  const rawStart = options?.startTimeSec;
+  const startTimeSec = typeof rawStart === "number" && Number.isFinite(rawStart) && rawStart > 0 ? rawStart : 0;
+  let startIdx = 0;
+  if (startTimeSec > 0 && totalDuration > startTimeSec + 15) {
+    const found = segments.findIndex((seg) => seg.end > startTimeSec);
+    startIdx = found >= 0 ? found : 0;
+  }
+
+  const segCount = Math.max(1, Math.min(4, Math.floor(options?.targetSegments ?? DEFAULT_PREHEAT_SEGMENTS)));
   const assets: string[] = [];
   const pushUnique = (candidate: string | null) => {
     if (candidate && isAllowedLocalMediaUrl(candidate, localOrigin) && !assets.includes(candidate)) {
       assets.push(candidate);
     }
   };
-
-  let gotKey = false;
-  let gotMap = false;
-  let gotSeg = false;
-  for (const line of lines) {
-    if (line.startsWith("#EXT-X-KEY:")) {
-      if (!gotKey && !/\bMETHOD=NONE\b/i.test(line)) {
-        pushUnique(extractQuotedUri(line));
-        gotKey = true;
-      }
-      continue;
-    }
-    if (line.startsWith("#EXT-X-MAP:")) {
-      if (!gotMap) {
-        pushUnique(extractQuotedUri(line));
-        gotMap = true;
-      }
-      continue;
-    }
-    if (!line.startsWith("#") && !gotSeg) {
-      pushUnique(line);
-      gotSeg = true;
-      break;
-    }
+  for (const seg of segments.slice(startIdx, startIdx + segCount)) {
+    pushUnique(seg.key);
+    pushUnique(seg.map);
+    if (!seg.byterange) pushUnique(seg.url);
   }
   return { assetUrls: assets };
 }
 
 /**
- * Best-effort warm-up of the next episode's HLS playlist, AES key, init map, and first segment
- * through the local Rust media proxy cache (`PL_CACHE` / `KEY_CACHE` / `SEG_CACHE`).
- * Never fetches non-local URLs and skips direct `/seg` MP4 pass-through sources.
+ * Best-effort warm-up of the next episode's media through the local Rust media proxy cache:
+ * for HLS, warms playlist (`PL_CACHE`), paired alt-audio track (when present), AES key
+ * (`KEY_CACHE`), init map, and target starting segments (`SEG_CACHE`, skipping intro
+ * when configured); for direct `/seg` MP4, warms the bounded 512 KiB head (`RANGE_CACHE`).
+ * Never fetches non-local URLs (`127.0.0.1` loopback origins stay out of WebView CSP).
  */
-export async function preheatHlsStart(rawUrl: string, signal: AbortSignal, preferDirect = false): Promise<boolean> {
+export async function preheatHlsStart(
+  rawUrl: string,
+  signal: AbortSignal,
+  preferDirect = false,
+  options?: HlsPreheatOptions,
+): Promise<boolean> {
   if (!rawUrl || signal.aborted) return false;
   const source = playbackSource(rawUrl, true, preferDirect);
-  if (!source.route.startsWith("/hls") || !source.url.startsWith(`${LOCAL}/`)) return false;
+  if (!source.url.startsWith(`${LOCAL}/`)) return false;
+
+  if (source.route.startsWith("/seg")) {
+    try {
+      const resp = await fetch(withPreheatQuery(source.url), {
+        signal,
+        headers: { Range: DIRECT_PREHEAT_RANGE },
+      });
+      if (!resp.ok || signal.aborted) return false;
+      if (resp.status !== 204) {
+        await resp.arrayBuffer();
+      }
+      return !signal.aborted;
+    } catch {
+      return false;
+    }
+  }
+
+  if (!source.route.startsWith("/hls")) return false;
 
   try {
     const playlistResp = await fetch(withPreheatQuery(source.url), { signal });
@@ -142,13 +314,29 @@ export async function preheatHlsStart(rawUrl: string, signal: AbortSignal, prefe
     const text = await playlistResp.text();
     if (signal.aborted) return false;
 
-    let { variantUrl, assetUrls } = extractHlsPreheatTargets(text, LOCAL);
+    let { variantUrl, audioVariantUrl, assetUrls } = extractHlsPreheatTargets(text, LOCAL, undefined, options);
     if (variantUrl) {
-      const variantResp = await fetch(withPreheatQuery(variantUrl), { signal });
-      if (!variantResp.ok || signal.aborted) return false;
-      const variantText = await variantResp.text();
-      if (signal.aborted) return false;
-      assetUrls = extractHlsPreheatTargets(variantText, LOCAL).assetUrls;
+      const fetchVariantAssets = async (url: string, required: boolean): Promise<string[] | null> => {
+        try {
+          const resp = await fetch(withPreheatQuery(url), { signal });
+          if (!resp.ok || signal.aborted) return required ? null : [];
+          const variantText = await resp.text();
+          if (signal.aborted) return required ? null : [];
+          return extractHlsPreheatTargets(variantText, LOCAL, undefined, options).assetUrls;
+        } catch {
+          return required ? null : [];
+        }
+      };
+      const [videoAssets, audioAssets] = await Promise.all([
+        fetchVariantAssets(variantUrl, true),
+        audioVariantUrl ? fetchVariantAssets(audioVariantUrl, false) : Promise.resolve([]),
+      ]);
+      if (!videoAssets || signal.aborted) return false;
+      const merged: string[] = [];
+      for (const candidate of [...videoAssets, ...(audioAssets || [])]) {
+        if (!merged.includes(candidate)) merged.push(candidate);
+      }
+      assetUrls = merged;
     }
 
     if (assetUrls.length === 0) return false;
@@ -238,6 +426,11 @@ export function useNextEpisodePreheat(opts: {
   active?: boolean;
   paused?: boolean;
   isBuffered?: () => boolean;
+  skipIntroSecs?: number;
+  skipOutroSecs?: number;
+  skipOutroEnabled?: boolean;
+  preferredQualityId?: string | null;
+  isNextUrlFresh?: () => boolean;
   nextFeedEnabled?: boolean;
   nextFeedUrl?: string;
   nextFeedScopeKey?: string;
@@ -245,12 +438,18 @@ export function useNextEpisodePreheat(opts: {
   const {
     enabled, clock, duration, nextUrl, scopeKey, preferDirect = false,
     active = true, paused = false, isBuffered,
+    skipIntroSecs = 0, skipOutroSecs = 0, skipOutroEnabled = false,
+    preferredQualityId, isNextUrlFresh,
     nextFeedEnabled = false, nextFeedUrl = "", nextFeedScopeKey = "",
   } = opts;
+  const preferredHeight = parsePreferredQualityHeight(preferredQualityId);
+  const safeIntro = Number.isFinite(skipIntroSecs) && skipIntroSecs > 0 ? Math.floor(skipIntroSecs) : 0;
   const attemptedRef = useRef(new Set<string>());
   const flightRef = useRef<{ key: string; controller: AbortController } | null>(null);
   const isBufferedRef = useRef(isBuffered);
   isBufferedRef.current = isBuffered;
+  const isNextUrlFreshRef = useRef(isNextUrlFresh);
+  isNextUrlFreshRef.current = isNextUrlFresh;
 
   useEffect(() => {
     const cancelFlight = () => {
@@ -267,15 +466,15 @@ export function useNextEpisodePreheat(opts: {
       return;
     }
 
-    const epKey = hasEpTarget ? `${scopeKey}|${nextUrl}` : "";
-    const feedKey = hasFeedTarget ? `${nextFeedScopeKey}|${nextFeedUrl}` : "";
+    const epKey = hasEpTarget ? `${scopeKey}|${nextUrl}|i${safeIntro}|q${preferredHeight ?? 0}` : "";
+    const feedKey = hasFeedTarget ? `${nextFeedScopeKey}|${nextFeedUrl}|q${preferredHeight ?? 0}` : "";
     let visiblePlayStartMs = Date.now();
-    const trigger = (key: string, url: string) => {
+    const trigger = (key: string, url: string, preheatOpts?: HlsPreheatOptions) => {
       if (flightRef.current?.key === key || attemptedRef.current.has(key)) return;
       cancelFlight();
       const controller = new AbortController();
       flightRef.current = { key, controller };
-      void preheatHlsStart(url, controller.signal, preferDirect).finally(() => {
+      void preheatHlsStart(url, controller.signal, preferDirect, preheatOpts).finally(() => {
         if (flightRef.current?.controller === controller) flightRef.current = null;
         if (!controller.signal.aborted) rememberAttemptedKey(attemptedRef.current, key);
       });
@@ -285,8 +484,12 @@ export function useNextEpisodePreheat(opts: {
       const bufferedOk = isBufferedRef.current ? isBufferedRef.current() : isCurrentPlaybackBufferedSmoothly();
       if (!bufferedOk) return;
       const t = clock.getSnapshot();
-      if (hasEpTarget && shouldPreheatNext(t, duration)) {
-        trigger(epKey, nextUrl);
+      if (
+        hasEpTarget
+        && shouldPreheatNext(t, duration, skipOutroSecs, safeIntro, skipOutroEnabled)
+        && (!isNextUrlFreshRef.current || isNextUrlFreshRef.current())
+      ) {
+        trigger(epKey, nextUrl, { startTimeSec: safeIntro, preferredHeight });
         return;
       }
       const elapsedVisibleMs = Date.now() - visiblePlayStartMs;
@@ -296,7 +499,7 @@ export function useNextEpisodePreheat(opts: {
         && elapsedVisibleMs >= NEXT_FEED_PREHEAT_AFTER_SECONDS * 1000
         && !flightRef.current
       ) {
-        trigger(feedKey, nextFeedUrl);
+        trigger(feedKey, nextFeedUrl, { startTimeSec: 0, preferredHeight });
       }
     };
     const onVisibility = () => {
@@ -320,5 +523,9 @@ export function useNextEpisodePreheat(opts: {
       }
       if (flightRef.current && (flightRef.current.key === epKey || flightRef.current.key === feedKey)) cancelFlight();
     };
-  }, [active, paused, enabled, clock, duration, nextUrl, scopeKey, nextFeedEnabled, nextFeedUrl, nextFeedScopeKey, preferDirect]);
+  }, [
+    active, paused, enabled, clock, duration, nextUrl, scopeKey,
+    safeIntro, skipIntroSecs, skipOutroSecs, skipOutroEnabled, preferredHeight,
+    nextFeedEnabled, nextFeedUrl, nextFeedScopeKey, preferDirect,
+  ]);
 }
