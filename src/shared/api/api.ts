@@ -196,7 +196,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
       notifyNet({ ok: false, cmd, msg: first.message, networkish: first.networkish || first.status === "403" });
     }
     // 线路可能正被自动切走：给切换留一点时间，只读请求重试一次，用户就不用看见这条错误
-    if (first.networkish && READ_ONLY.has(cmd) && !switchedMidCall) {
+    if (first.networkish && READ_ONLY.has(cmd) && !switchedMidCall && args?.interactive !== true) {
       logLine(`[api] ${cmd} [${first.code}] transient network error, retrying once in 1.2s`);
       tracePlayback("api.retry", { cmd, code: first.code, err: first.logSummary });
       await new Promise((r) => setTimeout(r, 1200));
@@ -379,10 +379,12 @@ export const api = {
     call<Paged<Post>>("api_posts", { page, size, sort: sort ?? null }),
   post: (id: number) => call<Post & { content?: string; video_url?: string }>("api_post", { id }),
   /** 帖子视频：详情里 video_url 为空时，由 playback 接口下发地址（可能多段）。 */
-  postPlayback: (id: number) => call<{ mode?: number; videos?: { index: number; url: string }[] }>("api_post_playback", { id }),
+  postPlayback: (id: number, interactive = false) =>
+    call<{ mode?: number; videos?: { index: number; url: string }[] }>("api_post_playback", interactive ? { id, interactive } : { id }),
 
   video: (id: number) => call<Detail>("api_video", { id }),
-  play: (id: number, ep: number) => call<PlayInfo>("api_play", { id, ep }),
+  play: (id: number, ep: number, interactive = false) =>
+    call<PlayInfo>("api_play", interactive ? { id, ep, interactive } : { id, ep }),
 
   comments: (id: number, ep: number, page = 1, size = 20) =>
     call<CommentPage>("api_comments", { id, ep, page, size }),

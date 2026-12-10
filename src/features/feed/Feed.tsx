@@ -22,7 +22,7 @@ import { useFeedTouchGestures } from "./useFeedTouchGestures";
 import { useFeedActions } from "./useFeedActions";
 import { buildFeedMeta, useFeedMediaLoader } from "./useFeedMediaLoader";
 import { useFeedKeyboard } from "./useFeedKeyboard";
-import FeedItemChrome from "./FeedItemChrome";
+import FeedItemChrome, { FeedTagGatePending } from "./FeedItemChrome";
 import { FeedMobileTopTools, FeedPlayerShellChrome } from "./FeedPlayerShellChrome";
 import { tr } from "../../shared/i18n";
 
@@ -200,8 +200,9 @@ export default function Feed({
   const episodes = detail?.episodes || [];
   const mainUrl = kind === "post" ? (post?.video_url || "") : (playUrls[playKey] || "");
   const hevcUrl = kind === "post" ? "" : (hevcUrls[playKey] || "");
-  const { nextEpisodeNum, retryStream, handleStreamError, markStreamHealthy, playQualities } = useFeedMediaLoader({
-    active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
+  const { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities } = useFeedMediaLoader({
+    active, interactiveOnOpen: mode === "context" && curId === videoIds[startIndex],
+    mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
     accountScope, lineEpoch, activeSourceRev, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
     canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canRelated: capabilities.detail.related,
     preferDirect, preferHevc, selectedQualityId, panel, seatedDetail, relatedKey, permissionKey,
@@ -211,6 +212,10 @@ export default function Feed({
     requestDetail, putDetail, putPost, markChecked, setTagError, clearTagError,
     putPlayUrl, putHevcUrl, clearPlayUrl, clearAllPlayUrls, keepOnlyPlayUrl, isPlayUrlFresh, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
   });
+  const pickEpisodeFromControls = (ep: number) => {
+    if (ep !== curEp) allowInteractivePlayback(ep, proxyRetry);
+    pickEp(ep);
+  };
   const quality = usePlaybackQuality({
     kind, scopeKey: `${playKey}:${lineEpoch}:${proxyRetry}`, qualities: playQualities[playKey], mainUrl, hevcUrl, preferHevc, setPreferHevc,
     selectedQualityId, setSelectedQualityId, videoRef, toast,
@@ -368,20 +373,11 @@ export default function Feed({
     </div>;
   }
 
-  if (curId && filtering && !tagsReady && !tagErrors[tagKey]) {
-    return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
-      {active && <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />}
-    </div>;
-  }
-
-  if (curId && filtering && !tagsReady && tagErrors[tagKey]) {
-    return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
-      <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
-      <Button onClick={() => {
-        clearTagError(tagKey);
-        setProxyRetry(value => value + 1);
-      }} className="min-h-11 rounded-full bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
-    </div>;
+  if (curId && filtering && !tagsReady) {
+    return <FeedTagGatePending active={active} error={tagErrors[tagKey]} recoveryKey={tagKey} onRetry={() => {
+      clearTagError(tagKey);
+      setProxyRetry(value => value + 1);
+    }} />;
   }
 
   if (!effectiveVideoIds.length) {
@@ -526,7 +522,9 @@ export default function Feed({
                   swipeEnabled={kind === "video"} swipeEp={swipeEp} onToggleSwipe={toggleSwipeEp}
                   onLock={lockControls}
                   onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
-                  onRetryStream={retryStream}
+                  onRetryStream={retryStreamInteractive}
+                  onSiteAccessResolved={retryStream}
+                  recoveryKey={JSON.stringify([lineEpoch, permissionKey, playKey, proxyRetry])}
                   topTools={!fs && mode === "context" ? mobileTopTools : undefined}
                 />}
               </section>
@@ -551,7 +549,7 @@ export default function Feed({
           episodes={episodes} related={related} follows={follows} followPending={followPending}
           post={post} articleHtml={articleHtml} panel={panel} setPanel={setPanel} onSeatedDetailChange={setSeatedDetail}
           scrubbing={scrubbing} scrubPreview={scrubPreview} onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
-          pickEp={pickEp} desktopNext={desktopNext} onNext={() => stepDir(1)} lockControls={lockControls} landscapeVideo={landscapeVideo} enterFs={enterFs} toggleFull={toggleFull} exitFs={exitFs}
+          pickEp={pickEpisodeFromControls} desktopNext={desktopNext} onNext={() => stepDir(1)} lockControls={lockControls} landscapeVideo={landscapeVideo} enterFs={enterFs} toggleFull={toggleFull} exitFs={exitFs}
           onFollow={onFollow} openTag={openTag} openTagMenu={openTagMenu} closePanels={closePanels} pushPage={push} toast={toast}
           topTools={fs ? mobileTopTools : undefined}
         />

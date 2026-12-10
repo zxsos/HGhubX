@@ -171,11 +171,26 @@ struct WarmState {
     injected_cookies: BTreeMap<String, String>,
     seeded_origins: HashSet<String>,
     webview_touched: bool,
-    last_interactive_abort: Option<(Instant, String)>,
+    last_interactive_abort: Option<InteractiveAbort>,
     fast_cooldown_until: Option<Instant>,
 }
 
+#[derive(Debug)]
+struct InteractiveAbort {
+    at: Instant,
+    origin: String,
+    error: String,
+}
+
 impl WarmState {
+    fn record_interactive_abort(&mut self, origin: &str, error: String) {
+        self.last_interactive_abort = Some(InteractiveAbort {
+            at: Instant::now(),
+            origin: origin.into(),
+            error,
+        });
+    }
+
     fn is_warm_for(&self, origin: &str, session_clear: u64, global_clear: u64) -> bool {
         self.captured_clear_epoch == session_clear
             && self.captured_global_epoch == global_clear
@@ -205,6 +220,7 @@ struct SourceSession {
     clear_epoch: AtomicU64,
     interactive_open: AtomicBool,
     interactive_gen: AtomicU64,
+    interactive_round: tokio::sync::watch::Sender<Option<Arc<InteractiveRound>>>,
     fast_challenge_streak: AtomicU64,
     in_flight: AtomicU64,
     fast_sem: Arc<tokio::sync::Semaphore>,
@@ -217,10 +233,70 @@ impl SourceSession {
             clear_epoch: AtomicU64::new(0),
             interactive_open: AtomicBool::new(false),
             interactive_gen: AtomicU64::new(0),
+            interactive_round: tokio::sync::watch::Sender::new(None),
             fast_challenge_streak: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             fast_sem: Arc::new(tokio::sync::Semaphore::new(FAST_FETCH_MAX_CONCURRENCY)),
             rw: tokio::sync::RwLock::new(WarmState::default()),
+        }
+    }
+}
+
+struct InteractiveRound {
+    origin: String,
+    clear_epoch: u64,
+    global_epoch: u64,
+    wait_until: tokio::time::Instant,
+}
+
+impl InteractiveRound {
+    fn is_current(&self, session: &SourceSession) -> bool {
+        self.clear_epoch == session.clear_epoch.load(Ordering::Acquire)
+            && self.global_epoch == GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire)
+    }
+}
+
+/// Owned by the writer until its lock is released, even if the native window hides first.
+struct InteractiveRoundGuard<'a> {
+    session: &'a SourceSession,
+    round: Option<Arc<InteractiveRound>>,
+}
+
+impl<'a> InteractiveRoundGuard<'a> {
+    fn new(session: &'a SourceSession) -> Self {
+        Self {
+            session,
+            round: None,
+        }
+    }
+
+    fn start(&mut self, origin: &str, clear_epoch: u64, global_epoch: u64, wait_ms: u64) {
+        let round = Arc::new(InteractiveRound {
+            origin: origin.into(),
+            clear_epoch,
+            global_epoch,
+            wait_until: tokio::time::Instant::now() + Duration::from_millis(wait_ms),
+        });
+        self.session
+            .interactive_round
+            .send_replace(Some(Arc::clone(&round)));
+        self.round = Some(round);
+    }
+}
+
+impl Drop for InteractiveRoundGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(owned) = &self.round {
+            self.session.interactive_round.send_if_modified(|active| {
+                if active
+                    .as_ref()
+                    .is_some_and(|round| Arc::ptr_eq(round, owned))
+                {
+                    *active = None;
+                    return true;
+                }
+                false
+            });
         }
     }
 }
@@ -276,13 +352,32 @@ pub(crate) fn is_browser_fetch_label(label: &str) -> bool {
     label.starts_with(BROWSER_FETCH_PREFIX)
 }
 
-/// Returns `true` while `source_id` currently has an interactive browser-mode verification UI open.
-pub(crate) fn is_interactive_open(source_id: &str) -> bool {
+/// The round includes the hidden transition and fetch cleanup after the user verifies.
+pub(crate) fn is_interactive_round_active(source_id: &str) -> bool {
+    interactive_round_matches(source_id, None)
+}
+
+pub(crate) fn is_interactive_round_active_for_origin(source_id: &str, url: &str) -> bool {
+    Url::parse(url).ok().is_some_and(|url| {
+        interactive_round_matches(source_id, Some(&url.origin().ascii_serialization()))
+    })
+}
+
+fn interactive_round_matches(source_id: &str, origin: Option<&str>) -> bool {
     let session = {
         let guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         guard.get(source_id).and_then(Weak::upgrade)
     };
-    session.is_some_and(|s| s.interactive_open.load(Ordering::Acquire))
+    session.is_some_and(|session| {
+        session
+            .interactive_round
+            .borrow()
+            .as_ref()
+            .is_some_and(|round| {
+                round.is_current(&session)
+                    && origin.is_none_or(|origin| round.origin.eq_ignore_ascii_case(origin))
+            })
+    })
 }
 
 /// Returns `true` when a main-frame navigation targets an obvious challenge-platform reload or
@@ -380,6 +475,8 @@ pub(crate) struct BrowserFetchRequest {
     pub wait_ms: u64,
     pub render: bool,
     pub allow_interactive: bool,
+    /// Shared by requests from one foreground operation; manual capture has no such budget.
+    pub interactive_budget: Option<Arc<AtomicBool>>,
     pub manual_capture: bool,
     pub allow_any_https_nav: bool,
     pub cancel_flag: Arc<AtomicBool>,
@@ -1330,6 +1427,7 @@ fn invalidate_session_state(source_id: &str) {
         let new_clear = session.clear_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         session.interactive_open.store(false, Ordering::Release);
         session.interactive_gen.fetch_add(1, Ordering::AcqRel);
+        session.interactive_round.send_replace(None);
         session.fast_challenge_streak.store(0, Ordering::Release);
         if let Ok(mut st) = session.rw.try_write() {
             st.warmed_origin = None;
@@ -1360,6 +1458,7 @@ fn invalidate_all_session_states() {
         let new_clear = session.clear_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         session.interactive_open.store(false, Ordering::Release);
         session.interactive_gen.fetch_add(1, Ordering::AcqRel);
+        session.interactive_round.send_replace(None);
         session.fast_challenge_streak.store(0, Ordering::Release);
         if let Ok(mut st) = session.rw.try_write() {
             st.warmed_origin = None;
@@ -2735,14 +2834,12 @@ fn interactive_challenge_due(
     first_seen: Instant,
     deadline: Instant,
     grace_ms: u64,
-    allow_interactive: bool,
     ever_shown: bool,
 ) -> bool {
     if now.saturating_duration_since(first_seen) >= Duration::from_millis(grace_ms) {
         return true;
     }
-    allow_interactive
-        && !ever_shown
+    !ever_shown
         && deadline.saturating_duration_since(now)
             <= Duration::from_millis(INTERACTIVE_SHOW_HEADROOM_MS)
 }
@@ -2752,6 +2849,7 @@ async fn run_full_page_warmup(
     plan: &ValidatedFetchPlan,
     session: &Arc<SourceSession>,
     state: &mut WarmState,
+    round: &mut InteractiveRoundGuard<'_>,
     upgraded_from_fast_challenge: bool,
 ) -> Result<RawFetchOutcome, String> {
     let start_clear_epoch = session.clear_epoch.load(Ordering::Acquire);
@@ -2824,6 +2922,7 @@ async fn run_full_page_warmup(
 
     let start = Instant::now();
     let mut deadline = start + Duration::from_millis(plan.timeout_ms);
+    let mut reshown = false;
     let mut challenge_first_seen: Option<Instant> = None;
     let mut ever_saw_challenge = false;
     let mut challenge_cleared_polls: u8 = 0;
@@ -2838,10 +2937,13 @@ async fn run_full_page_warmup(
     const FULL_POLL_MS: [u64; 3] = [150, 250, 400];
 
     let (final_eval, final_snap) = loop {
-        if req.cancel_flag.load(Ordering::Acquire) {
+        if req.cancel_flag.load(Ordering::Acquire)
+            || session.clear_epoch.load(Ordering::Acquire) != start_clear_epoch
+            || GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) != start_global_epoch
+        {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             if crate::playback_log::enabled() {
                 crate::playback_log::record(
@@ -2861,7 +2963,7 @@ async fn run_full_page_warmup(
         if now >= deadline {
             let err = crate::i18n_err::key("error.sourceBrowserFetchTimeout");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             if crate::playback_log::enabled() {
                 crate::playback_log::record(
@@ -2893,7 +2995,7 @@ async fn run_full_page_warmup(
         .await
         {
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), e.clone()));
+                state.record_interactive_abort(&plan.initial_origin, e.clone());
             }
             visible_guard.abort_cleanup().await;
             return Err(e);
@@ -2903,7 +3005,7 @@ async fn run_full_page_warmup(
         if req.cancel_flag.load(Ordering::Acquire) {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             visible_guard.abort_cleanup().await;
             return Err(err);
@@ -2912,7 +3014,7 @@ async fn run_full_page_warmup(
         if rem.is_zero() {
             let err = crate::i18n_err::key("error.sourceBrowserFetchTimeout");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             visible_guard.abort_cleanup().await;
             return Err(err);
@@ -2930,7 +3032,7 @@ async fn run_full_page_warmup(
             Ok(ev) => ev,
             Err(e) => {
                 if visible_guard.ever_shown {
-                    state.last_interactive_abort = Some((Instant::now(), e.clone()));
+                    state.record_interactive_abort(&plan.initial_origin, e.clone());
                 }
                 if crate::playback_log::enabled() {
                     crate::playback_log::record(
@@ -2959,7 +3061,7 @@ async fn run_full_page_warmup(
         if eval.user_cancelled {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             if crate::playback_log::enabled() {
                 crate::playback_log::record(
@@ -3030,13 +3132,17 @@ async fn run_full_page_warmup(
                     first,
                     deadline,
                     grace_ms,
-                    req.allow_interactive,
                     visible_guard.ever_shown,
                 )
             {
-                if !req.allow_interactive {
+                let reopening = visible_guard.ever_shown;
+                if !req.allow_interactive || reshown {
+                    let err = crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification");
+                    if reopening {
+                        state.record_interactive_abort(&plan.initial_origin, err.clone());
+                    }
                     visible_guard.abort_cleanup().await;
-                    return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+                    return Err(err);
                 }
                 let dark = app_theme_dark();
                 // Pre-style & isolate the challenge widget BEFORE presenting the dialog so the
@@ -3050,22 +3156,54 @@ async fn run_full_page_warmup(
                     &req.cancel_notify,
                 )
                 .await;
+                if req.cancel_flag.load(Ordering::Acquire)
+                    || session.clear_epoch.load(Ordering::Acquire) != start_clear_epoch
+                    || GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) != start_global_epoch
+                {
+                    visible_guard.abort_cleanup().await;
+                    return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+                }
+                if reopening {
+                    reshown = true;
+                } else {
+                    if req
+                        .interactive_budget
+                        .as_ref()
+                        .is_some_and(|budget| budget.swap(true, Ordering::AcqRel))
+                    {
+                        visible_guard.abort_cleanup().await;
+                        return Err(crate::i18n_err::key(
+                            "error.sourceBrowserFetchNeedsVerification",
+                        ));
+                    }
+                    deadline = Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
+                    round.start(
+                        &plan.initial_origin,
+                        start_clear_epoch,
+                        start_global_epoch,
+                        INTERACTIVE_VERIFY_MAX_WAIT_MS,
+                    );
+                }
                 styled_load_seq = Some(eval.load_seq);
                 // Arm guard BEFORE awaiting `set_visible(true)` so mid-flight cancellation or
                 // timeout still hides any interactive UI that already began presenting.
                 visible_guard.mark_shown();
                 let dialog_title = format_verify_dialog_title(&plan.clean_title);
-                if let Err(e) = driver_set_visible(
-                    &req.source_id,
-                    true,
-                    &dialog_title,
-                    dark,
-                    false,
-                    Some(&req.cancel_flag),
-                    Some(&req.cancel_notify),
+                let shown = tokio::time::timeout(
+                    deadline.saturating_duration_since(Instant::now()),
+                    driver_set_visible(
+                        &req.source_id,
+                        true,
+                        &dialog_title,
+                        dark,
+                        false,
+                        Some(&req.cancel_flag),
+                        Some(&req.cancel_notify),
+                    ),
                 )
                 .await
-                {
+                .unwrap_or_else(|_| Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout")));
+                if let Err(e) = shown {
                     if e == crate::i18n_err::key("error.sourceBrowserFetchInteractiveUnsupportedTv")
                     {
                         visible_guard.disarm_visible();
@@ -3073,8 +3211,6 @@ async fn run_full_page_warmup(
                     visible_guard.abort_cleanup().await;
                     return Err(e);
                 }
-                deadline =
-                    Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
                 if crate::playback_log::enabled() {
                     crate::playback_log::record(
                         "bfetch.warmup_show",
@@ -3177,7 +3313,7 @@ async fn run_full_page_warmup(
             if eval2.user_cancelled {
                 let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
                 if visible_guard.ever_shown {
-                    state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                    state.record_interactive_abort(&plan.initial_origin, err.clone());
                 }
                 visible_guard.abort_cleanup().await;
                 return Err(err);
@@ -3368,6 +3504,7 @@ async fn run_manual_capture(
     plan: &ValidatedFetchPlan,
     session: &Arc<SourceSession>,
     state: &mut WarmState,
+    round: &mut InteractiveRoundGuard<'_>,
 ) -> Result<RawFetchOutcome, String> {
     let start_clear_epoch = session.clear_epoch.load(Ordering::Acquire);
     let start_global_epoch = GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire);
@@ -3427,6 +3564,12 @@ async fn run_manual_capture(
 
     let mut visible_guard = VisibleGuard::new(&req.source_id, Arc::clone(session));
     let dark = app_theme_dark();
+    round.start(
+        &plan.initial_origin,
+        start_clear_epoch,
+        start_global_epoch,
+        plan.timeout_ms.min(INTERACTIVE_VERIFY_MAX_WAIT_MS),
+    );
     visible_guard.mark_shown();
     let dialog_title = format_verify_dialog_title(&plan.clean_title);
     if let Err(e) = driver_set_visible(
@@ -3606,45 +3749,59 @@ async fn run_manual_capture(
     })
 }
 
+async fn acquire_browser_guard<G>(
+    session: &SourceSession,
+    req: &BrowserFetchRequest,
+    plan: &ValidatedFetchPlan,
+    acquire: impl std::future::Future<Output = G>,
+) -> Result<G, String> {
+    let timeout = Duration::from_millis(plan.timeout_ms);
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let mut extended_for_interactive = false;
+    let mut active_round = session.interactive_round.subscribe();
+    let can_wait_for_round = req.allow_interactive || plan.manual_capture;
+    let notified = req.cancel_notify.notified();
+    tokio::pin!(notified, acquire);
+    notified.as_mut().enable();
+
+    loop {
+        if req.cancel_flag.load(Ordering::Acquire) {
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        }
+        let round_end = active_round.borrow_and_update().as_ref().and_then(|round| {
+            (round.origin.eq_ignore_ascii_case(&plan.initial_origin) && round.is_current(session))
+                .then_some(round.wait_until)
+        });
+        if let Some(round_end) = round_end {
+            if can_wait_for_round && !extended_for_interactive {
+                // Keep the original lock budget for the hidden part: stability polls,
+                // requested waitMs, response collection and WebView cleanup.
+                deadline = deadline.max(round_end + timeout);
+                extended_for_interactive = true;
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = &mut notified => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
+            // Prefer an available lock over a marker whose writer has just unlocked.
+            guard = &mut acquire => return Ok(guard),
+            _ = std::future::ready(()), if round_end.is_some() && !can_wait_for_round => {
+                return Err(crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification"));
+            }
+            _ = active_round.changed() => {},
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+            }
+        }
+    }
+}
+
 async fn acquire_read_guard<'a>(
     session: &'a SourceSession,
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockReadGuard<'a, WarmState>, String> {
-    let mut extended_for_interactive = false;
-    let mut wait_ms = if req.allow_interactive && session.interactive_open.load(Ordering::Acquire) {
-        extended_for_interactive = true;
-        plan.timeout_ms
-            .saturating_add(INTERACTIVE_VERIFY_MAX_WAIT_MS)
-    } else {
-        plan.timeout_ms
-    };
-    let notified = req.cancel_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if req.cancel_flag.load(Ordering::Acquire) {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
-    }
-    let read_fut = session.rw.read();
-    tokio::pin!(read_fut);
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut notified => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
-            guard = &mut read_fut => return Ok(guard),
-            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
-                if !extended_for_interactive
-                    && req.allow_interactive
-                    && session.interactive_open.load(Ordering::Acquire)
-                {
-                    extended_for_interactive = true;
-                    wait_ms = INTERACTIVE_VERIFY_MAX_WAIT_MS;
-                    continue;
-                }
-                return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
-            }
-        }
-    }
+    acquire_browser_guard(session, req, plan, session.rw.read()).await
 }
 
 async fn acquire_write_guard<'a>(
@@ -3652,40 +3809,7 @@ async fn acquire_write_guard<'a>(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockWriteGuard<'a, WarmState>, String> {
-    let mut extended_for_interactive = false;
-    let mut wait_ms = if req.allow_interactive && session.interactive_open.load(Ordering::Acquire) {
-        extended_for_interactive = true;
-        plan.timeout_ms
-            .saturating_add(INTERACTIVE_VERIFY_MAX_WAIT_MS)
-    } else {
-        plan.timeout_ms
-    };
-    let notified = req.cancel_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if req.cancel_flag.load(Ordering::Acquire) {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
-    }
-    let write_fut = session.rw.write();
-    tokio::pin!(write_fut);
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut notified => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
-            guard = &mut write_fut => return Ok(guard),
-            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
-                if !extended_for_interactive
-                    && req.allow_interactive
-                    && session.interactive_open.load(Ordering::Acquire)
-                {
-                    extended_for_interactive = true;
-                    wait_ms = INTERACTIVE_VERIFY_MAX_WAIT_MS;
-                    continue;
-                }
-                return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
-            }
-        }
-    }
+    acquire_browser_guard(session, req, plan, session.rw.write()).await
 }
 
 struct InFlightGuard {
@@ -3724,8 +3848,10 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
     let req_started = Instant::now();
 
     if plan.manual_capture {
+        // Declaration order holds the round marker until after the writer unlocks.
+        let mut round = InteractiveRoundGuard::new(&session);
         let mut write_guard = acquire_write_guard(&session, &req, &plan).await?;
-        let raw = run_manual_capture(&req, &plan, &session, &mut write_guard).await?;
+        let raw = run_manual_capture(&req, &plan, &session, &mut write_guard, &mut round).await?;
         return finalize_response(&req, &plan, raw);
     }
 
@@ -3781,6 +3907,7 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
             }
         }
 
+        let mut round = InteractiveRoundGuard::new(&session);
         let mut write_guard = acquire_write_guard(&session, &req, &plan).await?;
         let cur_clear = session.clear_epoch.load(Ordering::Acquire);
         let cur_global = GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire);
@@ -3801,16 +3928,26 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
             drop(write_guard);
             continue;
         }
-        if req.allow_interactive {
-            if let Some((abort_at, ref abort_err)) = write_guard.last_interactive_abort {
-                if req_started <= abort_at {
-                    return Err(abort_err.clone());
+        if req.allow_interactive
+            && write_guard.captured_clear_epoch == cur_clear
+            && write_guard.captured_global_epoch == cur_global
+        {
+            if let Some(abort) = &write_guard.last_interactive_abort {
+                if req_started <= abort.at && abort.origin.eq_ignore_ascii_case(&plan.initial_origin) {
+                    return Err(abort.error.clone());
                 }
             }
         }
 
-        break run_full_page_warmup(&req, &plan, &session, &mut write_guard, last_fast_challenge)
-            .await?;
+        break run_full_page_warmup(
+            &req,
+            &plan,
+            &session,
+            &mut write_guard,
+            &mut round,
+            last_fast_challenge,
+        )
+        .await?;
     };
 
     finalize_response(&req, &plan, raw)
@@ -3839,6 +3976,7 @@ mod tests {
             wait_ms: 0,
             render: false,
             allow_interactive: true,
+            interactive_budget: None,
             manual_capture: false,
             allow_any_https_nav: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),

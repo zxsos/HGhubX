@@ -1,6 +1,7 @@
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isMobile } from "../../shared/api/api";
+import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { VideoCard } from "../../shared/api/types";
 import { useAccountScope, useNavigationActions, usePlaybackChrome, useSourceState, useToast } from "../../shared/model/store";
 import { ISearch } from "../../shared/ui/icons";
@@ -154,6 +155,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
+  const siteAccessAttempt = useRef<{ scope: string; reset: boolean; manual?: boolean } | null>(null);
   const loadingRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -230,6 +232,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     }
     let retryAfterScopeChange = false;
     loadingRef.current = true;
+    siteAccessAttempt.current = null;
     setLoading(true);
     setError("");
     if (reset) setDone(false);
@@ -300,7 +303,8 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       setDone(nextDone);
     } catch (e) {
       if (!mounted.current) return;
-      if (reset && itemsRef.current.length > 0) {
+      const needsSiteAccess = isSiteAccessError(e);
+      if (needsSiteAccess || (reset && itemsRef.current.length > 0)) {
         feedDeckRef.current = prevFeedDeck;
         feedVisitedRef.current = prevFeedVisited;
         pinnedDeckRef.current.decks = prevPinnedDecks;
@@ -310,9 +314,10 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       const message = (e as Error).message || tr("common.loadFailed");
       const stale = requestScope !== feedScopeRef.current;
       if (!stale) {
-        if (!options?.manual || !itemsRef.current.length) setError(message);
+        if (needsSiteAccess) siteAccessAttempt.current = { scope: requestScope, reset, manual: options?.manual };
+        if (needsSiteAccess || !options?.manual || !itemsRef.current.length) setError(message);
         if (!reset) retryAt.current = Date.now() + 5000;
-        if (options?.manual || failStreak.current++ === 0) {
+        if (!needsSiteAccess && (options?.manual || failStreak.current++ === 0)) {
           toast(message, "info", options?.manual ? HOME_REFRESH_TOAST_TAG : undefined);
         }
       }
@@ -373,11 +378,15 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const doneRef = useRef(done);
   doneRef.current = done;
   const handleNearEnd = useCallback(() => {
+    if (siteAccessAttempt.current?.scope === feedScopeRef.current) return;
     if (!loadingStateRef.current && !doneRef.current && Date.now() >= retryAt.current) {
       void load(false);
     }
   }, [load]);
-
+  const pendingSiteAccess = siteAccessAttempt.current?.scope === feedScope ? siteAccessAttempt.current : null;
+  const retrySiteAccess = () => {
+    if (pendingSiteAccess) void load(pendingSiteAccess.reset, { manual: pendingSiteAccess.manual });
+  };
 
   return (
     <div className="absolute inset-0 bg-black flex flex-col">
@@ -386,12 +395,21 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       </div>}
       <div className="relative flex-1 min-h-0">
       {ids.length > 0 && (active || feedMounted) ? (
-        <ErrorBoundary name="home-feed" edition="standard" resetKeys={[refreshCycle, feedScope]} onReset={() => setRefreshCycle((cycle) => cycle + 1)}>
-          <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
-            <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
-              onNearEnd={handleNearEnd} />
-          </Suspense>
-        </ErrorBoundary>
+        <>
+          {pendingSiteAccess && error && (
+            <div className="absolute inset-x-0 z-40 flex justify-center pointer-events-none"
+              style={{ top: "calc(var(--sat, 0px) + 12px)" }}>
+              <ErrorRecoveryActions siteAccessOnly compact variant="overlay" error={error}
+                onSiteAccessResolved={retrySiteAccess} recoveryKey={feedScope} className="pointer-events-auto" />
+            </div>
+          )}
+          <ErrorBoundary name="home-feed" edition="standard" resetKeys={[refreshCycle, feedScope]} onReset={() => setRefreshCycle((cycle) => cycle + 1)}>
+            <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center"><Loader className="w-9 h-9 spinner" /></div>}>
+              <Feed key={refreshCycle} videoIds={ids} mode="home" active={active} bottomInset={bottomInset} onBlocked={onBlocked}
+                onNearEnd={handleNearEnd} />
+            </Suspense>
+          </ErrorBoundary>
+        </>
       ) : hiddenCount > 0 ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-bg px-5 pb-24">
           {(isMobile || theater) && (
@@ -401,7 +419,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
           )}
           <Empty icon={<ISearch size={26} />} title={tr("feed.hiddenContentMarkedNotInterested")}
             sub={loading ? tr("feed.fetchingMoreItems") : error ? tr("feed.failedToLoadMore", error) : done ? tr("feed.allCurrentRecommendationsWereFiltered") : tr("feed.autoFetchLimitReachedTapTo")} />
-          {loading ? <Loader label={tr("feed.fetchingMoreContent")} /> : !done && <Button variant="secondary" className="mt-3 px-5 rounded-full" onClick={loadNextFilteredPage}>{error ? tr("feed.retryLoading") : tr("feed.loadMore")}</Button>}
+          {pendingSiteAccess && error && (
+            <ErrorRecoveryActions siteAccessOnly compact error={error} onSiteAccessResolved={retrySiteAccess}
+              recoveryKey={feedScope} className="mt-3" />
+          )}
+          {loading ? <Loader label={tr("feed.fetchingMoreContent")} /> : !done && !pendingSiteAccess && <Button variant="secondary" className="mt-3 px-5 rounded-full" onClick={loadNextFilteredPage}>{error ? tr("feed.retryLoading") : tr("feed.loadMore")}</Button>}
           <Button className="mt-3 px-4 text-primary" onClick={() => push({ kind: "settings", section: "content" })}>{tr("common.manageBlockedTags")}</Button>
         </div>
       ) : !loading && error ? (
@@ -412,7 +434,8 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             </div>
           )}
           <Empty icon={<ISearch size={26} />} title={tr("feed.failedToLoadHomeFeed")} sub={error} action={tr("common.retry")} onAction={() => void load(true)}>
-            <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(true)} className="mt-3" />
+            <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(true)}
+              onSiteAccessResolved={pendingSiteAccess ? retrySiteAccess : undefined} recoveryKey={feedScope} className="mt-3" />
           </Empty>
         </div>
       ) : !loading && done ? (

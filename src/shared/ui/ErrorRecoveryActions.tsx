@@ -1,11 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useRef, type MouseEvent } from "react";
 import { Button } from "./ios/controls";
-import { hasBrowsableSourceOrigin, type SourceCookiesUpdatedEvent } from "../api/api";
+import { hasBrowsableSourceOrigin } from "../api/api";
 import { isSiteAccessError } from "../api/errorFormat";
 import { isDemoOfflineSource } from "../lib/demoSource";
-import { useSourceState } from "../model/store";
+import { useAccountScope, useNavigation, useSourceState } from "../model/store";
 import {
-  getQuickOverlay,
   openLinePicker,
   openProxySettings,
   openSiteAccess,
@@ -20,6 +19,9 @@ export function ErrorRecoveryActions({
   error,
   needsSiteAccess,
   onRetry,
+  onSiteAccessResolved,
+  siteAccessOnly = false,
+  recoveryKey,
   className = "",
 }: {
   variant?: "overlay" | "surface";
@@ -28,30 +30,30 @@ export function ErrorRecoveryActions({
   error?: unknown;
   needsSiteAccess?: boolean;
   onRetry?: () => void;
+  onSiteAccessResolved?: () => void;
+  siteAccessOnly?: boolean;
+  recoveryKey?: string | number;
   className?: string;
 }) {
   const source = useSourceState() as ReturnType<typeof useSourceState> | null;
-  const onRetryRef = useRef(onRetry);
-  onRetryRef.current = onRetry;
+  const account = useAccountScope();
+  const navigation = useNavigation();
+  const onResolved = onSiteAccessResolved ?? onRetry;
+  const onResolvedRef = useRef(onResolved);
+  onResolvedRef.current = onResolved;
 
   const activeSource = source?.activeSource ?? null;
   const siteAccessSourceId =
     activeSource && !isDemoOfflineSource(activeSource) && hasBrowsableSourceOrigin(activeSource.origins)
       ? activeSource.id
       : null;
-
-  useEffect(() => {
-    if (!siteAccessSourceId || disabled || !onRetryRef.current) return undefined;
-    const onCookiesUpdated = (event: Event) => {
-      if (getQuickOverlay() === "siteAccess") return;
-      const detail = (event as CustomEvent<SourceCookiesUpdatedEvent>).detail;
-      if (!detail || !detail.fromLan || !(detail.cookieCount > 0)) return;
-      if (detail.sourceId && detail.sourceId !== siteAccessSourceId) return;
-      onRetryRef.current?.();
-    };
-    window.addEventListener("hg:source-cookies-updated", onCookiesUpdated);
-    return () => window.removeEventListener("hg:source-cookies-updated", onCookiesUpdated);
-  }, [siteAccessSourceId, disabled]);
+  const scope = JSON.stringify([
+    siteAccessSourceId, activeSource?.version, activeSource?.installedAt, source?.lineEpoch,
+    account?.accountScope, account?.accountGeneration(), navigation?.tab,
+    navigation?.stack[navigation.stack.length - 1]?.key, recoveryKey,
+  ]);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
 
   if (!source) return null;
 
@@ -66,6 +68,8 @@ export function ErrorRecoveryActions({
     siteAccessSourceId && (needsSiteAccess || (error !== undefined && error !== null && isSiteAccessError(error))),
   );
 
+  if (siteAccessOnly && !siteAccessRecommended) return null;
+
   const btnClass = variant === "overlay"
     ? compact
       ? "hg-recovery-btn is-overlay is-compact pressable"
@@ -78,9 +82,15 @@ export function ErrorRecoveryActions({
     ? "hg-recovery-btn is-compact bg-primary text-on-primary border border-transparent pressable"
     : "hg-recovery-btn bg-primary text-on-primary border border-transparent pressable";
 
-  const handleOpenSiteAccess = () => {
+  const handleOpenSiteAccess = (event: MouseEvent<HTMLButtonElement>) => {
     if (!siteAccessSourceId) return;
-    openSiteAccess(siteAccessSourceId, onRetry ? () => onRetryRef.current?.() : undefined);
+    const trigger = event.currentTarget;
+    const generation = account?.accountGeneration();
+    openSiteAccess(siteAccessSourceId, onResolved ? () => {
+      if (scopeRef.current !== scope || account?.accountGeneration() !== generation) return;
+      if (!trigger.isConnected || trigger.closest('[inert], [aria-hidden="true"]')) return;
+      onResolvedRef.current?.();
+    } : undefined);
   };
 
   const siteAccessButton = siteAccessSourceId ? (
@@ -92,7 +102,7 @@ export function ErrorRecoveryActions({
       className={siteAccessRecommended ? primarySiteAccessClass : btnClass}
       onClick={handleOpenSiteAccess}
     >
-      {tr("source.siteAccess")}
+      {siteAccessRecommended ? tr("source.completeSiteVerification") : tr("source.siteAccess")}
     </Button>
   ) : null;
 
@@ -104,20 +114,22 @@ export function ErrorRecoveryActions({
       className={`hg-recovery-actions flex flex-wrap items-center justify-center gap-2 ${className}`.trim()}
     >
       {siteAccessRecommended && siteAccessButton}
-      {canSwitchLines && (
+      {!siteAccessOnly && canSwitchLines && (
         <Button type="button" disabled={disabled} className={btnClass} onClick={openLinePicker}>
           {tr("common.switchLine")}
         </Button>
       )}
-      {canSwitchSources && (
+      {!siteAccessOnly && canSwitchSources && (
         <Button type="button" disabled={disabled} className={btnClass} onClick={openSourceSwitcher}>
           {tr("common.switchSource")}
         </Button>
       )}
       {!siteAccessRecommended && siteAccessButton}
-      <Button type="button" disabled={disabled} className={btnClass} onClick={openProxySettings}>
-        {tr("app.proxySettings")}
-      </Button>
+      {!siteAccessOnly && (
+        <Button type="button" disabled={disabled} className={btnClass} onClick={openProxySettings}>
+          {tr("app.proxySettings")}
+        </Button>
+      )}
     </div>
   );
 }

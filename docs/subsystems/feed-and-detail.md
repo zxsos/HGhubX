@@ -77,8 +77,10 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
 6. `allowed = !filtering || (tagsReady && !blocked)`：普通模式直接允许；启用过滤时，
    必须成功读取标签且 `blockReason` 为空才允许。`allowed` 之前不请求播放地址；
    在首页被屏蔽时通过 `onBlocked` 跳过，在上下文播放页则关闭面板。
-7. `requestPlay(id, episode)` 的 key 是
-   `` `${accountScope}:${lineEpoch}:${id}:${episode}` ``，最多缓存 12 个 Promise。
+7. `requestPlay(id, episode, interactive?)` 的在途 key 是
+   `` `${accountScope}:${lineEpoch}:${id}:${episode}` `` 加交互意图，最多缓存 12 个 Promise，解析后的播放数据仍可共用。
+   仅主动从列表打开的首个视频、手动选集、点击重试可请求一次人工验证；首页自动播放、自动续集、预取和恢复后的原请求均不自动弹验证。
+   首页、分类、热搜和榜单遇待验证可保留已显示内容并就地显示入口；完成验证后仅恢复仍匹配的页面、栏目或播放项。
    `playUrls`/`hevcUrls` 附带 3 分钟有效期（`PLAY_URL_CACHE_TTL_MS = 180_000`，低于 CDN 签名及 Rust `media_referer` 10 分钟/30 分钟过期窗口）：切回首页、从后台回前台（`visibilitychange`）或切到已过期预取项时自动暂存进度/倍速/暂停意图并重拉 `api.play()`（不中断正在流畅播放的健康流）；播放出错且当前缓存已过期时每个 `playKey` 最多自动静默重拉一次（不干扰新地址的 4 次有界 HLS 恢复）；用户点击「重试」（`onRetryStream` → `retryStream`）时统一先暂存进度、标脏 HLS 池、清空当前 `playKey` 缓存并重调 `api.play()`，同时刷新签名直链与 Rust 请求头/解密/内联清单绑定。
    当前集开始播放后，按 `episodes[curEpIndex + 1]` 预取下一集的地址（仅对未过期缓存跳过预取/预热）；下一部视频在开启标签过滤或存在观看历史时严格先做详情/标签校验，仅在 `!filtering && !hasHistory(nextId)` 时并行拉取详情与首集地址。Feed 实例的局部缓存均设有界淘汰（[`feedCache.ts`](../../src/features/feed/feedCache.ts)：`details`/`playUrls`/`hevcUrls` 上限 64 并优先保留当前与邻近条目，`relatedByVideo`/`posts` 上限 16，`checked`/`tagErrors` 通过同步 ref 读取避免每条标签返回都重跑 effect；[`useFeedDetails.ts`](../../src/features/feed/useFeedDetails.ts) 另按 `${accountScope}:${lineEpoch}:${kind}:${id}` 保留轻量 `tagsByKey` 使重量级 `Detail`/`Post` 淘汰后 `effectiveVideoIds` 不偏移、屏蔽门不松动，且滚回已淘汰条目时自动重拉完整详情/帖子）；当 `effectiveVideoIds.length > 60` 且非全屏时以约 21 条滑窗加百分比高度占位保持 `scrollTop === index * clientHeight` 精确对齐。`useFeedViewport` 的全屏/旋转重锚 effect 不再把普通切剧 `index` 放进依赖，避免常规切剧触发 400ms 滚动抑制。
 8. 评论面板使用 `api.comments` 或 `api.postComments`（仅视频开放评论发送，帖子评论只读，

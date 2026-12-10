@@ -323,6 +323,7 @@ export const BACKEND_I18N_KEYS = [
   N_("error.sourceBrowserFetchCancelled"),
   N_("error.sourceBrowserFetchFailed"),
   N_("error.sourceBrowserFetchInteractiveUnsupportedTv"),
+  N_("error.sourceBrowserFetchNeedsVerification"),
   N_("error.sourceBrowserFetchTimeout"),
   N_("error.sourceBrowserFetchUnavailable"),
   N_("error.sourceBrowserNoOrigin"),

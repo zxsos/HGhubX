@@ -1707,6 +1707,7 @@ pub async fn source_verify_site(
         wait_ms: 0,
         render: true,
         allow_interactive: true,
+        interactive_budget: None,
         manual_capture: true,
         allow_any_https_nav: true,
         cancel_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1986,6 +1987,17 @@ pub(crate) async fn invoke_active(
     auth_token: Option<String>,
     base_override: Option<String>,
 ) -> Result<Value, String> {
+    let interactive = matches!(method, "register" | "authSendCode" | "authCaptcha");
+    invoke_active_with_interaction(method, input, auth_token, base_override, interactive).await
+}
+
+pub(crate) async fn invoke_active_with_interaction(
+    method: &str,
+    input: Value,
+    auth_token: Option<String>,
+    base_override: Option<String>,
+    interactive: bool,
+) -> Result<Value, String> {
     let active_epoch = super::runtime::active_source_epoch();
     let store = store_arc();
     let pkg = store
@@ -2000,6 +2012,7 @@ pub(crate) async fn invoke_active(
         base_override,
         None,
         active_epoch,
+        interactive,
     )
     .await
 }

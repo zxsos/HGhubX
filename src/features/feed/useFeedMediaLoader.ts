@@ -59,6 +59,7 @@ export function buildFeedMeta(kind: "video" | "post", detail: Detail | undefined
 
 type Args = {
   active: boolean;
+  interactiveOnOpen: boolean;
   mounted: MutableRefObject<boolean>;
   mode: "home" | "context";
   kind: "video" | "post";
@@ -137,7 +138,7 @@ type Args = {
  * line/proxy change recovery, and next-episode / next-video prefetch & preheat.
  */
 export function useFeedMediaLoader({
-  active, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
+  active, interactiveOnOpen, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
   accountScope, lineEpoch, activeSourceRev = "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
   canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, selectedQualityId, panel, seatedDetail, relatedKey, permissionKey,
   playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
@@ -154,6 +155,13 @@ export function useFeedMediaLoader({
   activePlayKeyRef.current = playKey;
   const playRequests = useRef(new Map<string, Promise<PlayInfo>>());
   const staleAutoRefreshKeyRef = useRef("");
+  const initialInteractionPending = useRef(mode === "context");
+  const manualInteraction = useRef("");
+  const currentAttempt = useRef<{ key: string; request: Promise<PlayInfo> } | null>(null);
+  const getAttemptKey = (episode: number, retry: number) => JSON.stringify([
+    activeSourceRev, lineEpoch, permissionKey, `${accountScope}:${curId}:${episode}`, retry,
+  ]);
+  const attemptKey = getAttemptKey(curEp, proxyRetry);
 
   const putPlayQualities = useCallback((key: string, qualities: PlayQuality[]) => {
     const pinned = pinnedIds();
@@ -190,11 +198,13 @@ export function useFeedMediaLoader({
     });
   }, []);
 
-  const requestPlay = useCallback((id: number, episode: number) => {
+  const requestPlay = useCallback((id: number, episode: number, interactive = false) => {
     const key = `${accountScope}:${lineEpoch}:${id}:${episode}`;
-    let request = playRequests.current.get(key);
+    const requestKey = interactive ? `${key}:interactive` : key;
+    let request = playRequests.current.get(requestKey);
     if (!request) {
-      request = api.play(id, episode)
+      request = interactive ? api.play(id, episode, true) : api.play(id, episode);
+      request = request
         .then((info) => {
           const qualities = sanitizePlayQualities(info?.qualities);
           resolvedQualitiesRef.current.set(key, qualities);
@@ -204,9 +214,9 @@ export function useFeedMediaLoader({
           return info;
         })
         .finally(() => {
-          if (playRequests.current.get(key) === request) playRequests.current.delete(key);
+          if (playRequests.current.get(requestKey) === request) playRequests.current.delete(requestKey);
         });
-      playRequests.current.set(key, request);
+      playRequests.current.set(requestKey, request);
       if (playRequests.current.size > 12) playRequests.current.delete(playRequests.current.keys().next().value!);
     }
     return request;
@@ -261,6 +271,17 @@ export function useFeedMediaLoader({
     staleAutoRefreshKeyRef.current = "";
     refreshCurrentPlay("manual_refresh", true, true);
   }, [refreshCurrentPlay]);
+
+  const allowInteractivePlayback = (episode: number, retry: number) => {
+    if (active && kind === "video" && allowed && curId && (canPlayHls || canPlayMp4)) {
+      manualInteraction.current = getAttemptKey(episode, retry);
+    }
+  };
+
+  const retryStreamInteractive = () => {
+    allowInteractivePlayback(curEp, proxyRetry + 1);
+    retryStream();
+  };
 
   const handleStreamError = useCallback(() => {
     if (
@@ -394,14 +415,23 @@ export function useFeedMediaLoader({
 
   /* 拉播放地址 */
   useEffect(() => {
+    if (currentAttempt.current?.key !== attemptKey) currentAttempt.current = null;
     if (!active || kind !== "video" || !curId || !allowed || (!canPlayHls && !canPlayMp4)) return;
+    const interactive = !document.hidden && (
+      (initialInteractionPending.current && interactiveOnOpen) || manualInteraction.current === attemptKey
+    );
+    initialInteractionPending.current = false;
+    manualInteraction.current = "";
     if (playUrlsRef.current[playKey]) {
       if (isPlayUrlFresh(playKey) || isActivelyPlayingCurrent()) return;
       refreshCurrentPlay("stale_refresh");
       return;
     }
     let alive = true;
-    requestPlay(curId, curEp)
+    // Uncovering the same page is not a retry (including dismissal of verification).
+    const request = currentAttempt.current?.request ?? requestPlay(curId, curEp, interactive);
+    currentAttempt.current = { key: attemptKey, request };
+    request
       .then((info) => {
         if (!alive || !isCurrentPlayback()) return;
         const qualities = sanitizePlayQualities(info?.qualities);
@@ -430,14 +460,14 @@ export function useFeedMediaLoader({
         recordPlayStart(curId, curEp, info?.duration);
       })
       .catch((e) => {
-        if (alive) {
+        if (alive && isCurrentPlayback()) {
           setErr((e as Error).message || tr("feed.failedToResolvePlaybackUrl"));
           setWaiting(false);
         }
       });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, curId, curEp, proxyRetry, allowed, permissionKey, requestPlay, canPlayHls, canPlayMp4]);
+  }, [active, curId, curEp, attemptKey, interactiveOnOpen, allowed, requestPlay, canPlayHls, canPlayMp4]);
 
   /* 当前集起播后按 episodes 数组顺序预取下一集，进入片尾窗口再预热下一集 m3u8 / key / 首片。 */
   const curEpIndex = episodes.findIndex((e) => e.ep_num === curEp);
@@ -486,5 +516,5 @@ export function useFeedMediaLoader({
     resolvePrefetchEp, idsRef, detailsRef, playGuard, putDetail: putBoundedDetail, markChecked, putPlayUrl: putPrefetchPlayUrl, putHevcUrl, hasPlayUrl,
   });
 
-  return { nextEpisodeNum, retryStream, handleStreamError, markStreamHealthy, playQualities };
+  return { nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities };
 }

@@ -1,11 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { tr, trDynamic, useLocale } from "../shared/i18n";
 import { TvCoverImg, useTvLanCookieSync } from "./ui";
 import { blockReason, useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, type TvContent } from "./model";
 import { qualifyVisiblePosts } from "./postEligibility";
 import { queryCatalog, retryCatalog, startCatalog, useCatalogStatus } from "./search/catalog";
-import { formatTvDisplayError, isTvSiteAccessError, useTvAutoRetryOnCookies } from "./siteAccessError";
+import { formatTvDisplayError, isTvSiteAccessError, TvSiteAccessContext, useTvAutoRetryOnCookies } from "./siteAccessError";
 import { useTvSource } from "./TvProvider";
 import { useGridWindow } from "./useGridWindow";
 import "./search/search.css";
@@ -15,7 +15,8 @@ const SEARCH_GRID_COLUMNS = 3;
 const SEARCH_WINDOW_SIZE = 36;
 const CATALOG_REFRESH_THROTTLE_MS = 4000;
 const EMPTY_ITEMS: TvContent[] = [];
-type Results = { identity: string; items: TvContent[]; offset: number; hasMore: boolean; total: number; retryable: number; loading: boolean; error: string; needsSiteAccess: boolean };
+type Results = { identity: string; items: TvContent[]; offset: number; hasMore: boolean; total: number; retryable: number; loading: boolean; error: string; needsSiteAccess: boolean; retryAppend?: boolean };
+type CookieRecovery = { operation: "catalog"; error: string } | { operation: "results"; failure: Results };
 const initial = (identity: string): Results => ({ identity, items: EMPTY_ITEMS, offset: 0, hasMore: false, total: 0, retryable: 0, loading: false, error: "", needsSiteAccess: false });
 
 const SearchKeyboard = memo(function SearchKeyboard({
@@ -160,6 +161,8 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
   useLocale();
   const { activeSource, sourceState } = useTvSource();
   const openLanCookieSync = useTvLanCookieSync();
+  const { syncing } = useContext(TvSiteAccessContext);
+  const [selectedRecovery, setSelectedRecovery] = useState<CookieRecovery | null>(null);
   const canSearch = sourceState === "unsupported" || Boolean(activeSource?.capabilities.search);
   const searchOnly = !allowVideos && !allowPosts && canSearch;
   const [query, setQuery] = useState("");
@@ -243,7 +246,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
       if (current()) {
         pendingRevealEndRef.current = false;
         const formatted = formatTvDisplayError(error);
-        setResults({ ...retained, loading: false, error: formatted.message, needsSiteAccess: formatted.needsSiteAccess });
+        setResults({ ...retained, loading: false, error: formatted.message, needsSiteAccess: formatted.needsSiteAccess, retryAppend: append });
       }
     } finally { if (token === sequence.current) busy.current = false; }
   }, [source, paused, identity, term]);
@@ -296,19 +299,26 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
     () => rawItems.filter(item => !blockReason(item.tags, preferences.preferences)),
     [rawItems, preferences.preferences],
   );
-  const catalogNeedsSiteAccess = Boolean(!searchOnly && status.error && isTvSiteAccessError(status.error));
+  const catalogNeedsSiteAccess = Boolean(!searchOnly && !status.syncing && status.error && isTvSiteAccessError(status.error));
+  const resultsNeedSiteAccess = !visible.loading && Boolean(visible.error) && visible.needsSiteAccess && query === term;
+  const recovery = syncing && selectedRecovery
+    ? selectedRecovery.operation === "catalog"
+      ? (catalogNeedsSiteAccess && selectedRecovery.error === status.error ? "catalog" : null)
+      : (resultsNeedSiteAccess && selectedRecovery.failure === visible ? "results" : null)
+    : resultsNeedSiteAccess ? "results" : catalogNeedsSiteAccess ? "catalog" : null;
+  const retryIndex = () => void retryCatalog(source, false, { videos: allowVideos, posts: allowPosts, search: canSearch });
+  const showCookieSync = (target: CookieRecovery) => {
+    setSelectedRecovery(target);
+    openLanCookieSync?.();
+  };
   const showLoadActions = visible.hasMore || visible.retryable > 0 || Boolean(visible.error);
 
   useTvAutoRetryOnCookies({
-    enabled: !paused && (Boolean(visible.error) || Boolean(!searchOnly && status.error)),
+    enabled: !paused && recovery !== null,
     activeSourceId: activeSource?.id ?? null,
     onRetry: () => {
-      if (!searchOnly && status.error) {
-        void retryCatalog(source, false, { videos: allowVideos, posts: allowPosts, search: canSearch });
-      }
-      if (state.current.error) {
-        void load(false, true);
-      }
+      if (recovery === "catalog") retryIndex();
+      else if (recovery === "results") void load(visible.retryAppend, true);
     },
   });
 
@@ -324,7 +334,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
                 className="tv-primary"
                 data-tv-focus="search:sync-cookies-catalog"
                 type="button"
-                onClick={openLanCookieSync}
+                onClick={() => showCookieSync({ operation: "catalog", error: status.error })}
               >
                 {tr("tv.syncCookiesFromPhoneOrPc")}
               </button>
@@ -332,7 +342,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
             <button
               data-tv-focus="search:retry-catalog"
               type="button"
-              onClick={() => void retryCatalog(source, false, { videos: allowVideos, posts: allowPosts, search: canSearch })}
+              onClick={retryIndex}
             >
               {tr("tv.retrySync")}
             </button>
@@ -388,7 +398,7 @@ export default memo(function SearchPage({ source, paused, allowVideos = true, al
                   data-tv-focus="search:sync-cookies"
                   disabled={visible.loading}
                   type="button"
-                  onClick={openLanCookieSync}
+                  onClick={() => showCookieSync({ operation: "results", failure: visible })}
                 >
                   {tr("tv.syncCookiesFromPhoneOrPc")}
                 </button>

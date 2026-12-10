@@ -2232,7 +2232,7 @@ const App = memo(function App() {
             sourceId={siteAccessSourceId}
             sourceName={siteAccessSourceName}
             onClose={closeQuickOverlay}
-            onCookiesSaved={() => notifySiteAccessResolved(siteAccessSourceId)}
+            onCookiesSaved={() => notifySiteAccessResolved(siteAccessSourceId, siteAccessOverlay)}
           />
         </Suspense>
       )}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api } from "../../shared/api/api";
+import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { RankItem } from "../../shared/api/types";
 import { tr } from "../../shared/i18n";
 
@@ -28,6 +29,7 @@ function load(scope: string, kind: RankKind, force = false) {
   const current = cache;
   if (current.pending.has(kind)) return;
   const previous = current.boards.get(kind) ?? EMPTY;
+  if (!force && isSiteAccessError(previous.error)) return;
   if (!force && !previous.error && previous.loadedAt && Date.now() - previous.loadedAt < FRESH_MS) return;
   const update = (state: RankState) => {
     if (cache !== current) return;
