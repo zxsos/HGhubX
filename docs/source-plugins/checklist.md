@@ -18,10 +18,10 @@
 
 > [!CAUTION]
 > **五条防跑偏铁律（收到制源请求时严格遵守）**
-> 1. **首屏即停 + 抓取前先扫教训**：只读本文前 200 行，看到「停止阅读路标」立刻动手；写解析前先快速扫一眼 [`lessons.md`](lessons.md)（SDK 克隆后位于 `/tmp/hghubx-sdk/docs/source-plugins/lessons.md`）避免踩同类坑；禁通读全文、翻目录或翻 `host.md`/`index.d.ts`。
+> 1. **按路标即停 + 抓取前先扫教训**：读到下方「停止阅读路标」即按判型分流，不必一口气通读全文或翻 `host.md`/`index.d.ts`；写解析前先快速扫一眼 [`lessons.md`](lessons.md)（SDK 克隆后位于 `/tmp/hghubx-sdk/docs/source-plugins/lessons.md`）避免踩同类坑。
 > 2. **探站只跑 1 次脚本**：先跑 `probe-site.mjs` 并以第 `[5]` 节结论为准；除非标 `[MISS]`，禁手工 `curl`/`grep` 超 2 次。无终端直接说明限制，禁编造接口。
-> 3. **第 3 轮前落盘双文件**：直接照抄下方骨架，只替换探站实测的域名、路径、字段与 `media` 块，未打通的能力一律 `false`。
-> 4. **唯一合法写法（禁编造 API）**：请求**只用** `host.fetchAsync({ url, method, headers, timeoutMs })`（返回 `{ ok, status, text }`，**无** `host.http`/`res.bodyText`/`res.json()`）；末尾**只用** `module.exports = { init, home, search, detail, playback }`；禁用 `fetch`/`new URL`/`URLSearchParams`/`atob`/`btoa`/`Buffer`/`TextEncoder`/`console`/`setTimeout`/`DOMParser`/`window`/`document`/`require`/`export default`/`host.storage.remove`；未知 ID 与错误信封必须 `throw`。
+> 3. **第 3 轮前落盘双文件（有分类必接）**：基于下方骨架替换探站实测的域名、路径、字段与 `media` 块；**凡站点存在导航分类、频道栏或分类接口，必须默认接入 `catalog.categories: true`（配 `manifest.catalog.channels` 与 `category()`）**，严禁偷懒套空骨架把站点已有分类全置 `false`；仅站点确实没有或未打通的能力才置 `false`。
+> 4. **唯一合法写法（禁编造 API）**：请求**只用** `host.fetchAsync({ url, method, headers, timeoutMs })`（返回 `{ ok, status, text }`，**无** `host.http`/`res.bodyText`/`res.json()`）；末尾**只用** `module.exports = { init, home, search, category, detail, playback }`（仅真正无分类站点可省 `category`）；禁用 `fetch`/`new URL`/`URLSearchParams`/`atob`/`btoa`/`Buffer`/`TextEncoder`/`console`/`setTimeout`/`DOMParser`/`window`/`document`/`require`/`export default`/`host.storage.remove`；未知 ID 与错误信封必须 `throw`。
 > 5. **以 `verify-source.mjs --pack` 全绿为唯一门槛**：禁把 `--check` 当通过，禁手拼 JSON，禁改 HGhubX 本体；报错只改报错行重跑，最多 2 轮；排查到新的通用抓取/解析坑时，按格式追加到 [`lessons.md`](lessons.md)（若在 HGhubX 仓库内）。
 
 ---
@@ -38,21 +38,22 @@
 
 ### 步骤 2：同时写入 `./mysource/manifest.json` 与 `./mysource/source.js`
 
-**最小合法 `manifest.json`（纯 JSON 无注释；用探站第 `[5]` 节的 `network` 与 `media` 块覆盖对应字段）**
+**标准 `manifest.json` 骨架（纯 JSON 无注释；按探站实测替换 `network`、`media` 与 `catalog.channels`；仅真正单流无分类站点才设 `categories: false` 并删去 `catalog` 块）**
 
 ```json
 {
   "schemaVersion": 1, "id": "com.example.mysite", "name": "示例站点", "version": "1.0.0", "apiVersion": "1",
-  "description": "一句话说明频道与搜索范围", "author": "author",
+  "description": "一句话准确说明实际已接入的频道、搜索与能力", "author": "你的署名",
   "runtime": { "kind": "quickjs", "entry": "source.js" },
   "network": { "origins": ["https://api.example.com"], "mediaOrigins": ["https://*.cdn.example.com"], "publishOrigins": [] },
   "capabilities": {
     "home": true, "search": true,
-    "catalog": { "categories": false, "topics": false, "tags": false, "rankings": false, "authors": false },
+    "catalog": { "categories": true, "topics": false, "tags": false, "rankings": false, "authors": false },
     "detail": { "episodes": true, "related": false, "comments": false },
     "playback": { "hls": true, "mp4": false, "subtitles": false },
     "posts": false, "account": false, "lines": false
   },
+  "catalog": { "channels": [{ "id": "1", "label": "推荐" }, { "id": "2", "label": "最新" }] },
   "media": { "coverAspect": "auto" }
 }
 ```
@@ -131,6 +132,11 @@ module.exports = {
       return { keyword: q, items: p.items, pagination: p.pagination };
     });
   },
+  category: function (input) {
+    var cate = String((input && input.cate) || "1").trim();
+    var page = Math.max(1, toInt(input && input.page, 1)), size = Math.min(40, Math.max(1, toInt(input && input.size, 20)));
+    return fetchJsonAsync("/api/videos?cate=" + encodeURIComponent(cate) + "&page=" + page + "&size=" + size).then(function (r) { return buildPage(r, page, size); });
+  },
   detail: function (input) {
     var id = Number(input && input.id);
     if (!Number.isSafeInteger(id) || id <= 0) throw makeUserError("无效影片编号");
@@ -181,7 +187,8 @@ node /tmp/hghubx-sdk/scripts/verify-source.mjs ./mysource --search "<探站第5�
 
 > [!IMPORTANT]
 > **停止阅读路标（按探站判型分流）**
-> - **`REST_JSON`** → **立刻停读并执行步骤 1**，按本卡骨架直接编码。
+> - **有导航分类 / 频道 / 榜单的站点（默认必接）**：若探站第 `[1]`/`[2]` 节发现了导航分类、频道栏、MacCMS `class` 或分类接口，**必须启用 `catalog.categories: true`、配齐 `manifest.catalog.channels` 并实现 `category()`**（有全量分类接口还可补可选 `categories()`）；若站点明显提供热门/榜单、标签或相关推荐，顺手查阅[参考 A](#参考-a能力声明与导出方法-11-对照表)一并接入，不要偷懒套空骨架只做首页和搜索，且 `description` 须与实际开启的能力一致。
+> - **`REST_JSON`** → **按本卡骨架直接编码**（同步接入实测分类频道）。
 > - **`MacCMS_JSON`** → **仅续读「[配方 1：MacCMS v10](#配方-1maccms-v10-json-接口与选集解析)」**。
 > - **`SSR_HTML`** → **仅续读「[配方 2：SSR HTML](#配方-2ssr-html-网页解析hosthtmlquery)」**，勿猜 JSON 接口。
 > - **`WAF_BLOCKED`** → **立刻停手，禁猜接口或绕过**；仅续读「[配方 7：CF/人机验证](#配方-7cloudflare--人机验证站点networkmode-browser)」。
@@ -546,7 +553,8 @@ login: function (input) {
 
 交付单文件 `.json` 前确认以下各项均已由 `verify-source.mjs --pack` 实测 `[PASS]`，并在回复中附上成品路径与关键实测数字：
 
-- [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路），`source.js` QuickJS 禁用 API 为 0。
+- [ ] **静态与净度**：`manifest` 符合 v1 Schema（三段版本号、填写真实署名禁留占位词 `"author"`、`description` 与实际开启的能力一致、未实现能力为 `false`、`mediaOrigins` 覆盖封面与播放全链路），`source.js` QuickJS 禁用 API 为 0。
+- [ ] **分类与频道完整**：凡站点存在导航分类、频道栏或分类接口，已启用 `catalog.categories: true`、配置非空 `manifest.catalog.channels` 并实现 `category()`（未套空骨架省掉已有分类）。
 - [ ] **列表与搜索**：`home` 第 1 页 ≥ 1 条且第 1/2 页无重复；`search` 传入真实分页参数、回传 `keyword: q`，命中词有结果且第 2 页无重复，乱码/空结果严格返回 `items: []` 与 `pages: 0, total: 0`。
 - [ ] **冷沙箱直开**：不共享内存状态下直调 `detail({ id })` 返回有效 1 起始 `episodes`（不为纯图文贴造假集），未知 ID 与越界 `ep` 均明确抛错。
 - [ ] **封面与播放真链**：封面取视频缩略图（禁误取作者头像）且返回有效明文图片或经 `imageDecrypt` 解出真实图片魔数；`playback()` 返回上游 `https://` 真实 HLS/MP4（与 `capabilities.playback` 开关一致）且分片可达；多集源已顺手探活 `ep >= 2` 确认非登录墙漏接账号或盲拼 401/402。
