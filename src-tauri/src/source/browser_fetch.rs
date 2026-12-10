@@ -33,6 +33,8 @@ pub(crate) const BROWSER_FETCH_PREFIX: &str = "source-bfetch-";
 pub(crate) const DEFAULT_BROWSER_FETCH_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const MIN_BROWSER_FETCH_TIMEOUT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_TIMEOUT_MS: u64 = 30_000;
+pub(crate) const MANUAL_CAPTURE_DEFAULT_TIMEOUT_MS: u64 = 300_000;
+pub(crate) const MANUAL_CAPTURE_MAX_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const MAX_BROWSER_FETCH_WAIT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_SELECTOR_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
@@ -43,7 +45,7 @@ const FAST_FETCH_MAX_CONCURRENCY: usize = 2;
 const FAST_FETCH_COOLDOWN_SECS: u64 = 120;
 const CHALLENGE_CLEAR_STABLE_POLLS: u8 = 2;
 const CHALLENGE_MIN_SETTLED_HTML_BYTES: usize = 256;
-const MAX_COOKIES_RETURNED: usize = 32;
+const MAX_COOKIES_RETURNED: usize = 64;
 const MAX_COOKIE_NAME_BYTES: usize = 128;
 const MAX_COOKIE_VALUE_BYTES: usize = 4096;
 const MAX_COOKIE_HEADER_BYTES: usize = 8192;
@@ -53,9 +55,18 @@ const LOAD_ERROR_FAIL_FAST_GRACE_MS: u64 = 600;
 const LATE_INTERACTIVE_SETTLE_MS: u64 = 6_000;
 const SCRUB_MARKER_ATTR: &str = "data-hg-bf-scrub=\"1\"";
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CaptureUiLabels {
+    pub save: String,
+    pub reload: String,
+    pub cancel: String,
+}
+
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static APP_THEME_DARK: AtomicBool = AtomicBool::new(true);
 static APP_VERIFY_TITLE: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
+static APP_CAPTURE_LABELS: Lazy<Mutex<CaptureUiLabels>> =
+    Lazy::new(|| Mutex::new(CaptureUiLabels::default()));
 static GLOBAL_CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
 static FAST_FETCH_TICKET_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -80,6 +91,58 @@ pub(crate) fn set_app_verify_title(title: Option<String>) {
     let bounded: String = clean.chars().take(48).collect();
     let mut guard = APP_VERIFY_TITLE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = bounded;
+}
+
+#[allow(dead_code)]
+pub(crate) fn set_app_capture_labels(
+    save: Option<String>,
+    reload: Option<String>,
+    cancel: Option<String>,
+) {
+    let mut guard = APP_CAPTURE_LABELS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(raw) = save {
+        let clean = raw.trim();
+        if !clean.is_empty() {
+            guard.save = clean.chars().take(48).collect();
+        }
+    }
+    if let Some(raw) = reload {
+        let clean = raw.trim();
+        if !clean.is_empty() {
+            guard.reload = clean.chars().take(32).collect();
+        }
+    }
+    if let Some(raw) = cancel {
+        let clean = raw.trim();
+        if !clean.is_empty() {
+            guard.cancel = clean.chars().take(32).collect();
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn app_capture_labels() -> CaptureUiLabels {
+    APP_CAPTURE_LABELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Extracts an origin-only display string (`https://host[:port]`) for UI headers,
+/// never exposing paths, query strings, fragments, or credentials (Invariant 10).
+#[allow(dead_code)]
+pub(crate) fn safe_origin_display(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed == "about:blank" {
+        return String::new();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return String::new();
+    };
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return String::new();
+    }
+    parsed.origin().ascii_serialization()
 }
 
 pub(crate) fn format_verify_dialog_title(source_title: &str) -> String {
@@ -247,6 +310,8 @@ pub(crate) struct DriverEvalResult {
     #[serde(default)]
     pub user_cancelled: bool,
     #[serde(default)]
+    pub user_confirmed: bool,
+    #[serde(default)]
     pub hidden_on_nav: bool,
     #[serde(default)]
     pub load_error: Option<String>,
@@ -284,6 +349,8 @@ pub struct AndroidBridgeResult {
     #[serde(default)]
     pub user_cancelled: bool,
     #[serde(default)]
+    pub user_confirmed: bool,
+    #[serde(default)]
     pub hidden_on_nav: bool,
     #[serde(default)]
     pub cookies: HashMap<String, String>,
@@ -306,6 +373,8 @@ pub(crate) struct BrowserFetchRequest {
     pub wait_ms: u64,
     pub render: bool,
     pub allow_interactive: bool,
+    pub manual_capture: bool,
+    pub allow_any_https_nav: bool,
     pub cancel_flag: Arc<AtomicBool>,
     pub cancel_notify: Arc<tokio::sync::Notify>,
 }
@@ -317,6 +386,7 @@ pub(crate) struct BrowserFetchResponse {
     pub url: String,
     pub headers: HashMap<String, String>,
     pub cookies: BTreeMap<String, String>,
+    pub cookies_by_origin: BTreeMap<String, BTreeMap<String, String>>,
     pub cookie_header: String,
     pub text: String,
     pub user_agent: Option<String>,
@@ -330,6 +400,7 @@ pub(crate) struct RawFetchOutcome {
     pub content_type: Option<String>,
     pub text: String,
     pub cookies: HashMap<String, String>,
+    pub cookies_by_origin: BTreeMap<String, BTreeMap<String, String>>,
     pub user_agent: Option<String>,
     pub oversized: bool,
     pub error: Option<String>,
@@ -390,6 +461,8 @@ pub(crate) struct ValidatedFetchPlan {
     pub wait_for_selector: Option<String>,
     pub wait_ms: u64,
     pub render: bool,
+    pub manual_capture: bool,
+    pub allow_any_https_nav: bool,
     pub clean_title: String,
 }
 
@@ -440,6 +513,7 @@ fn url_allowed_for_navigation_impl(
     url: &url::Url,
     allowed_origins: &[String],
     https_only: bool,
+    allow_any_https_nav: bool,
 ) -> bool {
     if is_allowed_about_url(url) {
         return true;
@@ -456,7 +530,21 @@ fn url_allowed_for_navigation_impl(
         if !matches!(parsed_inner.scheme(), "https" | "http") {
             return false;
         }
-        return url_allowed_for_navigation_impl(&parsed_inner, allowed_origins, https_only);
+        return url_allowed_for_navigation_impl(
+            &parsed_inner,
+            allowed_origins,
+            https_only || allow_any_https_nav,
+            allow_any_https_nav,
+        );
+    }
+    if allow_any_https_nav {
+        // Manual login / OAuth capture mode: allow any public HTTPS destination,
+        // while strictly forbidding HTTP downgrade, credentials, private/LAN/loopback IPs,
+        // local/internal host suffixes, and internal webview hosts (Invariant 6).
+        if url.scheme() != "https" {
+            return false;
+        }
+        return crate::network_policy::parse_target_with_mode(url.as_str(), true).is_ok();
     }
     if url.scheme() != "https" && https_only {
         return false;
@@ -474,11 +562,31 @@ fn url_allowed_for_navigation_impl(
 }
 
 pub(crate) fn url_allowed_for_navigation(url: &url::Url, allowed_origins: &[String]) -> bool {
-    url_allowed_for_navigation_impl(url, allowed_origins, crate::network_policy::strict_security())
+    url_allowed_for_navigation_impl(
+        url,
+        allowed_origins,
+        crate::network_policy::strict_security(),
+        false,
+    )
 }
 
+#[allow(dead_code)]
+pub(crate) fn url_allowed_for_navigation_ext(
+    url: &url::Url,
+    allowed_origins: &[String],
+    allow_any_https_nav: bool,
+) -> bool {
+    url_allowed_for_navigation_impl(
+        url,
+        allowed_origins,
+        crate::network_policy::strict_security(),
+        allow_any_https_nav,
+    )
+}
+
+#[allow(dead_code)]
 pub(crate) fn url_allowed_for_source_browser(url: &url::Url, allowed_origins: &[String]) -> bool {
-    url_allowed_for_navigation_impl(url, allowed_origins, true)
+    url_allowed_for_navigation_impl(url, allowed_origins, true, false)
 }
 
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
@@ -702,14 +810,21 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
         }
     }
 
-    let timeout_ms = if req.timeout_ms == 0 {
+    let timeout_ms = if req.manual_capture {
+        if req.timeout_ms == 0 {
+            MANUAL_CAPTURE_DEFAULT_TIMEOUT_MS
+        } else {
+            req.timeout_ms
+                .clamp(MIN_BROWSER_FETCH_TIMEOUT_MS, MANUAL_CAPTURE_MAX_TIMEOUT_MS)
+        }
+    } else if req.timeout_ms == 0 {
         DEFAULT_BROWSER_FETCH_TIMEOUT_MS
     } else {
         req.timeout_ms
             .clamp(MIN_BROWSER_FETCH_TIMEOUT_MS, MAX_BROWSER_FETCH_TIMEOUT_MS)
     };
     let wait_ms = req.wait_ms.min(MAX_BROWSER_FETCH_WAIT_MS);
-    let render = req.render || wait_for_selector.is_some() || wait_ms > 0;
+    let render = req.manual_capture || req.render || wait_for_selector.is_some() || wait_ms > 0;
     let clean_title = sanitize_single_line(&req.source_name, &req.source_id, 64);
 
     Ok(ValidatedFetchPlan {
@@ -722,6 +837,8 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
         wait_for_selector,
         wait_ms,
         render,
+        manual_capture: req.manual_capture,
+        allow_any_https_nav: req.allow_any_https_nav,
         clean_title,
     })
 }
@@ -992,6 +1109,65 @@ fn native_url_matches_origin(native_url: &str, expected_origin: &str) -> bool {
         .eq_ignore_ascii_case(expected_origin)
 }
 
+fn sanitize_cookie_map<I>(raw_iter: I) -> BTreeMap<String, String>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut filtered = BTreeMap::new();
+    for (raw_name, raw_val) in raw_iter {
+        let name = raw_name.trim();
+        let val = raw_val.trim();
+        if name.is_empty() || val.is_empty() {
+            continue;
+        }
+        if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
+            continue;
+        }
+        if !filtered.contains_key(name) && filtered.len() >= MAX_COOKIES_RETURNED {
+            break;
+        }
+        filtered.insert(name.to_string(), val.to_string());
+    }
+    filtered
+}
+
+fn collect_authorized_cookie_origins(
+    req: &BrowserFetchRequest,
+    final_url: Option<&url::Url>,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in &req.cookie_origins {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty() || trimmed.contains('*') {
+            continue;
+        }
+        let Ok(parsed) = crate::network_policy::parse_target_with_mode(trimmed, true) else {
+            continue;
+        };
+        if parsed.scheme() != "https" {
+            continue;
+        }
+        let origin = parsed.origin().ascii_serialization();
+        if seen.insert(origin.to_ascii_lowercase()) {
+            out.push(origin);
+        }
+    }
+    if let Some(fu) = final_url {
+        if fu.scheme() == "https"
+            && crate::network_policy::parse_target_with_mode(fu.as_str(), true).is_ok()
+            && !req.cookie_origins.is_empty()
+            && origin_allowed(fu, &req.cookie_origins)
+        {
+            let origin = fu.origin().ascii_serialization();
+            if seen.insert(origin.to_ascii_lowercase()) {
+                out.push(origin);
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn finalize_response(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
@@ -1012,27 +1188,54 @@ pub(crate) fn finalize_response(
     } else {
         raw.url.trim()
     };
-    let final_url = validate_final_url(final_url_str, plan)?;
-    let cookies_allowed = cookies_allowed_for_url(req, plan, &final_url);
+    let final_url = match validate_final_url(final_url_str, plan) {
+        Ok(u) => u,
+        Err(_) if plan.manual_capture && plan.allow_any_https_nav => plan.target_url.clone(),
+        Err(e) => return Err(e),
+    };
 
-    let mut filtered_cookies = BTreeMap::new();
-    if cookies_allowed {
-        for (raw_name, raw_val) in raw.cookies {
-            let name = raw_name.trim();
-            let val = raw_val.trim();
-            if name.is_empty() || val.is_empty() {
+    let mut cookies_by_origin: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    if !req.cookie_origins.is_empty() {
+        for (raw_origin, map) in raw.cookies_by_origin {
+            let Ok(parsed_origin) =
+                crate::network_policy::parse_target_with_mode(raw_origin.trim(), true)
+            else {
                 continue;
-            }
-            if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
-                continue;
-            }
-            if !filtered_cookies.contains_key(name)
-                && filtered_cookies.len() >= MAX_COOKIES_RETURNED
+            };
+            if parsed_origin.scheme() != "https"
+                || !origin_allowed(&parsed_origin, &req.cookie_origins)
             {
-                break;
+                continue;
             }
-            filtered_cookies.insert(name.to_string(), val.to_string());
+            let sanitized = sanitize_cookie_map(map);
+            if !sanitized.is_empty() {
+                cookies_by_origin
+                    .insert(parsed_origin.origin().ascii_serialization(), sanitized);
+            }
         }
+    }
+
+    let cookies_allowed = cookies_allowed_for_url(req, plan, &final_url);
+    let mut filtered_cookies = if cookies_allowed {
+        sanitize_cookie_map(raw.cookies)
+    } else {
+        BTreeMap::new()
+    };
+
+    if filtered_cookies.is_empty() && !cookies_by_origin.is_empty() {
+        let final_origin = final_url.origin().ascii_serialization();
+        if let Some(found) = cookies_by_origin
+            .get(&final_origin)
+            .or_else(|| cookies_by_origin.get(&plan.initial_origin))
+            .or_else(|| cookies_by_origin.values().next())
+        {
+            filtered_cookies = found.clone();
+        }
+    } else if !filtered_cookies.is_empty() {
+        let final_origin = final_url.origin().ascii_serialization();
+        cookies_by_origin
+            .entry(final_origin)
+            .or_insert_with(|| filtered_cookies.clone());
     }
 
     let status = if raw.status > 0 {
@@ -1064,6 +1267,7 @@ pub(crate) fn finalize_response(
         url: final_url.into(),
         headers,
         cookies: filtered_cookies,
+        cookies_by_origin,
         cookie_header,
         text: raw.text,
         user_agent,
@@ -1174,6 +1378,42 @@ pub(crate) fn focus_active_verify_window() {
 pub(crate) fn cancel_active_verify_window() {
     #[cfg(all(desktop, not(target_env = "ohos")))]
     browser_fetch_desktop::cancel_active_window();
+}
+
+#[allow(dead_code)]
+pub(crate) fn confirm_active_capture() -> bool {
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    {
+        browser_fetch_desktop::confirm_active_capture()
+    }
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    {
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn reload_active_capture() -> bool {
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    {
+        browser_fetch_desktop::reload_active_capture()
+    }
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    {
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn set_embedded_bounds(x: f64, y: f64, width: f64, height: f64) {
+    #[cfg(all(desktop, not(target_env = "ohos")))]
+    {
+        browser_fetch_desktop::set_embedded_bounds(x, y, width, height);
+    }
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    {
+        let _ = (x, y, width, height);
+    }
 }
 
 pub(crate) fn on_window_close_requested(label: &str) -> bool {
@@ -1556,6 +1796,7 @@ async fn driver_navigate(
     allowed_origins: &[String],
     cookies: &BTreeMap<String, String>,
     title: &str,
+    allow_any_https_nav: bool,
     timeout: Duration,
     cancel_flag: &AtomicBool,
     cancel_notify: &tokio::sync::Notify,
@@ -1563,7 +1804,14 @@ async fn driver_navigate(
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
         run_cancellable(
-            browser_fetch_desktop::navigate(source_id, url, allowed_origins, cookies, title),
+            browser_fetch_desktop::navigate(
+                source_id,
+                url,
+                allowed_origins,
+                cookies,
+                title,
+                allow_any_https_nav,
+            ),
             timeout,
             cancel_flag,
             cancel_notify,
@@ -1573,7 +1821,14 @@ async fn driver_navigate(
     #[cfg(target_os = "ios")]
     {
         run_cancellable(
-            crate::ios_browser_fetch::navigate(source_id, url, allowed_origins, cookies, title),
+            crate::ios_browser_fetch::navigate(
+                source_id,
+                url,
+                allowed_origins,
+                cookies,
+                title,
+                allow_any_https_nav,
+            ),
             timeout,
             cancel_flag,
             cancel_notify,
@@ -1583,7 +1838,14 @@ async fn driver_navigate(
     #[cfg(target_env = "ohos")]
     {
         run_cancellable(
-            crate::ohos_window::bf_navigate(source_id, url, allowed_origins, cookies, title),
+            crate::ohos_window::bf_navigate(
+                source_id,
+                url,
+                allowed_origins,
+                cookies,
+                title,
+                allow_any_https_nav,
+            ),
             timeout,
             cancel_flag,
             cancel_notify,
@@ -1612,6 +1874,10 @@ async fn driver_navigate(
         );
         payload.insert("cookies".into(), serde_json::Value::Object(cookies_map));
         payload.insert("title".into(), serde_json::Value::String(title.into()));
+        payload.insert(
+            "allowAnyHttpsNav".into(),
+            serde_json::Value::Bool(allow_any_https_nav),
+        );
         let res = android_rpc(
             payload,
             timeout.min(Duration::from_secs(12)),
@@ -1685,7 +1951,7 @@ async fn driver_eval_js(
             Some(cancel_notify),
         )
         .await?;
-        if !res.ok && !res.user_cancelled {
+        if !res.ok && !res.user_cancelled && !res.user_confirmed {
             let err_str = res.error.as_deref().unwrap_or("");
             if matches!(
                 err_str,
@@ -1707,6 +1973,7 @@ async fn driver_eval_js(
             value: res.value,
             load_seq: res.load_seq,
             user_cancelled: res.user_cancelled,
+            user_confirmed: res.user_confirmed,
             hidden_on_nav: res.hidden_on_nav,
             load_error: res.error.filter(|s| !s.trim().is_empty()),
         })
@@ -1718,13 +1985,17 @@ async fn driver_set_visible(
     visible: bool,
     title: &str,
     dark: bool,
+    manual_capture: bool,
     cancel_flag: Option<&AtomicBool>,
     cancel_notify: Option<&tokio::sync::Notify>,
 ) -> Result<(), String> {
     let op_timeout = Duration::from_secs(8);
+    #[cfg(not(all(desktop, not(target_env = "ohos"))))]
+    let labels = app_capture_labels();
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
-        let fut = browser_fetch_desktop::set_visible(source_id, visible, title, dark);
+        let fut =
+            browser_fetch_desktop::set_visible(source_id, visible, title, dark, manual_capture);
         if let (Some(cf), Some(cn)) = (cancel_flag, cancel_notify) {
             run_cancellable(fut, op_timeout, cf, cn).await
         } else {
@@ -1735,7 +2006,16 @@ async fn driver_set_visible(
     }
     #[cfg(target_os = "ios")]
     {
-        let fut = crate::ios_browser_fetch::set_visible(source_id, visible, title, dark);
+        let fut = crate::ios_browser_fetch::set_visible(
+            source_id,
+            visible,
+            title,
+            dark,
+            manual_capture,
+            &labels.save,
+            &labels.reload,
+            &labels.cancel,
+        );
         if let (Some(cf), Some(cn)) = (cancel_flag, cancel_notify) {
             run_cancellable(fut, op_timeout, cf, cn).await
         } else {
@@ -1746,7 +2026,16 @@ async fn driver_set_visible(
     }
     #[cfg(target_env = "ohos")]
     {
-        let fut = crate::ohos_window::bf_set_visible(source_id, visible, title, dark);
+        let fut = crate::ohos_window::bf_set_visible(
+            source_id,
+            visible,
+            title,
+            dark,
+            manual_capture,
+            &labels.save,
+            &labels.reload,
+            &labels.cancel,
+        );
         if let (Some(cf), Some(cn)) = (cancel_flag, cancel_notify) {
             run_cancellable(fut, op_timeout, cf, cn).await
         } else {
@@ -1763,6 +2052,21 @@ async fn driver_set_visible(
         payload.insert("visible".into(), serde_json::Value::Bool(visible));
         payload.insert("title".into(), serde_json::Value::String(title.into()));
         payload.insert("dark".into(), serde_json::Value::Bool(dark));
+        payload.insert(
+            "manualCapture".into(),
+            serde_json::Value::Bool(manual_capture),
+        );
+        if visible {
+            payload.insert("saveLabel".into(), serde_json::Value::String(labels.save));
+            payload.insert(
+                "reloadLabel".into(),
+                serde_json::Value::String(labels.reload),
+            );
+            payload.insert(
+                "cancelLabel".into(),
+                serde_json::Value::String(labels.cancel),
+            );
+        }
         let res = android_rpc(payload, op_timeout, cancel_flag, cancel_notify).await?;
         if !res.ok {
             return Err(map_driver_error(
@@ -2099,6 +2403,7 @@ async fn attempt_fast_fetch(
             content_type,
             text: payload.body,
             cookies,
+            cookies_by_origin: BTreeMap::new(),
             user_agent: super::clearance::sanitize_user_agent(&payload.ua),
             oversized: false,
             error: None,
@@ -2122,6 +2427,7 @@ async fn park_blank_or_clear(source_id: &str) {
                     &[],
                     &BTreeMap::new(),
                     "",
+                    false,
                 ),
             )
             .await
@@ -2137,6 +2443,7 @@ async fn park_blank_or_clear(source_id: &str) {
                     &[],
                     &BTreeMap::new(),
                     "",
+                    false,
                 ),
             )
             .await
@@ -2151,6 +2458,7 @@ async fn park_blank_or_clear(source_id: &str) {
             payload.insert("allowedOrigins".into(), serde_json::Value::Array(Vec::new()));
             payload.insert("cookies".into(), serde_json::Value::Object(serde_json::Map::new()));
             payload.insert("title".into(), serde_json::Value::String(String::new()));
+            payload.insert("allowAnyHttpsNav".into(), serde_json::Value::Bool(false));
             android_rpc(payload, Duration::from_millis(1_500), None, None)
                 .await
                 .is_ok_and(|r| r.ok)
@@ -2272,7 +2580,16 @@ impl VisibleGuard {
             self.session
                 .interactive_open
                 .store(false, Ordering::Release);
-            let _ = driver_set_visible(&self.source_id, false, "", app_theme_dark(), None, None).await;
+            let _ = driver_set_visible(
+                &self.source_id,
+                false,
+                "",
+                app_theme_dark(),
+                false,
+                None,
+                None,
+            )
+            .await;
         }
     }
 
@@ -2308,7 +2625,16 @@ impl Drop for VisibleGuard {
                         return;
                     }
                     if was_shown {
-                        let _ = driver_set_visible(&sid, false, "", app_theme_dark(), None, None).await;
+                        let _ = driver_set_visible(
+                            &sid,
+                            false,
+                            "",
+                            app_theme_dark(),
+                            false,
+                            None,
+                            None,
+                        )
+                        .await;
                     }
                     if need_scrub
                         && session.interactive_gen.load(Ordering::Acquire) == expected_gen
@@ -2334,14 +2660,16 @@ async fn sleep_full_page_poll(
     }
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
-        if let Some((load_notify, win_cancel_notify)) =
+        if let Some((load_notify, win_cancel_notify, confirm_notify)) =
             browser_fetch_desktop::session_notifiers(source_id)
         {
             let req_cancel = cancel_notify.notified();
             let win_cancel = win_cancel_notify.notified();
-            tokio::pin!(req_cancel, win_cancel);
+            let confirm_n = confirm_notify.notified();
+            tokio::pin!(req_cancel, win_cancel, confirm_n);
             req_cancel.as_mut().enable();
             win_cancel.as_mut().enable();
+            confirm_n.as_mut().enable();
             if cancel_flag.load(Ordering::Acquire) {
                 return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
             }
@@ -2353,6 +2681,7 @@ async fn sleep_full_page_poll(
                     biased;
                     _ = &mut req_cancel => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
                     _ = &mut win_cancel => return Ok(()),
+                    _ = &mut confirm_n => return Ok(()),
                     _ = &mut load_n => return Ok(()),
                     _ = tokio::time::sleep(step) => return Ok(()),
                 }
@@ -2360,7 +2689,8 @@ async fn sleep_full_page_poll(
                 tokio::select! {
                     biased;
                     _ = &mut req_cancel => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
-                    _ = &mut win_cancel => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
+                    _ = &mut win_cancel => return Ok(()),
+                    _ = &mut confirm_n => return Ok(()),
                     _ = tokio::time::sleep(step) => return Ok(()),
                 }
             }
@@ -2424,6 +2754,7 @@ async fn run_full_page_warmup(
         &plan.navigation_origins,
         &plan.initial_cookies,
         &plan.clean_title,
+        plan.allow_any_https_nav,
         nav_timeout,
         &req.cancel_flag,
         &req.cancel_notify,
@@ -2664,6 +2995,7 @@ async fn run_full_page_warmup(
                     true,
                     &dialog_title,
                     dark,
+                    false,
                     Some(&req.cancel_flag),
                     Some(&req.cancel_notify),
                 )
@@ -2958,8 +3290,244 @@ async fn run_full_page_warmup(
         content_type: Some("text/html; charset=utf-8".to_string()),
         text: final_snap.html,
         cookies,
+        cookies_by_origin: BTreeMap::new(),
         user_agent: super::clearance::sanitize_user_agent(&final_snap.user_agent),
         oversized: final_snap.oversized,
+        error: None,
+    })
+}
+
+async fn run_manual_capture(
+    req: &BrowserFetchRequest,
+    plan: &ValidatedFetchPlan,
+    session: &Arc<SourceSession>,
+    state: &mut WarmState,
+) -> Result<RawFetchOutcome, String> {
+    let start_clear_epoch = session.clear_epoch.load(Ordering::Acquire);
+    let start_global_epoch = GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire);
+
+    let had_live_webview = state.webview_touched
+        && state.captured_clear_epoch == start_clear_epoch
+        && state.captured_global_epoch == start_global_epoch;
+
+    state.warmed_origin = None;
+    state.injected_cookies.clear();
+    state.captured_clear_epoch = start_clear_epoch;
+    state.captured_global_epoch = start_global_epoch;
+    {
+        let mut warmed = WARMED_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        warmed.remove(&req.source_id);
+    }
+
+    if had_live_webview {
+        if req.cancel_flag.load(Ordering::Acquire) {
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        }
+        let _ = driver_eval_js(
+            &req.source_id,
+            DOM_SCRUB_SCRIPT,
+            Duration::from_millis(1_500),
+            &req.cancel_flag,
+            &req.cancel_notify,
+        )
+        .await;
+        if req.cancel_flag.load(Ordering::Acquire) {
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        }
+    }
+
+    state.webview_touched = true;
+
+    let nav_timeout = Duration::from_secs(12);
+    let _nav_res = driver_navigate(
+        &req.source_id,
+        plan.target_url.as_str(),
+        &plan.navigation_origins,
+        &plan.initial_cookies,
+        &plan.clean_title,
+        plan.allow_any_https_nav,
+        nav_timeout,
+        &req.cancel_flag,
+        &req.cancel_notify,
+    )
+    .await?;
+
+    let mut visible_guard = VisibleGuard::new(&req.source_id, Arc::clone(session));
+    let dark = app_theme_dark();
+    visible_guard.mark_shown();
+    let dialog_title = format_verify_dialog_title(&plan.clean_title);
+    if let Err(e) = driver_set_visible(
+        &req.source_id,
+        true,
+        &dialog_title,
+        dark,
+        true,
+        Some(&req.cancel_flag),
+        Some(&req.cancel_notify),
+    )
+    .await
+    {
+        if e == crate::i18n_err::key("error.sourceBrowserFetchInteractiveUnsupportedTv") {
+            visible_guard.disarm_visible();
+        }
+        visible_guard.abort_cleanup().await;
+        return Err(e);
+    }
+
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(plan.timeout_ms);
+    let mut last_ua: Option<String> = None;
+    let mut last_native_url = plan.target_url.as_str().to_string();
+    const UA_PROBE_SCRIPT: &str = "String(navigator.userAgent||'')";
+
+    let final_native_url = loop {
+        if req.cancel_flag.load(Ordering::Acquire)
+            || session.clear_epoch.load(Ordering::Acquire) != start_clear_epoch
+            || GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) != start_global_epoch
+        {
+            visible_guard.abort_cleanup().await;
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            visible_guard.abort_cleanup().await;
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+        }
+        let step = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(250));
+        if let Err(e) = sleep_full_page_poll(
+            &req.source_id,
+            step,
+            false,
+            &req.cancel_flag,
+            &req.cancel_notify,
+        )
+        .await
+        {
+            visible_guard.abort_cleanup().await;
+            return Err(e);
+        }
+
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            visible_guard.abort_cleanup().await;
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+        }
+
+        let eval = match driver_eval_js(
+            &req.source_id,
+            UA_PROBE_SCRIPT,
+            rem.min(Duration::from_secs(4)),
+            &req.cancel_flag,
+            &req.cancel_notify,
+        )
+        .await
+        {
+            Ok(ev) => ev,
+            Err(e) if is_fatal_fast_driver_error(&e) => {
+                visible_guard.abort_cleanup().await;
+                return Err(e);
+            }
+            // Transient JS eval errors during OAuth / cross-origin redirects must not abort login.
+            Err(_) => continue,
+        };
+
+        if let Some(raw_ua) = eval.value.as_deref() {
+            if let Some(clean_ua) = super::clearance::sanitize_user_agent(raw_ua) {
+                last_ua = Some(clean_ua);
+            }
+        }
+        if !eval.native_url.trim().is_empty() && eval.native_url.trim() != "about:blank" {
+            last_native_url = eval.native_url.trim().to_string();
+        }
+        if eval.user_cancelled {
+            visible_guard.abort_cleanup().await;
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        }
+        if eval.user_confirmed {
+            break last_native_url.clone();
+        }
+    };
+
+    visible_guard.hide_now().await;
+
+    let parsed_final = url::Url::parse(&final_native_url).ok();
+    let authorized_origins = collect_authorized_cookie_origins(req, parsed_final.as_ref());
+
+    let mut cookies_by_origin: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for origin in &authorized_origins {
+        let query_url = format!("{origin}/");
+        if let Ok(raw_map) = driver_get_cookies(
+            &req.source_id,
+            &query_url,
+            Duration::from_secs(5),
+            &req.cancel_flag,
+            &req.cancel_notify,
+        )
+        .await
+        {
+            let clean = sanitize_cookie_map(raw_map);
+            if !clean.is_empty() {
+                cookies_by_origin.insert(origin.clone(), clean);
+            }
+        }
+    }
+
+    let response_url = parsed_final
+        .as_ref()
+        .filter(|u| {
+            u.scheme() == "https"
+                && crate::network_policy::parse_target_with_mode(u.as_str(), true).is_ok()
+                && origin_allowed(u, &plan.navigation_origins)
+        })
+        .map(|u| u.as_str().to_string())
+        .unwrap_or_else(|| plan.target_url.as_str().to_string());
+
+    let response_origin = url::Url::parse(&response_url)
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|_| plan.initial_origin.clone());
+
+    let primary_cookies: HashMap<String, String> = cookies_by_origin
+        .get(&response_origin)
+        .or_else(|| cookies_by_origin.get(&plan.initial_origin))
+        .or_else(|| cookies_by_origin.values().next())
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+
+    // Park the isolated WebView on `about:blank` after extraction so no logged-in page keeps
+    // running timers/media in the background, while keeping cookies intact if needed.
+    visible_guard.disarm_scrub();
+    if session.clear_epoch.load(Ordering::Acquire) == start_clear_epoch
+        && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == start_global_epoch
+    {
+        state.warmed_origin = None;
+        state.webview_touched = false;
+        state.last_interactive_abort = None;
+        park_blank_or_clear(&req.source_id).await;
+    }
+
+    if crate::playback_log::enabled() {
+        crate::playback_log::record(
+            "bfetch.manual_capture_done",
+            serde_json::json!({
+                "origin_count": cookies_by_origin.len(),
+                "cookie_count": cookies_by_origin.values().map(BTreeMap::len).sum::<usize>(),
+                "elapsed_ms": start.elapsed().as_millis() as u64,
+            }),
+        );
+    }
+
+    Ok(RawFetchOutcome {
+        ok: true,
+        status: 200,
+        url: response_url,
+        content_type: Some("text/html; charset=utf-8".to_string()),
+        text: String::new(),
+        cookies: primary_cookies,
+        cookies_by_origin,
+        user_agent: last_ua,
+        oversized: false,
         error: None,
     })
 }
@@ -3081,6 +3649,12 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
     touch_live_session_and_evict(&req.source_id);
     let req_started = Instant::now();
 
+    if plan.manual_capture {
+        let mut write_guard = acquire_write_guard(&session, &req, &plan).await?;
+        let raw = run_manual_capture(&req, &plan, &session, &mut write_guard).await?;
+        return finalize_response(&req, &plan, raw);
+    }
+
     let mut observed_epoch: u64 = 0;
     let mut fast_retries: u8 = 0;
     let mut last_fast_challenge = false;
@@ -3190,6 +3764,8 @@ mod tests {
             wait_ms: 0,
             render: false,
             allow_interactive: true,
+            manual_capture: false,
+            allow_any_https_nav: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
         }
@@ -3378,6 +3954,7 @@ mod tests {
             content_type: None,
             text: "x".repeat(MAX_RESPONSE_BYTES + 1),
             cookies: HashMap::new(),
+            cookies_by_origin: BTreeMap::new(),
             user_agent: None,
             oversized: false,
             error: None,
@@ -3397,6 +3974,7 @@ mod tests {
             content_type: Some("application/json; charset=utf-8".into()),
             text: "{\"ok\":true}".into(),
             cookies: cookies.clone(),
+            cookies_by_origin: BTreeMap::new(),
             user_agent: None,
             oversized: false,
             error: None,
@@ -3417,6 +3995,7 @@ mod tests {
             content_type: None,
             text: "<html>ok</html>".into(),
             cookies,
+            cookies_by_origin: BTreeMap::new(),
             user_agent: None,
             oversized: false,
             error: None,
@@ -3448,6 +4027,7 @@ mod tests {
                 content_type: None,
                 text: "<html>ok</html>".into(),
                 cookies: cookies2,
+                cookies_by_origin: BTreeMap::new(),
                 user_agent: None,
                 oversized: false,
                 error: None,
@@ -3538,6 +4118,7 @@ mod tests {
             value: Some("<html>ok</html>".into()),
             load_seq: 1,
             user_cancelled: false,
+            user_confirmed: false,
             hidden_on_nav: false,
             cookies: HashMap::new(),
             error: None,

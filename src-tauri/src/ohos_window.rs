@@ -77,33 +77,6 @@ impl_bridge_napi_type!(SystemBarThemeRequest, "hghubx.window.SystemBarThemeReque
 
 #[napi(object)]
 #[derive(Clone, Debug)]
-pub struct SourceBrowserOpenRequest {
-    pub title: String,
-    pub url: String,
-    pub allowed_origins: Vec<String>,
-    pub back_label: String,
-    pub reload_label: String,
-    pub close_label: String,
-}
-
-impl_bridge_napi_type!(
-    SourceBrowserOpenRequest,
-    "hghubx.window.SourceBrowserOpenRequest"
-);
-
-#[napi(object)]
-#[derive(Clone, Debug)]
-pub struct SourceBrowserCloseRequest {
-    pub close: bool,
-}
-
-impl_bridge_napi_type!(
-    SourceBrowserCloseRequest,
-    "hghubx.window.SourceBrowserCloseRequest"
-);
-
-#[napi(object)]
-#[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct WindowAckResponse {
     pub ok: bool,
@@ -119,6 +92,7 @@ pub struct BfNavigateRequest {
     pub allowed_origins: Vec<String>,
     pub cookies_json: String,
     pub title: String,
+    pub allow_any_https_nav: bool,
 }
 
 impl_bridge_napi_type!(BfNavigateRequest, "hghubx.window.BfNavigateRequest");
@@ -139,6 +113,10 @@ pub struct BfSetVisibleRequest {
     pub visible: bool,
     pub title: String,
     pub dark: bool,
+    pub manual_capture: bool,
+    pub save_label: String,
+    pub reload_label: String,
+    pub cancel_label: String,
 }
 
 impl_bridge_napi_type!(BfSetVisibleRequest, "hghubx.window.BfSetVisibleRequest");
@@ -279,66 +257,6 @@ pub(crate) async fn set_system_bar_theme(dark: bool) {
         .await;
 }
 
-pub(crate) async fn open_source_browser(
-    title: String,
-    url: String,
-    allowed_origins: Vec<String>,
-    back_label: String,
-    reload_label: String,
-    close_label: String,
-) -> bool {
-    let ohos_app = {
-        let Ok(guard) = tauri::ohos::APP.lock() else {
-            return false;
-        };
-        guard.clone()
-    };
-    let Some(ohos_app) = ohos_app else {
-        return false;
-    };
-    let Ok(bridge) = ohos_app.bridge() else {
-        return false;
-    };
-    bridge
-        .call_async::<WindowBridgePlugin, SourceBrowserOpenRequest, WindowAckResponse>(
-            "open-source-browser",
-            SourceBrowserOpenRequest {
-                title,
-                url,
-                allowed_origins,
-                back_label,
-                reload_label,
-                close_label,
-            },
-            BridgeCallOptions::default(),
-        )
-        .await
-        .map(|ack| ack.ok)
-        .unwrap_or(false)
-}
-
-pub(crate) async fn close_source_browser() {
-    let ohos_app = {
-        let Ok(guard) = tauri::ohos::APP.lock() else {
-            return;
-        };
-        guard.clone()
-    };
-    let Some(ohos_app) = ohos_app else {
-        return;
-    };
-    let Ok(bridge) = ohos_app.bridge() else {
-        return;
-    };
-    let _ = bridge
-        .call_async::<WindowBridgePlugin, SourceBrowserCloseRequest, WindowAckResponse>(
-            "close-source-browser",
-            SourceBrowserCloseRequest { close: true },
-            BridgeCallOptions::default(),
-        )
-        .await;
-}
-
 fn ohos_app() -> Result<OpenHarmonyApp, String> {
     tauri::ohos::APP
         .lock()
@@ -361,6 +279,7 @@ pub(crate) async fn bf_navigate(
     allowed_origins: &[String],
     cookies: &BTreeMap<String, String>,
     title: &str,
+    allow_any_https_nav: bool,
 ) -> Result<DriverNavResult, String> {
     let app = ohos_app()?;
     let bridge = app
@@ -376,6 +295,7 @@ pub(crate) async fn bf_navigate(
                 allowed_origins: allowed_origins.to_vec(),
                 cookies_json,
                 title: title.to_string(),
+                allow_any_https_nav,
             },
             BridgeCallOptions::default().with_timeout_ms(15_000),
         )
@@ -405,11 +325,16 @@ pub(crate) async fn bf_eval_js(source_id: &str, script: &str) -> Result<DriverEv
         .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn bf_set_visible(
     source_id: &str,
     visible: bool,
     title: &str,
     dark: bool,
+    manual_capture: bool,
+    save_label: &str,
+    reload_label: &str,
+    cancel_label: &str,
 ) -> Result<(), String> {
     let app = ohos_app()?;
     let bridge = app
@@ -423,6 +348,10 @@ pub(crate) async fn bf_set_visible(
                 visible,
                 title: title.to_string(),
                 dark,
+                manual_capture,
+                save_label: save_label.to_string(),
+                reload_label: reload_label.to_string(),
+                cancel_label: cancel_label.to_string(),
             },
             BridgeCallOptions::default().with_timeout_ms(15_000),
         )

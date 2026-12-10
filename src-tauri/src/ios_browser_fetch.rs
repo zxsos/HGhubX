@@ -23,10 +23,7 @@ extern "C" {
         cb: IosBfCallback,
     ) -> c_int;
     fn hghubx_ios_bf_set_visible(
-        source_id: *const c_char,
-        visible: c_int,
-        title_utf8: *const c_char,
-        dark: c_int,
+        payload_json: *const c_char,
         ctx: *mut c_void,
         cb: IosBfCallback,
     ) -> c_int;
@@ -95,16 +92,19 @@ impl Drop for HideOnDrop {
         if !self.armed {
             return;
         }
-        let c_sid = to_cstring_lossy(&self.source_id);
-        let c_empty = CString::default();
+        let payload = serde_json::json!({
+            "sourceId": self.source_id,
+            "visible": false,
+        });
+        let Ok(payload_str) = serde_json::to_string(&payload) else {
+            return;
+        };
+        let c_payload = to_cstring_lossy(&payload_str);
         // `ctx` is null so `ios_bf_trampoline` returns immediately without reclaiming any Box;
-        // Obj-C treats `visible == 0` as a no-op when no modal is shown or pending.
+        // Obj-C treats `visible == false` as a no-op when no modal is shown or pending.
         unsafe {
             let _ = hghubx_ios_bf_set_visible(
-                c_sid.as_ptr(),
-                0,
-                c_empty.as_ptr(),
-                1,
+                c_payload.as_ptr(),
                 std::ptr::null_mut(),
                 ios_bf_trampoline,
             );
@@ -144,6 +144,7 @@ pub(crate) async fn navigate(
     allowed_origins: &[String],
     cookies: &BTreeMap<String, String>,
     title: &str,
+    allow_any_https_nav: bool,
 ) -> Result<DriverNavResult, String> {
     let payload = serde_json::json!({
         "sourceId": source_id,
@@ -151,6 +152,7 @@ pub(crate) async fn navigate(
         "allowedOrigins": allowed_origins,
         "cookies": cookies,
         "title": title,
+        "allowAnyHttpsNav": allow_any_https_nav,
     });
     let payload_str = serde_json::to_string(&payload)
         .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))?;
@@ -184,19 +186,33 @@ pub(crate) async fn eval_js(source_id: &str, script: &str) -> Result<DriverEvalR
         .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_visible(
     source_id: &str,
     visible: bool,
     title: &str,
     dark: bool,
+    manual_capture: bool,
+    save_label: &str,
+    reload_label: &str,
+    cancel_label: &str,
 ) -> Result<(), String> {
+    let payload = serde_json::json!({
+        "sourceId": source_id,
+        "visible": visible,
+        "title": title,
+        "dark": dark,
+        "manualCapture": manual_capture,
+        "saveLabel": save_label,
+        "reloadLabel": reload_label,
+        "cancelLabel": cancel_label,
+    });
+    let payload_str = serde_json::to_string(&payload)
+        .map_err(|_| crate::i18n_err::key("error.sourceBrowserFetchFailed"))?;
     let rx = {
-        let c_sid = to_cstring_lossy(source_id);
-        let c_title = to_cstring_lossy(title);
-        let vis_flag: c_int = if visible { 1 } else { 0 };
-        let dark_flag: c_int = if dark { 1 } else { 0 };
+        let c_payload = to_cstring_lossy(&payload_str);
         start_ffi_json(|ctx, cb| unsafe {
-            hghubx_ios_bf_set_visible(c_sid.as_ptr(), vis_flag, c_title.as_ptr(), dark_flag, ctx, cb)
+            hghubx_ios_bf_set_visible(c_payload.as_ptr(), ctx, cb)
         })?
     };
 

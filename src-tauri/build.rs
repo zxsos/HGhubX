@@ -4,7 +4,6 @@ fn main() {
         println!("cargo:rerun-if-changed=src/ios_duo_fold.m");
         println!("cargo:rerun-if-changed=src/ios_file_open.m");
         println!("cargo:rerun-if-changed=src/ios_media_session.m");
-        println!("cargo:rerun-if-changed=src/ios_source_browser.m");
         println!("cargo:rerun-if-changed=src/ios_browser_fetch.m");
         cc::Build::new()
             .file("src/ios_duo_fold.m")
@@ -18,10 +17,6 @@ fn main() {
             .file("src/ios_media_session.m")
             .flag("-fobjc-arc")
             .compile("hghubx_ios_media_session");
-        cc::Build::new()
-            .file("src/ios_source_browser.m")
-            .flag("-fobjc-arc")
-            .compile("hghubx_ios_source_browser");
         cc::Build::new()
             .file("src/ios_browser_fetch.m")
             .flag("-fobjc-arc")

@@ -192,660 +192,6 @@ export class ShareBridgePlugin extends AsyncPluginBase {
 }
 `;
 
-const SOURCE_BROWSER_SHEET_ETS = `import { ComponentContent, UIContext } from '@kit.ArkUI';
-import { webview } from '@kit.ArkWeb';
-import window from '@ohos.window';
-
-export interface SourceBrowserOpenPayload {
-  title: string;
-  url: string;
-  allowedOrigins: string[];
-  backLabel: string;
-  reloadLabel: string;
-  closeLabel: string;
-}
-
-class ParsedHttpsTarget {
-  readonly host: string;
-  readonly port: number;
-
-  constructor(host: string, port: number) {
-    this.host = host;
-    this.port = port;
-  }
-}
-
-function stripTrailingDots(raw: string): string {
-  let end: number = raw.length;
-  while (end > 0 && raw.charAt(end - 1) === '.') {
-    end -= 1;
-  }
-  return raw.slice(0, end);
-}
-
-function parseHttpsTarget(rawUrl: string): ParsedHttpsTarget | null {
-  const trimmed: string = rawUrl.trim();
-  if (trimmed.length < 9 || trimmed.slice(0, 8).toLowerCase() !== 'https://') {
-    return null;
-  }
-  const rest: string = trimmed.slice(8);
-  let authorityEnd: number = rest.length;
-  for (let i: number = 0; i < rest.length; i++) {
-    const ch: string = rest.charAt(i);
-    if (ch === '/' || ch === '?' || ch === '#') {
-      authorityEnd = i;
-      break;
-    }
-  }
-  const authority: string = rest.slice(0, authorityEnd);
-  if (
-    authority.length === 0 ||
-    authority.indexOf('@') >= 0 ||
-    authority.indexOf('\\\\') >= 0 ||
-    /\\s/.test(authority)
-  ) {
-    return null;
-  }
-  if (authority.indexOf('[') >= 0 || authority.indexOf(']') >= 0) {
-    return null;
-  }
-  let hostPart: string = authority;
-  let portNum: number = 443;
-  const colonIdx: number = authority.indexOf(':');
-  if (colonIdx >= 0) {
-    if (authority.indexOf(':', colonIdx + 1) >= 0) {
-      return null;
-    }
-    hostPart = authority.slice(0, colonIdx);
-    const portStr: string = authority.slice(colonIdx + 1);
-    if (portStr.length === 0 || portStr.length > 5) {
-      return null;
-    }
-    for (let i: number = 0; i < portStr.length; i++) {
-      const code: number = portStr.charCodeAt(i);
-      if (code < 48 || code > 57) {
-        return null;
-      }
-    }
-    portNum = Number(portStr);
-    if (portNum < 1 || portNum > 65535) {
-      return null;
-    }
-  }
-  const cleanHost: string = stripTrailingDots(hostPart.toLowerCase());
-  if (cleanHost.length === 0) {
-    return null;
-  }
-  return new ParsedHttpsTarget(cleanHost, portNum);
-}
-
-function isBlockedBrowserHost(host: string): boolean {
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === 'local' ||
-    host.endsWith('.local') ||
-    host === 'internal' ||
-    host.endsWith('.internal') ||
-    host === 'home.arpa' ||
-    host.endsWith('.home.arpa')
-  ) {
-    return true;
-  }
-  const parts: string[] = host.split('.');
-  if (parts.length === 4) {
-    let allDigits: boolean = true;
-    const octets: number[] = [0, 0, 0, 0];
-    for (let i: number = 0; i < 4; i++) {
-      const part: string = parts[i];
-      if (part.length === 0 || part.length > 3) {
-        allDigits = false;
-        break;
-      }
-      for (let j: number = 0; j < part.length; j++) {
-        const c: number = part.charCodeAt(j);
-        if (c < 48 || c > 57) {
-          allDigits = false;
-          break;
-        }
-      }
-      if (!allDigits) {
-        break;
-      }
-      const val: number = Number(part);
-      if (val < 0 || val > 255) {
-        return true;
-      }
-      octets[i] = val;
-    }
-    if (allDigits) {
-      if (octets[0] === 198 && (octets[1] === 18 || octets[1] === 19)) {
-        return false;
-      }
-      if (octets[0] === 0 || octets[0] === 10 || octets[0] === 127) {
-        return true;
-      }
-      if (octets[0] === 169 && octets[1] === 254) {
-        return true;
-      }
-      if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) {
-        return true;
-      }
-      if (octets[0] === 192 && octets[1] === 168) {
-        return true;
-      }
-      if (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) {
-        return true;
-      }
-      if (octets[0] >= 224) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function matchesAllowedEntry(target: ParsedHttpsTarget, rawEntry: string): boolean {
-  let trimmed: string = rawEntry.trim();
-  while (trimmed.endsWith('/')) {
-    trimmed = trimmed.slice(0, trimmed.length - 1);
-  }
-  if (trimmed.length === 0) {
-    return false;
-  }
-  const lowerEntry: string = trimmed.toLowerCase();
-  if (lowerEntry.startsWith('https://*.')) {
-    if (target.port !== 443) {
-      return false;
-    }
-    const baseDomain: string = stripTrailingDots(lowerEntry.slice(10));
-    if (baseDomain.length === 0) {
-      return false;
-    }
-    const suffix: string = '.' + baseDomain;
-    if (target.host.length <= suffix.length || !target.host.endsWith(suffix)) {
-      return false;
-    }
-    const sub: string = target.host.slice(0, target.host.length - suffix.length);
-    return sub.length > 0 && !sub.startsWith('.') && !sub.endsWith('.');
-  }
-  const parsedAllowed: ParsedHttpsTarget | null = parseHttpsTarget(trimmed);
-  if (parsedAllowed === null) {
-    return false;
-  }
-  return target.host === parsedAllowed.host && target.port === parsedAllowed.port;
-}
-
-function isAllowedBrowserAbout(trimmed: string): boolean {
-  const lower: string = trimmed.toLowerCase();
-  return lower === 'about:blank' ||
-    lower.startsWith('about:blank#') ||
-    lower.startsWith('about:blank?') ||
-    lower === 'about:srcdoc' ||
-    lower.startsWith('about:srcdoc#') ||
-    lower.startsWith('about:srcdoc?');
-}
-
-function browserUrlPath(rawUrl: string): string {
-  const schemeEnd: number = rawUrl.indexOf('://');
-  if (schemeEnd < 0) {
-    return '';
-  }
-  const rest: string = rawUrl.slice(schemeEnd + 3);
-  const slashIdx: number = rest.indexOf('/');
-  if (slashIdx < 0) {
-    return '';
-  }
-  const qIdx: number = rest.indexOf('?', slashIdx);
-  const hIdx: number = rest.indexOf('#', slashIdx);
-  let end: number = rest.length;
-  if (qIdx >= 0 && qIdx < end) end = qIdx;
-  if (hIdx >= 0 && hIdx < end) end = hIdx;
-  return rest.slice(slashIdx, end);
-}
-
-function isBrowserChallengeSubframe(parsed: ParsedHttpsTarget, rawUrl: string): boolean {
-  if (parsed.port !== 443) {
-    return false;
-  }
-  if (parsed.host === 'challenges.cloudflare.com' || parsed.host.endsWith('.challenges.cloudflare.com')) {
-    return true;
-  }
-  if (
-    parsed.host === 'newassets.hcaptcha.com' ||
-    parsed.host === 'assets.hcaptcha.com' ||
-    parsed.host === 'js.hcaptcha.com' ||
-    parsed.host === 'hcaptcha.com'
-  ) {
-    return true;
-  }
-  if (
-    parsed.host === 'www.google.com' ||
-    parsed.host === 'www.recaptcha.net' ||
-    parsed.host === 'www.gstatic.com'
-  ) {
-    const p: string = browserUrlPath(rawUrl);
-    return p === '/recaptcha' || p.startsWith('/recaptcha/');
-  }
-  return false;
-}
-
-export function isSourceBrowserUrlAllowed(
-  rawUrl: string,
-  allowedOrigins: string[],
-  isMainFrame: boolean,
-): boolean {
-  const trimmed: string = rawUrl.trim();
-  if (isAllowedBrowserAbout(trimmed)) {
-    return true;
-  }
-  if (!isMainFrame && trimmed.toLowerCase().startsWith('blob:')) {
-    const inner: string = trimmed.slice(5);
-    if (inner.startsWith('null/')) {
-      return true;
-    }
-    if (!inner.toLowerCase().startsWith('https://')) {
-      return false;
-    }
-    return isSourceBrowserUrlAllowed(inner, allowedOrigins, false);
-  }
-  const parsed: ParsedHttpsTarget | null = parseHttpsTarget(trimmed);
-  if (parsed === null || isBlockedBrowserHost(parsed.host)) {
-    return false;
-  }
-  if (!isMainFrame && isBrowserChallengeSubframe(parsed, trimmed)) {
-    return true;
-  }
-  for (let i: number = 0; i < allowedOrigins.length; i++) {
-    if (matchesAllowedEntry(parsed, allowedOrigins[i])) {
-      return true;
-    }
-  }
-  return false;
-}
-
-class SourceBrowserDialogParams {
-  readonly title: string;
-  readonly url: string;
-  readonly initialHost: string;
-  readonly allowedOrigins: string[];
-  readonly backLabel: string;
-  readonly reloadLabel: string;
-  readonly closeLabel: string;
-  readonly topInsetPx: number;
-  readonly bottomInsetPx: number;
-  readonly controller: webview.WebviewController;
-  readonly onRequestClose: () => void;
-  fsExit: FullScreenExitHandler | null = null;
-
-  constructor(
-    title: string,
-    url: string,
-    initialHost: string,
-    allowedOrigins: string[],
-    backLabel: string,
-    reloadLabel: string,
-    closeLabel: string,
-    topInsetPx: number,
-    bottomInsetPx: number,
-    controller: webview.WebviewController,
-    onRequestClose: () => void,
-  ) {
-    this.title = title;
-    this.url = url;
-    this.initialHost = initialHost;
-    this.allowedOrigins = allowedOrigins;
-    this.backLabel = backLabel;
-    this.reloadLabel = reloadLabel;
-    this.closeLabel = closeLabel;
-    this.topInsetPx = topInsetPx;
-    this.bottomInsetPx = bottomInsetPx;
-    this.controller = controller;
-    this.onRequestClose = onRequestClose;
-  }
-}
-
-@Component
-struct SourceBrowserModalView {
-  params: SourceBrowserDialogParams = new SourceBrowserDialogParams(
-    '',
-    'about:blank',
-    '',
-    [],
-    'Back',
-    'Reload',
-    'Close',
-    0,
-    0,
-    new webview.WebviewController(),
-    (): void => {},
-  );
-  @State canBack: boolean = false;
-  @State currentHost: string = '';
-  @State progressVal: number = 0;
-  @State showProgress: boolean = false;
-  @State inFullScreen: boolean = false;
-
-  aboutToAppear(): void {
-    this.currentHost = this.params.initialHost;
-  }
-
-  private refreshNavState(): void {
-    try {
-      this.canBack = this.params.controller.accessBackward();
-    } catch (_err) {
-      this.canBack = false;
-    }
-    try {
-      const activeUrl: string = this.params.controller.getUrl();
-      const parsed: ParsedHttpsTarget | null = parseHttpsTarget(activeUrl);
-      if (parsed !== null && parsed.host.length > 0) {
-        this.currentHost = parsed.host;
-      }
-    } catch (_urlErr) {
-      // Ignore transient controller state before first commit.
-    }
-  }
-
-  build(): void {
-    Column() {
-      if (!this.inFullScreen) {
-        Column() {
-          Row() {
-            Text('‹ ' + this.params.backLabel)
-              .fontSize(14)
-              .fontColor('#FFFFFFFF')
-              .opacity(this.canBack ? 1.0 : 0.38)
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .onClick((): void => {
-                try {
-                  if (this.params.controller.accessBackward()) {
-                    this.params.controller.backward();
-                    this.refreshNavState();
-                  }
-                } catch (_err) {
-                  // Safe no-op.
-                }
-              })
-
-            Text(this.params.reloadLabel)
-              .fontSize(14)
-              .fontColor('#FFEBEFF5')
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .onClick((): void => {
-                try {
-                  this.params.controller.refresh();
-                } catch (_err) {
-                  // Safe no-op.
-                }
-              })
-
-            Column({ space: 1 }) {
-              Text(this.params.title)
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFFFF')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(this.currentHost)
-                .fontSize(11)
-                .fontColor('#FFAEB6C4')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Center)
-            .padding({ left: 8, right: 8 })
-
-            Text(this.params.closeLabel)
-              .fontSize(14)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#FFFFFFFF')
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .onClick((): void => {
-                this.params.onRequestClose();
-              })
-          }
-          .width('100%')
-          .height(48)
-          .alignItems(VerticalAlign.Center)
-          .padding({ left: 6, right: 6 })
-
-          if (this.showProgress) {
-            Progress({ value: this.progressVal, total: 100, type: ProgressType.Linear })
-              .width('100%')
-              .height(2)
-              .color('#FF3D8FFA')
-              .backgroundColor('#00000000')
-          } else {
-            Row().width('100%').height(2)
-          }
-        }
-        .width('100%')
-        .backgroundColor('#FF171C24')
-        .padding({ top: px2vp(this.params.topInsetPx) })
-      }
-
-      Web({
-        src: this.params.url,
-        controller: this.params.controller,
-        incognitoMode: true,
-      })
-        .width('100%')
-        .layoutWeight(1)
-        .backgroundColor('#FF12141C')
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .fileAccess(false)
-        .geolocationAccess(false)
-        .multiWindowAccess(false)
-        .mediaPlayGestureAccess(false)
-        .darkMode(WebDarkMode.Auto)
-        .onLoadIntercept((event): boolean => {
-          if (!event || !event.data) {
-            return false;
-          }
-          const targetUrl: string = event.data.getRequestUrl();
-          const mainFrame: boolean = event.data.isMainFrame();
-          return !isSourceBrowserUrlAllowed(targetUrl, this.params.allowedOrigins, mainFrame);
-        })
-        .onPageEnd((): void => {
-          this.refreshNavState();
-        })
-        .onProgressChange((event): void => {
-          if (!event) {
-            return;
-          }
-          this.progressVal = event.newProgress;
-          this.showProgress = event.newProgress < 99;
-        })
-        .onFullScreenEnter((event): void => {
-          this.inFullScreen = true;
-          if (event && event.handler) {
-            this.params.fsExit = event.handler;
-          }
-        })
-        .onFullScreenExit((): void => {
-          this.inFullScreen = false;
-          this.params.fsExit = null;
-        })
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor('#FF12141C')
-    .padding({ bottom: this.inFullScreen ? 0 : px2vp(this.params.bottomInsetPx) })
-  }
-}
-
-@Builder
-function buildSourceBrowserDialog(params: SourceBrowserDialogParams): void {
-  SourceBrowserModalView({ params: params })
-}
-
-class ActiveSourceBrowserSession {
-  readonly uiContext: UIContext;
-  readonly content: ComponentContent<SourceBrowserDialogParams>;
-  readonly params: SourceBrowserDialogParams;
-  closed: boolean = false;
-
-  constructor(
-    uiContext: UIContext,
-    content: ComponentContent<SourceBrowserDialogParams>,
-    params: SourceBrowserDialogParams,
-  ) {
-    this.uiContext = uiContext;
-    this.content = content;
-    this.params = params;
-  }
-}
-
-let activeSession: ActiveSourceBrowserSession | null = null;
-
-export async function closeSourceBrowserModal(): Promise<void> {
-  const session: ActiveSourceBrowserSession | null = activeSession;
-  activeSession = null;
-  if (session === null || session.closed) {
-    return;
-  }
-  session.closed = true;
-  if (session.params.fsExit !== null) {
-    try {
-      session.params.fsExit.exitFullScreen();
-    } catch (_fsErr) {
-      // Ignore fullscreen exit failure during teardown.
-    }
-    session.params.fsExit = null;
-  }
-  try {
-    session.params.controller.loadUrl('about:blank');
-  } catch (_loadErr) {
-    // Ignore controller teardown errors.
-  }
-  try {
-    await session.uiContext.getPromptAction().closeCustomDialog(session.content);
-  } catch (_closeErr) {
-    // Dialog may already be dismissed.
-  }
-  try {
-    session.content.dispose();
-  } catch (_disposeErr) {
-    // Ignore dispose errors.
-  }
-}
-
-export async function openSourceBrowserModal(
-  win: window.Window,
-  payload: SourceBrowserOpenPayload,
-): Promise<boolean> {
-  const parsed: ParsedHttpsTarget | null = parseHttpsTarget(payload.url);
-  if (
-    parsed === null ||
-    payload.allowedOrigins.length === 0 ||
-    !isSourceBrowserUrlAllowed(payload.url, payload.allowedOrigins, true)
-  ) {
-    return false;
-  }
-
-  await closeSourceBrowserModal();
-
-  let topInsetPx: number = 0;
-  let bottomInsetPx: number = 0;
-  try {
-    const sysAvoid: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-    topInsetPx = sysAvoid.topRect.height;
-    bottomInsetPx = sysAvoid.bottomRect.height;
-  } catch (_avoidErr) {
-    // Best-effort system bar inset read.
-  }
-  try {
-    const navAvoid: window.AvoidArea = win.getWindowAvoidArea(
-      window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
-    );
-    if (navAvoid.bottomRect.height > bottomInsetPx) {
-      bottomInsetPx = navAvoid.bottomRect.height;
-    }
-  } catch (_navErr) {
-    // Best-effort gesture bar inset read.
-  }
-
-  try {
-    const uiContext: UIContext = win.getUIContext();
-    const controller: webview.WebviewController = new webview.WebviewController();
-    const params: SourceBrowserDialogParams = new SourceBrowserDialogParams(
-      payload.title,
-      payload.url,
-      parsed.host,
-      payload.allowedOrigins,
-      payload.backLabel.length > 0 ? payload.backLabel : 'Back',
-      payload.reloadLabel.length > 0 ? payload.reloadLabel : 'Reload',
-      payload.closeLabel.length > 0 ? payload.closeLabel : 'Close',
-      topInsetPx,
-      bottomInsetPx,
-      controller,
-      (): void => {
-        closeSourceBrowserModal();
-      },
-    );
-    const content: ComponentContent<SourceBrowserDialogParams> =
-      new ComponentContent<SourceBrowserDialogParams>(
-        uiContext,
-        wrapBuilder(buildSourceBrowserDialog),
-        params,
-      );
-    const session: ActiveSourceBrowserSession = new ActiveSourceBrowserSession(
-      uiContext,
-      content,
-      params,
-    );
-    activeSession = session;
-
-    await uiContext.getPromptAction().openCustomDialog(content, {
-      alignment: DialogAlignment.Center,
-      isModal: true,
-      autoCancel: false,
-      maskColor: '#CC000000',
-      onWillDismiss: (dismissAction: DismissDialogAction): void => {
-        if (dismissAction.reason === DismissReason.PRESS_BACK) {
-          if (params.fsExit !== null) {
-            try {
-              params.fsExit.exitFullScreen();
-              params.fsExit = null;
-              return;
-            } catch (_fsErr) {
-              params.fsExit = null;
-            }
-          }
-          try {
-            if (controller.accessBackward()) {
-              controller.backward();
-              return;
-            }
-          } catch (_backErr) {
-            // Fall through to close dialog.
-          }
-        }
-        session.closed = true;
-        if (activeSession === session) {
-          activeSession = null;
-        }
-        dismissAction.dismiss();
-        setTimeout((): void => {
-          try {
-            content.dispose();
-          } catch (_err) {
-            // Ignore dispose race.
-          }
-        }, 120);
-      },
-    });
-    return true;
-  } catch (_openErr) {
-    await closeSourceBrowserModal();
-    return false;
-  }
-}
-`;
-
 const BROWSER_FETCH_SHEET_ETS = `import {
   BuilderNode,
   ComponentContent,
@@ -867,6 +213,7 @@ export interface BfNavigatePayload {
   allowedOrigins: string[];
   cookiesJson: string;
   title: string;
+  allowAnyHttpsNav?: boolean;
 }
 
 export interface BfEvalPayload {
@@ -879,6 +226,10 @@ export interface BfSetVisiblePayload {
   visible: boolean;
   title: string;
   dark?: boolean;
+  manualCapture?: boolean;
+  saveLabel?: string;
+  reloadLabel?: string;
+  cancelLabel?: string;
 }
 
 export interface BfCookiesPayload {
@@ -928,6 +279,7 @@ export class BfEvalResult {
   readonly value: string | null;
   readonly loadSeq: number;
   readonly userCancelled: boolean;
+  readonly userConfirmed: boolean;
   readonly hiddenOnNav: boolean;
   readonly loadError: string | null;
 
@@ -939,12 +291,14 @@ export class BfEvalResult {
     userCancelled: boolean,
     loadError: string | null,
     hiddenOnNav: boolean = false,
+    userConfirmed: boolean = false,
   ) {
     this.nativeUrl = nativeUrl;
     this.status = status;
     this.value = value;
     this.loadSeq = loadSeq;
     this.userCancelled = userCancelled;
+    this.userConfirmed = userConfirmed;
     this.hiddenOnNav = hiddenOnNav;
     this.loadError = loadError;
   }
@@ -997,8 +351,17 @@ function bfParseUrl(raw: string): ParsedBfUrl | null {
   return new ParsedBfUrl(scheme, host, port);
 }
 
+function bfSafeHost(rawUrl: string): string {
+  const parsed: ParsedBfUrl | null = bfParseUrl(rawUrl);
+  if (parsed === null || (parsed.scheme !== 'https' && parsed.scheme !== 'http')) {
+    return '';
+  }
+  return parsed.host;
+}
+
 function bfIsBlockedHost(host: string): boolean {
   if (
+    !host.includes('.') ||
     host === 'localhost' || host.endsWith('.localhost') ||
     host === 'local' || host.endsWith('.local') ||
     host === 'internal' || host.endsWith('.internal') ||
@@ -1127,7 +490,12 @@ function bfIsChallengeSubframe(parsed: ParsedBfUrl, rawUrl: string): boolean {
   return false;
 }
 
-function bfUrlAllowed(rawUrl: string, allowedOrigins: string[], isMainFrame: boolean): boolean {
+function bfUrlAllowed(
+  rawUrl: string,
+  allowedOrigins: string[],
+  isMainFrame: boolean,
+  allowAnyHttpsNav: boolean = false,
+): boolean {
   const trimmed: string = rawUrl.trim();
   if (bfIsAllowedAbout(trimmed)) {
     return true;
@@ -1140,7 +508,7 @@ function bfUrlAllowed(rawUrl: string, allowedOrigins: string[], isMainFrame: boo
     if (!inner.toLowerCase().startsWith('https://')) {
       return false;
     }
-    return bfUrlAllowed(inner, allowedOrigins, false);
+    return bfUrlAllowed(inner, allowedOrigins, false, allowAnyHttpsNav);
   }
   const parsed: ParsedBfUrl | null = bfParseUrl(trimmed);
   if (parsed === null || parsed.scheme !== 'https') {
@@ -1148,6 +516,9 @@ function bfUrlAllowed(rawUrl: string, allowedOrigins: string[], isMainFrame: boo
   }
   if (bfIsBlockedHost(parsed.host)) {
     return false;
+  }
+  if (allowAnyHttpsNav) {
+    return true;
   }
   if (!isMainFrame && bfIsChallengeSubframe(parsed, trimmed)) {
     return true;
@@ -1267,12 +638,16 @@ function safeGetUrl(host: BfWebHostParams): string {
 class BfWebHostParams {
   barTitle: string;
   allowedOrigins: string[];
+  allowAnyHttpsNav: boolean = false;
+  manualCapture: boolean = false;
+  initialUrl: string = '';
   topInsetPx: number;
   bottomInsetPx: number;
   readonly controller: webview.WebviewController;
   readonly onAutoHide: () => void;
   readonly onPageStart: () => void;
   readonly onLoadSettled: () => void;
+  readonly onHostUpdate: (host: string) => void;
   visibleInteractive: boolean = false;
   darkTheme: boolean = true;
   controllerAttached: boolean = false;
@@ -1284,6 +659,7 @@ class BfWebHostParams {
   loadSeq: number = 0;
   loadError: string = '';
   userCancelled: boolean = false;
+  userConfirmed: boolean = false;
   autoHiddenOnNav: boolean = false;
 
   constructor(
@@ -1295,6 +671,7 @@ class BfWebHostParams {
     onAutoHide: () => void,
     onPageStart: () => void,
     onLoadSettled: () => void,
+    onHostUpdate: (host: string) => void,
   ) {
     this.barTitle = barTitle;
     this.allowedOrigins = allowedOrigins;
@@ -1304,6 +681,7 @@ class BfWebHostParams {
     this.onAutoHide = onAutoHide;
     this.onPageStart = onPageStart;
     this.onLoadSettled = onLoadSettled;
+    this.onHostUpdate = onHostUpdate;
   }
 }
 
@@ -1382,7 +760,7 @@ function buildOffscreenBfWeb(params: BfWebHostParams): void {
         }
         const reqUrl: string = event.data.getRequestUrl();
         const isMain: boolean = event.data.isMainFrame();
-        return !bfUrlAllowed(reqUrl, params.allowedOrigins, isMain);
+        return !bfUrlAllowed(reqUrl, params.allowedOrigins, isMain, params.allowAnyHttpsNav);
       })
       .onPageBegin((event): void => {
         const navUrl: string = event && event.url ? event.url : '';
@@ -1392,8 +770,9 @@ function buildOffscreenBfWeb(params: BfWebHostParams): void {
         params.lastStatus = 0;
         params.loadError = '';
         params.loadingMainFrame = true;
+        params.onHostUpdate(bfSafeHost(navUrl));
         params.onPageStart();
-        if (params.visibleInteractive) {
+        if (params.visibleInteractive && !params.manualCapture) {
           params.autoHiddenOnNav = true;
           params.visibleInteractive = false;
           params.onAutoHide();
@@ -1422,6 +801,8 @@ function buildOffscreenBfWeb(params: BfWebHostParams): void {
         }
         params.loadSeq += 1;
         params.loadingMainFrame = false;
+        const curUrl: string = event && event.url ? event.url : safeGetUrl(params);
+        params.onHostUpdate(bfSafeHost(curUrl));
         params.onLoadSettled();
       })
       .onAlert((event): boolean => {
@@ -1449,7 +830,12 @@ function buildOffscreenBfWeb(params: BfWebHostParams): void {
 
 type BfModalStateListener = (
   title: string,
+  hostText: string,
   dark: boolean,
+  manualCapture: boolean,
+  saveLabel: string,
+  reloadLabel: string,
+  cancelLabel: string,
   topPx: number,
   bottomPx: number,
   veiled: boolean,
@@ -1457,34 +843,66 @@ type BfModalStateListener = (
 
 class BfModalDialogParams {
   barTitle: string;
+  hostText: string;
   darkTheme: boolean;
+  manualCapture: boolean;
+  saveLabel: string;
+  reloadLabel: string;
+  cancelLabel: string;
   topInsetPx: number;
   bottomInsetPx: number;
   veiled: boolean = false;
   readonly nodeController: BfWebNodeController;
   readonly onUserClose: () => void;
+  readonly onUserConfirm: () => void;
+  readonly onUserReload: () => void;
   onStateChange: BfModalStateListener | null = null;
 
   constructor(
     barTitle: string,
+    hostText: string,
     darkTheme: boolean,
+    manualCapture: boolean,
+    saveLabel: string,
+    reloadLabel: string,
+    cancelLabel: string,
     topInsetPx: number,
     bottomInsetPx: number,
     nodeController: BfWebNodeController,
     onUserClose: () => void,
+    onUserConfirm: () => void,
+    onUserReload: () => void,
   ) {
     this.barTitle = barTitle;
+    this.hostText = hostText;
     this.darkTheme = darkTheme;
+    this.manualCapture = manualCapture;
+    this.saveLabel = saveLabel;
+    this.reloadLabel = reloadLabel;
+    this.cancelLabel = cancelLabel;
     this.topInsetPx = topInsetPx;
     this.bottomInsetPx = bottomInsetPx;
     this.nodeController = nodeController;
     this.onUserClose = onUserClose;
+    this.onUserConfirm = onUserConfirm;
+    this.onUserReload = onUserReload;
   }
 
   notifyUiState(): void {
     const cb: BfModalStateListener | null = this.onStateChange;
     if (cb !== null) {
-      cb(this.barTitle, this.darkTheme, this.topInsetPx, this.bottomInsetPx, this.veiled);
+      cb(
+        this.barTitle,
+        this.hostText,
+        this.darkTheme,
+        this.manualCapture,
+        this.saveLabel,
+        this.reloadLabel,
+        this.cancelLabel,
+        this.topInsetPx,
+        this.bottomInsetPx,
+        this.veiled,
+      );
     }
   }
 
@@ -1498,33 +916,60 @@ class BfModalDialogParams {
 struct BrowserFetchModalView {
   params: BfModalDialogParams = new BfModalDialogParams(
     '',
+    '',
     true,
+    false,
+    '',
+    '',
+    '',
     0,
     0,
     new BfWebNodeController(),
     (): void => {},
+    (): void => {},
+    (): void => {},
   );
   @State barTitle: string = '';
+  @State hostText: string = '';
   @State darkTheme: boolean = true;
+  @State manualCapture: boolean = false;
+  @State saveLabel: string = '';
+  @State reloadLabel: string = '';
+  @State cancelLabel: string = '';
   @State topInsetPx: number = 0;
   @State bottomInsetPx: number = 0;
   @State veiled: boolean = false;
 
   aboutToAppear(): void {
     this.barTitle = this.params.barTitle;
+    this.hostText = this.params.hostText;
     this.darkTheme = this.params.darkTheme;
+    this.manualCapture = this.params.manualCapture;
+    this.saveLabel = this.params.saveLabel;
+    this.reloadLabel = this.params.reloadLabel;
+    this.cancelLabel = this.params.cancelLabel;
     this.topInsetPx = this.params.topInsetPx;
     this.bottomInsetPx = this.params.bottomInsetPx;
     this.veiled = this.params.veiled;
     this.params.onStateChange = (
       title: string,
+      hostText: string,
       dark: boolean,
+      manualCapture: boolean,
+      saveLabel: string,
+      reloadLabel: string,
+      cancelLabel: string,
       topPx: number,
       bottomPx: number,
       veiled: boolean,
     ): void => {
       this.barTitle = title;
+      this.hostText = hostText;
       this.darkTheme = dark;
+      this.manualCapture = manualCapture;
+      this.saveLabel = saveLabel;
+      this.reloadLabel = reloadLabel;
+      this.cancelLabel = cancelLabel;
       this.topInsetPx = topPx;
       this.bottomInsetPx = bottomPx;
       this.veiled = veiled;
@@ -1539,29 +984,53 @@ struct BrowserFetchModalView {
   build(): void {
     Column() {
       Row() {
-        Text(this.barTitle)
-          .fontSize(16)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .padding({ left: 18, right: 8 })
+        Column({ space: 1 }) {
+          Text(this.barTitle)
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.hostText.length > 0) {
+            Text(this.hostText)
+              .fontSize(11)
+              .fontColor(this.darkTheme ? '#FF9E9990' : '#FF6E6A62')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        .padding({ left: 16, right: 8 })
+
+        Button({ type: ButtonType.Circle, stateEffect: true }) {
+          Text('↻')
+            .fontSize(17)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.darkTheme ? '#FF9E9990' : '#FF6E6A62')
+        }
+        .width(38)
+        .height(38)
+        .backgroundColor(Color.Transparent)
+        .onClick((): void => {
+          this.params.onUserReload();
+        })
+
         Button({ type: ButtonType.Circle, stateEffect: true }) {
           Text('✕')
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.darkTheme ? '#FF9E9990' : '#FF6E6A62')
         }
-        .width(40)
-        .height(40)
+        .width(38)
+        .height(38)
         .backgroundColor(Color.Transparent)
         .onClick((): void => {
           this.params.onUserClose();
         })
       }
       .width('100%')
-      .height(52)
+      .height(54)
       .alignItems(VerticalAlign.Center)
       .backgroundColor(this.darkTheme ? '#FF191919' : '#FFEEECE7')
       .border({
@@ -1591,20 +1060,64 @@ struct BrowserFetchModalView {
       .width('100%')
       .layoutWeight(1)
       .backgroundColor(this.darkTheme ? '#FF191919' : '#FFEEECE7')
+
+      if (this.manualCapture) {
+        Row({ space: 10 }) {
+          Button({ type: ButtonType.Normal, stateEffect: true }) {
+            Text(this.cancelLabel.length > 0 ? this.cancelLabel : '✕')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .height(40)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor(this.darkTheme ? '#FF2A2A2A' : '#FFE1DED7')
+          .onClick((): void => {
+            this.params.onUserClose();
+          })
+
+          Button({ type: ButtonType.Normal, stateEffect: true }) {
+            Text(this.saveLabel.length > 0 ? this.saveLabel : '✓')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.darkTheme ? '#FF191919' : '#FFF4F1EB')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .height(40)
+          .layoutWeight(1)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor(this.darkTheme ? '#FFF4F1EB' : '#FF25241F')
+          .onClick((): void => {
+            this.params.onUserConfirm();
+          })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        .backgroundColor(this.darkTheme ? '#FF191919' : '#FFEEECE7')
+        .border({
+          width: { top: 1 },
+          color: this.darkTheme ? '#1FFFFFFF' : '#1F3C3830',
+        })
+      }
     }
-    .width('92%')
-    .height('48%')
+    .width(this.manualCapture ? '94%' : '92%')
+    .height(this.manualCapture ? '80%' : '48%')
     .constraintSize({
       minWidth: 288,
-      maxWidth: 400,
-      minHeight: 280,
-      maxHeight: 340,
+      maxWidth: this.manualCapture ? 520 : 400,
+      minHeight: this.manualCapture ? 360 : 280,
+      maxHeight: this.manualCapture ? 620 : 340,
     })
     .margin({
       top: px2vp(this.topInsetPx) + 12,
       bottom: px2vp(this.bottomInsetPx) + 12,
-      left: 16,
-      right: 16,
+      left: 12,
+      right: 12,
     })
     .borderRadius(22)
     .clip(true)
@@ -1796,6 +1309,46 @@ function handleUserClose(sourceId: string): void {
   });
 }
 
+function handleUserConfirm(sourceId: string): void {
+  const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
+  if (session === undefined || session.disposed) {
+    return;
+  }
+  session.host.userConfirmed = true;
+  session.host.visibleInteractive = false;
+  void closeVerificationDialog(session, true).then((): void => {
+    scheduleIdleHibernate(session, BF_IDLE_HIBERNATE_MS, false);
+  });
+}
+
+function handleUserReload(sourceId: string): void {
+  const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
+  if (session === undefined || session.disposed || !session.host.controllerAttached) {
+    return;
+  }
+  try {
+    const cur: string = safeGetUrl(session.host);
+    if (cur.length > 0 && cur !== 'about:blank') {
+      session.host.controller.refresh();
+    } else if (session.host.initialUrl.length > 0) {
+      session.host.controller.loadUrl(session.host.initialUrl);
+    }
+  } catch (_e) {
+    // Ignore transient reload error.
+  }
+}
+
+function handleHostUpdate(sourceId: string, hostText: string): void {
+  const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
+  if (session === undefined || session.disposed || session.dialogParams === null) {
+    return;
+  }
+  if (hostText.length > 0 && session.dialogParams.hostText !== hostText) {
+    session.dialogParams.hostText = hostText;
+    session.dialogParams.notifyUiState();
+  }
+}
+
 function handleAutoHide(sourceId: string): void {
   const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
   if (session === undefined || session.disposed) {
@@ -1924,7 +1477,8 @@ export async function bfNavigate(
   payload: BfNavigatePayload,
 ): Promise<string> {
   const sourceId: string = payload.sourceId || '';
-  if (sourceId.length === 0 || !bfUrlAllowed(payload.url, payload.allowedOrigins, true)) {
+  const allowAnyHttpsNav: boolean = payload.allowAnyHttpsNav === true;
+  if (sourceId.length === 0 || !bfUrlAllowed(payload.url, payload.allowedOrigins, true, allowAnyHttpsNav)) {
     return JSON.stringify(new BfNavResult('', 0, 0, 'error.sourceBrowserFetchFailed'));
   }
 
@@ -1936,16 +1490,21 @@ export async function bfNavigate(
     const h: BfWebHostParams = existing.host;
     const beforeSeq: number = h.loadSeq;
     h.allowedOrigins = payload.allowedOrigins;
+    h.allowAnyHttpsNav = allowAnyHttpsNav;
+    h.manualCapture = false;
+    h.initialUrl = payload.url;
     h.barTitle = payload.title;
     h.topInsetPx = insets.topPx;
     h.bottomInsetPx = insets.bottomPx;
     h.userCancelled = false;
+    h.userConfirmed = false;
     h.autoHiddenOnNav = false;
     h.lastStatus = 0;
     h.loadError = '';
     h.loadingMainFrame = true;
     if (existing.dialogParams !== null) {
       existing.dialogParams.barTitle = payload.title;
+      existing.dialogParams.hostText = bfSafeHost(payload.url);
       existing.dialogParams.topInsetPx = insets.topPx;
       existing.dialogParams.bottomInsetPx = insets.bottomPx;
       existing.dialogParams.notifyUiState();
@@ -1997,7 +1556,12 @@ export async function bfNavigate(
     (): void => {
       handleLoadSettled(sourceId);
     },
+    (hostText: string): void => {
+      handleHostUpdate(sourceId, hostText);
+    },
   );
+  host.allowAnyHttpsNav = allowAnyHttpsNav;
+  host.initialUrl = payload.url;
   host.pendingUrl = payload.url;
   host.pendingCookiesJson = payload.cookiesJson || '';
   host.loadingMainFrame = true;
@@ -2039,7 +1603,7 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
   }
   touchBfSession(session);
   const host: BfWebHostParams = session.host;
-  if (host.userCancelled) {
+  if (host.userCancelled || host.userConfirmed) {
     const errStr: string | null = host.loadError.length > 0 ? host.loadError : null;
     return JSON.stringify(
       new BfEvalResult(
@@ -2047,9 +1611,10 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
         host.lastStatus,
         null,
         host.loadSeq,
-        true,
+        host.userCancelled,
         errStr,
         host.autoHiddenOnNav,
+        host.userConfirmed,
       ),
     );
   }
@@ -2064,6 +1629,7 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
         false,
         errStr,
         host.autoHiddenOnNav,
+        false,
       ),
     );
   }
@@ -2098,6 +1664,7 @@ export async function bfEval(sourceId: string, script: string): Promise<string> 
       host.userCancelled,
       errStr,
       host.autoHiddenOnNav,
+      host.userConfirmed,
     ),
   );
 }
@@ -2108,6 +1675,10 @@ export async function bfSetVisible(
   visible: boolean,
   title: string,
   dark: boolean,
+  manualCapture: boolean,
+  saveLabel: string,
+  reloadLabel: string,
+  cancelLabel: string,
 ): Promise<boolean> {
   const session: ActiveBfSession | undefined = bfSessions.get(sourceId);
   if (session === undefined || session.disposed || session.webNode === null) {
@@ -2156,17 +1727,26 @@ export async function bfSetVisible(
   session.host.topInsetPx = insets.topPx;
   session.host.bottomInsetPx = insets.bottomPx;
   session.host.userCancelled = false;
+  session.host.userConfirmed = false;
   session.host.autoHiddenOnNav = false;
   session.host.darkTheme = dark;
+  session.host.manualCapture = manualCapture;
   if (title.length > 0) {
     session.host.barTitle = title;
   }
   session.host.visibleInteractive = true;
   activateBfSession(session);
 
+  const hostText: string = bfSafeHost(safeGetUrl(session.host) || session.host.initialUrl);
+
   if (session.dialogOpen && session.dialogParams !== null) {
     session.dialogParams.barTitle = session.host.barTitle;
+    session.dialogParams.hostText = hostText;
     session.dialogParams.darkTheme = dark;
+    session.dialogParams.manualCapture = manualCapture;
+    session.dialogParams.saveLabel = saveLabel;
+    session.dialogParams.reloadLabel = reloadLabel;
+    session.dialogParams.cancelLabel = cancelLabel;
     session.dialogParams.topInsetPx = insets.topPx;
     session.dialogParams.bottomInsetPx = insets.bottomPx;
     session.dialogParams.setVeiled(false);
@@ -2183,12 +1763,23 @@ export async function bfSetVisible(
   nodeController.attach(session.webNode);
   const dialogParams: BfModalDialogParams = new BfModalDialogParams(
     session.host.barTitle,
+    hostText,
     dark,
+    manualCapture,
+    saveLabel,
+    reloadLabel,
+    cancelLabel,
     insets.topPx,
     insets.bottomPx,
     nodeController,
     (): void => {
       handleUserClose(sourceId);
+    },
+    (): void => {
+      handleUserConfirm(sourceId);
+    },
+    (): void => {
+      handleUserReload(sourceId);
     },
   );
   const content: ComponentContent<BfModalDialogParams> =
@@ -2343,11 +1934,6 @@ import window from '@ohos.window';
 import { ApplicationStateChangeCallback } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
-  closeSourceBrowserModal,
-  openSourceBrowserModal,
-  SourceBrowserOpenPayload,
-} from './SourceBrowserSheet';
-import {
   bfCookies,
   BfCookiesPayload,
   bfEval,
@@ -2365,8 +1951,6 @@ import {
 const ORIENTATION_REQUEST_TYPE = 'hghubx.window.OrientationRequest';
 const IMMERSIVE_REQUEST_TYPE = 'hghubx.window.ImmersiveRequest';
 const SYSTEM_BAR_THEME_REQUEST_TYPE = 'hghubx.window.SystemBarThemeRequest';
-const SOURCE_BROWSER_OPEN_REQUEST_TYPE = 'hghubx.window.SourceBrowserOpenRequest';
-const SOURCE_BROWSER_CLOSE_REQUEST_TYPE = 'hghubx.window.SourceBrowserCloseRequest';
 const BF_NAVIGATE_REQUEST_TYPE = 'hghubx.window.BfNavigateRequest';
 const BF_EVAL_REQUEST_TYPE = 'hghubx.window.BfEvalRequest';
 const BF_SET_VISIBLE_REQUEST_TYPE = 'hghubx.window.BfSetVisibleRequest';
@@ -2387,10 +1971,6 @@ interface ImmersiveRequest {
 
 interface SystemBarThemeRequest {
   dark: boolean;
-}
-
-interface SourceBrowserCloseRequest {
-  close: boolean;
 }
 
 class WindowAckResponse {
@@ -2715,41 +2295,6 @@ export class WindowBridgePlugin extends AsyncPluginBase {
       }
     }
 
-    if (action === 'open-source-browser') {
-      if (
-        payload.typeName !== SOURCE_BROWSER_OPEN_REQUEST_TYPE ||
-        payload.value === null ||
-        typeof payload.value !== 'object'
-      ) {
-        throw new Error(\`hghubx.window.open-source-browser requires bridge type \${SOURCE_BROWSER_OPEN_REQUEST_TYPE}\`);
-      }
-      const req = payload.value as SourceBrowserOpenPayload;
-      try {
-        const win = await window.getLastWindow(context.abilityContext);
-        const opened: boolean = await openSourceBrowserModal(win, req);
-        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(opened) };
-      } catch (_err) {
-        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
-      }
-    }
-
-    if (action === 'close-source-browser') {
-      if (
-        payload.typeName !== SOURCE_BROWSER_CLOSE_REQUEST_TYPE ||
-        payload.value === null ||
-        typeof payload.value !== 'object'
-      ) {
-        throw new Error(\`hghubx.window.close-source-browser requires bridge type \${SOURCE_BROWSER_CLOSE_REQUEST_TYPE}\`);
-      }
-      const _req = payload.value as SourceBrowserCloseRequest;
-      try {
-        await closeSourceBrowserModal();
-        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
-      } catch (_err) {
-        return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(false) };
-      }
-    }
-
     if (action === 'bf-navigate') {
       if (
         payload.typeName !== BF_NAVIGATE_REQUEST_TYPE ||
@@ -2809,6 +2354,10 @@ export class WindowBridgePlugin extends AsyncPluginBase {
           req.visible === true,
           req.title || '',
           req.dark !== false,
+          req.manualCapture === true,
+          req.saveLabel || '',
+          req.reloadLabel || '',
+          req.cancelLabel || '',
         );
         return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(ok) };
       } catch (_err) {
@@ -2876,11 +2425,6 @@ export class WindowBridgePlugin extends AsyncPluginBase {
       activeDeepLinkContext = null;
     }
     this.boundDeepLinkContext = null;
-    try {
-      await closeSourceBrowserModal();
-    } catch (_err) {
-      // Ignore modal teardown errors during plugin disposal.
-    }
     try {
       await clearOhosBrowserFetch('');
     } catch (_err) {
@@ -4518,7 +4062,10 @@ for (const entryDir of ["entry_mobile", "entry_desktop"]) {
     fs.writeFileSync(path.join(abilityDir, plugin.fileName), plugin.source);
     registerPluginInEntryAbility(entryAbilityPath, plugin.className, plugin.fileStem);
   }
-  fs.writeFileSync(path.join(abilityDir, "SourceBrowserSheet.ets"), SOURCE_BROWSER_SHEET_ETS);
+  const legacySourceBrowserSheet = path.join(abilityDir, "SourceBrowserSheet.ets");
+  if (fs.existsSync(legacySourceBrowserSheet)) {
+    fs.unlinkSync(legacySourceBrowserSheet);
+  }
   fs.writeFileSync(path.join(abilityDir, "BrowserFetchSheet.ets"), BROWSER_FETCH_SHEET_ETS);
   if (patchEntryAbilityTheme(entryAbilityPath)) {
     themePatchCount += 1;

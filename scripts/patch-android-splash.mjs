@@ -16,7 +16,7 @@
  *   （tauri.conf.json 的 beforeBuildCommand 已自动调用，一般不用手动跑）
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -303,28 +303,11 @@ if (existsSync(manifestPath)) {
       fail(manifestPath, "Android 媒体播放服务声明与预期范围不一致");
     }
 
-    const sourceBrowserActivity = [
-      '<activity',
-      '    android:name=".SourceBrowserActivity"',
-      '    android:exported="false"',
-      '    android:process=":source_browser"',
-      '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-      '    android:theme="@style/Theme.hghubx" />',
-    ];
-    const existingBrowserActivity = matches(
-      updatedManifest,
-      /<activity\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.hghubx\.app\.)SourceBrowserActivity["'][^>]*\/?>/g,
+    // Remove legacy standalone SourceBrowserActivity declaration if present from an older build.
+    updatedManifest = updatedManifest.replace(
+      /\s*<activity\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.hghubx\.app\.)SourceBrowserActivity["'][^>]*\/?>/g,
+      "",
     );
-    if (existingBrowserActivity.length === 0) {
-      const closing = matches(updatedManifest, /<\/application\s*>/g);
-      if (closing.length !== 1) fail(manifestPath, "无法定位 Android 应用结束标签");
-      const at = closing[0].index;
-      updatedManifest = updatedManifest.slice(0, at) + "    " +
-        sourceBrowserActivity.join("\n        ") + "\n    " + updatedManifest.slice(at);
-    } else if (existingBrowserActivity.length !== 1 ||
-        existingBrowserActivity[0][0].replace(/\s+/g, " ") !== sourceBrowserActivity.join(" ").replace(/\s+/g, " ")) {
-      fail(manifestPath, "Android 独立源站浏览 Activity 声明与预期范围不一致");
-    }
 
     const sourceBrowserFetchService = [
       '<service',
@@ -1335,22 +1318,6 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
-    fun openSourceBrowser(payloadJson: String): Boolean {
-      if (isFinishing || isDestroyed) return false
-      val task = FutureTask<Boolean> {
-        if (isFinishing || isDestroyed) false
-        else SourceBrowserActivity.launch(this@MainActivity, payloadJson)
-      }
-      return try {
-        runOnUiThread(task)
-        task.get(2000L, TimeUnit.MILLISECONDS)
-      } catch (_: Throwable) {
-        task.cancel(false)
-        false
-      }
-    }
-
-    @JavascriptInterface
     fun browserFetch(payloadJson: String): Boolean {
       if (isFinishing || isDestroyed || !::browserFetchClient.isInitialized) return false
       return browserFetchClient.browserFetch(payloadJson)
@@ -1965,12 +1932,9 @@ class MainActivity : TauriActivity() {
       readFileSync(generatedPipHelper, "utf8") !== readFileSync(pipHelperSource, "utf8")) {
     copyFileSync(pipHelperSource, generatedPipHelper);
   }
-  const sourceBrowserHelper = join(root, "src-tauri", "android", "SourceBrowserActivity.kt");
   const generatedSourceBrowser = join(dirname(appActivityPath), "SourceBrowserActivity.kt");
-  if (!existsSync(sourceBrowserHelper)) fail(sourceBrowserHelper, "缺少 Android 独立源站浏览 Activity");
-  if (!existsSync(generatedSourceBrowser) ||
-      readFileSync(generatedSourceBrowser, "utf8") !== readFileSync(sourceBrowserHelper, "utf8")) {
-    copyFileSync(sourceBrowserHelper, generatedSourceBrowser);
+  if (existsSync(generatedSourceBrowser)) {
+    unlinkSync(generatedSourceBrowser);
   }
   const sourceBrowserFetchHelper = join(root, "src-tauri", "android", "SourceBrowserFetchBridge.kt");
   const generatedSourceBrowserFetch = join(dirname(appActivityPath), "SourceBrowserFetchBridge.kt");
@@ -2023,6 +1987,7 @@ class MainActivity : TauriActivity() {
     "7df5c0f008a4302b89251a3f07e15f538a57510cf8f591dea782a0520f697e79",
     "11f920df3c0474e9bd18be82512638d99979064d632524988850d600e46f11fb",
     "bf1efa1bb08c4b8496e364b781140cb921facb43f055ea49535e22732395f5cc",
+    "b0862fc2b4d07302df59f560c7b56d725b91bb2bc02446b07074b923e9cf9c04",
   ]);
   if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {

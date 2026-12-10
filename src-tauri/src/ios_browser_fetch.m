@@ -29,6 +29,7 @@ static BOOL hg_bf_is_blocked_host(NSString *rawHost) {
     NSString *host = [[rawHost lowercaseString]
         stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
     if (host.length == 0) return YES;
+    if (![host containsString:@"."]) return YES;
     if ([host isEqualToString:@"localhost"] ||
         [host hasSuffix:@".localhost"] ||
         [host isEqualToString:@"local"] ||
@@ -52,6 +53,9 @@ static BOOL hg_bf_is_blocked_host(NSString *rawHost) {
             if (p.length == 0 || p.length > 3) {
                 allDigits = NO;
                 break;
+            }
+            if (p.length > 1 && [p hasPrefix:@"0"]) {
+                return YES;
             }
             for (NSUInteger j = 0; j < p.length; j++) {
                 unichar ch = [p characterAtIndex:j];
@@ -144,7 +148,12 @@ static BOOL hg_bf_is_challenge_subframe_url(NSURL *url) {
     return NO;
 }
 
-static BOOL hg_bf_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, BOOL isMainFrame) {
+static BOOL hg_bf_url_allowed(
+    NSURL *url,
+    NSArray<NSString *> *allowedOrigins,
+    BOOL isMainFrame,
+    BOOL allowAnyHttpsNav
+) {
     if (url == nil) return NO;
     NSString *abs = url.absoluteString ?: @"";
     if (hg_bf_is_allowed_about(abs)) return YES;
@@ -156,11 +165,14 @@ static BOOL hg_bf_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, B
         if (innerUrl == nil || ![[innerUrl.scheme ?: @"" lowercaseString] isEqualToString:@"https"]) {
             return NO;
         }
-        return hg_bf_url_allowed(innerUrl, allowedOrigins, NO);
+        return hg_bf_url_allowed(innerUrl, allowedOrigins, NO, allowAnyHttpsNav);
     }
     if (![scheme isEqualToString:@"https"]) return NO;
     if (url.user != nil || url.password != nil) return NO;
     if (hg_bf_is_blocked_host(url.host)) return NO;
+    if (allowAnyHttpsNav) {
+        return YES;
+    }
     if (!isMainFrame && hg_bf_is_challenge_subframe_url(url)) {
         return YES;
     }
@@ -168,6 +180,13 @@ static BOOL hg_bf_url_allowed(NSURL *url, NSArray<NSString *> *allowedOrigins, B
         if (hg_bf_origin_matches(url, entry)) return YES;
     }
     return NO;
+}
+
+static NSString *hg_bf_safe_host(NSURL *url) {
+    if (url == nil) return @"";
+    NSString *scheme = [url.scheme ?: @"" lowercaseString];
+    if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) return @"";
+    return url.host ?: @"";
 }
 
 static BOOL hg_bf_cookie_path_matches(NSString *reqPath, NSString *cookiePath) {
@@ -208,17 +227,38 @@ static UIViewController *hg_bf_top_presenter(void) {
 
 @interface HGBrowserFetchModalController : UIViewController
 @property (nonatomic, copy) NSString *barTitle;
+@property (nonatomic, copy) NSString *hostText;
 @property (nonatomic, assign) BOOL darkTheme;
+@property (nonatomic, assign) BOOL manualCapture;
+@property (nonatomic, copy) NSString *saveLabel;
+@property (nonatomic, copy) NSString *reloadLabel;
+@property (nonatomic, copy) NSString *cancelLabel;
 @property (nonatomic, strong) WKWebView *hostedWebView;
 @property (nonatomic, copy) void (^onUserClose)(void);
+@property (nonatomic, copy) void (^onUserConfirm)(void);
+@property (nonatomic, copy) void (^onUserReload)(void);
+@property (nonatomic, strong) UIView *cardView;
 @property (nonatomic, strong) UIView *topBarView;
 @property (nonatomic, strong) UIView *headerDivider;
 @property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *hostLabel;
+@property (nonatomic, strong) UIButton *reloadButton;
 @property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIView *contentSlot;
 @property (nonatomic, strong) UIView *webVeilView;
 @property (nonatomic, strong) UIActivityIndicatorView *veilSpinner;
+@property (nonatomic, strong) UIView *footerView;
+@property (nonatomic, strong) UIView *footerDivider;
+@property (nonatomic, strong) UIButton *footerCancelButton;
+@property (nonatomic, strong) UIButton *footerSaveButton;
+@property (nonatomic, strong) NSLayoutConstraint *cardHeightConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *cardMaxWidthConstraint;
 - (void)updateBarTitle:(NSString *)title;
+- (void)updateHostText:(NSString *)host;
+- (void)configureManualCapture:(BOOL)manual
+                     saveLabel:(NSString *)saveLabel
+                   reloadLabel:(NSString *)reloadLabel
+                   cancelLabel:(NSString *)cancelLabel;
 - (void)applyThemeDark:(BOOL)dark;
 - (void)showTransitionVeil;
 @end
@@ -242,11 +282,68 @@ static UIViewController *hg_bf_top_presenter(void) {
     }
 }
 
+- (void)updateHostText:(NSString *)host {
+    self.hostText = host ?: @"";
+    if (self.hostLabel != nil) {
+        self.hostLabel.text = self.hostText;
+        self.hostLabel.hidden = (self.hostText.length == 0);
+    }
+}
+
+- (void)configureManualCapture:(BOOL)manual
+                     saveLabel:(NSString *)saveLabel
+                   reloadLabel:(NSString *)reloadLabel
+                   cancelLabel:(NSString *)cancelLabel {
+    self.manualCapture = manual;
+    self.saveLabel = saveLabel ?: @"";
+    self.reloadLabel = reloadLabel ?: @"";
+    self.cancelLabel = cancelLabel ?: @"";
+    if (self.isViewLoaded) {
+        self.footerView.hidden = !manual;
+        NSString *saveText = self.saveLabel.length > 0 ? self.saveLabel : @"✓";
+        NSString *cancelText = self.cancelLabel.length > 0 ? self.cancelLabel : @"✕";
+        [self.footerSaveButton setTitle:saveText forState:UIControlStateNormal];
+        [self.footerCancelButton setTitle:cancelText forState:UIControlStateNormal];
+        if (self.reloadLabel.length > 0) {
+            self.reloadButton.accessibilityLabel = self.reloadLabel;
+        }
+        if (self.cancelLabel.length > 0) {
+            self.closeButton.accessibilityLabel = self.cancelLabel;
+        }
+        [self updateCardSizing];
+    }
+}
+
+- (void)updateCardSizing {
+    if (self.cardHeightConstraint == nil || self.cardMaxWidthConstraint == nil) return;
+    CGSize bounds = self.view.bounds.size;
+    CGFloat maxH = MAX(bounds.height - 80.0, 320.0);
+    if (self.manualCapture) {
+        self.cardMaxWidthConstraint.constant = 520.0;
+        self.cardHeightConstraint.constant = MIN(maxH * 0.84, 620.0);
+    } else {
+        self.cardMaxWidthConstraint.constant = 400.0;
+        self.cardHeightConstraint.constant = MIN(maxH * 0.56, 360.0);
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self updateCardSizing];
+}
+
 - (void)applyThemeDark:(BOOL)dark {
     self.darkTheme = dark;
+    // Match HGhubX `--ios-scrim`, `--p-bg`, `--p-s2`, `--p-on`, `--p-mut`, `--ios-edge`.
+    UIColor *scrim = dark
+        ? [UIColor colorWithWhite:0.0 alpha:0.55]
+        : [UIColor colorWithRed:(28.0 / 255.0) green:(27.0 / 255.0) blue:(24.0 / 255.0) alpha:0.32];
     UIColor *bg = dark
         ? [UIColor colorWithRed:(25.0 / 255.0) green:(25.0 / 255.0) blue:(25.0 / 255.0) alpha:1.0]
         : [UIColor colorWithRed:(238.0 / 255.0) green:(236.0 / 255.0) blue:(231.0 / 255.0) alpha:1.0];
+    UIColor *surface2 = dark
+        ? [UIColor colorWithRed:(42.0 / 255.0) green:(42.0 / 255.0) blue:(42.0 / 255.0) alpha:1.0]
+        : [UIColor colorWithRed:(225.0 / 255.0) green:(222.0 / 255.0) blue:(215.0 / 255.0) alpha:1.0];
     UIColor *fg = dark
         ? [UIColor colorWithRed:(244.0 / 255.0) green:(241.0 / 255.0) blue:(235.0 / 255.0) alpha:1.0]
         : [UIColor colorWithRed:(37.0 / 255.0) green:(36.0 / 255.0) blue:(31.0 / 255.0) alpha:1.0];
@@ -260,14 +357,24 @@ static UIViewController *hg_bf_top_presenter(void) {
         self.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
     }
     if (self.isViewLoaded) {
-        self.view.backgroundColor = bg;
+        self.view.backgroundColor = scrim;
+        self.cardView.backgroundColor = bg;
+        self.cardView.layer.borderColor = edge.CGColor;
         self.topBarView.backgroundColor = bg;
         self.headerDivider.backgroundColor = edge;
         self.titleLabel.textColor = fg;
+        self.hostLabel.textColor = mut;
+        [self.reloadButton setTitleColor:mut forState:UIControlStateNormal];
         [self.closeButton setTitleColor:mut forState:UIControlStateNormal];
         self.contentSlot.backgroundColor = bg;
         self.webVeilView.backgroundColor = bg;
         self.veilSpinner.color = mut;
+        self.footerView.backgroundColor = bg;
+        self.footerDivider.backgroundColor = edge;
+        self.footerCancelButton.backgroundColor = surface2;
+        [self.footerCancelButton setTitleColor:fg forState:UIControlStateNormal];
+        self.footerSaveButton.backgroundColor = fg;
+        [self.footerSaveButton setTitleColor:bg forState:UIControlStateNormal];
         if (self.hostedWebView != nil) {
             self.hostedWebView.backgroundColor = bg;
             self.hostedWebView.scrollView.backgroundColor = bg;
@@ -287,9 +394,17 @@ static UIViewController *hg_bf_top_presenter(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
 
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.layer.cornerRadius = 22.0;
+    card.layer.borderWidth = 1.0;
+    card.clipsToBounds = YES;
+    [self.view addSubview:card];
+    self.cardView = card;
+
     UIView *topBar = [[UIView alloc] init];
     topBar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:topBar];
+    [card addSubview:topBar];
     self.topBarView = topBar;
 
     UIView *divider = [[UIView alloc] init];
@@ -297,26 +412,59 @@ static UIViewController *hg_bf_top_presenter(void) {
     [topBar addSubview:divider];
     self.headerDivider = divider;
 
+    UIStackView *titleStack = [[UIStackView alloc] init];
+    titleStack.translatesAutoresizingMaskIntoConstraints = NO;
+    titleStack.axis = UILayoutConstraintAxisVertical;
+    titleStack.spacing = 1.0;
+    titleStack.alignment = UIStackViewAlignmentLeading;
+    [topBar addSubview:titleStack];
+
     UILabel *titleLabel = [[UILabel alloc] init];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     titleLabel.text = self.barTitle ?: @"";
-    titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
-    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.font = [UIFont boldSystemFontOfSize:15.0];
     titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    [topBar addSubview:titleLabel];
+    [titleStack addArrangedSubview:titleLabel];
     self.titleLabel = titleLabel;
+
+    UILabel *hostLabel = [[UILabel alloc] init];
+    hostLabel.text = self.hostText ?: @"";
+    hostLabel.font = [UIFont systemFontOfSize:11.0];
+    hostLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    hostLabel.hidden = (self.hostText.length == 0);
+    [titleStack addArrangedSubview:hostLabel];
+    self.hostLabel = hostLabel;
+
+    UIButton *reloadBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    reloadBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [reloadBtn setTitle:@"↻" forState:UIControlStateNormal];
+    reloadBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0];
+    if (self.reloadLabel.length > 0) {
+        reloadBtn.accessibilityLabel = self.reloadLabel;
+    }
+    [reloadBtn addTarget:self action:@selector(onTapReload) forControlEvents:UIControlEventTouchUpInside];
+    [topBar addSubview:reloadBtn];
+    self.reloadButton = reloadBtn;
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0];
+    if (self.cancelLabel.length > 0) {
+        closeBtn.accessibilityLabel = self.cancelLabel;
+    }
     [closeBtn addTarget:self action:@selector(onTapClose) forControlEvents:UIControlEventTouchUpInside];
     [topBar addSubview:closeBtn];
     self.closeButton = closeBtn;
 
+    UIStackView *bodyStack = [[UIStackView alloc] init];
+    bodyStack.translatesAutoresizingMaskIntoConstraints = NO;
+    bodyStack.axis = UILayoutConstraintAxisVertical;
+    bodyStack.spacing = 0.0;
+    [card addSubview:bodyStack];
+
     self.contentSlot = [[UIView alloc] init];
     self.contentSlot.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.contentSlot];
+    [bodyStack addArrangedSubview:self.contentSlot];
 
     UIView *veil = [[UIView alloc] init];
     veil.translatesAutoresizingMaskIntoConstraints = NO;
@@ -331,33 +479,101 @@ static UIViewController *hg_bf_top_presenter(void) {
     self.webVeilView = veil;
     self.veilSpinner = spinner;
 
+    UIView *footer = [[UIView alloc] init];
+    footer.translatesAutoresizingMaskIntoConstraints = NO;
+    footer.hidden = !self.manualCapture;
+    [bodyStack addArrangedSubview:footer];
+    self.footerView = footer;
+
+    UIView *footerDiv = [[UIView alloc] init];
+    footerDiv.translatesAutoresizingMaskIntoConstraints = NO;
+    [footer addSubview:footerDiv];
+    self.footerDivider = footerDiv;
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [cancelBtn setTitle:(self.cancelLabel.length > 0 ? self.cancelLabel : @"✕") forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+    cancelBtn.layer.cornerRadius = 12.0;
+    cancelBtn.clipsToBounds = YES;
+    cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
+    [cancelBtn addTarget:self action:@selector(onTapClose) forControlEvents:UIControlEventTouchUpInside];
+    [footer addSubview:cancelBtn];
+    self.footerCancelButton = cancelBtn;
+
+    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    saveBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [saveBtn setTitle:(self.saveLabel.length > 0 ? self.saveLabel : @"✓") forState:UIControlStateNormal];
+    saveBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    saveBtn.layer.cornerRadius = 12.0;
+    saveBtn.clipsToBounds = YES;
+    saveBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
+    [saveBtn addTarget:self action:@selector(onTapConfirm) forControlEvents:UIControlEventTouchUpInside];
+    [footer addSubview:saveBtn];
+    self.footerSaveButton = saveBtn;
+
     [self applyThemeDark:self.darkTheme];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint *cardWidthFill = [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-24.0];
+    cardWidthFill.priority = UILayoutPriorityDefaultHigh;
+    self.cardMaxWidthConstraint = [card.widthAnchor constraintLessThanOrEqualToConstant:self.manualCapture ? 520.0 : 400.0];
+    self.cardHeightConstraint = [card.heightAnchor constraintEqualToConstant:self.manualCapture ? 520.0 : 340.0];
+    self.cardHeightConstraint.priority = UILayoutPriorityDefaultHigh;
+
     [NSLayoutConstraint activateConstraints:@[
-        [topBar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [topBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [topBar.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:52.0],
+        [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        cardWidthFill,
+        self.cardMaxWidthConstraint,
+        self.cardHeightConstraint,
+        [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12.0],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-12.0],
+
+        [topBar.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [topBar.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [topBar.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [topBar.heightAnchor constraintEqualToConstant:52.0],
 
         [divider.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor],
         [divider.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor],
         [divider.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor],
         [divider.heightAnchor constraintEqualToConstant:0.5],
 
-        [closeBtn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12.0],
-        [closeBtn.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor constant:-8.0],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-8.0],
+        [closeBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
         [closeBtn.widthAnchor constraintEqualToConstant:36.0],
         [closeBtn.heightAnchor constraintEqualToConstant:36.0],
 
-        [titleLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:48.0],
-        [titleLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-48.0],
-        [titleLabel.centerYAnchor constraintEqualToAnchor:closeBtn.centerYAnchor],
+        [reloadBtn.trailingAnchor constraintEqualToAnchor:closeBtn.leadingAnchor constant:-2.0],
+        [reloadBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+        [reloadBtn.widthAnchor constraintEqualToConstant:36.0],
+        [reloadBtn.heightAnchor constraintEqualToConstant:36.0],
 
-        [self.contentSlot.topAnchor constraintEqualToAnchor:topBar.bottomAnchor],
-        [self.contentSlot.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.contentSlot.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.contentSlot.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [titleStack.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor constant:16.0],
+        [titleStack.trailingAnchor constraintLessThanOrEqualToAnchor:reloadBtn.leadingAnchor constant:-8.0],
+        [titleStack.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+
+        [bodyStack.topAnchor constraintEqualToAnchor:topBar.bottomAnchor],
+        [bodyStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [bodyStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [bodyStack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+
+        [footer.heightAnchor constraintEqualToConstant:62.0],
+        [footerDiv.topAnchor constraintEqualToAnchor:footer.topAnchor],
+        [footerDiv.leadingAnchor constraintEqualToAnchor:footer.leadingAnchor],
+        [footerDiv.trailingAnchor constraintEqualToAnchor:footer.trailingAnchor],
+        [footerDiv.heightAnchor constraintEqualToConstant:0.5],
+
+        [cancelBtn.leadingAnchor constraintEqualToAnchor:footer.leadingAnchor constant:14.0],
+        [cancelBtn.centerYAnchor constraintEqualToAnchor:footer.centerYAnchor],
+        [cancelBtn.heightAnchor constraintEqualToConstant:40.0],
+
+        [saveBtn.leadingAnchor constraintEqualToAnchor:cancelBtn.trailingAnchor constant:10.0],
+        [saveBtn.trailingAnchor constraintEqualToAnchor:footer.trailingAnchor constant:-14.0],
+        [saveBtn.centerYAnchor constraintEqualToAnchor:footer.centerYAnchor],
+        [saveBtn.heightAnchor constraintEqualToConstant:40.0],
+        [saveBtn.widthAnchor constraintGreaterThanOrEqualToAnchor:cancelBtn.widthAnchor multiplier:1.4],
 
         [veil.topAnchor constraintEqualToAnchor:self.contentSlot.topAnchor],
         [veil.leadingAnchor constraintEqualToAnchor:self.contentSlot.leadingAnchor],
@@ -383,10 +599,26 @@ static UIViewController *hg_bf_top_presenter(void) {
     }
 }
 
+- (void)onTapReload {
+    if (self.onUserReload != nil) {
+        self.onUserReload();
+    }
+}
+
+- (void)onTapConfirm {
+    void (^cb)(void) = self.onUserConfirm;
+    self.onUserConfirm = nil;
+    self.onUserClose = nil;
+    if (cb != nil) {
+        cb();
+    }
+}
+
 - (void)onTapClose {
     void (^cb)(void) = self.onUserClose;
     self.onUserClose = nil;
-    if (cb) {
+    self.onUserConfirm = nil;
+    if (cb != nil) {
         cb();
     }
 }
@@ -396,7 +628,8 @@ static UIViewController *hg_bf_top_presenter(void) {
     if (self.isBeingDismissed || self.presentingViewController == nil) {
         void (^cb)(void) = self.onUserClose;
         self.onUserClose = nil;
-        if (cb) {
+        self.onUserConfirm = nil;
+        if (cb != nil) {
             cb();
         }
     }
@@ -436,13 +669,20 @@ static void hg_bf_dismiss_modal_vc(
 @property (nonatomic, copy) NSString *sourceId;
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, copy) NSArray<NSString *> *allowedOrigins;
+@property (nonatomic, assign) BOOL allowAnyHttpsNav;
+@property (nonatomic, assign) BOOL manualCapture;
+@property (nonatomic, strong) NSURL *initialURL;
 @property (nonatomic, copy) NSString *barTitle;
+@property (nonatomic, copy) NSString *saveLabel;
+@property (nonatomic, copy) NSString *reloadLabel;
+@property (nonatomic, copy) NSString *cancelLabel;
 @property (nonatomic, assign) BOOL darkTheme;
 @property (nonatomic, assign) NSInteger lastStatus;
 @property (nonatomic, assign) uint64_t loadSeq;
 @property (nonatomic, assign) uint64_t generation;
 @property (nonatomic, assign) uint64_t presentGen;
 @property (nonatomic, assign) BOOL userCancelled;
+@property (nonatomic, assign) BOOL userConfirmed;
 @property (nonatomic, assign) BOOL autoHiddenOnNav;
 @property (nonatomic, copy) NSString *loadError;
 @property (nonatomic, assign) BOOL modalShown;
@@ -456,12 +696,20 @@ static void hg_bf_dismiss_modal_vc(
 - (instancetype)initWithSourceId:(NSString *)sourceId;
 - (void)navigateToURL:(NSURL *)url
        allowedOrigins:(NSArray<NSString *> *)origins
+     allowAnyHttpsNav:(BOOL)allowAnyHttpsNav
               cookies:(NSDictionary *)cookies
                 title:(NSString *)title
                   ctx:(void *)ctx
                    cb:(hghubx_ios_bf_cb)cb;
 - (void)evalScript:(NSString *)script ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
-- (void)showModalWithTitle:(NSString *)title dark:(BOOL)dark ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb;
+- (void)showModalWithTitle:(NSString *)title
+                      dark:(BOOL)dark
+             manualCapture:(BOOL)manualCapture
+                 saveLabel:(NSString *)saveLabel
+               reloadLabel:(NSString *)reloadLabel
+               cancelLabel:(NSString *)cancelLabel
+                       ctx:(void *)ctx
+                        cb:(hghubx_ios_bf_cb)cb;
 - (void)dismissModalReattach:(BOOL)reattach
                     animated:(BOOL)animated
                   completion:(void (^)(void))completion;
@@ -546,7 +794,10 @@ static void hg_bf_evict_overflow_if_needed(void) {
         _webView.navigationDelegate = self;
         _webView.UIDelegate = self;
         _webView.opaque = YES;
-        _webView.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:1.0];
+        _webView.backgroundColor = [UIColor colorWithRed:(25.0 / 255.0)
+                                                   green:(25.0 / 255.0)
+                                                    blue:(25.0 / 255.0)
+                                                   alpha:1.0];
         [self attachHiddenWithFrame:CGRectZero hidden:YES];
     }
     return self;
@@ -641,6 +892,8 @@ static void hg_bf_evict_overflow_if_needed(void) {
 
     if (modal != nil) {
         modal.onUserClose = nil;
+        modal.onUserConfirm = nil;
+        modal.onUserReload = nil;
         modal.hostedWebView = nil;
     }
     if (reattach) {
@@ -669,10 +922,50 @@ static void hg_bf_evict_overflow_if_needed(void) {
     }
     if (modal != nil) {
         modal.onUserClose = nil;
+        modal.onUserConfirm = nil;
+        modal.onUserReload = nil;
         modal.hostedWebView = nil;
     }
     [self attachHiddenWithFrame:CGRectZero hidden:YES];
     hg_bf_dismiss_modal_vc(modal, YES, nil);
+}
+
+- (void)handleUserConfirmForModal:(HGBrowserFetchModalController *)modal {
+    self.userConfirmed = YES;
+    self.presentGen += 1;
+    self.pendingPresent = NO;
+    void (^cancelPending)(void) = self.pendingPresentCancel;
+    self.pendingPresentCancel = nil;
+    if (cancelPending) {
+        cancelPending();
+    }
+
+    if (modal == nil || self.modalVC == modal) {
+        self.modalShown = NO;
+        self.modalVC = nil;
+    }
+    if (gActiveModalSession == self) {
+        gActiveModalSession = nil;
+    }
+    if (modal != nil) {
+        modal.onUserClose = nil;
+        modal.onUserConfirm = nil;
+        modal.onUserReload = nil;
+        modal.hostedWebView = nil;
+    }
+    // Keep WebView alive (hidden) so Rust's immediate multi-origin get_cookies succeeds cleanly.
+    [self attachHiddenWithFrame:CGRectMake(0, 0, 1, 1) hidden:NO];
+    [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
+    hg_bf_dismiss_modal_vc(modal, YES, nil);
+}
+
+- (void)handleUserReload {
+    if (self.webView == nil) return;
+    if (self.webView.URL != nil && ![self.webView.URL.absoluteString isEqualToString:@"about:blank"]) {
+        [self.webView reload];
+    } else if (self.initialURL != nil) {
+        [self.webView loadRequest:[NSURLRequest requestWithURL:self.initialURL]];
+    }
 }
 
 - (void)attemptPresentWithGeneration:(uint64_t)gen
@@ -746,38 +1039,16 @@ static void hg_bf_evict_overflow_if_needed(void) {
 
     HGBrowserFetchModalController *modal = [[HGBrowserFetchModalController alloc] init];
     modal.barTitle = self.barTitle;
+    modal.hostText = hg_bf_safe_host(self.webView.URL ?: self.initialURL);
     modal.darkTheme = self.darkTheme;
+    modal.manualCapture = self.manualCapture;
+    modal.saveLabel = self.saveLabel;
+    modal.reloadLabel = self.reloadLabel;
+    modal.cancelLabel = self.cancelLabel;
     modal.hostedWebView = self.webView;
-    modal.modalPresentationStyle = UIModalPresentationPageSheet;
-    if (@available(iOS 16.0, *)) {
-        UISheetPresentationController *sheet = modal.sheetPresentationController;
-        if (sheet != nil) {
-            UISheetPresentationControllerDetent *compact =
-                [UISheetPresentationControllerDetent
-                    customDetentWithIdentifier:@"hgVerifyCompact"
-                                      resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> ctx) {
-                return MIN(340.0, ctx.maximumDetentValue * 0.56);
-            }];
-            sheet.detents = @[
-                compact,
-                [UISheetPresentationControllerDetent largeDetent],
-            ];
-            sheet.prefersGrabberVisible = YES;
-            sheet.preferredCornerRadius = 24.0;
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = NO;
-        }
-    } else if (@available(iOS 15.0, *)) {
-        UISheetPresentationController *sheet = modal.sheetPresentationController;
-        if (sheet != nil) {
-            sheet.detents = @[
-                [UISheetPresentationControllerDetent mediumDetent],
-                [UISheetPresentationControllerDetent largeDetent],
-            ];
-            sheet.prefersGrabberVisible = YES;
-            sheet.preferredCornerRadius = 24.0;
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = NO;
-        }
-    }
+    modal.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    modal.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+
     __weak typeof(self) weakSelf = self;
     __weak typeof(modal) weakModal = modal;
     modal.onUserClose = ^{
@@ -787,10 +1058,25 @@ static void hg_bf_evict_overflow_if_needed(void) {
             [strongSelf handleUserCloseForModal:strongModal];
         }
     };
+    modal.onUserConfirm = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong typeof(weakModal) strongModal = weakModal;
+        if (strongSelf != nil) {
+            [strongSelf handleUserConfirmForModal:strongModal];
+        }
+    };
+    modal.onUserReload = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf != nil) {
+            [strongSelf handleUserReload];
+        }
+    };
     self.modalVC = modal;
     [vc presentViewController:modal animated:YES completion:nil];
     if (modal.presentingViewController == nil) {
         modal.onUserClose = nil;
+        modal.onUserConfirm = nil;
+        modal.onUserReload = nil;
         modal.hostedWebView = nil;
         self.modalShown = NO;
         self.modalVC = nil;
@@ -804,7 +1090,14 @@ static void hg_bf_evict_overflow_if_needed(void) {
     finish(@{ @"ok": @YES });
 }
 
-- (void)showModalWithTitle:(NSString *)title dark:(BOOL)dark ctx:(void *)ctx cb:(hghubx_ios_bf_cb)cb {
+- (void)showModalWithTitle:(NSString *)title
+                      dark:(BOOL)dark
+             manualCapture:(BOOL)manualCapture
+                 saveLabel:(NSString *)saveLabel
+               reloadLabel:(NSString *)reloadLabel
+               cancelLabel:(NSString *)cancelLabel
+                       ctx:(void *)ctx
+                        cb:(hghubx_ios_bf_cb)cb {
     __block BOOL cbFired = NO;
     void (^finish)(NSDictionary *) = ^(NSDictionary *dict) {
         if (cbFired) return;
@@ -825,9 +1118,18 @@ static void hg_bf_evict_overflow_if_needed(void) {
         self.barTitle = title;
     }
     self.darkTheme = dark;
+    self.manualCapture = manualCapture;
+    self.saveLabel = saveLabel ?: @"";
+    self.reloadLabel = reloadLabel ?: @"";
+    self.cancelLabel = cancelLabel ?: @"";
 
     if (self.modalShown && self.modalVC != nil && !self.modalVC.isBeingDismissed) {
         [self.modalVC updateBarTitle:self.barTitle];
+        [self.modalVC updateHostText:hg_bf_safe_host(self.webView.URL ?: self.initialURL)];
+        [self.modalVC configureManualCapture:manualCapture
+                                   saveLabel:self.saveLabel
+                                 reloadLabel:self.reloadLabel
+                                 cancelLabel:self.cancelLabel];
         [self.modalVC applyThemeDark:dark];
         finish(@{ @"ok": @YES });
         return;
@@ -840,6 +1142,7 @@ static void hg_bf_evict_overflow_if_needed(void) {
     }
 
     self.userCancelled = NO;
+    self.userConfirmed = NO;
     self.autoHiddenOnNav = NO;
     self.presentGen += 1;
     uint64_t myGen = self.presentGen;
@@ -848,8 +1151,6 @@ static void hg_bf_evict_overflow_if_needed(void) {
         finish(@{ @"ok": @NO, @"error": @"error.sourceBrowserFetchCancelled" });
     };
 
-    // Enforce at most ONE active interactive modal globally: claim the active slot now and
-    // dismiss any other active/pending session cleanly before chaining presentation.
     HGBrowserFetchSession *other = gActiveModalSession;
     gActiveModalSession = self;
     if (other != nil && other != self &&
@@ -876,6 +1177,7 @@ static void hg_bf_evict_overflow_if_needed(void) {
 
 - (void)navigateToURL:(NSURL *)url
        allowedOrigins:(NSArray<NSString *> *)origins
+     allowAnyHttpsNav:(BOOL)allowAnyHttpsNav
               cookies:(NSDictionary *)cookies
                 title:(NSString *)title
                   ctx:(void *)ctx
@@ -885,13 +1187,17 @@ static void hg_bf_evict_overflow_if_needed(void) {
     self.idleToken += 1;
     self.navigationInFlight = YES;
     self.userCancelled = NO;
+    self.userConfirmed = NO;
     self.autoHiddenOnNav = NO;
     self.lastStatus = 0;
     self.loadError = nil;
     self.allowedOrigins = origins;
+    self.allowAnyHttpsNav = allowAnyHttpsNav;
+    self.initialURL = url;
     self.barTitle = title ?: @"";
     if (self.modalVC != nil) {
         [self.modalVC updateBarTitle:self.barTitle];
+        [self.modalVC updateHostText:hg_bf_safe_host(url)];
     }
 
     __weak typeof(self) weakSelf = self;
@@ -912,7 +1218,6 @@ static void hg_bf_evict_overflow_if_needed(void) {
         }
         [strongSelf ensureAttachedHiddenActiveForNavigation:YES];
         [strongSelf.webView loadRequest:[NSURLRequest requestWithURL:url]];
-        // Fallback idle timer in case a navigation never triggers didFinish/didFail.
         uint64_t navGen = gen;
         dispatch_after(
             dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHGBfNavFallbackHibernateSec * (double)NSEC_PER_SEC)),
@@ -988,7 +1293,23 @@ static void hg_bf_evict_overflow_if_needed(void) {
             @"value": [NSNull null],
             @"loadSeq": @(self.loadSeq),
             @"userCancelled": @(self.userCancelled),
+            @"userConfirmed": @(self.userConfirmed),
             @"loadError": self.loadError ?: @"error.sourceBrowserFetchUnavailable",
+        });
+        return;
+    }
+
+    if (self.userCancelled || self.userConfirmed) {
+        NSInteger clampedStatus =
+            (self.lastStatus >= 0 && self.lastStatus <= 65535) ? self.lastStatus : 0;
+        hg_bf_invoke_json_cb(cb, ctx, @{
+            @"nativeUrl": self.webView.URL.absoluteString ?: @"",
+            @"status": @(clampedStatus),
+            @"value": [NSNull null],
+            @"loadSeq": @(self.loadSeq),
+            @"userCancelled": @(self.userCancelled),
+            @"userConfirmed": @(self.userConfirmed),
+            @"hiddenOnNav": @(self.autoHiddenOnNav),
         });
         return;
     }
@@ -1005,6 +1326,7 @@ static void hg_bf_evict_overflow_if_needed(void) {
                 @"value": [NSNull null],
                 @"loadSeq": @0,
                 @"userCancelled": @NO,
+                @"userConfirmed": @NO,
                 @"loadError": @"error.sourceBrowserFetchCancelled",
             });
             return;
@@ -1022,6 +1344,7 @@ static void hg_bf_evict_overflow_if_needed(void) {
             @"value": val,
             @"loadSeq": @(strongSelf.loadSeq),
             @"userCancelled": @(strongSelf.userCancelled),
+            @"userConfirmed": @(strongSelf.userConfirmed),
             @"hiddenOnNav": @(strongSelf.autoHiddenOnNav),
         }];
         if (strongSelf.loadError != nil) {
@@ -1132,7 +1455,7 @@ decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     (void)webView;
     BOOL isMain = (navigationAction.targetFrame == nil) || navigationAction.targetFrame.isMainFrame;
-    if (hg_bf_url_allowed(navigationAction.request.URL, self.allowedOrigins, isMain)) {
+    if (hg_bf_url_allowed(navigationAction.request.URL, self.allowedOrigins, isMain, self.allowAnyHttpsNav)) {
         decisionHandler(WKNavigationActionPolicyAllow);
     } else {
         decisionHandler(WKNavigationActionPolicyCancel);
@@ -1145,10 +1468,20 @@ didStartProvisionalNavigation:(WKNavigation *)navigation {
     self.lastStatus = 0;
     self.loadError = nil;
     NSString *urlStr = webView.URL.absoluteString ?: @"";
-    if (self.modalShown && ![urlStr isEqualToString:@"about:blank"]) {
+    if (self.modalVC != nil && ![urlStr isEqualToString:@"about:blank"]) {
+        [self.modalVC updateHostText:hg_bf_safe_host(webView.URL)];
+    }
+    if (self.modalShown && !self.manualCapture && ![urlStr isEqualToString:@"about:blank"]) {
         self.autoHiddenOnNav = YES;
         [self.modalVC showTransitionVeil];
         [self dismissModalReattach:YES animated:YES completion:nil];
+    }
+}
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    if (self.modalVC != nil) {
+        [self.modalVC updateHostText:hg_bf_safe_host(webView.URL)];
     }
 }
 
@@ -1164,10 +1497,12 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    (void)webView;
     (void)navigation;
     self.navigationInFlight = NO;
     self.loadSeq += 1;
+    if (self.modalVC != nil) {
+        [self.modalVC updateHostText:hg_bf_safe_host(webView.URL)];
+    }
     [self scheduleIdleHibernateAfter:kHGBfIdleHibernateSec];
 }
 
@@ -1276,7 +1611,10 @@ int hghubx_ios_bf_navigate(const char *payload_json, void *ctx, hghubx_ios_bf_cb
             [origins addObject:(NSString *)item];
         }
     }
-    if (url == nil || !hg_bf_url_allowed(url, origins, YES)) return 0;
+    BOOL allowAnyHttpsNav = [cfg[@"allowAnyHttpsNav"] isKindOfClass:[NSNumber class]]
+        ? [cfg[@"allowAnyHttpsNav"] boolValue]
+        : NO;
+    if (url == nil || !hg_bf_url_allowed(url, origins, YES, allowAnyHttpsNav)) return 0;
 
     NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"";
     NSDictionary *reqCookies = [cfg[@"cookies"] isKindOfClass:[NSDictionary class]] ? cfg[@"cookies"] : @{};
@@ -1294,6 +1632,7 @@ int hghubx_ios_bf_navigate(const char *payload_json, void *ctx, hghubx_ios_bf_cb
         hg_bf_touch_lru(sourceId);
         [session navigateToURL:url
                 allowedOrigins:origins
+              allowAnyHttpsNav:allowAnyHttpsNav
                        cookies:reqCookies
                          title:title
                            ctx:ctx
@@ -1317,6 +1656,7 @@ int hghubx_ios_bf_eval(const char *source_id, const char *script_utf8, void *ctx
                 @"value": [NSNull null],
                 @"loadSeq": @0,
                 @"userCancelled": @NO,
+                @"userConfirmed": @NO,
                 @"loadError": @"error.sourceBrowserFetchUnavailable",
             });
             return;
@@ -1328,20 +1668,32 @@ int hghubx_ios_bf_eval(const char *source_id, const char *script_utf8, void *ctx
 }
 
 int hghubx_ios_bf_set_visible(
-    const char *source_id,
-    int visible,
-    const char *title_utf8,
-    int dark,
+    const char *payload_json,
     void *ctx,
     hghubx_ios_bf_cb cb
 ) {
-    if (source_id == NULL || cb == NULL) return 0;
-    NSString *sid = [NSString stringWithUTF8String:source_id];
+    if (payload_json == NULL || cb == NULL) return 0;
+    NSString *str = [NSString stringWithUTF8String:payload_json];
+    if (str == nil) return 0;
+    NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+    if (data == nil) return 0;
+    NSDictionary *cfg = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![cfg isKindOfClass:[NSDictionary class]]) return 0;
+
+    NSString *sid = [cfg[@"sourceId"] isKindOfClass:[NSString class]] ? cfg[@"sourceId"] : @"";
     if (sid.length == 0) return 0;
-    NSString *title = (title_utf8 != NULL) ? ([NSString stringWithUTF8String:title_utf8] ?: @"") : @"";
+    BOOL visible = [cfg[@"visible"] isKindOfClass:[NSNumber class]] ? [cfg[@"visible"] boolValue] : NO;
+    NSString *title = [cfg[@"title"] isKindOfClass:[NSString class]] ? cfg[@"title"] : @"";
+    BOOL dark = [cfg[@"dark"] isKindOfClass:[NSNumber class]] ? [cfg[@"dark"] boolValue] : YES;
+    BOOL manualCapture = [cfg[@"manualCapture"] isKindOfClass:[NSNumber class]]
+        ? [cfg[@"manualCapture"] boolValue]
+        : NO;
+    NSString *saveLabel = [cfg[@"saveLabel"] isKindOfClass:[NSString class]] ? cfg[@"saveLabel"] : @"";
+    NSString *reloadLabel = [cfg[@"reloadLabel"] isKindOfClass:[NSString class]] ? cfg[@"reloadLabel"] : @"";
+    NSString *cancelLabel = [cfg[@"cancelLabel"] isKindOfClass:[NSString class]] ? cfg[@"cancelLabel"] : @"";
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (visible == 0) {
+        if (!visible) {
             HGBrowserFetchSession *session = gSessions[sid];
             if (session != nil) {
                 [session dismissModalReattach:YES animated:YES completion:nil];
@@ -1358,7 +1710,14 @@ int hghubx_ios_bf_set_visible(
             return;
         }
         hg_bf_touch_lru(sid);
-        [session showModalWithTitle:title dark:(dark != 0) ctx:ctx cb:cb];
+        [session showModalWithTitle:title
+                               dark:dark
+                      manualCapture:manualCapture
+                          saveLabel:saveLabel
+                        reloadLabel:reloadLabel
+                        cancelLabel:cancelLabel
+                                ctx:ctx
+                                 cb:cb];
     });
     return 1;
 }

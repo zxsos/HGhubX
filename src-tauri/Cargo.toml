@@ -108,7 +108,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
-# 桌面端系统协议（hghubx://）注册、macOS OpenURL 回调与单实例转发（移动端仍由各自 Manifest/Info.plist 承接）。
+# 桌面端系统协议（hghubx://）注册、macOS OpenURL 回调、单实例转发与多 WebView 内嵌采集（移动端仍由各自 Manifest/Info.plist 承接）。
+tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-deep-link = "=2.6.3"
 tauri-plugin-single-instance = { version = "=2.5.5", features = ["deep-link"] }
 
