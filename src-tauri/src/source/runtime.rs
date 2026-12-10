@@ -1028,6 +1028,7 @@ struct ActiveCallState {
     timeout_ms: u64,
     network_mode_browser: bool,
     allow_interactive_browser: bool,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
     allowed_origins: Rc<Vec<String>>,
     navigation_origins: Rc<Vec<String>>,
     publish_origins: Rc<Vec<String>>,
@@ -1747,6 +1748,7 @@ fn run_browser_fetch_for_call<'js>(
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if is_source_switched(active_epoch) {
         return host_error_obj(ctx, "SRC_CANCELLED".to_string());
@@ -1776,7 +1778,17 @@ fn run_browser_fetch_for_call<'js>(
         cancel_flag,
         cancel_notify,
     };
-    let result = fetch_handle.block_on(execute_cancellable_browser_fetch(bf_req, active_epoch));
+    let result = fetch_handle.block_on(async move {
+        if let Some((scope, kind)) = detail_playback_read {
+            tokio::select! {
+                biased;
+                _ = wait_active_source_switch(scope.active_epoch) => Err("SRC_CANCELLED".into()),
+                res = super::browser_fetch::detail_playback::execute(scope, kind, bf_req) => res,
+            }
+        } else {
+            execute_cancellable_browser_fetch(bf_req, active_epoch).await
+        }
+    });
     let elapsed_ms = started.elapsed().as_millis().min(125_000) as u64;
     let prev = deadline_extra_ms.load(Ordering::Acquire);
     let next = prev.saturating_add(elapsed_ms).min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
@@ -2087,6 +2099,7 @@ fn make_fetch_fn<'js>(
                 source_name,
                 network_mode_browser,
                 allow_interactive_browser,
+                detail_playback_read,
                 fetch_origins,
                 navigation_origins,
                 publish_origins,
@@ -2108,6 +2121,7 @@ fn make_fetch_fn<'js>(
                     st.source_name.clone(),
                     st.network_mode_browser,
                     st.allow_interactive_browser,
+                    st.detail_playback_read.clone(),
                     Rc::clone(&st.allowed_origins),
                     Rc::clone(&st.navigation_origins),
                     Rc::clone(&st.publish_origins),
@@ -2164,6 +2178,7 @@ fn make_fetch_fn<'js>(
                     cancel_flag,
                     cancel_notify,
                     active_epoch,
+                    detail_playback_read,
                 );
             }
             let effective_deadline =
@@ -2576,6 +2591,7 @@ fn make_browser_fetch_fn<'js>(
                 cancel_flag,
                 cancel_notify,
                 active_epoch,
+                None,
             )
         },
     )
@@ -3287,6 +3303,50 @@ struct WarmSlotKey {
     store_ptr: usize,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(in crate::source) struct DetailPlaybackReadScope {
+    sandbox: WarmSlotKey,
+    active_epoch: u64,
+    video_id: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::source) enum DetailPlaybackReadKind {
+    Detail,
+    Playback,
+}
+
+impl DetailPlaybackReadScope {
+    fn for_job(job: &SandboxJob) -> Option<(Self, DetailPlaybackReadKind)> {
+        let kind = match job.method.as_str() {
+            "detail" => DetailPlaybackReadKind::Detail,
+            "playback" => DetailPlaybackReadKind::Playback,
+            _ => return None,
+        };
+        if job.fallback.is_some()
+            || !job.pkg.manifest.network.is_browser_mode()
+            || job.pkg.manifest.capabilities.account
+            || job.auth_token.is_some()
+        {
+            return None;
+        }
+        Some((
+            Self {
+                sandbox: job.warm_key.clone(),
+                active_epoch: job.active_epoch?,
+                video_id: job.input.get("id")?.as_i64().filter(|id| *id > 0)?,
+            },
+            kind,
+        ))
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        !is_source_switched(Some(self.active_epoch))
+            && AUTH_SESSION_EPOCH.load(Ordering::Acquire) == self.sandbox.session_epoch
+            && crate::network_policy::strict_security() == self.sandbox.strict_security
+    }
+}
+
 fn is_non_pooled_method(method: &str) -> bool {
     matches!(
         method,
@@ -3540,6 +3600,7 @@ fn build_active_call_state(
     job: &SandboxJob,
     deadline: Instant,
     deadline_extra_ms: Arc<AtomicU64>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
 ) -> (
     ActiveCallState,
     tokio::sync::mpsc::UnboundedReceiver<AsyncFetchCompletion>,
@@ -3554,6 +3615,7 @@ fn build_active_call_state(
             timeout_ms: job.timeout_secs * 1000,
             network_mode_browser: job.pkg.manifest.network.is_browser_mode(),
             allow_interactive_browser: job.allow_interactive_browser,
+            detail_playback_read,
             allowed_origins: Rc::new(job.allowed_origins.clone()),
             navigation_origins: Rc::new(job.navigation_origins.clone()),
             publish_origins: Rc::new(job.publish_origins.clone()),
@@ -3603,7 +3665,7 @@ impl WarmRuntime {
         let call_state = Rc::new(RefCell::new(None));
         let init_extra_ms = Arc::new(AtomicU64::new(0));
         let (init_state, _init_fetch_rx) =
-            build_active_call_state(job, deadline, init_extra_ms);
+            build_active_call_state(job, deadline, init_extra_ms, None);
         let _state_guard = CallStateGuard::install(&call_state, init_state);
 
         let info_val = json!({
@@ -3908,8 +3970,12 @@ impl WarmRuntime {
             is_call_interrupted(&cancel_int, active_epoch, eff)
         })));
         let _int_guard = InterruptGuard { rt: &self.rt };
-        let (call_state_val, mut fetch_rx) =
-            build_active_call_state(job, deadline, Arc::clone(&deadline_extra_ms));
+        let (call_state_val, mut fetch_rx) = build_active_call_state(
+            job,
+            deadline,
+            Arc::clone(&deadline_extra_ms),
+            DetailPlaybackReadScope::for_job(job),
+        );
         let state_guard = CallStateGuard::install(&self.call_state, call_state_val);
 
         let Some(handles) = self.handles.as_ref() else {

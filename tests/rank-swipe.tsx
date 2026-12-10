@@ -5,6 +5,6 @@ import "../src/index.css";
 
 createRoot(document.querySelector("#root")!).render(
   <AppProvider>
-    <RankPage onBack={() => {}} wide={false} />
+    <RankPage active onBack={() => {}} wide={false} />
   </AppProvider>,
 );
