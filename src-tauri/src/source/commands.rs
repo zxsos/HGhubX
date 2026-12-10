@@ -1861,8 +1861,253 @@ pub(crate) async fn invoke_active_with_fallback(
     .await
 }
 
+const MAX_PLAY_QUALITIES: usize = 16;
+const MAX_QUALITY_ID_LEN: usize = 48;
+const MAX_QUALITY_LABEL_CHARS: usize = 32;
+const MAX_QUALITY_BADGE_CHARS: usize = 16;
+
 fn non_empty_str(v: Option<&Value>) -> Option<&Value> {
     v.filter(|x| !x.is_null() && x.as_str().is_some_and(|s| !s.trim().is_empty()))
+}
+
+fn is_valid_quality_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_QUALITY_ID_LEN
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn sanitize_quality_text(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_control() || ch == '<' || ch == '>' {
+            return None;
+        }
+        count += 1;
+        if count > max_chars {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn positive_u64(v: Option<&Value>) -> Option<u64> {
+    let v = v?;
+    if let Some(n) = v.as_u64() {
+        return (n > 0).then_some(n);
+    }
+    if let Some(f) = v.as_f64() {
+        if f.is_finite() && f >= 1.0 && f <= (u64::MAX as f64) {
+            return Some(f.round() as u64);
+        }
+    }
+    None
+}
+
+fn is_inline_m3u8_text(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|s| {
+        s.trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with("#EXTM3U")
+    })
+}
+
+fn normalize_play_qualities(raw: &Value) -> Vec<Value> {
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len().min(MAX_PLAY_QUALITIES));
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for item in items {
+        if out.len() >= MAX_PLAY_QUALITIES {
+            break;
+        }
+        let Some(map) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = map
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_valid_quality_id(s))
+        else {
+            continue;
+        };
+        let Some(label) = map
+            .get("label")
+            .and_then(Value::as_str)
+            .and_then(|s| sanitize_quality_text(s, MAX_QUALITY_LABEL_CHARS))
+        else {
+            continue;
+        };
+        let clean_url = map
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| {
+                !u.is_empty()
+                    && !u.chars().any(char::is_control)
+                    && !crate::media_referer::is_inline_media_url(u)
+                    && (u.starts_with("http://") || u.starts_with("https://"))
+            })
+            .map(str::to_owned);
+        let raw_playlist = map
+            .get("playlist")
+            .filter(|v| is_inline_m3u8_text(Some(v)))
+            .cloned();
+        if clean_url.is_none() && raw_playlist.is_none() {
+            continue;
+        }
+        if !seen_ids.insert(id.to_string()) {
+            continue;
+        }
+        let mut clean = serde_json::Map::new();
+        clean.insert("id".into(), Value::String(id.to_string()));
+        clean.insert("label".into(), Value::String(label));
+        if let Some(url) = clean_url {
+            clean.insert("url".into(), Value::String(url));
+        }
+        if let Some(playlist) = raw_playlist {
+            clean.insert("playlist".into(), playlist);
+            if let Some(base) = map
+                .get("playlistBaseUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            {
+                clean.insert("playlistBaseUrl".into(), Value::String(base.to_string()));
+            }
+        }
+        if let Some(is_auto) = map.get("isAuto").and_then(Value::as_bool) {
+            clean.insert("isAuto".into(), Value::Bool(is_auto));
+        }
+        if let Some(is_default) = map.get("default").and_then(Value::as_bool) {
+            clean.insert("default".into(), Value::Bool(is_default));
+        }
+        if let Some(width) = positive_u64(map.get("width")) {
+            clean.insert("width".into(), Value::from(width));
+        }
+        if let Some(height) = positive_u64(map.get("height")) {
+            clean.insert("height".into(), Value::from(height));
+        }
+        if let Some(bandwidth) = positive_u64(map.get("bandwidth")) {
+            clean.insert("bandwidth".into(), Value::from(bandwidth));
+        }
+        if let Some(badge) = map
+            .get("badge")
+            .and_then(Value::as_str)
+            .and_then(|s| sanitize_quality_text(s, MAX_QUALITY_BADGE_CHARS))
+        {
+            clean.insert("badge".into(), Value::String(badge));
+        }
+        out.push(Value::Object(clean));
+    }
+    out
+}
+
+/// Populate missing `video_url`/`streams.main` and `video_url_hevc`/`streams.hevc`
+/// from finalized `qualities[]` for full backward compatibility with legacy consumers.
+pub(crate) fn backfill_streams_from_qualities(obj: &mut serde_json::Map<String, Value>) {
+    let existing_main = non_empty_str(obj.get("video_url"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let need_hevc = non_empty_str(obj.get("video_url_hevc")).is_none();
+
+    let (picked_main, picked_hevc) = {
+        let Some(items) = obj.get("qualities").and_then(Value::as_array) else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let playable: Vec<&serde_json::Map<String, Value>> = items
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|q| non_empty_str(q.get("url")).is_some())
+            .collect();
+        if playable.is_empty() {
+            return;
+        }
+
+        let picked_main = if existing_main.is_none() {
+            playable
+                .iter()
+                .copied()
+                .find(|q| q.get("default").and_then(Value::as_bool) == Some(true))
+                .or_else(|| {
+                    playable
+                        .iter()
+                        .copied()
+                        .find(|q| q.get("isAuto").and_then(Value::as_bool) == Some(true))
+                })
+                .or_else(|| playable.first().copied())
+                .and_then(|q| q.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        };
+
+        let effective_main = existing_main.as_deref().or(picked_main.as_deref());
+        let picked_hevc = if need_hevc {
+            let mut best: Option<(u64, u64, &str)> = None;
+            for q in &playable {
+                if q.get("isAuto").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let Some(url) = q.get("url").and_then(Value::as_str) else {
+                    continue;
+                };
+                if effective_main == Some(url) {
+                    continue;
+                }
+                let height = positive_u64(q.get("height")).unwrap_or(0);
+                let bw = positive_u64(q.get("bandwidth")).unwrap_or(0);
+                let better = match best {
+                    None => true,
+                    Some((bh, bbw, _)) => (height, bw) > (bh, bbw),
+                };
+                if better {
+                    best = Some((height, bw, url));
+                }
+            }
+            best.map(|(_, _, u)| u.to_owned())
+        } else {
+            None
+        };
+        (picked_main, picked_hevc)
+    };
+
+    if let Some(url) = picked_main {
+        obj.insert("video_url".into(), Value::String(url.clone()));
+        if let Some(streams) = obj.get_mut("streams").and_then(Value::as_object_mut) {
+            if non_empty_str(streams.get("main")).is_none() {
+                streams.insert("main".into(), Value::String(url));
+            }
+        } else {
+            let mut streams = serde_json::Map::new();
+            streams.insert("main".into(), Value::String(url));
+            obj.insert("streams".into(), Value::Object(streams));
+        }
+    }
+
+    if let Some(url) = picked_hevc {
+        obj.insert("video_url_hevc".into(), Value::String(url.clone()));
+        if let Some(streams) = obj.get_mut("streams").and_then(Value::as_object_mut) {
+            if non_empty_str(streams.get("hevc")).is_none() {
+                streams.insert("hevc".into(), Value::String(url));
+            }
+        } else {
+            let mut streams = serde_json::Map::new();
+            streams.insert("hevc".into(), Value::String(url));
+            obj.insert("streams".into(), Value::Object(streams));
+        }
+    }
 }
 
 /// Shared play-info normalizer used by plugin `playback`.
@@ -1881,7 +2126,26 @@ pub(crate) fn normalize_play_info(info: &mut Value) {
             }
         }
     }
-    if non_empty_str(obj.get("video_url")).is_none() {
+    let mut has_pending_inline_quality = false;
+    if let Some(raw_qualities) = obj.remove("qualities") {
+        let normalized = normalize_play_qualities(&raw_qualities);
+        has_pending_inline_quality = normalized.iter().any(|q| {
+            q.as_object()
+                .is_some_and(|m| m.contains_key("playlist"))
+        });
+        if !normalized.is_empty() {
+            obj.insert("qualities".into(), Value::Array(normalized));
+        }
+    }
+    let has_pending_inline_top =
+        is_inline_m3u8_text(obj.get("playlist")) || is_inline_m3u8_text(obj.get("playlistHevc"));
+    if !has_pending_inline_quality && !has_pending_inline_top {
+        backfill_streams_from_qualities(obj);
+    }
+    if !has_pending_inline_quality
+        && !is_inline_m3u8_text(obj.get("playlist"))
+        && non_empty_str(obj.get("video_url")).is_none()
+    {
         if let Some(hevc) = non_empty_str(obj.get("video_url_hevc")).cloned() {
             obj.insert("video_url".into(), hevc);
         }
@@ -1896,5 +2160,19 @@ pub(crate) fn normalize_play_info(info: &mut Value) {
 
 #[cfg(test)]
 pub(crate) fn has_play_url(info: &Value) -> bool {
-    non_empty_str(info.get("video_url")).is_some() || non_empty_str(info.get("video_url_hevc")).is_some()
+    non_empty_str(info.get("video_url")).is_some()
+        || non_empty_str(info.get("video_url_hevc")).is_some()
+        || is_inline_m3u8_text(info.get("playlist"))
+        || is_inline_m3u8_text(info.get("playlistHevc"))
+        || info
+            .get("qualities")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|q| {
+                    q.as_object().is_some_and(|m| {
+                        non_empty_str(m.get("url")).is_some()
+                            || is_inline_m3u8_text(m.get("playlist"))
+                    })
+                })
+            })
 }

@@ -175,8 +175,8 @@ export interface SourceCapabilities {
   search: true;
   catalog?: { categories?: boolean; topics?: boolean; tags?: boolean; rankings?: boolean; authors?: boolean };
   detail: { episodes: true; related?: boolean; comments?: boolean };
-  /** 声明任意 network origin 的包至少要支持 hls、mp4 之一；subtitles 为保留字段，当前暂未启用。 */
-  playback?: { hls?: boolean; mp4?: boolean; subtitles?: boolean };
+  /** 声明任意 network origin 的包至少要支持 hls、mp4 之一；qualities 表示源会返回动态多档画质列表；subtitles 为保留字段，当前暂未启用。 */
+  playback?: { hls?: boolean; mp4?: boolean; subtitles?: boolean; qualities?: boolean };
   posts?: boolean;
   account?: boolean;
   lines?: boolean;
@@ -728,6 +728,30 @@ export type SourcePlaybackDecrypt =
   | SourcePlaybackDecryptHlsKey
   | SourcePlaybackDecryptMp4Cenc
   | SourcePlaybackDecryptBytes;
+export interface SourcePlaybackQuality {
+  /** 稳定档位标识（1～48 位 ASCII `[A-Za-z0-9._-]`，同一次返回内唯一）。 */
+  id: string;
+  /** 界面展示名（1～32 字符，不含 `<>` 与控制字符，如 `"自动"`、`"4K"`、`"1080P"`）。 */
+  label: string;
+  /** 可选上游 HTTP(S) 播放地址；省略时必须提供内联 `playlist`。 */
+  url?: string;
+  /** 可选内联 `#EXTM3U` 播放列表文本（上限 1 MiB，可引用 `inlinePlaylists` 中的键）；宿主注册并改写为 `url` 后剥离。 */
+  playlist?: string;
+  /** 可选；解析本档 `playlist` 中相对 URI 的上游 HTTP(S) 基址。 */
+  playlistBaseUrl?: string;
+  /** 可选；标记为自适应/自动档位。 */
+  isAuto?: boolean;
+  /** 可选；标记为默认档位。 */
+  default?: boolean;
+  /** 可选视频宽度（像素正整数）。 */
+  width?: number;
+  /** 可选视频高度（像素正整数）。 */
+  height?: number;
+  /** 可选码率（bps 正整数）。 */
+  bandwidth?: number;
+  /** 可选短角标（1～16 字符，不含 `<>` 与控制字符，如 `"Auto"`、`"HDR"`）。 */
+  badge?: string;
+}
 export interface SourcePlayback {
   id: SourceId | string;
   ep?: number | string;
@@ -735,13 +759,19 @@ export interface SourcePlayback {
   /** 视频时长（秒）；未知时建议返回 0。 */
   duration?: number;
   title: string;
-  /** 可播放时必须有非空上游 HTTPS 地址（勿写本地协议前缀）；也可经 video_url_hevc、streams.main / streams.hevc 或内联 playlist 返回。 */
+  /** 可播放时必须有非空上游 HTTPS 地址（勿写本地协议前缀）；也可经 video_url_hevc、streams.main / streams.hevc、qualities 或内联 playlist 返回。 */
   video_url?: string;
   video_url_hevc?: string;
   streams?: { main?: string; hevc?: string; preview?: string };
-  /** 可选；插件已解密/拼装好的内联 `#EXTM3U` 播放列表文本（上限 1 MiB）。由宿主驻留内存并经现有 `/hls` 路由改写分发，绝不落盘或写入日志。 */
+  /** 可选；动态声明的多档画质列表（最多 16 项）；未显式提供 `video_url`/`video_url_hevc` 时宿主自动按默认/最高非自动档回填兼容字段。 */
+  qualities?: SourcePlaybackQuality[];
+  /** 可选；插件已解密/拼装好的内联 `#EXTM3U` 播放列表文本（上限 1 MiB，可引用 `inlinePlaylists` 中的键）。由宿主驻留内存并经现有 `/hls` 路由改写分发，绝不落盘或写入日志。 */
   playlist?: string;
-  /** 可选；用于解析内联 `playlist` 中相对分片/密钥 URI 的上游 HTTP(S) 基址（省略时回退使用 `video_url`）。 */
+  /** 可选；对应 `hevc` 槽位的内联 `#EXTM3U` 播放列表文本（上限 1 MiB，可引用 `inlinePlaylists` 中的键），宿主注册后剥离。 */
+  playlistHevc?: string;
+  /** 可选；多轨/分片内联子清单映射表（最多 16 项；键 1～64 位 `[A-Za-z0-9._-]`，值须以 `#EXTM3U` 开头，单份上限 512 KiB、总计上限 2 MiB）。主清单或 `qualities[].playlist` 中的独立行及 `URI="..."` 精确匹配键时自动改写为同作用域内联子清单，宿主在返回前端前剥离。 */
+  inlinePlaylists?: Record<string, string>;
+  /** 可选；用于解析内联 `playlist`/`playlistHevc`/`inlinePlaylists` 中相对分片/密钥 URI 的上游 HTTP(S) 基址（省略时回退使用 `video_url`）。 */
   playlistBaseUrl?: string;
   /** 可选；统一的流级声明式解密管线（单条或最多 8 条有序数组，支持 `hls-key`、`mp4-cenc` 与可组合 `bytes` 变换）。宿主在返回前端前剥离该字段并按当前源与请求作用域驻留内存（随清缓存/切源/代理变更清空，绝不落盘或写入日志）。 */
   decrypt?: SourcePlaybackDecrypt | SourcePlaybackDecrypt[];

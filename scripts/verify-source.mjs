@@ -1170,10 +1170,272 @@ async function fetchMediaWithRefererFallback(url, headers, customReferer, defaul
   return res;
 }
 
+function isInlineM3u8(value) {
+  return typeof value === "string" && value.replace(/^\uFEFF/, "").trimStart().startsWith("#EXTM3U");
+}
+
+function resolveMediaUri(uri, baseUrl) {
+  const raw = String(uri || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (!baseUrl) return "";
+  try {
+    return new URL(raw, baseUrl).toString();
+  } catch {
+    return "";
+  }
+}
+
+function validateInlinePlaylists(raw, label = "playback()") {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new VerifyError(
+      `${label} 的 inlinePlaylists 必须是键值对象`,
+      "inlinePlaylists 应为 Record<string, string>，键为安全子清单名，值为以 #EXTM3U 开头的文本",
+    );
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > 16) {
+    throw new VerifyError(
+      `${label} 的 inlinePlaylists 超过 16 项上限（实际 ${entries.length} 项）`,
+      "将 inlinePlaylists 控制在 16 项以内",
+    );
+  }
+  let totalBytes = 0;
+  const out = {};
+  for (const [key, val] of entries) {
+    if (!key || key.length > 64 || key === "." || key === ".." || !/^[A-Za-z0-9._-]+$/.test(key)) {
+      throw new VerifyError(
+        `${label} 的 inlinePlaylists 键名非法：${JSON.stringify(key)}`,
+        "inlinePlaylists 键名仅允许 1~64 位 [A-Za-z0-9._-]（且不能为 . 或 ..）",
+      );
+    }
+    if (!isInlineM3u8(val)) {
+      throw new VerifyError(
+        `${label} 的 inlinePlaylists[${JSON.stringify(key)}] 必须是以 #EXTM3U 开头的字符串`,
+        "确保每个内联子清单均以 #EXTM3U 开头",
+      );
+    }
+    const bytes = Buffer.byteLength(val, "utf8");
+    if (bytes > 512 * 1024) {
+      throw new VerifyError(
+        `${label} 的 inlinePlaylists[${JSON.stringify(key)}] 超过 512 KiB 上限（${bytes} B）`,
+        "控制单份内联子清单体积不超过 512 KiB",
+      );
+    }
+    totalBytes += bytes;
+    if (totalBytes > 2 * 1024 * 1024) {
+      throw new VerifyError(
+        `${label} 的 inlinePlaylists 总计体积超过 2 MiB 上限`,
+        "控制所有内联子清单总大小不超过 2 MiB",
+      );
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+function validatePlaybackQualities(raw, label = "playback()") {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new VerifyError(
+      `${label} 的 qualities 必须是数组`,
+      "qualities 应为画质对象数组（最多 16 项）",
+    );
+  }
+  if (raw.length > 16) {
+    throw new VerifyError(
+      `${label} 的 qualities 超过 16 项上限（实际 ${raw.length} 项）`,
+      "将 qualities 控制在 16 项以内",
+    );
+  }
+  const seenIds = new Set();
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    const path = `${label}.qualities[${i}]`;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new VerifyError(`${path} 必须是对象`, "检查 qualities 每项结构");
+    }
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id || id.length > 48 || !/^[A-Za-z0-9._-]+$/.test(id)) {
+      throw new VerifyError(
+        `${path}.id 非法：${JSON.stringify(item.id)}`,
+        "qualities[].id 须为 1~48 位 [A-Za-z0-9._-] 且在列表内唯一",
+      );
+    }
+    if (seenIds.has(id)) {
+      throw new VerifyError(
+        `${path}.id 重复：${JSON.stringify(id)}`,
+        "确保 qualities 中每项 id 唯一",
+      );
+    }
+    seenIds.add(id);
+    const qLabel = typeof item.label === "string" ? item.label.trim() : "";
+    if (!qLabel || [...qLabel].length > 32 || /[<>]/.test(qLabel) || /\p{Cc}/u.test(qLabel)) {
+      throw new VerifyError(
+        `${path}.label 非法：${JSON.stringify(item.label)}`,
+        "qualities[].label 须为 1~32 字符且不含 <> 或控制字符",
+      );
+    }
+    if (item.badge !== undefined && item.badge !== null) {
+      const badge = typeof item.badge === "string" ? item.badge.trim() : "";
+      if (!badge || [...badge].length > 16 || /[<>]/.test(badge) || /\p{Cc}/u.test(badge)) {
+        throw new VerifyError(
+          `${path}.badge 非法：${JSON.stringify(item.badge)}`,
+          "qualities[].badge 若提供须为 1~16 字符且不含 <> 或控制字符",
+        );
+      }
+    }
+    for (const boolKey of ["isAuto", "default"]) {
+      if (item[boolKey] !== undefined && typeof item[boolKey] !== "boolean") {
+        throw new VerifyError(`${path}.${boolKey} 必须是布尔值`, `修正 ${path}.${boolKey} 类型`);
+      }
+    }
+    for (const numKey of ["width", "height", "bandwidth"]) {
+      if (item[numKey] !== undefined && (typeof item[numKey] !== "number" || !Number.isFinite(item[numKey]) || item[numKey] <= 0)) {
+        throw new VerifyError(`${path}.${numKey} 必须是正数`, `修正 ${path}.${numKey} 数值`);
+      }
+    }
+    const url = typeof item.url === "string" ? item.url.trim() : "";
+    if (url) {
+      if (/^\/(hls|seg|img)\b/i.test(url) || /^hg-inline:\/\//i.test(url)) {
+        throw new VerifyError(
+          `${path}.url 不得包含本地代理或 hg-inline:// 前缀`,
+          "直接返回上游原始 https:// 地址或使用 playlist 字段",
+        );
+      }
+      if (!/^https:\/\//i.test(url)) {
+        throw new VerifyError(
+          `${path}.url 必须是有效的 https:// 地址：${JSON.stringify(url)}`,
+          "确保 qualities[].url 使用上游 https:// 地址",
+        );
+      }
+    }
+    const hasPl = item.playlist !== undefined && item.playlist !== null;
+    if (hasPl) {
+      if (!isInlineM3u8(item.playlist) || Buffer.byteLength(item.playlist, "utf8") > 1024 * 1024) {
+        throw new VerifyError(
+          `${path}.playlist 必须是以 #EXTM3U 开头且不超过 1 MiB 的字符串`,
+          "检查 qualities[].playlist 格式与体积",
+        );
+      }
+      if (item.playlistBaseUrl !== undefined && item.playlistBaseUrl !== null) {
+        const base = typeof item.playlistBaseUrl === "string" ? item.playlistBaseUrl.trim() : "";
+        if (!/^https:\/\//i.test(base)) {
+          throw new VerifyError(
+            `${path}.playlistBaseUrl 必须是有效的 https:// 地址`,
+            "确保 playlistBaseUrl 为上游 https:// 基址",
+          );
+        }
+      }
+    }
+    if (!url && !hasPl) {
+      throw new VerifyError(
+        `${path} 缺少有效的 url 或内联 playlist`,
+        "每个画质条目必须至少提供 url 或 playlist",
+      );
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function validatePlaybackPayload(manifest, pb, label = "playback()") {
+  if (
+    manifest.capabilities?.playback?.qualities !== undefined &&
+    typeof manifest.capabilities.playback.qualities !== "boolean"
+  ) {
+    throw new VerifyError(
+      "manifest.capabilities.playback.qualities 必须是布尔值",
+      "将 manifest.capabilities.playback.qualities 设为 true 或 false",
+    );
+  }
+  validateInlinePlaylists(pb?.inlinePlaylists, label);
+  if (pb?.playlistHevc !== undefined && pb?.playlistHevc !== null) {
+    if (!isInlineM3u8(pb.playlistHevc) || Buffer.byteLength(pb.playlistHevc, "utf8") > 1024 * 1024) {
+      throw new VerifyError(
+        `${label} 的 playlistHevc 必须是以 #EXTM3U 开头且不超过 1 MiB 的字符串`,
+        "检查 playlistHevc 格式与体积",
+      );
+    }
+  }
+  const qualities = validatePlaybackQualities(pb?.qualities, label);
+  const directUrls = [
+    pb?.video_url,
+    pb?.streams?.main,
+    pb?.video_url_hevc,
+    pb?.streams?.hevc,
+    pb?.streams?.preview,
+  ].filter((u) => typeof u === "string" && u.trim());
+  for (const u of directUrls) {
+    if (/^\/(hls|seg|img)\b/i.test(u.trim()) || /^hg-inline:\/\//i.test(u.trim())) {
+      throw new VerifyError(
+        `${label} 不得返回客户端本地媒体代理前缀（/hls、/seg、/img 或 hg-inline://）`,
+        "直接返回上游原始 https:// 播放地址",
+      );
+    }
+  }
+  const playUrl = pb?.video_url || pb?.streams?.main || pb?.video_url_hevc || pb?.streams?.hevc || "";
+  const hasInline = isInlineM3u8(pb?.playlist) || isInlineM3u8(pb?.playlistHevc);
+  const hasPlayableQuality = qualities.length > 0;
+  if (!hasInline && !hasPlayableQuality && !/^https:\/\//i.test(playUrl)) {
+    throw new VerifyError(
+      `${label} 未返回有效的 https:// 地址、qualities 或内联 playlist：${JSON.stringify(playUrl)}`,
+      "核对 playback() 请求路径与返回字段（video_url、streams.main、qualities 或 playlist）",
+    );
+  }
+  assertPlaybackFormatMatchesCapabilities(manifest, pb, label);
+}
+
+function collectHttpUrlsFromPlaylistText(text, baseUrl, onUrl) {
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("#")) {
+      const m = line.match(/URI="([^"]+)"/i);
+      if (m && !/^hg-inline:\/\//i.test(m[1])) {
+        const resolved = resolveMediaUri(m[1], baseUrl);
+        if (/^https?:\/\//i.test(resolved)) onUrl(resolved);
+      }
+      continue;
+    }
+    const resolved = resolveMediaUri(line, baseUrl);
+    if (/^https?:\/\//i.test(resolved)) onUrl(resolved);
+  }
+}
+
 async function probeMedia(manifest, playInfo) {
-  const playUrl = playInfo?.video_url || playInfo?.streams?.main || playInfo?.video_url_hevc || playInfo?.streams?.hevc || "";
-  const inlinePlaylist = typeof playInfo?.playlist === "string" ? playInfo.playlist.trim() : "";
-  const isMp4 = !inlinePlaylist && !/\.m3u8(\?|$)/i.test(playUrl) && Boolean(manifest.capabilities?.playback?.mp4);
+  const inlineMap = validateInlinePlaylists(playInfo?.inlinePlaylists, "playback()");
+  const qualities = Array.isArray(playInfo?.qualities) ? playInfo.qualities : [];
+  const pickedQuality = qualities.find((q) => q?.default === true)
+    || qualities.find((q) => q?.isAuto === true)
+    || qualities[0]
+    || null;
+
+  let playUrl = playInfo?.video_url || playInfo?.streams?.main || "";
+  let inlinePlaylist = isInlineM3u8(playInfo?.playlist) ? playInfo.playlist.trim() : "";
+  let mediaUrl = playInfo?.playlistBaseUrl || playUrl;
+  if (!inlinePlaylist && !playUrl && pickedQuality) {
+    if (isInlineM3u8(pickedQuality.playlist)) {
+      inlinePlaylist = pickedQuality.playlist.trim();
+      mediaUrl = pickedQuality.playlistBaseUrl || pickedQuality.url || playInfo?.playlistBaseUrl || "";
+    } else if (pickedQuality.url) {
+      playUrl = pickedQuality.url;
+      mediaUrl = playUrl;
+    }
+  }
+  if (!inlinePlaylist && !playUrl) {
+    if (isInlineM3u8(playInfo?.playlistHevc)) {
+      inlinePlaylist = playInfo.playlistHevc.trim();
+      mediaUrl = playInfo?.playlistBaseUrl || "";
+    } else {
+      playUrl = playInfo?.video_url_hevc || playInfo?.streams?.hevc || "";
+      mediaUrl = playUrl;
+    }
+  }
+
+  let isMp4 = !inlinePlaylist && !/\.m3u8(\?|$)/i.test(playUrl) && Boolean(manifest.capabilities?.playback?.mp4);
   const defaultOrigin = (manifest.network?.origins || []).find((o) => !o.includes("*")) || "";
   const headers = playInfo?.headers || {};
   const customReferer = Boolean(headers.Referer);
@@ -1188,21 +1450,37 @@ async function probeMedia(manifest, playInfo) {
   const doFetch = (u, extra = {}) =>
     fetchMediaWithRefererFallback(u, { ...reqHeaders, ...extra }, customReferer, defaultOrigin);
 
+  // Track origins across all declared qualities and inline child playlists so mediaOrigins coverage is complete.
+  for (const q of qualities) {
+    if (q?.url) track(q.url);
+    if (isInlineM3u8(q?.playlist)) {
+      collectHttpUrlsFromPlaylistText(q.playlist, q.playlistBaseUrl || playInfo?.playlistBaseUrl || "", track);
+    }
+  }
+  for (const childText of Object.values(inlineMap)) {
+    collectHttpUrlsFromPlaylistText(childText, playInfo?.playlistBaseUrl || "", track);
+  }
+
   if (isMp4) {
     track(playUrl);
     const r = await doFetch(playUrl, { Range: "bytes=0-1023" });
     track(r.url);
     const buf = Buffer.from(await r.arrayBuffer());
-    return {
-      ok: (r.status === 200 || r.status === 206) && buf.length > 0,
-      stage: "mp4",
-      status: r.status,
-      bytes: buf.length,
-      unlisted: unlisted(),
-    };
+    const headText = buf.toString("utf8");
+    if ((r.status === 200 || r.status === 206) && headText.replace(/^\uFEFF/, "").trimStart().startsWith("#EXTM3U")) {
+      isMp4 = false;
+    } else {
+      return {
+        ok: (r.status === 200 || r.status === 206) && buf.length > 0,
+        stage: "mp4",
+        status: r.status,
+        bytes: buf.length,
+        qualitiesCount: qualities.length,
+        unlisted: unlisted(),
+      };
+    }
   }
 
-  let mediaUrl = playInfo?.playlistBaseUrl || playUrl;
   let mediaText = inlinePlaylist;
   const decryptList = Array.isArray(playInfo?.decrypt) ? playInfo.decrypt : (playInfo?.decrypt ? [playInfo.decrypt] : []);
   const encryptedPlaylist = manifest.media?.hlsUnwrap?.kind === "png-chunk"
@@ -1219,6 +1497,7 @@ async function probeMedia(manifest, playInfo) {
         stage: "wrapped_playlist",
         status: r1.status,
         bytes: buf1.length,
+        qualitiesCount: qualities.length,
         unlisted: unlisted(),
       };
     }
@@ -1226,40 +1505,95 @@ async function probeMedia(manifest, playInfo) {
     if (!r1.ok || !mediaText.includes("#EXTM3U")) {
       return { ok: false, stage: "master", status: r1.status, unlisted: unlisted() };
     }
-  } else if (!mediaText.startsWith("#EXTM3U")) {
+  } else if (!mediaText.replace(/^\uFEFF/, "").trimStart().startsWith("#EXTM3U")) {
     return { ok: false, stage: "inline_playlist", status: 0, unlisted: unlisted() };
   }
 
   const firstLines = mediaText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  const sub = firstLines.find((l) => !l.startsWith("#") && /\.m3u8(\?|$)/i.test(l));
-  if (sub && mediaUrl) {
-    const subUrl = new URL(sub, mediaUrl).toString();
-    track(subUrl);
-    const r2 = await doFetch(subUrl);
-    track(r2.url);
-    const t2 = await r2.text();
-    if (!r2.ok || !t2.includes("#EXTM3U")) {
-      return { ok: false, stage: "variant", status: r2.status, unlisted: unlisted() };
+  const isMaster = firstLines.some((l) => l.startsWith("#EXT-X-STREAM-INF:") || l.startsWith("#EXT-X-MEDIA:"));
+
+  // If master references an inline audio track via #EXT-X-MEDIA:...,URI="<key>", verify that child track too.
+  if (isMaster) {
+    for (const l of firstLines) {
+      if (!l.startsWith("#EXT-X-MEDIA:")) continue;
+      const am = l.match(/URI="([^"]+)"/i);
+      if (!am) continue;
+      const audioRef = am[1].trim();
+      if (Object.prototype.hasOwnProperty.call(inlineMap, audioRef)) {
+        const audioLines = inlineMap[audioRef].split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const audioMapLine = audioLines.find((al) => al.startsWith("#EXT-X-MAP:") && /URI="([^"]+)"/i.test(al));
+        const audioSeg = audioLines.find((al) => !al.startsWith("#"));
+        const audioProbeRef = (audioMapLine?.match(/URI="([^"]+)"/i)?.[1]) || audioSeg || "";
+        const audioProbeUrl = resolveMediaUri(audioProbeRef, mediaUrl);
+        if (!audioProbeUrl) {
+          return { ok: false, stage: "inline_audio_playlist", status: 0, unlisted: unlisted() };
+        }
+        track(audioProbeUrl);
+        const ra = await doFetch(audioProbeUrl, { Range: "bytes=0-4095" });
+        track(ra.url);
+        const ab = Buffer.from(await ra.arrayBuffer());
+        if (!((ra.status === 200 || ra.status === 206) && ab.length > 0)) {
+          return { ok: false, stage: "inline_audio_segment", status: ra.status, unlisted: unlisted() };
+        }
+        break;
+      }
     }
-    mediaUrl = r2.url;
-    mediaText = t2;
+  }
+
+  const sub = isMaster
+    ? firstLines.find((l) => !l.startsWith("#"))
+    : firstLines.find((l) => !l.startsWith("#") && /\.m3u8(\?|$)/i.test(l));
+  if (sub && Object.prototype.hasOwnProperty.call(inlineMap, sub)) {
+    mediaText = inlineMap[sub].trim();
+    if (!mediaText.replace(/^\uFEFF/, "").trimStart().startsWith("#EXTM3U")) {
+      return { ok: false, stage: "inline_variant", status: 0, unlisted: unlisted() };
+    }
+  } else if (sub) {
+    const subUrl = resolveMediaUri(sub, mediaUrl);
+    if (subUrl) {
+      track(subUrl);
+      const r2 = await doFetch(subUrl);
+      track(r2.url);
+      const t2 = await r2.text();
+      if (!r2.ok || !t2.includes("#EXTM3U")) {
+        return { ok: false, stage: "variant", status: r2.status, unlisted: unlisted() };
+      }
+      mediaUrl = r2.url;
+      mediaText = t2;
+    }
   }
 
   const lines = mediaText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const keyLine = lines.find((l) => l.startsWith("#EXT-X-KEY:") && l.includes("URI="));
-  if (keyLine && mediaUrl) {
+  if (keyLine) {
     const km = keyLine.match(/URI="([^"]+)"/);
-    if (km) {
-      const keyUrl = new URL(km[1], mediaUrl).toString();
-      track(keyUrl);
-      const rk = await doFetch(keyUrl);
-      track(rk.url);
-      if (!rk.ok) return { ok: false, stage: "key", status: rk.status, unlisted: unlisted() };
+    if (km && km[1].trim() !== "hg-inline://key") {
+      const keyUrl = resolveMediaUri(km[1], mediaUrl);
+      if (keyUrl) {
+        track(keyUrl);
+        const rk = await doFetch(keyUrl);
+        track(rk.url);
+        if (!rk.ok) return { ok: false, stage: "key", status: rk.status, unlisted: unlisted() };
+      }
+    }
+  }
+  const mapLine = lines.find((l) => l.startsWith("#EXT-X-MAP:") && /URI="([^"]+)"/i.test(l));
+  if (mapLine) {
+    const mm = mapLine.match(/URI="([^"]+)"/i);
+    const mapUrl = mm ? resolveMediaUri(mm[1], mediaUrl) : "";
+    if (mapUrl) {
+      track(mapUrl);
+      const rm = await doFetch(mapUrl, { Range: "bytes=0-4095" });
+      track(rm.url);
+      const mb = Buffer.from(await rm.arrayBuffer());
+      if (!((rm.status === 200 || rm.status === 206) && mb.length > 0)) {
+        return { ok: false, stage: "init_map", status: rm.status, unlisted: unlisted() };
+      }
     }
   }
   const seg = lines.find((l) => !l.startsWith("#"));
-  if (!seg || !mediaUrl) return { ok: false, stage: "empty_playlist", status: 200, unlisted: unlisted() };
-  const segUrl = new URL(seg, mediaUrl).toString();
+  const segUrl = seg ? resolveMediaUri(seg, mediaUrl) : "";
+  if (!segUrl) return { ok: false, stage: "empty_playlist", status: 200, unlisted: unlisted() };
   track(segUrl);
   const rs = await doFetch(segUrl, { Range: "bytes=0-4095" });
   track(rs.url);
@@ -1269,6 +1603,8 @@ async function probeMedia(manifest, playInfo) {
     stage: "segment",
     status: rs.status,
     bytes: sb.length,
+    qualitiesCount: qualities.length,
+    inlinePlaylistsCount: Object.keys(inlineMap).length,
     unlisted: unlisted(),
   };
 }
@@ -1290,16 +1626,26 @@ class VerifyError extends Error {
 }
 
 function assertPlaybackFormatMatchesCapabilities(manifest, pb, label = "playback()") {
-  const playUrl = pb?.video_url || pb?.streams?.main || pb?.video_url_hevc || pb?.streams?.hevc || "";
-  const hasInline = typeof pb?.playlist === "string" && pb.playlist.trim().startsWith("#EXTM3U");
+  const qualities = Array.isArray(pb?.qualities) ? pb.qualities : [];
+  const allUrls = [
+    pb?.video_url,
+    pb?.streams?.main,
+    pb?.video_url_hevc,
+    pb?.streams?.hevc,
+    ...qualities.map((q) => q?.url),
+  ].filter((u) => typeof u === "string" && u.trim());
+  const hasInline = isInlineM3u8(pb?.playlist)
+    || isInlineM3u8(pb?.playlistHevc)
+    || qualities.some((q) => isInlineM3u8(q?.playlist))
+    || (pb?.inlinePlaylists && typeof pb.inlinePlaylists === "object" && Object.keys(pb.inlinePlaylists).length > 0);
   const capPb = manifest.capabilities?.playback || {};
-  if ((pb?.streams?.mp4 || (!hasInline && /\.mp4(?:[?#]|$)/i.test(playUrl))) && !capPb.mp4) {
+  if ((pb?.streams?.mp4 || allUrls.some((u) => /\.mp4(?:[?#]|$)/i.test(u))) && !capPb.mp4) {
     throw new VerifyError(
       `${label} 返回了 MP4 播放地址，但 manifest.capabilities.playback.mp4 为 false`,
       "将 manifest.capabilities.playback.mp4 设为 true，使能力声明与实际返回流格式一致",
     );
   }
-  if ((hasInline || /\.m3u8(?:[?#]|$)/i.test(playUrl)) && !capPb.hls) {
+  if ((hasInline || allUrls.some((u) => /\.m3u8(?:[?#]|$)/i.test(u))) && !capPb.hls) {
     throw new VerifyError(
       `${label} 返回了 HLS (.m3u8) 播放地址，但 manifest.capabilities.playback.hls 为 false`,
       "将 manifest.capabilities.playback.hls 设为 true，使能力声明与实际返回流格式一致",
@@ -1894,20 +2240,7 @@ async function main() {
       t0 = Date.now();
       const pb = await coldSandbox.call("playback", { id: sampleId, ep: det.episodes[0].ep_num });
       const playUrl = pb?.video_url || pb?.streams?.main || pb?.video_url_hevc || pb?.streams?.hevc || "";
-      const hasInline = typeof pb?.playlist === "string" && pb.playlist.trim().startsWith("#EXTM3U");
-      if (!hasInline && !/^https:\/\//i.test(playUrl)) {
-        throw new VerifyError(
-          `playback() 未返回有效的 https:// 地址或内联 playlist：${JSON.stringify(playUrl)}`,
-          "核对 playback() 请求路径与返回字段（video_url 与 streams.main）",
-        );
-      }
-      if (/^\/(hls|seg|img)\b/i.test(playUrl)) {
-        throw new VerifyError(
-          "playback() 不得返回客户端本地媒体代理前缀（/hls、/seg、/img）",
-          "直接返回上游原始 https:// 播放地址",
-        );
-      }
-      assertPlaybackFormatMatchesCapabilities(manifest, pb, "playback()");
+      validatePlaybackPayload(manifest, pb, "playback()");
       const probe = await probeMedia(manifest, pb);
       report.checks.playbackProbe = probe;
       if (!probe.ok) {
@@ -1922,7 +2255,8 @@ async function main() {
           `将上述域名（或 https://*.主域）补入 manifest.network.mediaOrigins`,
         );
       }
-      emitRow("PASS", "冷沙箱播放真链", Date.now() - t0, `${probe.stage} HTTP ${probe.status} (${probe.bytes} B)，mediaOrigins 全覆盖`);
+      const qNote = probe.qualitiesCount ? `，${probe.qualitiesCount} 档画质` : "";
+      emitRow("PASS", "冷沙箱播放真链", Date.now() - t0, `${probe.stage} HTTP ${probe.status} (${probe.bytes} B)${qNote}，mediaOrigins 全覆盖`);
 
       if (det.episodes.length >= 2) {
         const secondEp = det.episodes[1].ep_num;
@@ -1960,20 +2294,8 @@ async function main() {
           }
         } else {
           const playUrl2 = pb2?.video_url || pb2?.streams?.main || pb2?.video_url_hevc || pb2?.streams?.hevc || "";
-          const hasInline2 = typeof pb2?.playlist === "string" && pb2.playlist.trim().startsWith("#EXTM3U");
-          if (!hasInline2 && !/^https:\/\//i.test(playUrl2)) {
-            throw new VerifyError(
-              `多集源第 ${secondEp} 集 playback() 未返回有效的 https:// 地址或内联 playlist：${JSON.stringify(playUrl2)}`,
-              "核对 playback({ id, ep }) 非首集的取链与返回字段",
-            );
-          }
-          if (/^\/(hls|seg|img)\b/i.test(playUrl2)) {
-            throw new VerifyError(
-              `第 ${secondEp} 集 playback() 不得返回客户端本地媒体代理前缀（/hls、/seg、/img）`,
-              "直接返回上游原始 https:// 播放地址",
-            );
-          }
-          assertPlaybackFormatMatchesCapabilities(manifest, pb2, `playback(ep=${secondEp})`);
+          const hasInline2 = isInlineM3u8(pb2?.playlist) || isInlineM3u8(pb2?.playlistHevc);
+          validatePlaybackPayload(manifest, pb2, `playback(ep=${secondEp})`);
           if (playUrl && playUrl2 && playUrl2 === playUrl && (!hasInline2 || pb2.playlist === pb.playlist)) {
             warnings.push(`第 ${secondEp} 集与第 ${det.episodes[0].ep_num} 集返回了完全相同的播放地址，请核对 playback() 是否忽略了 ep 参数`);
           }

@@ -114,6 +114,8 @@ pub struct PlaybackCapabilities {
     pub mp4: bool,
     #[serde(default)]
     pub subtitles: bool,
+    #[serde(default)]
+    pub qualities: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

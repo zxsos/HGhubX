@@ -2904,6 +2904,7 @@ mod tests {
                         hls: true,
                         mp4: false,
                         subtitles: false,
+                        qualities: false,
                     },
                     posts: false,
                     account: false,

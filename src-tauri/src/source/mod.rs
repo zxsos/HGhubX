@@ -119,6 +119,7 @@ mod tests {
                         hls: true,
                         mp4: true,
                         subtitles: false,
+                        qualities: false,
                     },
                     posts: false,
                     account: false,

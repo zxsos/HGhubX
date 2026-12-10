@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 const NO_REFERER_TTL: Duration = Duration::from_secs(600);
 const MAX_NO_REFERER_ENTRIES: usize = 64;
 const STREAM_HEADERS_TTL: Duration = Duration::from_secs(600);
-const MAX_STREAM_HEADER_ENTRIES: usize = 64;
+const MAX_STREAM_HEADER_ENTRIES: usize = 128;
 const MAX_REFERER_BYTES: usize = 2048;
 const MAX_USER_AGENT_BYTES: usize = 256;
 const MAX_ORIGIN_BYTES: usize = 512;
@@ -42,13 +42,17 @@ pub(crate) const INLINE_PLAYLIST_PREFIX: &str = "hg-inline://playlist/";
 pub(crate) const INLINE_KEY_PREFIX: &str = "hg-inline://key/";
 pub(crate) const INLINE_KEY_PLACEHOLDER: &str = "hg-inline://key";
 const INLINE_MEDIA_TTL: Duration = Duration::from_secs(1800);
-const MAX_INLINE_PLAYLISTS: usize = 16;
+const MAX_INLINE_PLAYLISTS: usize = 96;
 const MAX_INLINE_PLAYLIST_BYTES: usize = 1024 * 1024;
-const MAX_INLINE_PLAYLIST_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INLINE_PLAYLIST_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INLINE_CHILD_PLAYLISTS: usize = 16;
+const MAX_INLINE_CHILD_PLAYLIST_KEY_LEN: usize = 64;
+const MAX_INLINE_CHILD_PLAYLIST_BYTES: usize = 512 * 1024;
+const MAX_INLINE_CHILD_PLAYLIST_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INLINE_KEYS: usize = 64;
-const MAX_STREAM_INLINE_KEYS: usize = 64;
+const MAX_STREAM_INLINE_KEYS: usize = 128;
 const MAX_DECRYPT_PLANS: usize = 32;
-const MAX_DECRYPT_BY_URL: usize = 64;
+const MAX_DECRYPT_BY_URL: usize = 128;
 const MAX_DECRYPT_SEG_INDEX: usize = 4096;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -462,6 +466,98 @@ fn forget_stream_headers(url: &str) {
 
 pub(crate) fn is_inline_media_url(url: &str) -> bool {
     url.starts_with("hg-inline://")
+}
+
+pub(crate) fn is_inline_playlist_url(url: &str) -> bool {
+    extract_inline_playlist_token(url).is_some()
+}
+
+pub(crate) fn is_registered_inline_playlist(url: &str) -> bool {
+    let Some(token) = extract_inline_playlist_token(url) else {
+        return false;
+    };
+    let now = Instant::now();
+    let active_source = crate::source::active_source_id_opt();
+    let req_scope = crate::net::request_scope();
+    let map = lock_inline_playlists();
+    map.get(token).is_some_and(|entry| {
+        now < entry.expires_at
+            && entry.source_id == active_source
+            && entry.req_scope == req_scope
+    })
+}
+
+fn is_valid_inline_playlist_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_INLINE_CHILD_PLAYLIST_KEY_LEN
+        && key != "."
+        && key != ".."
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn rewrite_inline_child_refs(text: &str, child_map: &HashMap<String, String>) -> String {
+    if child_map.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len().saturating_add(256));
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        if line.starts_with('#') {
+            if line.contains('"')
+                && crate::media_prefetch::contains_ascii_icase(line, b"URI")
+            {
+                if let Some((tag, attributes)) = crate::media_range::hls_attributes(line) {
+                    out.push_str(tag);
+                    out.push(':');
+                    for (i, attribute) in attributes.into_iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        if let Some((key, value)) = attribute.split_once('=') {
+                            let k = key.trim();
+                            let k_bytes = k.as_bytes();
+                            let is_uri_attr = k_bytes.len() >= 3
+                                && k_bytes[k_bytes.len() - 3..].eq_ignore_ascii_case(b"URI");
+                            if is_uri_attr {
+                                if let Some(uri) = value
+                                    .trim()
+                                    .strip_prefix('"')
+                                    .and_then(|v| v.strip_suffix('"'))
+                                {
+                                    if let Some(mapped) = child_map.get(uri.trim()) {
+                                        out.push_str(k);
+                                        out.push_str("=\"");
+                                        out.push_str(mapped);
+                                        out.push('"');
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        out.push_str(attribute);
+                    }
+                    out.push('\n');
+                    continue;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if let Some(mapped) = child_map.get(line.trim()) {
+            out.push_str(mapped);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn is_valid_hex_token(token: &str) -> bool {
@@ -906,70 +1002,213 @@ fn propagate_stream_decrypt_redirect(initial_url: &str, final_url: &str) {
 
 fn collect_play_info_urls(obj: &Map<String, Value>) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
-    for key in ["video_url", "video_url_hevc"] {
-        if let Some(u) = obj
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+    let mut push_unique = |raw: &str| {
+        let u = raw.trim();
+        if !u.is_empty() && !urls.iter().any(|existing| existing == u) {
             urls.push(u.to_string());
+        }
+    };
+    for key in ["video_url", "video_url_hevc"] {
+        if let Some(u) = obj.get(key).and_then(Value::as_str) {
+            push_unique(u);
         }
     }
     if let Some(streams) = obj.get("streams").and_then(Value::as_object) {
         for key in ["main", "hevc", "preview"] {
-            if let Some(u) = streams
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !urls.iter().any(|existing| existing == s))
-            {
-                urls.push(u.to_string());
+            if let Some(u) = streams.get(key).and_then(Value::as_str) {
+                push_unique(u);
+            }
+        }
+    }
+    if let Some(qualities) = obj.get("qualities").and_then(Value::as_array) {
+        for q in qualities {
+            if let Some(u) = q.as_object().and_then(|m| m.get("url")).and_then(Value::as_str) {
+                push_unique(u);
             }
         }
     }
     urls
 }
 
-/// Register per-stream headers, optional inline/decrypted HLS playlist, and
-/// unified `PlayInfo.decrypt` rules (plus backwards-compatible `hlsKey`).
-/// Strips raw `playlist`, `playlistBaseUrl`, `hlsKey`, `decrypt`, and legacy
-/// `mp4CencKey` from `info` before returning over IPC to the WebView.
+fn parse_validated_base_url(raw: Option<&Value>) -> Option<String> {
+    raw.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| crate::network_policy::parse_target(s).ok())
+        .map(|u| u.to_string())
+}
+
+/// Register per-stream headers, optional inline/decrypted HLS playlists
+/// (`playlist`, `playlistHevc`, `inlinePlaylists`, and per-quality `playlist`),
+/// and unified `PlayInfo.decrypt` rules (plus backwards-compatible `hlsKey`).
+/// Strips all raw inline playlist and secret fields before returning over IPC.
 pub(crate) fn register_play_info_media(info: &mut Value) {
     let Some(obj) = info.as_object_mut() else {
         return;
     };
+    let raw_inline_playlists = obj.remove("inlinePlaylists");
     let raw_playlist = obj.remove("playlist");
+    let raw_playlist_hevc = obj.remove("playlistHevc");
     let raw_playlist_base = obj.remove("playlistBaseUrl");
     let raw_hls_key = obj.remove("hlsKey");
     let raw_decrypt = obj.remove("decrypt");
     let _ = obj.remove("mp4CencKey");
 
     let prior_urls = collect_play_info_urls(obj);
-    let mut base_url_for_headers: Option<String> = None;
+    let explicit_base = parse_validated_base_url(raw_playlist_base.as_ref());
+    let fallback_base = prior_urls
+        .iter()
+        .find(|u| crate::network_policy::parse_target(u).is_ok())
+        .cloned();
+    let default_base = explicit_base.or(fallback_base);
+    let mut extra_base_urls: Vec<String> = Vec::new();
+    let mut record_base_for_headers = |b: &Option<String>| {
+        if let Some(ref s) = b {
+            if !extra_base_urls.iter().any(|e| e == s) {
+                extra_base_urls.push(s.clone());
+            }
+        }
+    };
 
+    // 1. Register optional child `inlinePlaylists` first so master playlists can reference them.
+    let mut child_map: HashMap<String, String> = HashMap::new();
+    let mut registered_child_urls: Vec<String> = Vec::new();
+    if let Some(entries) = raw_inline_playlists.as_ref().and_then(Value::as_object) {
+        let mut total_child_bytes = 0usize;
+        for (key, val) in entries {
+            if child_map.len() >= MAX_INLINE_CHILD_PLAYLISTS {
+                break;
+            }
+            if !is_valid_inline_playlist_key(key) {
+                continue;
+            }
+            let Some(text) = val.as_str() else {
+                continue;
+            };
+            if text.len() > MAX_INLINE_CHILD_PLAYLIST_BYTES {
+                continue;
+            }
+            if total_child_bytes.saturating_add(text.len()) > MAX_INLINE_CHILD_PLAYLIST_TOTAL_BYTES {
+                continue;
+            }
+            if let Some(inline_url) = register_inline_playlist(text.to_string(), default_base.clone())
+            {
+                total_child_bytes = total_child_bytes.saturating_add(text.len());
+                child_map.insert(key.clone(), inline_url.clone());
+                registered_child_urls.push(inline_url);
+                record_base_for_headers(&default_base);
+            }
+        }
+    }
+
+    // Deduplicate identical master inline playlists within a single PlayInfo response
+    // (e.g. when `playlist` and `qualities[0].playlist` or `playlistHevc` carry the same text).
+    let mut dedup_masters: HashMap<(String, Option<String>), String> = HashMap::new();
+    let mut register_master_playlist =
+        |raw_text: String, base_url: Option<String>| -> Option<String> {
+            let rewritten = rewrite_inline_child_refs(&raw_text, &child_map);
+            let dedup_key = (rewritten.clone(), base_url.clone());
+            if let Some(existing) = dedup_masters.get(&dedup_key) {
+                return Some(existing.clone());
+            }
+            let inline_url = register_inline_playlist(rewritten, base_url)?;
+            dedup_masters.insert(dedup_key, inline_url.clone());
+            Some(inline_url)
+        };
+
+    // 2. Register top-level `playlist` (main slot) and `playlistHevc` (hevc slot).
     if let Some(playlist_text) = raw_playlist.and_then(|v| match v {
         Value::String(s) => Some(s),
         _ => None,
     }) {
-        let explicit_base = raw_playlist_base
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|s| crate::network_policy::parse_target(s).ok())
-            .map(|u| u.to_string());
-        let fallback_base = prior_urls
-            .iter()
-            .find(|u| crate::network_policy::parse_target(u).is_ok())
-            .cloned();
-        let resolved_base = explicit_base.or(fallback_base);
-        if let Some(inline_url) = register_inline_playlist(playlist_text, resolved_base.clone()) {
-            base_url_for_headers = resolved_base;
+        if let Some(inline_url) = register_master_playlist(playlist_text, default_base.clone()) {
+            record_base_for_headers(&default_base);
             obj.insert("video_url".into(), Value::String(inline_url.clone()));
             if let Some(streams) = obj.get_mut("streams").and_then(Value::as_object_mut) {
                 streams.insert("main".into(), Value::String(inline_url));
             }
+        }
+    }
+
+    if let Some(hevc_text) = raw_playlist_hevc.and_then(|v| match v {
+        Value::String(s) => Some(s),
+        _ => None,
+    }) {
+        if let Some(inline_url) = register_master_playlist(hevc_text, default_base.clone()) {
+            record_base_for_headers(&default_base);
+            obj.insert("video_url_hevc".into(), Value::String(inline_url.clone()));
+            if let Some(streams) = obj.get_mut("streams").and_then(Value::as_object_mut) {
+                streams.insert("hevc".into(), Value::String(inline_url));
+            }
+        }
+    }
+
+    // 3. Register per-quality inline playlists and strip raw `playlist`/`playlistBaseUrl`.
+    if let Some(Value::Array(mut qualities)) = obj.remove("qualities") {
+        let mut clean_qualities: Vec<Value> = Vec::with_capacity(qualities.len());
+        for entry in qualities.drain(..) {
+            let Value::Object(mut q) = entry else {
+                continue;
+            };
+            let q_playlist = q.remove("playlist");
+            let q_base_raw = q.remove("playlistBaseUrl");
+            let mut registered_for_item = false;
+            if let Some(playlist_text) = q_playlist.and_then(|v| match v {
+                Value::String(s) => Some(s),
+                _ => None,
+            }) {
+                let item_existing_base = q
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !is_inline_media_url(s))
+                    .and_then(|s| crate::network_policy::parse_target(s).ok())
+                    .map(|u| u.to_string());
+                let resolved_q_base = parse_validated_base_url(q_base_raw.as_ref())
+                    .or(item_existing_base)
+                    .or_else(|| default_base.clone());
+                if let Some(inline_url) =
+                    register_master_playlist(playlist_text, resolved_q_base.clone())
+                {
+                    record_base_for_headers(&resolved_q_base);
+                    q.insert("url".into(), Value::String(inline_url));
+                    registered_for_item = true;
+                }
+            }
+            let valid_url = q
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|u| {
+                    !u.is_empty()
+                        && (registered_for_item
+                            || (!is_inline_media_url(u)
+                                && (u.starts_with("http://") || u.starts_with("https://"))))
+                });
+            if valid_url {
+                clean_qualities.push(Value::Object(q));
+            }
+        }
+        if !clean_qualities.is_empty() {
+            obj.insert("qualities".into(), Value::Array(clean_qualities));
+        }
+    }
+
+    // 4. Backfill `video_url`/`streams.main` and `video_url_hevc`/`streams.hevc`
+    //    from finalized `qualities[]` (and copy `video_url_hevc` -> `video_url` if still empty).
+    crate::source::commands::backfill_streams_from_qualities(obj);
+    let main_empty = obj
+        .get("video_url")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty());
+    if main_empty {
+        if let Some(hevc) = obj
+            .get("video_url_hevc")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+        {
+            obj.insert("video_url".into(), Value::String(hevc));
         }
     }
 
@@ -1000,11 +1239,11 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
         }
     }
     if !key_tokens.is_empty() {
-        for u in &current_urls {
+        for u in current_urls.iter().chain(registered_child_urls.iter()) {
             bind_stream_inline_keys(u, &key_tokens);
         }
     } else {
-        for u in &current_urls {
+        for u in current_urls.iter().chain(registered_child_urls.iter()) {
             unbind_stream_inline_keys(u);
         }
     }
@@ -1037,8 +1276,11 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
                 bind_stream_decrypt_url(u, id, DecryptUrlRole::Direct);
             }
         }
+        for u in &registered_child_urls {
+            bind_stream_decrypt_url(u, id, DecryptUrlRole::ChildPlaylist);
+        }
     } else {
-        for u in &current_urls {
+        for u in current_urls.iter().chain(registered_child_urls.iter()) {
             unbind_stream_decrypt_url(u);
         }
     }
@@ -1048,25 +1290,24 @@ pub(crate) fn register_play_info_media(info: &mut Value) {
         .map(sanitize_play_headers)
         .unwrap_or_default();
     if headers.is_empty() {
-        for u in &current_urls {
-            forget_stream_headers(u);
-        }
-        if let Some(ref base) = base_url_for_headers {
-            forget_stream_headers(base);
-        }
-        for u in &prior_urls {
+        for u in current_urls
+            .iter()
+            .chain(registered_child_urls.iter())
+            .chain(extra_base_urls.iter())
+            .chain(prior_urls.iter())
+        {
             forget_stream_headers(u);
         }
         return;
     }
-    for u in &current_urls {
+    for u in current_urls.iter().chain(registered_child_urls.iter()) {
         if is_inline_media_url(u)
             || url::Url::parse(u).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
         {
             remember_stream_headers(u, &headers);
         }
     }
-    if let Some(ref base) = base_url_for_headers {
+    for base in &extra_base_urls {
         remember_stream_headers(base, &headers);
     }
 }
