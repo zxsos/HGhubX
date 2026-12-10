@@ -208,7 +208,7 @@ export default function Feed({
     putPlayUrl, putHevcUrl, clearPlayUrl, clearAllPlayUrls, keepOnlyPlayUrl, isPlayUrlFresh, hasPlayUrl, putRelated, isCurrentPlayback, recordPlayStart, hasHistoryFor, resolvePrefetchEp,
   });
   const quality = usePlaybackQuality({
-    kind, playKey, qualities: playQualities[playKey], mainUrl, hevcUrl, preferHevc, setPreferHevc,
+    kind, scopeKey: `${playKey}:${lineEpoch}:${proxyRetry}`, qualities: playQualities[playKey], mainUrl, hevcUrl, preferHevc, setPreferHevc,
     selectedQualityId, setSelectedQualityId, videoRef, toast,
   });
   const playUrl = quality.plan.url;

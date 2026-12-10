@@ -136,14 +136,21 @@ button.feed-current-quality::after { content:""; position:absolute; inset:-4px; 
 .playback-setting-size.ios-segmented>.ios-segmented-items>.ios-button { position:relative; min-width:48px !important; min-inline-size:48px !important; min-height:28px !important; min-block-size:28px !important; padding:0 10px; font-size:12.5px; line-height:1.2; white-space:nowrap; }
 .playback-setting-size.ios-segmented>.ios-segmented-items>.ios-button::after { content:""; position:absolute; inset:-8px -2px; }
 .playback-setting-rate-row { flex-wrap:wrap; }
-.playback-setting-rates { width:100%; margin:-2px 0; padding:2px 0; scrollbar-width:none; overscroll-behavior-x:contain; }
-.playback-setting-rates::-webkit-scrollbar { display:none; }
-.fs-landscape .playback-setting-rates { overscroll-behavior-x:auto; overscroll-behavior-y:contain; }
-.playback-setting-rates .playback-rate-pills { display:flex; align-items:center; gap:2px; width:100%; min-width:max-content; flex:none; padding:3px; border:1px solid var(--ios-edge); border-radius:999px; background:var(--p-s2); }
-.playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill { position:relative; flex:1 1 auto; min-width:28px !important; min-inline-size:28px !important; min-height:34px !important; min-block-size:34px !important; padding:0 5px; border:0; border-radius:999px; background:transparent; color:var(--p-mut); box-shadow:none; font-size:12px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; }
-.playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill::after { content:""; position:absolute; inset:-5px 0; }
-.playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill.is-active { background:var(--p-primary); color:var(--p-on-primary) !important; box-shadow:var(--control-shadow); }
-.playback-setting-rates .playback-rate-pills>.ios-button.playback-quality-pill { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:0 10px; }
+.playback-setting-rates,
+.playback-setting-qualities { width:100%; margin:-2px 0; padding:2px 0; scrollbar-width:none; overscroll-behavior-x:contain; }
+.playback-setting-rates::-webkit-scrollbar,
+.playback-setting-qualities::-webkit-scrollbar { display:none; }
+.fs-landscape .playback-setting-rates,
+.fs-landscape .playback-setting-qualities { overscroll-behavior-x:auto; overscroll-behavior-y:contain; }
+.playback-setting-rates .playback-rate-pills,
+.playback-setting-qualities .playback-quality-pills { display:flex; align-items:center; gap:2px; width:100%; min-width:max-content; flex:none; padding:3px; border:1px solid var(--ios-edge); border-radius:999px; background:var(--p-s2); }
+.playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill,
+.playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill { position:relative; flex:1 1 auto; min-width:28px !important; min-inline-size:28px !important; min-height:34px !important; min-block-size:34px !important; padding:0 5px; border:0; border-radius:999px; background:transparent; color:var(--p-mut); box-shadow:none; font-size:12px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill::after,
+.playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill::after { content:""; position:absolute; inset:-5px 0; }
+.playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill.is-active,
+.playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill.is-active { background:var(--p-primary); color:var(--p-on-primary) !important; box-shadow:var(--control-shadow); }
+.playback-setting-qualities .playback-quality-pills>.ios-button.playback-quality-pill { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:0 10px; }
 .playback-quality-pill-badge { padding:1px 4px; border-radius:4px; background:rgba(255,255,255,.14); font-size:9.5px; font-weight:700; line-height:1.2; opacity:.9; }
 .playback-handoff-btn.ios-button { display:flex; align-items:center; justify-content:center; gap:8px; flex:none; width:100%; min-height:46px; margin:0; padding:10px 16px; border:1px solid var(--ios-edge); border-radius:16px; background:var(--p-s1); color:var(--p-on); box-shadow:none; font-size:13.5px; font-weight:600; }
 .ios-overlay-sheet.is-landscape-drawer .video-details-sheet,
@@ -183,7 +190,8 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
 .fs-landscape .playback-settings-overlay .playback-setting-row>.ios-setting-icon { width:28px; height:28px; }
 .fs-landscape .playback-settings-overlay .playback-setting-row>.ios-switch { height:36px; min-height:36px; min-block-size:36px !important; }
 .fs-landscape .playback-settings-overlay .playback-settings-group>.playback-setting-row .text-mut { display:none; }
-.fs-landscape .playback-settings-overlay .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill { min-height:30px !important; min-block-size:30px !important; }
+.fs-landscape .playback-settings-overlay .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill,
+.fs-landscape .playback-settings-overlay .playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill { min-height:30px !important; min-block-size:30px !important; }
 .fs-landscape .playback-settings-overlay .playback-handoff-btn.ios-button { min-height:40px !important; min-block-size:40px !important; padding:6px 12px; border-radius:12px; font-size:13px; }
 @media(max-width:430px) {
   .mobile-fs-controls { gap:6px !important; }
@@ -201,7 +209,8 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .playback-quick-grid:is([data-tile-count="8"],[data-tile-count="10"])>.playback-quick-tile.ios-button:nth-child(n+7) { grid-column:span 6; }
   .playback-setting-fit-row { flex-wrap:wrap; }
   .playback-setting-fit-row>.playback-setting-size.ios-segmented { width:100%; margin-left:0; }
-  .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill { min-width:26px !important; min-inline-size:26px !important; padding:0 3px; font-size:11.5px; }
+  .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill,
+  .playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill { min-width:26px !important; min-inline-size:26px !important; padding:0 3px; font-size:11.5px; }
 }
 @media(max-width:360px) {
   .mobile-playback-dock { gap:6px; }
@@ -252,7 +261,8 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .playback-setting-row>.ios-setting-icon { width:28px; height:28px; }
   .playback-setting-row>.ios-switch { height:36px; min-height:36px; min-block-size:36px !important; }
   .playback-settings-group>.playback-setting-row .text-mut { display:none; }
-  .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill { min-height:30px !important; min-block-size:30px !important; }
+  .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill,
+  .playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill { min-height:30px !important; min-block-size:30px !important; }
   .playback-handoff-btn.ios-button { min-height:40px !important; min-block-size:40px !important; padding:6px 12px; border-radius:12px; font-size:13px; }
 }
 @media(max-height:520px) and (orientation:landscape) {
@@ -310,6 +320,7 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   .current-video-tag.ios-button:not(:disabled):hover { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
   .playback-quick-tile.ios-button:not(:disabled):hover,
   .playback-handoff-btn.ios-button:not(:disabled):hover { background-color: var(--p-s2); border-color: var(--p-s4); }
-  .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill:not(.is-active):not(:disabled):hover { background-color: var(--p-hover); color: var(--p-on); }
+  .playback-setting-rates .playback-rate-pills>.ios-button.playback-rate-pill:not(.is-active):not(:disabled):hover,
+  .playback-setting-qualities .playback-quality-pills>.ios-button.playback-rate-pill:not(.is-active):not(:disabled):hover { background-color: var(--p-hover); color: var(--p-on); }
   .episode-chunk-pill.ios-filter-pill:not(:disabled):hover { background-color: var(--p-s4); color: var(--p-on); }
 }

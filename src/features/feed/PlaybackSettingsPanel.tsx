@@ -211,8 +211,8 @@ export function PlaybackSettingsPanel({
               <div className="playback-setting-copy flex-1 min-w-0">
                 <div className="playback-setting-title text-[14px] text-on">{tr("player.quality")}</div>
               </div>
-              <div className="playback-setting-rates scroll-x" role="group" aria-label={tr("player.quality")}>
-                <div className="ios-segmented-items playback-rate-pills">
+              <div className="playback-setting-qualities scroll-x" role="group" aria-label={tr("player.quality")}>
+                <div className="ios-segmented-items playback-quality-pills">
                   {qualityOptions.map((opt) => {
                     const active = opt.id === activeQualityId;
                     const showBadge = Boolean(opt.badge && opt.badge !== opt.label);

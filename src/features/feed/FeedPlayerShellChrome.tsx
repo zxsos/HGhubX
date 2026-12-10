@@ -165,12 +165,19 @@ export function FeedPlayerShellChrome({
     onSwitched: onLineSwitched,
     toast,
   });
+  const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
   const closeQuickMenu = useCallback(() => setQuickMenu?.(null), [setQuickMenu]);
   useEffect(() => {
-    if (!active || controlsLocked || !!panel || (!fs && quickMenu === "line")) {
+    if (
+      !active
+      || controlsLocked
+      || !!panel
+      || (quickMenu === "line" && (!fs || !quickLines.canShow))
+      || (quickMenu === "quality" && !hasDynamicQualities)
+    ) {
       setQuickMenu?.((cur) => (cur === "quality" || cur === "line" ? null : cur));
     }
-  }, [active, controlsLocked, panel, fs, quickMenu, setQuickMenu]);
+  }, [active, controlsLocked, panel, fs, quickMenu, quickLines.canShow, hasDynamicQualities, setQuickMenu]);
   const [handoffPayload, setHandoffPayload] = useState<LanHandoffPayload | null>(null);
   const canHandoff = Boolean(activeSource?.id && !isDemoOfflineSource(activeSource) && curId > 0);
   const openHandoff = useCallback(() => {

@@ -245,15 +245,21 @@ export default function PlayerControls({
     };
   }, [openMenu, quickLines]);
 
-  useEffect(() => {
-    if (!visible) setOpenMenu(null);
-  }, [visible]);
-
   const hasDynamicQualities = Boolean(qualityOptions && qualityOptions.length >= 2 && onSelectQuality);
   const isLegacyTwoQuality = hasDynamicQualities && qualityMode === "legacy" && qualityOptions!.length === 2;
   const activeQualityLabel = qualityPillLabel || activeQuality?.label || (preferHevc ? tr("feed.hd") : tr("feed.sd"));
   const showQuickLinePopover = Boolean(quickLines?.canShow);
   const showFallbackLineBtn = !quickLines && Boolean(onOpenLines);
+
+  useEffect(() => {
+    if (
+      !visible
+      || (openMenu === "line" && !showQuickLinePopover)
+      || (openMenu === "quality" && (!hasDynamicQualities || isLegacyTwoQuality))
+    ) {
+      setOpenMenu(null);
+    }
+  }, [visible, openMenu, showQuickLinePopover, hasDynamicQualities, isLegacyTwoQuality]);
 
   return (
     <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${hasDock ? "has-dock" : ""} ${visible ? "" : "is-hidden"}`}

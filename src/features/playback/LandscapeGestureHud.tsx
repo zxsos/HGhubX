@@ -135,7 +135,7 @@ export function LandscapeGestureHud({ hud }: { hud: LandscapeGestureHudState | n
 
 export function usePlaybackQuality({
   kind,
-  playKey,
+  scopeKey,
   qualities,
   mainUrl,
   hevcUrl,
@@ -147,7 +147,7 @@ export function usePlaybackQuality({
   toast,
 }: {
   kind: "video" | "post";
-  playKey: string;
+  scopeKey: string;
   qualities?: readonly PlayQuality[];
   mainUrl: string;
   hevcUrl: string;
@@ -161,9 +161,9 @@ export function usePlaybackQuality({
   const [hlsLevels, setHlsLevels] = useState<HlsQualityLevel[]>([]);
   const [failed, setFailed] = useState<{ key: string; ids: string[] }>({ key: "", ids: [] });
 
-  useEffect(() => { setHlsLevels([]); }, [playKey]);
+  useEffect(() => { setHlsLevels([]); }, [scopeKey]);
 
-  const failedIds = failed.key === playKey ? failed.ids : undefined;
+  const failedIds = failed.key === scopeKey ? failed.ids : undefined;
   const plan = useMemo(() => resolveQualityPlan({
     qualities: kind === "video" ? qualities : undefined,
     mainUrl,
@@ -175,11 +175,15 @@ export function usePlaybackQuality({
   }), [kind, qualities, mainUrl, hevcUrl, hlsLevels, preferHevc, selectedQualityId, failedIds]);
 
   const onPreferHevcChange = useCallback((next: boolean) => {
+    setFailed({ key: "", ids: [] });
     setSelectedQualityId(null);
     setPreferHevc(next);
-  }, [setPreferHevc]);
+  }, [setPreferHevc, setSelectedQualityId]);
 
   const onSelectQuality = useCallback((option: ResolvedQualityOption) => {
+    setFailed((prev) => (prev.key === scopeKey && prev.ids.includes(option.id)
+      ? { key: scopeKey, ids: prev.ids.filter((id) => id !== option.id) }
+      : prev));
     if (plan.mode === "legacy") {
       setSelectedQualityId(null);
       setPreferHevc(option.id === LEGACY_HD_QUALITY_ID);
@@ -190,14 +194,14 @@ export function usePlaybackQuality({
       setSelectedQualityId(option.id);
     }
     toast(formatQualitySwitchedMessage(option, plan.mode), "ok", "playback-hint");
-  }, [plan.mode, plan.active?.id, plan.url, setPreferHevc, videoRef, toast]);
+  }, [scopeKey, plan.mode, plan.active?.id, plan.url, setPreferHevc, setSelectedQualityId, videoRef, toast]);
 
   const tryFallback = useCallback((): boolean => {
     const fallback = pickFallbackQuality(plan, failedIds);
     if (!fallback) return false;
     setFailed((prev) => ({
-      key: playKey,
-      ids: prev.key === playKey ? [...prev.ids, fallback.failed.id] : [fallback.failed.id],
+      key: scopeKey,
+      ids: prev.key === scopeKey ? [...prev.ids, fallback.failed.id] : [fallback.failed.id],
     }));
     if (fallback.disablePreferHevc) setPreferHevc(false);
     if (fallback.fallback.kind === "stream" && plan.url) {
@@ -209,7 +213,7 @@ export function usePlaybackQuality({
     }
     toast(fallback.message, "info", "playback-hint");
     return true;
-  }, [plan, failedIds, playKey, setPreferHevc, videoRef, toast]);
+  }, [plan, failedIds, scopeKey, setPreferHevc, setSelectedQualityId, videoRef, toast]);
 
   return {
     selectedQualityId,
