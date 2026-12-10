@@ -166,6 +166,7 @@ struct WarmState {
     captured_clear_epoch: u64,
     captured_global_epoch: u64,
     injected_cookies: BTreeMap<String, String>,
+    seeded_origins: HashSet<String>,
     webview_touched: bool,
     last_interactive_abort: Option<(Instant, String)>,
     fast_cooldown_until: Option<Instant>,
@@ -1137,7 +1138,10 @@ where
     for (raw_name, raw_val) in raw_iter {
         let name = raw_name.trim();
         let val = raw_val.trim();
-        if name.is_empty() || val.is_empty() {
+        if name.is_empty()
+            || val.is_empty()
+            || super::clearance::is_ephemeral_challenge_cookie(name)
+        {
             continue;
         }
         if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
@@ -1329,6 +1333,7 @@ fn invalidate_session_state(source_id: &str) {
             st.warmed_epoch = st.warmed_epoch.saturating_add(1);
             st.captured_clear_epoch = new_clear;
             st.injected_cookies.clear();
+            st.seeded_origins.clear();
             st.webview_touched = false;
             st.last_interactive_abort = None;
             st.fast_cooldown_until = None;
@@ -1359,6 +1364,7 @@ fn invalidate_all_session_states() {
             st.captured_clear_epoch = new_clear;
             st.captured_global_epoch = new_global;
             st.injected_cookies.clear();
+            st.seeded_origins.clear();
             st.webview_touched = false;
             st.last_interactive_abort = None;
             st.fast_cooldown_until = None;
@@ -2734,6 +2740,11 @@ async fn run_full_page_warmup(
     let had_live_webview = state.webview_touched
         && state.captured_clear_epoch == start_clear_epoch
         && state.captured_global_epoch == start_global_epoch;
+    if !had_live_webview {
+        state.seeded_origins.clear();
+    }
+    let origin_key = plan.initial_origin.to_ascii_lowercase();
+    let origin_already_seeded = had_live_webview && state.seeded_origins.contains(&origin_key);
 
     // Invalidate warm state upfront so failed/aborted warmups never leave stale `warmed_origin`
     // or stale `injected_cookies` behind.
@@ -2767,7 +2778,7 @@ async fn run_full_page_warmup(
 
     state.webview_touched = true;
 
-    let nav_cookies = if had_live_webview {
+    let nav_cookies = if origin_already_seeded {
         plan.explicit_cookies.clone()
     } else {
         merge_seed_and_explicit_cookies(&plan.seed_cookies, &plan.explicit_cookies)
@@ -2785,6 +2796,7 @@ async fn run_full_page_warmup(
         &req.cancel_notify,
     )
     .await?;
+    state.seeded_origins.insert(origin_key);
     let before_seq = nav_res.load_seq;
 
     let mut visible_guard = VisibleGuard::new(&req.source_id, Arc::clone(session));
@@ -3304,6 +3316,7 @@ async fn run_full_page_warmup(
         && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == start_global_epoch
     {
         state.warmed_origin = None;
+        state.seeded_origins.clear();
         state.webview_touched = false;
         park_blank_or_clear(&req.source_id).await;
     }
@@ -3334,6 +3347,9 @@ async fn run_manual_capture(
     let had_live_webview = state.webview_touched
         && state.captured_clear_epoch == start_clear_epoch
         && state.captured_global_epoch == start_global_epoch;
+    if !had_live_webview {
+        state.seeded_origins.clear();
+    }
 
     state.warmed_origin = None;
     state.injected_cookies.clear();
@@ -3377,6 +3393,9 @@ async fn run_manual_capture(
         &req.cancel_notify,
     )
     .await?;
+    state
+        .seeded_origins
+        .insert(plan.initial_origin.to_ascii_lowercase());
 
     let mut visible_guard = VisibleGuard::new(&req.source_id, Arc::clone(session));
     let dark = app_theme_dark();
@@ -3528,6 +3547,7 @@ async fn run_manual_capture(
         && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == start_global_epoch
     {
         state.warmed_origin = None;
+        state.seeded_origins.clear();
         state.webview_touched = false;
         state.last_interactive_abort = None;
         park_blank_or_clear(&req.source_id).await;
