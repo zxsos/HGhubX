@@ -28,7 +28,7 @@ function load(scope: string, kind: RankKind, force = false) {
   const current = cache;
   if (current.pending.has(kind)) return;
   const previous = current.boards.get(kind) ?? EMPTY;
-  if (!force && previous.loadedAt && Date.now() - previous.loadedAt < FRESH_MS) return;
+  if (!force && !previous.error && previous.loadedAt && Date.now() - previous.loadedAt < FRESH_MS) return;
   const update = (state: RankState) => {
     if (cache !== current) return;
     current.boards.set(kind, state);
@@ -58,7 +58,7 @@ export function useRankings(scope: string | null, kind: RankKind, active: boolea
   const state = useSyncExternalStore(subscribe, getSnapshot);
   useEffect(() => { if (active && scope !== null) load(scope, kind); }, [active, scope, kind]);
   const refresh = useCallback(() => {
-    if (active && scope !== null) load(scope, kind, true);
-  }, [active, scope, kind]);
+    if (scope !== null) load(scope, kind, true);
+  }, [scope, kind]);
   return { state, refresh };
 }
