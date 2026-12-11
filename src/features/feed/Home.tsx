@@ -1,7 +1,7 @@
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isMobile } from "../../shared/api/api";
-import { isSiteAccessError } from "../../shared/api/errorFormat";
+import { isSiteAccessError, isSiteVerificationRequired } from "../../shared/api/errorFormat";
 import type { VideoCard } from "../../shared/api/types";
 import { playbackLogEnabled, tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { useAccountScope, useNavigationActions, usePlaybackChrome, useSourceState, useToast } from "../../shared/model/store";
@@ -47,6 +47,7 @@ type FeedPageRecovery = {
 };
 
 type SiteAccessAttempt = {
+  stillBlocked: boolean;
   id: number;
   scope: string;
   reset: boolean;
@@ -172,6 +173,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
   const siteAccessAttempt = useRef<SiteAccessAttempt | null>(null);
+  const [visibleAttempt, setVisibleAttempt] = useState<SiteAccessAttempt | null>(null);
+  const updateAttempt = useCallback((attempt: SiteAccessAttempt | null) => {
+    siteAccessAttempt.current = attempt;
+    setVisibleAttempt(attempt);
+  }, []);
   const nextSiteAccessId = useRef(0);
   const loadingRef = useRef(false);
   const activeRef = useRef(active);
@@ -258,7 +264,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     }
     let retryAfterScopeChange = false;
     loadingRef.current = true;
-    siteAccessAttempt.current = null;
+    updateAttempt(null);
     setLoading(true);
     setError("");
     if (reset) setDone(false);
@@ -364,7 +370,10 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       if (!stale) {
         firstPageOutcome = needsSiteAccess ? "site_access" : "error";
         if (needsSiteAccess) {
-          siteAccessAttempt.current = { id: ++nextSiteAccessId.current, scope: requestScope, reset, manual: options?.manual, page };
+          updateAttempt({
+            id: ++nextSiteAccessId.current, scope: requestScope, reset, manual: options?.manual, page,
+            stillBlocked: Boolean(resume) && isSiteVerificationRequired(e),
+          });
         }
         if (needsSiteAccess || !options?.manual || !itemsRef.current.length) setError(message);
         if (!reset) retryAt.current = Date.now() + 5000;
@@ -392,7 +401,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         void load(true);
       }
     }
-  }, [done, resetDecks, toast]);
+  }, [done, resetDecks, toast, updateAttempt]);
 
   useEffect(() => {
     const onRefresh = () => {
@@ -440,7 +449,8 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
       void load(false);
     }
   }, [load]);
-  const pendingSiteAccess = siteAccessAttempt.current?.scope === feedScope ? siteAccessAttempt.current : null;
+  const pendingSiteAccess = visibleAttempt?.scope === feedScope ? visibleAttempt : null;
+  const displayError = pendingSiteAccess?.stillBlocked ? tr("feed.homeStillNeedsSiteVerification") : error;
   const recoveryKey = pendingSiteAccess?.id ?? feedScope;
   const retrySiteAccess = () => {
     if (pendingSiteAccess) {
@@ -478,7 +488,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             </div>
           )}
           <Empty icon={<ISearch size={26} />} title={tr("feed.hiddenContentMarkedNotInterested")}
-            sub={loading ? tr("feed.fetchingMoreItems") : error ? tr("feed.failedToLoadMore", error) : done ? tr("feed.allCurrentRecommendationsWereFiltered") : tr("feed.autoFetchLimitReachedTapTo")} />
+            sub={loading ? tr("feed.fetchingMoreItems") : error ? tr("feed.failedToLoadMore", displayError) : done ? tr("feed.allCurrentRecommendationsWereFiltered") : tr("feed.autoFetchLimitReachedTapTo")} />
           {pendingSiteAccess && error && (
             <ErrorRecoveryActions siteAccessOnly compact error={error} onSiteAccessResolved={retrySiteAccess}
               recoveryKey={recoveryKey} className="mt-3" />
@@ -493,7 +503,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
               <ActiveSourcePill />
             </div>
           )}
-          <Empty icon={<ISearch size={26} />} title={tr("feed.failedToLoadHomeFeed")} sub={error} action={tr("common.retry")} onAction={() => void load(true)}>
+          <Empty icon={<ISearch size={26} />} title={tr("feed.failedToLoadHomeFeed")} sub={displayError} action={tr("common.retry")} onAction={() => void load(true)}>
             <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(true)}
               onSiteAccessResolved={pendingSiteAccess ? retrySiteAccess : undefined} recoveryKey={recoveryKey} className="mt-3" />
           </Empty>

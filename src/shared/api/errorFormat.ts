@@ -688,6 +688,15 @@ export function classifyApiError(rawError: unknown): ClassifiedApiError {
   };
 }
 
+/** A host/plugin verification signal, not a plain 403, a login failure or a translated hint. */
+export function isSiteVerificationRequired(err: unknown): boolean {
+  if (!err) return false;
+  const reason = (typeof err === "object" && (err as ApiCallError).reasonCode)
+    || classifyApiError(err instanceof Error ? err.message : err).reasonCode;
+  return reason === "SRC_SITE_VERIFY" || reason === "error.sourceBrowserFetchNeedsVerification"
+    || reason === "error.sourceSiteVerifyRequired";
+}
+
 /** Determine whether an error (Error object or display string) indicates missing site verification or cookies. */
 export function isSiteAccessError(err: unknown): boolean {
   if (!err) return false;

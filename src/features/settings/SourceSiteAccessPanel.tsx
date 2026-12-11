@@ -131,12 +131,7 @@ export function SourceSiteAccessPanel({
       const res = await api.sourceVerifySite(sourceId);
       setStatus(res.status);
       onStatusChange?.(res.status);
-      toast(
-        res.nativeVerified
-          ? tr("source.siteAccessVerifyPassed")
-          : tr("source.siteAccessVerifyPassedBrowser"),
-        "ok",
-      );
+      toast(tr("source.siteAccessVerificationInfoSaved"), "info");
       if (res.status.cookieCount > 0) {
         onCookiesSaved?.(res.status);
       }

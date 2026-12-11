@@ -1,8 +1,8 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
-import { isSiteAccessError } from "../../shared/api/errorFormat";
+import { isSiteAccessError, isSiteVerificationRequired } from "../../shared/api/errorFormat";
 import type { Post, SourceCategory, VideoCard } from "../../shared/api/types";
 import { useAccountScope, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
@@ -27,6 +27,7 @@ import {
   getFreshChannelSnapshot,
   writeChannelSnapshot,
 } from "./channelCache";
+import { createPreviewVerificationGate, DIRECTORY } from "./previewVerificationGate";
 
 export const CHANNELS: readonly { cate: string; name: string; Icon: typeof IFilm }[] = [];
 
@@ -204,6 +205,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   ]);
   const scopeRef = useRef(previewScope);
   scopeRef.current = previewScope;
+  const gate = useMemo(createPreviewVerificationGate, [previewScope, serializePreviews]);
+  const block = useSyncExternalStore(gate.subscribe, gate.first, gate.first);
+  const paused = block !== null;
   const previewFor = (key: string) => previews.scope === previewScope ? previews.byChannel.get(key) : undefined;
 
   useEffect(() => {
@@ -213,8 +217,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
   const loadPreview = useCallback(async (key: string, ch?: ResolvedChannel): Promise<void> => {
     const inFlightKey = JSON.stringify([previewScope, key]);
-    if (scopeRef.current !== previewScope || accountGeneration() !== accountRevision
-      || pending.current.has(inFlightKey)) return;
+    const waiting = gate.first();
+    if (!activeRef.current || scopeRef.current !== previewScope || accountGeneration() !== accountRevision
+      || pending.current.has(inFlightKey) || (waiting && waiting.target !== key)) return;
     const publish = (entry: PreviewEntry) => {
       if (!mounted.current || scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return;
       setPreviews(previous => {
@@ -229,6 +234,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     const node = shelfNodesRef.current.get(key);
     if (node) observerRef.current?.unobserve(node);
     pending.current.add(inFlightKey);
+    gate.retrying(key);
     publish({ loading: true, error: undefined });
     try {
       const cap = configuredLimit(ch);
@@ -249,18 +255,21 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         const items = result?.items || [];
         publish({ loading: false, videos: cap === undefined ? items : items.slice(0, cap) });
       }
+      gate.succeeded(key);
     } catch (error) {
-      publish({ loading: false, error: (error as Error).message || tr("common.loadFailed") });
+      const message = (error as Error).message || tr("common.loadFailed");
+      if (serializePreviews) gate.failed(key, isSiteVerificationRequired(error), message);
+      publish({ loading: false, error: message });
     } finally {
       pending.current.delete(inFlightKey);
     }
-  }, [previewScope, accountGeneration, accountRevision]);
+  }, [previewScope, accountGeneration, accountRevision, gate, serializePreviews]);
 
   const drainPreviews = useCallback(function drain() {
     if (!mounted.current || !activeRef.current || scopeRef.current !== previewScope
       || accountGeneration() !== accountRevision) return;
     const running = automaticPreviewScopesRef.current;
-    if (serializePreviews && running.has(previewScope)) return;
+    if (gate.first() || (serializePreviews && running.has(previewScope))) return;
 
     const queue = queuedPreviewsRef.current;
     for (const key of queue) {
@@ -276,7 +285,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       }
       void loadPreview(key, shelfChannelMapRef.current.get(key));
     }
-  }, [previewScope, accountGeneration, accountRevision, serializePreviews, loadPreview]);
+  }, [previewScope, accountGeneration, accountRevision, serializePreviews, loadPreview, gate]);
 
   const setShelfNode = useCallback((key: string, node: HTMLElement | null) => {
     const prev = shelfNodesRef.current.get(key);
@@ -292,7 +301,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || paused) return;
     const queue = queuedPreviewsRef.current;
     if (lastLoadedScope.current !== previewScope) {
       lastLoadedScope.current = previewScope;
@@ -339,7 +348,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       observer.disconnect();
       if (observerRef.current === observer) observerRef.current = null;
     };
-  }, [active, previewScope, channels, showDefaultPosts, drainPreviews]);
+  }, [active, paused, previewScope, channels, showDefaultPosts, drainPreviews]);
 
   const runtimeCategoriesScope = JSON.stringify([
     activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountGeneration(), lineEpoch,
@@ -356,13 +365,16 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const [runtimeSiteAccess, setRuntimeSiteAccess] = useState<{ scope: string; error: string } | null>(null);
   const categoriesVerification = runtimeSiteAccess?.scope === runtimeCategoriesScope ? runtimeSiteAccess.error : null;
   const loadRuntimeCategories = useCallback(() => {
-    if (!active || !capabilities.catalog.categories) return;
+    const waiting = gate.first();
+    if (!activeRef.current || !capabilities.catalog.categories || (waiting && waiting.target !== DIRECTORY)) return;
     const scope = runtimeCategoriesScope;
     if (runtimeCategoriesLoadedScope.current === scope || runtimeCategoriesPendingScope.current === scope) return;
     runtimeCategoriesPendingScope.current = scope;
+    gate.retrying(DIRECTORY);
     setRuntimeSiteAccess(null);
     void api.categories().then((result) => {
       if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
+      gate.succeeded(DIRECTORY);
       runtimeCategoriesLoadedScope.current = scope;
       setRuntimeCategoriesState({
         scope,
@@ -370,18 +382,27 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       });
     }).catch((error) => {
       if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
-      if (isSiteAccessError(error)) setRuntimeSiteAccess({ scope, error: (error as Error).message });
+      const message = (error as Error).message || tr("common.loadFailed");
+      if (serializePreviews) gate.failed(DIRECTORY, isSiteVerificationRequired(error), message);
+      if (isSiteAccessError(error)) setRuntimeSiteAccess({ scope, error: message });
       // Other failures may retry when the overview is reactivated; manifest channels remain visible.
     }).finally(() => {
       if (runtimeCategoriesPendingScope.current === scope) {
         runtimeCategoriesPendingScope.current = "";
       }
     });
-  }, [active, runtimeCategoriesScope, capabilities.catalog.categories]);
+  }, [runtimeCategoriesScope, capabilities.catalog.categories, serializePreviews, gate]);
   useEffect(() => {
-    if (!categoriesVerification) loadRuntimeCategories();
-  }, [categoriesVerification, loadRuntimeCategories]);
+    if (active && !paused && !categoriesVerification) loadRuntimeCategories();
+  }, [active, paused, categoriesVerification, loadRuntimeCategories]);
 
+  const retryBlocked = () => {
+    if (!block || block.busy || gate.first() !== block || !activeRef.current) return;
+    if (block.target === DIRECTORY) loadRuntimeCategories();
+    else void loadPreview(block.target, channels.find(channel => channel.id === block.target));
+  };
+
+  const isDeferred = (key: string, preview?: PreviewEntry) => paused && (!preview || preview.loading || gate.has(key));
   const defaultPostPreview = previewFor("__posts__");
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
   const hasShortcuts = declaredShortcuts.length > 0 || capabilities.catalog.topics || capabilities.catalog.tags || capabilities.catalog.authors;
@@ -399,6 +420,19 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           {isMobile && <ActiveSourcePill className="ios-category-source-pill" />}
         </div>
       </div>
+
+      {block && (
+        <div className="shrink-0 px-4 pb-2 space-y-2">
+          <p role="status" className="text-[13px] text-mut">
+            {block.verification ? tr("category.previewsPausedForVerification") : block.message}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {block.verification && <ErrorRecoveryActions siteAccessOnly compact needsSiteAccess disabled={block.busy}
+              onRetry={retryBlocked} recoveryKey={JSON.stringify([previewScope, block.target === DIRECTORY ? null : block.target])} />}
+            <Button disabled={block.busy} onClick={retryBlocked} className="text-primary pressable">{tr("common.retry")}</Button>
+          </div>
+        </div>
+      )}
 
       <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-2`} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         {hasShortcuts && (
@@ -431,7 +465,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           </CollectionLinks>
         )}
 
-        {categoriesVerification && (
+        {!paused && categoriesVerification && (
           <ErrorRecoveryActions siteAccessOnly compact error={categoriesVerification}
             onRetry={loadRuntimeCategories} recoveryKey={runtimeCategoriesScope} className="mb-3 justify-start" />
         )}
@@ -458,7 +492,8 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           const ChannelIcon = c.Icon;
           const preview = previewFor(c.id);
           const loadingPreview = preview?.loading !== false;
-          const verification = isSiteAccessError(preview?.error) && (
+          const deferred = isDeferred(c.id, preview);
+          const verification = !paused && isSiteAccessError(preview?.error) && (
             <ErrorRecoveryActions siteAccessOnly compact error={preview?.error}
               onRetry={() => void loadPreview(c.id, c)} recoveryKey={JSON.stringify([previewScope, c.id])}
               className="mb-2 justify-start" />
@@ -470,10 +505,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                 <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                   onOpenAll={() => push({ kind: "posts" })} />
                 {verification}
-                {!list.length && loadingPreview ? (
+                {!list.length && deferred ? null : !list.length && loadingPreview ? (
                   <ShelfSkeleton count={wide ? 7 : 4} />
                 ) : !list.length ? (
-                  <PreviewStatus name={c.label} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />
+                  <PreviewStatus name={c.label} error={preview?.error} onRetry={paused ? undefined : () => void loadPreview(c.id, c)} />
                 ) : (
                   <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
                     {visible.map((post, idx) => (
@@ -495,10 +530,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
                   ? push({ kind: "ranks" })
                   : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
               {verification}
-              {!list.length && loadingPreview ? (
+              {!list.length && deferred ? null : !list.length && loadingPreview ? (
                 <ShelfSkeleton count={wide ? 7 : 4} />
               ) : !list.length ? (
-                <PreviewStatus name={c.label} error={preview?.error} onRetry={() => void loadPreview(c.id, c)} />
+                <PreviewStatus name={c.label} error={preview?.error} onRetry={paused ? undefined : () => void loadPreview(c.id, c)} />
               ) : (
                 <FilteredContent items={list} scopeKey={c.id}>{visible => (
                   <ChannelVideoRowShelf label={tr("category.videoPreview", c.label)} active={active} visible={visible} channelIndex={ci} title={c.label} push={push} />
@@ -512,15 +547,16 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           <section ref={(el) => setShelfNode("__posts__", el)} data-channel-shelf="__posts__" aria-label={tr("category.posts")} className="mb-5 a-rise">
             <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("category.posts")}
               onOpenAll={() => push({ kind: "posts" })} />
-            {isSiteAccessError(defaultPostPreview?.error) && (
+            {!paused && isSiteAccessError(defaultPostPreview?.error) && (
               <ErrorRecoveryActions siteAccessOnly compact error={defaultPostPreview?.error}
                 onRetry={() => void loadPreview("__posts__")} recoveryKey={JSON.stringify([previewScope, "__posts__"])}
                 className="mb-2 justify-start" />
             )}
-            {!defaultPostPreview?.posts?.length && defaultPostPreview?.loading !== false ? (
+            {!defaultPostPreview?.posts?.length && isDeferred("__posts__", defaultPostPreview) ? null
+              : !defaultPostPreview?.posts?.length && defaultPostPreview?.loading !== false ? (
               <ShelfSkeleton count={wide ? 7 : 4} />
             ) : !defaultPostPreview?.posts?.length ? (
-              <PreviewStatus name={tr("category.posts")} error={defaultPostPreview?.error} onRetry={() => void loadPreview("__posts__")} />
+              <PreviewStatus name={tr("category.posts")} error={defaultPostPreview?.error} onRetry={paused ? undefined : () => void loadPreview("__posts__")} />
             ) : (
               <FilteredContent items={defaultPostPreview.posts} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
                 {visible.map((post, idx) => (
@@ -540,10 +576,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   );
 }
 
-function PreviewStatus({ name, error, onRetry }: { name: string; error?: string; onRetry: () => void }) {
+function PreviewStatus({ name, error, onRetry }: { name: string; error?: string; onRetry?: () => void }) {
   return <div role="status" className="min-h-[120px] flex flex-col justify-center items-start gap-2 text-[12px] text-dim px-1">
     <span>{error || tr("category.noContent")}</span>
-    <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{error ? tr("common.retry") : tr("common.refresh")}</Button>
+    {onRetry && <Button aria-label={tr("category.retry", name)} onClick={onRetry} className="text-primary pressable">{error ? tr("common.retry") : tr("common.refresh")}</Button>}
   </div>;
 }
 
