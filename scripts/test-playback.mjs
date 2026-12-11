@@ -462,8 +462,8 @@ async function gestureChecks(page) {
   await swipeUp();
   await page.locator('.mobile-video-episode').filter({ hasText: /^第3集$/ }).first().waitFor();
   await page.evaluate(() => window.__releasePlay());
-  await page.waitForFunction(() => window.playerSeekFixture.logs.some(e => e.event === 'play.resolve' && e.data.video_id === 991 && e.data.episode === 3));
-  assert.equal(await page.evaluate(() => window.playerSeekFixture.logs.some(e => e.event === 'play.resolve' && e.data.video_id === 992)), false,
+  await page.waitForFunction(() => window.playerSeekFixture.loadedItems.some(([id, ep]) => id === 991 && ep === 3));
+  assert.equal(await page.evaluate(() => window.playerSeekFixture.loadedItems.some(([id]) => id !== 991)), false,
     'Fast episode swipes must stay on the same video');
   for (let i = 0; i < 3; i++) {
     await swipeToggle.click();
@@ -479,9 +479,8 @@ async function gestureChecks(page) {
   await page.locator(".mobile-video-meta-copy").filter({ hasText: "Rotation target" }).first().waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.2 && !document.querySelector("video").paused);
   await page.evaluate(() => window.playerSeekFixture.setLogging(true));
-  const activeVideoIds = () => page.evaluate(() => window.playerSeekFixture.logs
-    .filter(e => e.event === "page.active" || e.event === "play.resolve")
-    .map(e => e.data.video_id));
+  const activeVideoIds = () => page.evaluate(() => window.playerSeekFixture.loadedItems.map(([id]) => id));
+  assert.ok((await activeVideoIds()).includes(992), "The rotation fixture must load video 992 before rotating");
   // 1) 自动旋转：竖屏 390x844 → 横屏 844x390 → 竖屏 390x844
   await page.setViewportSize({ width: 844, height: 390 });
   await page.waitForTimeout(350);

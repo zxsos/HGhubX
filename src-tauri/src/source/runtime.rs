@@ -2,6 +2,7 @@
 //! (`host.fetch`, `host.fetchAsync`, `host.browserFetch`, `host.htmlQuery`, `host.crypto`, `host.storage`, `host.info`).
 
 use super::crypto::{self, CryptoVault, MAX_CRYPTO_INPUT_BYTES};
+use super::fetch_trace::{self, Stage as ReadStage};
 use super::manifest::SourcePackage;
 use super::store::SourceStore;
 use base64::engine::general_purpose::STANDARD as B64_STD;
@@ -1542,6 +1543,8 @@ async fn execute_http_with_clearance(
     let req_timeout_secs = (parsed.timeout_ms / 1000)
         .clamp(2, 20)
         .min(remaining.as_secs().max(1));
+    let read_trace = fetch_trace::Read::for_request(trace);
+    let http_started = read_trace.map(|_| Instant::now());
     let request = host_http_request_raw(
         &parsed.method,
         &parsed.url,
@@ -1564,6 +1567,15 @@ async fn execute_http_with_clearance(
         active_epoch,
     )
     .await;
+    if let Some(started) = http_started {
+        fetch_trace::record(read_trace, ReadStage::Http, || {
+            json!({
+                "outcome": fetch_trace::outcome(&http_res),
+                "status": http_res.as_ref().ok().map(|response| response.status),
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            })
+        });
+    }
 
     let resp = match http_res {
         Ok(r) => r,
@@ -1592,10 +1604,11 @@ async fn execute_http_with_clearance(
 
     let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight);
     let bf_started = Instant::now();
+    let browser_trace = read_trace;
     let seed_browser_cookies =
         persisted_seed_cookies_for_browser_req(&source_id, &parsed.url, &cookie_origins);
     let bf_req = super::browser_fetch::BrowserFetchRequest {
-        trace: trace.map(super::fetch_trace::Call::new_read),
+        trace: browser_trace,
         source_id: source_id.clone(),
         source_name,
         url: parsed.url,
@@ -1624,11 +1637,15 @@ async fn execute_http_with_clearance(
 
     match bf_res {
         Ok(bf_resp) => {
-            if super::browser_fetch::looks_like_challenge_page(
-                bf_resp.status,
-                "",
-                &bf_resp.text,
-            ) {
+            if super::browser_fetch::looks_like_challenge_page(bf_resp.status, "", &bf_resp.text) {
+                fetch_trace::record(browser_trace, ReadStage::HttpUpgrade, || {
+                    json!({
+                        "outcome": "challenge_remained",
+                        "status": bf_resp.status,
+                        "http_status": resp.status,
+                        "elapsed_ms": elapsed_ms,
+                    })
+                });
                 super::clearance::record_solve_failure(&source_id, &origin);
                 return (Ok(AsyncFetchPayload::Http(resp)), elapsed_ms);
             }
@@ -1670,21 +1687,25 @@ async fn execute_http_with_clearance(
                     super::clearance::mark_prefer_browser(&source_id, &origin, new_cf);
                 }
             }
-            if crate::playback_log::enabled() {
-                crate::playback_log::record(
-                    "bfetch.http_upgrade_ok",
-                    json!({
-                        "status": bf_resp.status,
-                        "cookies": bf_resp.cookies.len(),
-                        "has_ua": bf_resp.user_agent.is_some(),
-                        "prefer_browser": same_cf_rejected || no_cookie_pass,
-                        "elapsed_ms": elapsed_ms,
-                    }),
-                );
-            }
+            fetch_trace::record(browser_trace, ReadStage::HttpUpgrade, || {
+                json!({
+                    "outcome": "ok",
+                    "status": bf_resp.status,
+                    "http_status": resp.status,
+                    "prefer_browser": same_cf_rejected || no_cookie_pass,
+                    "elapsed_ms": elapsed_ms,
+                })
+            });
             (Ok(AsyncFetchPayload::Browser(bf_resp)), elapsed_ms)
         }
         Err(e) => {
+            fetch_trace::record(browser_trace, ReadStage::HttpUpgrade, || {
+                json!({
+                    "outcome": fetch_trace::error_outcome(&e),
+                    "http_status": resp.status,
+                    "elapsed_ms": elapsed_ms,
+                })
+            });
             if e == crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification") {
                 return (Err(e), elapsed_ms);
             }
@@ -4812,9 +4833,13 @@ async fn invoke_source_in_scope(
     active_epoch: Option<u64>,
     interactive: bool,
 ) -> Result<Value, String> {
-    let trace = if active_epoch.is_some() && fallback.is_none() && pkg.manifest.network.is_browser_mode()
-    {
-        super::fetch_trace::Call::start(method, &input)
+    let trace = if active_epoch.is_some() {
+        fetch_trace::Call::start(
+            method,
+            &input,
+            pkg.manifest.network.is_browser_mode(),
+            interactive,
+        )
     } else {
         None
     };

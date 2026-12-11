@@ -174,7 +174,7 @@
 - 失败读取不伪装成空数据：错误响应、HTML 落地页、缺少 `items/pagination` 都返回错误；
   MacCMS 订阅适配器在返回非 JSON 网页或缺少 `list`/`class` 且业务 `code != 1` 时明确抛出错误（透传 `msg`），避免将禁搜/限流响应伪装为空列表，并对单 `url=` 包装地址把查询参数编码写入目标地址；媒体层 [`image.rs`](../../src-tauri/src/media/image.rs) 在加密分支前明确拒绝上游 2xx 空 body，由 `media/mod.rs` 对外返回 `502`（`400` 仅用于缺少 `u=` 参数），不返回 200 空 body。
 - 日志不写 token、Cookie、代理认证、播放直链或查询参数；只记录固定操作名、主机/端口、
-  资源编号、状态、耗时和脱敏错误类别。[`src-tauri/src/net/redact.rs`](../../src-tauri/src/net/redact.rs) 的
+  资源编号、状态、耗时和脱敏错误类别。播放日志开启时，已有的 `proxy.end` 同时标记已知传输方式、确认的缓存命中，以及与本地错误头同源的固定媒体错误码；不新增分片请求或逐轮事件。[`src-tauri/src/net/redact.rs`](../../src-tauri/src/net/redact.rs) 的
   `redact_proxy()` 在缺失或空 `host_str()` 时安全返回 `"[已配置，原始值已隐藏]"`（不 `.unwrap()`），
   `redact_error_proxy_auth()` 通过括号感知 `scan_until()` 保留方括号 IPv6 主机并剥离 userinfo 与查询/片段参数。
 - 生产路径避免 `.unwrap()` 放大进程崩溃：[`src-tauri/src/media/`](../../src-tauri/src/media/mod.rs)（`hls.rs`、`image.rs`、`segment.rs`、`response.rs`）与 [`src-tauri/src/session.rs`](../../src-tauri/src/session.rs) 的共享 `Mutex` 统一通过 `lock()` 恢复毒锁（`unwrap_or_else(|e| e.into_inner())`），`response.rs` 的 `apply_byte_range()` 安全校验 `HeaderValue::from_str`、`lib.rs` 的 `origin denied` 响应改走 `media::respond()`；[`src-tauri/src/logging.rs`](../../src-tauri/src/logging.rs) 在进程启动最早期经 `install_panic_hook()` 接入 `std::panic::set_hook`，用 `redact_error_proxy_auth` 与密钥扫描器清洗 `[panic]` 载荷（含 URL 凭据、Authorization、Cookie、token/password/secret/key 键值及引号值，并按 UTF-8 字符边界截断至 ≤512 字节）后落盘 `debug.log`，同时通过线程局部 `HOLDING_DEBUG_LOCK`/`IN_PANIC_HOOK` 守卫防止写日志期间 panic 导致锁死或递归。
