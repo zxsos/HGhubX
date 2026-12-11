@@ -92,6 +92,7 @@ fn request_digest(req: &BrowserFetchRequest) -> Option<[u8; 32]> {
         &req.navigation_origins,
         &req.cookie_origins,
         req.timeout_ms,
+        &req.browser_ready_html,
     ))
     .ok()?;
     ring::digest::digest(&ring::digest::SHA256, &fields)

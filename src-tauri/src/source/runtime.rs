@@ -1495,6 +1495,7 @@ async fn execute_http_with_clearance(
                     timeout_ms: parsed
                         .timeout_ms
                         .max(super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS),
+                    browser_ready_html: Vec::new(),
                     wait_for_selector: None,
                     wait_ms: 0,
                     render: false,
@@ -1607,6 +1608,7 @@ async fn execute_http_with_clearance(
         timeout_ms: parsed
             .timeout_ms
             .max(super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS),
+        browser_ready_html: Vec::new(),
         wait_for_selector: None,
         wait_ms: 0,
         render: false,
@@ -1753,6 +1755,7 @@ fn run_browser_fetch_for_call<'js>(
     navigation_origins: Vec<String>,
     cookie_origins: Vec<String>,
     timeout_ms: u64,
+    browser_ready_html: Vec<String>,
     wait_for_selector: Option<String>,
     wait_ms: u64,
     render: bool,
@@ -1786,6 +1789,7 @@ fn run_browser_fetch_for_call<'js>(
         navigation_origins,
         cookie_origins,
         timeout_ms,
+        browser_ready_html,
         wait_for_selector,
         wait_ms,
         render,
@@ -1842,6 +1846,40 @@ fn parse_fetch_redirect_mode_js(val: &rquickjs::Value<'_>) -> Result<bool, Strin
         },
         _ => Err("SRC_RUNTIME: fetch redirect only supports follow or manual".into()),
     }
+}
+
+fn read_browser_ready_html(req: &rquickjs::Value<'_>) -> rquickjs::Result<Vec<String>> {
+    use super::browser_fetch::{
+        MAX_BROWSER_READY_HTML_PATTERNS, MAX_BROWSER_READY_HTML_PATTERN_BYTES,
+    };
+
+    let Some(obj) = as_plain_js_object(req) else {
+        return Ok(Vec::new());
+    };
+    let raw: rquickjs::Value<'_> = obj.get("browserReadyHtml")?;
+    let Some(array) = raw.as_array() else {
+        return Ok(Vec::new());
+    };
+    // Read the length fallibly and bound it before inspecting any array entries.
+    let Some(len) = read_opt_js_u64(array.as_object(), "length")?
+        .and_then(|len| usize::try_from(len).ok())
+        .filter(|len| (1..=MAX_BROWSER_READY_HTML_PATTERNS).contains(len))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut patterns = Vec::with_capacity(len);
+    for i in 0..len {
+        let item: rquickjs::Value<'_> = array.get(i)?;
+        let Some(item) = item.as_string() else {
+            return Ok(Vec::new());
+        };
+        let pattern = item.to_string()?;
+        if pattern.len() > MAX_BROWSER_READY_HTML_PATTERN_BYTES || pattern.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        patterns.push(pattern);
+    }
+    Ok(patterns)
 }
 
 struct ParsedFetchRequest {
@@ -2191,6 +2229,7 @@ fn make_fetch_fn<'js>(
                     navigation_origins.as_ref().clone(),
                     cookie_origins.as_ref().clone(),
                     parsed.timeout_ms,
+                    read_browser_ready_html(&req).catch(&ctx).unwrap_or_default(),
                     None,
                     0,
                     false,
@@ -2338,6 +2377,12 @@ fn make_fetch_async_start_fn<'js>(
                 }
             }
 
+            let browser_ready_html = if route_via_browser {
+                read_browser_ready_html(&req).catch(&ctx).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
             let fetch_id = {
                 let mut borrow = call_state.borrow_mut();
                 let Some(st) = borrow.as_mut() else {
@@ -2403,6 +2448,7 @@ fn make_fetch_async_start_fn<'js>(
                         navigation_origins,
                         cookie_origins,
                         timeout_ms: parsed.timeout_ms,
+                        browser_ready_html,
                         wait_for_selector: None,
                         wait_ms: 0,
                         render: false,
@@ -2620,6 +2666,7 @@ fn make_browser_fetch_fn<'js>(
                 navigation_origins.as_ref().clone(),
                 cookie_origins.as_ref().clone(),
                 timeout_ms,
+                Vec::new(),
                 wait_for_selector,
                 wait_ms,
                 effective_render,
