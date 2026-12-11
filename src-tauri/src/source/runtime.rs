@@ -2,6 +2,7 @@
 //! (`host.fetch`, `host.fetchAsync`, `host.browserFetch`, `host.htmlQuery`, `host.crypto`, `host.storage`, `host.info`).
 
 use super::crypto::{self, CryptoVault, MAX_CRYPTO_INPUT_BYTES};
+use super::fetch_trace::{self, Stage as ReadStage};
 use super::manifest::SourcePackage;
 use super::store::SourceStore;
 use base64::engine::general_purpose::STANDARD as B64_STD;
@@ -1021,6 +1022,7 @@ impl Drop for AsyncFetchState {
 }
 
 struct ActiveCallState {
+    trace: Option<super::fetch_trace::Call>,
     store: Arc<SourceStore>,
     source_id: String,
     source_name: String,
@@ -1028,6 +1030,8 @@ struct ActiveCallState {
     timeout_ms: u64,
     network_mode_browser: bool,
     allow_interactive_browser: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
     allowed_origins: Rc<Vec<String>>,
     navigation_origins: Rc<Vec<String>>,
     publish_origins: Rc<Vec<String>>,
@@ -1399,26 +1403,15 @@ fn browser_fetch_response_to_js<'js>(
     Ok(obj.into_value())
 }
 
-fn merge_manual_cookies_for_browser_req(
+fn persisted_seed_cookies_for_browser_req(
     source_id: &str,
     raw_url: &str,
     cookie_origins: &[String],
-    request_cookies: BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let Ok(parsed) = url::Url::parse(raw_url) else {
-        return request_cookies;
+        return BTreeMap::new();
     };
-    let mut merged =
-        super::clearance::persisted_cookies_for_origin(source_id, &parsed, cookie_origins);
-    if merged.is_empty() {
-        return request_cookies;
-    }
-    for (k, v) in request_cookies {
-        if merged.len() < super::clearance::MAX_COOKIES_PER_ORIGIN || merged.contains_key(&k) {
-            merged.insert(k, v);
-        }
-    }
-    merged
+    super::clearance::persisted_cookies_for_origin(source_id, &parsed, cookie_origins)
 }
 
 fn sync_browser_response_clearance(
@@ -1459,11 +1452,13 @@ async fn execute_http_with_clearance(
     publish_origins: Vec<String>,
     cookie_origins: Vec<String>,
     allow_interactive_browser: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     remaining: Duration,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
     dynamic_browser_in_flight: Option<Arc<AtomicUsize>>,
+    trace: Option<super::fetch_trace::Call>,
 ) -> (Result<AsyncFetchPayload, String>, u64) {
     let parsed_url = url::Url::parse(&parsed.url).ok();
     let origin_key = parsed_url.as_ref().map(origin_string);
@@ -1482,28 +1477,31 @@ async fn execute_http_with_clearance(
             if super::clearance::should_prefer_browser(&source_id, origin) {
                 let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight.clone());
                 let bf_started = Instant::now();
-                let merged_browser_cookies = merge_manual_cookies_for_browser_req(
+                let seed_browser_cookies = persisted_seed_cookies_for_browser_req(
                     &source_id,
                     &parsed.url,
                     &cookie_origins,
-                    parsed.request_cookies,
                 );
                 let bf_req = super::browser_fetch::BrowserFetchRequest {
+                    trace: trace.map(super::fetch_trace::Call::new_read),
                     source_id: source_id.clone(),
                     source_name,
                     url: parsed.url,
                     headers: parsed.headers,
-                    request_cookies: merged_browser_cookies,
+                    request_cookies: parsed.request_cookies,
+                    seed_cookies: seed_browser_cookies,
                     allowed_origins,
                     navigation_origins,
                     cookie_origins: cookie_origins.clone(),
                     timeout_ms: parsed
                         .timeout_ms
                         .max(super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS),
+                    browser_ready_html: Vec::new(),
                     wait_for_selector: None,
                     wait_ms: 0,
                     render: false,
                     allow_interactive: allow_interactive_browser,
+                    interactive_budget,
                     manual_capture: false,
                     allow_any_https_nav: false,
                     cancel_flag,
@@ -1545,6 +1543,8 @@ async fn execute_http_with_clearance(
     let req_timeout_secs = (parsed.timeout_ms / 1000)
         .clamp(2, 20)
         .min(remaining.as_secs().max(1));
+    let read_trace = fetch_trace::Read::for_request(trace);
+    let http_started = read_trace.map(|_| Instant::now());
     let request = host_http_request_raw(
         &parsed.method,
         &parsed.url,
@@ -1567,6 +1567,15 @@ async fn execute_http_with_clearance(
         active_epoch,
     )
     .await;
+    if let Some(started) = http_started {
+        fetch_trace::record(read_trace, ReadStage::Http, || {
+            json!({
+                "outcome": fetch_trace::outcome(&http_res),
+                "status": http_res.as_ref().ok().map(|response| response.status),
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            })
+        });
+    }
 
     let resp = match http_res {
         Ok(r) => r,
@@ -1587,33 +1596,37 @@ async fn execute_http_with_clearance(
         return (Ok(AsyncFetchPayload::Http(resp)), 0);
     };
     if super::clearance::is_in_failure_cooldown(&source_id, &origin) {
-        return (Ok(AsyncFetchPayload::Http(resp)), 0);
+        return (
+            Err(crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification")),
+            0,
+        );
     }
 
     let _guard = DynamicBrowserGuard::new(dynamic_browser_in_flight);
     let bf_started = Instant::now();
-    let merged_browser_cookies = merge_manual_cookies_for_browser_req(
-        &source_id,
-        &parsed.url,
-        &cookie_origins,
-        parsed.request_cookies,
-    );
+    let browser_trace = read_trace;
+    let seed_browser_cookies =
+        persisted_seed_cookies_for_browser_req(&source_id, &parsed.url, &cookie_origins);
     let bf_req = super::browser_fetch::BrowserFetchRequest {
+        trace: browser_trace,
         source_id: source_id.clone(),
         source_name,
         url: parsed.url,
         headers: parsed.headers,
-        request_cookies: merged_browser_cookies,
+        request_cookies: parsed.request_cookies,
+        seed_cookies: seed_browser_cookies,
         allowed_origins,
         navigation_origins,
         cookie_origins: cookie_origins.clone(),
         timeout_ms: parsed
             .timeout_ms
             .max(super::browser_fetch::DEFAULT_BROWSER_FETCH_TIMEOUT_MS),
+        browser_ready_html: Vec::new(),
         wait_for_selector: None,
         wait_ms: 0,
         render: false,
         allow_interactive: allow_interactive_browser,
+        interactive_budget,
         manual_capture: false,
         allow_any_https_nav: false,
         cancel_flag,
@@ -1624,11 +1637,15 @@ async fn execute_http_with_clearance(
 
     match bf_res {
         Ok(bf_resp) => {
-            if super::browser_fetch::looks_like_challenge_page(
-                bf_resp.status,
-                "",
-                &bf_resp.text,
-            ) {
+            if super::browser_fetch::looks_like_challenge_page(bf_resp.status, "", &bf_resp.text) {
+                fetch_trace::record(browser_trace, ReadStage::HttpUpgrade, || {
+                    json!({
+                        "outcome": "challenge_remained",
+                        "status": bf_resp.status,
+                        "http_status": resp.status,
+                        "elapsed_ms": elapsed_ms,
+                    })
+                });
                 super::clearance::record_solve_failure(&source_id, &origin);
                 return (Ok(AsyncFetchPayload::Http(resp)), elapsed_ms);
             }
@@ -1670,21 +1687,28 @@ async fn execute_http_with_clearance(
                     super::clearance::mark_prefer_browser(&source_id, &origin, new_cf);
                 }
             }
-            if crate::playback_log::enabled() {
-                crate::playback_log::record(
-                    "bfetch.http_upgrade_ok",
-                    json!({
-                        "status": bf_resp.status,
-                        "cookies": bf_resp.cookies.len(),
-                        "has_ua": bf_resp.user_agent.is_some(),
-                        "prefer_browser": same_cf_rejected || no_cookie_pass,
-                        "elapsed_ms": elapsed_ms,
-                    }),
-                );
-            }
+            fetch_trace::record(browser_trace, ReadStage::HttpUpgrade, || {
+                json!({
+                    "outcome": "ok",
+                    "status": bf_resp.status,
+                    "http_status": resp.status,
+                    "prefer_browser": same_cf_rejected || no_cookie_pass,
+                    "elapsed_ms": elapsed_ms,
+                })
+            });
             (Ok(AsyncFetchPayload::Browser(bf_resp)), elapsed_ms)
         }
         Err(e) => {
+            fetch_trace::record(browser_trace, ReadStage::HttpUpgrade, || {
+                json!({
+                    "outcome": fetch_trace::error_outcome(&e),
+                    "http_status": resp.status,
+                    "elapsed_ms": elapsed_ms,
+                })
+            });
+            if e == crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification") {
+                return (Err(e), elapsed_ms);
+            }
             super::clearance::record_solve_failure(&source_id, &origin);
             let propagate = e == "SRC_CANCELLED"
                 || e == crate::i18n_err::key("error.sourceBrowserFetchCancelled")
@@ -1752,48 +1776,62 @@ fn run_browser_fetch_for_call<'js>(
     navigation_origins: Vec<String>,
     cookie_origins: Vec<String>,
     timeout_ms: u64,
+    browser_ready_html: Vec<String>,
     wait_for_selector: Option<String>,
     wait_ms: u64,
     render: bool,
     allow_interactive: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     fetch_handle: &tokio::runtime::Handle,
     deadline_extra_ms: &Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
+    trace: Option<super::fetch_trace::Call>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if is_source_switched(active_epoch) {
         return host_error_obj(ctx, "SRC_CANCELLED".to_string());
     }
     let started = Instant::now();
-    let merged_cookies = merge_manual_cookies_for_browser_req(
-        &source_id,
-        &url,
-        &cookie_origins,
-        request_cookies,
-    );
+    let seed_cookies =
+        persisted_seed_cookies_for_browser_req(&source_id, &url, &cookie_origins);
     let sync_source_id = source_id.clone();
     let sync_cookie_origins = cookie_origins.clone();
     let bf_req = super::browser_fetch::BrowserFetchRequest {
+        trace: trace.map(super::fetch_trace::Call::new_read),
         source_id,
         source_name,
         url,
         headers,
-        request_cookies: merged_cookies,
+        request_cookies,
+        seed_cookies,
         allowed_origins,
         navigation_origins,
         cookie_origins,
         timeout_ms,
+        browser_ready_html,
         wait_for_selector,
         wait_ms,
         render,
         allow_interactive,
+        interactive_budget,
         manual_capture: false,
         allow_any_https_nav: false,
         cancel_flag,
         cancel_notify,
     };
-    let result = fetch_handle.block_on(execute_cancellable_browser_fetch(bf_req, active_epoch));
+    let result = fetch_handle.block_on(async move {
+        if let Some((scope, kind)) = detail_playback_read {
+            tokio::select! {
+                biased;
+                _ = wait_active_source_switch(scope.active_epoch) => Err("SRC_CANCELLED".into()),
+                res = super::browser_fetch::detail_playback::execute(scope, kind, bf_req) => res,
+            }
+        } else {
+            execute_cancellable_browser_fetch(bf_req, active_epoch).await
+        }
+    });
     let elapsed_ms = started.elapsed().as_millis().min(125_000) as u64;
     let prev = deadline_extra_ms.load(Ordering::Acquire);
     let next = prev.saturating_add(elapsed_ms).min(MAX_BROWSER_FETCH_DEADLINE_EXT_MS);
@@ -1829,6 +1867,40 @@ fn parse_fetch_redirect_mode_js(val: &rquickjs::Value<'_>) -> Result<bool, Strin
         },
         _ => Err("SRC_RUNTIME: fetch redirect only supports follow or manual".into()),
     }
+}
+
+fn read_browser_ready_html(req: &rquickjs::Value<'_>) -> rquickjs::Result<Vec<String>> {
+    use super::browser_fetch::{
+        MAX_BROWSER_READY_HTML_PATTERNS, MAX_BROWSER_READY_HTML_PATTERN_BYTES,
+    };
+
+    let Some(obj) = as_plain_js_object(req) else {
+        return Ok(Vec::new());
+    };
+    let raw: rquickjs::Value<'_> = obj.get("browserReadyHtml")?;
+    let Some(array) = raw.as_array() else {
+        return Ok(Vec::new());
+    };
+    // Read the length fallibly and bound it before inspecting any array entries.
+    let Some(len) = read_opt_js_u64(array.as_object(), "length")?
+        .and_then(|len| usize::try_from(len).ok())
+        .filter(|len| (1..=MAX_BROWSER_READY_HTML_PATTERNS).contains(len))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut patterns = Vec::with_capacity(len);
+    for i in 0..len {
+        let item: rquickjs::Value<'_> = array.get(i)?;
+        let Some(item) = item.as_string() else {
+            return Ok(Vec::new());
+        };
+        let pattern = item.to_string()?;
+        if pattern.len() > MAX_BROWSER_READY_HTML_PATTERN_BYTES || pattern.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        patterns.push(pattern);
+    }
+    Ok(patterns)
 }
 
 struct ParsedFetchRequest {
@@ -2100,10 +2172,13 @@ fn make_fetch_fn<'js>(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let (
+                trace,
                 source_id,
                 source_name,
                 network_mode_browser,
                 allow_interactive_browser,
+                interactive_budget,
+                detail_playback_read,
                 fetch_origins,
                 navigation_origins,
                 publish_origins,
@@ -2121,10 +2196,13 @@ fn make_fetch_fn<'js>(
                     return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
                 };
                 (
+                    st.trace,
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.network_mode_browser,
                     st.allow_interactive_browser,
+                    st.interactive_budget.clone(),
+                    st.detail_playback_read.clone(),
                     Rc::clone(&st.allowed_origins),
                     Rc::clone(&st.navigation_origins),
                     Rc::clone(&st.publish_origins),
@@ -2172,15 +2250,19 @@ fn make_fetch_fn<'js>(
                     navigation_origins.as_ref().clone(),
                     cookie_origins.as_ref().clone(),
                     parsed.timeout_ms,
+                    read_browser_ready_html(&req).catch(&ctx).unwrap_or_default(),
                     None,
                     0,
                     false,
                     allow_interactive_browser,
+                    interactive_budget,
                     &fetch_handle,
                     &deadline_extra_ms,
                     cancel_flag,
                     cancel_notify,
                     active_epoch,
+                    detail_playback_read,
+                    trace,
                 );
             }
             let effective_deadline =
@@ -2198,11 +2280,13 @@ fn make_fetch_fn<'js>(
                 publish_origins.as_ref().clone(),
                 cookie_origins.as_ref().clone(),
                 allow_interactive_browser,
+                interactive_budget,
                 remaining,
                 cancel_flag,
                 cancel_notify,
                 active_epoch,
                 None,
+                trace,
             ));
             if bf_elapsed_ms > 0 {
                 let prev = deadline_extra_ms.load(Ordering::Acquire);
@@ -2228,10 +2312,12 @@ fn make_fetch_async_start_fn<'js>(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let (
+                trace,
                 source_id,
                 source_name,
                 network_mode_browser,
                 allow_interactive_browser,
+                interactive_budget,
                 fetch_origins,
                 navigation_origins,
                 publish_origins,
@@ -2259,10 +2345,12 @@ fn make_fetch_async_start_fn<'js>(
                     );
                 }
                 (
+                    st.trace,
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.network_mode_browser,
                     st.allow_interactive_browser,
+                    st.interactive_budget.clone(),
                     st.allowed_origins.as_ref().clone(),
                     st.navigation_origins.as_ref().clone(),
                     st.publish_origins.as_ref().clone(),
@@ -2310,6 +2398,12 @@ fn make_fetch_async_start_fn<'js>(
                 }
             }
 
+            let browser_ready_html = if route_via_browser {
+                read_browser_ready_html(&req).catch(&ctx).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
             let fetch_id = {
                 let mut borrow = call_state.borrow_mut();
                 let Some(st) = borrow.as_mut() else {
@@ -2356,28 +2450,31 @@ fn make_fetch_async_start_fn<'js>(
                 };
 
                 let (outcome, extra_browser_elapsed_ms) = if route_via_browser {
-                    let merged_cookies = merge_manual_cookies_for_browser_req(
+                    let seed_cookies = persisted_seed_cookies_for_browser_req(
                         &source_id,
                         &parsed.url,
                         &cookie_origins,
-                        parsed.request_cookies,
                     );
                     let sync_sid = source_id.clone();
                     let sync_origins = cookie_origins.clone();
                     let bf_req = super::browser_fetch::BrowserFetchRequest {
+                        trace: trace.map(super::fetch_trace::Call::new_read),
                         source_id,
                         source_name,
                         url: parsed.url,
                         headers: parsed.headers,
-                        request_cookies: merged_cookies,
+                        request_cookies: parsed.request_cookies,
+                        seed_cookies,
                         allowed_origins: fetch_origins,
                         navigation_origins,
                         cookie_origins,
                         timeout_ms: parsed.timeout_ms,
+                        browser_ready_html,
                         wait_for_selector: None,
                         wait_ms: 0,
                         render: false,
                         allow_interactive: allow_interactive_browser,
+                        interactive_budget,
                         manual_capture: false,
                         allow_any_https_nav: false,
                         cancel_flag: Arc::clone(&cancel_flag),
@@ -2406,11 +2503,13 @@ fn make_fetch_async_start_fn<'js>(
                             publish_origins,
                             cookie_origins,
                             allow_interactive_browser,
+                            interactive_budget,
                             rem,
                             Arc::clone(&cancel_flag),
                             Arc::clone(&cancel_notify),
                             active_epoch,
                             Some(dynamic_browser_in_flight),
+                            trace,
                         )
                         .await
                     }
@@ -2459,9 +2558,11 @@ fn make_browser_fetch_fn<'js>(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let (
+                trace,
                 source_id,
                 source_name,
                 allow_interactive_browser,
+                interactive_budget,
                 fetch_origins,
                 navigation_origins,
                 cookie_origins,
@@ -2477,9 +2578,11 @@ fn make_browser_fetch_fn<'js>(
                     return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
                 };
                 (
+                    st.trace,
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.allow_interactive_browser,
+                    st.interactive_budget.clone(),
                     Rc::clone(&st.allowed_origins),
                     Rc::clone(&st.navigation_origins),
                     Rc::clone(&st.cookie_origins),
@@ -2584,15 +2687,19 @@ fn make_browser_fetch_fn<'js>(
                 navigation_origins.as_ref().clone(),
                 cookie_origins.as_ref().clone(),
                 timeout_ms,
+                Vec::new(),
                 wait_for_selector,
                 wait_ms,
                 effective_render,
                 allow_interactive,
+                interactive_budget,
                 &fetch_handle,
                 &deadline_extra_ms,
                 cancel_flag,
                 cancel_notify,
                 active_epoch,
+                None,
+                trace,
             )
         },
     )
@@ -3179,6 +3286,7 @@ pub async fn invoke_source_with_ctx(
         true,
         true,
         None,
+        false,
     )
     .await
 }
@@ -3193,6 +3301,7 @@ pub(super) async fn invoke_active_source_with_ctx(
     base_override: Option<String>,
     timeout_secs: Option<u64>,
     active_epoch: u64,
+    interactive: bool,
 ) -> Result<Value, String> {
     invoke_source_in_scope(
         store,
@@ -3205,6 +3314,7 @@ pub(super) async fn invoke_active_source_with_ctx(
         true,
         true,
         Some(active_epoch),
+        interactive,
     )
     .await
 }
@@ -3228,6 +3338,7 @@ pub(super) async fn invoke_source_init_ephemeral(
         false,
         false,
         None,
+        false,
     )
     .await
 }
@@ -3256,6 +3367,7 @@ pub(super) async fn invoke_source_with_fallback(
         true,
         true,
         active_epoch,
+        false,
     )
     .await
 }
@@ -3278,6 +3390,7 @@ pub(super) async fn invoke_source_for_check(
         true,
         false,
         None,
+        false,
     )
     .await
 }
@@ -3302,6 +3415,50 @@ struct WarmSlotKey {
     auth_token_digest: Option<[u8; 32]>,
     session_epoch: u64,
     store_ptr: usize,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(in crate::source) struct DetailPlaybackReadScope {
+    sandbox: WarmSlotKey,
+    active_epoch: u64,
+    video_id: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::source) enum DetailPlaybackReadKind {
+    Detail,
+    Playback,
+}
+
+impl DetailPlaybackReadScope {
+    fn for_job(job: &SandboxJob) -> Option<(Self, DetailPlaybackReadKind)> {
+        let kind = match job.method.as_str() {
+            "detail" => DetailPlaybackReadKind::Detail,
+            "playback" => DetailPlaybackReadKind::Playback,
+            _ => return None,
+        };
+        if job.fallback.is_some()
+            || !job.pkg.manifest.network.is_browser_mode()
+            || job.pkg.manifest.capabilities.account
+            || job.auth_token.is_some()
+        {
+            return None;
+        }
+        Some((
+            Self {
+                sandbox: job.warm_key.clone(),
+                active_epoch: job.active_epoch?,
+                video_id: job.input.get("id")?.as_i64().filter(|id| *id > 0)?,
+            },
+            kind,
+        ))
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        !is_source_switched(Some(self.active_epoch))
+            && AUTH_SESSION_EPOCH.load(Ordering::Acquire) == self.sandbox.session_epoch
+            && crate::network_policy::strict_security() == self.sandbox.strict_security
+    }
 }
 
 fn is_non_pooled_method(method: &str) -> bool {
@@ -3360,6 +3517,7 @@ impl Drop for WarmRuntime {
 }
 
 struct SandboxJob {
+    trace: Option<super::fetch_trace::Call>,
     store: Arc<SourceStore>,
     pkg: Arc<SourcePackage>,
     method: String,
@@ -3372,6 +3530,7 @@ struct SandboxJob {
     publish_origins: Vec<String>,
     cookie_origins: Vec<String>,
     allow_interactive_browser: bool,
+    interactive_budget: Option<Arc<AtomicBool>>,
     handle: tokio::runtime::Handle,
     timeout_secs: u64,
     cancel_flag: Arc<AtomicBool>,
@@ -3557,6 +3716,8 @@ fn build_active_call_state(
     job: &SandboxJob,
     deadline: Instant,
     deadline_extra_ms: Arc<AtomicU64>,
+    detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
+    trace: Option<super::fetch_trace::Call>,
 ) -> (
     ActiveCallState,
     tokio::sync::mpsc::UnboundedReceiver<AsyncFetchCompletion>,
@@ -3564,6 +3725,7 @@ fn build_active_call_state(
     let (async_fetches, fetch_rx) = AsyncFetchState::new();
     (
         ActiveCallState {
+            trace,
             store: Arc::clone(&job.store),
             source_id: job.pkg.manifest.id.clone(),
             source_name: job.pkg.manifest.name.clone(),
@@ -3571,6 +3733,8 @@ fn build_active_call_state(
             timeout_ms: job.timeout_secs * 1000,
             network_mode_browser: job.pkg.manifest.network.is_browser_mode(),
             allow_interactive_browser: job.allow_interactive_browser,
+            interactive_budget: job.interactive_budget.clone(),
+            detail_playback_read,
             allowed_origins: Rc::new(job.allowed_origins.clone()),
             navigation_origins: Rc::new(job.navigation_origins.clone()),
             publish_origins: Rc::new(job.publish_origins.clone()),
@@ -3620,7 +3784,7 @@ impl WarmRuntime {
         let call_state = Rc::new(RefCell::new(None));
         let init_extra_ms = Arc::new(AtomicU64::new(0));
         let (init_state, _init_fetch_rx) =
-            build_active_call_state(job, deadline, init_extra_ms);
+            build_active_call_state(job, deadline, init_extra_ms, None, None);
         let _state_guard = CallStateGuard::install(&call_state, init_state);
 
         let info_val = json!({
@@ -3925,8 +4089,13 @@ impl WarmRuntime {
             is_call_interrupted(&cancel_int, active_epoch, eff)
         })));
         let _int_guard = InterruptGuard { rt: &self.rt };
-        let (call_state_val, mut fetch_rx) =
-            build_active_call_state(job, deadline, Arc::clone(&deadline_extra_ms));
+        let (call_state_val, mut fetch_rx) = build_active_call_state(
+            job,
+            deadline,
+            Arc::clone(&deadline_extra_ms),
+            DetailPlaybackReadScope::for_job(job),
+            job.trace,
+        );
         let state_guard = CallStateGuard::install(&self.call_state, call_state_val);
 
         let Some(handles) = self.handles.as_ref() else {
@@ -4090,7 +4259,8 @@ impl WarmRuntime {
                             let has_dynamic_browser = dynamic_browser_in_flight
                                 .as_ref()
                                 .is_some_and(|c| c.load(Ordering::Acquire) > 0)
-                                || super::browser_fetch::is_interactive_open(&job.pkg.manifest.id);
+                                || (job.allow_interactive_browser
+                                    && super::browser_fetch::is_interactive_round_active(&job.pkg.manifest.id));
                             let eff_deadline = deadline
                                 + Duration::from_millis(deadline_extra_ms.load(Ordering::Acquire));
                             let mut extended_for_browser =
@@ -4110,6 +4280,7 @@ impl WarmRuntime {
                             let cancel_notify = &job.cancel_notify;
                             let active_epoch = job.active_epoch;
                             let source_id_ref = job.pkg.manifest.id.as_str();
+                            let allow_interactive = job.allow_interactive_browser;
                             let res = job.handle.block_on(async {
                                 let notified = cancel_notify.notified();
                                 tokio::pin!(notified);
@@ -4144,9 +4315,8 @@ impl WarmRuntime {
                                             let dynamic_active = dynamic_browser_in_flight
                                                 .as_ref()
                                                 .is_some_and(|c| c.load(Ordering::Acquire) > 0)
-                                                || super::browser_fetch::is_interactive_open(
-                                                    source_id_ref,
-                                                );
+                                                || (allow_interactive
+                                                    && super::browser_fetch::is_interactive_round_active(source_id_ref));
                                             if !extended_for_browser && dynamic_active {
                                                 extended_for_browser = true;
                                                 wait_started = Some(Instant::now());
@@ -4661,6 +4831,54 @@ async fn invoke_source_in_scope(
     cache_bytecode: bool,
     use_warm_pool: bool,
     active_epoch: Option<u64>,
+    interactive: bool,
+) -> Result<Value, String> {
+    let trace = if active_epoch.is_some() {
+        fetch_trace::Call::start(
+            method,
+            &input,
+            pkg.manifest.network.is_browser_mode(),
+            interactive,
+        )
+    } else {
+        None
+    };
+    let started = trace.map(|_| Instant::now());
+    let result = invoke_source_in_scope_inner(
+        store,
+        pkg,
+        method,
+        input,
+        fallback,
+        line_context,
+        timeout_secs,
+        cache_bytecode,
+        use_warm_pool,
+        active_epoch,
+        interactive,
+        trace,
+    )
+    .await;
+    if let (Some(trace), Some(started)) = (trace, started) {
+        trace.finish(started, &result);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn invoke_source_in_scope_inner(
+    store: Arc<SourceStore>,
+    pkg: Arc<SourcePackage>,
+    method: &str,
+    input: Value,
+    fallback: Option<(&str, Value)>,
+    line_context: Option<(Option<String>, Option<String>)>,
+    timeout_secs: Option<u64>,
+    cache_bytecode: bool,
+    use_warm_pool: bool,
+    active_epoch: Option<u64>,
+    interactive: bool,
+    trace: Option<super::fetch_trace::Call>,
 ) -> Result<Value, String> {
     if is_source_switched(active_epoch) {
         return Err("SRC_CANCELLED".to_string());
@@ -4671,13 +4889,14 @@ async fn invoke_source_in_scope(
     let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, 20);
     let has_line_context = line_context.is_some();
     let allow_interactive_browser =
-        has_line_context && !matches!(method, "init" | "discoverMirrors" | "probeLine");
+        interactive && has_line_context && !matches!(method, "init" | "discoverMirrors" | "probeLine");
+    let interactive_budget = allow_interactive_browser.then(|| Arc::new(AtomicBool::new(false)));
     let permit = match acquire_quickjs_permit_once(Duration::from_secs(timeout), active_epoch).await?
     {
         Ok(permit) => permit,
         Err(())
             if allow_interactive_browser
-                && super::browser_fetch::is_interactive_open(&pkg.manifest.id) =>
+                && super::browser_fetch::is_interactive_round_active(&pkg.manifest.id) =>
         {
             match acquire_quickjs_permit_once(
                 Duration::from_millis(super::browser_fetch::INTERACTIVE_VERIFY_MAX_WAIT_MS),
@@ -4689,7 +4908,15 @@ async fn invoke_source_in_scope(
                 Err(()) => return Err("SRC_TIMEOUT".to_string()),
             }
         }
-        Err(()) => return Err("SRC_TIMEOUT".to_string()),
+        Err(()) => {
+            if let Some((_, base_override)) = &line_context {
+                let base = base_override.clone().unwrap_or_else(crate::net::base);
+                if super::browser_fetch::is_interactive_round_active_for_origin(&pkg.manifest.id, &base) {
+                    return Err(crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification"));
+                }
+            }
+            return Err("SRC_TIMEOUT".to_string());
+        }
     };
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -4786,6 +5013,7 @@ async fn invoke_source_in_scope(
     };
 
     let job = Box::new(SandboxJob {
+        trace,
         store,
         pkg,
         method: method_owned,
@@ -4798,6 +5026,7 @@ async fn invoke_source_in_scope(
         publish_origins,
         cookie_origins,
         allow_interactive_browser,
+        interactive_budget,
         handle,
         timeout_secs: timeout,
         cancel_flag,

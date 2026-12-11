@@ -1,5 +1,5 @@
-import { api, type SourceStateSnapshot } from "../api/api";
-import { notifySourceChanged } from "../lib/sourceEvents";
+import { api, type SourceStateSnapshot, type SourceUpdateOutcome } from "../api/api";
+import { notifySourceCatalogChanged, notifySourceChanged } from "../lib/sourceEvents";
 
 const RESUME_COOLDOWN_MS = 60_000;
 
@@ -30,21 +30,23 @@ export async function runSilentSourceUpdate(
   inFlight = true;
   lastCheckedAt = now;
   let anyUpdated = false;
+  const catalogUpdates: SourceUpdateOutcome[] = [];
 
   try {
     for (const src of candidates) {
       try {
         const res = await api.sourceCheckUpdate(src.id);
-        if (res?.updated) {
+        if (res?.updated && res.summary) {
           anyUpdated = true;
+          // Rust has already invalidated the old active media when this response arrives.
+          if (res.summary.active) notifySourceChanged();
+          else catalogUpdates.push(res);
         }
       } catch {
         // Silent auto-update must never interrupt startup/resume on offline or transient errors.
       }
     }
-    if (anyUpdated) {
-      notifySourceChanged();
-    }
+    notifySourceCatalogChanged(catalogUpdates);
   } finally {
     inFlight = false;
   }

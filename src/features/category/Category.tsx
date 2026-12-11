@@ -2,6 +2,7 @@ import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
+import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { Post, SourceCategory, VideoCard } from "../../shared/api/types";
 import { useAccountScope, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { MediaCard, Masonry, RowCard } from "../../shared/ui/cards";
@@ -20,6 +21,12 @@ import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
 import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { resolveCatalogSortTab, sortVideosByMetric, type CatalogSortTab, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
+import {
+  ensureChannelCacheScope,
+  fetchChannelFirstPage,
+  getFreshChannelSnapshot,
+  writeChannelSnapshot,
+} from "./channelCache";
 
 export const CHANNELS: readonly { cate: string; name: string; Icon: typeof IFilm }[] = [];
 
@@ -151,6 +158,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const mounted = useRef(false);
   const lastLoadedScope = useRef("");
   const pending = useRef(new Set<string>());
+  const queuedPreviewsRef = useRef(new Set<string>());
+  const automaticPreviewScopesRef = useRef(new Set<string>());
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const loadedKeysRef = useRef(new Set<string>());
+  const shelfNodesRef = useRef(new Map<string, HTMLElement>());
+  const shelfChannelMapRef = useRef(new Map<string, ResolvedChannel | undefined>());
+  const observerRef = useRef<IntersectionObserver | null>(null);
 
   const declaredShortcuts = useMemo(
     () => (capabilities.catalog.categories ? (activeSource?.catalog?.shortcuts ?? []) : []),
@@ -178,10 +193,15 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     return list;
   }, [declaredChannels, capabilities.posts, capabilities.catalog.categories, capabilities.home]);
   const showDefaultPosts = capabilities.posts && !channels.some((c) => c.kind === "post");
+  const serializePreviews = activeSource?.networkMode === "browser";
+  const accountRevision = accountGeneration();
   const channelSignature = useMemo(() => channels.map(ch => [
     ch.id, ch.kind, ch.preview?.cate?.trim(), configuredLimit(ch), catalogSortDefaultKey(ch.sorts),
   ]), [channels]);
-  const previewScope = JSON.stringify([accountScope, accountGeneration(), lineEpoch, channelSignature, showDefaultPosts]);
+  const previewScope = JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt,
+    accountScope, accountRevision, lineEpoch, channelSignature, showDefaultPosts,
+  ]);
   const scopeRef = useRef(previewScope);
   scopeRef.current = previewScope;
   const previewFor = (key: string) => previews.scope === previewScope ? previews.byChannel.get(key) : undefined;
@@ -193,18 +213,23 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
   const loadPreview = useCallback(async (key: string, ch?: ResolvedChannel): Promise<void> => {
     const inFlightKey = JSON.stringify([previewScope, key]);
-    if (scopeRef.current !== previewScope || pending.current.has(inFlightKey)) return;
+    if (scopeRef.current !== previewScope || accountGeneration() !== accountRevision
+      || pending.current.has(inFlightKey)) return;
     const publish = (entry: PreviewEntry) => {
-      if (!mounted.current || scopeRef.current !== previewScope) return;
+      if (!mounted.current || scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return;
       setPreviews(previous => {
-        if (scopeRef.current !== previewScope) return previous;
+        if (scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return previous;
         const byChannel = previous.scope === previewScope ? new Map(previous.byChannel) : new Map<string, PreviewEntry>();
-        byChannel.set(key, entry);
+        byChannel.set(key, { ...byChannel.get(key), ...entry });
         return { scope: previewScope, byChannel };
       });
     };
+    loadedKeysRef.current.add(key);
+    queuedPreviewsRef.current.delete(key);
+    const node = shelfNodesRef.current.get(key);
+    if (node) observerRef.current?.unobserve(node);
     pending.current.add(inFlightKey);
-    publish({ loading: true });
+    publish({ loading: true, error: undefined });
     try {
       const cap = configuredLimit(ch);
       const size = cap ?? DEFAULT_PREVIEW_LIMIT;
@@ -229,16 +254,96 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     } finally {
       pending.current.delete(inFlightKey);
     }
-  }, [previewScope]);
+  }, [previewScope, accountGeneration, accountRevision]);
+
+  const drainPreviews = useCallback(function drain() {
+    if (!mounted.current || !activeRef.current || scopeRef.current !== previewScope
+      || accountGeneration() !== accountRevision) return;
+    const running = automaticPreviewScopesRef.current;
+    if (serializePreviews && running.has(previewScope)) return;
+
+    const queue = queuedPreviewsRef.current;
+    for (const key of queue) {
+      queue.delete(key);
+      if (loadedKeysRef.current.has(key)) continue;
+      if (serializePreviews) {
+        running.add(previewScope);
+        void loadPreview(key, shelfChannelMapRef.current.get(key)).finally(() => {
+          running.delete(previewScope);
+          drain();
+        });
+        break;
+      }
+      void loadPreview(key, shelfChannelMapRef.current.get(key));
+    }
+  }, [previewScope, accountGeneration, accountRevision, serializePreviews, loadPreview]);
+
+  const setShelfNode = useCallback((key: string, node: HTMLElement | null) => {
+    const prev = shelfNodesRef.current.get(key);
+    if (prev && prev !== node) observerRef.current?.unobserve(prev);
+    if (node) {
+      shelfNodesRef.current.set(key, node);
+      if (observerRef.current && !loadedKeysRef.current.has(key)) {
+        observerRef.current.observe(node);
+      }
+    } else {
+      shelfNodesRef.current.delete(key);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!active || lastLoadedScope.current === previewScope) return;
-    lastLoadedScope.current = previewScope;
-    channels.forEach((c) => { void loadPreview(c.id, c); });
-    if (showDefaultPosts) void loadPreview("__posts__");
-  }, [active, previewScope, channels, showDefaultPosts, loadPreview]);
+    if (!active) return;
+    const queue = queuedPreviewsRef.current;
+    if (lastLoadedScope.current !== previewScope) {
+      lastLoadedScope.current = previewScope;
+      loadedKeysRef.current.clear();
+    }
+    const channelMap = new Map<string, ResolvedChannel | undefined>();
+    channels.forEach((c) => { channelMap.set(c.id, c); });
+    if (showDefaultPosts) channelMap.set("__posts__", undefined);
+    shelfChannelMapRef.current = channelMap;
 
-  const runtimeCategoriesScope = JSON.stringify([accountScope, accountGeneration(), lineEpoch, activeSource?.id]);
+    const remaining = [...channelMap.keys()].filter((key) => !loadedKeysRef.current.has(key));
+    if (!remaining.length) return;
+    const root = scrollRef.current;
+    if (typeof IntersectionObserver === "undefined" || !root) {
+      remaining.forEach((key) => queue.add(key));
+      drainPreviews();
+      return () => queue.clear();
+    }
+
+    let watching = true;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!watching || !activeRef.current || scopeRef.current !== previewScope) return;
+        for (const entry of entries) {
+          const key = entry.target.getAttribute("data-channel-shelf");
+          if (!key || loadedKeysRef.current.has(key)) continue;
+          if (entry.isIntersecting) queue.add(key);
+          else queue.delete(key);
+        }
+        drainPreviews();
+      },
+      { root, rootMargin: "420px 0px", threshold: 0 },
+    );
+    observerRef.current = observer;
+    for (const key of remaining) {
+      const node = shelfNodesRef.current.get(key);
+      if (node) observer.observe(node);
+      else queue.add(key);
+    }
+    drainPreviews();
+    return () => {
+      watching = false;
+      queue.clear();
+      observer.disconnect();
+      if (observerRef.current === observer) observerRef.current = null;
+    };
+  }, [active, previewScope, channels, showDefaultPosts, drainPreviews]);
+
+  const runtimeCategoriesScope = JSON.stringify([
+    activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountGeneration(), lineEpoch,
+  ]);
   const runtimeCategoriesScopeRef = useRef(runtimeCategoriesScope);
   runtimeCategoriesScopeRef.current = runtimeCategoriesScope;
   const [runtimeCategoriesState, setRuntimeCategoriesState] = useState<{ scope: string; items: SourceCategory[] } | null>(null);
@@ -248,11 +353,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     capabilities.catalog.categories && runtimeCategoriesState?.scope === runtimeCategoriesScope
       ? runtimeCategoriesState.items
       : null;
-  useEffect(() => {
+  const [runtimeSiteAccess, setRuntimeSiteAccess] = useState<{ scope: string; error: string } | null>(null);
+  const categoriesVerification = runtimeSiteAccess?.scope === runtimeCategoriesScope ? runtimeSiteAccess.error : null;
+  const loadRuntimeCategories = useCallback(() => {
     if (!active || !capabilities.catalog.categories) return;
     const scope = runtimeCategoriesScope;
     if (runtimeCategoriesLoadedScope.current === scope || runtimeCategoriesPendingScope.current === scope) return;
     runtimeCategoriesPendingScope.current = scope;
+    setRuntimeSiteAccess(null);
     void api.categories().then((result) => {
       if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
       runtimeCategoriesLoadedScope.current = scope;
@@ -260,14 +368,19 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         scope,
         items: result?.supported === false ? [] : sanitizeRuntimeCategories(result?.items),
       });
-    }).catch(() => {
-      // Leave loaded scope unset so re-activating the overview can retry; manifest channels remain visible.
+    }).catch((error) => {
+      if (!mounted.current || runtimeCategoriesScopeRef.current !== scope) return;
+      if (isSiteAccessError(error)) setRuntimeSiteAccess({ scope, error: (error as Error).message });
+      // Other failures may retry when the overview is reactivated; manifest channels remain visible.
     }).finally(() => {
       if (runtimeCategoriesPendingScope.current === scope) {
         runtimeCategoriesPendingScope.current = "";
       }
     });
   }, [active, runtimeCategoriesScope, capabilities.catalog.categories]);
+  useEffect(() => {
+    if (!categoriesVerification) loadRuntimeCategories();
+  }, [categoriesVerification, loadRuntimeCategories]);
 
   const defaultPostPreview = previewFor("__posts__");
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
@@ -318,6 +431,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           </CollectionLinks>
         )}
 
+        {categoriesVerification && (
+          <ErrorRecoveryActions siteAccessOnly compact error={categoriesVerification}
+            onRetry={loadRuntimeCategories} recoveryKey={runtimeCategoriesScope} className="mb-3 justify-start" />
+        )}
         {runtimeCategories !== null && runtimeCategories.length > 0 && (
           <section aria-label={tr("category.allCategories")} className="mb-6 a-rise">
             <div className="flex items-center gap-3 mb-3">
@@ -341,12 +458,18 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           const ChannelIcon = c.Icon;
           const preview = previewFor(c.id);
           const loadingPreview = preview?.loading !== false;
+          const verification = isSiteAccessError(preview?.error) && (
+            <ErrorRecoveryActions siteAccessOnly compact error={preview?.error}
+              onRetry={() => void loadPreview(c.id, c)} recoveryKey={JSON.stringify([previewScope, c.id])}
+              className="mb-2 justify-start" />
+          );
           if (c.kind === "post") {
             const list = preview?.posts || [];
             return (
-              <section key={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
+              <section key={c.id} ref={(el) => setShelfNode(c.id, el)} data-channel-shelf={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
                 <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                   onOpenAll={() => push({ kind: "posts" })} />
+                {verification}
                 {!list.length && loadingPreview ? (
                   <ShelfSkeleton count={wide ? 7 : 4} />
                 ) : !list.length ? (
@@ -365,12 +488,13 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
           }
           const list = preview?.videos || [];
           return (
-            <section key={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
+            <section key={c.id} ref={(el) => setShelfNode(c.id, el)} data-channel-shelf={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
               <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
                 allLabel={c.preview?.moreLabel?.trim() || undefined}
                 onOpenAll={() => c.preview?.moreKind === "ranks" && capabilities.catalog.rankings
                   ? push({ kind: "ranks" })
                   : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
+              {verification}
               {!list.length && loadingPreview ? (
                 <ShelfSkeleton count={wide ? 7 : 4} />
               ) : !list.length ? (
@@ -385,9 +509,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         })}
 
         {showDefaultPosts && (
-          <section aria-label={tr("category.posts")} className="mb-5 a-rise">
+          <section ref={(el) => setShelfNode("__posts__", el)} data-channel-shelf="__posts__" aria-label={tr("category.posts")} className="mb-5 a-rise">
             <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("category.posts")}
               onOpenAll={() => push({ kind: "posts" })} />
+            {isSiteAccessError(defaultPostPreview?.error) && (
+              <ErrorRecoveryActions siteAccessOnly compact error={defaultPostPreview?.error}
+                onRetry={() => void loadPreview("__posts__")} recoveryKey={JSON.stringify([previewScope, "__posts__"])}
+                className="mb-2 justify-start" />
+            )}
             {!defaultPostPreview?.posts?.length && defaultPostPreview?.loading !== false ? (
               <ShelfSkeleton count={wide ? 7 : 4} />
             ) : !defaultPostPreview?.posts?.length ? (
@@ -427,6 +556,10 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
 }) {
   const { push } = useNavigationActions();
   const { lineEpoch, activeSource, capabilities } = useSourceState();
+  const { accountScope, accountGeneration } = useAccountScope();
+  const channelScope = JSON.stringify([
+    activeSource?.id ?? "", activeSource?.version ?? "", activeSource?.installedAt ?? 0, accountScope, accountGeneration(), lineEpoch,
+  ]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
@@ -468,6 +601,8 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   const [metricVisible, setMetricVisible] = useState(20);
   const metricLoaded = useRef(false);
   const [pageItems, setPageItems] = useState<VideoCard[][]>([]);
+  const pageItemsRef = useRef<VideoCard[][]>([]);
+  pageItemsRef.current = pageItems;
   const items = useMemo(() => pageItems.flat(), [pageItems]);
   const sortedItems = useMemo(() => sortVideosByMetric(items, metricSort, metricDirection), [items, metricSort, metricDirection]);
   const visibleItems = metricSort === "default" ? sortedItems : sortedItems.slice(0, metricVisible);
@@ -482,6 +617,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   const [err, setErr] = useState<string | null>(null);
   const busy = useRef(false);
   const requestSeq = useRef(0);
+  const failedReset = useRef(false);
   const sentinel = useRef<HTMLDivElement>(null);
   const scrollContainer = useRef<HTMLDivElement>(null);
 
@@ -551,7 +687,26 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     }
   };
 
-  const loadMore = async (reset = false, sortOverride: string = serverSort, orderOverride: string = orderSort) => {
+  const loadMore = async (reset = false, sortOverride: string = serverSort, orderOverride: string = orderSort, force = false) => {
+    const boardKey = filterKey(sortOverride, orderOverride);
+    if (reset && !force) {
+      ensureChannelCacheScope(channelScope);
+      const cached = getFreshChannelSnapshot(channelScope, boardKey);
+      if (cached) {
+        requestSeq.current++;
+        busy.current = false;
+        pageItemsRef.current = cached.pageItems;
+        setPageItems(cached.pageItems);
+        setPage(cached.page);
+        setPages(cached.pages);
+        setDisplayedFilter(boardKey);
+        setEmptyStreak(0);
+        setErr(null);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+    }
     const seq = reset ? ++requestSeq.current : requestSeq.current;
     if (!reset && (busy.current || page >= pages)) return;
     busy.current = true;
@@ -560,13 +715,26 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     if (reset) { setRefreshing(true); setEmptyStreak(0); }
     try {
       const next = reset ? 1 : page + 1;
-      const res = await fetchChannelPage(next, 20, sortOverride, orderOverride);
+      const res = reset
+        ? await fetchChannelFirstPage(
+            channelScope,
+            boardKey,
+            force,
+            () => fetchChannelPage(1, 20, sortOverride, orderOverride),
+          )
+        : await fetchChannelPage(next, 20, sortOverride, orderOverride);
       if (seq !== requestSeq.current) return;
       const incoming = res?.items || [];
-      setPageItems((prev) => {
-        const base = reset ? [] : prev;
-        const seen = new Set(base.flat().map((x) => x.id));
-        return [...base, incoming.filter((x) => !seen.has(x.id))];
+      const base = reset ? [] : pageItemsRef.current;
+      const seen = new Set(base.flat().map((x) => x.id));
+      const nextPageItems = [...base, incoming.filter((x) => !seen.has(x.id))];
+      const nextPages = res?.pagination?.pages || next;
+      pageItemsRef.current = nextPageItems;
+      setPageItems(nextPageItems);
+      writeChannelSnapshot(channelScope, boardKey, {
+        pageItems: nextPageItems,
+        page: next,
+        pages: nextPages,
       });
       if (filteringRef.current && incoming.length > 0) {
         const visibleCount = incoming.filter((x) => !blockReasonRef.current(x.tags)).length;
@@ -574,12 +742,15 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       } else {
         setEmptyStreak(0);
       }
-      setDisplayedFilter(filterKey(sortOverride, orderOverride));
+      setDisplayedFilter(boardKey);
       setPage(next);
-      setPages(res?.pagination?.pages || next);
+      setPages(nextPages);
       setErr(null);
     } catch (e) {
-      if (seq === requestSeq.current) setErr((e as Error).message || tr("common.loadFailed"));
+      if (seq === requestSeq.current) {
+        failedReset.current = reset;
+        setErr((e as Error).message || tr("common.loadFailed"));
+      }
     } finally {
       if (seq === requestSeq.current) {
         busy.current = false;
@@ -651,13 +822,17 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   });
 
   useEffect(() => {
-    setPageItems([]); setPage(0); setPages(1);
+    const cached = getFreshChannelSnapshot(channelScope, filterKey(defaultSort, defaultOrderSort));
+    if (!cached) {
+      pageItemsRef.current = [];
+      setPageItems([]); setPage(0); setPages(1);
+    }
     setServerSort(defaultSort); setOrderSort(defaultOrderSort); setSearching(false);
     setMetricSort("default"); setMetricDirection("desc"); setMetricVisible(20); metricLoaded.current = false;
     void loadMore(true, defaultSort, defaultOrderSort);
     return () => { requestSeq.current++; busy.current = false; };
     /* eslint-disable-next-line */
-  }, [cate, defaultSort, defaultOrderSort, lineEpoch]);
+  }, [cate, defaultSort, defaultOrderSort, channelScope]);
 
   const syncTabFade = useCallback(() => {
     const el = tabStripRef.current;
@@ -764,6 +939,10 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
   };
   const filterPending = displayedFilter !== filterKey(serverSort, orderSort, metricSort);
   const replacing = refreshing || filterPending;
+  const retryChannel = () => void (metricSort === "default"
+    ? loadMore(isSiteAccessError(err) ? failedReset.current : !visibleItems.length || replacing, serverSort, orderSort, true)
+    : loadMetricPages(metricSort));
+  const recoveryKey = JSON.stringify([cate, serverSort, orderSort, metricSort, metricDirection, page]);
   useEffect(() => { setEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
   const autoLoadPaused = filtering && emptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
   useAutoLoadMore({
@@ -856,18 +1035,26 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
       <div ref={scrollContainer} {...channelTabSwipe} style={{ touchAction: "pan-y" }}
         className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
         {sortedItems.length > 0 && replacing && <p role="status" className="mb-3 text-[12px] text-mut">{loading ? tr("category.updatingKeepingPreviousResults") : tr("category.showingPreviousResultsRetryToUpdate")}</p>}
-        {sortedItems.length > 0 && err && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut"><span>{err}</span><Button className="px-3 text-primary" onClick={() => void (metricSort === "default" ? loadMore(replacing) : loadMetricPages(metricSort))}>{tr("common.retry")}</Button></div>}
+        {visibleItems.length > 0 && err && (
+          <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-mut">
+            <span>{err}</span>
+            <Button className="px-3 text-primary" onClick={retryChannel}>{tr("common.retry")}</Button>
+            <ErrorRecoveryActions siteAccessOnly compact error={err} disabled={loading}
+              onRetry={retryChannel} recoveryKey={recoveryKey} className="justify-start" />
+          </div>
+        )}
         {visibleItems.length ? (
           <div inert={replacing || undefined} className={replacing ? "opacity-60" : undefined}>
             <Masonry videos={visibleItems} scopeKey={`${filterKey(serverSort, orderSort, metricSort)}:${metricDirection}`} wide={wide} onOpen={(v, visible) => { if (!replacing) push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: name }); }} />
           </div>
         ) : err ? (
-          <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))}>
-            <ErrorRecoveryActions variant="surface" error={err} onRetry={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} className="mt-3" />
+          <Empty icon={<ChannelGlyph size={26} />} title={tr("common.loadFailed")} sub={err} action={tr("common.retry")} onAction={() => void (metricSort === "default" ? loadMore(true, serverSort, orderSort, true) : loadMetricPages(metricSort))}>
+            <ErrorRecoveryActions variant="surface" error={err} disabled={loading} onRetry={retryChannel}
+              recoveryKey={recoveryKey} className="mt-3" />
           </Empty>
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
-        ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} action={tr("common.refresh")} onAction={() => void (metricSort === "default" ? loadMore(true) : loadMetricPages(metricSort))} />}
+        ) : <Empty icon={<ChannelGlyph size={26} />} title={!hasServerSorts ? tr("category.noContent") : tr("category.noContentMatchesThisFilter")} sub={!hasServerSorts ? undefined : tr("category.tryADifferentFilter")} action={tr("common.refresh")} onAction={() => void (metricSort === "default" ? loadMore(true, serverSort, orderSort, true) : loadMetricPages(metricSort))} />}
         <div ref={sentinel} className="h-10" aria-hidden="true" />
         {loading && visibleItems.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6" /></div>}
         {!loading && !err && !replacing && metricSort === "default" && page < pages && autoLoadPaused && (

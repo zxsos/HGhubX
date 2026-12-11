@@ -1586,7 +1586,7 @@ class SourceBrowserFetchActivity : AppCompatActivity() {
     val cardHeight = if (manual) {
       minOf((dm.heightPixels * 0.80f).toInt().coerceAtLeast(dp(380)), dp(620))
     } else {
-      minOf((dm.heightPixels * 0.48f).toInt().coerceAtLeast(dp(290)), dp(340))
+      minOf((dm.heightPixels * 0.56f).toInt().coerceAtLeast(dp(320)), dp(420))
     }
     cardColumn.layoutParams = FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER)
   }

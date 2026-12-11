@@ -29,11 +29,23 @@ const TAG_METRIC_MAX_PAGES = 30;
 
 const DISCOVERY_STORAGE_PREFIX = "hghubx_discovery_cache_v1:";
 const DISCOVERY_MEMORY_LIMIT = 16;
-const discoveryMemoryCache = new Map<string, unknown>();
+const DISCOVERY_FRESH_MS = 60_000;
+type DiscoveryCacheEntry<T = unknown> = { data: T; loadedAt: number };
+let discoveryCacheGen = 0;
+const discoveryMemoryCache = new Map<string, DiscoveryCacheEntry>();
+const discoveryInflight = new Map<string, Promise<unknown>>();
 
-function rememberDiscoveryCache(cacheKey: string, data: unknown): void {
+if (typeof window !== "undefined") {
+  window.addEventListener("hg:proxy-changed", () => {
+    discoveryCacheGen += 1;
+    discoveryMemoryCache.clear();
+    discoveryInflight.clear();
+  });
+}
+
+function rememberDiscoveryCache(cacheKey: string, entry: DiscoveryCacheEntry): void {
   if (discoveryMemoryCache.has(cacheKey)) discoveryMemoryCache.delete(cacheKey);
-  discoveryMemoryCache.set(cacheKey, data);
+  discoveryMemoryCache.set(cacheKey, entry);
   while (discoveryMemoryCache.size > DISCOVERY_MEMORY_LIMIT) {
     const oldest = discoveryMemoryCache.keys().next().value;
     if (oldest === undefined) break;
@@ -41,68 +53,88 @@ function rememberDiscoveryCache(cacheKey: string, data: unknown): void {
   }
 }
 
-function readDiscoveryCache<T>(baseKey: string, scopeKey: string): T | null {
+function readDiscoveryCache<T>(baseKey: string, scopeKey: string): DiscoveryCacheEntry<T> | null {
   const cacheKey = `${scopeKey}:${baseKey}`;
   if (discoveryMemoryCache.has(cacheKey)) {
-    const hit = discoveryMemoryCache.get(cacheKey) as T;
+    const hit = discoveryMemoryCache.get(cacheKey) as DiscoveryCacheEntry<T>;
     rememberDiscoveryCache(cacheKey, hit);
     return hit;
   }
   try {
     const raw = localStorage.getItem(`${DISCOVERY_STORAGE_PREFIX}${baseKey}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { scopeKey?: unknown; data?: T } | null;
+    const parsed = JSON.parse(raw) as { scopeKey?: unknown; data?: T; loadedAt?: unknown } | null;
     if (!parsed || typeof parsed !== "object" || parsed.scopeKey !== scopeKey || !("data" in parsed)) {
       return null;
     }
-    const data = parsed.data as T;
-    rememberDiscoveryCache(cacheKey, data);
-    return data;
+    const loadedAt = typeof parsed.loadedAt === "number" && Number.isFinite(parsed.loadedAt) && parsed.loadedAt > 0
+      ? parsed.loadedAt
+      : 0;
+    const entry: DiscoveryCacheEntry<T> = { data: parsed.data as T, loadedAt };
+    rememberDiscoveryCache(cacheKey, entry);
+    return entry;
   } catch {
     return null;
   }
 }
 
-function writeDiscoveryCache<T>(baseKey: string, scopeKey: string, data: T): void {
-  rememberDiscoveryCache(`${scopeKey}:${baseKey}`, data);
+function writeDiscoveryCache<T>(baseKey: string, scopeKey: string, data: T, loadedAt: number): void {
+  rememberDiscoveryCache(`${scopeKey}:${baseKey}`, { data, loadedAt });
   try {
-    localStorage.setItem(`${DISCOVERY_STORAGE_PREFIX}${baseKey}`, JSON.stringify({ scopeKey, data }));
+    localStorage.setItem(`${DISCOVERY_STORAGE_PREFIX}${baseKey}`, JSON.stringify({ scopeKey, data, loadedAt }));
   } catch { /* Storage may be unavailable or full. */ }
 }
 
 /** Retain cached/last good result on refresh (SWR), and never expose another source/line's data. */
 function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
   const { lineEpoch, activeSource } = useSourceState();
-  const scopeKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
+  const scopeKey = `${activeSource?.id ?? "default"}@${activeSource?.version ?? ""}@${activeSource?.installedAt ?? 0}:${lineEpoch}`;
   const key = `${scopeKey}:${baseKey}`;
   const [state, setState] = useState<{ key: string; data: T | null; loading: boolean; error: string }>(() => {
     const cached = readDiscoveryCache<T>(baseKey, scopeKey);
-    return { key, data: cached, loading: cached === null, error: "" };
+    return { key, data: cached?.data ?? null, loading: cached === null, error: "" };
   });
   const sequence = useRef(0);
   const busy = useRef(false);
   const requestRef = useRef(request);
   requestRef.current = request;
   const load = useCallback(async (manual = false) => {
+    const cached = readDiscoveryCache<T>(baseKey, scopeKey);
+    if (!manual && cached && cached.loadedAt > 0 && Date.now() - cached.loadedAt < DISCOVERY_FRESH_MS) {
+      setState({ key, data: cached.data, loading: false, error: "" });
+      return;
+    }
     if (busy.current) return;
     busy.current = true;
     const token = ++sequence.current;
-    const cached = readDiscoveryCache<T>(baseKey, scopeKey);
+    const startGen = discoveryCacheGen;
     setState(previous => {
-      const existing = previous.key === key && previous.data !== null ? previous.data : cached;
+      const existing = previous.key === key && previous.data !== null ? previous.data : cached?.data ?? null;
       return { key, data: existing, loading: manual || existing === null, error: "" };
     });
     try {
-      const data = await requestRef.current();
+      let pending = !manual ? (discoveryInflight.get(key) as Promise<T> | undefined) : undefined;
+      if (!pending) {
+        const promise = requestRef.current().finally(() => {
+          if (discoveryInflight.get(key) === promise) {
+            discoveryInflight.delete(key);
+          }
+        });
+        discoveryInflight.set(key, promise);
+        pending = promise;
+      }
+      const data = await pending;
+      if (discoveryCacheGen === startGen) {
+        writeDiscoveryCache(baseKey, scopeKey, data, Date.now());
+      }
       if (token === sequence.current) {
-        writeDiscoveryCache(baseKey, scopeKey, data);
         setState({ key, data, loading: false, error: "" });
       }
     } catch (error) {
       if (token === sequence.current) {
         const message = error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry");
         setState(previous => {
-          const existing = previous.key === key && previous.data !== null ? previous.data : cached;
+          const existing = previous.key === key && previous.data !== null ? previous.data : cached?.data ?? null;
           return {
             key,
             data: existing,
@@ -120,7 +152,7 @@ function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
     void load(false);
     return () => { sequence.current++; busy.current = false; };
   }, [load]);
-  const cached = state.key === key ? state.data : readDiscoveryCache<T>(baseKey, scopeKey);
+  const cached = state.key === key ? state.data : (readDiscoveryCache<T>(baseKey, scopeKey)?.data ?? null);
   return {
     data: cached,
     loading: state.key !== key ? cached === null : state.loading,

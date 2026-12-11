@@ -321,6 +321,12 @@ pub(crate) fn sanitize_user_agent(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+pub(crate) fn is_ephemeral_challenge_cookie(name: &str) -> bool {
+    name.as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"cf_chl_"))
+}
+
 fn sanitize_cookie_map<'a, I>(iter: I) -> BTreeMap<String, String>
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
@@ -329,7 +335,7 @@ where
     for (raw_k, raw_v) in iter {
         let name = raw_k.trim();
         let val = raw_v.trim();
-        if name.is_empty() || val.is_empty() {
+        if name.is_empty() || val.is_empty() || is_ephemeral_challenge_cookie(name) {
             continue;
         }
         if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
@@ -1374,7 +1380,7 @@ fn parse_netscape_cookies_txt(
         if !exp.is_finite() {
             continue;
         }
-        if domain.is_empty() || name.is_empty() || val.is_empty() {
+        if domain.is_empty() || name.is_empty() || val.is_empty() || is_ephemeral_challenge_cookie(name) {
             continue;
         }
         if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
@@ -1446,7 +1452,11 @@ fn parse_cookie_header_text(raw: &str) -> Result<BTreeMap<String, String>, Strin
             };
             let name = raw_name.trim();
             let val = raw_val.trim();
-            if name.is_empty() || val.is_empty() || is_cookie_attribute_name(name) {
+            if name.is_empty()
+                || val.is_empty()
+                || is_cookie_attribute_name(name)
+                || is_ephemeral_challenge_cookie(name)
+            {
                 continue;
             }
             if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
@@ -1487,7 +1497,7 @@ fn parse_manual_cookie_input(
         for item in entries {
             let name = item.name.trim();
             let val = item.value.trim();
-            if name.is_empty() || val.is_empty() {
+            if name.is_empty() || val.is_empty() || is_ephemeral_challenge_cookie(name) {
                 continue;
             }
             if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {

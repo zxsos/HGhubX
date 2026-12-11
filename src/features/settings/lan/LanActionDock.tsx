@@ -14,6 +14,7 @@ import type { LanInterconnectHandle } from "../../../shared/lan/useLanInterconne
 import { IChevronDown, ILayers, ILockF, IMore, IRefresh, IVertSwap } from "../../../shared/ui/icons";
 import { Button, SegmentedControl } from "../../../shared/ui/ios/controls";
 import { Loader } from "../../../shared/ui/ios/effects";
+import { SourceSelect } from "../../../shared/ui/SourceSelect";
 import SourceCheckbox from "../SourceCheckbox";
 
 /** Wide layouts have room beside the space, so the first action starts open there. */
@@ -503,22 +504,16 @@ export default function LanActionDock({
             </div>
           </div>
           {localCookieSources.length > 1 && (
-            <select
-              aria-label={tr("lan.selectSourceForCookies")}
+            <SourceSelect
+              label={tr("lan.selectSourceForCookies")}
               value={effectiveCookieSourceId}
               disabled={lan.busy || cookiePushing}
-              onChange={(e) => setCookieSourceId(e.target.value)}
-              className="w-full min-h-[38px] px-3 rounded-(--r-sm) bg-s2 text-[13px] text-on border border-(--ios-edge)"
-            >
-              {localCookieSources.map((src) => {
+              onChange={setCookieSourceId}
+              groups={[{ options: localCookieSources.map((src) => {
                 const cnt = cookieCounts?.[src.id] ?? 0;
-                return (
-                  <option key={src.id} value={src.id}>
-                    {cnt > 0 ? `${src.name} · ${tr("tv.cookieCountBadge", cnt)}` : src.name}
-                  </option>
-                );
-              })}
-            </select>
+                return { value: src.id, label: cnt > 0 ? tr("lan.sourceCookieChoice", src.name, cnt) : src.name };
+              }) }]}
+            />
           )}
           <Button
             type="button"

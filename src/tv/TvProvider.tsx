@@ -14,7 +14,7 @@ import {
 } from "../shared/lan/types";
 import { TV_COOKIES_UPDATED_DOM_EVENT } from "./siteAccessError";
 import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
-import { extractSourceChangedSnapshot, notifySourceChanged } from "../shared/lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../shared/lib/sourceEvents";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled, initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
 import { setActiveCoverAspectSource } from "../shared/ui/coverFit";
@@ -244,7 +244,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
     sourceStatePromiseRef.current = task;
     void task.then((resolved) => {
       if (!alive.current || req !== sourceStateGeneration.current) return;
-      setSourceState(resolved);
+      setSourceState(prev => resolved === "unsupported" ? resolved : mergeSourceCatalogSnapshot(prev, resolved));
       setSourceStateSynced(true);
     });
     return task;
@@ -414,11 +414,14 @@ export function TvProvider({ children }: { children: ReactNode }) {
       }
       void fetchSourceState();
     };
+    const onCatalogChanged = (event: Event) => setSourceState(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSource);
+    window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
     return () => {
       sourceStateGeneration.current++;
       sourceStatePromiseRef.current = null;
       window.removeEventListener("hg:source-changed", onSource);
+      window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
     };
   }, [fetchSourceState]);
 

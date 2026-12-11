@@ -147,6 +147,18 @@ export default function BrowserVerifyOverlay() {
 
   const isManual = state.mode === "manual";
   const heading = isManual ? tr("source.browserCaptureTitle") : tr("source.browserVerifyTitle");
+  const verifyLabel = tr("source.browserVerifyTitle");
+  const cleanTitle = (() => {
+    const raw = state.title.trim();
+    if (!raw) return "";
+    for (const prefix of [heading, verifyLabel]) {
+      if (!prefix) continue;
+      if (raw === prefix) return "";
+      const withDot = `${prefix} · `;
+      if (raw.startsWith(withDot)) return raw.slice(withDot.length).trim();
+    }
+    return raw;
+  })();
 
   const focusWindow = () => {
     void api.browserVerifyFocus().catch(() => {});
@@ -183,7 +195,7 @@ export default function BrowserVerifyOverlay() {
         <div className="flex flex-col min-h-0">
           <DialogHeader
             title={heading}
-            subtitle={state.title || undefined}
+            subtitle={cleanTitle || undefined}
             actions={
               <div className="flex items-center gap-2 shrink-0">
                 {hostPill}
@@ -258,7 +270,7 @@ export default function BrowserVerifyOverlay() {
     >
       <DialogHeader
         title={heading}
-        subtitle={state.title ? tr("source.browserVerifyInProgress", state.title) : undefined}
+        subtitle={cleanTitle ? tr("source.browserVerifyInProgress", cleanTitle) : undefined}
         onClose={cancelVerify}
         closeDisabled={saving}
       />

@@ -1,5 +1,6 @@
 import { memo, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from "react";
 import { Button } from "../../shared/ui/ios/controls";
+import { Loader } from "../../shared/ui/ios/effects";
 import { fmt } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
 import { useNavigationActions, usePreferences, useSourceState, type Toast } from "../../shared/model/store";
@@ -20,6 +21,8 @@ import { hasPlaybackCapability, isDemoOfflineSource } from "../../shared/lib/dem
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
 
+const FEED_BUFFERING_INDICATOR_DELAY_MS = 750;
+
 function MobileTagHint() {
   const tagHint = useTagHint();
   if (tagHint.dismissed) return null;
@@ -27,6 +30,19 @@ function MobileTagHint() {
     <span>{tr("feed.tapToBrowseHoldToBlock")}</span>
     <Button type="button" className="current-video-tags-hint-dismiss"
       aria-label={tr("feed.dismissTagActionHint")} onClick={tagHint.dismiss}>{tr("feed.dontShowAgain")}</Button>
+  </div>;
+}
+
+export function FeedTagGatePending({ active, error, recoveryKey, onRetry }: {
+  active: boolean; error?: string; recoveryKey: string; onRetry: () => void;
+}) {
+  return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3"
+    inert={!active || undefined} aria-hidden={!active || undefined}>
+    {error ? <>
+      <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
+      <Button onClick={onRetry} className="min-h-11 rounded-full bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
+      <ErrorRecoveryActions variant="overlay" siteAccessOnly error={error} onSiteAccessResolved={onRetry} recoveryKey={recoveryKey} />
+    </> : active && <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />}
   </div>;
 }
 
@@ -94,6 +110,8 @@ type Props = {
   onBarMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onBarUp: (e: ReactPointerEvent<HTMLDivElement>, cancelled?: boolean) => void;
   onRetryStream: () => void;
+  onSiteAccessResolved?: () => void;
+  recoveryKey?: string;
   toast?: (msg: string, icon?: Toast["icon"]) => void;
   topTools?: ReactNode;
 };
@@ -106,7 +124,7 @@ const FeedItemChrome = memo(function FeedItemChrome({
   paused, onTogglePlay, waiting, err, scrubbing: isScrubbing, scrubPreview, scrub = null, barPct = null, barRef, playbackClock,
   onBack, enterFs, stepDir, canStep, onLike, onFav, setPanel, openTag, openTagMenu, onOpenAuthor,
   muted, onToggleMuted, swipeEnabled, swipeEp, onToggleSwipe, onLock,
-  onBarDown, onBarMove, onBarUp, onRetryStream, topTools,
+  onBarDown, onBarMove, onBarUp, onRetryStream, onSiteAccessResolved, recoveryKey, topTools,
 }: Props) {
   const { capabilities, activeSource } = useSourceState();
   const { hiddenPlaybackButtons } = usePreferences();
@@ -437,9 +455,9 @@ const FeedItemChrome = memo(function FeedItemChrome({
           </Button>
         </div>
       )}
-      {effectiveActive && !playbackDisabled && waiting && !err && !paused && (
+      {effectiveActive && !playbackDisabled && waiting && !err && !paused && !scrubbing && (
         <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-          <BufferingIndicator active={effectiveActive} />
+          <BufferingIndicator key={recoveryKey} delayMs={FEED_BUFFERING_INDICATOR_DELAY_MS} />
         </div>
       )}
       {isActive && err && (
@@ -448,7 +466,8 @@ const FeedItemChrome = memo(function FeedItemChrome({
             <span className="font-semibold">{tr("feed.videoTemporarilyUnavailable")}</span>
             <span className="text-[12px] text-white/75 max-w-[268px] leading-relaxed text-center break-words">{err}</span>
             <Button className="mt-1 min-h-10 px-6 rounded-full bg-white text-[#191919] text-[13.5px] font-semibold pressable" onClick={onRetryStream}>{tr("common.retry")}</Button>
-            <ErrorRecoveryActions variant="overlay" error={err} onRetry={onRetryStream} />
+            <ErrorRecoveryActions variant="overlay" error={err} onRetry={onSiteAccessResolved}
+              onSiteAccessResolved={onSiteAccessResolved} recoveryKey={recoveryKey} />
           </div>
         </div>
       )}

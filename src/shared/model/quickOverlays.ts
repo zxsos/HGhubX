@@ -8,6 +8,7 @@ export type SiteAccessOverlayContext = {
 };
 
 let activeOverlay: QuickOverlay = null;
+let overlayRevision = 0;
 let siteAccessContext: SiteAccessOverlayContext = { sourceId: null, onResolved: null };
 const listeners = new Set<() => void>();
 
@@ -19,6 +20,7 @@ function setQuickOverlay(next: QuickOverlay) {
   const clearSiteAccess =
     next !== "siteAccess" && (siteAccessContext.sourceId !== null || siteAccessContext.onResolved !== null);
   if (activeOverlay === next && !clearSiteAccess) return;
+  overlayRevision++;
   activeOverlay = next;
   if (next !== "siteAccess") {
     siteAccessContext = { sourceId: null, onResolved: null };
@@ -58,6 +60,7 @@ export function openSourceSwitcher() {
 }
 
 export function openSiteAccess(sourceId?: string | null, onResolved?: () => void) {
+  overlayRevision++;
   activeOverlay = "siteAccess";
   siteAccessContext = {
     sourceId: sourceId?.trim() || null,
@@ -66,23 +69,31 @@ export function openSiteAccess(sourceId?: string | null, onResolved?: () => void
   emit();
 }
 
-export function notifySiteAccessResolved(sourceId?: string | null) {
-  if (activeOverlay !== "siteAccess") return;
+export function notifySiteAccessResolved(sourceId?: string | null, context?: SiteAccessOverlayContext) {
+  if (activeOverlay !== "siteAccess" || (context && context !== siteAccessContext)) return;
   const targetId = siteAccessContext.sourceId;
   const incomingId = sourceId?.trim() || null;
   if (targetId && incomingId && targetId !== incomingId) return;
   const callback = siteAccessContext.onResolved;
+  const resolvedRevision = ++overlayRevision;
   activeOverlay = null;
   siteAccessContext = { sourceId: null, onResolved: null };
   emit();
   if (callback) {
-    queueMicrotask(() => {
+    // React must uncover the initiating page before its scoped retry runs.
+    const resume = () => {
+      if (overlayRevision !== resolvedRevision || activeOverlay !== null) return;
       try {
         callback();
       } catch {
         /* caller retry handler must not break overlay dismissal */
       }
-    });
+    };
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(resume);
+    } else {
+      setTimeout(resume, 0);
+    }
   }
 }
 

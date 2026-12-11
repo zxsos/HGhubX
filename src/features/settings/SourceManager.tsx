@@ -15,13 +15,13 @@ import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../share
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
-import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 import { clearHomePagesForSource, STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
 import { SourceGroupsPanel, SourceOrganizationFields } from "./SourceOrganizationPanel";
 import { SourceSiteAccessPanel } from "./SourceSiteAccessPanel";
-import { SourceSelect } from "./SourceSelect";
+import { SourceSelect } from "../../shared/ui/SourceSelect";
 import {
   assignSourcesToGroup, EMPTY_ORGANIZATION, filterOrganizedSources, isSourceCheckFailed, organizationEntry,
   readSourceOrganization, sourceDisplayName, SourceOrganizationInputError, updateOrganizationEntry, updateSourceOrganization,
@@ -240,7 +240,7 @@ export default function SourceManager({
   const load = async (showError = true): Promise<SourceStateSnapshot | null> => {
     try {
       const next = await api.sourceState();
-      setState(next);
+      setState(prev => mergeSourceCatalogSnapshot(prev, next));
       if (showError) setError("");
       return next;
     } catch (e) {
@@ -302,8 +302,13 @@ export default function SourceManager({
       }
       void load(false);
     };
+    const onCatalogChanged = (event: Event) => setState(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSourceChanged);
-    return () => window.removeEventListener("hg:source-changed", onSourceChanged);
+    window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
+    return () => {
+      window.removeEventListener("hg:source-changed", onSourceChanged);
+      window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
+    };
   }, [open]);
 
   useEffect(() => {

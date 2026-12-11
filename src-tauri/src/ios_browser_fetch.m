@@ -323,7 +323,7 @@ static UIViewController *hg_bf_top_presenter(void) {
         self.cardHeightConstraint.constant = MIN(maxH * 0.84, 620.0);
     } else {
         self.cardMaxWidthConstraint.constant = 400.0;
-        self.cardHeightConstraint.constant = MIN(maxH * 0.56, 360.0);
+        self.cardHeightConstraint.constant = MIN(maxH * 0.58, 420.0);
     }
 }
 
@@ -518,7 +518,7 @@ static UIViewController *hg_bf_top_presenter(void) {
     NSLayoutConstraint *cardWidthFill = [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-24.0];
     cardWidthFill.priority = UILayoutPriorityDefaultHigh;
     self.cardMaxWidthConstraint = [card.widthAnchor constraintLessThanOrEqualToConstant:self.manualCapture ? 520.0 : 400.0];
-    self.cardHeightConstraint = [card.heightAnchor constraintEqualToConstant:self.manualCapture ? 520.0 : 340.0];
+    self.cardHeightConstraint = [card.heightAnchor constraintEqualToConstant:self.manualCapture ? 520.0 : 400.0];
     self.cardHeightConstraint.priority = UILayoutPriorityDefaultHigh;
 
     [NSLayoutConstraint activateConstraints:@[

@@ -629,7 +629,7 @@ type Props = {
   onWaiting?: () => void;
   onSeeked?: () => void;
   onEnded?: () => void;
-  onError?: (msg: string) => void;
+  onError?: (msg: string, nativeErrorCode?: number) => void;
   onClearError?: () => void;
   onClick?: () => void;
   className?: string;
@@ -786,7 +786,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       }
       armIosAudioGuard();
       const seq = ++playPrepSeqRef.current;
-      const prep = beginIosAudioPlaybackPrep(backgroundPlayRef.current, true);
+      const prep = beginIosAudioPlaybackPrep(backgroundPlayRef.current, true, video.readyState < 3);
       return prep.done.then(() => {
         const stillValid = playPrepSeqRef.current === seq
           && videoRef.current === video
@@ -1064,7 +1064,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     cancelPendingMutedPrep(false);
     pendingMutedRef.current = false;
     armMuteGuard();
-    const prep = beginIosAudioPlaybackPrep(backgroundPlayRef.current, true);
+    const prep = beginIosAudioPlaybackPrep(backgroundPlayRef.current, true, v.readyState < 3);
     pendingMutedFinishRef.current = prep.finish;
     void prep.done.then(() => {
       if (muteSyncSeqRef.current !== seq) {
@@ -1660,8 +1660,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   useEffect(() => { if (videoRef.current) setVideoPlaybackRate(videoRef.current, rate); }, [rate]);
 
   const handleVideoError = () => {
-    if (hlsRef.current || suspendedRef.current) return;
-    onError?.(mediaErrorMessage(videoRef.current?.error ?? null));
+    if (hlsRef.current || suspendedRef.current || !attachedSource.current || attachedSource.current !== latestSource.current) return;
+    const video = videoRef.current;
+    const error = video?.error ?? null;
+    onError?.(mediaErrorMessage(error), video?.getAttribute("src") ? error?.code : undefined);
   };
 
   const maybeSkipIntro = (v: HTMLVideoElement) => {

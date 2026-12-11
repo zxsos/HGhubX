@@ -18,6 +18,7 @@
 //!   - Caps returned body to `MAX_RESPONSE_BYTES` (2 MiB exact UTF-8 bytes) and returns cookies
 //!     only for authorized same-origin business domains (`cookie_origins`).
 
+use super::fetch_trace::{self, Stage as ReadStage};
 use super::manifest::origin_entry_matches;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ use std::time::{Duration, Instant};
 #[cfg(all(desktop, not(target_env = "ohos")))]
 use super::browser_fetch_desktop;
 
+pub(super) mod detail_playback;
+
 pub(crate) const BROWSER_FETCH_PREFIX: &str = "source-bfetch-";
 pub(crate) const DEFAULT_BROWSER_FETCH_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const MIN_BROWSER_FETCH_TIMEOUT_MS: u64 = 5_000;
@@ -37,9 +40,12 @@ pub(crate) const MANUAL_CAPTURE_DEFAULT_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const MANUAL_CAPTURE_MAX_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const MAX_BROWSER_FETCH_WAIT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_SELECTOR_BYTES: usize = 256;
+pub(crate) const MAX_BROWSER_READY_HTML_PATTERNS: usize = 4;
+pub(crate) const MAX_BROWSER_READY_HTML_PATTERN_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
-pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 4_000;
+pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 6_000;
 const REOPEN_INTERACTIVE_GRACE_MS: u64 = 800;
+const INTERACTIVE_SHOW_HEADROOM_MS: u64 = 1_500;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const FAST_FETCH_MAX_CONCURRENCY: usize = 2;
 const FAST_FETCH_COOLDOWN_SECS: u64 = 120;
@@ -166,12 +172,28 @@ struct WarmState {
     captured_clear_epoch: u64,
     captured_global_epoch: u64,
     injected_cookies: BTreeMap<String, String>,
+    seeded_origins: HashSet<String>,
     webview_touched: bool,
-    last_interactive_abort: Option<(Instant, String)>,
+    last_interactive_abort: Option<InteractiveAbort>,
     fast_cooldown_until: Option<Instant>,
 }
 
+#[derive(Debug)]
+struct InteractiveAbort {
+    at: Instant,
+    origin: String,
+    error: String,
+}
+
 impl WarmState {
+    fn record_interactive_abort(&mut self, origin: &str, error: String) {
+        self.last_interactive_abort = Some(InteractiveAbort {
+            at: Instant::now(),
+            origin: origin.into(),
+            error,
+        });
+    }
+
     fn is_warm_for(&self, origin: &str, session_clear: u64, global_clear: u64) -> bool {
         self.captured_clear_epoch == session_clear
             && self.captured_global_epoch == global_clear
@@ -201,6 +223,7 @@ struct SourceSession {
     clear_epoch: AtomicU64,
     interactive_open: AtomicBool,
     interactive_gen: AtomicU64,
+    interactive_round: tokio::sync::watch::Sender<Option<Arc<InteractiveRound>>>,
     fast_challenge_streak: AtomicU64,
     in_flight: AtomicU64,
     fast_sem: Arc<tokio::sync::Semaphore>,
@@ -213,10 +236,70 @@ impl SourceSession {
             clear_epoch: AtomicU64::new(0),
             interactive_open: AtomicBool::new(false),
             interactive_gen: AtomicU64::new(0),
+            interactive_round: tokio::sync::watch::Sender::new(None),
             fast_challenge_streak: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             fast_sem: Arc::new(tokio::sync::Semaphore::new(FAST_FETCH_MAX_CONCURRENCY)),
             rw: tokio::sync::RwLock::new(WarmState::default()),
+        }
+    }
+}
+
+struct InteractiveRound {
+    origin: String,
+    clear_epoch: u64,
+    global_epoch: u64,
+    wait_until: tokio::time::Instant,
+}
+
+impl InteractiveRound {
+    fn is_current(&self, session: &SourceSession) -> bool {
+        self.clear_epoch == session.clear_epoch.load(Ordering::Acquire)
+            && self.global_epoch == GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire)
+    }
+}
+
+/// Owned by the writer until its lock is released, even if the native window hides first.
+struct InteractiveRoundGuard<'a> {
+    session: &'a SourceSession,
+    round: Option<Arc<InteractiveRound>>,
+}
+
+impl<'a> InteractiveRoundGuard<'a> {
+    fn new(session: &'a SourceSession) -> Self {
+        Self {
+            session,
+            round: None,
+        }
+    }
+
+    fn start(&mut self, origin: &str, clear_epoch: u64, global_epoch: u64, wait_ms: u64) {
+        let round = Arc::new(InteractiveRound {
+            origin: origin.into(),
+            clear_epoch,
+            global_epoch,
+            wait_until: tokio::time::Instant::now() + Duration::from_millis(wait_ms),
+        });
+        self.session
+            .interactive_round
+            .send_replace(Some(Arc::clone(&round)));
+        self.round = Some(round);
+    }
+}
+
+impl Drop for InteractiveRoundGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(owned) = &self.round {
+            self.session.interactive_round.send_if_modified(|active| {
+                if active
+                    .as_ref()
+                    .is_some_and(|round| Arc::ptr_eq(round, owned))
+                {
+                    *active = None;
+                    return true;
+                }
+                false
+            });
         }
     }
 }
@@ -272,13 +355,32 @@ pub(crate) fn is_browser_fetch_label(label: &str) -> bool {
     label.starts_with(BROWSER_FETCH_PREFIX)
 }
 
-/// Returns `true` while `source_id` currently has an interactive browser-mode verification UI open.
-pub(crate) fn is_interactive_open(source_id: &str) -> bool {
+/// The round includes the hidden transition and fetch cleanup after the user verifies.
+pub(crate) fn is_interactive_round_active(source_id: &str) -> bool {
+    interactive_round_matches(source_id, None)
+}
+
+pub(crate) fn is_interactive_round_active_for_origin(source_id: &str, url: &str) -> bool {
+    url::Url::parse(url).ok().is_some_and(|url| {
+        interactive_round_matches(source_id, Some(&url.origin().ascii_serialization()))
+    })
+}
+
+fn interactive_round_matches(source_id: &str, origin: Option<&str>) -> bool {
     let session = {
         let guard = SOURCE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         guard.get(source_id).and_then(Weak::upgrade)
     };
-    session.is_some_and(|s| s.interactive_open.load(Ordering::Acquire))
+    session.is_some_and(|session| {
+        session
+            .interactive_round
+            .borrow()
+            .as_ref()
+            .is_some_and(|round| {
+                round.is_current(&session)
+                    && origin.is_none_or(|origin| round.origin.eq_ignore_ascii_case(origin))
+            })
+    })
 }
 
 /// Returns `true` when a main-frame navigation targets an obvious challenge-platform reload or
@@ -360,19 +462,26 @@ pub struct AndroidBridgeResult {
 
 #[derive(Debug, Clone)]
 pub(crate) struct BrowserFetchRequest {
+    pub(super) trace: Option<super::fetch_trace::Read>,
     pub source_id: String,
     pub source_name: String,
     pub url: String,
     pub headers: HashMap<String, String>,
     pub request_cookies: BTreeMap<String, String>,
+    /// Persisted cookies from `clearance` jar used only to seed a cold WebView;
+    /// never invalidates `cookies_compatible` on an already-warmed same-origin WebView.
+    pub seed_cookies: BTreeMap<String, String>,
     pub allowed_origins: Vec<String>,
     pub navigation_origins: Vec<String>,
     pub cookie_origins: Vec<String>,
     pub timeout_ms: u64,
     pub wait_for_selector: Option<String>,
+    pub browser_ready_html: Vec<String>,
     pub wait_ms: u64,
     pub render: bool,
     pub allow_interactive: bool,
+    /// Shared by requests from one foreground operation; manual capture has no such budget.
+    pub interactive_budget: Option<Arc<AtomicBool>>,
     pub manual_capture: bool,
     pub allow_any_https_nav: bool,
     pub cancel_flag: Arc<AtomicBool>,
@@ -454,11 +563,13 @@ struct FastFetchPollPayload {
 pub(crate) struct ValidatedFetchPlan {
     pub target_url: url::Url,
     pub initial_origin: String,
-    pub initial_cookies: BTreeMap<String, String>,
+    pub explicit_cookies: BTreeMap<String, String>,
+    pub seed_cookies: BTreeMap<String, String>,
     pub safe_fetch_headers: BTreeMap<String, String>,
     pub navigation_origins: Vec<String>,
     pub timeout_ms: u64,
     pub wait_for_selector: Option<String>,
+    browser_ready_html: Vec<regex::Regex>,
     pub wait_ms: u64,
     pub render: bool,
     pub manual_capture: bool,
@@ -781,8 +892,13 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
     let initial_origin = target_url.origin().ascii_serialization();
     let cookies_allowed_initial =
         !req.cookie_origins.is_empty() && origin_allowed(&target_url, &req.cookie_origins);
-    let initial_cookies = if cookies_allowed_initial {
+    let explicit_cookies = if cookies_allowed_initial {
         req.request_cookies.clone()
+    } else {
+        BTreeMap::new()
+    };
+    let seed_cookies = if cookies_allowed_initial {
+        req.seed_cookies.clone()
     } else {
         BTreeMap::new()
     };
@@ -820,16 +936,23 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
     };
     let wait_ms = req.wait_ms.min(MAX_BROWSER_FETCH_WAIT_MS);
     let render = req.manual_capture || req.render || wait_for_selector.is_some() || wait_ms > 0;
+    let browser_ready_html = if render {
+        Vec::new()
+    } else {
+        compile_browser_ready_html(&req.browser_ready_html)
+    };
     let clean_title = sanitize_single_line(&req.source_name, &req.source_id, 64);
 
     Ok(ValidatedFetchPlan {
         target_url,
         initial_origin,
-        initial_cookies,
+        explicit_cookies,
+        seed_cookies,
         safe_fetch_headers,
         navigation_origins: nav_origins,
         timeout_ms,
         wait_for_selector,
+        browser_ready_html,
         wait_ms,
         render,
         manual_capture: req.manual_capture,
@@ -973,10 +1096,9 @@ pub(crate) fn is_http_challenge_response(
     false
 }
 
-/// Harmonizes the outer challenge shell with HGhubX's active theme, isolates ONLY the
-/// verification widget (hiding site banners/domain copy/Ray ID footers without altering
-/// cross-origin iframes or closed Shadow DOM hosts), and installs an outgoing `beforeunload`
-/// solid-background veil so target HTML never flashes during redirect.
+/// Harmonizes the outer challenge shell with HGhubX's active theme without aggressively
+/// hiding the challenge status text, Turnstile/widget host, or painting a stuck opaque veil
+/// across reloads.
 pub(crate) fn build_challenge_presentation_script(dark: bool) -> String {
     let (scheme, bg, fg, muted) = if dark {
         ("dark", "#191919", "#f4f1eb", "#9e9990")
@@ -984,7 +1106,7 @@ pub(crate) fn build_challenge_presentation_script(dark: bool) -> String {
         ("light", "#eeece7", "#25241f", "#6e6a62")
     };
     format!(
-        r#"(function(){{try{{var bg='{bg}',fg='{fg}',mut='{muted}',scheme='{scheme}';window.__hg_bf_bg=bg;var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:'+scheme+'!important;}}html,body{{background:'+bg+'!important;color:'+fg+'!important;margin:0!important;padding:0!important;min-height:100vh!important;width:100%!important;overflow-x:hidden!important;}}.footer,.footer *,.ray-id,.zone-name-title,.core-msg,#challenge-fact-wrapper,.diagnostic-wrapper{{display:none!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;padding:12px!important;box-sizing:border-box!important;background:transparent!important;}}.main-content{{margin:0 auto!important;padding:0!important;width:100%!important;max-width:360px!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;color:'+fg+'!important;background:transparent!important;}}.text-gray-600{{color:'+mut+'!important;}}html[data-hg-bf-isolate="1"] body>:not([data-hg-bf-keep]):not([data-hg-bf-widget]):not(script):not(style):not(link):not(#__hg_bf_veil){{display:none!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-keep]>:not([data-hg-bf-keep]):not([data-hg-bf-widget]):not(script):not(style):not(link):not(input):not(form){{display:none!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-keep]{{display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;width:100%!important;margin:0!important;padding:0!important;background:transparent!important;border:none!important;box-shadow:none!important;}}html[data-hg-bf-isolate="1"] body>[data-hg-bf-keep]{{min-height:100vh!important;padding:12px!important;box-sizing:border-box!important;}}html[data-hg-bf-isolate="1"] [data-hg-bf-widget]{{margin:0 auto!important;max-width:100%!important;}}';var findWidget=function(){{var ifr=document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"]');if(ifr){{var p=ifr.parentElement;return (p&&p!==document.body&&p!==document.documentElement)?p:ifr;}}var inp=document.querySelector('input[name="cf-turnstile-response"],input[id^="cf-chl-widget-"]');if(inp){{var cur=inp.parentElement;while(cur&&cur!==document.body&&cur!==document.documentElement&&!cur.classList.contains('main-content')&&!cur.classList.contains('main-wrapper')){{var r=cur.getBoundingClientRect();if(r.height>=40&&r.width>=120)return cur;cur=cur.parentElement;}}}}var known=document.querySelector('#challenge-stage,.cf-turnstile,.h-captcha,.g-recaptcha,[data-sitekey],#challenge-form');if(known){{var kr=known.getBoundingClientRect();if((kr.height>=40&&kr.width>=120)||known.querySelector('iframe,input[type="checkbox"],canvas'))return known;}}return null;}};var isolate=function(){{var w=findWidget();if(!w||w===document.body||w===document.documentElement)return false;var oldK=document.querySelectorAll('[data-hg-bf-keep],[data-hg-bf-widget]');for(var i=0;i<oldK.length;i++){{oldK[i].removeAttribute('data-hg-bf-keep');oldK[i].removeAttribute('data-hg-bf-widget');}}w.setAttribute('data-hg-bf-widget','1');var a=w.parentElement;while(a&&a!==document.body&&a!==document.documentElement){{a.setAttribute('data-hg-bf-keep','1');a=a.parentElement;}}document.documentElement.setAttribute('data-hg-bf-isolate','1');if(typeof w.scrollIntoView==='function'){{w.scrollIntoView({{block:'center',inline:'center'}});}}return true;}};isolate();if(!window.__hg_bf_mo&&document.body&&typeof MutationObserver==='function'){{var raf=0;var mo=new MutationObserver(function(){{if(raf)return;raf=requestAnimationFrame(function(){{raf=0;try{{isolate();}}catch(_){{}}}});}});mo.observe(document.body,{{childList:true,subtree:true}});window.__hg_bf_mo=mo;}}if(!window.__hg_bf_veil_hook){{window.__hg_bf_veil_hook=true;var showVeil=function(){{try{{var v=document.getElementById('__hg_bf_veil');if(!v){{v=document.createElement('div');v.id='__hg_bf_veil';v.style.cssText='position:fixed;inset:0;z-index:2147483647;background:'+(window.__hg_bf_bg||bg)+';pointer-events:none;';(document.body||document.documentElement).appendChild(v);}}}}catch(_){{}}}};window.addEventListener('beforeunload',showVeil);window.addEventListener('pagehide',showVeil);}}try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
+        r#"(function(){{try{{var bg='{bg}',fg='{fg}',mut='{muted}',scheme='{scheme}';window.__hg_bf_bg=bg;var oldVeil=document.getElementById('__hg_bf_veil');if(oldVeil&&oldVeil.parentNode){{oldVeil.parentNode.removeChild(oldVeil);}}if(document.documentElement){{document.documentElement.removeAttribute('data-hg-bf-isolate');}}var id='__hg_bf_theme_style';var st=document.getElementById(id);if(!st){{st=document.createElement('style');st.id=id;(document.head||document.documentElement).appendChild(st);}}st.textContent=':root{{color-scheme:'+scheme+'!important;}}html,body{{background:'+bg+'!important;color:'+fg+'!important;margin:0!important;padding:0!important;min-height:100vh!important;width:100%!important;overflow-x:hidden!important;}}.footer,.footer *,.ray-id,.diagnostic-wrapper{{display:none!important;}}.main-wrapper{{min-height:100vh!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;padding:16px!important;box-sizing:border-box!important;background:transparent!important;}}.main-content{{margin:0 auto!important;padding:0!important;width:100%!important;max-width:400px!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;color:'+fg+'!important;background:transparent!important;}}.text-gray-600{{color:'+mut+'!important;}}';try{{window.dispatchEvent(new Event('resize'));}}catch(_){{}}return 'ok';}}catch(_){{return 'no';}}}})()"#,
         scheme = scheme,
         bg = bg,
         fg = fg,
@@ -1078,6 +1200,22 @@ fn validate_final_url(raw_url: &str, plan: &ValidatedFetchPlan) -> Result<url::U
     Ok(final_url)
 }
 
+fn merge_seed_and_explicit_cookies(
+    seed: &BTreeMap<String, String>,
+    explicit: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    if seed.is_empty() {
+        return explicit.clone();
+    }
+    let mut merged = seed.clone();
+    for (k, v) in explicit {
+        if merged.len() < MAX_COOKIES_RETURNED || merged.contains_key(k) {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    merged
+}
+
 fn cookies_allowed_for_url(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
@@ -1112,7 +1250,10 @@ where
     for (raw_name, raw_val) in raw_iter {
         let name = raw_name.trim();
         let val = raw_val.trim();
-        if name.is_empty() || val.is_empty() {
+        if name.is_empty()
+            || val.is_empty()
+            || super::clearance::is_ephemeral_challenge_cookie(name)
+        {
             continue;
         }
         if !is_valid_cookie_name(name) || !is_valid_cookie_value(val) {
@@ -1298,12 +1439,14 @@ fn invalidate_session_state(source_id: &str) {
         let new_clear = session.clear_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         session.interactive_open.store(false, Ordering::Release);
         session.interactive_gen.fetch_add(1, Ordering::AcqRel);
+        session.interactive_round.send_replace(None);
         session.fast_challenge_streak.store(0, Ordering::Release);
         if let Ok(mut st) = session.rw.try_write() {
             st.warmed_origin = None;
             st.warmed_epoch = st.warmed_epoch.saturating_add(1);
             st.captured_clear_epoch = new_clear;
             st.injected_cookies.clear();
+            st.seeded_origins.clear();
             st.webview_touched = false;
             st.last_interactive_abort = None;
             st.fast_cooldown_until = None;
@@ -1327,6 +1470,7 @@ fn invalidate_all_session_states() {
         let new_clear = session.clear_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         session.interactive_open.store(false, Ordering::Release);
         session.interactive_gen.fetch_add(1, Ordering::AcqRel);
+        session.interactive_round.send_replace(None);
         session.fast_challenge_streak.store(0, Ordering::Release);
         if let Ok(mut st) = session.rw.try_write() {
             st.warmed_origin = None;
@@ -1334,6 +1478,7 @@ fn invalidate_all_session_states() {
             st.captured_clear_epoch = new_clear;
             st.captured_global_epoch = new_global;
             st.injected_cookies.clear();
+            st.seeded_origins.clear();
             st.webview_touched = false;
             st.last_interactive_abort = None;
             st.fast_cooldown_until = None;
@@ -2186,6 +2331,30 @@ enum FastFetchOutcome {
     UpgradeToFullPage(FastUpgradeReason),
 }
 
+fn trace_fast_result(
+    trace: Option<fetch_trace::Read>,
+    phase: &'static str,
+    started: Instant,
+    result: &Result<FastFetchOutcome, String>,
+) {
+    fetch_trace::record(trace, ReadStage::Fast, || {
+        let (outcome, status, reason) = match result {
+            Ok(FastFetchOutcome::Done(outcome)) => ("ok", outcome.status, None),
+            Ok(FastFetchOutcome::UpgradeToFullPage(reason)) => {
+                ("fallback", reason.status(), Some(reason.tag()))
+            }
+            Err(error) => (fetch_trace::error_outcome(error), 0, None),
+        };
+        serde_json::json!({
+            "phase": phase,
+            "outcome": outcome,
+            "status": status,
+            "fallback_cause": reason,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+        })
+    });
+}
+
 async fn acquire_fast_permit<'a>(
     session: &'a SourceSession,
     deadline: Instant,
@@ -2696,11 +2865,44 @@ async fn sleep_full_page_poll(
     sleep_cancellable(step, cancel_flag, cancel_notify).await
 }
 
+fn interactive_challenge_due(
+    now: Instant,
+    first_seen: Instant,
+    deadline: Instant,
+    grace_ms: u64,
+    ever_shown: bool,
+) -> bool {
+    if now.saturating_duration_since(first_seen) >= Duration::from_millis(grace_ms) {
+        return true;
+    }
+    !ever_shown
+        && deadline.saturating_duration_since(now)
+            <= Duration::from_millis(INTERACTIVE_SHOW_HEADROOM_MS)
+}
+
+fn trace_full_page_abort(
+    trace: Option<fetch_trace::Read>,
+    cause: &'static str,
+    shown: bool,
+    status: u16,
+    elapsed_ms: u64,
+) {
+    fetch_trace::record(trace, ReadStage::FullPage, || {
+        serde_json::json!({
+            "outcome": cause,
+            "shown": shown,
+            "status": status,
+            "elapsed_ms": elapsed_ms,
+        })
+    });
+}
+
 async fn run_full_page_warmup(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
     session: &Arc<SourceSession>,
     state: &mut WarmState,
+    round: &mut InteractiveRoundGuard<'_>,
     upgraded_from_fast_challenge: bool,
 ) -> Result<RawFetchOutcome, String> {
     let start_clear_epoch = session.clear_epoch.load(Ordering::Acquire);
@@ -2709,6 +2911,11 @@ async fn run_full_page_warmup(
     let had_live_webview = state.webview_touched
         && state.captured_clear_epoch == start_clear_epoch
         && state.captured_global_epoch == start_global_epoch;
+    if !had_live_webview {
+        state.seeded_origins.clear();
+    }
+    let origin_key = plan.initial_origin.to_ascii_lowercase();
+    let origin_already_seeded = had_live_webview && state.seeded_origins.contains(&origin_key);
 
     // Invalidate warm state upfront so failed/aborted warmups never leave stale `warmed_origin`
     // or stale `injected_cookies` behind.
@@ -2742,19 +2949,38 @@ async fn run_full_page_warmup(
 
     state.webview_touched = true;
 
+    let nav_cookies = if origin_already_seeded {
+        plan.explicit_cookies.clone()
+    } else {
+        merge_seed_and_explicit_cookies(&plan.seed_cookies, &plan.explicit_cookies)
+    };
     let nav_timeout = Duration::from_millis(plan.timeout_ms).min(Duration::from_secs(12));
+    let trace = req.trace.is_some() && crate::playback_log::enabled();
+    let navigation_started = trace.then(Instant::now);
     let nav_res = driver_navigate(
         &req.source_id,
         plan.target_url.as_str(),
         &plan.navigation_origins,
-        &plan.initial_cookies,
+        &nav_cookies,
         &plan.clean_title,
         plan.allow_any_https_nav,
         nav_timeout,
         &req.cancel_flag,
         &req.cancel_notify,
     )
-    .await?;
+    .await;
+    let navigation_ms = navigation_started.map(|at| at.elapsed().as_millis() as u64);
+    if let Some(elapsed_ms) = navigation_ms {
+        fetch_trace::record(req.trace, ReadStage::Navigation, || {
+            serde_json::json!({
+                "elapsed_ms": elapsed_ms,
+                "outcome": fetch_trace::outcome(&nav_res),
+                "reused_webview": had_live_webview,
+            })
+        });
+    }
+    let nav_res = nav_res?;
+    state.seeded_origins.insert(origin_key);
     let before_seq = nav_res.load_seq;
 
     let mut visible_guard = VisibleGuard::new(&req.source_id, Arc::clone(session));
@@ -2762,6 +2988,7 @@ async fn run_full_page_warmup(
 
     let start = Instant::now();
     let mut deadline = start + Duration::from_millis(plan.timeout_ms);
+    let mut reshown = false;
     let mut challenge_first_seen: Option<Instant> = None;
     let mut ever_saw_challenge = false;
     let mut challenge_cleared_polls: u8 = 0;
@@ -2773,25 +3000,26 @@ async fn run_full_page_warmup(
         .filter(|s| !s.trim().is_empty())
         .map(|_| start);
     let mut poll_idx = 0usize;
+    let mut first_readable_ms = None;
+    let mut first_normal_document_ms = None;
     const FULL_POLL_MS: [u64; 3] = [150, 250, 400];
 
-    let (final_eval, final_snap) = loop {
-        if req.cancel_flag.load(Ordering::Acquire) {
+    let (final_eval, final_snap, ready_ms, ready_gate, accepted_snapshot) = loop {
+        if req.cancel_flag.load(Ordering::Acquire)
+            || session.clear_epoch.load(Ordering::Acquire) != start_clear_epoch
+            || GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) != start_global_epoch
+        {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
-            if crate::playback_log::enabled() {
-                crate::playback_log::record(
-                    "bfetch.warmup_abort",
-                    serde_json::json!({
-                        "reason": "req_cancelled",
-                        "shown": visible_guard.ever_shown,
-                        "status": last_status,
-                        "elapsed_ms": start.elapsed().as_millis() as u64,
-                    }),
-                );
-            }
+            trace_full_page_abort(
+                req.trace,
+                "req_cancelled",
+                visible_guard.ever_shown,
+                last_status,
+                start.elapsed().as_millis() as u64,
+            );
             visible_guard.abort_cleanup().await;
             return Err(err);
         }
@@ -2799,19 +3027,15 @@ async fn run_full_page_warmup(
         if now >= deadline {
             let err = crate::i18n_err::key("error.sourceBrowserFetchTimeout");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
-            if crate::playback_log::enabled() {
-                crate::playback_log::record(
-                    "bfetch.warmup_abort",
-                    serde_json::json!({
-                        "reason": "timeout",
-                        "shown": visible_guard.ever_shown,
-                        "status": last_status,
-                        "elapsed_ms": start.elapsed().as_millis() as u64,
-                    }),
-                );
-            }
+            trace_full_page_abort(
+                req.trace,
+                "timeout",
+                visible_guard.ever_shown,
+                last_status,
+                start.elapsed().as_millis() as u64,
+            );
             visible_guard.abort_cleanup().await;
             return Err(err);
         }
@@ -2831,7 +3055,7 @@ async fn run_full_page_warmup(
         .await
         {
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), e.clone()));
+                state.record_interactive_abort(&plan.initial_origin, e.clone());
             }
             visible_guard.abort_cleanup().await;
             return Err(e);
@@ -2841,7 +3065,7 @@ async fn run_full_page_warmup(
         if req.cancel_flag.load(Ordering::Acquire) {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             visible_guard.abort_cleanup().await;
             return Err(err);
@@ -2850,7 +3074,7 @@ async fn run_full_page_warmup(
         if rem.is_zero() {
             let err = crate::i18n_err::key("error.sourceBrowserFetchTimeout");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             visible_guard.abort_cleanup().await;
             return Err(err);
@@ -2868,23 +3092,20 @@ async fn run_full_page_warmup(
             Ok(ev) => ev,
             Err(e) => {
                 if visible_guard.ever_shown {
-                    state.last_interactive_abort = Some((Instant::now(), e.clone()));
+                    state.record_interactive_abort(&plan.initial_origin, e.clone());
                 }
-                if crate::playback_log::enabled() {
-                    crate::playback_log::record(
-                        "bfetch.warmup_abort",
-                        serde_json::json!({
-                            "reason": "eval_err",
-                            "shown": visible_guard.ever_shown,
-                            "status": last_status,
-                            "elapsed_ms": start.elapsed().as_millis() as u64,
-                        }),
-                    );
-                }
+                trace_full_page_abort(
+                    req.trace,
+                    "eval_err",
+                    visible_guard.ever_shown,
+                    last_status,
+                    start.elapsed().as_millis() as u64,
+                );
                 visible_guard.abort_cleanup().await;
                 return Err(e);
             }
         };
+        let now = Instant::now();
         if eval.status > 0 {
             last_status = eval.status;
         }
@@ -2896,19 +3117,15 @@ async fn run_full_page_warmup(
         if eval.user_cancelled {
             let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
             if visible_guard.ever_shown {
-                state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
-            if crate::playback_log::enabled() {
-                crate::playback_log::record(
-                    "bfetch.warmup_abort",
-                    serde_json::json!({
-                        "reason": "user_cancelled",
-                        "shown": visible_guard.ever_shown,
-                        "status": last_status,
-                        "elapsed_ms": start.elapsed().as_millis() as u64,
-                    }),
-                );
-            }
+            trace_full_page_abort(
+                req.trace,
+                "user_cancelled",
+                visible_guard.ever_shown,
+                last_status,
+                start.elapsed().as_millis() as u64,
+            );
             visible_guard.abort_cleanup().await;
             return Err(err);
         }
@@ -2951,6 +3168,9 @@ async fn run_full_page_warmup(
         if !(settled_url && !is_scrubbed && load_committed && dom_readable) {
             continue;
         }
+        if trace {
+            first_readable_ms.get_or_insert(elapsed_ms);
+        }
 
         if looks_like_challenge_page(eval.status, &snap.title, &snap.html) {
             ever_saw_challenge = true;
@@ -2962,11 +3182,29 @@ async fn run_full_page_warmup(
                 AUTO_SETTLE_GRACE_MS
             };
             if !visible_guard.shown
-                && now.duration_since(first) >= Duration::from_millis(grace_ms)
+                && interactive_challenge_due(
+                    now,
+                    first,
+                    deadline,
+                    grace_ms,
+                    visible_guard.ever_shown,
+                )
             {
-                if !req.allow_interactive {
+                let reopening = visible_guard.ever_shown;
+                if !req.allow_interactive || reshown {
+                    let err = crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification");
+                    if reopening {
+                        state.record_interactive_abort(&plan.initial_origin, err.clone());
+                    }
+                    trace_full_page_abort(
+                        req.trace,
+                        "site_access",
+                        visible_guard.ever_shown,
+                        eval.status,
+                        elapsed_ms,
+                    );
                     visible_guard.abort_cleanup().await;
-                    return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+                    return Err(err);
                 }
                 let dark = app_theme_dark();
                 // Pre-style & isolate the challenge widget BEFORE presenting the dialog so the
@@ -2980,22 +3218,54 @@ async fn run_full_page_warmup(
                     &req.cancel_notify,
                 )
                 .await;
+                if req.cancel_flag.load(Ordering::Acquire)
+                    || session.clear_epoch.load(Ordering::Acquire) != start_clear_epoch
+                    || GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) != start_global_epoch
+                {
+                    visible_guard.abort_cleanup().await;
+                    return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+                }
+                if reopening {
+                    reshown = true;
+                } else {
+                    if req
+                        .interactive_budget
+                        .as_ref()
+                        .is_some_and(|budget| budget.swap(true, Ordering::AcqRel))
+                    {
+                        visible_guard.abort_cleanup().await;
+                        return Err(crate::i18n_err::key(
+                            "error.sourceBrowserFetchNeedsVerification",
+                        ));
+                    }
+                    deadline = Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
+                    round.start(
+                        &plan.initial_origin,
+                        start_clear_epoch,
+                        start_global_epoch,
+                        INTERACTIVE_VERIFY_MAX_WAIT_MS,
+                    );
+                }
                 styled_load_seq = Some(eval.load_seq);
                 // Arm guard BEFORE awaiting `set_visible(true)` so mid-flight cancellation or
                 // timeout still hides any interactive UI that already began presenting.
                 visible_guard.mark_shown();
                 let dialog_title = format_verify_dialog_title(&plan.clean_title);
-                if let Err(e) = driver_set_visible(
-                    &req.source_id,
-                    true,
-                    &dialog_title,
-                    dark,
-                    false,
-                    Some(&req.cancel_flag),
-                    Some(&req.cancel_notify),
+                let shown = tokio::time::timeout(
+                    deadline.saturating_duration_since(Instant::now()),
+                    driver_set_visible(
+                        &req.source_id,
+                        true,
+                        &dialog_title,
+                        dark,
+                        false,
+                        Some(&req.cancel_flag),
+                        Some(&req.cancel_notify),
+                    ),
                 )
                 .await
-                {
+                .unwrap_or_else(|_| Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout")));
+                if let Err(e) = shown {
                     if e == crate::i18n_err::key("error.sourceBrowserFetchInteractiveUnsupportedTv")
                     {
                         visible_guard.disarm_visible();
@@ -3003,17 +3273,14 @@ async fn run_full_page_warmup(
                     visible_guard.abort_cleanup().await;
                     return Err(e);
                 }
-                deadline =
-                    Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
                 if crate::playback_log::enabled() {
-                    crate::playback_log::record(
-                        "bfetch.warmup_show",
+                    fetch_trace::record(req.trace, ReadStage::VerificationShown, || {
                         serde_json::json!({
                             "status": eval.status,
                             "elapsed_ms": elapsed_ms,
                             "upgraded_from_fast": upgraded_from_fast_challenge,
-                        }),
-                    );
+                        })
+                    });
                 }
             } else if visible_guard.shown && styled_load_seq != Some(eval.load_seq) {
                 let present_script = build_challenge_presentation_script(app_theme_dark());
@@ -3030,9 +3297,24 @@ async fn run_full_page_warmup(
             continue;
         }
 
-        let is_blank_transition = snap.html.len() < CHALLENGE_MIN_SETTLED_HTML_BYTES
-            && snap.title.trim().is_empty()
-            && !looks_like_pre_wrapped_text(&snap.html);
+        let is_blank_transition = blank_transition(&snap);
+        let first_normal_matches = if trace
+            && first_normal_document_ms.is_none()
+            && !is_blank_transition
+            && !matches!(eval.status, 403 | 429 | 503)
+        {
+            first_normal_document_ms = Some(elapsed_ms);
+            let sample = readiness_snapshot(&snap, plan, is_blank_transition, None);
+            fetch_trace::record(req.trace, ReadStage::FirstNormal, || {
+                serde_json::json!({
+                    "elapsed_ms": elapsed_ms,
+                    "first_normal_snapshot": sample,
+                })
+            });
+            sample.matched_hints
+        } else {
+            None
+        };
 
         // Silently hide the verification UI once the page has genuinely left the challenge state
         // (never on 403/429/503 statuses, mid-reload blank frames, or partial `interactive` chunks),
@@ -3047,7 +3329,7 @@ async fn run_full_page_warmup(
 
         // Guard against closing the verification window on mid-reload blank frames or lingering
         // 403/429/503 challenge HTTP statuses while Cloudflare transitions between challenge steps.
-        if ever_saw_challenge || visible_guard.shown {
+        let ready_gate = if ever_saw_challenge || visible_guard.shown {
             if matches!(eval.status, 403 | 429 | 503) {
                 challenge_cleared_polls = 0;
                 continue;
@@ -3064,16 +3346,20 @@ async fn run_full_page_warmup(
             if challenge_cleared_polls < CHALLENGE_CLEAR_STABLE_POLLS {
                 continue;
             }
+            "after_challenge"
         } else {
-            let ready_settled = snap.ready_state == "complete"
-                || (snap.ready_state == "interactive"
-                    && ((plan.wait_for_selector.is_some() && snap.selector_found)
-                        || elapsed_ms >= LATE_INTERACTIVE_SETTLE_MS));
-            if !(ready_settled && snap.selector_found) {
+            let Some(gate) = normal_document_ready_gate(
+                &snap,
+                plan,
+                eval.status,
+                elapsed_ms,
+                is_blank_transition,
+                first_normal_matches,
+            ) else {
                 continue;
-            }
-        }
-
+            };
+            gate
+        };
         challenge_first_seen = None;
 
         if plan.wait_ms > 0 {
@@ -3107,7 +3393,7 @@ async fn run_full_page_warmup(
             if eval2.user_cancelled {
                 let err = crate::i18n_err::key("error.sourceBrowserFetchCancelled");
                 if visible_guard.ever_shown {
-                    state.last_interactive_abort = Some((Instant::now(), err.clone()));
+                    state.record_interactive_abort(&plan.initial_origin, err.clone());
                 }
                 visible_guard.abort_cleanup().await;
                 return Err(err);
@@ -3144,10 +3430,20 @@ async fn run_full_page_warmup(
             };
             let mut merged_eval = eval2;
             merged_eval.status = merged_status;
-            break (merged_eval, snap2);
+            let accepted =
+                trace.then(|| readiness_snapshot(&snap2, plan, blank_transition(&snap2), None));
+            break (merged_eval, snap2, elapsed_ms, ready_gate, accepted);
         }
 
-        break (eval, snap);
+        let accepted = trace.then(|| {
+            let matched = if ready_gate == "content_hint" {
+                Some(plan.browser_ready_html.len())
+            } else {
+                first_normal_matches
+            };
+            readiness_snapshot(&snap, plan, is_blank_transition, matched)
+        });
+        break (eval, snap, elapsed_ms, ready_gate, accepted);
     };
 
     visible_guard.hide_now().await;
@@ -3192,7 +3488,7 @@ async fn run_full_page_warmup(
         state.warmed_epoch = state.warmed_epoch.saturating_add(1);
         state.captured_clear_epoch = start_clear_epoch;
         state.captured_global_epoch = start_global_epoch;
-        state.injected_cookies = plan.initial_cookies.clone();
+        state.injected_cookies = plan.explicit_cookies.clone();
         state.last_interactive_abort = None;
         if visible_guard.ever_shown {
             // Fresh interactive verification succeeded; re-enable fast-path attempts.
@@ -3212,10 +3508,10 @@ async fn run_full_page_warmup(
         warmed.insert(req.source_id.clone(), Arc::clone(session));
     }
 
-    if crate::playback_log::enabled() {
-        crate::playback_log::record(
-            "bfetch.warmup_done",
+    if trace {
+        fetch_trace::record(req.trace, ReadStage::FullPage, || {
             serde_json::json!({
+                "outcome": "ok",
                 "status": final_eval.status,
                 "shown": visible_guard.ever_shown,
                 "saw_challenge": ever_saw_challenge,
@@ -3223,8 +3519,15 @@ async fn run_full_page_warmup(
                 "fast_streak": session.fast_challenge_streak.load(Ordering::Acquire),
                 "fast_cd": state.fast_cooldown_until.is_some_and(|u| Instant::now() < u),
                 "elapsed_ms": start.elapsed().as_millis() as u64,
-            }),
-        );
+                "navigation_ms": navigation_ms,
+                "first_readable_ms": first_readable_ms,
+                "first_normal_document_ms": first_normal_document_ms,
+                "ready_ms": ready_ms,
+                "ready_gate": ready_gate,
+                "accepted_snapshot": accepted_snapshot,
+                "reused_webview": had_live_webview,
+            })
+        });
     }
 
     // If a non-render request (e.g. JSON API or custom-header fetch) had to cold-warm via page
@@ -3240,9 +3543,12 @@ async fn run_full_page_warmup(
         && (looks_like_pre_wrapped_text(&final_snap.html)
             || needs_custom_header_refetch(&plan.safe_fetch_headers))
     {
-        let refetch_deadline = Instant::now()
+        let refetch_started = Instant::now();
+        let refetch_deadline = refetch_started
             + Duration::from_millis(plan.timeout_ms.min(DEFAULT_BROWSER_FETCH_TIMEOUT_MS));
-        match attempt_fast_fetch(session, req, plan, refetch_deadline).await {
+        let result = attempt_fast_fetch(session, req, plan, refetch_deadline).await;
+        trace_fast_result(req.trace, "post_navigation", refetch_started, &result);
+        match result {
             Ok(FastFetchOutcome::Done(outcome)) => return Ok(outcome),
             Ok(FastFetchOutcome::UpgradeToFullPage(_)) => {}
             Err(e) if e.starts_with("SRC_PARSE_BODY_LIMIT:") || is_fatal_fast_driver_error(&e) => {
@@ -3274,6 +3580,7 @@ async fn run_full_page_warmup(
         && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == start_global_epoch
     {
         state.warmed_origin = None;
+        state.seeded_origins.clear();
         state.webview_touched = false;
         park_blank_or_clear(&req.source_id).await;
     }
@@ -3292,11 +3599,109 @@ async fn run_full_page_warmup(
     })
 }
 
+fn compile_browser_ready_html(patterns: &[String]) -> Vec<regex::Regex> {
+    if patterns.len() > MAX_BROWSER_READY_HTML_PATTERNS {
+        return Vec::new();
+    }
+    patterns.iter().map(|pattern| {
+        if pattern.trim().is_empty() || pattern.len() > MAX_BROWSER_READY_HTML_PATTERN_BYTES
+            || pattern.chars().any(char::is_control)
+        {
+            return None;
+        }
+        regex::RegexBuilder::new(pattern)
+            .size_limit(64 * 1024)
+            .dfa_size_limit(64 * 1024)
+            .nest_limit(32)
+            .build().ok().filter(|pattern| !pattern.is_match(""))
+    }).collect::<Option<Vec<_>>>().unwrap_or_default()
+}
+
+fn blank_transition(snap: &DomSnapshot) -> bool {
+    snap.html.len() < CHALLENGE_MIN_SETTLED_HTML_BYTES
+        && snap.title.trim().is_empty()
+        && !looks_like_pre_wrapped_text(&snap.html)
+}
+
+#[derive(Serialize)]
+struct ReadinessSnapshot {
+    ready_state: &'static str,
+    selector_found: bool,
+    blank: bool,
+    hint_count: usize,
+    matched_hints: Option<usize>,
+}
+
+fn readiness_snapshot(
+    snap: &DomSnapshot,
+    plan: &ValidatedFetchPlan,
+    blank: bool,
+    known_matches: Option<usize>,
+) -> ReadinessSnapshot {
+    let hint_count = plan.browser_ready_html.len();
+    let matched_hints = (hint_count > 0).then(|| {
+        known_matches.unwrap_or_else(|| {
+            plan.browser_ready_html
+                .iter()
+                .filter(|pattern| pattern.is_match(&snap.html))
+                .count()
+        })
+    });
+    ReadinessSnapshot {
+        ready_state: match snap.ready_state.as_str() {
+            "loading" => "loading",
+            "interactive" => "interactive",
+            "complete" => "complete",
+            _ => "other",
+        },
+        selector_found: snap.selector_found,
+        blank,
+        hint_count,
+        matched_hints,
+    }
+}
+
+/// Only called on an ordinary document after navigation and challenge checks.
+fn normal_document_ready_gate(
+    snap: &DomSnapshot,
+    plan: &ValidatedFetchPlan,
+    status: u16,
+    elapsed_ms: u64,
+    is_blank_transition: bool,
+    known_hint_matches: Option<usize>,
+) -> Option<&'static str> {
+    if !snap.selector_found { return None; }
+    match snap.ready_state.as_str() {
+        "complete" => Some("complete"),
+        "interactive" if plan.wait_for_selector.is_some() => Some("selector"),
+        "interactive" if elapsed_ms >= LATE_INTERACTIVE_SETTLE_MS => Some("late_interactive"),
+        "interactive"
+            if !plan.render
+                && !is_blank_transition
+                && !snap.html.is_empty()
+                && (status == 0 || (200..300).contains(&status))
+                && !plan.browser_ready_html.is_empty()
+                && known_hint_matches.map_or_else(
+                    || {
+                        plan.browser_ready_html
+                            .iter()
+                            .all(|pattern| pattern.is_match(&snap.html))
+                    },
+                    |matched| matched == plan.browser_ready_html.len(),
+                ) =>
+        {
+            Some("content_hint")
+        }
+        _ => None,
+    }
+}
+
 async fn run_manual_capture(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
     session: &Arc<SourceSession>,
     state: &mut WarmState,
+    round: &mut InteractiveRoundGuard<'_>,
 ) -> Result<RawFetchOutcome, String> {
     let start_clear_epoch = session.clear_epoch.load(Ordering::Acquire);
     let start_global_epoch = GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire);
@@ -3304,6 +3709,9 @@ async fn run_manual_capture(
     let had_live_webview = state.webview_touched
         && state.captured_clear_epoch == start_clear_epoch
         && state.captured_global_epoch == start_global_epoch;
+    if !had_live_webview {
+        state.seeded_origins.clear();
+    }
 
     state.warmed_origin = None;
     state.injected_cookies.clear();
@@ -3333,12 +3741,13 @@ async fn run_manual_capture(
 
     state.webview_touched = true;
 
+    let nav_cookies = merge_seed_and_explicit_cookies(&plan.seed_cookies, &plan.explicit_cookies);
     let nav_timeout = Duration::from_secs(12);
     let _nav_res = driver_navigate(
         &req.source_id,
         plan.target_url.as_str(),
         &plan.navigation_origins,
-        &plan.initial_cookies,
+        &nav_cookies,
         &plan.clean_title,
         plan.allow_any_https_nav,
         nav_timeout,
@@ -3346,9 +3755,18 @@ async fn run_manual_capture(
         &req.cancel_notify,
     )
     .await?;
+    state
+        .seeded_origins
+        .insert(plan.initial_origin.to_ascii_lowercase());
 
     let mut visible_guard = VisibleGuard::new(&req.source_id, Arc::clone(session));
     let dark = app_theme_dark();
+    round.start(
+        &plan.initial_origin,
+        start_clear_epoch,
+        start_global_epoch,
+        plan.timeout_ms.min(INTERACTIVE_VERIFY_MAX_WAIT_MS),
+    );
     visible_guard.mark_shown();
     let dialog_title = format_verify_dialog_title(&plan.clean_title);
     if let Err(e) = driver_set_visible(
@@ -3497,21 +3915,18 @@ async fn run_manual_capture(
         && GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) == start_global_epoch
     {
         state.warmed_origin = None;
+        state.seeded_origins.clear();
         state.webview_touched = false;
         state.last_interactive_abort = None;
         park_blank_or_clear(&req.source_id).await;
     }
 
-    if crate::playback_log::enabled() {
-        crate::playback_log::record(
-            "bfetch.manual_capture_done",
-            serde_json::json!({
-                "origin_count": cookies_by_origin.len(),
-                "cookie_count": cookies_by_origin.values().map(BTreeMap::len).sum::<usize>(),
-                "elapsed_ms": start.elapsed().as_millis() as u64,
-            }),
-        );
-    }
+    fetch_trace::record(req.trace, ReadStage::ManualCapture, || {
+        serde_json::json!({
+            "outcome": "ok",
+            "elapsed_ms": start.elapsed().as_millis() as u64,
+        })
+    });
 
     Ok(RawFetchOutcome {
         ok: true,
@@ -3527,45 +3942,64 @@ async fn run_manual_capture(
     })
 }
 
+async fn acquire_browser_guard<G>(
+    session: &SourceSession,
+    req: &BrowserFetchRequest,
+    plan: &ValidatedFetchPlan,
+    acquire: impl std::future::Future<Output = G>,
+) -> Result<G, String> {
+    let timeout = Duration::from_millis(plan.timeout_ms);
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let mut extended_for_interactive = false;
+    let mut active_round = session.interactive_round.subscribe();
+    let can_wait_for_round = req.allow_interactive || plan.manual_capture;
+    let notified = req.cancel_notify.notified();
+    tokio::pin!(notified, acquire);
+    notified.as_mut().enable();
+
+    loop {
+        if req.cancel_flag.load(Ordering::Acquire) {
+            return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
+        }
+        let round_end = active_round.borrow_and_update().as_ref().and_then(|round| {
+            (round.origin.eq_ignore_ascii_case(&plan.initial_origin) && round.is_current(session))
+                .then_some(round.wait_until)
+        });
+        if let Some(round_end) = round_end {
+            if can_wait_for_round && !extended_for_interactive {
+                // Keep the original lock budget for the hidden part: stability polls,
+                // requested waitMs, response collection and WebView cleanup.
+                deadline = deadline.max(round_end + timeout);
+                extended_for_interactive = true;
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = &mut notified => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
+            // Prefer an available lock over a marker whose writer has just unlocked.
+            guard = &mut acquire => return Ok(guard),
+            _ = std::future::ready(()), if round_end.is_some() && !can_wait_for_round => {
+                return Err(crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification"));
+            }
+            _ = active_round.changed() => {},
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
+            }
+        }
+    }
+}
+
 async fn acquire_read_guard<'a>(
     session: &'a SourceSession,
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockReadGuard<'a, WarmState>, String> {
-    let mut extended_for_interactive = false;
-    let mut wait_ms = if req.allow_interactive && session.interactive_open.load(Ordering::Acquire) {
-        extended_for_interactive = true;
-        plan.timeout_ms
-            .saturating_add(INTERACTIVE_VERIFY_MAX_WAIT_MS)
-    } else {
-        plan.timeout_ms
-    };
-    let notified = req.cancel_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if req.cancel_flag.load(Ordering::Acquire) {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
-    }
-    let read_fut = session.rw.read();
-    tokio::pin!(read_fut);
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut notified => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
-            guard = &mut read_fut => return Ok(guard),
-            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
-                if !extended_for_interactive
-                    && req.allow_interactive
-                    && session.interactive_open.load(Ordering::Acquire)
-                {
-                    extended_for_interactive = true;
-                    wait_ms = INTERACTIVE_VERIFY_MAX_WAIT_MS;
-                    continue;
-                }
-                return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
-            }
-        }
-    }
+    trace_browser_queue(
+        req.trace,
+        "read",
+        acquire_browser_guard(session, req, plan, session.rw.read()),
+    )
+    .await
 }
 
 async fn acquire_write_guard<'a>(
@@ -3573,40 +4007,34 @@ async fn acquire_write_guard<'a>(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockWriteGuard<'a, WarmState>, String> {
-    let mut extended_for_interactive = false;
-    let mut wait_ms = if req.allow_interactive && session.interactive_open.load(Ordering::Acquire) {
-        extended_for_interactive = true;
-        plan.timeout_ms
-            .saturating_add(INTERACTIVE_VERIFY_MAX_WAIT_MS)
-    } else {
-        plan.timeout_ms
-    };
-    let notified = req.cancel_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if req.cancel_flag.load(Ordering::Acquire) {
-        return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
-    }
-    let write_fut = session.rw.write();
-    tokio::pin!(write_fut);
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut notified => return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled")),
-            guard = &mut write_fut => return Ok(guard),
-            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
-                if !extended_for_interactive
-                    && req.allow_interactive
-                    && session.interactive_open.load(Ordering::Acquire)
-                {
-                    extended_for_interactive = true;
-                    wait_ms = INTERACTIVE_VERIFY_MAX_WAIT_MS;
-                    continue;
-                }
-                return Err(crate::i18n_err::key("error.sourceBrowserFetchTimeout"));
-            }
+    trace_browser_queue(
+        req.trace,
+        "write",
+        acquire_browser_guard(session, req, plan, session.rw.write()),
+    )
+    .await
+}
+
+async fn trace_browser_queue<G>(
+    trace: Option<super::fetch_trace::Read>,
+    lock: &'static str,
+    wait: impl std::future::Future<Output = Result<G, String>>,
+) -> Result<G, String> {
+    let started = trace.map(|_| Instant::now());
+    let result = wait.await;
+    if let Some(started) = started {
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if elapsed_ms >= 100 || result.is_err() {
+            fetch_trace::record(trace, ReadStage::Queue, || {
+                serde_json::json!({
+                    "lock": lock,
+                    "elapsed_ms": elapsed_ms,
+                    "outcome": fetch_trace::outcome(&result),
+                })
+            });
         }
     }
+    result
 }
 
 struct InFlightGuard {
@@ -3637,7 +4065,29 @@ impl Drop for InFlightGuard {
 }
 
 /// Entry point called from the QuickJS host (`host.browserFetch` or `network.mode = "browser"`).
-pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
+pub(crate) async fn execute(mut req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
+    req.trace = fetch_trace::Read::begin_execution(req.trace);
+    let trace = req.trace;
+    let interactive_allowed = req.allow_interactive;
+    let manual_capture = req.manual_capture;
+    let started = trace.map(|_| Instant::now());
+    let result = execute_inner(req).await;
+    if let Some(started) = started {
+        fetch_trace::record(trace, ReadStage::Finish, || {
+            serde_json::json!({
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "outcome": fetch_trace::outcome(&result),
+                "status": result.as_ref().ok().map(|response| response.status),
+                "upstream_ok": result.as_ref().ok().map(|response| response.ok),
+                "interactive_allowed": interactive_allowed,
+                "manual_capture": manual_capture,
+            })
+        });
+    }
+    result
+}
+
+async fn execute_inner(req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
     let plan = validate_request(&req)?;
     let session = session_for_source(&req.source_id);
     let _in_flight = InFlightGuard::new(&req.source_id, &session);
@@ -3645,8 +4095,10 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
     let req_started = Instant::now();
 
     if plan.manual_capture {
+        // Declaration order holds the round marker until after the writer unlocks.
+        let mut round = InteractiveRoundGuard::new(&session);
         let mut write_guard = acquire_write_guard(&session, &req, &plan).await?;
-        let raw = run_manual_capture(&req, &plan, &session, &mut write_guard).await?;
+        let raw = run_manual_capture(&req, &plan, &session, &mut write_guard, &mut round).await?;
         return finalize_response(&req, &plan, raw);
     }
 
@@ -3665,35 +4117,18 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
                 cur_clear,
                 cur_global,
                 Instant::now(),
-            ) && read_guard.cookies_compatible(&plan.initial_cookies);
+            ) && read_guard.cookies_compatible(&plan.explicit_cookies);
             if can_fast {
                 let fast_started = Instant::now();
                 let fast_deadline = fast_started + Duration::from_millis(plan.timeout_ms);
-                match attempt_fast_fetch(&session, &req, &plan, fast_deadline).await? {
+                let result = attempt_fast_fetch(&session, &req, &plan, fast_deadline).await;
+                trace_fast_result(req.trace, "warm", fast_started, &result);
+                match result? {
                     FastFetchOutcome::Done(outcome) => {
-                        if crate::playback_log::enabled() {
-                            crate::playback_log::record(
-                                "bfetch.fast_ok",
-                                serde_json::json!({
-                                    "status": outcome.status,
-                                    "elapsed_ms": fast_started.elapsed().as_millis() as u64,
-                                }),
-                            );
-                        }
                         break outcome;
                     }
                     FastFetchOutcome::UpgradeToFullPage(reason) => {
                         last_fast_challenge = reason.is_challenge();
-                        if crate::playback_log::enabled() {
-                            crate::playback_log::record(
-                                "bfetch.fast_upgrade",
-                                serde_json::json!({
-                                    "reason": reason.tag(),
-                                    "status": reason.status(),
-                                    "elapsed_ms": fast_started.elapsed().as_millis() as u64,
-                                }),
-                            );
-                        }
                         drop(read_guard);
                     }
                 }
@@ -3702,6 +4137,7 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
             }
         }
 
+        let mut round = InteractiveRoundGuard::new(&session);
         let mut write_guard = acquire_write_guard(&session, &req, &plan).await?;
         let cur_clear = session.clear_epoch.load(Ordering::Acquire);
         let cur_global = GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire);
@@ -3713,7 +4149,7 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
                 cur_global,
                 Instant::now(),
             )
-            && write_guard.cookies_compatible(&plan.initial_cookies)
+            && write_guard.cookies_compatible(&plan.explicit_cookies)
             && (observed_epoch == 0 || fast_retries < 2)
         {
             if observed_epoch > 0 {
@@ -3722,16 +4158,26 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
             drop(write_guard);
             continue;
         }
-        if req.allow_interactive {
-            if let Some((abort_at, ref abort_err)) = write_guard.last_interactive_abort {
-                if req_started <= abort_at {
-                    return Err(abort_err.clone());
+        if req.allow_interactive
+            && write_guard.captured_clear_epoch == cur_clear
+            && write_guard.captured_global_epoch == cur_global
+        {
+            if let Some(abort) = &write_guard.last_interactive_abort {
+                if req_started <= abort.at && abort.origin.eq_ignore_ascii_case(&plan.initial_origin) {
+                    return Err(abort.error.clone());
                 }
             }
         }
 
-        break run_full_page_warmup(&req, &plan, &session, &mut write_guard, last_fast_challenge)
-            .await?;
+        break run_full_page_warmup(
+            &req,
+            &plan,
+            &session,
+            &mut write_guard,
+            &mut round,
+            last_fast_challenge,
+        )
+        .await?;
     };
 
     finalize_response(&req, &plan, raw)
@@ -3743,11 +4189,13 @@ mod tests {
 
     fn sample_req(url: &str) -> BrowserFetchRequest {
         BrowserFetchRequest {
+            trace: None,
             source_id: "com.test.browser".into(),
             source_name: "Test Browser Source".into(),
             url: url.into(),
             headers: HashMap::new(),
             request_cookies: BTreeMap::new(),
+            seed_cookies: BTreeMap::new(),
             allowed_origins: vec!["https://example.com".into()],
             navigation_origins: vec![
                 "https://example.com".into(),
@@ -3756,9 +4204,11 @@ mod tests {
             cookie_origins: vec!["https://example.com".into()],
             timeout_ms: 15_000,
             wait_for_selector: None,
+            browser_ready_html: Vec::new(),
             wait_ms: 0,
             render: false,
             allow_interactive: true,
+            interactive_budget: None,
             manual_capture: false,
             allow_any_https_nav: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),

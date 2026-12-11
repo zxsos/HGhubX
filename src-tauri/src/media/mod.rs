@@ -9,7 +9,7 @@ mod image;
 mod response;
 mod segment;
 
-use crate::media_range::{respond_body, respond_error, serve_cached_body, serve_segment, MediaBody};
+use crate::media_range::{respond_body, respond_error, serve_cached_body, serve_segment, MediaBody, MediaProxyDiagnostic};
 use tauri::http::Response;
 
 #[cfg(test)]
@@ -128,9 +128,15 @@ pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Op
         _ => respond_body(404, "text/plain", MediaBody::Static(b"not found"), "no-store"),
     };
     if let Some(started) = started.filter(|_| crate::playback_log::enabled()) {
+        let diagnostic = response.extensions().get::<MediaProxyDiagnostic>().copied().unwrap_or_default();
         crate::playback_log::record(
             "proxy.end",
-            serde_json::json!({"route": route, "resource": crate::playback_log::resource_id(&target), "status": response.status().as_u16(), "bytes": response.body().len(), "content_type": response.headers().get("Content-Type").and_then(|v| v.to_str().ok()), "content_range": response.headers().get("Content-Range").and_then(|v| v.to_str().ok()), "elapsed_ms": started.elapsed().as_millis() as u64}),
+            serde_json::json!({
+                "route": route, "resource": crate::playback_log::resource_id(&target), "status": response.status().as_u16(), "bytes": response.body().len(),
+                "content_type": response.headers().get("Content-Type").and_then(|v| v.to_str().ok()),
+                "content_range": response.headers().get("Content-Range").and_then(|v| v.to_str().ok()),
+                "elapsed_ms": started.elapsed().as_millis() as u64, "transport": "buffered", "cache": diagnostic.cache, "media_error_code": diagnostic.error_code,
+            }),
         );
     }
     response

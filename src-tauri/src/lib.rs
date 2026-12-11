@@ -313,6 +313,9 @@ pub(crate) struct NativeMediaSessionPayload {
     #[serde(default)]
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) muted: bool,
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) buffering: bool,
     pub(crate) artwork_key: String,
     pub(crate) artwork_base64: Option<String>,
 }
@@ -330,8 +333,9 @@ async fn sync_native_media_session(
         let playing = state.playing;
         let background_play = state.background_play;
         let muted = state.muted;
+        let buffering = state.buffering;
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            ios_media_session::sync(playing, background_play, muted);
+            ios_media_session::sync(playing, background_play, muted, buffering);
         })
         .await;
         Ok(())

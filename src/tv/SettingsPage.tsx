@@ -348,6 +348,14 @@ export default memo(function SettingsPage({
         if (triggerFocusId) {
           requestAnimationFrame(() => {
             if (document.querySelector("[data-tv-modal]")) return;
+            const activeElement = document.activeElement;
+            // Recover lost focus, but do not override navigation made since the action started.
+            if (
+              activeElement?.isConnected
+              && activeElement !== document.body
+              && activeElement !== document.documentElement
+              && activeElement !== trigger
+            ) return;
             const target = document.querySelector<HTMLElement>(`[data-tv-focus=${JSON.stringify(triggerFocusId)}]`);
             if (target && !target.matches(":disabled")) focusElement(target);
           });

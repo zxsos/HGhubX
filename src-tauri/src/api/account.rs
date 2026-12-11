@@ -76,7 +76,9 @@ pub async fn api_login(
         _ => return Err("error.accountReloginMissingScope".into()),
     };
     let payload = crate::source::auth::build_active_auth_payload("login", &username, &password, None, fields, challenges)?;
-    let data = crate::source::invoke_active("login", payload, None, Some(origin.clone())).await?;
+    let data = crate::source::commands::invoke_active_with_interaction(
+        "login", payload, None, Some(origin.clone()), expected_user_id.is_none(),
+    ).await?;
     if crate::source::active_source_id() != active_sid || base() != origin {
         return Err("error.accountLoginLineChanged".into());
     }

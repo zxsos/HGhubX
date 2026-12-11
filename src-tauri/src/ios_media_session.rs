@@ -5,7 +5,12 @@ use tauri::Emitter;
 
 extern "C" {
     fn hghubx_ios_media_install_callback(cb: extern "C" fn(*const c_char));
-    fn hghubx_ios_media_sync(playing: c_int, background_play: c_int, muted: c_int);
+    fn hghubx_ios_media_sync(
+        playing: c_int,
+        background_play: c_int,
+        muted: c_int,
+        buffering: c_int,
+    );
     fn hghubx_ios_media_clear();
 }
 
@@ -35,13 +40,14 @@ pub(crate) fn bind_app(app: tauri::AppHandle) {
     }
 }
 
-/// Synchronizes iOS `AVAudioSession` active/playback/muted/background-audio state.
-pub(crate) fn sync(playing: bool, background_play: bool, muted: bool) {
+/// Synchronizes iOS `AVAudioSession` active/playback/muted/buffering/background-audio state.
+pub(crate) fn sync(playing: bool, background_play: bool, muted: bool, buffering: bool) {
     unsafe {
         hghubx_ios_media_sync(
             c_int::from(playing),
             c_int::from(background_play),
             c_int::from(muted),
+            c_int::from(buffering),
         );
     }
 }

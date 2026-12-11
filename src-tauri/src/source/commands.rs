@@ -1119,12 +1119,26 @@ pub async fn source_activate(
     app: tauri::AppHandle,
     id: Option<String>,
 ) -> Result<SourceStateSnapshot, String> {
+    let started = Instant::now();
     let store = store_arc();
     let snap = tokio::task::spawn_blocking(move || store.activate(id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
+    let stored = Instant::now();
     super::browser_fetch::clear_all(Some(&app));
+    let browser_clear_returned = Instant::now();
     sync_active_source_side_effects().await;
+    if crate::playback_log::enabled() {
+        crate::playback_log::record(
+            "source.activate",
+            json!({
+                "store_ms": (stored - started).as_millis(),
+                "browser_clear_ms": (browser_clear_returned - stored).as_millis(),
+                "media_and_line_ms": browser_clear_returned.elapsed().as_millis(),
+                "elapsed_ms": started.elapsed().as_millis(),
+            }),
+        );
+    }
     Ok(snap)
 }
 
@@ -1693,19 +1707,23 @@ pub async fn source_verify_site(
         .unwrap_or_default()
     };
     let bf_req = super::browser_fetch::BrowserFetchRequest {
+        trace: None,
         source_id: trimmed.clone(),
         source_name: pkg.manifest.name.clone(),
         url: entry_url.as_str().to_string(),
         headers: HashMap::new(),
-        request_cookies: existing_cookies,
+        request_cookies: std::collections::BTreeMap::new(),
+        seed_cookies: existing_cookies,
         allowed_origins: allowed_origins.clone(),
         navigation_origins,
         cookie_origins: cookie_origins.clone(),
         timeout_ms: 300_000,
         wait_for_selector: None,
+        browser_ready_html: Vec::new(),
         wait_ms: 0,
         render: true,
         allow_interactive: true,
+        interactive_budget: None,
         manual_capture: true,
         allow_any_https_nav: true,
         cancel_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1985,6 +2003,17 @@ pub(crate) async fn invoke_active(
     auth_token: Option<String>,
     base_override: Option<String>,
 ) -> Result<Value, String> {
+    let interactive = matches!(method, "register" | "authSendCode" | "authCaptcha");
+    invoke_active_with_interaction(method, input, auth_token, base_override, interactive).await
+}
+
+pub(crate) async fn invoke_active_with_interaction(
+    method: &str,
+    input: Value,
+    auth_token: Option<String>,
+    base_override: Option<String>,
+    interactive: bool,
+) -> Result<Value, String> {
     let active_epoch = super::runtime::active_source_epoch();
     let store = store_arc();
     let pkg = store
@@ -1999,6 +2028,7 @@ pub(crate) async fn invoke_active(
         base_override,
         None,
         active_epoch,
+        interactive,
     )
     .await
 }

@@ -575,7 +575,8 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
     );
   }
   if (page.kind === "channel") return <ChannelPage cate={page.cate} name={page.name} onBack={onBack} wide={wide} />;
-  if (page.kind === "ranks") return capabilities.catalog.rankings ? <RankPage onBack={onBack} wide={wide} /> : unsupported;
+  if (page.kind === "ranks") return capabilities.catalog.rankings
+    ? <RankPage active={top && !overlayOpen} onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "settings") return <SettingsPage onBack={onBack} wide={wide} initialSection={page.section} />;
   if (page.kind === "posts") return capabilities.posts ? <PostsPage onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "post") return capabilities.posts ? <PostDetail id={page.id} onBack={onBack} active={top && !overlayOpen} /> : unsupported;
@@ -2231,7 +2232,7 @@ const App = memo(function App() {
             sourceId={siteAccessSourceId}
             sourceName={siteAccessSourceName}
             onClose={closeQuickOverlay}
-            onCookiesSaved={() => notifySiteAccessResolved(siteAccessSourceId)}
+            onCookiesSaved={() => notifySiteAccessResolved(siteAccessSourceId, siteAccessOverlay)}
           />
         </Suspense>
       )}

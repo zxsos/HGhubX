@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, hasBrowsableSourceOrigin, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
+import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { openSiteAccess } from "../../shared/model/quickOverlays";
 import { useSourceState, useToast } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
@@ -9,7 +10,7 @@ import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
-import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../../shared/lib/sourceEvents";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import {
   EMPTY_ORGANIZATION, filterOrganizedSources, organizationEntry, readSourceOrganization, sourceDisplayName,
@@ -33,8 +34,11 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
 }) {
   const { sourceState } = useSourceState();
   const toast = useToast();
-  const initialState = sourceState && sourceState !== "unsupported" ? sourceState : null;
-  const [state, setState] = useState<SourceStateSnapshot | null>(initialState);
+  const providerSnapshot = sourceState === "unsupported" ? null : sourceState;
+  const providerSnapshotRef = useRef(providerSnapshot);
+  providerSnapshotRef.current = providerSnapshot;
+  const [fallbackSnapshot, setFallbackSnapshot] = useState<SourceStateSnapshot | null>(null);
+  const state = providerSnapshot ?? fallbackSnapshot;
   const [organization, setOrganization] = useState(EMPTY_ORGANIZATION);
   const [checks, setChecks] = useState<ReadonlyMap<string, SourceCheckSnapshot>>(() => new Map());
   const [query, setQuery] = useState("");
@@ -46,23 +50,24 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   const openRef = useRef(open);
   openRef.current = open;
   const loadSeqRef = useRef(0);
+  const activationRef = useRef(false);
 
   const load = useCallback(async (showError: boolean) => {
     const seq = ++loadSeqRef.current;
     if (showError) setLoading(true);
     try {
       const next = await api.sourceState();
-      if (!openRef.current || loadSeqRef.current !== seq) return;
-      setState(next);
+      if (!openRef.current || loadSeqRef.current !== seq || providerSnapshotRef.current) return;
+      setFallbackSnapshot(prev => mergeSourceCatalogSnapshot(prev, next));
       if (showError) setError("");
     } catch (e) {
-      if (!openRef.current || loadSeqRef.current !== seq) return;
+      if (!openRef.current || loadSeqRef.current !== seq || providerSnapshotRef.current) return;
       if (showError) {
         const msg = e instanceof Error ? e.message : String(e || "");
         setError(msg.trim() || tr("common.loadFailed"));
       }
     } finally {
-      if (openRef.current && loadSeqRef.current === seq && showError) {
+      if (openRef.current && loadSeqRef.current === seq) {
         setLoading(false);
       }
     }
@@ -76,7 +81,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   useEffect(() => {
     if (!open) {
       loadSeqRef.current += 1;
-      setBusyId("");
+      setFallbackSnapshot(null);
       setError("");
       setLoading(false);
       setFocusedId("");
@@ -84,7 +89,6 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       setGroupFilter("all");
       return;
     }
-    if (initialState) setState(initialState);
     const refreshOrg = () => {
       try { setOrganization(readSourceOrganization()); } catch { /* 保留默认排序 */ }
     };
@@ -95,12 +99,13 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       const snapshot = extractSourceChangedSnapshot(event);
       if (snapshot) {
         loadSeqRef.current += 1;
-        setState(snapshot);
+        setFallbackSnapshot(providerSnapshotRef.current ? null : snapshot);
         setLoading(false);
         setError("");
         return;
       }
-      void load(false);
+      // AppProvider refreshes its snapshot in response to the same event.
+      if (!providerSnapshotRef.current) void load(false);
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEYS.sourceOrganization || event.key === null) refreshOrg();
@@ -108,17 +113,19 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     };
     refreshOrg();
     refreshChecks();
-    void load(true);
+    const onCatalogChanged = (event: Event) => setFallbackSnapshot(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSourceChanged);
+    window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
     window.addEventListener("storage", onStorage);
     window.addEventListener("hg:source-org-changed", refreshOrg);
+    if (!providerSnapshotRef.current) void load(true);
     return () => {
       loadSeqRef.current += 1;
       window.removeEventListener("hg:source-changed", onSourceChanged);
+      window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("hg:source-org-changed", refreshOrg);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, load]);
 
   const installed = state?.sources ?? [];
@@ -163,27 +170,32 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   };
 
   const handleClose = () => {
-    if (!busyId) onClose();
+    if (!activationRef.current) onClose();
   };
 
   const selectSource = async (id: string, name: string, active: boolean) => {
-    if (busyId) return;
+    if (activationRef.current) return;
     if (active) {
       onClose();
       return;
     }
+    activationRef.current = true;
     setBusyId(id);
     setError("");
+    const started = performance.now();
+    let outcome = "error";
     try {
       const next = await api.sourceActivate(id);
-      setState(next);
       notifySourceChanged(next);
       toast(tr("settings.enabled", name), "ok");
       onClose();
+      outcome = "ok";
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e || tr("common.failed")));
     } finally {
+      activationRef.current = false;
       setBusyId("");
+      tracePlayback("source.switch", { outcome, elapsed_ms: Math.round(performance.now() - started) });
     }
   };
 
@@ -389,7 +401,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
           type="button"
           variant="secondary"
           disabled={!!busyId}
-          onClick={() => { onClose(); onManage(); }}
+          onClick={() => { if (!activationRef.current) { onClose(); onManage(); } }}
           className="w-full min-h-11 text-[13px] font-medium inline-flex items-center justify-center gap-1.5"
         >
           <ILink size={15} aria-hidden="true" />

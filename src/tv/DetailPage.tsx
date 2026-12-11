@@ -34,8 +34,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const display = useTvDisplay();
   const preferences = useContentPreferences();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [errorState, setErrorState] = useState<TvDisplayError | null>(null);
-  const error = errorState?.message ?? "";
+  const [loadError, setErrorState] = useState<(TvDisplayError & { request: string; transport: number; favorite?: boolean }) | null>(null);
   const allowPosts = !activeSource || activeSource.capabilities.posts;
   const allowEpisodes = !activeSource || activeSource.capabilities.detail.episodes;
   const allowPlayback = !activeSource || hasPlaybackCapability(activeSource.capabilities);
@@ -54,6 +53,8 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
   const key = `${content.kind}:${content.id}`;
   const sourceReady = !!sourceKey.split("@")[0];
   const request = `${sourceKey}:${key}:${preferences.revision}:${retry}`;
+  const errorState = loadError?.request === request && loadError.transport === transportEpoch.current ? loadError : null;
+  const error = errorState?.message ?? "";
   const latest = useRef({ request, onMetadata }); latest.current = { request, onMetadata };
   const displayed = sourceReady && loaded?.request === request ? loaded : null;
   const item = displayed?.content ?? { ...content, title: tr("tv.loadingFromCurrentSource"), cover: "", description: undefined, score: undefined };
@@ -78,7 +79,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
     const current = () => alive && latest.current.request === request && transport === transportEpoch.current;
     if (!sourceReady || preferences.blockReason(content.tags)) return;
     if (content.kind === "post" && !allowPosts) {
-      setErrorState({ message: tr("tv.currentSourceDoesNotSupportPosts"), needsSiteAccess: false });
+      setErrorState({ message: tr("tv.currentSourceDoesNotSupportPosts"), needsSiteAccess: false, request, transport });
       return;
     }
     void (async () => {
@@ -100,13 +101,14 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
         if (!parts.length) throw new Error(tr("tv.noPlayableVideoSegmentsConfirmedPlease"));
         setLoaded({ request, content: resolved, parts });
       }
-    })().catch(cause => { if (current()) setErrorState(formatTvDisplayError(cause, N_("tv.failedToLoadDetailsPleaseRetry"))); });
+    })().catch(cause => { if (current()) setErrorState({ ...formatTvDisplayError(cause, N_("tv.failedToLoadDetailsPleaseRetry")), request, transport }); });
     return () => { alive = false; };
   }, [request, allowPosts]);
 
   useTvAutoRetryOnCookies({
-    enabled: Boolean(errorState) && !blocked,
+    enabled: Boolean(errorState?.needsSiteAccess && !errorState.favorite) && !blocked && !synopsis && !handoffOpen,
     activeSourceId: activeSource?.id ?? null,
+    isCurrent: () => errorState?.transport === transportEpoch.current,
     onRetry: () => setRetry(value => value + 1),
   });
 
@@ -166,9 +168,14 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
 
   const toggleFavorite = async () => {
     if ((!displayed && !(blocked && favorite)) || favoritePending) return;
+    const transport = transportEpoch.current;
     setFavoritePending(true);
     try { await onFavorite(displayed?.content ?? content); }
-    catch (cause) { setErrorState(formatTvDisplayError(cause, N_("tv.failedToSaveFavoritePleaseRetry"))); }
+    catch (cause) {
+      if (latest.current.request === request && transportEpoch.current === transport) {
+        setErrorState({ ...formatTvDisplayError(cause, N_("tv.failedToSaveFavoritePleaseRetry")), request, transport, favorite: true });
+      }
+    }
     finally { setFavoritePending(false); }
   };
 

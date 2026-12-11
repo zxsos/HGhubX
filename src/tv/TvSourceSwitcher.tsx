@@ -3,7 +3,7 @@ import { api, type SourceStateSnapshot } from "../shared/api/api";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr } from "../shared/i18n";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
-import { extractSourceChangedSnapshot, notifySourceChanged } from "../shared/lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../shared/lib/sourceEvents";
 import {
   EMPTY_ORGANIZATION,
   organizationEntry,
@@ -41,7 +41,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
       try {
         const next = await api.sourceState();
         if (!alive) return;
-        setState(next);
+        setState(prev => mergeSourceCatalogSnapshot(prev, next));
         if (showError) setError("");
       } catch (e) {
         if (alive && showError) {
@@ -69,12 +69,15 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
     };
     refreshOrg();
     void load(true);
+    const onCatalogChanged = (event: Event) => setState(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSourceChanged);
+    window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
     window.addEventListener("hg:source-org-changed", refreshOrg);
     window.addEventListener("storage", onStorage);
     return () => {
       alive = false;
       window.removeEventListener("hg:source-changed", onSourceChanged);
+      window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
       window.removeEventListener("hg:source-org-changed", refreshOrg);
       window.removeEventListener("storage", onStorage);
     };

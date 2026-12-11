@@ -3,13 +3,13 @@ import {
   type CSSProperties, type KeyboardEvent, type MutableRefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { isMobile } from "../../shared/api/api";
-import { tr } from "../../shared/i18n";
-import { registerOverlayBack } from "../../shared/lib/back";
-import { getFullscreenElement } from "../../shared/lib/fullscreen";
-import { ICheck, IChevronDown, IClose } from "../../shared/ui/icons";
-import { Button } from "../../shared/ui/ios/controls";
-import { Sheet } from "../../shared/ui/ios/overlays";
+import { isMobile } from "../api/api";
+import { tr } from "../i18n";
+import { registerOverlayBack } from "../lib/back";
+import { getFullscreenElement } from "../lib/fullscreen";
+import { ICheck, IChevronDown, IClose } from "./icons";
+import { Button } from "./ios/controls";
+import { Sheet } from "./ios/overlays";
 import "../../styles/source-select.css";
 
 const MENU_GAP = 6;
@@ -24,6 +24,7 @@ type SourceSelectProps = {
   value: string;
   groups: readonly ChoiceGroup[];
   onChange: (value: string) => void;
+  disabled?: boolean;
   className?: string;
   /** `"auto"` uses bottom Sheet on mobile and anchored menu on desktop; `"menu"` keeps the anchored dropdown menu on all viewports. */
   mode?: "auto" | "menu";
@@ -87,11 +88,12 @@ function MobileChoiceList({ label, value, groups, onPick }: Pick<SourceSelectPro
 }
 
 export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(function SourceSelect({
-  id, labelledBy, label, value, groups, onChange, className = "", mode = "auto", align = "start", inline = false,
+  id, labelledBy, label, value, groups, onChange, disabled = false, className = "", mode = "auto", align = "start", inline = false,
 }, ref) {
   const useSheet = isMobile && mode !== "menu";
   const [picker, setPicker] = useState({ open: false, revision: 0 });
-  const { open, revision } = picker;
+  const { revision } = picker;
+  const open = picker.open && !disabled;
   const [placement, setPlacement] = useState<MenuPlacement>({ top: 0, left: 0, width: 220, maxHeight: 320, side: "bottom", ready: false });
   const [focusedValue, setFocusedValue] = useState(value);
   const [keyboardNav, setKeyboardNav] = useState(false);
@@ -122,20 +124,26 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
   const activeOptionId = activeValue !== undefined ? optionIdMap.get(activeValue) : undefined;
 
   const openPicker = useCallback((fromKeyboard = false) => {
+    if (disabled) return;
     setFocusedValue(value);
     setKeyboardNav(fromKeyboard);
     setPicker(previous => previous.open ? previous : { open: true, revision: previous.revision + 1 });
-  }, [value]);
+  }, [disabled, value]);
 
   const close = useCallback((focusTrigger = false) => {
     setPicker(previous => previous.open ? { ...previous, open: false } : previous);
     if (focusTrigger) triggerRef.current?.focus({ preventScroll: true });
   }, []);
 
-  const pick = useCallback((next: string) => {
+  useLayoutEffect(() => {
+    if (disabled) close();
+  }, [disabled, close]);
+
+  const pick = useCallback((next: string, focusTrigger: boolean) => {
+    if (disabled) return;
     if (next !== value) onChange(next);
-    close(true);
-  }, [close, onChange, value]);
+    close(focusTrigger);
+  }, [close, disabled, onChange, value]);
 
   const syncPosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -314,10 +322,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
         <h2>{label}</h2>
         <Button type="button" className="ios-icon-button" onClick={() => close()} aria-label={tr("common.close")}><IClose size={18} /></Button>
       </div>
-      <MobileChoiceList key={revision} label={label} groups={groups} value={value} onPick={next => {
-        if (next !== value) onChange(next);
-        close();
-      }} />
+      <MobileChoiceList key={revision} label={label} groups={groups} value={value} onPick={next => pick(next, false)} />
     </div>
   );
 
@@ -339,6 +344,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
         ref={setTriggerNode}
         id={id}
         type="button"
+        disabled={disabled}
         className="ios-input source-select-trigger"
         aria-labelledby={ariaLabelledBy}
         aria-haspopup={useSheet ? "dialog" : "listbox"}
@@ -399,7 +405,7 @@ export const SourceSelect = forwardRef<HTMLButtonElement, SourceSelectProps>(fun
                         tabIndex={option.value === activeValue ? 0 : -1}
                         className={`source-select-option ${optionSize} ${isFocused && !isSelected ? "bg-s3 ring-2 ring-inset ring-primary/60" : isFocused ? "ring-2 ring-inset ring-primary/60" : ""}`}
                         onFocus={() => setFocusedValue(option.value)}
-                        onClick={() => pick(option.value)}
+                        onClick={() => pick(option.value, true)}
                       >
                         <span>{option.label}</span>
                         {isSelected && <ICheck size={16} aria-hidden="true" />}

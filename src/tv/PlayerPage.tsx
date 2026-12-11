@@ -4,7 +4,17 @@ import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
 import VideoSurface, { preloadHls, type VideoHandle } from "../features/playback/VideoSurface";
 import { createPlaybackClock, type PlaybackClock } from "../features/playback/playbackClock";
 import { formatNetSpeed, useMediaSpeed } from "../features/playback/BufferingIndicator";
-import { isCurrentPlaybackBufferedSmoothly, preheatHlsStart, rememberAttemptedKey, shouldPreheatNext } from "../features/playback/nextEpisodePreheat";
+import {
+  effectiveEpisodeEnd,
+  isCurrentPlaybackBufferedSmoothly,
+  NEXT_EP_SHORT_DURATION_SECONDS,
+  NEXT_EP_URL_LEAD_SECONDS,
+  parsePreferredQualityHeight,
+  preheatHlsStart,
+  rememberAttemptedKey,
+  shouldPrefetchNextUrl,
+  shouldPreheatNext,
+} from "../features/playback/nextEpisodePreheat";
 import {
   formatQualitySwitchedMessage,
   LEGACY_HD_QUALITY_ID,
@@ -66,6 +76,9 @@ function extractTvStreams(info: PlayInfo, expectedId: number, expectedPart: stri
 
 const PLAYER_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
 const SEEK_AUTO_COMMIT_MS = 750;
+const TV_PREFETCH_TTL_MS = 180_000;
+const TV_PREFETCH_REUSE_TTL_MS = 120_000;
+const TV_PREFETCH_RETRY_COOLDOWN_MS = 30_000;
 const finiteSeconds = (value: number | undefined) => Number.isFinite(value) ? Math.max(0, value || 0) : 0;
 
 function cleanFailure(cause: unknown, fallback: string): string {
@@ -267,6 +280,7 @@ export default function PlayerPage({
   const mounted = useRef(true);
   const serial = useRef(0);
   const transportEpoch = useRef(0);
+  const siteAccessFailure = useRef<{ request: string; transport: number } | null>(null);
   const endedSession = useRef("");
   const restoredSession = useRef("");
   const outroSkippedSession = useRef("");
@@ -292,11 +306,15 @@ export default function PlayerPage({
   const lastPersistedRef = useRef<{ key: string; part: string; seconds: number; duration: number; flushedPeer: boolean } | null>(null);
   const loadedDetailRef = useRef<CachedVideoDetail | null>(null);
   const prefetched = useRef(new Map<string, { streams: TvPreparedStreams; at: number }>());
+  const prefetchFlight = useRef("");
+  const prefetchFailedAt = useRef(new Map<string, number>());
   const preheated = useRef(new Set<string>());
   const preheatFlight = useRef<{ key: string; controller: AbortController } | null>(null);
   const cancelPreheat = () => { preheatFlight.current?.controller.abort(); preheatFlight.current = null; };
   const sourceReady = !!sourceKey.split("@")[0];
   const request = `${sourceKey}:${key}:${part}:${preferences.revision}:${attempt}`;
+  const canRetrySiteAccess = () => siteAccessFailure.current?.request === request
+    && siteAccessFailure.current.transport === transportEpoch.current;
   const loaded = sourceReady && prepared?.request === request ? prepared : null;
   const item = denied?.request === request ? denied.content : loaded?.content ?? { ...content, title: tr("tv.loadingFromCurrentSource"), cover: "", description: undefined };
   const blocked = preferences.blockReason(item.tags);
@@ -403,7 +421,7 @@ export default function PlayerPage({
     };
     const pagehide = () => persistRef.current(true);
     const sourceChanged = () => {
-      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(true); lastPersistedRef.current = null; transportEpoch.current++; loadedDetailRef.current = null; prefetched.current.clear(); pendingNotice.current = ""; setPrepared(null); setDenied(null);
+      cancelPreheat(); clearSeekTimer(); seekRef.current = null; persistRef.current(true); lastPersistedRef.current = null; transportEpoch.current++; loadedDetailRef.current = null; prefetched.current.clear(); prefetchFlight.current = ""; prefetchFailedAt.current.clear(); pendingNotice.current = ""; setPrepared(null); setDenied(null);
       setHlsLevels([]); setFailedQualityIds([]);
       setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true); setModal(null); setSeek(null); setControls(true);
     };
@@ -437,6 +455,7 @@ export default function PlayerPage({
     const transport = transportEpoch.current;
     const current = () => alive && mounted.current && latest.current.request === request && transport === transportEpoch.current;
     clearSeekTimer(); seekRef.current = null;
+    siteAccessFailure.current = null;
     setErrorState(null); setFallbackNotice(pendingNotice.current); pendingNotice.current = ""; setOutroCountdown(null); setWaiting(true); setPlaying(false); setSeek(null); setModal(null); setControls(true);
     setHlsLevels([]); setFailedQualityIds([]);
     persistRef.current(true);
@@ -483,7 +502,7 @@ export default function PlayerPage({
         }
         const cacheKey = `${sourceKey}:${key}:${preferences.revision}:${part}`;
         const cached = prefetched.current.get(cacheKey);
-        streams = cached && Date.now() - cached.at < 120000 ? cached.streams : extractTvStreams(await api.play(content.id, Number(part)), content.id, part);
+        streams = cached && Date.now() - cached.at < TV_PREFETCH_TTL_MS ? cached.streams : extractTvStreams(await api.play(content.id, Number(part)), content.id, part);
         prefetched.current.delete(cacheKey);
       } else {
         const value = await api.post(content.id);
@@ -505,33 +524,65 @@ export default function PlayerPage({
       clock.current.content = resolved;
       setPrepared({ request, content: resolved, parts, streams, serial: ++serial.current, transportEpoch: transport });
     })().catch(cause => {
-      if (current()) { setErrorState(formatTvDisplayError(cause, N_("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); }
+      if (current()) {
+        const error = formatTvDisplayError(cause, N_("tv.failedToLoadStreamUrlPlease"));
+        if (error.needsSiteAccess) siteAccessFailure.current = { request, transport };
+        setErrorState(error); setWaiting(false);
+      }
     });
     return () => { alive = false; };
   }, [request]);
 
-  useEffect(() => { lastPersistedRef.current = null; loadedDetailRef.current = null; prefetched.current.clear(); }, [sourceKey, key, preferences.revision]);
+  useEffect(() => {
+    lastPersistedRef.current = null; loadedDetailRef.current = null;
+    prefetched.current.clear(); prefetchFlight.current = ""; prefetchFailedAt.current.clear();
+  }, [sourceKey, key, preferences.revision]);
+
+  const ensureNextPartPrefetched = (targetSession: string, nextPartId: string, cacheKey: string) => {
+    if (document.hidden || !currentSession(targetSession)) return;
+    const existing = prefetched.current.get(cacheKey);
+    if (existing && Date.now() - existing.at < TV_PREFETCH_REUSE_TTL_MS) return;
+    if (prefetchFlight.current === cacheKey) return;
+    const failedAt = prefetchFailedAt.current.get(cacheKey);
+    if (failedAt !== undefined && Date.now() - failedAt < TV_PREFETCH_RETRY_COOLDOWN_MS) return;
+    prefetchFlight.current = cacheKey;
+    void api.play(content.id, Number(nextPartId))
+      .then(info => {
+        prefetchFailedAt.current.delete(cacheKey);
+        if (!currentSession(targetSession) || document.hidden) return;
+        prefetched.current.clear();
+        prefetched.current.set(cacheKey, { streams: extractTvStreams(info, content.id, nextPartId), at: Date.now() });
+      })
+      .catch(() => {
+        if (prefetchFailedAt.current.size >= 32) {
+          const oldest = prefetchFailedAt.current.keys().next().value;
+          if (oldest !== undefined) prefetchFailedAt.current.delete(oldest);
+        }
+        prefetchFailedAt.current.set(cacheKey, Date.now());
+      })
+      .finally(() => {
+        if (prefetchFlight.current === cacheKey) prefetchFlight.current = "";
+      });
+  };
 
   useEffect(() => {
     if (!playing || !foreground || !loaded || blocked || content.kind !== "video") return;
     const index = loaded.parts.findIndex(candidate => candidate.id === part);
     const next = loaded.parts[index + 1];
     if (!next) return;
-    let alive = true;
     const cacheKey = `${sourceKey}:${key}:${preferences.revision}:${next.id}`;
+    const skipOutroEnabled = autoNext && skipOutroSecs > 0;
     const timer = window.setTimeout(() => {
-      if (document.hidden || !currentSession(session) || prefetched.current.has(cacheKey)) return;
-      void api.play(content.id, Number(next.id)).then(info => {
-        if (!alive || !currentSession(session) || document.hidden) return;
-        prefetched.current.clear();
-        prefetched.current.set(cacheKey, { streams: extractTvStreams(info, content.id, next.id), at: Date.now() });
-      }).catch(() => { /* The current episode is unaffected; selecting next retries normally. */ });
+      if (document.hidden || !currentSession(session)) return;
+      const d = clock.current.duration;
+      if (d <= 0 || effectiveEpisodeEnd(d, skipOutroSecs, skipIntroSecs, skipOutroEnabled) > NEXT_EP_SHORT_DURATION_SECONDS) return;
+      ensureNextPartPrefetched(session, next.id, cacheKey);
     }, 3500);
-    return () => { alive = false; window.clearTimeout(timer); };
+    return () => { window.clearTimeout(timer); };
   }, [playing, foreground, session, blocked]);
 
   useEffect(() => {
-    return () => cancelPreheat();
+    return () => { cancelPreheat(); prefetchFlight.current = ""; };
   }, [session, foreground]);
 
   useEffect(() => {
@@ -650,10 +701,11 @@ export default function PlayerPage({
       }
     }, SEEK_AUTO_COMMIT_MS);
   };
-  const retryPlayback = () => { prefetched.current.clear(); persist(true); setAttempt(value => value + 1); interact(); };
+  const retryPlayback = () => { prefetched.current.clear(); prefetchFlight.current = ""; prefetchFailedAt.current.clear(); persist(true); setAttempt(value => value + 1); interact(); };
   useTvAutoRetryOnCookies({
-    enabled: Boolean(error) && !blocked,
+    enabled: errorNeedsSiteAccess && foreground && !blocked && !modal && canRetrySiteAccess(),
     activeSourceId: activeSource?.id ?? null,
+    isCurrent: canRetrySiteAccess,
     onRetry: retryPlayback,
   });
   const replay = () => {
@@ -872,27 +924,46 @@ export default function PlayerPage({
                 setOutroCountdown(5);
                 return;
               }
-              if (playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded && isCurrentPlaybackBufferedSmoothly() && shouldPreheatNext(value, clock.current.duration)) {
+              if (playing && !waiting && !error && !blocked && foreground && content.kind === "video" && loaded && nextExists && clock.current.duration > 0) {
+                const tvSkipOutroEnabled = autoNext && skipOutroSecs > 0;
                 const nextPart = loaded.parts[loaded.parts.findIndex(candidate => candidate.id === part) + 1];
-                const cached = nextPart ? prefetched.current.get(`${sourceKey}:${key}:${preferences.revision}:${nextPart.id}`) : undefined;
-                const nextUrl = cached
-                  ? resolvePreferredStreamUrl({
-                      qualities: cached.streams.qualities,
-                      mainUrl: cached.streams.main,
-                      hevcUrl: cached.streams.hevc,
-                      preferHevc: quality === "hevc",
-                      selectedQualityId,
-                    })
-                  : "";
-                const preheatKey = nextPart && nextUrl ? `${session}:${nextPart.id}:${nextUrl}` : "";
-                if (typeof AbortController === "function" && preheatKey && !preheated.current.has(preheatKey) && preheatFlight.current?.key !== preheatKey) {
-                  cancelPreheat();
-                  const controller = new AbortController();
-                  preheatFlight.current = { key: preheatKey, controller };
-                  void preheatHlsStart(nextUrl, controller.signal, preferDirect).finally(() => {
-                    if (preheatFlight.current?.controller === controller) preheatFlight.current = null;
-                    if (!controller.signal.aborted) rememberAttemptedKey(preheated.current, preheatKey);
-                  });
+                const nextCacheKey = nextPart ? `${sourceKey}:${key}:${preferences.revision}:${nextPart.id}` : "";
+                const effectiveEnd = effectiveEpisodeEnd(clock.current.duration, skipOutroSecs, skipIntroSecs, tvSkipOutroEnabled);
+                if (
+                  nextPart
+                  && shouldPrefetchNextUrl(sec, clock.current.duration, skipOutroSecs, skipIntroSecs, tvSkipOutroEnabled)
+                  && (effectiveEnd > NEXT_EP_SHORT_DURATION_SECONDS || sec >= 3.5 || effectiveEnd - sec <= NEXT_EP_URL_LEAD_SECONDS)
+                ) {
+                  ensureNextPartPrefetched(session, nextPart.id, nextCacheKey);
+                }
+                if (
+                  nextPart
+                  && isCurrentPlaybackBufferedSmoothly()
+                  && shouldPreheatNext(sec, clock.current.duration, skipOutroSecs, skipIntroSecs, tvSkipOutroEnabled)
+                ) {
+                  const cached = prefetched.current.get(nextCacheKey);
+                  const freshCached = cached && Date.now() - cached.at < TV_PREFETCH_TTL_MS ? cached : undefined;
+                  const nextUrl = freshCached
+                    ? resolvePreferredStreamUrl({
+                        qualities: freshCached.streams.qualities,
+                        mainUrl: freshCached.streams.main,
+                        hevcUrl: freshCached.streams.hevc,
+                        preferHevc: quality === "hevc",
+                        selectedQualityId,
+                      })
+                    : "";
+                  const preferredHeight = parsePreferredQualityHeight(selectedQualityId);
+                  const safeIntro = skipIntroSecs > 0 ? Math.floor(skipIntroSecs) : 0;
+                  const preheatKey = nextUrl ? `${session}:${nextPart.id}:${nextUrl}:i${safeIntro}:q${preferredHeight ?? 0}` : "";
+                  if (typeof AbortController === "function" && preheatKey && !preheated.current.has(preheatKey) && preheatFlight.current?.key !== preheatKey) {
+                    cancelPreheat();
+                    const controller = new AbortController();
+                    preheatFlight.current = { key: preheatKey, controller };
+                    void preheatHlsStart(nextUrl, controller.signal, preferDirect, { startTimeSec: safeIntro, preferredHeight }).finally(() => {
+                      if (preheatFlight.current?.controller === controller) preheatFlight.current = null;
+                      if (!controller.signal.aborted) rememberAttemptedKey(preheated.current, preheatKey);
+                    });
+                  }
                 }
               }
             }}
@@ -923,7 +994,9 @@ export default function PlayerPage({
                 }
                 return;
               }
-              setFallbackNotice(""); setErrorState(formatTvDisplayError(message, N_("tv.failedToLoadStreamUrlPlease"))); setWaiting(false); setPlaying(false); setControls(false);
+              const error = formatTvDisplayError(message, N_("tv.failedToLoadStreamUrlPlease"));
+              if (error.needsSiteAccess) siteAccessFailure.current = { request, transport: transportEpoch.current };
+              setFallbackNotice(""); setErrorState(error); setWaiting(false); setPlaying(false); setControls(false);
             }}
             onClick={showControls}
           />

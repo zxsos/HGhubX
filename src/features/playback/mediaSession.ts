@@ -49,6 +49,7 @@ type NativeMediaSessionState = {
   canNext: boolean;
   backgroundPlay: boolean;
   muted?: boolean;
+  buffering?: boolean;
   artworkKey: string;
   artworkBase64?: string;
 };
@@ -83,6 +84,7 @@ type OwnerState = {
   album: string;
   playing: boolean;
   muted: boolean;
+  buffering: boolean;
   position: number;
   duration: number;
   playbackRate: number;
@@ -156,6 +158,8 @@ let iosPendingUnmuteLegacy = false;
 let iosAudioPrepSeq = 0;
 const activeIosAudioPreps = new Set<number>();
 let iosNativeIpcTail: Promise<void> = Promise.resolve();
+let deferredReleaseTimer: number | null = null;
+let deferredReleaseVisibilityBound = false;
 
 function isIosAudioPrepPending(): boolean {
   return iosPendingUnmuteLegacy || activeIosAudioPreps.size > 0;
@@ -164,7 +168,10 @@ function isIosAudioPrepPending(): boolean {
 /** True when iOS native exclusive Playback session is confirmed active for the given backgroundPlay flag. */
 export function isIosAudioSessionPlaybackReady(backgroundPlay: boolean): boolean {
   if (!isIos) return true;
-  return iosNativeSessionActive && iosPlaybackApplied && lastIosSyncDigest === `1:${backgroundPlay ? 1 : 0}:0`;
+  const bg = backgroundPlay ? 1 : 0;
+  return iosNativeSessionActive
+    && iosPlaybackApplied
+    && (lastIosSyncDigest === `1:${bg}:0:0` || lastIosSyncDigest === `1:${bg}:0:1`);
 }
 let lastHarmonySyncDigest = "";
 let lastHarmonySyncPosMs = 0;
@@ -793,7 +800,8 @@ export function finishIosUnmute(invalidateDigest = false): void {
   }
 }
 
-function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean): Promise<void> {
+function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean, buffering = false): Promise<void> {
+  cancelDeferredRelease();
   syncIosWebAudioSession(false);
   if (!hasTauriInvoke()) {
     iosPlaybackApplied = true;
@@ -801,7 +809,7 @@ function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean):
   }
   const owner = activeOwner;
   const bg = owner ? owner.backgroundPlay : backgroundPlay;
-  const iosDigest = `1:${bg ? 1 : 0}:0`;
+  const iosDigest = `1:${bg ? 1 : 0}:0:${buffering ? 1 : 0}`;
   let waitTask: Promise<void>;
   if (!forceSync && iosDigest === lastIosSyncDigest && iosNativeSessionActive && iosPlaybackApplied) {
     waitTask = iosNativeIpcTail;
@@ -823,6 +831,7 @@ function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean):
       canNext: owner?.canNext ?? false,
       backgroundPlay: bg,
       muted: false,
+      buffering,
       artworkKey: owner?.artwork?.key ?? "",
       artworkBase64: undefined,
     };
@@ -851,6 +860,7 @@ function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean):
 export function beginIosAudioPlaybackPrep(
   backgroundPlay: boolean,
   forceSync = true,
+  buffering = false,
 ): { done: Promise<void>; finish: (invalidateDigest?: boolean) => void } {
   if (!isIos) {
     return { done: Promise.resolve(), finish: () => {} };
@@ -867,7 +877,7 @@ export function beginIosAudioPlaybackPrep(
       iosPlaybackApplied = false;
     }
   };
-  const done = syncIosPlaybackActivation(backgroundPlay, forceSync);
+  const done = syncIosPlaybackActivation(backgroundPlay, forceSync, buffering);
   return { done, finish };
 }
 
@@ -875,10 +885,10 @@ export function beginIosAudioPlaybackPrep(
  * Pre-activate iOS AVAudioSession as exclusive Playback BEFORE clearing `video.muted`,
  * so native category/active transitions complete before WebKit.GPU starts unmuted audio.
  */
-export async function prepareIosUnmute(backgroundPlay: boolean, forceSync = true): Promise<void> {
+export async function prepareIosUnmute(backgroundPlay: boolean, forceSync = true, buffering = false): Promise<void> {
   if (!isIos) return;
   iosPendingUnmuteLegacy = true;
-  await syncIosPlaybackActivation(backgroundPlay, forceSync);
+  await syncIosPlaybackActivation(backgroundPlay, forceSync, buffering);
 }
 
 function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition = false): void {
@@ -887,9 +897,10 @@ function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition 
     // `playing: true, muted: false` sync authoritative until `<video>` finishes starting.
     if (!(isIosAudioPrepPending() && !owner.muted && !owner.playing)) {
       // iOS Control Center / Lockscreen / Dynamic Island read metadata, artwork, and position
-      // from Web navigator.mediaSession; only sync (playing, backgroundPlay, muted) transitions to
-      // native AVAudioSession so 1.5s position ticks never spam IPC.
-      const iosDigest = `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}`;
+      // from Web navigator.mediaSession; only sync (playing, backgroundPlay, muted, buffering)
+      // transitions to native AVAudioSession so 1.5s position ticks never spam IPC.
+      const iosBuffering = owner.playing && !owner.muted && owner.buffering;
+      const iosDigest = `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}:${iosBuffering ? 1 : 0}`;
       if (iosDigest !== lastIosSyncDigest) {
         lastIosSyncDigest = iosDigest;
         iosNativeSessionActive = true;
@@ -908,6 +919,7 @@ function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition 
           canNext: owner.canNext,
           backgroundPlay: owner.backgroundPlay,
           muted: owner.muted,
+          buffering: iosBuffering,
           artworkKey: owner.artwork?.key ?? "",
           artworkBase64: undefined,
         };
@@ -1087,6 +1099,7 @@ function computeOwnerStateDigest(owner: OwnerState): string {
     owner.artist,
     owner.album,
     owner.playing ? 1 : 0,
+    owner.buffering ? 1 : 0,
     playWanted ? 1 : 0,
     owner.muted ? 1 : 0,
     durTenths,
@@ -1151,10 +1164,14 @@ function publishOwner(
   }
 }
 
-function releaseMediaSession(ownerId: number): void {
-  if (activeOwner?.ownerId !== ownerId) return;
-  restoreDuckedVolume(activeOwner.handlers.getVideo());
-  activeOwner = null;
+function cancelDeferredRelease(): void {
+  if (deferredReleaseTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(deferredReleaseTimer);
+    deferredReleaseTimer = null;
+  }
+}
+
+function detachActiveOwnerDigests(): void {
   lastWebMetaDigest = "";
   lastWebHandlersDigest = "";
   lastWebPlaybackState = "";
@@ -1166,6 +1183,16 @@ function releaseMediaSession(ownerId: number): void {
   lastAndroidFullDigest = "";
   lastAndroidPlaying = null;
   lastAndroidSessionSent = false;
+  lastHarmonySyncDigest = "";
+  lastHarmonySyncPosMs = 0;
+  lastHarmonySyncAtMs = 0;
+  lastHarmonySyncPlaying = false;
+  lastHarmonySyncRate = 1;
+}
+
+function finalizeMediaSessionTeardown(): void {
+  cancelDeferredRelease();
+  detachActiveOwnerDigests();
 
   if (typeof navigator !== "undefined" && "mediaSession" in navigator && navigator.mediaSession) {
     const ms = navigator.mediaSession;
@@ -1189,11 +1216,6 @@ function releaseMediaSession(ownerId: number): void {
   iosPendingUnmuteLegacy = false;
   activeIosAudioPreps.clear();
   lastIosSyncDigest = "";
-  lastHarmonySyncDigest = "";
-  lastHarmonySyncPosMs = 0;
-  lastHarmonySyncAtMs = 0;
-  lastHarmonySyncPlaying = false;
-  lastHarmonySyncRate = 1;
   syncIosWebAudioSession(true);
   if (isIos && hadIosSession && hasTauriInvoke()) {
     void enqueueIosNativeIpc(() => invoke("clear_native_media_session"));
@@ -1202,6 +1224,42 @@ function releaseMediaSession(ownerId: number): void {
     queueNativeIpcClear();
   }
   clearNativePipState();
+}
+
+function ensureDeferredReleaseVisibilityFlush(): void {
+  if (deferredReleaseVisibilityBound || typeof document === "undefined") return;
+  deferredReleaseVisibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && deferredReleaseTimer !== null && !activeOwner) {
+      finalizeMediaSessionTeardown();
+    }
+  });
+}
+
+function scheduleForegroundUnmountRelease(ownerId: number): void {
+  if (activeOwner?.ownerId !== ownerId) return;
+  restoreDuckedVolume(activeOwner.handlers.getVideo());
+  activeOwner = null;
+  detachActiveOwnerDigests();
+  if (typeof window === "undefined") {
+    finalizeMediaSessionTeardown();
+    return;
+  }
+  ensureDeferredReleaseVisibilityFlush();
+  cancelDeferredRelease();
+  deferredReleaseTimer = window.setTimeout(() => {
+    deferredReleaseTimer = null;
+    if (!activeOwner) {
+      finalizeMediaSessionTeardown();
+    }
+  }, INACTIVE_RELEASE_GRACE_MS);
+}
+
+function releaseMediaSession(ownerId: number): void {
+  if (activeOwner?.ownerId !== ownerId) return;
+  restoreDuckedVolume(activeOwner.handlers.getVideo());
+  activeOwner = null;
+  finalizeMediaSessionTeardown();
 }
 
 export type UseMediaSessionOptions = {
@@ -1447,6 +1505,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const pos = safePosition(video?.currentTime ?? 0, dur);
     const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
     const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
+    const isBuffering = Boolean(isPlaying && (!video || video.readyState < 3));
     const rawMuted = video ? isVideoEffectivelyMuted(video) : Boolean(cur.muted);
     const isMuted = isIos && isIosAudioPrepPending() && !cur.muted && (!video || video.volume > VOLUME_MUTE_EPSILON) ? false : rawMuted;
     if (isPlaying) {
@@ -1461,6 +1520,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       album: sanitizeText(cur.album, 120) || "HGhubX",
       playing: isPlaying,
       muted: isMuted,
+      buffering: isBuffering,
       position: pos,
       duration: dur,
       playbackRate: rate,
@@ -1559,6 +1619,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       return;
     }
     clearRateDebounce();
+    cancelDeferredRelease();
     lastNonRateSyncSigRef.current = nonRateSig;
     const state = buildOwnerState();
     const prevOwner = activeOwner;
@@ -1896,7 +1957,9 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ownerId, sessionEnabled, options.mediaKey, videoEl]);
 
-  // Always release ownership cleanly on unmount.
+  // Always release ownership cleanly on unmount; defer native teardown across same-commit
+  // foreground remounts (e.g. Home refresh `<Feed key={refreshCycle}>`) so AVAudioSession
+  // and platform media notifications do not thrash clear -> re-activate.
   useEffect(() => () => {
     if (releaseGraceTimerRef.current !== null && typeof window !== "undefined") {
       window.clearTimeout(releaseGraceTimerRef.current);
@@ -1904,6 +1967,15 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     }
     clearRateDebounce();
     clearBgPauseTimer();
-    releaseMediaSession(ownerId);
+    if (
+      typeof window !== "undefined"
+      && typeof document !== "undefined"
+      && !document.hidden
+      && activeOwner?.ownerId === ownerId
+    ) {
+      scheduleForegroundUnmountRelease(ownerId);
+    } else {
+      releaseMediaSession(ownerId);
+    }
   }, [ownerId]);
 }

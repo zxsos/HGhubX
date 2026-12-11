@@ -344,6 +344,20 @@ fn redact_secrets(input: &str) -> String {
     out
 }
 
+pub(crate) fn sanitize_diagnostic_text(raw: &str) -> String {
+    static URL: OnceLock<regex::Regex> = OnceLock::new();
+    // Consume the entire URL, including local media routes and JSON-escaped
+    // slashes; signed paths can be credentials even without a query string.
+    let url = URL.get_or_init(|| {
+        regex::Regex::new(r#"(?i)(?:[a-z][a-z0-9+.-]*:(?://|\\/\\/)|/(?:seg|hls|img)\?)[^\s<>"']+"#)
+            .expect("diagnostic URL pattern")
+    });
+    // Assignments such as Authorization/Cookie may contain a URL as one of
+    // their values, so redact the whole credential before scanning for URLs.
+    let secrets_removed = redact_secrets(raw);
+    url.replace_all(&secrets_removed, "[url]").into_owned()
+}
+
 pub(crate) fn sanitize_panic_payload(raw: &str, redact_urls: fn(&str) -> String) -> String {
     let cleaned: String = redact_secrets(&redact_urls(raw))
         .chars()
@@ -659,7 +673,8 @@ fn append_debug_with_limit(
 }
 
 pub(crate) fn append_debug(dir: &Path, message: &str) -> Result<(), String> {
-    append_debug_with_limit(dir, message, current_debug_file_limit(), false)
+    let safe_message = sanitize_diagnostic_text(message);
+    append_debug_with_limit(dir, &safe_message, current_debug_file_limit(), false)
 }
 
 pub(crate) fn trim_debug_files(dir: &Path, per_file_limit: u64) -> Result<(), String> {

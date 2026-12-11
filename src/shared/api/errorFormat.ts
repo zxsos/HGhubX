@@ -86,6 +86,7 @@ const SRC_RUNTIME_RE = /视频源执行失败|加载视频源脚本失败|初始
 const SITE_ACCESS_REASON_KEYS = new Set([
   "error.sourceSiteVerifyIncomplete",
   "error.sourceBrowserFetchInteractiveUnsupportedTv",
+  "error.sourceBrowserFetchNeedsVerification",
   "error.sourceCookieRequired",
   "error.sourceSiteVerifyRequired",
 ]);
