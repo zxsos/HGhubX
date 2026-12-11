@@ -39,6 +39,21 @@ type PinnedDeckState = {
   lastFirstPage: Map<string, number>;
 };
 
+type FeedPageRecovery = {
+  page: number;
+  deck: number[];
+  visited: Set<number>;
+  firstPage: number;
+};
+
+type SiteAccessAttempt = {
+  id: number;
+  scope: string;
+  reset: boolean;
+  manual?: boolean;
+  page?: FeedPageRecovery;
+};
+
 function tagPageScopeKey(sourceId: string, tag: string): string {
   return `tag:${sourceId || "default"}:${tag}`;
 }
@@ -156,7 +171,8 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
-  const siteAccessAttempt = useRef<{ scope: string; reset: boolean; manual?: boolean } | null>(null);
+  const siteAccessAttempt = useRef<SiteAccessAttempt | null>(null);
+  const nextSiteAccessId = useRef(0);
   const loadingRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -212,8 +228,10 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     setError("");
   }, [pinnedKey, resetDecks]);
 
-  const load = useCallback(async (reset: boolean, options?: { manual?: boolean }): Promise<void> => {
+  const load = useCallback(async (reset: boolean, options?: { manual?: boolean; resume?: SiteAccessAttempt }): Promise<void> => {
     if (!activeRef.current || loadingRef.current || (done && !reset)) return;
+    const resume = options?.resume;
+    if (resume && (siteAccessAttempt.current !== resume || resume.scope !== feedScopeRef.current)) return;
     const firstPageStarted = reset && !options?.manual && !itemsRef.current.length && playbackLogEnabled()
       ? performance.now()
       : null;
@@ -225,12 +243,15 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     const requestPinnedKey = pinnedKeyRef.current;
     const requestPinned = [...pinnedTagsRef.current];
     const requestScope = `${requestAccountScope}:${requestEpoch}:${requestPinnedKey}`;
+    const isCurrent = () => mounted.current && requestScope === feedScopeRef.current
+      && requestSourceId === sourceIdRef.current && requestSourceRev === sourceRevRef.current;
     const recentKey = `${requestAccountScope}:${requestSourceId || "default"}@${requestSourceRev}`;
     const prevFeedDeck = [...feedDeckRef.current];
     const prevFeedVisited = new Set(feedVisitedRef.current);
     const prevPinnedDecks = new Map([...pinnedDeckRef.current.decks.entries()].map(([k, v]) => [k, [...v]]));
     const prevPinnedVisited = new Map([...pinnedDeckRef.current.visited.entries()].map(([k, v]) => [k, new Set(v)]));
     const prevPinnedExhausted = new Set(pinnedDeckRef.current.exhausted);
+    let pendingFeedPage: number | undefined;
     if (reset) {
       attemptedScope.current = requestScope;
       resetDecks();
@@ -250,7 +271,12 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         nextDone = res.done;
       } else {
         const feedPageKey = `feed:${requestSourceId || "default"}`;
-        if (reset) {
+        const recoveryPage = resume?.page;
+        if (recoveryPage) {
+          feedDeckRef.current = [...recoveryPage.deck];
+          feedVisitedRef.current = new Set(recoveryPage.visited);
+          lastFeedFirstPageRef.current = recoveryPage.firstPage;
+        } else if (reset) {
           const known = readKnownPages(feedPageKey);
           feedDeckRef.current = known > 1
             ? buildRandomPageDeck(known, {
@@ -259,23 +285,33 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
               })
             : [1];
         }
-        const targetPage = feedDeckRef.current.shift();
+        const targetPage = recoveryPage?.page ?? feedDeckRef.current.shift();
         if (!targetPage) {
           ordered = [];
           nextDone = true;
         } else {
-          if (reset) lastFeedFirstPageRef.current = targetPage;
+          if (reset && !recoveryPage) lastFeedFirstPageRef.current = targetPage;
+          pendingFeedPage = targetPage;
           feedVisitedRef.current.add(targetPage);
           let res = await api.feed(targetPage, 30);
+          if (!isCurrent()) {
+            retryAfterScopeChange = requestPinnedKey !== pinnedKeyRef.current || !itemsRef.current.length;
+            return;
+          }
           let list = res?.items || [];
           if (!list.length && targetPage > 1 && !feedVisitedRef.current.has(1)) {
+            pendingFeedPage = 1;
             feedVisitedRef.current.add(1);
             res = await api.feed(1, 30);
+            if (!isCurrent()) {
+              retryAfterScopeChange = requestPinnedKey !== pinnedKeyRef.current || !itemsRef.current.length;
+              return;
+            }
             list = res?.items || [];
           }
           const totalPages = res?.pagination?.pages ?? 0;
           if (totalPages >= 1) {
-            writeKnownPages(`feed:${sourceIdRef.current || requestSourceId || "default"}`, totalPages);
+            writeKnownPages(feedPageKey, totalPages);
             feedDeckRef.current = buildRandomPageDeck(totalPages, {
               maxPoolPages: HOME_RANDOM_PAGE_POOL,
               exclude: feedVisitedRef.current,
@@ -289,7 +325,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         }
       }
       if (!mounted.current) return;
-      if (requestScope !== feedScopeRef.current) {
+      if (!isCurrent()) {
         retryAfterScopeChange = requestPinnedKey !== pinnedKeyRef.current || !itemsRef.current.length;
         return;
       }
@@ -310,7 +346,14 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     } catch (e) {
       if (!mounted.current) return;
       const needsSiteAccess = isSiteAccessError(e);
-      if (needsSiteAccess || (reset && itemsRef.current.length > 0)) {
+      const stale = !isCurrent();
+      const page = !stale && needsSiteAccess && pendingFeedPage !== undefined ? {
+        page: pendingFeedPage,
+        deck: [...feedDeckRef.current],
+        visited: new Set(feedVisitedRef.current),
+        firstPage: lastFeedFirstPageRef.current,
+      } : undefined;
+      if (!stale && (needsSiteAccess || (reset && itemsRef.current.length > 0))) {
         feedDeckRef.current = prevFeedDeck;
         feedVisitedRef.current = prevFeedVisited;
         pinnedDeckRef.current.decks = prevPinnedDecks;
@@ -318,10 +361,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
         pinnedDeckRef.current.exhausted = prevPinnedExhausted;
       }
       const message = (e as Error).message || tr("common.loadFailed");
-      const stale = requestScope !== feedScopeRef.current;
       if (!stale) {
         firstPageOutcome = needsSiteAccess ? "site_access" : "error";
-        if (needsSiteAccess) siteAccessAttempt.current = { scope: requestScope, reset, manual: options?.manual };
+        if (needsSiteAccess) {
+          siteAccessAttempt.current = { id: ++nextSiteAccessId.current, scope: requestScope, reset, manual: options?.manual, page };
+        }
         if (needsSiteAccess || !options?.manual || !itemsRef.current.length) setError(message);
         if (!reset) retryAt.current = Date.now() + 5000;
         if (!needsSiteAccess && (options?.manual || failStreak.current++ === 0)) {
@@ -397,8 +441,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     }
   }, [load]);
   const pendingSiteAccess = siteAccessAttempt.current?.scope === feedScope ? siteAccessAttempt.current : null;
+  const recoveryKey = pendingSiteAccess?.id ?? feedScope;
   const retrySiteAccess = () => {
-    if (pendingSiteAccess) void load(pendingSiteAccess.reset, { manual: pendingSiteAccess.manual });
+    if (pendingSiteAccess) {
+      void load(pendingSiteAccess.reset, { manual: pendingSiteAccess.manual, resume: pendingSiteAccess });
+    }
   };
 
   return (
@@ -413,7 +460,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             <div className="absolute inset-x-0 z-40 flex justify-center pointer-events-none"
               style={{ top: "calc(var(--sat, 0px) + 12px)" }}>
               <ErrorRecoveryActions siteAccessOnly compact variant="overlay" error={error}
-                onSiteAccessResolved={retrySiteAccess} recoveryKey={feedScope} className="pointer-events-auto" />
+                onSiteAccessResolved={retrySiteAccess} recoveryKey={recoveryKey} className="pointer-events-auto" />
             </div>
           )}
           <ErrorBoundary name="home-feed" edition="standard" resetKeys={[refreshCycle, feedScope]} onReset={() => setRefreshCycle((cycle) => cycle + 1)}>
@@ -434,7 +481,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
             sub={loading ? tr("feed.fetchingMoreItems") : error ? tr("feed.failedToLoadMore", error) : done ? tr("feed.allCurrentRecommendationsWereFiltered") : tr("feed.autoFetchLimitReachedTapTo")} />
           {pendingSiteAccess && error && (
             <ErrorRecoveryActions siteAccessOnly compact error={error} onSiteAccessResolved={retrySiteAccess}
-              recoveryKey={feedScope} className="mt-3" />
+              recoveryKey={recoveryKey} className="mt-3" />
           )}
           {loading ? <Loader label={tr("feed.fetchingMoreContent")} /> : !done && !pendingSiteAccess && <Button variant="secondary" className="mt-3 px-5 rounded-full" onClick={loadNextFilteredPage}>{error ? tr("feed.retryLoading") : tr("feed.loadMore")}</Button>}
           <Button className="mt-3 px-4 text-primary" onClick={() => push({ kind: "settings", section: "content" })}>{tr("common.manageBlockedTags")}</Button>
@@ -448,7 +495,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
           )}
           <Empty icon={<ISearch size={26} />} title={tr("feed.failedToLoadHomeFeed")} sub={error} action={tr("common.retry")} onAction={() => void load(true)}>
             <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(true)}
-              onSiteAccessResolved={pendingSiteAccess ? retrySiteAccess : undefined} recoveryKey={feedScope} className="mt-3" />
+              onSiteAccessResolved={pendingSiteAccess ? retrySiteAccess : undefined} recoveryKey={recoveryKey} className="mt-3" />
           </Empty>
         </div>
       ) : !loading && done ? (

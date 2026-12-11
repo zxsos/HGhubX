@@ -229,6 +229,7 @@
 | 2026-12-11 | 短暂起播与切集等待闪现加载圆环 | 视频很快起播，画面中央仍短暂出现圆环 | Feed 将即时生效的 `waiting` 直接用作加载提示与测速的开关 | 播放等待状态立即生效，圆环与测速在前台持续等待 750 毫秒后才显示；按当前播放范围清理延迟，不压住错误或验证提示 | [`FeedItemChrome.tsx`](../src/features/feed/FeedItemChrome.tsx)、[`BufferingIndicator.tsx`](../src/features/playback/BufferingIndicator.tsx)（桌面与移动视口离线对照，常驻回归待核实） |
 | 2026-12-11 | 局域网会话的 Cookie 来源仍使用旧式下拉 | 连接后选择推送来源时弹出原生选择器，与视频源管理页的选择控件外观、焦点和返回行为不一致 | 会话面板直接使用原生 `<select>`，未走跨端单选组件 | 单选复用公共 `SourceSelect`；仅替换界面，保留选中来源、忙时禁用和显式发送 | [`LanActionDock.tsx`](../src/features/settings/lan/LanActionDock.tsx)、[`SourceSelect.tsx`](../src/shared/ui/SourceSelect.tsx)（桌面与 Android 视口离线对照，常驻回归待核实） |
 | 2026-12-11 | 连续切页时浏览器模式源的首屏排队 | 分类可见预览同时发起，搜索页短暂停留也加载推荐，进入下一页仍要等待前一页取页 | 视口只限制预览范围，未限制同批并发；推荐自动请求没有等待页面稳定 | 分类自动预览同一作用域最多一项在途，离页丢弃未发送的预览；搜索页浏览器模式下停留 450 毫秒再自动读取，显式操作不等待 | [`Category.tsx`](../src/features/category/Category.tsx)、[`Search.tsx`](../src/features/search/Search.tsx)（离线浏览器对照，常驻回归待核实） |
+| 2026-12-11 | 首页验证恢复后重新抽页 | 保存站点验证后，首页读了与失败尝试不同的页；已空的后续页也可能再次取页 | 首页只记加载类别与作用域，恢复时重洗页码队列，且首抽去重避开刚尝试的页 | 只恢复仍匹配的尝试；未置顶首页保存实际失败页和队列状态，若回退第 1 页失败则直接恢复第 1 页；正常刷新仍重新抽样 | [`Home.tsx`](../src/features/feed/Home.tsx)（Chromium 离线红→绿核验，常驻回归待核实） |
 
 新回归的追加方式：
 
