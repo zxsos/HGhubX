@@ -208,6 +208,7 @@
   偏好丢失。各平台仅清理已知纯缓存类或子目录（Windows 尤其不可清空整个 `%LOCALAPPDATA%` 根目录）。
 - 本地写入失败要可见（偏好提示、账号 `sync.error`），不能静默显示“已保存”。
 - 日志和错误提示不输出 token、账号 ID、收藏内容或完整存储值。
+- 播放诊断的磁盘换卷仍用用户选定的日志档位；即使选「无上限」，前端待发送队列、后端待落盘的 512 条原生记录、每条数据的 8 KiB 和导出读取保护仍生效。队列溢出或原生记录超限会记计数，不默认为日志完整。Debug 文本落盘和旧行导出时再清除凭据与完整 URL。
 - `CREDENTIAL_KEY` 按 `sourceId` 分槽保存在本机 WebView，只供同源同账号静默重登使用（`bySource` 与 `legacy` 均空时经 `removeItem` 删除该键）。密码仅经 `api_login` 发送到校验过的登录接口，
   不进入 IPC 返回值、日志或同步错误文案。账号或视频源不同不读取他源凭据（旧版 `legacy`/v1 条目同时校验 `userId` 与 `expectedOrigin`）；自定义线路不接收其他线路保存的凭据。
 - TV PIN 输入缓冲只由 `appendDigit`/`removeLast`/`clearAll` 的同步路径清空；不得用 passive

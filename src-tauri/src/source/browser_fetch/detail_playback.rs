@@ -1,6 +1,7 @@
 //! Share overlapping anonymous detail/playback page reads, never completed responses.
 
 use super::{session_for_source, BrowserFetchRequest, BrowserFetchResponse, GLOBAL_CLEAR_EPOCH};
+use crate::source::fetch_trace::{self, Stage};
 use crate::source::runtime::{DetailPlaybackReadKind, DetailPlaybackReadScope};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ struct FlightKey {
 
 type Flight = OnceCell<(
     Result<Arc<BrowserFetchResponse>, String>,
-    Option<crate::source::fetch_trace::Read>,
+    Option<fetch_trace::Read>,
 )>;
 
 struct Pending {
@@ -145,12 +146,8 @@ pub(in crate::source) async fn execute(
             Err("SRC_CANCELLED".into())
         };
     };
-    if joined && crate::playback_log::enabled() {
-        crate::source::fetch_trace::record(
-            req.trace,
-            "bfetch.detail_playback_join",
-            serde_json::json!({}),
-        );
+    if joined {
+        fetch_trace::record(req.trace, Stage::CoalesceJoin, || serde_json::json!({}));
     }
     // Share only a silent page read. The detail caller must not inherit permission
     // to open a prompt or wait for one initiated by the playback caller.
@@ -192,10 +189,10 @@ pub(in crate::source) async fn execute(
     }
     if let (Some(trace), Some(issuer)) = (trace, issuer) {
         if trace.id() != issuer.id() {
-            crate::source::fetch_trace::record(
+            fetch_trace::record(
                 Some(trace),
-                "bfetch.detail_playback_shared",
-                serde_json::json!({ "shared_fetch_id": issuer.id() }),
+                Stage::CoalesceShared,
+                || serde_json::json!({ "shared_read_id": issuer.id() }),
             );
         }
     }

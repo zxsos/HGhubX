@@ -449,21 +449,11 @@ export function useFeedMediaLoader({
         const qualities = sanitizePlayQualities(info?.qualities);
         const hevcStream = info?.streams?.hevc || info?.video_url_hevc || "";
         const streamUrl = info?.streams?.main || info?.video_url || hevcStream || qualities[0]?.url || "";
-        const raw = info as unknown as Record<string, unknown>;
-        const streams = (raw.streams ?? {}) as Record<string, unknown>;
-        const streamKind = streams.main ? "main" : info?.video_url ? "video_url" : hevcStream ? "hevc" : qualities.length ? "qualities" : "-";
-        let host = "?";
-        try { host = new URL(streamUrl || "").host || "?"; } catch { /* 空地址或非 URL */ }
-        logLine(
-          `[play] id=${curId} ep=${curEp} src=${streamUrl ? "y" : "n"} kind=${streamKind} host=${host}` +
-          (qualities.length ? ` qualities=${qualities.length}` : "") +
-          (streamUrl ? "" : ` status=${String(raw.status ?? "?")} msg=${String(raw.msg ?? "")}`),
-        );
-        tracePlayback("play.resolve", {
-          video_id: curId, episode: curEp, resolved: !!streamUrl, kind: streamKind, host,
-          qualities: qualities.length || undefined,
-          status: raw.status ?? null, msg: String(raw.msg ?? "") || null,
-        });
+        const kind = info?.streams?.main ? "main" : info?.video_url ? "video_url" : hevcStream ? "hevc" : qualities.length ? "qualities" : "none";
+        const hasQualities = qualities.length > 0;
+        const episode = Number.isSafeInteger(curEp) && curEp > 0 ? curEp : undefined;
+        logLine(`[play] resolved=${!!streamUrl} kind=${kind} has_qualities=${hasQualities}`);
+        tracePlayback("play.resolve", { episode, resolved: !!streamUrl, kind, has_qualities: hasQualities });
         if (!streamUrl) throw new Error(tr("feed.noPlaybackStreamAvailable"));
         putPlayUrl(playKey, streamUrl);
         if (hevcStream) putHevcUrl(playKey, hevcStream);
