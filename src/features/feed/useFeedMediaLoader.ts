@@ -74,6 +74,7 @@ type Args = {
   accountScope: string;
   lineEpoch: number;
   activeSourceRev?: string;
+  browserMode: boolean;
   proxyRetry: number;
   setProxyRetry: Dispatch<SetStateAction<number>>;
   setOriginEpoch: Dispatch<SetStateAction<number>>;
@@ -143,7 +144,7 @@ type Args = {
  */
 export function useFeedMediaLoader({
   active, interactiveOnOpen, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
-  accountScope, lineEpoch, activeSourceRev = "", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
+  accountScope, lineEpoch, activeSourceRev = "", browserMode, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
   canPlayHls, canPlayMp4, canRelated, preferDirect, preferHevc, selectedQualityId, skipIntroSecs = 0, skipOutroSecs = 0, panel, seatedDetail, relatedKey, permissionKey,
   playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
   actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
@@ -380,7 +381,9 @@ export function useFeedMediaLoader({
   useEffect(() => {
     if (!active) return;
     const epoch = lineEpoch;
-    const candidates = filtering
+    // Browser video reads can share an exclusive navigation lock. The existing
+    // post-playing prefetch checks the next video; neither neighbor gates this one.
+    const candidates = filtering && !(browserMode && kind === "video")
       ? [effectiveVideoIds[index], effectiveVideoIds[index + 1], effectiveVideoIds[index - 1]]
       : [effectiveVideoIds[index]];
     const need = candidates.filter((id): id is number => id !== undefined);
@@ -406,7 +409,7 @@ export function useFeedMediaLoader({
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, kind, index, effectiveVideoIds, proxyRetry, lineEpoch, accountScope, requestDetail, filtering]);
+  }, [active, kind, index, effectiveVideoIds, proxyRetry, lineEpoch, accountScope, requestDetail, filtering, browserMode]);
 
   /* 相关推荐只在用户打开详情时拉取，避免和首播抢占网络。 */
   useEffect(() => {
