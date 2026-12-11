@@ -3279,8 +3279,8 @@ async fn run_full_page_warmup(
                             "status": eval.status,
                             "elapsed_ms": elapsed_ms,
                             "upgraded_from_fast": upgraded_from_fast_challenge,
-                        }),
-                    );
+                        })
+                    });
                 }
             } else if visible_guard.shown && styled_load_seq != Some(eval.load_seq) {
                 let present_script = build_challenge_presentation_script(app_theme_dark());
@@ -3526,8 +3526,8 @@ async fn run_full_page_warmup(
                 "ready_gate": ready_gate,
                 "accepted_snapshot": accepted_snapshot,
                 "reused_webview": had_live_webview,
-            }),
-        );
+            })
+        });
     }
 
     // If a non-render request (e.g. JSON API or custom-header fetch) had to cold-warm via page
@@ -4081,8 +4081,8 @@ pub(crate) async fn execute(mut req: BrowserFetchRequest) -> Result<BrowserFetch
                 "upstream_ok": result.as_ref().ok().map(|response| response.ok),
                 "interactive_allowed": interactive_allowed,
                 "manual_capture": manual_capture,
-            }),
-        );
+            })
+        });
     }
     result
 }
