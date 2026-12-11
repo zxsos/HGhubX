@@ -139,6 +139,11 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
   更新弹窗始终提供「重新检查」入口；所选版本已被更新的正式版替代时明确提示，不自动安装其他版本。
   旧版首次接入桌面更新能力需手动覆盖安装一次。
 
+### iOS 侧载更新源
+
+- 仓库根目录 [`altstore.json`](../../altstore.json) 是 AltStore / SideStore 通用源，指向正式 Release 的 `HGhubX_<version>_ios.ipa`，用户在商店添加 `https://raw.githubusercontent.com/zxsos/HGhubX/main/altstore.json` 即可安装与收到更新提示；IPA 由用户本机的 Apple ID 重签，源本身不含签名。
+- 每次标准版正式发布后运行 `node scripts/update-altstore-source.mjs <version>`（未带 `--size` 时读取 Release 资产大小），新版本写在 `versions` 首位，随后提交。`bundleIdentifier` 须与 IPA 一致（`com.hghubx.app`）。
+
 ### 桌面更新签名
 
 - 正式更新公钥用仓库 Actions 变量 `TAURI_UPDATER_PUBLIC_KEY` 配置并编入正式桌面安装包。

@@ -1,0 +1,32 @@
+{
+  "name": "HGhubX",
+  "identifier": "com.hghubx.source",
+  "subtitle": "HGhubX iOS 官方更新源",
+  "description": "HGhubX 官方 iOS 侧载更新源，适用于 AltStore 与 SideStore。",
+  "iconURL": "https://raw.githubusercontent.com/zxsos/HGhubX/main/src-tauri/icons/128x128@2x.png",
+  "website": "https://github.com/zxsos/HGhubX",
+  "tintColor": "06465b",
+  "apps": [
+    {
+      "name": "HGhubX",
+      "bundleIdentifier": "com.hghubx.app",
+      "developerName": "HGhubX",
+      "subtitle": "视频客户端",
+      "localizedDescription": "HGhubX 视频客户端。以视频源插件提供内容，支持本地收藏与观看记录。",
+      "iconURL": "https://raw.githubusercontent.com/zxsos/HGhubX/main/src-tauri/icons/128x128@2x.png",
+      "tintColor": "06465b",
+      "screenshotURLs": [],
+      "versions": [
+        {
+          "version": "3.8.2",
+          "date": "2026-12-12",
+          "size": 8061957,
+          "downloadURL": "https://github.com/zxsos/HGhubX/releases/download/v3.8.2/HGhubX_3.8.2_ios.ipa",
+          "localizedDescription": "提升长剧集视频源单次查询上限，并修复诊断日志已用空间统计偏高。",
+          "minOSVersion": "13.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
