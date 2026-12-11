@@ -1021,6 +1021,7 @@ impl Drop for AsyncFetchState {
 }
 
 struct ActiveCallState {
+    trace: Option<super::fetch_trace::Call>,
     store: Arc<SourceStore>,
     source_id: String,
     source_name: String,
@@ -1456,6 +1457,7 @@ async fn execute_http_with_clearance(
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
     dynamic_browser_in_flight: Option<Arc<AtomicUsize>>,
+    trace: Option<super::fetch_trace::Call>,
 ) -> (Result<AsyncFetchPayload, String>, u64) {
     let parsed_url = url::Url::parse(&parsed.url).ok();
     let origin_key = parsed_url.as_ref().map(origin_string);
@@ -1480,6 +1482,7 @@ async fn execute_http_with_clearance(
                     &cookie_origins,
                 );
                 let bf_req = super::browser_fetch::BrowserFetchRequest {
+                    trace: trace.map(super::fetch_trace::Call::new_read),
                     source_id: source_id.clone(),
                     source_name,
                     url: parsed.url,
@@ -1591,6 +1594,7 @@ async fn execute_http_with_clearance(
     let seed_browser_cookies =
         persisted_seed_cookies_for_browser_req(&source_id, &parsed.url, &cookie_origins);
     let bf_req = super::browser_fetch::BrowserFetchRequest {
+        trace: trace.map(super::fetch_trace::Call::new_read),
         source_id: source_id.clone(),
         source_name,
         url: parsed.url,
@@ -1760,6 +1764,7 @@ fn run_browser_fetch_for_call<'js>(
     cancel_notify: Arc<tokio::sync::Notify>,
     active_epoch: Option<u64>,
     detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
+    trace: Option<super::fetch_trace::Call>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if is_source_switched(active_epoch) {
         return host_error_obj(ctx, "SRC_CANCELLED".to_string());
@@ -1770,6 +1775,7 @@ fn run_browser_fetch_for_call<'js>(
     let sync_source_id = source_id.clone();
     let sync_cookie_origins = cookie_origins.clone();
     let bf_req = super::browser_fetch::BrowserFetchRequest {
+        trace: trace.map(super::fetch_trace::Call::new_read),
         source_id,
         source_name,
         url,
@@ -2107,6 +2113,7 @@ fn make_fetch_fn<'js>(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let (
+                trace,
                 source_id,
                 source_name,
                 network_mode_browser,
@@ -2130,6 +2137,7 @@ fn make_fetch_fn<'js>(
                     return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
                 };
                 (
+                    st.trace,
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.network_mode_browser,
@@ -2194,6 +2202,7 @@ fn make_fetch_fn<'js>(
                     cancel_notify,
                     active_epoch,
                     detail_playback_read,
+                    trace,
                 );
             }
             let effective_deadline =
@@ -2217,6 +2226,7 @@ fn make_fetch_fn<'js>(
                 cancel_notify,
                 active_epoch,
                 None,
+                trace,
             ));
             if bf_elapsed_ms > 0 {
                 let prev = deadline_extra_ms.load(Ordering::Acquire);
@@ -2242,6 +2252,7 @@ fn make_fetch_async_start_fn<'js>(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let (
+                trace,
                 source_id,
                 source_name,
                 network_mode_browser,
@@ -2274,6 +2285,7 @@ fn make_fetch_async_start_fn<'js>(
                     );
                 }
                 (
+                    st.trace,
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.network_mode_browser,
@@ -2380,6 +2392,7 @@ fn make_fetch_async_start_fn<'js>(
                     let sync_sid = source_id.clone();
                     let sync_origins = cookie_origins.clone();
                     let bf_req = super::browser_fetch::BrowserFetchRequest {
+                        trace: trace.map(super::fetch_trace::Call::new_read),
                         source_id,
                         source_name,
                         url: parsed.url,
@@ -2429,6 +2442,7 @@ fn make_fetch_async_start_fn<'js>(
                             Arc::clone(&cancel_notify),
                             active_epoch,
                             Some(dynamic_browser_in_flight),
+                            trace,
                         )
                         .await
                     }
@@ -2477,6 +2491,7 @@ fn make_browser_fetch_fn<'js>(
         ctx,
         move |ctx: Ctx<'js>, req: rquickjs::Value<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let (
+                trace,
                 source_id,
                 source_name,
                 allow_interactive_browser,
@@ -2496,6 +2511,7 @@ fn make_browser_fetch_fn<'js>(
                     return host_error_obj(&ctx, "SRC_RUNTIME: inactive sandbox call".into());
                 };
                 (
+                    st.trace,
                     st.source_id.clone(),
                     st.source_name.clone(),
                     st.allow_interactive_browser,
@@ -2615,6 +2631,7 @@ fn make_browser_fetch_fn<'js>(
                 cancel_notify,
                 active_epoch,
                 None,
+                trace,
             )
         },
     )
@@ -3432,6 +3449,7 @@ impl Drop for WarmRuntime {
 }
 
 struct SandboxJob {
+    trace: Option<super::fetch_trace::Call>,
     store: Arc<SourceStore>,
     pkg: Arc<SourcePackage>,
     method: String,
@@ -3631,6 +3649,7 @@ fn build_active_call_state(
     deadline: Instant,
     deadline_extra_ms: Arc<AtomicU64>,
     detail_playback_read: Option<(DetailPlaybackReadScope, DetailPlaybackReadKind)>,
+    trace: Option<super::fetch_trace::Call>,
 ) -> (
     ActiveCallState,
     tokio::sync::mpsc::UnboundedReceiver<AsyncFetchCompletion>,
@@ -3638,6 +3657,7 @@ fn build_active_call_state(
     let (async_fetches, fetch_rx) = AsyncFetchState::new();
     (
         ActiveCallState {
+            trace,
             store: Arc::clone(&job.store),
             source_id: job.pkg.manifest.id.clone(),
             source_name: job.pkg.manifest.name.clone(),
@@ -3696,7 +3716,7 @@ impl WarmRuntime {
         let call_state = Rc::new(RefCell::new(None));
         let init_extra_ms = Arc::new(AtomicU64::new(0));
         let (init_state, _init_fetch_rx) =
-            build_active_call_state(job, deadline, init_extra_ms, None);
+            build_active_call_state(job, deadline, init_extra_ms, None, None);
         let _state_guard = CallStateGuard::install(&call_state, init_state);
 
         let info_val = json!({
@@ -4006,6 +4026,7 @@ impl WarmRuntime {
             deadline,
             Arc::clone(&deadline_extra_ms),
             DetailPlaybackReadScope::for_job(job),
+            job.trace,
         );
         let state_guard = CallStateGuard::install(&self.call_state, call_state_val);
 
@@ -4744,6 +4765,49 @@ async fn invoke_source_in_scope(
     active_epoch: Option<u64>,
     interactive: bool,
 ) -> Result<Value, String> {
+    let trace = if active_epoch.is_some() && fallback.is_none() && pkg.manifest.network.is_browser_mode()
+    {
+        super::fetch_trace::Call::start(method, &input)
+    } else {
+        None
+    };
+    let started = trace.map(|_| Instant::now());
+    let result = invoke_source_in_scope_inner(
+        store,
+        pkg,
+        method,
+        input,
+        fallback,
+        line_context,
+        timeout_secs,
+        cache_bytecode,
+        use_warm_pool,
+        active_epoch,
+        interactive,
+        trace,
+    )
+    .await;
+    if let (Some(trace), Some(started)) = (trace, started) {
+        trace.finish(started, &result);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn invoke_source_in_scope_inner(
+    store: Arc<SourceStore>,
+    pkg: Arc<SourcePackage>,
+    method: &str,
+    input: Value,
+    fallback: Option<(&str, Value)>,
+    line_context: Option<(Option<String>, Option<String>)>,
+    timeout_secs: Option<u64>,
+    cache_bytecode: bool,
+    use_warm_pool: bool,
+    active_epoch: Option<u64>,
+    interactive: bool,
+    trace: Option<super::fetch_trace::Call>,
+) -> Result<Value, String> {
     if is_source_switched(active_epoch) {
         return Err("SRC_CANCELLED".to_string());
     }
@@ -4877,6 +4941,7 @@ async fn invoke_source_in_scope(
     };
 
     let job = Box::new(SandboxJob {
+        trace,
         store,
         pkg,
         method: method_owned,

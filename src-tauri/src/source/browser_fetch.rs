@@ -459,6 +459,7 @@ pub struct AndroidBridgeResult {
 
 #[derive(Debug, Clone)]
 pub(crate) struct BrowserFetchRequest {
+    pub(super) trace: Option<super::fetch_trace::Read>,
     pub source_id: String,
     pub source_name: String,
     pub url: String,
@@ -2951,10 +2952,11 @@ async fn run_full_page_warmup(
                 state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             if crate::playback_log::enabled() {
-                crate::playback_log::record(
+                super::fetch_trace::record(
+                    req.trace,
                     "bfetch.warmup_abort",
                     serde_json::json!({
-                        "reason": "req_cancelled",
+                        "outcome": "req_cancelled",
                         "shown": visible_guard.ever_shown,
                         "status": last_status,
                         "elapsed_ms": start.elapsed().as_millis() as u64,
@@ -2971,10 +2973,11 @@ async fn run_full_page_warmup(
                 state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             if crate::playback_log::enabled() {
-                crate::playback_log::record(
+                super::fetch_trace::record(
+                    req.trace,
                     "bfetch.warmup_abort",
                     serde_json::json!({
-                        "reason": "timeout",
+                        "outcome": "timeout",
                         "shown": visible_guard.ever_shown,
                         "status": last_status,
                         "elapsed_ms": start.elapsed().as_millis() as u64,
@@ -3040,10 +3043,11 @@ async fn run_full_page_warmup(
                     state.record_interactive_abort(&plan.initial_origin, e.clone());
                 }
                 if crate::playback_log::enabled() {
-                    crate::playback_log::record(
+                    super::fetch_trace::record(
+                        req.trace,
                         "bfetch.warmup_abort",
                         serde_json::json!({
-                            "reason": "eval_err",
+                            "outcome": "eval_err",
                             "shown": visible_guard.ever_shown,
                             "status": last_status,
                             "elapsed_ms": start.elapsed().as_millis() as u64,
@@ -3069,10 +3073,11 @@ async fn run_full_page_warmup(
                 state.record_interactive_abort(&plan.initial_origin, err.clone());
             }
             if crate::playback_log::enabled() {
-                crate::playback_log::record(
+                super::fetch_trace::record(
+                    req.trace,
                     "bfetch.warmup_abort",
                     serde_json::json!({
-                        "reason": "user_cancelled",
+                        "outcome": "user_cancelled",
                         "shown": visible_guard.ever_shown,
                         "status": last_status,
                         "elapsed_ms": start.elapsed().as_millis() as u64,
@@ -3150,10 +3155,11 @@ async fn run_full_page_warmup(
                         state.record_interactive_abort(&plan.initial_origin, err.clone());
                     }
                     if trace {
-                        crate::playback_log::record(
+                        super::fetch_trace::record(
+                            req.trace,
                             "bfetch.warmup_abort",
                             serde_json::json!({
-                                "reason": "site_access",
+                                "outcome": "site_access",
                                 "shown": visible_guard.ever_shown,
                                 "status": eval.status,
                                 "elapsed_ms": elapsed_ms,
@@ -3231,7 +3237,8 @@ async fn run_full_page_warmup(
                     return Err(e);
                 }
                 if crate::playback_log::enabled() {
-                    crate::playback_log::record(
+                    super::fetch_trace::record(
+                        req.trace,
                         "bfetch.warmup_show",
                         serde_json::json!({
                             "status": eval.status,
@@ -3446,7 +3453,8 @@ async fn run_full_page_warmup(
     }
 
     if trace {
-        crate::playback_log::record(
+        super::fetch_trace::record(
+            req.trace,
             "bfetch.warmup_done",
             serde_json::json!({
                 "status": final_eval.status,
@@ -3846,6 +3854,7 @@ async fn acquire_read_guard<'a>(
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockReadGuard<'a, WarmState>, String> {
     trace_browser_queue(
+        req.trace,
         "read",
         acquire_browser_guard(session, req, plan, session.rw.read()),
     )
@@ -3858,6 +3867,7 @@ async fn acquire_write_guard<'a>(
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockWriteGuard<'a, WarmState>, String> {
     trace_browser_queue(
+        req.trace,
         "write",
         acquire_browser_guard(session, req, plan, session.rw.write()),
     )
@@ -3865,6 +3875,7 @@ async fn acquire_write_guard<'a>(
 }
 
 async fn trace_browser_queue<G>(
+    trace: Option<super::fetch_trace::Read>,
     lock: &'static str,
     wait: impl std::future::Future<Output = Result<G, String>>,
 ) -> Result<G, String> {
@@ -3882,7 +3893,8 @@ async fn trace_browser_queue<G>(
                     _ => "error",
                 },
             };
-            crate::playback_log::record(
+            super::fetch_trace::record(
+                trace,
                 "bfetch.queue",
                 serde_json::json!({ "lock": lock, "elapsed_ms": elapsed_ms, "outcome": outcome }),
             );
@@ -3919,7 +3931,26 @@ impl Drop for InFlightGuard {
 }
 
 /// Entry point called from the QuickJS host (`host.browserFetch` or `network.mode = "browser"`).
-pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
+pub(crate) async fn execute(mut req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
+    req.trace = req.trace.map(super::fetch_trace::Read::begin_execution);
+    let trace = req.trace;
+    let started = trace.map(|_| Instant::now());
+    let result = execute_inner(req).await;
+    if let Some(started) = started {
+        super::fetch_trace::record(
+            trace,
+            "bfetch.execute_done",
+            serde_json::json!({
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "outcome": super::fetch_trace::outcome(&result),
+                "status": result.as_ref().ok().map(|response| response.status),
+            }),
+        );
+    }
+    result
+}
+
+async fn execute_inner(req: BrowserFetchRequest) -> Result<BrowserFetchResponse, String> {
     let plan = validate_request(&req)?;
     let session = session_for_source(&req.source_id);
     let _in_flight = InFlightGuard::new(&req.source_id, &session);
@@ -3956,7 +3987,8 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
                 match attempt_fast_fetch(&session, &req, &plan, fast_deadline).await? {
                     FastFetchOutcome::Done(outcome) => {
                         if crate::playback_log::enabled() {
-                            crate::playback_log::record(
+                            super::fetch_trace::record(
+                                req.trace,
                                 "bfetch.fast_ok",
                                 serde_json::json!({
                                     "status": outcome.status,
@@ -3969,10 +4001,11 @@ pub(crate) async fn execute(req: BrowserFetchRequest) -> Result<BrowserFetchResp
                     FastFetchOutcome::UpgradeToFullPage(reason) => {
                         last_fast_challenge = reason.is_challenge();
                         if crate::playback_log::enabled() {
-                            crate::playback_log::record(
+                            super::fetch_trace::record(
+                                req.trace,
                                 "bfetch.fast_upgrade",
                                 serde_json::json!({
-                                    "reason": reason.tag(),
+                                    "outcome": reason.tag(),
                                     "status": reason.status(),
                                     "elapsed_ms": fast_started.elapsed().as_millis() as u64,
                                 }),
@@ -4038,6 +4071,7 @@ mod tests {
 
     fn sample_req(url: &str) -> BrowserFetchRequest {
         BrowserFetchRequest {
+            trace: None,
             source_id: "com.test.browser".into(),
             source_name: "Test Browser Source".into(),
             url: url.into(),
