@@ -49,6 +49,8 @@ mod proxy;
 mod session;
 mod source;
 mod updater;
+#[cfg(target_os = "windows")]
+mod windows_window;
 
 use api::Api;
 use tauri::Manager;
@@ -169,6 +171,9 @@ fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
             // Halt GPU compositing, WebGL, and rAF while minimized without calling TrySuspend()
             // so background audio playback continues uninterrupted.
             let _ = unsafe { controller.SetIsVisible(visible) };
+            if visible {
+                unsafe { windows_window::sync_controller_to_parent(&controller) };
+            }
             if let Ok(core) = unsafe { controller.CoreWebView2() } {
                 if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
                     let level = if visible {
@@ -736,7 +741,14 @@ pub fn run() {
                     if webview.label() == "main" {
                         linux_webview::configure(&webview);
                     }
-                    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+                    #[cfg(target_os = "windows")]
+                    if webview.label() == "main" {
+                        windows_window::install_main_webview_bounds_sync(&webview);
+                    }
+                    #[cfg(not(any(
+                        target_os = "windows",
+                        all(target_os = "linux", not(target_env = "ohos"))
+                    )))]
                     let _ = webview;
                 })
                 .on_navigation(|webview, url| {
