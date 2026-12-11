@@ -10,7 +10,7 @@ import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
 import { ICheck, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
-import { extractSourceChangedSnapshot, notifySourceChanged } from "../../shared/lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../../shared/lib/sourceEvents";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 import {
   EMPTY_ORGANIZATION, filterOrganizedSources, organizationEntry, readSourceOrganization, sourceDisplayName,
@@ -113,13 +113,16 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     };
     refreshOrg();
     refreshChecks();
+    const onCatalogChanged = (event: Event) => setFallbackSnapshot(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSourceChanged);
+    window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
     window.addEventListener("storage", onStorage);
     window.addEventListener("hg:source-org-changed", refreshOrg);
     if (!providerSnapshotRef.current) void load(true);
     return () => {
       loadSeqRef.current += 1;
       window.removeEventListener("hg:source-changed", onSourceChanged);
+      window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("hg:source-org-changed", refreshOrg);
     };

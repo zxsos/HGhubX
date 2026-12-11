@@ -11,7 +11,7 @@ import {
 } from "../api/api";
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
-import { extractSourceChangedSnapshot, isSourceStateSnapshot } from "../lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, isSourceStateSnapshot, SOURCE_CATALOG_CHANGED_EVENT } from "../lib/sourceEvents";
 import { setActiveCoverAspectSource } from "../ui/coverFit";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
@@ -981,8 +981,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       loadSourceState(true);
     };
+    const onCatalogChanged = (event: Event) => setSourceState(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSourceChanged);
-    return () => window.removeEventListener("hg:source-changed", onSourceChanged);
+    window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
+    return () => {
+      window.removeEventListener("hg:source-changed", onSourceChanged);
+      window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
+    };
   }, [applySourceSnapshot, loadSourceState]);
 
   const sourceStateRef = useRef(sourceState);
