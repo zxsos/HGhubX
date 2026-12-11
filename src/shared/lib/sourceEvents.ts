@@ -54,3 +54,18 @@ export function applySourceCatalogChange(state: SourceCatalogState, event: Event
   });
   return changed ? { ...state, sources } : state;
 }
+
+/** An earlier source_state read may arrive after a catalog-only update. Keep newer inactive entries only. */
+export function mergeSourceCatalogSnapshot(current: SourceCatalogState, incoming: SourceStateSnapshot): SourceStateSnapshot {
+  if (!current || current === "unsupported") return incoming;
+  const known = new Map(current.sources.filter(s => !s.active && s.id !== current.activeSourceId).map(s => [s.id, s]));
+  let changed = false;
+  const sources = incoming.sources.map((source) => {
+    const newer = known.get(source.id);
+    if (source.active || source.id === incoming.activeSourceId || !newer || !(newer.installedAt > source.installedAt)
+      || (newer.version !== source.version && newer.previousVersion !== source.version)) return source;
+    changed = true;
+    return newer;
+  });
+  return changed ? { ...incoming, sources } : incoming;
+}

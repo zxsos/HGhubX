@@ -11,7 +11,7 @@ import {
 } from "../api/api";
 import { exitDocumentFullscreen, getFullscreenElement } from "../lib/fullscreen";
 import { setSiteOrigin } from "../lib/siteOrigin";
-import { applySourceCatalogChange, extractSourceChangedSnapshot, isSourceStateSnapshot, SOURCE_CATALOG_CHANGED_EVENT } from "../lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, isSourceStateSnapshot, mergeSourceCatalogSnapshot, SOURCE_CATALOG_CHANGED_EVENT } from "../lib/sourceEvents";
 import { setActiveCoverAspectSource } from "../ui/coverFit";
 import { isStrictSecurity, setStrictSecurity as setHtmlStrictSecurity } from "../lib/securityMode";
 import {
@@ -933,7 +933,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setActiveCoverAspectSource(nextSourceId, nextSource?.coverAspect ?? null);
       markSourceReady();
-      setSourceState(snap);
+      setSourceState(prev => bumpEpoch ? snap : mergeSourceCatalogSnapshot(prev, snap));
       if (shouldBump) {
         setLineEpoch((n) => n + 1);
       }

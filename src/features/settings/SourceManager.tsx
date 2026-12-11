@@ -15,7 +15,7 @@ import { formatI18nList, formatNamedError, N_, tr, useLocale } from "../../share
 import { copyText, pasteText } from "../../shared/lib/clipboard";
 import { registerOverlayBack } from "../../shared/lib/back";
 import { buildDemoOfflinePackageJson, isDemoOfflineSource } from "../../shared/lib/demoSource";
-import { applySourceCatalogChange, extractSourceChangedSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../../shared/lib/sourceEvents";
+import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../../shared/lib/sourceEvents";
 import { LiveSourceTransferProgress, SourceTransferSpinner } from "../../shared/ui/SourceTransferProgressCard";
 import { clearHomePagesForSource, STORAGE_KEYS } from "../../shared/storage/storage";
 import SourceCheckbox from "./SourceCheckbox";
@@ -240,7 +240,7 @@ export default function SourceManager({
   const load = async (showError = true): Promise<SourceStateSnapshot | null> => {
     try {
       const next = await api.sourceState();
-      setState(next);
+      setState(prev => mergeSourceCatalogSnapshot(prev, next));
       if (showError) setError("");
       return next;
     } catch (e) {
