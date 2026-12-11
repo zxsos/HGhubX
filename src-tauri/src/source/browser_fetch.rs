@@ -43,7 +43,7 @@ pub(crate) const MAX_BROWSER_READY_HTML_PATTERNS: usize = 4;
 pub(crate) const MAX_BROWSER_READY_HTML_PATTERN_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
 pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 6_000;
-const REOPEN_INTERACTIVE_GRACE_MS: u64 = 800;
+const RECURRENT_CHALLENGE_GRACE_MS: u64 = 800;
 const INTERACTIVE_SHOW_HEADROOM_MS: u64 = 1_500;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const FAST_FETCH_MAX_CONCURRENCY: usize = 2;
@@ -2936,7 +2936,6 @@ async fn run_full_page_warmup(
 
     let start = Instant::now();
     let mut deadline = start + Duration::from_millis(plan.timeout_ms);
-    let mut reshown = false;
     let mut challenge_first_seen: Option<Instant> = None;
     let mut ever_saw_challenge = false;
     let mut challenge_cleared_polls: u8 = 0;
@@ -3145,7 +3144,7 @@ async fn run_full_page_warmup(
             challenge_cleared_polls = 0;
             let first = *challenge_first_seen.get_or_insert(now);
             let grace_ms = if visible_guard.ever_shown {
-                REOPEN_INTERACTIVE_GRACE_MS
+                RECURRENT_CHALLENGE_GRACE_MS
             } else {
                 AUTO_SETTLE_GRACE_MS
             };
@@ -3159,7 +3158,9 @@ async fn run_full_page_warmup(
                 )
             {
                 let reopening = visible_guard.ever_shown;
-                if !req.allow_interactive || reshown {
+                // Once this request has shown its window, a persistent second
+                // challenge becomes a user-initiated action rather than another pop-up.
+                if !req.allow_interactive || reopening {
                     let err = crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification");
                     if reopening {
                         state.record_interactive_abort(&plan.initial_origin, err.clone());
@@ -3198,27 +3199,23 @@ async fn run_full_page_warmup(
                     visible_guard.abort_cleanup().await;
                     return Err(crate::i18n_err::key("error.sourceBrowserFetchCancelled"));
                 }
-                if reopening {
-                    reshown = true;
-                } else {
-                    if req
-                        .interactive_budget
-                        .as_ref()
-                        .is_some_and(|budget| budget.swap(true, Ordering::AcqRel))
-                    {
-                        visible_guard.abort_cleanup().await;
-                        return Err(crate::i18n_err::key(
-                            "error.sourceBrowserFetchNeedsVerification",
-                        ));
-                    }
-                    deadline = Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
-                    round.start(
-                        &plan.initial_origin,
-                        start_clear_epoch,
-                        start_global_epoch,
-                        INTERACTIVE_VERIFY_MAX_WAIT_MS,
-                    );
+                if req
+                    .interactive_budget
+                    .as_ref()
+                    .is_some_and(|budget| budget.swap(true, Ordering::AcqRel))
+                {
+                    visible_guard.abort_cleanup().await;
+                    return Err(crate::i18n_err::key(
+                        "error.sourceBrowserFetchNeedsVerification",
+                    ));
                 }
+                deadline = Instant::now() + Duration::from_millis(INTERACTIVE_VERIFY_MAX_WAIT_MS);
+                round.start(
+                    &plan.initial_origin,
+                    start_clear_epoch,
+                    start_global_epoch,
+                    INTERACTIVE_VERIFY_MAX_WAIT_MS,
+                );
                 styled_load_seq = Some(eval.load_seq);
                 // Arm guard BEFORE awaiting `set_visible(true)` so mid-flight cancellation or
                 // timeout still hides any interactive UI that already began presenting.
@@ -3288,6 +3285,9 @@ async fn run_full_page_warmup(
             && snap.ready_state == "complete"
         {
             visible_guard.hide_now().await;
+            // A returning challenge needs its own grace period, not the time
+            // already spent on the previous challenge before the window closed.
+            challenge_first_seen = None;
         }
 
         // Guard against closing the verification window on mid-reload blank frames or lingering
