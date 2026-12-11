@@ -443,14 +443,14 @@ export default function Feed({
             // Preserve snap geometry while keeping only the active item and its
             // neighbours mounted; distant cards otherwise create many idle controls.
             if (Math.abs(i - index) > 1 && Math.abs(i - renderIndex) > 1) {
-              return <section key={vid} className={sectionClass} aria-hidden="true" />;
+              return <section key={vid} data-feed-index={i} className={sectionClass} aria-hidden="true" />;
             }
             const itemTagKey = `${accountScope}:${lineEpoch}:${kind}:${vid}`;
             if (filtering && !isActive && ((!checked[itemTagKey] && !(itemTagKey in tagsByKey)) || tagErrors[itemTagKey] || blockReason(itemTagKey in tagsByKey ? tagsByKey[itemTagKey] : (kind === "post" ? posts[vid]?.tags : details[vid]?.tags)))) {
-              return <section key={vid} className={sectionClass} aria-hidden="true" />;
+              return <section key={vid} data-feed-index={i} className={sectionClass} aria-hidden="true" />;
             }
             return (
-              <section key={vid} className={sectionClass} inert={!isActive || undefined} aria-hidden={!isActive || undefined}>
+              <section key={vid} data-feed-index={i} className={sectionClass} inert={!isActive || undefined} aria-hidden={!isActive || undefined}>
                 {isActive ? (
                   <div data-playback-surface="" data-mobile-hold-target={!isDesktop || undefined}
                     className="absolute inset-0" style={{ touchAction: !isDesktop || fs || swipeEp ? "none" : "pan-y" }}
