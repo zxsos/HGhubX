@@ -344,23 +344,6 @@ fn is_private_export_file(path: &Path) -> bool {
     name.starts_with("hghubx-logs-") && name.ends_with(".jsonl.txt")
 }
 
-fn exports_used_bytes(dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if is_private_export_file(&path) {
-                Some(fs::metadata(&path).map(|m| m.len()).unwrap_or(0))
-            } else {
-                None
-            }
-        })
-        .fold(0u64, u64::saturating_add)
-}
-
 fn clear_private_exports(dir: &Path) -> Result<u64, String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(0);
@@ -390,17 +373,22 @@ impl Journal {
             .iter()
             .map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0))
             .fold(0u64, u64::saturating_add);
-        let debug_bytes = debug_used_bytes(dir);
-        let local_exports = dir.join("exports");
-        let mut export_bytes = exports_used_bytes(&local_exports);
-        if let Some(cache_exports) = self.export_cache_dir.as_ref() {
-            if cache_exports != &local_exports {
-                export_bytes = export_bytes.saturating_add(exports_used_bytes(cache_exports));
+        playback_bytes.saturating_add(debug_used_bytes(dir))
+    }
+
+    fn clear_private_export_dirs(&mut self) -> Result<u64, String> {
+        let mut freed = 0u64;
+        let local_exports = self.dir.as_ref().map(|d| d.join("exports"));
+        if let Some(ref local) = local_exports {
+            freed = freed.saturating_add(clear_private_exports(local)?);
+        }
+        if let Some(ref cache_exports) = self.export_cache_dir {
+            if local_exports.as_ref() != Some(cache_exports) {
+                freed = freed.saturating_add(clear_private_exports(cache_exports)?);
             }
         }
-        playback_bytes
-            .saturating_add(debug_bytes)
-            .saturating_add(export_bytes)
+        self.last_export = None;
+        Ok(freed)
     }
 
     fn flush_writer(&mut self) {
@@ -597,6 +585,9 @@ impl Journal {
         if let Some(dbg_limit) = debug_limit {
             trim_debug_files(&dir, dbg_limit)?;
         }
+        if valid > 0 {
+            let _ = self.clear_private_export_dirs();
+        }
         self.error = None;
         Ok(())
     }
@@ -614,14 +605,7 @@ impl Journal {
             }
         }
         freed = freed.saturating_add(clear_debug_files(&dir)?);
-        let local_exports = dir.join("exports");
-        freed = freed.saturating_add(clear_private_exports(&local_exports)?);
-        if let Some(cache_exports) = self.export_cache_dir.as_ref() {
-            if cache_exports != &local_exports {
-                freed = freed.saturating_add(clear_private_exports(cache_exports)?);
-            }
-        }
-        self.last_export = None;
+        freed = freed.saturating_add(self.clear_private_export_dirs()?);
         self.error = None;
         let status = self.status();
         let remaining_bytes = status.used_bytes;
@@ -687,6 +671,8 @@ pub fn bind(dir: &Path) {
         drain_pending_records_into(&mut log);
         log.close_writer();
         log.dir = Some(dir.to_path_buf());
+        log.last_export = None;
+        let _ = clear_private_exports(&dir.join("exports"));
         let saved = fs::read_to_string(dir.join("playback-diagnostics.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
@@ -717,6 +703,8 @@ pub fn bind(dir: &Path) {
 pub fn bind_export_dir(dir: &Path) {
     if let Ok(mut log) = LOG.lock() {
         log.export_cache_dir = Some(dir.to_path_buf());
+        log.last_export = None;
+        let _ = clear_private_exports(dir);
     }
 }
 
@@ -1075,7 +1063,7 @@ fn write_export_file(
         return None;
     }
     if prune_old {
-        prune_old_exports(&export_dir, &dest, 3);
+        prune_old_exports(&export_dir, &dest, 1);
     }
     Some(dest)
 }
@@ -1640,9 +1628,19 @@ mod tests {
         fs::write(cache_exports.join("keep.txt"), "keep").unwrap();
 
         let before = log.status().used_bytes;
+        let active_bytes = [
+            "playback.log",
+            "playback.previous.log",
+            "debug.log",
+            "debug.previous.log",
+        ]
+        .iter()
+        .map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0))
+        .fold(0u64, u64::saturating_add);
         assert!(before > 0);
+        assert_eq!(before, active_bytes);
         let report = log.clear_logs().unwrap();
-        assert_eq!(report.freed_bytes, before);
+        assert_eq!(report.freed_bytes, before + 3);
         assert_eq!(report.remaining_bytes, 0);
         assert_eq!(report.status.used_bytes, 0);
         assert!(report.status.enabled);
