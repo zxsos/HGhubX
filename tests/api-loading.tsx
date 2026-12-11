@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import Home from "../src/features/feed/Home";
 import Category from "../src/features/category/Category";
-import { AppProvider } from "../src/shared/model/store";
+import { AppProvider, useSourceState } from "../src/shared/model/store";
 import "../src/index.css";
 
 type Request = { cmd: string; args: Record<string, unknown>; resolve: (value: unknown) => void; reject: (error: string) => void };
@@ -79,15 +79,18 @@ Object.assign(window, {
   } },
 });
 
-function Fixture() {
+function FixtureContent() {
   const [active, setActive] = useState(false);
+  const { sourceState } = useSourceState();
   fixture.setActive = setActive;
-  fixture.ready = true;
+  // Like AcceptedApp's SourceGate: the page first mounts with a resolved source.
+  fixture.ready = sourceState !== null;
+  if (!fixture.ready) return null;
   const home = new URLSearchParams(location.search).get("page") === "home";
-  return <AppProvider>
+  return (
     <div style={{ position: "relative", width: 900, height: 1000 }}>
       {home ? <Home active bottomInset={0} /> : <Category wide active={active} />}
     </div>
-  </AppProvider>;
+  );
 }
-createRoot(document.querySelector("#root")!).render(<React.StrictMode><Fixture /></React.StrictMode>);
+createRoot(document.querySelector("#root")!).render(<React.StrictMode><AppProvider><FixtureContent /></AppProvider></React.StrictMode>);
