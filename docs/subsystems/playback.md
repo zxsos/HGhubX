@@ -96,7 +96,7 @@
   manifest/metadata → `playing`、`paused` 或 `error`。
 - 标准版 Feed 的 `waiting` 仍立即生效，但首播、切集或短缓冲不盖住封面或画面；
   前台连续等待满 750 毫秒才显示圆环并开始采样网速。开始播放、暂停、拖动进度、报错或页面失活时立即收起；
-  切换播放项、线路或显式重试重新计时。此规则只影响提示，不延迟媒体请求、站点验证入口或错误反馈。
+  同一已起播媒体在拖动后收到 `waiting` 但没有再次收到 `playing` 时，仅在 `seeked` 后观察到实际播放时间推进才结束等待；未推进时仍显示提示。切换播放项、线路或显式重试重新计时；不改变预热、媒体请求、站点验证入口或错误处理。
 - HLS 故障：fatal network/media → `pending` → 250ms × (attempt+1) 后尝试 →
   成功缓冲回到正常；第 4 次后交给 `onFatal`。非 network/media fatal 立即结束。
 - 暂停与稳态加载收敛：暂停、播放结束或非活跃态即时停止 `hls.gapController` 轮询定时器（`play`/`playing`/`seeking` 恢复）；活跃平稳缓冲（`readyState >= 3 && buffered.length === 1 && bufferedAhead >= 4s`）时 `gapController` 降频至 500ms、遇 `waiting`/`stalled`/`seeking`/空洞即时回切 100ms，VOD 触发 `BUFFER_EOS` 时单码率停止 `streamController` 定时器、多码率降频至 750ms（`seeking`/冲洗/切档/故障即刻回切 100ms）；暂停且非拖动、非恢复期持续 6 秒并具 6 秒瞬时续播缓冲（上限 12 秒）→ `hls.stopLoad()` 并通知 Rust `media_prefetch::pause_playlist()` 中止在途后台预读；收到 `play`/`seeking` 立即 `hls.startLoad()` 续拉。
