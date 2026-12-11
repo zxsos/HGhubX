@@ -2,6 +2,7 @@ import { markStartupReady } from "./legacyRuntime";
 import React, { lazy, Suspense, useCallback, useLayoutEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import StartupGate from "./app/startup/LaunchAnimation";
+import { useDesktopSurfaceIconSync } from "./shared/ui/brandMark";
 import "./index.css";
 import { installPlaybackPageEvents } from "./shared/diagnostics/playbackDiagnostics";
 import { installGlobalErrorListeners, scheduleBootDiagnostics } from "./shared/diagnostics/runtimeDiagnostics";
@@ -33,6 +34,7 @@ function AcceptedAppHost({ onReady }: { onReady: () => void }) {
 /** index.html 的 ES5 启动看门狗在首个成功 commit 后解除；协议签署可以慢慢来。 */
 function StartupReady() {
   useLocale();
+  useDesktopSurfaceIconSync();
   const [contentReady, setContentReady] = useState(false);
   const markContentReady = useCallback(() => setContentReady(true), []);
   React.useEffect(() => {

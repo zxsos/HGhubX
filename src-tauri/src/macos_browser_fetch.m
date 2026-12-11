@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <WebKit/WebKit.h>
 
@@ -31,5 +32,24 @@ void hghubx_macos_eval_js(
             NSString *str = (NSString *)result;
             cb(ctx, [str UTF8String]);
         }];
+    });
+}
+
+void hghubx_macos_set_app_icon_png(const unsigned char *bytes, size_t len) {
+    if (bytes == NULL || len == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSApplication sharedApplication] setApplicationIconImage:nil];
+        });
+        return;
+    }
+    NSData *data = [NSData dataWithBytes:bytes length:len];
+    if (data == nil) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSImage *image = [[NSImage alloc] initWithData:data];
+        if (image != nil) {
+            [[NSApplication sharedApplication] setApplicationIconImage:image];
+        }
     });
 }

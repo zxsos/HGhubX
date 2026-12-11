@@ -1,4 +1,5 @@
-import React, { useId } from "react";
+import React from "react";
+import { BrandMarkSvg } from "./brandMark";
 import { useAndroidMd3Enabled } from "../lib/dynamicColor";
 
 type P = { size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number };
@@ -99,25 +100,7 @@ export const ISun = S(<><circle cx="12" cy="12" r="3.4" /><path d="M12 2.8v2.2M1
 export const IMoon = S(<path d="M16.5 13.2A6.6 6.6 0 0 1 10.2 5 6.8 6.8 0 1 0 16.5 13.2Z" />);
 
 export function Logo({ size = 28, className = "" }: { size?: number; className?: string }) {
-  const gradId = `logo-x-night-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" className={className} aria-hidden>
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="0" x2="60" y2="64" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#06465b" />
-          <stop offset="1" stopColor="#002837" />
-        </linearGradient>
-      </defs>
-      <rect width="64" height="64" rx="17.455" fill={`url(#${gradId})`} />
-      <rect x=".65" y=".65" width="62.7" height="62.7" rx="16.8" fill="none" stroke="#60cdff" strokeOpacity=".14" strokeWidth=".8" />
-      <g transform="translate(-2.909091 -2.909091) scale(1.4545455)">
-        <path d="M14 13v22M14 24h10M24 13v22" stroke="#60cdff" strokeWidth="4.4" strokeLinecap="round" fill="none" />
-        <path d="M31 17.5c3.2 0 5.5 2.6 5.5 6.5S34.2 30.5 31 30.5" stroke="#60cdff" strokeWidth="4" strokeLinecap="round" fill="none" />
-      </g>
-      <path d="M40 27.2 46.3 31.9 40 36.6Z" fill="#b1f5dc" />
-      <path d="M46.7 11.3 52.5 17.1M52.5 11.3 46.7 17.1" stroke="#b1f5dc" strokeWidth="2.9" strokeLinecap="round" />
-    </svg>
-  );
+  return <BrandMarkSvg size={size} className={className} idPrefix="logo-x-night" />;
 }
 export const IFilter = S(<><path d="M4 5.5h16" /><path d="M7 12h10" /><path d="M10 18.5h5" /></>);
 export const IList = S(<><path d="M8.5 6.5h11" /><path d="M8.5 12h11" /><path d="M8.5 17.5h11" /><circle cx="4.6" cy="6.5" r="1.2" fill="currentColor" stroke="none" /><circle cx="4.6" cy="12" r="1.2" fill="currentColor" stroke="none" /><circle cx="4.6" cy="17.5" r="1.2" fill="currentColor" stroke="none" /></>);
